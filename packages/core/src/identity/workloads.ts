@@ -725,10 +725,14 @@ export type BindingReads = Readonly<Record<string, { readonly keys?: readonly st
  * - `unsignedUploads`: a streamed upload no digest binds may go through a
  *   credential that takes one (section 5.1), which leaves column B at use.
  * - `repeats`: a `custom` binding's issuer hands out the same token again
- *   until it expires, as Capy does: none is spent, so each lives an hour at
- *   most, and the sessions it makes end at its `exp` (`spends`,
- *   `matchIdToken`). Never beside `keyAudience`, whose tokens are never
- *   spent already.
+ *   until it expires, as Capy does: none is spent, so each lives
+ *   `tokenMinutes` at most, and the sessions it makes end at its `exp`
+ *   (`spends`, `matchIdToken`). Never beside `keyAudience`, whose tokens
+ *   are never spent already.
+ * - `tokenMinutes`: how long a repeating binding's token may live, `iat` to
+ *   `exp`: 60 unless said, at most `MAX_TOKEN_MINUTES`, and only beside
+ *   `repeats`, since a spent token is taken once, within the hour. Under
+ *   keys the binding carries, an hour still bounds every token.
  */
 export type BindingPolicy = {
   readonly audience?: string;
@@ -744,6 +748,7 @@ export type BindingPolicy = {
   readonly onContention?: 'alert';
   readonly unsignedUploads?: true;
   readonly repeats?: true;
+  readonly tokenMinutes?: number;
 };
 
 /** What a field left out of a policy means. */
@@ -756,7 +761,15 @@ export const POLICY_DEFAULTS = {
   onContention: 'freeze',
   unsignedUploads: false,
   repeats: false,
+  tokenMinutes: 60,
 } as const;
+
+/**
+ * The longest a repeating token may live, `tokenMinutes`: a day, as long as
+ * an Entra managed identity's, the longest of the tokens coffre already
+ * takes again; past that, a copy is a standing credential, not a run's.
+ */
+export const MAX_TOKEN_MINUTES = 1440;
 
 /** The most environments, and keys in each, a binding's `reads` lists; the most `sources`. */
 export const MAX_READ_PLACES = 64;
@@ -783,7 +796,7 @@ export const POLICY_FIELDS: Record<WorkloadProfile, readonly PolicyField[]> = {
   'github-reusable': KEY_AUDIENCE,
   'github-reusable-organization': KEY_AUDIENCE,
   gitlab: SESSION_FIELDS,
-  custom: [...KEY_AUDIENCE, 'repeats'],
+  custom: [...KEY_AUDIENCE, 'repeats', 'tokenMinutes'],
   kubernetes: SESSION_FIELDS,
   gcp: KEY_AUDIENCE,
   azure: [...SESSION_FIELDS, 'audience'],
@@ -858,7 +871,7 @@ function checkReads(value: unknown): BindingReads | undefined {
  * `mintedBy` may not name: a session of the service would then mint codes
  * for itself, and outlive every deploy. Throws `BindingInvalid`.
  */
-export function checkPolicy(profile: WorkloadProfile, input: unknown, options: { service: string }): BindingPolicy {
+export function checkPolicy(profile: WorkloadProfile, input: unknown, options: { service: string; uploaded?: boolean }): BindingPolicy {
   if (input === undefined || input === null) input = {};
   if (typeof input !== 'object' || Array.isArray(input)) throw new BindingInvalid('a policy is an object');
   const given = input as Record<string, unknown>;
@@ -896,7 +909,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
     }));
     if (sources.length > 0) policy.sources = sources;
   }
-  const number = (name: 'sessionHours' | 'sessionDays' | 'overlapMinutes' | 'replicas', min: number, max: number) => {
+  const number = (name: 'sessionHours' | 'sessionDays' | 'overlapMinutes' | 'replicas' | 'tokenMinutes', min: number, max: number) => {
     if (given[name] === undefined) return;
     const value = integer(given[name], name, min, max);
     if (name === 'replicas' || value !== POLICY_DEFAULTS[name]) policy[name] = value;
@@ -905,6 +918,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   number('sessionDays', 1, 90);
   number('overlapMinutes', 1, 60);
   number('replicas', 1, 64);
+  number('tokenMinutes', 1, MAX_TOKEN_MINUTES);
   if (profile === 'enrollment' && policy.replicas === undefined) {
     throw new BindingInvalid('an enrollment binding says how many replicas run, its replicas: a code admits twice that many sessions');
   }
@@ -921,6 +935,13 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   }
   if (policy.repeats === true && policy.keyAudience === true) {
     throw new BindingInvalid("repeats is for an issuer that fixes the audience and hands the same token out again: a token that names the session's key is never spent already");
+  }
+  if (given.tokenMinutes !== undefined && policy.repeats !== true) {
+    throw new BindingInvalid('tokenMinutes is for a binding whose tokens repeat: one that spends its tokens takes each once, within the hour');
+  }
+  // Under keys the binding carries, no issuer says whether a token still stands, so none lives past the hour (`matchIdToken`).
+  if (options.uploaded === true && (policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes) > 60) {
+    throw new BindingInvalid('tokenMinutes is 60 at most under keys a binding carries, whose tokens live an hour at most: no issuer says whether one still stands');
   }
   if (given.onContention !== undefined) {
     if (given.onContention !== 'freeze' && given.onContention !== 'alert') throw new BindingInvalid('onContention is freeze or alert');

@@ -5,10 +5,10 @@ import {
   differingClaims,
   generateToken,
   hashToken,
+  loosestAge,
   MAX_BINDINGS,
   OIDC_PROFILES,
   PROFILE_URNS,
-  REPEATING_PROFILES,
   soleAudience,
   verifyProof,
   WorkloadTokenRefused,
@@ -306,10 +306,9 @@ async function signedIn(request: Request, runtime: CoffreRuntime, workloads: Wor
       const named = soleAudience(decoded.claims.aud);
       const audience = named !== null && sharing.some((binding) => audiencesOf(binding, runtime.publicUrl, wanted).includes(named)) ? named : runtime.publicUrl;
       const taken = sharing.filter((binding) => audiencesOf(binding, runtime.publicUrl, wanted).includes(audience));
-      // A token its platform hands out again is as old as its platform's cache: the vault holds it to its own `exp`.
-      const repeats = taken.some((binding) => REPEATING_PROFILES.includes(binding.profile as WorkloadProfile));
+      // A token its platform hands out again is as old as its platform's cache, a repeating binding's as old as it may live: the vault holds it to the one that matches.
       try {
-        await verifyWithKeys(runtime.transport, newest.jwksUri, given, { issuer, audience, now: new Date(), ...(repeats ? { maxAge: null } : {}) });
+        await verifyWithKeys(runtime.transport, newest.jwksUri, given, { issuer, audience, now: new Date(), maxAge: loosestAge(taken) });
       } catch (error) {
         if (error instanceof IssuerUnavailable) return refuse('issuer_unavailable', error.message, 503, String(error.retryAfter));
         if (error instanceof WorkloadTokenRefused) return said(error.reason, error.message);

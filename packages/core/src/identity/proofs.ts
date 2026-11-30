@@ -3,7 +3,7 @@ import { compactVerify, createLocalJWKSet, errors, type JSONWebKeySet } from 'jo
 import { expectedAudiences, PROFILE_RULES } from './profiles.ts';
 import { CLOCK_TOLERANCE_SECONDS, decodeWorkloadToken, issuedRefusal, MAX_TOKEN_AGE_SECONDS, WORKLOAD_ALGORITHMS, WorkloadTokenRefused, type DecodedToken } from './workload-token.ts';
 import {
-  addressWithin, BEARER_PROFILES, claimAt, differingClaims, OIDC_PROFILES, POLICY_DEFAULTS, POLICY_FIELDS, REPEATING_PROFILES,
+  addressWithin, BEARER_PROFILES, claimAt, differingClaims, MAX_TOKEN_MINUTES, OIDC_PROFILES, POLICY_DEFAULTS, POLICY_FIELDS, REPEATING_PROFILES,
   type BindingClaims, type BindingPolicy, type WorkloadProfile,
 } from './workloads.ts';
 
@@ -162,6 +162,40 @@ export function profileRefusal(binding: Pick<ProofBinding, 'profile' | 'issuer' 
 }
 
 /**
+ * How long a token a repeating binding takes may live, `iat` to `exp`, in
+ * seconds: its `tokenMinutes`, an hour unless said, or one `checkPolicy`
+ * would not store.
+ */
+export function tokenLifetime(policy: BindingPolicy): number {
+  const minutes = policy.tokenMinutes;
+  return (Number.isSafeInteger(minutes) && minutes! >= 1 && minutes! <= MAX_TOKEN_MINUTES ? minutes! : POLICY_DEFAULTS.tokenMinutes) * 60;
+}
+
+/**
+ * The oldest a token a binding takes may be, by its `iat`, in seconds, or
+ * null for any age: any for a platform that hands its tokens out again
+ * (`REPEATING_PROFILES`), whose own `exp` ends them; as long as it may live,
+ * and an hour at least, where its policy says its tokens repeat; an hour for
+ * any other.
+ */
+export function maxAgeOf(binding: Pick<ProofBinding, 'profile' | 'policy'>): number | null {
+  if (REPEATING_PROFILES.includes(binding.profile as WorkloadProfile)) return null;
+  const policy = policyOf(binding);
+  return policy?.repeats === true ? Math.max(MAX_TOKEN_AGE_SECONDS, tokenLifetime(policy)) : MAX_TOKEN_AGE_SECONDS;
+}
+
+/** The oldest a token may be for any of `bindings`, before one is picked: the one that matches holds it to its own (`maxAgeOf`) after. */
+export function loosestAge(bindings: readonly Pick<ProofBinding, 'profile' | 'policy'>[]): number | null {
+  let oldest = MAX_TOKEN_AGE_SECONDS;
+  for (const binding of bindings) {
+    const age = maxAgeOf(binding);
+    if (age === null) return null;
+    oldest = Math.max(oldest, age);
+  }
+  return oldest;
+}
+
+/**
  * Whether a proof is spent once it is traded, by the SHA-256 of what was
  * signed: a CI run's token always; a session's token unless it names the
  * session's key, which works for no other, or its platform hands the same
@@ -211,14 +245,15 @@ export type IdTokenMatch<B extends ProofBinding> = { binding: B; policy: Binding
  * 1. of the bindings that issue what it is traded for (`issues`), those
  *    on its issuer under the keys it was verified under;
  * 2. the audience tried, and the bindings that take it (`audienceTried`);
- * 3. its times (`timesRefusal`): any age for a token its platform hands
- *    out again, where a binding that takes it is of such a platform, and
- *    an hour's lifetime at most under keys a binding carries;
+ * 3. its times (`timesRefusal`): the oldest any binding that takes it
+ *    allows (`loosestAge`), any age where one is of a platform that hands
+ *    out tokens again, and an hour's lifetime at most under keys a binding
+ *    carries;
  * 4. that audience, the token's own, alone;
  * 5. the oldest whose claims match (`oldestMatching`);
- * 6. an hour's age after all, if the binding that matched is of a
- *    platform that hands out no token twice; and an hour's lifetime, `iat`
- *    to `exp`, if its policy says its tokens repeat, since none is spent;
+ * 6. the age the binding that matched allows (`maxAgeOf`); and, if its
+ *    policy says its tokens repeat, since none is spent, its lifetime, `iat`
+ *    to `exp`, its `tokenMinutes` at most (`tokenLifetime`);
  * 7. its profile's own rule (`profileRefusal`).
  *
  * `bindings` are the sealed rows the read found: a decision that picks the
@@ -230,18 +265,18 @@ export function matchIdToken<B extends ProofBinding>(token: DecodedToken, bindin
   const candidates = bindings.filter((binding) => issues(binding, wanted.kind) && binding.issuer === under.issuer && binding.jwksUri === under.jwksUri && claims.iss === under.issuer);
   if (candidates.length === 0) return { refused: 'no_match' };
   const { audience, taking } = audienceTried(claims.aud, candidates, publicUrl, wanted);
-  const repeats = taking.some((binding) => REPEATING_PROFILES.includes(binding.profile as WorkloadProfile));
   // Keys a binding carries: no issuer to ask whether a token still stands, so none lives past the hour.
-  const times = timesRefusal(claims, now, { maxAge: repeats ? null : MAX_TOKEN_AGE_SECONDS, maxLifetime: under.jwksUri.startsWith(CARRIED) ? MAX_TOKEN_AGE_SECONDS : null });
+  const times = timesRefusal(claims, now, { maxAge: loosestAge(taking), maxLifetime: under.jwksUri.startsWith(CARRIED) ? MAX_TOKEN_AGE_SECONDS : null });
   if (times !== null) return { refused: times };
   if (soleAudience(claims.aud) !== audience || taking.length === 0) return { refused: 'audience' };
   const binding = oldestMatching(taking, claims);
   if (binding === null) return { refused: 'no_match' };
   const policy = policyOf(binding)!;
-  // A token its platform hands out again is as old as the platform's cache; one of another platform beside it is an hour old at most.
-  if (repeats && !REPEATING_PROFILES.includes(binding.profile as WorkloadProfile) && issuedRefusal(claims.iat, now / 1000) !== null) return { refused: 'too_old' };
-  // A token no one spends is a bearer until its `exp`: an hour after its issuer signed it, at most.
-  if (policy?.repeats === true && claims.exp - claims.iat > MAX_TOKEN_AGE_SECONDS) return { refused: 'too_old' };
+  // The binding that matched holds the token to its own age: a looser one beside it lends it none.
+  const age = maxAgeOf(binding);
+  if (age !== null && issuedRefusal(claims.iat, now / 1000, age) !== null) return { refused: 'too_old' };
+  // A token no one spends is a bearer until its `exp`: its binding's `tokenMinutes` after its issuer signed it, at most.
+  if (policy?.repeats === true && claims.exp - claims.iat > tokenLifetime(policy)) return { refused: 'too_old' };
   if (policy !== null && profileRefusal(binding, policy, claims) !== null) return { refused: 'malformed' };
   return { binding, policy, claims, spends: spends(binding, policy, wanted.kind) ? token.signingInputHash : null };
 }

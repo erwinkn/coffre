@@ -254,8 +254,43 @@ Cache-Control: no-store
   |---|---|---|
   | Names the key: an ID token whose audience names it, or a signed `GetCallerIdentity` | never | Only that key can use it. The same key presenting a platform's cached token again, to re-prove, is harmless. |
   | `azure` | never | A managed identity hands the same cached token to every replica and restart. Spending it would refuse them. It is a bearer until it expires (4.2). |
-  | `custom` whose policy says `repeats` | never | Its issuer hands the same token out again until it expires, as Capy does. It lives an hour at most, `iat` to `exp`, and the sessions it makes end at its `exp` ([workloads.md](../workloads.md#capy-and-any-issuer-whose-sub-names-each-run)). |
+  | `custom` whose policy says `repeats` | never | Its issuer hands the same token out again until it expires, as Capy does. It lives the binding's `tokenMinutes` at most, an hour unless it says, `iat` to `exp`, and the sessions it makes end at its `exp` ([workloads.md](../workloads.md#capy-and-any-issuer-whose-sub-names-each-run)). |
   | Any other ID token (`kubernetes`, `gitlab`, `custom`) | once, as today, in `consumed_tokens` | It is a bearer, and single use is what bounds a copy. |
+- **A repeating token's lifetime: `tokenMinutes`.** Nothing spends a
+  repeating token, so a copy of one is a bearer credential within its
+  binding's scope until its `exp`: a token's lifetime, `iat` to `exp`, is
+  the window a copy stays useful. Coffre refuses `too_old` a token that
+  lives longer than its binding allows, and one issued longer ago than
+  that. A binding that says `repeats` may say how long, in whole minutes:
+  `tokenMinutes`, 60 when left out, from 1 to 1440. The issuer picks the
+  lifetime and the operator picks what it accepts, so each binding says
+  its own. Capy's tokens live exactly an hour: at a fixed 60, a second more
+  from Capy would refuse every sign-in. A higher constant for every binding
+  would lengthen the window of a copy for each issuer, Capy's or not.
+  - **Default 60:** a binding made before it, or that says none, takes what
+    it took.
+  - **At most 1440, a day:** as long as an Entra managed identity's token,
+    the longest coffre already takes again. Past that, a copy is a
+    standing credential, not a run's.
+  - **Beside `repeats` alone:** a spent token is taken once, an hour after
+    its `iat` at most, whatever its lifetime, so the field would say
+    nothing there; `checkPolicy` refuses it, as it refuses `repeats` beside
+    `keyAudience`. `azure`, which repeats by its profile, does not take it:
+    its tokens are bounded by their `exp` alone, as before.
+  - **60 at most under keys the binding carries** (`--jwks-file`): with no
+    issuer to ask whether a token still stands, every such token lives an
+    hour at most, whatever its binding says, so `checkPolicy` refuses a
+    longer one where the keys are uploaded. A binding that `--replace-keys`
+    later moves onto uploaded keys keeps its field, and the hour still holds.
+  - **Its own field, not `repeats: <minutes>`:** a release that does not
+    know the field reads a binding that has it as one that repeats for an
+    hour, so a rollback refuses the longer tokens and nothing else. `repeats`
+    holding a number would read as no repeats there, and spend every
+    token.
+  - **Before a binding is chosen,** the app's check and the vault's take a
+    token as old as any binding that takes it allows (`loosestAge`); the
+    binding that matches then holds it to its own, so a repeating binding
+    lends a spent one beside it no more than its hour.
 - **`places`** are the environments of the binding's scope, as a handle's
   `places`. With exactly one, the stable URL `/use/<credential>` works. With
   several, the SDK names the environment (`/use/<project>/<env>/<credential>`),
@@ -1697,7 +1732,7 @@ migration does, and its test checks that every row and index survives.
 | Change | What |
 |---|---|
 | `WORKLOAD_PROFILES` (core; the database has no profile check) | gains `kubernetes`, `gcp`, `azure`, `fly`, `vercel`, `aws`, `enrollment`, `cloudflare` |
-| `policy text NULL` | canonical JSON, keys sorted, of `{ audience?, keyAudience?, reads?, sources?, sessionHours?, replicas?, sessionDays?, overlapMinutes?, mintedBy?, approve?, onContention?, unsignedUploads? }`. Each profile allows a fixed subset, checked by `checkPolicy` in core. Every binding made under this design has one, `{}` at least (4.1), so `policy IS NULL` marks exactly the bearer bindings of before. It is immutable like the rest of the binding, with no `UPDATE` grant. |
+| `policy text NULL` | canonical JSON, keys sorted, of `{ audience?, keyAudience?, reads?, sources?, sessionHours?, replicas?, sessionDays?, overlapMinutes?, mintedBy?, approve?, onContention?, unsignedUploads?, repeats?, tokenMinutes? }`. Each profile allows a fixed subset, checked by `checkPolicy` in core. Every binding made under this design has one, `{}` at least (4.1), so `policy IS NULL` marks exactly the bearer bindings of before. It is immutable like the rest of the binding, with no `UPDATE` grant. |
 
 - **MAC tuple.** A non-null `policy` adds the prefix `policed_` last, over
   whatever `kindOf` composes today, with `policy` appended as the last

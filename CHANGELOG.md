@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **A repeating binding says how long its tokens may live.** A `custom`
+  workload binding that says `repeats` takes `tokenMinutes` beside it
+  (`coffre trust … --repeats --token-minutes 70`, the Terraform provider's
+  `policy = { repeats = true, token_minutes = 70 }`): whole minutes, 60
+  when left out, from 1 to 1440. Its token may live that long, `iat` to
+  `exp`, and be taken that long after its `iat`; until now an hour was the
+  fixed limit, which Capy's tokens, exactly 3600 seconds, sit right at. A
+  copy of such a token signs in until its `exp`, so this is the longest a
+  copy stays useful: set it to the issuer's lifetime with a little room
+  (docs/workloads.md recommends 70 for Capy). `coffre trust`, the API and
+  the vault refuse it without `repeats`, past 1440, below 1, or above 60
+  under keys the binding carries (`--jwks-file`), whose tokens live an hour
+  at most. A binding that says none takes what it took, and a spent token
+  keeps its hour. No migration: the field is in the binding's sealed
+  policy. Before rolling back to 0.16.11 or earlier, nothing needs
+  removing: those releases refuse to make such a binding (400), list it
+  with the field, and sign in with it as one that repeats for an hour,
+  refusing `too_old` any token that lives longer.
+
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

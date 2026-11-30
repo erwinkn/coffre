@@ -281,3 +281,55 @@ test('a custom binding whose tokens repeat spends none: each lives an hour at mo
   const bearer = binding({ profile: 'custom', ...CAPY, claimed });
   assert.deepEqual((match(thread, [bearer], RUN, CAPY) as { spends: Buffer }).spends, token(thread).signingInputHash);
 });
+
+test("a repeating binding's tokenMinutes is its own cap on a token's lifetime, iat to exp, and its age: 60 unless said, and a spent token's hour unchanged", () => {
+  const CAPY: VerifiedUnder = { issuer: 'https://api.capy.ai/oidc/orgs/org_7Q', jwksUri: 'https://api.capy.ai/oidc/jwks.json' };
+  const claimed = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } as unknown as Record<string, string>;
+  const hour = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true } });
+  const twoHours = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 120 } });
+  const once = binding({ profile: 'custom', ...CAPY, claimed, rules: {} });
+  const thread = { iss: CAPY.issuer, sub: 'org/org_7Q/project/prj_42/thread/t_1', project: 'prj_42', aud: ORIGIN };
+  /** A token issued `age` seconds ago that lives `lifetime` seconds, iat to exp. */
+  const lives = (lifetime: number, age = 10) => ({ ...thread, iat: at(-age), exp: at(lifetime - age) });
+  // Unsaid, an hour, as before: Capy's exact hour signs in, a second more does not.
+  assert.equal(typeof match(lives(3600), [hour], SESSION, CAPY), 'object');
+  assert.equal(match(lives(3601), [hour], SESSION, CAPY), 'too_old');
+  // 120 minutes: past the hour and up to its end, and not a second more.
+  for (const lifetime of [3600, 3601, 7200]) {
+    const found = match(lives(lifetime), [twoHours], SESSION, CAPY);
+    assert.ok(typeof found !== 'string', String(lifetime));
+    assert.deepEqual([found.binding, found.spends], [twoHours, null]);
+  }
+  assert.equal(match(lives(7201), [twoHours], SESSION, CAPY), 'too_old');
+  // Its age too: a two-hour token taken 90 minutes after its iat, which an hour's binding refuses.
+  assert.equal(typeof match(lives(7200, 5400), [twoHours], SESSION, CAPY), 'object');
+  assert.equal(match(lives(3600 + 5400, 5400), [hour], SESSION, CAPY), 'too_old');
+  assert.equal(match(lives(7200, 7300), [twoHours], SESSION, CAPY), 'expired');
+  // Shorter than the hour, it bounds a copy further.
+  const quarter = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 15 } });
+  assert.equal(typeof match(lives(900), [quarter], SESSION, CAPY), 'object');
+  assert.equal(match(lives(901), [quarter], SESSION, CAPY), 'too_old');
+  // A spent token keeps its hour of age, beside a looser repeating binding, which lends it none: the oldest that matches answers.
+  const older = binding({ profile: 'custom', ...CAPY, claimed, rules: {}, createdAt: new Date(NOW - 3_600_000) });
+  const newer = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 120 }, createdAt: new Date(NOW) });
+  assert.equal(match(lives(7200, 4000), [newer, older], SESSION, CAPY), 'too_old');
+  assert.equal(typeof match(lives(7200, 4000), [newer], SESSION, CAPY), 'object');
+  assert.equal((match(lives(3000), [newer, older], SESSION, CAPY) as { binding: ProofBinding }).binding, older);
+  // The session still ends at the token's exp, whatever the lifetime.
+  const long = lives(7200, 600);
+  const found = match(long, [twoHours], SESSION, CAPY) as { policy: Parameters<typeof hardEnd>[1] };
+  assert.equal(hardEnd(twoHours, found.policy, NOW, long.exp), long.exp * 1000);
+  // A spent token's lifetime is its issuer's: nothing but its age, an hour, bounds it.
+  assert.equal(typeof match(lives(7200), [once], SESSION, CAPY), 'object');
+  assert.equal(match(lives(7200, 3700), [once], SESSION, CAPY), 'too_old');
+  // A row whose tokenMinutes checkPolicy would never store is held to the hour.
+  for (const tokenMinutes of [0, 1441, 'x', 90.5]) {
+    const odd = binding({ profile: 'custom', ...CAPY, claimed, policy: JSON.stringify({ repeats: true, tokenMinutes }) });
+    assert.equal(match(lives(3601), [odd], SESSION, CAPY), 'too_old', String(tokenMinutes));
+    assert.equal(typeof match(lives(3600), [odd], SESSION, CAPY), 'object', String(tokenMinutes));
+  }
+  // Under keys the binding carries, every token lives an hour at most, whatever its row says.
+  const CARRIED_UNDER: VerifiedUnder = { issuer: CAPY.issuer, jwksUri: 'sha256:' + '0'.repeat(64) };
+  const carried = binding({ profile: 'custom', ...CARRIED_UNDER, claimed, policy: JSON.stringify({ repeats: true, tokenMinutes: 120 }) });
+  assert.equal(match(lives(3601), [carried], SESSION, CARRIED_UNDER), 'too_old');
+});

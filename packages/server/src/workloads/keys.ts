@@ -264,7 +264,7 @@ export async function verifyWithKeys(
   transport: WorkloadTransport,
   url: string,
   token: string,
-  expected: { issuer: string; audience: string; now: Date; maxAge?: null },
+  expected: { issuer: string; audience: string; now: Date; maxAge?: number | null },
 ): ReturnType<typeof verifyWorkloadToken> {
   const now = expected.now.getTime();
   const started = performance.now();

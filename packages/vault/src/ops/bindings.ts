@@ -121,7 +121,7 @@ function bindingAsked(given: NewBinding, member: string, useOnly: boolean): Chec
     // A workload's binding: every one but a bearer binding with no policy, which a CI run's exchange takes; none under `useOnly`.
     if (!isBearerProfile(binding.profile) || given.policy !== null || useOnly) {
       const { reads: listed, ...rest } = { ...(given.policy ?? {}) } as Record<string, unknown>;
-      rules = checkPolicy(binding.profile, rest, { service: member });
+      rules = checkPolicy(binding.profile, rest, { service: member, uploaded });
       PROFILE_RULES[binding.profile]?.binding(binding, rules);
       if (listed !== undefined) {
         const asked = readsAsked(listed);
