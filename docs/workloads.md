@@ -702,8 +702,9 @@ repeating-tokens checkbox is `--workload --repeats`, and Reaches is
 `--scope`. The form checks a prefix with the rule `coffre trust` uses
 (`claimPrefix` in `@coffre/core/workloads`), and the server checks every
 request again, whichever sent it. The review and the binding's Claims
-table show a prefix as `starts with …`, and put a value in quotes when its
-spaces would blur on the page. `--source`, `--reads` and a key-bound
+table say how each claim matches (`is …`, `starts with …`) apart from its
+value, and put a value in quotes, escaped, when it could read two ways:
+spaces a page would blur, a quote, a comma, a character no one sees. `--source`, `--reads` and a key-bound
 binding whose tokens are spent are still made with `coffre trust`.
 
 ### Any language

@@ -166,8 +166,12 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
       <tbody>
         {claimRows(binding).map((row) => (
           <tr key={row.key}>
-            <th className={row.claim ? 'mono' : undefined}>{row.name}</th>
-            <td className={row.words ? undefined : 'mono'}>{row.value}</td>
+            <th className={row.match === undefined ? undefined : 'mono'}>{row.name}</th>
+            <td className={row.words ? undefined : 'mono'}>
+              {/* How a claim matches, apart from its value: the exact value `starts with team/` is no prefix. */}
+              {row.match !== undefined && <span className="claim-match">{row.match} </span>}
+              {row.value}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -455,6 +459,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
 
   const claimsHint = useId();
   const prefixHint = useId();
+  const repeatsHint = useId();
   const setClaim = (index: number, changes: Partial<ClaimField>) =>
     set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
 
@@ -655,7 +660,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
             {form.platform === 'other' && (
               <>
                 {field('Issuer', 'issuer', {
-                  placeholder: 'https://accounts.google.com',
+                  placeholder: 'https://idp.example.com',
                   hint: form.jwks.trim() === '' ? undefined : 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.',
                 })}
                 <fieldset className="field claim-fields">
@@ -712,7 +717,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                     </button>
                   </div>
                   <span className="hint" id={claimsHint}>
-                    You vouch for what this issuer's subject means: a Google service account's unique ID, say. Pin what else it must be with other
+                    You vouch for what this issuer's subject means: an account's, a job's or a run's ID. Pin what else it must be with other
                     claims; a nested one goes by its path, its names joined by dots.
                   </span>
                   {form.claims.some((claim) => claim.match === 'prefix') && (
@@ -740,10 +745,10 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                   </span>
                 </label>
                 <label className="check">
-                  <input type="checkbox" checked={form.repeats} onChange={(event) => set({ repeats: event.target.checked })} />
+                  <input type="checkbox" aria-describedby={repeatsHint} checked={form.repeats} onChange={(event) => set({ repeats: event.target.checked })} />
                   The issuer hands out the same token again until it expires
                 </label>
-                <p className="hint">
+                <p className="hint" id={repeatsHint}>
                   A copied token then signs in again, for any key, until it expires, an hour at most. Its sessions are key-bound, for{' '}
                   <span className="mono">coffre run --proof oidc:&lt;file&gt;</span>, and each ends at the token's <span className="mono">exp</span>.
                 </p>

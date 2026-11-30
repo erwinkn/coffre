@@ -1838,6 +1838,12 @@ table.claims-table td {
   white-space: pre-wrap;
 }
 
+/* How a claim matches, in words beside its value, which stays monospace. */
+table.claims-table .claim-match {
+  font-family: var(--font-sans);
+  color: var(--ink-2);
+}
+
 /* Theme choice on sign-in pages, three glyphs wide. */
 .theme-choice {
   display: inline-flex;

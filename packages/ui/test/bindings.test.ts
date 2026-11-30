@@ -9,6 +9,7 @@ import {
   askedScope,
   bindingOf,
   claimRows,
+  claimInWords,
   shownClaim,
   EMPTY_FORM,
   githubTarget,
@@ -153,10 +154,11 @@ test('the GitLab form names the namespace and the project, and the other issuer 
   assert.equal(bindingOf(form({ platform: 'gitlab', gitlabUrl: 'https://gitlab.acme.example', projectId: '1', namespaceId: '2' })).issuer, 'https://gitlab.acme.example');
 
   const other = bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', '104'], ['email_verified', 'true'], ['', ''], [' hd ', ' acme.example ']) }));
-  assert.deepEqual(other, { profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104', email_verified: 'true', hd: 'acme.example' } });
+  // A name is trimmed; a value goes as typed, as `--claim hd=" acme.example "` sends it.
+  assert.deepEqual(other, { profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104', email_verified: 'true', hd: ' acme.example ' } });
   // A row added and left empty asks for nothing; one with a value and no name, or a name and no value, is refused.
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', 'x'], ['', 'oops']) })), /"oops" needs its claim's name/);
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', 'x'], ['hd', ' ']) })), /The claim hd is needed/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', 'x'], ['hd', '']) })), /The claim hd is needed/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example' })), /The subject is needed/);
 
   // A private cluster's keys, pasted: sent with it, for the server to check.
@@ -190,6 +192,14 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' team/jobs/', 'prefix']) })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
   // Exact, the same text is the sub itself.
   assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42']) })).claims, { sub: 'org/org_7Q/project/prj_42' });
+  // Mixed, each as typed: `--claim 'sub= worker' --claim-prefix repo=team/` names a subject a trimmed one would not.
+  const mixed = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' worker'], ['repo', 'team/', 'prefix']), repeats: true }));
+  assert.deepEqual(mixed.claims, { sub: ' worker', repo: { prefix: 'team/' } });
+  checkBinding(mixed);
+  // A row named __proto__ stays in the request, for the server to refuse, rather than vanish into the prototype.
+  const proto = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['__proto__', 'team/', 'prefix']) }));
+  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(proto.claims))), ['sub', '__proto__']);
+  assert.throws(() => checkBinding(proto), /"__proto__" is not a claim name/);
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/', 'prefix'], ['sub', 'x']) })), /sub is named twice/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['hd', 'a'], ['hd', 'b', 'prefix']) })), /hd is named twice/);
@@ -215,8 +225,8 @@ test("a binding's claims table shows a prefix as one, and says what a repeating 
   const binding = { issuer: CAPY, jwksUri: `${CAPY}/.well-known/jwks.json`, keys: null, claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } };
   assert.deepEqual(claimRows({ ...binding, policy: { repeats: true } }), [
     { key: 'iss', name: 'iss', value: CAPY },
-    { key: 'claim:sub', name: 'sub', value: 'starts with org/org_7Q/project/prj_42/', claim: true },
-    { key: 'claim:project', name: 'project', value: 'prj_42', claim: true },
+    { key: 'claim:sub', name: 'sub', match: 'starts with', value: 'org/org_7Q/project/prj_42/' },
+    { key: 'claim:project', name: 'project', match: 'is', value: 'prj_42' },
     { key: 'keys', name: 'Signing keys', value: `${CAPY}/.well-known/jwks.json` },
     { key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true },
   ]);
@@ -228,16 +238,32 @@ test("a binding's claims table shows a prefix as one, and says what a repeating 
   for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.key === 'repeats'), false);
 });
 
-test("a claim's value shows whitespace a page would blur in quotes, so a prefix reviewed is the prefix matched", () => {
-  assert.equal(shownClaim({ prefix: 'team/jobs/' }), 'starts with team/jobs/');
-  assert.equal(shownClaim({ prefix: ' team/jobs/' }), 'starts with " team/jobs/"');
-  assert.equal(shownClaim({ prefix: 'team/a  b/' }), 'starts with "team/a  b/"');
-  assert.equal(shownClaim('a\tb'), '"a\\tb"');
-  assert.equal(shownClaim(['push', 'pull_request ']), 'push, "pull_request "');
-  assert.equal(shownClaim('acme corp'), 'acme corp');
+test("a claim shows how it matches apart from its value, and a value that could read two ways quoted, so the matcher reviewed is the one saved", () => {
+  assert.deepEqual(shownClaim({ prefix: 'team/jobs/' }), { match: 'starts with', value: 'team/jobs/' });
+  // The exact value "starts with team/jobs/" is no prefix: its operator says so.
+  assert.deepEqual(shownClaim('starts with team/jobs/'), { match: 'is', value: 'starts with team/jobs/' });
+  assert.equal(claimInWords('starts with team/jobs/'), 'is starts with team/jobs/');
+  assert.equal(claimInWords({ prefix: ' team/jobs/' }), 'starts with " team/jobs/"');
+  assert.equal(claimInWords({ prefix: 'team/a  b/' }), 'starts with "team/a  b/"');
+  // A tab, and the six characters "a\tb" typed, read apart: a bare value never holds a quote or a backslash.
+  assert.equal(claimInWords('a\tb'), 'is "a\\tb"');
+  assert.equal(claimInWords('"a\\tb"'), 'is "\\"a\\\\tb\\""');
+  // Invisible characters are spelled out; a comma is quoted, so a list never reads as one value.
+  assert.equal(claimInWords('a\u200bb'), 'is "a\\u200bb"');
+  assert.equal(claimInWords('a\u00a0b'), 'is "a\\u00a0b"');
+  assert.equal(claimInWords(['push', 'pull_request ']), 'is one of push, "pull_request "');
+  assert.equal(claimInWords(['a, b']), 'is "a, b"');
+  assert.equal(claimInWords('acme corp'), 'is acme corp');
+  const shown = ['a\tb', '"a\\tb"', 'starts with x/', ' x/', 'x/'].flatMap((value) => [claimInWords(value), claimInWords({ prefix: value })]);
+  assert.equal(new Set(shown).size, shown.length);
   const listed = summary({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: ' team/jobs/' } } });
   assert.equal(listed.detail, 'sub starts with " team/jobs/"');
-  assert.equal(claimRows({ issuer: CAPY, jwksUri: null, keys: null, claims: { sub: { prefix: ' team/jobs/' } }, policy: null })[1]!.value, 'starts with " team/jobs/"');
+  assert.deepEqual(claimRows({ issuer: CAPY, jwksUri: null, keys: null, claims: { sub: { prefix: ' team/jobs/' } }, policy: null })[1], {
+    key: 'claim:sub',
+    name: 'sub',
+    match: 'starts with',
+    value: '" team/jobs/"',
+  });
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {
@@ -262,9 +288,9 @@ test('a binding reads in a line: what it trusts, and at which ref', () => {
     summary({ profile: 'gitlab', issuer: 'https://gitlab.com', claims: { project_id: '345', pipeline_source: 'push', ref_type: 'tag', ref: 'v1' } }),
     { title: 'GitLab project 345', detail: 'push at tag v1' },
   );
-  assert.deepEqual(summary({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104' } }), { title: 'idp.acme.example', detail: 'sub 104' });
+  assert.deepEqual(summary({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104' } }), { title: 'idp.acme.example', detail: 'sub is 104' });
   // A binding that carries its keys may name any issuer, a URL or not.
-  assert.deepEqual(summary({ profile: 'custom', issuer: 'kapsule:fr-par', claims: { sub: 'x' } }), { title: 'kapsule:fr-par', detail: 'sub x' });
+  assert.deepEqual(summary({ profile: 'custom', issuer: 'kapsule:fr-par', claims: { sub: 'x' } }), { title: 'kapsule:fr-par', detail: 'sub is x' });
   assert.deepEqual(summary({ profile: 'custom', issuer: 'https://api.capy.ai/oidc/orgs/org_7Q', claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' } } }), {
     title: 'api.capy.ai',
     detail: 'sub starts with org/org_7Q/project/prj_42/',

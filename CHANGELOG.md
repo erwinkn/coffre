@@ -12,9 +12,10 @@
   sub=… --repeats` makes, so an issuer whose `sub` names each run, such as
   Capy's, is trusted from the browser too (`docs/workloads.md`, "In the web
   UI"). The listing tags such a binding "repeating tokens", its claims say
-  what a copy of one can do, and a value whose spaces would blur shows in
-  quotes. A claim named twice is refused, rather than one replacing the
-  other.
+  what a copy of one can do, and each claim says how it matches apart
+  from its value, which shows in quotes when it could read two ways. Every
+  value goes as typed, spaces and all, as the CLI sends it. A claim named
+  twice is refused, rather than one replacing the other.
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

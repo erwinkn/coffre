@@ -40,22 +40,43 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
   if (binding.profile === 'gitlab') {
     return { title: `GitLab project ${claims.project_id}`, detail: `${claimValues(binding.claims.pipeline_source).join(', ')} at ${claims.ref_type} ${claims.ref}` };
   }
-  // A custom binding's sub, exact or by its prefix: `sub starts with org/1/project/2/`.
+  // A custom binding's sub, its operator always said: `sub is 104`, `sub starts with org/1/project/2/`.
   const sub = binding.claims.sub;
-  return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${shownClaim(sub)}` };
+  return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${claimInWords(sub)}` };
 }
 
 /**
- * A claim's value as the pages show it: a prefix as `starts with …`, and a
- * value whose whitespace a page would blur (at an end, in a run, a tab or a
- * newline) in quotes and escaped, since ` team/` and `team/` match apart.
+ * A claim as the pages show it: how it matches, apart from what it matches,
+ * so that the exact value `starts with team/` never reads as a prefix.
  */
-export function shownClaim(value: ClaimValue): string {
-  return isClaimPrefix(value) ? `starts with ${visible(value.prefix)}` : claimValues(value).map(visible).join(', ');
+export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string } {
+  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix) };
+  const values = claimValues(value);
+  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', ') };
 }
 
+/** A claim in a line: `is 104`, `starts with org/1/project/2/`. */
+export function claimInWords(value: ClaimValue): string {
+  const shown = shownClaim(value);
+  return `${shown.match} ${shown.value}`;
+}
+
+// Shown bare: no quote, backslash or comma, no space but single ones between words, nothing invisible.
+const BARE = /^[^\p{C}\p{Z}",\\]+(?: [^\p{C}\p{Z}",\\]+)*$/u;
+
+/**
+ * A value as a page can show it and be read one way only: bare when it is
+ * plain, else quoted and escaped, each space a page would blur and each
+ * invisible character spelled out. No bare value holds a quote or a comma,
+ * so it is never taken for a quoted one, nor a list for one value.
+ */
 function visible(value: string): string {
-  return value === '' || /^\s|\s$|\s\s|[^\S ]/.test(value) ? JSON.stringify(value) : value;
+  if (BARE.test(value)) return value;
+  return JSON.stringify(value).replace(/[\p{C}\p{Z}]/gu, (char) => {
+    if (char === ' ') return char;
+    const code = char.codePointAt(0)!;
+    return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
+  });
 }
 
 /** What a binding's credentials reach, in words; a null scope, one 0.4 made and never sealed, reaches nothing. */
@@ -288,18 +309,20 @@ export function bindingOf(
       issuer: form.gitlabUrl.trim() === '' ? null : form.gitlabUrl.trim(),
     };
   }
-  const claims: BindingClaims = {};
+  // Entries, not assignments: a row named `__proto__` stays a claim the server refuses, not the object's prototype.
+  const entries = new Map<string, ClaimValue>();
   for (const [index, claim] of form.claims.entries()) {
     const name = claim.name.trim();
     // A row added and left empty asks for nothing.
-    if (index > 0 && name === '' && claim.value.trim() === '') continue;
-    if (name === '') throw new Error(`"${claim.value.trim()}" needs its claim's name`);
-    if (Object.hasOwn(claims, name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
+    if (index > 0 && name === '' && claim.value === '') continue;
+    if (name === '') throw new Error(`"${claim.value}" needs its claim's name`);
+    if (entries.has(name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
     const what = name === 'sub' ? 'The subject' : `The claim ${name}`;
-    if (claim.value.trim() === '') throw new Error(`${what} is needed`);
-    // A prefix goes as typed, spaces and all, as `--claim-prefix` sends it: a trimmed one would take other values.
-    claims[name] = claim.match === 'prefix' ? prefixOf(name, claim.value, what) : claim.value.trim();
+    if (claim.value === '') throw new Error(`${what} is needed`);
+    // A value goes as typed, spaces and all, as `--claim` and `--claim-prefix` send it: trimmed, it would match another.
+    entries.set(name, claim.match === 'prefix' ? prefixOf(name, claim.value, what) : claim.value);
   }
+  const claims: BindingClaims = Object.fromEntries(entries);
   const jwks = keySetOf(form.jwks);
   return {
     profile: 'custom',
@@ -349,11 +372,11 @@ export const REPEATS = 'Never spent: a copy of one signs in again, for any key, 
  */
 export function claimRows(
   binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>,
-): { key: string; name: string; value: string; claim?: true; words?: true }[] {
+): { key: string; name: string; value: string; match?: string; words?: true }[] {
   // A claim may be called `keys` or `tokens`: the rows that are not claims key apart from every claim's.
   return [
     { key: 'iss', name: 'iss', value: binding.issuer },
-    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name, value: shownClaim(value), claim: true as const })),
+    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name, ...shownClaim(value) })),
     { key: 'keys', name: 'Signing keys', value: keysOf(binding) },
     ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true as const }] : []),
   ];
