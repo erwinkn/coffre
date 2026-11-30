@@ -159,7 +159,7 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
     <table className="claims-table">
       <tbody>
         {claimRows(binding).map((row) => (
-          <tr key={row.name}>
+          <tr key={row.key}>
             <th className={row.claim ? 'mono' : undefined}>{row.name}</th>
             <td className={row.words ? undefined : 'mono'}>{row.value}</td>
           </tr>
@@ -667,8 +667,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                     <>
                       Whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID: Capy names each thread{' '}
                       <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/thread/&lt;thread&gt;</span>, and{' '}
-                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes every thread of that project. Pin the rest
-                      with other claims.
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes every thread of that project. A subject
+                      must go on past the prefix: one that is the prefix alone is refused. Pin the rest with other claims.
                     </>
                   )}
                 </p>

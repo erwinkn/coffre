@@ -273,7 +273,8 @@ export function bindingOf(
     };
   }
   const sub = needed(form.sub, 'The subject');
-  const claims: BindingClaims = { sub: form.subMatch === 'prefix' ? subPrefix(sub) : sub };
+  // A prefix goes as typed, spaces and all, as `--claim-prefix` sends it: a trimmed one would take other subjects.
+  const claims: BindingClaims = { sub: form.subMatch === 'prefix' ? subPrefix(form.sub) : sub };
   for (const line of form.extra.split('\n').map((each) => each.trim()).filter((each) => each !== '')) {
     const at = line.indexOf('=');
     if (at <= 0) throw new Error(`"${line}" is not <claim>=<value>`);
@@ -328,12 +329,15 @@ export const REPEATS = 'Never spent: a copy of one signs in again, for any key, 
  * whether its tokens repeat. `claim` marks a claim's name, `words` a value
  * that is a sentence, not one to copy.
  */
-export function claimRows(binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>): { name: string; value: string; claim?: true; words?: true }[] {
+export function claimRows(
+  binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>,
+): { key: string; name: string; value: string; claim?: true; words?: true }[] {
+  // A claim may be called `keys` or `tokens`: the rows that are not claims key apart from every claim's.
   return [
-    { name: 'iss', value: binding.issuer },
-    ...Object.entries(binding.claims).map(([name, value]) => ({ name, value: shownClaim(value), claim: true as const })),
-    { name: 'keys', value: keysOf(binding) },
-    ...(binding.policy?.repeats === true ? [{ name: 'tokens', value: REPEATS, words: true as const }] : []),
+    { key: 'iss', name: 'iss', value: binding.issuer },
+    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name, value: shownClaim(value), claim: true as const })),
+    { key: 'keys', name: 'Signing keys', value: keysOf(binding) },
+    ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true as const }] : []),
   ];
 }
 

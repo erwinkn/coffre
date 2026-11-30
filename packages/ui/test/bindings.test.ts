@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CoffreError } from '@coffre/client';
-import { checkBinding, checkPolicy } from '@coffre/core/workloads';
+import { checkBinding, checkPolicy, claimPrefix } from '@coffre/core/workloads';
 
 import {
   answered,
@@ -173,6 +173,8 @@ test("the other issuer's subject matches exactly, or by a prefix of whole segmen
     (error: Error) => error.message === 'The subject\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
   );
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org//project/', subMatch: 'prefix' })), /^Error: The subject's prefix is whole segments/);
+  // A prefix goes as typed, as `--claim-prefix sub=" team/jobs/"` sends it: trimmed, it would take other subjects.
+  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, sub: ' team/jobs/', subMatch: 'prefix' })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
   // Exact, the same text is the sub itself.
   assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42' })).claims, { sub: 'org/org_7Q/project/prj_42' });
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
@@ -199,15 +201,18 @@ test("repeats makes the other issuer's binding a key-bound session's, never spen
 test("a binding's claims table shows a prefix as one, and says what a repeating binding's tokens do", () => {
   const binding = { issuer: CAPY, jwksUri: `${CAPY}/.well-known/jwks.json`, keys: null, claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } };
   assert.deepEqual(claimRows({ ...binding, policy: { repeats: true } }), [
-    { name: 'iss', value: CAPY },
-    { name: 'sub', value: 'starts with org/org_7Q/project/prj_42/', claim: true },
-    { name: 'project', value: 'prj_42', claim: true },
-    { name: 'keys', value: `${CAPY}/.well-known/jwks.json` },
-    { name: 'tokens', value: REPEATS, words: true },
+    { key: 'iss', name: 'iss', value: CAPY },
+    { key: 'claim:sub', name: 'sub', value: 'starts with org/org_7Q/project/prj_42/', claim: true },
+    { key: 'claim:project', name: 'project', value: 'prj_42', claim: true },
+    { key: 'keys', name: 'Signing keys', value: `${CAPY}/.well-known/jwks.json` },
+    { key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true },
   ]);
+  // Claims called keys or tokens are claims, keyed apart from the rows that are not.
+  const named = claimRows({ ...binding, claims: { ...binding.claims, keys: 'k', tokens: 't' }, policy: { repeats: true } });
+  assert.equal(new Set(named.map((row) => row.key)).size, named.length);
   assert.match(REPEATS, /a copy of one signs in again, for any key, until it expires/);
   // A bearer binding, or a key-bound one whose tokens are spent, has no such row.
-  for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.name === 'tokens'), false);
+  for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.key === 'repeats'), false);
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {
