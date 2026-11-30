@@ -562,7 +562,7 @@ not with a plan to make it again.
 | `events` | optional | the profile's event claim, several allowed: GitHub's `event_name`, GitLab's `pipeline_source` |
 | `claim_prefixes` | optional, `custom` only | claims matched by their start, whole `/`-ended segments: `{sub = "org/1/project/2/"}` (#853) |
 | `scope` | optional, computed | what its credentials reach, by place and role. coffre seals it on the binding as it makes it; left out, what the account holds then, or, made in place of another, what that one reached and the account still holds: a change never widens it, so a grant given to the account later reaches its CI runs only once the scope names it |
-| `policy` | optional | a workload's binding, for key-bound sessions at `/api/auth/workload`: `audience`, `key_audience`, `sources`, `session_hours`, `unsigned_uploads`, and `repeats` (#853: a `custom` issuer that hands the same token out until it expires). Left out, a `github`, `gitlab` or `custom` binding is a CI run's, for `oidc`; a workload platform's binding is always a workload's, with coffre's defaults; and an instance that issues no bearer credential (`useOnly`) makes every binding a workload's. `policy = {}` is a workload's binding at coffre's defaults, sent as `{}`, never left out |
+| `policy` | optional | a workload's binding, for key-bound sessions at `/api/auth/workload`: `audience`, `key_audience`, `sources`, `session_hours`, `unsigned_uploads`, `repeats` (#853: a `custom` issuer that hands the same token out until it expires), and `token_minutes`, how long such a token may live, 60 unless set, 1440 at most, beside `repeats` alone. Left out, a `github`, `gitlab` or `custom` binding is a CI run's, for `oidc`; a workload platform's binding is always a workload's, with coffre's defaults; and an instance that issues no bearer credential (`useOnly`) makes every binding a workload's. `policy = {}` is a workload's binding at coffre's defaults, sent as `{}`, never left out |
 | `label` | optional | a label |
 | `id` | computed | the binding's id; `token:deploy/<id>` imports it |
 
@@ -584,7 +584,8 @@ not with a plan to make it again.
   tell it is the same one.
 - **Checked by coffre**, in its words, before the issuer is asked
   anything: the claims each profile requires, a prefix that stops in a
-  segment, `repeats` beside `key_audience`, a scope wider than what the
+  segment, `repeats` beside `key_audience`, `token_minutes` without
+  `repeats`, a scope wider than what the
   account holds, a sensitive place only an Owner of its project binds
   (R32).
 - **Left out**: enrollment and Cloudflare bindings, uploaded keys

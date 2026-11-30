@@ -99,6 +99,7 @@ type policyModel struct {
 	SessionHours    types.Int64  `tfsdk:"session_hours"`
 	UnsignedUploads types.Bool   `tfsdk:"unsigned_uploads"`
 	Repeats         types.Bool   `tfsdk:"repeats"`
+	TokenMinutes    types.Int64  `tfsdk:"token_minutes"`
 }
 
 func (r *trustResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -162,7 +163,11 @@ func (r *trustResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 						Description: "A session's hard end after its proof, in hours: 24 unless set.",
 					},
 					"unsigned_uploads": schema.BoolAttribute{Optional: true, Description: "A streamed upload no digest binds may go through a credential that takes one."},
-					"repeats":          schema.BoolAttribute{Optional: true, Description: "A `custom` issuer hands out the same token until it expires: none is spent, each lives an hour at most, and the session ends at its exp. Never beside key_audience."},
+					"repeats":          schema.BoolAttribute{Optional: true, Description: "A `custom` issuer hands out the same token until it expires: none is spent, each lives token_minutes at most, and the session ends at its exp. Never beside key_audience."},
+					"token_minutes": schema.Int64Attribute{
+						Optional: true, Validators: []validator.Int64{int64validator.Between(1, 1440)},
+						Description: "How long a repeating token may live, from its iat to its exp, in minutes: 60 unless set, a day at most, and only beside repeats. A copy of one signs in until its exp, so this is how long a copied token stays useful.",
+					},
 				},
 			},
 		},
@@ -206,6 +211,7 @@ func (r *trustResource) ValidateConfig(ctx context.Context, req resource.Validat
 		}
 	}
 	if p := config.Policy; p != nil {
+		lonelyMinutes(*p, &resp.Diagnostics)
 		if slices.Contains(keyNaming, profile) && !p.KeyAudience.IsUnknown() && !p.KeyAudience.IsNull() && !p.KeyAudience.ValueBool() {
 			resp.Diagnostics.AddAttributeError(path.Root("policy").AtName("key_audience"), "A "+profile+" token names the session's key",
 				fmt.Sprintf("%s lets its caller choose a token's audience, so coffre requires it to name the session's key: a copied token then works for no other key. Leave key_audience out.", profile))
@@ -223,6 +229,16 @@ func (r *trustResource) ValidateConfig(ctx context.Context, req resource.Validat
 			}
 		}
 	}
+}
+
+// lonelyMinutes refuses token_minutes on a binding that does not say repeats, once both are known:
+// a spent token's lifetime is its issuer's, so coffre takes the field beside repeats alone.
+func lonelyMinutes(p policyModel, diags *diag.Diagnostics) {
+	if p.TokenMinutes.IsNull() || p.TokenMinutes.IsUnknown() || p.Repeats.IsUnknown() || p.Repeats.ValueBool() {
+		return
+	}
+	diags.AddAttributeError(path.Root("policy").AtName("token_minutes"), "token_minutes needs repeats",
+		"Only a binding whose tokens repeat says how long they may live: a spent token is taken once, an hour after its iat at most. Set repeats = true, or leave token_minutes out.")
 }
 
 // cidr is a block as coffre writes it: RFC 5952's spelling, no bit set past its length.
@@ -248,7 +264,7 @@ type policyShape struct {
 	Audience                      string
 	KeyAudience, Unsigned, Repeat bool
 	Sources                       []string
-	SessionHours                  int64
+	SessionHours, TokenMinutes    int64
 }
 
 func (s *shape) normal() *shape {
@@ -284,6 +300,9 @@ func (s *shape) normal() *shape {
 		}
 		if s.Policy.SessionHours == 24 {
 			s.Policy.SessionHours = 0
+		}
+		if s.Policy.TokenMinutes == 60 {
+			s.Policy.TokenMinutes = 0
 		}
 	}
 	return s
@@ -322,11 +341,13 @@ func shapeOf(ctx context.Context, m trustModel, diags *diag.Diagnostics) (*shape
 		Events: setStrings(ctx, m.Events, &read), Scope: stringMap(ctx, m.Scope, &read),
 	}
 	if p := m.Policy; p != nil {
-		if !known(ctx, p.Audience, p.KeyAudience, p.Sources, p.SessionHours, p.UnsignedUploads, p.Repeats) {
+		if !known(ctx, p.Audience, p.KeyAudience, p.Sources, p.SessionHours, p.UnsignedUploads, p.Repeats, p.TokenMinutes) {
 			return nil, false
 		}
+		// Checked before normal() drops a 60, coffre's default, which coffre would refuse here too.
+		lonelyMinutes(*p, &read)
 		s.Policy = &policyShape{Audience: p.Audience.ValueString(), KeyAudience: p.KeyAudience.ValueBool(), Sources: setStrings(ctx, p.Sources, &read),
-			SessionHours: p.SessionHours.ValueInt64(), Unsigned: p.UnsignedUploads.ValueBool(), Repeat: p.Repeats.ValueBool()}
+			SessionHours: p.SessionHours.ValueInt64(), Unsigned: p.UnsignedUploads.ValueBool(), Repeat: p.Repeats.ValueBool(), TokenMinutes: p.TokenMinutes.ValueInt64()}
 	}
 	if read.HasError() {
 		diags.Append(read...)
@@ -368,6 +389,7 @@ func listedShape(b coffre.Binding) *shape {
 		read("sessionHours", &p.SessionHours)
 		read("unsignedUploads", &p.Unsigned)
 		read("repeats", &p.Repeat)
+		read("tokenMinutes", &p.TokenMinutes)
 		s.Policy = p
 	}
 	return s.normal()
@@ -413,7 +435,7 @@ func (s *shape) model(m *trustModel) {
 	}
 	m.Policy = nil
 	if p := s.Policy; p != nil {
-		m.Policy = &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: set(p.Sources), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: types.BoolNull()}
+		m.Policy = &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: set(p.Sources), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: types.BoolNull(), TokenMinutes: types.Int64Null()}
 		if p.Audience != "" {
 			m.Policy.Audience = types.StringValue(p.Audience)
 		}
@@ -429,9 +451,12 @@ func (s *shape) model(m *trustModel) {
 		if p.Repeat {
 			m.Policy.Repeats = types.BoolValue(true)
 		}
+		if p.TokenMinutes != 0 {
+			m.Policy.TokenMinutes = types.Int64Value(p.TokenMinutes)
+		}
 		// A workload platform's binding with coffre's defaults is written with no policy at all.
 		q := m.Policy
-		if !slices.Contains(bearerProfiles, s.Profile) && q.Audience.IsNull() && q.KeyAudience.IsNull() && q.Sources.IsNull() && q.SessionHours.IsNull() && q.UnsignedUploads.IsNull() && q.Repeats.IsNull() {
+		if !slices.Contains(bearerProfiles, s.Profile) && q.Audience.IsNull() && q.KeyAudience.IsNull() && q.Sources.IsNull() && q.SessionHours.IsNull() && q.UnsignedUploads.IsNull() && q.Repeats.IsNull() && q.TokenMinutes.IsNull() {
 			m.Policy = nil
 		}
 	}
@@ -479,6 +504,9 @@ func (s *shape) binding(replaces ...string) coffre.NewBinding {
 		}
 		if p.Repeat {
 			policy["repeats"] = true
+		}
+		if p.TokenMinutes != 0 {
+			policy["tokenMinutes"] = p.TokenMinutes
 		}
 		made.Policy = &policy
 	}

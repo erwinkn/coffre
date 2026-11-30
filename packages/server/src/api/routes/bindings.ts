@@ -306,7 +306,7 @@ export async function bind(ctx: ApiContext, raw: string, input: z.output<typeof 
     if (!isBearerProfile(checked.profile) || input.policy !== undefined || workloads.useOnly) {
       const { reads, ...rest } = input.policy ?? {};
       if (reads !== undefined && workloads.noReads) throw refusal('no_reads');
-      const rules = checkPolicy(checked.profile, rest, { service: member });
+      const rules = checkPolicy(checked.profile, rest, { service: member, uploaded });
       PROFILE_RULES[checked.profile]?.binding(checked, rules);
     }
   } catch (error) {

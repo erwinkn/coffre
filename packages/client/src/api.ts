@@ -351,6 +351,7 @@ export type Api = {
           onContention?: "alert";
           unsignedUploads?: true;
           repeats?: true;
+          tokenMinutes?: number;
           reads?: {
             [key: string]: "*" | string[];
           };
@@ -422,6 +423,7 @@ export type Api = {
         onContention?: "alert";
         unsignedUploads?: true;
         repeats?: true;
+        tokenMinutes?: number;
         reads?: {
           [key: string]: "*" | string[];
         };
@@ -1814,6 +1816,7 @@ export type BindingPlan = {
     onContention?: "alert";
     unsignedUploads?: true;
     repeats?: true;
+    tokenMinutes?: number;
     reads?: {
       [key: string]: "*" | string[];
     };
@@ -1856,6 +1859,7 @@ export type BindingView = {
     onContention?: "alert";
     unsignedUploads?: true;
     repeats?: true;
+    tokenMinutes?: number;
     reads?: {
       [key: string]: "*" | string[];
     };

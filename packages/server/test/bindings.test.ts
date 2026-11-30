@@ -24,6 +24,8 @@ import { openApp } from './app-fixture.ts';
 const KUBE = 'https://kubernetes.acme.example';
 const KEYS = `${KUBE}/openid/v1/jwks`;
 const POD = { sub: 'system:serviceaccount:ci:runner' };
+/** A key set a binding carries, uploaded with it. */
+const CARRIED_KEYS = { keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'ES256', use: 'sig' }] };
 
 /** What the issuers publish, by URL; every URL the app fetched, in order. */
 const published = new Map<string, unknown>();
@@ -199,6 +201,10 @@ test('a binding matches a sub by its prefix only at a segment\'s end, said befor
     ['a prefix and something else', { claims: { sub: { prefix: 'org/', exact: 'x' } } }, /a string, or a prefix/],
     ['a prefix on a platform\'s profile', { profile: 'gcp', issuer: null, claims: { sub: { prefix: 'org/' } } }, /only a custom binding/],
     ['repeats beside a key-naming audience', { claims: POD, policy: { repeats: true, keyAudience: true } }, /never spent already/],
+    ['a token lifetime on tokens that are spent', { claims: POD, policy: { tokenMinutes: 120 } }, /tokenMinutes is for a binding whose tokens repeat/],
+    ['a token lifetime past a day', { claims: POD, policy: { repeats: true, tokenMinutes: 1441 } }, /tokenMinutes is a whole number from 1 to 1440/],
+    ['a token lifetime of none', { claims: POD, policy: { repeats: true, tokenMinutes: 0 } }, /tokenMinutes is a whole number from 1 to 1440/],
+    ['a token lifetime past the hour under keys the binding carries', { claims: POD, jwks: CARRIED_KEYS, policy: { repeats: true, tokenMinutes: 61 } }, /60 at most under keys a binding carries/],
   ] as const;
   for (const [what, body, said] of loose) {
     const [[status, answer], calls, statements] = await bind('ada-cli', body);
@@ -206,11 +212,11 @@ test('a binding matches a sub by its prefix only at a segment\'s end, said befor
     assert.match(String(answer.message), said, what);
   }
   const claims = { sub: { prefix: 'org/acme/project/ci/' }, project: 'prj_42' };
-  const [[status, body]] = await bind('ada-cli', { claims, policy: { repeats: true }, scope: { 'market/dev': 'developer' } });
+  const [[status, body]] = await bind('ada-cli', { claims, policy: { repeats: true, tokenMinutes: 120 }, scope: { 'market/dev': 'developer' } });
   assert.equal(status, 200, JSON.stringify(body));
   const [[, shown]] = await list('ada-cli');
   const [only] = (shown as { bindings: View[] }).bindings;
-  assert.deepEqual([only!.claims, only!.policy], [claims, { repeats: true }]);
+  assert.deepEqual([only!.claims, only!.policy], [claims, { repeats: true, tokenMinutes: 120 }]);
 });
 
 test("a preview (`?dryRun=1`) is the binding weighed and not made, as it would be made: whoever may bind, then its issuer asked, then one weigh; nothing written", async () => {

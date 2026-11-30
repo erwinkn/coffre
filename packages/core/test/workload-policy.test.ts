@@ -87,6 +87,25 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
   for (const profile of ['github', 'gitlab', 'kubernetes', 'gcp', 'fly', 'vercel', 'aws', 'enrollment', 'cloudflare'] as const) {
     assert.throws(() => checkPolicy(profile, { repeats: true, ...(profile === 'enrollment' ? { replicas: 1 } : {}) }, { service: SERVICE }), /not repeats/, profile);
   }
+  // A repeating token's lifetime, in whole minutes up to a day: 60 unless said, and said only where tokens repeat.
+  assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 120 }, { service: SERVICE })), '{"repeats":true,"tokenMinutes":120}');
+  assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 60 }, { service: SERVICE })), '{"repeats":true}');
+  assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 1440 }, { service: SERVICE })), '{"repeats":true,"tokenMinutes":1440}');
+  assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 15 }, { service: SERVICE })), '{"repeats":true,"tokenMinutes":15}');
+  for (const minutes of [0, -60, 1441, 90.5, '120', null, true]) {
+    assert.throws(() => checkPolicy('custom', { repeats: true, tokenMinutes: minutes }, { service: SERVICE }), /tokenMinutes is a whole number from 1 to 1440/, String(minutes));
+  }
+  for (const without of [{}, { repeats: false }, { keyAudience: true }]) {
+    assert.throws(() => checkPolicy('custom', { ...without, tokenMinutes: 120 }, { service: SERVICE }), /tokenMinutes is for a binding whose tokens repeat/, JSON.stringify(without));
+    assert.throws(() => checkPolicy('custom', { ...without, tokenMinutes: 60 }, { service: SERVICE }), /tokenMinutes is for a binding whose tokens repeat/, JSON.stringify(without));
+  }
+  // Under keys the binding carries, every token lives an hour at most: a longer lifetime would say what is never so.
+  assert.throws(() => checkPolicy('custom', { repeats: true, tokenMinutes: 61 }, { service: SERVICE, uploaded: true }), /60 at most under keys a binding carries/);
+  assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 30 }, { service: SERVICE, uploaded: true })), '{"repeats":true,"tokenMinutes":30}');
+  for (const profile of ['github', 'gitlab', 'kubernetes', 'gcp', 'azure', 'fly', 'vercel', 'aws', 'enrollment', 'cloudflare'] as const) {
+    const more = profile === 'enrollment' ? { replicas: 1 } : profile === 'azure' ? { audience: 'api://coffre-acme' } : {};
+    assert.throws(() => checkPolicy(profile, { tokenMinutes: 120, ...more }, { service: SERVICE }), /not tokenMinutes/, profile);
+  }
   assert.equal(policyText(checkPolicy('azure', { audience: 'api://coffre-acme', reads: { [ENV]: { keys: '*' } } }, { service: SERVICE })), `{"audience":"api://coffre-acme","reads":{"${ENV}":{"keys":"*"}}}`);
   // A place listing nothing reads nothing, and is left out.
   assert.equal(policyText(checkPolicy('aws', { reads: { [ENV]: { keys: [] } }, sources: [] }, { service: SERVICE })), '{}');

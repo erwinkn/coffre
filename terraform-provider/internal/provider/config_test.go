@@ -111,19 +111,33 @@ func TestBindingShapes(t *testing.T) {
 		Service: types.StringValue("token:capy"), Profile: types.StringValue("custom"), Issuer: types.StringValue("https://cloud.capy.example"),
 		Claims: strmap(map[string]string{"project": "2"}), Events: types.SetNull(types.StringType), ClaimPrefixes: strmap(map[string]string{"sub": "org/1/project/2/"}),
 		Scope: strmap(map[string]string{"billing/prod": "viewer"}), Label: types.StringValue("capy"),
-		Policy: &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: types.SetNull(types.StringType), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: types.BoolValue(true)},
+		Policy: &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: types.SetNull(types.StringType), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: types.BoolValue(true), TokenMinutes: types.Int64Value(120)},
 	}
 	listedCapy := coffre.Binding{
 		ID: "b2", Profile: "custom", Issuer: "https://cloud.capy.example", Label: ptr("capy"), Scope: map[string]string{"billing/prod": "viewer"},
 		Claims: map[string]json.RawMessage{"project": raw(t, "2"), "sub": raw(t, map[string]string{"prefix": "org/1/project/2/"})},
-		Policy: map[string]json.RawMessage{"repeats": raw(t, true)},
+		Policy: map[string]json.RawMessage{"repeats": raw(t, true), "tokenMinutes": raw(t, 120)},
 	}
 	asked, _ = shapeOf(ctx, capy, &diag.Diagnostics{})
 	if !reflect.DeepEqual(asked, listedShape(listedCapy)) {
 		t.Fatalf("configured %+v, listed %+v", asked, listedShape(listedCapy))
 	}
-	if sent := asked.binding(); !reflect.DeepEqual(sent.Claims["sub"], map[string]string{"prefix": "org/1/project/2/"}) || sent.Policy == nil || (*sent.Policy)["repeats"] != true {
+	if sent := asked.binding(); !reflect.DeepEqual(sent.Claims["sub"], map[string]string{"prefix": "org/1/project/2/"}) || sent.Policy == nil || (*sent.Policy)["repeats"] != true || (*sent.Policy)["tokenMinutes"] != int64(120) {
 		t.Errorf("sent %+v", sent)
+	}
+	// Read back into the model, it is the lifetime configured; at coffre's default, 60, it is left out, as coffre lists it.
+	var read trustModel
+	listedShape(listedCapy).model(&read)
+	if read.Policy == nil || read.Policy.TokenMinutes.ValueInt64() != 120 {
+		t.Errorf("read back %+v", read.Policy)
+	}
+	hour := capy
+	hourPolicy := *capy.Policy
+	hourPolicy.TokenMinutes = types.Int64Value(60)
+	hour.Policy = &hourPolicy
+	listedCapy.Policy = map[string]json.RawMessage{"repeats": raw(t, true)}
+	if asked, _ := shapeOf(ctx, hour, &diag.Diagnostics{}); !reflect.DeepEqual(asked, listedShape(listedCapy)) {
+		t.Fatalf("token_minutes = 60 configured %+v, listed with none %+v", asked, listedShape(listedCapy))
 	}
 
 	// Changed in coffre: the listing differs, and the model takes what coffre holds.
@@ -194,6 +208,35 @@ func TestBindingUnknowns(t *testing.T) {
 		if _, ok := shapeOf(ctx, m, &diag.Diagnostics{}); ok {
 			t.Errorf("%s: an unknown element read as known", name)
 		}
+	}
+}
+
+// token_minutes without repeats is refused, a 60 too, before normal() would drop it as coffre's
+// default and ask for a binding that spends its tokens; unknown, it waits for apply.
+func TestTokenMinutesNeedsRepeats(t *testing.T) {
+	ctx := context.Background()
+	model := func(repeats types.Bool, minutes int64) trustModel {
+		return trustModel{
+			Service: types.StringValue("token:deploy"), Profile: types.StringValue("custom"), Issuer: types.StringValue("https://api.capy.ai/oidc/orgs/org_7Q"),
+			Claims: strmap(map[string]string{"project": "prj_42"}), Events: types.SetNull(types.StringType),
+			ClaimPrefixes: types.MapNull(types.StringType), Scope: types.MapNull(types.StringType), Label: types.StringNull(),
+			Policy: &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: types.SetNull(types.StringType), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: repeats, TokenMinutes: types.Int64Value(minutes)},
+		}
+	}
+	for _, repeats := range []types.Bool{types.BoolNull(), types.BoolValue(false)} {
+		for _, minutes := range []int64{60, 120} {
+			var diags diag.Diagnostics
+			if asked, ok := shapeOf(ctx, model(repeats, minutes), &diags); ok || asked != nil || !diags.HasError() {
+				t.Errorf("token_minutes = %d beside repeats %v read as %+v, %v, with %v", minutes, repeats, asked, ok, diags)
+			}
+		}
+	}
+	var diags diag.Diagnostics
+	if _, ok := shapeOf(ctx, model(types.BoolUnknown(), 60), &diags); ok || diags.HasError() {
+		t.Errorf("an unknown repeats read as known, or refused: %v", diags)
+	}
+	if asked, ok := shapeOf(ctx, model(types.BoolValue(true), 60), &diags); !ok || diags.HasError() || asked.Policy.TokenMinutes != 0 || !asked.Policy.Repeat {
+		t.Errorf("repeats with token_minutes = 60 read as %+v, %v, with %v", asked, ok, diags)
 	}
 }
 

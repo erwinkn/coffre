@@ -1853,7 +1853,7 @@ async function trust(args: string[]): Promise<void> {
   }
   // A repository or project the lookup cannot see comes back here, for bindingFrom to say how to give its IDs.
   const lookup = client(target(), undefined, [400, 404]);
-  const binding = await bindingFrom(flags, (input) => lookup.bindings.lookup(input), { service: member }).catch((error: unknown) =>
+  const binding = await bindingFrom(flags, (input) => lookup.bindings.lookup(input), { service: member, uploaded: jwks !== undefined }).catch((error: unknown) =>
     fail(error instanceof Error ? error.message : String(error)),
   );
   const scope = (() => {
