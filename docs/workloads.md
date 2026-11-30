@@ -917,7 +917,8 @@ an earlier exposure still works. By kind of credential:
   to every replica and restart for up to 24 hours, so coffre cannot spend it
   once. A leaked one works with any key until it expires. A NAT gateway's
   dedicated addresses in `sources` close that. A `custom` binding with
-  `--repeats` takes its issuer's tokens the same way, for an hour at most
+  `--repeats` takes its issuer's tokens the same way, for as long as its
+  `--token-minutes` says, an hour unless set
   ([above](#capy-and-any-issuer-whose-sub-names-each-run)). Vercel's function token
   repeats too. `vercel()` exchanges it for one that names the key, so a
   token copied on its way to coffre is useless to another key, but a leaked

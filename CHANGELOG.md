@@ -23,7 +23,10 @@
   takes its tokens for the hour, a longer window than it says, so freeze
   or revoke it before rolling back if its own must hold. Upgraded again,
   each binding takes its own minutes. A release before 0.16.11 knows no
-  `repeats` at all, and spends each token of such a binding once.
+  `repeats` and no prefix: a binding of exact claims alone spends each
+  token once there, so a sandbox's second run is refused `replayed`, and
+  one with a `--claim-prefix`, as Capy's, fails its sign-ins as a fault
+  (0.16.11's notes).
 
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's

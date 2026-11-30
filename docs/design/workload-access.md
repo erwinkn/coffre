@@ -282,12 +282,13 @@ Cache-Control: no-store
     hour at most, whatever its binding says, so `checkPolicy` refuses a
     longer one where the keys are uploaded. A binding that `--replace-keys`
     later moves onto uploaded keys keeps its field, and the hour still holds.
-  - **Its own field, not `repeats: <minutes>`:** a release that does not
-    know the field reads a binding that has it as one that repeats for an
-    hour, so a rollback to 0.16.11 refuses the longer tokens, and takes a
-    shorter binding's for the hour: one whose shorter window must hold is
-    frozen first. `repeats` holding a number would read as no repeats
-    there, and spend every token.
+  - **Its own field, not `repeats: <minutes>`:** 0.16.11, which knows
+    `repeats` but not the field, reads a binding that has it as one that
+    repeats for an hour, so a rollback to it refuses the longer tokens, and
+    takes a shorter binding's for the hour: one whose shorter window must
+    hold is frozen first. `repeats` holding a number would read as no
+    repeats there, and spend every token. Earlier releases know neither:
+    see the changelog's rollback note.
   - **Before a binding is chosen,** the app's check and the vault's take a
     token as old as any binding that takes it allows (`loosestAge`); the
     binding that matches then holds it to its own, so a repeating binding
