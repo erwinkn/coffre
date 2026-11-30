@@ -1,6 +1,17 @@
 import { CoffreError, type BindingPlan, type BindingView } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
-import { claimValues, fullRef, githubReusable, githubWorkflow, gitlabProject, shownClaim, type BearerProfile, type BindingClaims } from '@coffre/core/workloads';
+import {
+  BindingInvalid,
+  claimPrefix,
+  claimValues,
+  fullRef,
+  githubReusable,
+  githubWorkflow,
+  gitlabProject,
+  shownClaim,
+  type BearerProfile,
+  type BindingClaims,
+} from '@coffre/core/workloads';
 
 /**
  * Trust bindings as the pages show and make them. A binding is its claims;
@@ -67,6 +78,7 @@ export function planned(choice: ScopeChoice, plan: Pick<BindingPlan, 'scope'>): 
 
 export type Platform = 'github' | 'gitlab' | 'other';
 export type RefKind = 'branch' | 'tag';
+export type SubMatch = 'exact' | 'prefix';
 
 export const EMPTY_FORM = {
   platform: 'github' as Platform,
@@ -96,7 +108,11 @@ export const EMPTY_FORM = {
   // Any other issuer
   issuer: '',
   sub: '',
+  // The sub exactly, or every sub under a prefix of whole segments: Capy's, which names each thread.
+  subMatch: 'exact' as SubMatch,
   extra: '',
+  // The issuer hands out the same token again until it expires: never spent, for a key-bound session.
+  repeats: false,
   // Its keys, a JWKS pasted, for an issuer coffre cannot fetch them from; empty, they are fetched.
   jwks: '',
 };
@@ -198,7 +214,7 @@ export function lookupFailure(name: string, failure: unknown): GitHubLookup {
 export function bindingOf(
   form: Form,
   found: GitHubIds | null = null,
-): { profile: BearerProfile; issuer: string | null; claims: BindingClaims; jwks?: KeySet } {
+): { profile: BearerProfile; issuer: string | null; claims: BindingClaims; jwks?: KeySet; policy?: { repeats: true } } {
   const needed = (value: string, what: string) => {
     if (value.trim() === '') throw new Error(`${what} is needed`);
     return value.trim();
@@ -256,14 +272,34 @@ export function bindingOf(
       issuer: form.gitlabUrl.trim() === '' ? null : form.gitlabUrl.trim(),
     };
   }
-  const claims: BindingClaims = { sub: needed(form.sub, 'The subject') };
+  const sub = needed(form.sub, 'The subject');
+  const claims: BindingClaims = { sub: form.subMatch === 'prefix' ? subPrefix(sub) : sub };
   for (const line of form.extra.split('\n').map((each) => each.trim()).filter((each) => each !== '')) {
     const at = line.indexOf('=');
     if (at <= 0) throw new Error(`"${line}" is not <claim>=<value>`);
-    claims[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+    const name = line.slice(0, at).trim();
+    if (Object.hasOwn(claims, name)) throw new Error(`${name} is named twice: a claim matches one value${name === 'sub' ? ', the subject above' : ''}`);
+    claims[name] = line.slice(at + 1).trim();
   }
   const jwks = keySetOf(form.jwks);
-  return { profile: 'custom', issuer: needed(form.issuer, 'The issuer'), claims, ...(jwks === undefined ? {} : { jwks }) };
+  return {
+    profile: 'custom',
+    issuer: needed(form.issuer, 'The issuer'),
+    claims,
+    ...(jwks === undefined ? {} : { jwks }),
+    // A policy makes it a key-bound session's binding, the only kind that repeats (`--workload --repeats`).
+    ...(form.repeats ? { policy: { repeats: true as const } } : {}),
+  };
+}
+
+/** The sub's prefix, by core's rule, which the server holds it to: one that stops inside a segment is told the spelling that works. */
+function subPrefix(prefix: string): { prefix: string } {
+  try {
+    return claimPrefix('sub', prefix);
+  } catch (problem) {
+    if (problem instanceof BindingInvalid) throw new Error(`The subject's ${problem.message.replace(/^claim sub's /, '')}`);
+    throw problem;
+  }
 }
 
 /** A JWKS, as the API takes it: each key the server checks. */
@@ -281,6 +317,24 @@ export function keySetOf(text: string): KeySet | undefined {
   const keys = (value as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(keys)) throw new Error('The keys are a key set, { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it');
   return { keys: keys as Record<string, unknown>[] };
+}
+
+/** What a repeating binding does with its issuer's tokens, and what a copy of one can do (docs/workloads.md). */
+export const REPEATS = 'Never spent: a copy of one signs in again, for any key, until it expires, an hour at most.';
+
+/**
+ * A binding's rows, as its Claims table shows them: the issuer, every claim
+ * in full, a prefix as one (`starts with org/1/project/2/`), its keys, and
+ * whether its tokens repeat. `claim` marks a claim's name, `words` a value
+ * that is a sentence, not one to copy.
+ */
+export function claimRows(binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>): { name: string; value: string; claim?: true; words?: true }[] {
+  return [
+    { name: 'iss', value: binding.issuer },
+    ...Object.entries(binding.claims).map(([name, value]) => ({ name, value: shownClaim(value), claim: true as const })),
+    { name: 'keys', value: keysOf(binding) },
+    ...(binding.policy?.repeats === true ? [{ name: 'tokens', value: REPEATS, words: true as const }] : []),
+  ];
 }
 
 /** Where a binding's keys come from, in a line: the URL coffre fetches, or the keys uploaded with it, by `kid` or thumbprint. */

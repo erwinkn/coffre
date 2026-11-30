@@ -1,15 +1,15 @@
 import type { BindingPlan, BindingView, CoffreClient, KeysPlan } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
-import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES, shownClaim } from '@coffre/core/workloads';
+import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES } from '@coffre/core/workloads';
 import { useQuery } from '@tanstack/react-query';
 import { Fragment, useEffect, useState } from 'react';
 import {
   askedScope,
   bindingOf,
+  claimRows,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
-  keysOf,
   listedIds,
   listingGap,
   planned,
@@ -20,6 +20,7 @@ import {
   type KeySet,
   type RefKind,
   type ScopeChoice,
+  type SubMatch,
 } from '../lib/bindings';
 import { removeBinding } from '../lib/changes';
 import { memberRef, statusOf, useCoffre } from '../lib/coffre';
@@ -77,7 +78,14 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
                           <span className="cell-account">
                             {binding.profile.startsWith('github') ? <GitHub size={15} /> : <Link size={15} />}
                             <span className="cell-stack">
-                              <span>{binding.label ?? title}</span>
+                              <span>
+                                {binding.label ?? title}
+                                {binding.policy?.repeats === true && (
+                                  <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>
+                                    repeating tokens
+                                  </span>
+                                )}
+                              </span>
                               <small>{binding.label === null ? detail : `${title} · ${detail}`}</small>
                               <details className="claims">
                                 <summary>Claims</summary>
@@ -146,24 +154,16 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
   );
 }
 
-function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims'> }) {
+function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
   return (
     <table className="claims-table">
       <tbody>
-        <tr>
-          <th>iss</th>
-          <td className="mono">{binding.issuer}</td>
-        </tr>
-        {Object.entries(binding.claims).map(([name, value]) => (
-          <tr key={name}>
-            <th className="mono">{name}</th>
-            <td className="mono">{shownClaim(value)}</td>
+        {claimRows(binding).map((row) => (
+          <tr key={row.name}>
+            <th className={row.claim ? 'mono' : undefined}>{row.name}</th>
+            <td className={row.words ? undefined : 'mono'}>{row.value}</td>
           </tr>
         ))}
-        <tr>
-          <th>keys</th>
-          <td className="mono">{keysOf(binding)}</td>
-        </tr>
       </tbody>
     </table>
   );
@@ -647,7 +647,31 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                   placeholder: 'https://accounts.google.com',
                   hint: form.jwks.trim() === '' ? undefined : 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.',
                 })}
-                {field('Subject (sub)', 'sub', { mono: true, hint: "You vouch for what this issuer's subject means: a Google service account's unique ID, say." })}
+                <div className="form-row">
+                  <label className="field" style={{ flex: '0 0 9rem' }}>
+                    <span className="label">Match</span>
+                    <select className="select" value={form.subMatch} onChange={(event) => set({ subMatch: event.target.value as SubMatch })}>
+                      <option value="exact">Is exactly</option>
+                      <option value="prefix">Starts with</option>
+                    </select>
+                  </label>
+                  {field(form.subMatch === 'exact' ? 'Subject (sub)' : 'Subject (sub) prefix', 'sub', {
+                    mono: true,
+                    placeholder: form.subMatch === 'exact' ? undefined : 'org/<org>/project/<project>/',
+                  })}
+                </div>
+                <p className="hint">
+                  {form.subMatch === 'exact' ? (
+                    "You vouch for what this issuer's subject means: a Google service account's unique ID, say."
+                  ) : (
+                    <>
+                      Whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID: Capy names each thread{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/thread/&lt;thread&gt;</span>, and{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes every thread of that project. Pin the rest
+                      with other claims.
+                    </>
+                  )}
+                </p>
                 <label className="field">
                   <span className="label">Other claims, one <span className="mono">name=value</span> a line</span>
                   <textarea
@@ -675,6 +699,14 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                     <span className="mono">kubectl get --raw /openid/v1/jwks</span>
                   </span>
                 </label>
+                <label className="check">
+                  <input type="checkbox" checked={form.repeats} onChange={(event) => set({ repeats: event.target.checked })} />
+                  The issuer hands out the same token again until it expires
+                </label>
+                <p className="hint">
+                  A copied token then signs in again, for any key, until it expires, an hour at most. Its sessions are key-bound, for{' '}
+                  <span className="mono">coffre run --proof oidc:&lt;file&gt;</span>, and each ends at the token's <span className="mono">exp</span>.
+                </p>
               </>
             )}
 
@@ -701,8 +733,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
         ) : (
           <div className="form">
             <p>
-              Runs whose ID token matches these claims sign in as <span className="mono">service:{serviceId}</span> and reach{' '}
-              {credentialScopeInWords(plan.scope)}, as long as the account holds it.
+              {plan.policy === null ? 'Runs' : 'Workloads'} whose ID token matches these claims sign in as <span className="mono">service:{serviceId}</span>
+              {plan.policy === null ? '' : ', for key-bound sessions,'} and reach {credentialScopeInWords(plan.scope)}, as long as the account holds it.
             </p>
             <Claims binding={plan} />
             <Exposure events={claimValues(plan.claims.event_name)} />

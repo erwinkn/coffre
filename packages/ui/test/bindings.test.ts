@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CoffreError } from '@coffre/client';
-import { checkBinding } from '@coffre/core/workloads';
+import { checkBinding, checkPolicy } from '@coffre/core/workloads';
 
 import {
   answered,
   askedScope,
   bindingOf,
+  claimRows,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
@@ -19,6 +20,7 @@ import {
   lookupOf,
   planned,
   reached,
+  REPEATS,
   summary,
   type Form,
   type GitHubIds,
@@ -157,6 +159,55 @@ test('the GitLab form names the namespace and the project, and the other issuer 
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, sub: 'x', jwks: '{ keys' })), /not JSON/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, sub: 'x', jwks: '{"kty":"RSA"}' })), /a key set/);
   assert.equal(keySetOf('  '), undefined);
+});
+
+const CAPY = 'https://api.capy.ai/oidc/orgs/org_7Q';
+
+test("the other issuer's subject matches exactly, or by a prefix of whole segments, which one that stops inside a segment is told", () => {
+  const prefix = bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42/', subMatch: 'prefix', extra: 'project=prj_42' }));
+  assert.deepEqual(prefix, { profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } });
+  checkBinding(prefix);
+  // Without its last "/", it would take prj_423's threads too: the field says the spelling that works.
+  assert.throws(
+    () => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42', subMatch: 'prefix' })),
+    (error: Error) => error.message === 'The subject\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
+  );
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org//project/', subMatch: 'prefix' })), /^Error: The subject's prefix is whole segments/);
+  // Exact, the same text is the sub itself.
+  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42' })).claims, { sub: 'org/org_7Q/project/prj_42' });
+  // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/', subMatch: 'prefix', extra: 'sub=x' })), /sub is named twice: a claim matches one value, the subject above/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'x', extra: 'hd=a\nhd=b' })), /hd is named twice/);
+});
+
+test("repeats makes the other issuer's binding a key-bound session's, never spent; GitHub's and GitLab's forms never send it, and their profiles refuse it", () => {
+  const capy = bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42/', subMatch: 'prefix', extra: 'project=prj_42', repeats: true }));
+  // What `coffre trust --issuer … --workload --claim-prefix sub=… --claim project=… --repeats` sends.
+  assert.deepEqual(capy.policy, { repeats: true });
+  assert.deepEqual(checkPolicy(capy.profile, capy.policy, { service: 'token:capy-agent' }), { repeats: true });
+  assert.equal('policy' in bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'x' })), false);
+
+  // Ticked under Other issuer, then GitHub or GitLab chosen: the checkbox is gone, and so is what it said.
+  const github = bindingOf(form({ repository: 'acme/api', workflow: 'deploy.yml', repeats: true }), API);
+  const gitlab = bindingOf(form({ platform: 'gitlab', projectId: '345', namespaceId: '12', repeats: true }));
+  assert.equal('policy' in github || 'policy' in gitlab, false);
+  for (const profile of ['github', 'gitlab'] as const) {
+    assert.throws(() => checkPolicy(profile, { repeats: true }, { service: 'token:ci' }), new RegExp(`a ${profile} binding's policy holds .*, not repeats`));
+  }
+});
+
+test("a binding's claims table shows a prefix as one, and says what a repeating binding's tokens do", () => {
+  const binding = { issuer: CAPY, jwksUri: `${CAPY}/.well-known/jwks.json`, keys: null, claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } };
+  assert.deepEqual(claimRows({ ...binding, policy: { repeats: true } }), [
+    { name: 'iss', value: CAPY },
+    { name: 'sub', value: 'starts with org/org_7Q/project/prj_42/', claim: true },
+    { name: 'project', value: 'prj_42', claim: true },
+    { name: 'keys', value: `${CAPY}/.well-known/jwks.json` },
+    { name: 'tokens', value: REPEATS, words: true },
+  ]);
+  assert.match(REPEATS, /a copy of one signs in again, for any key, until it expires/);
+  // A bearer binding, or a key-bound one whose tokens are spent, has no such row.
+  for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.name === 'tokens'), false);
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {
