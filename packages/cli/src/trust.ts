@@ -36,6 +36,7 @@ import {
   GOOGLE_ISSUER,
   KEY_NAMING_PROFILES,
   parseCidr,
+  POLICY_DEFAULTS,
   POLICY_FIELDS,
   PROFILE_URNS,
   shownClaim,
@@ -92,6 +93,7 @@ export type TrustFlags = {
   'session-hours'?: string;
   'unsigned-uploads'?: boolean;
   repeats?: boolean;
+  'token-minutes'?: string;
   replicas?: string;
   'minted-by'?: string;
   approve?: boolean;
@@ -142,6 +144,7 @@ export const TRUST_OPTIONS = {
   'session-hours': { type: 'string' },
   'unsigned-uploads': { type: 'boolean' },
   repeats: { type: 'boolean' },
+  'token-minutes': { type: 'string' },
   replicas: { type: 'string' },
   'minted-by': { type: 'string' },
   approve: { type: 'boolean' },
@@ -173,6 +176,7 @@ export type PolicyRequest = {
   onContention?: 'freeze' | 'alert';
   unsignedUploads?: true;
   repeats?: true;
+  tokenMinutes?: number;
 };
 
 /** A binding as the CLI asks for it: a bearer one, with no policy; a workload's, with one. */
@@ -251,7 +255,7 @@ A workload signs in for a key-bound session, by its platform's proof:
                     [--reads <project>/<env>=<KEY>,… | <project>/<env>=*] [--source <cidr> …]
                     [--session-hours 24] [--unsigned-uploads]
          and, for --issuer … --workload, whose issuer hands out the same token until it expires:
-                    [--repeats]
+                    [--repeats [--token-minutes 60]]
          --aws, --kubernetes and --gcp look up the IDs they bind with the aws, kubectl and gcloud you
          are signed in to; --role-id, --uid and a unique ID skip the lookup
          --reads lists the values its sessions may read, which its platform then holds: every other
@@ -261,7 +265,8 @@ A workload signs in for a key-bound session, by its platform's proof:
          --workload makes a CI run's binding one for a key-bound session; without it, --github,
          --gitlab and --issuer make one for /api/auth/oidc's five-minute bearer credential
          --repeats never spends a token, so the same one signs in again, for any key, until its exp:
-         it must live an hour at most, and each session it makes ends at its exp`;
+         it must live --token-minutes at most, iat to exp (60 unless set, 1440 at most), and each
+         session it makes ends at its exp`;
 
 /** A service account as the API names it, `token:api-deploy`, from `api-deploy`, `service:api-deploy` or `token:api-deploy`. */
 export function serviceMember(value: string): string {
@@ -352,6 +357,7 @@ const POLICY_FLAGS = {
   'session-hours': 'sessionHours',
   'unsigned-uploads': 'unsignedUploads',
   repeats: 'repeats',
+  'token-minutes': 'tokenMinutes',
   replicas: 'replicas',
   'minted-by': 'mintedBy',
   approve: 'approve',
@@ -364,12 +370,13 @@ const POLICY_FLAGS = {
  * The binding the flags describe, its IDs looked up where they were not
  * given: one, whatever the events (GitHub) or pipeline sources (GitLab) it
  * names; `push` unless told. A workload's platform, or `--workload`, makes
- * one with a policy, for a key-bound session. Throws a sentence.
+ * one with a policy, for a key-bound session; `uploaded` when its keys are
+ * uploaded with it (`--jwks-file`). Throws a sentence.
  */
 export async function bindingFrom(
   flags: TrustFlags,
   lookup: Lookup,
-  options: { service?: string; platforms?: PlatformLookup } = {},
+  options: { service?: string; platforms?: PlatformLookup; uploaded?: boolean } = {},
 ): Promise<BindingRequest> {
   const platforms = PLATFORMS.filter((name) => flags[name] !== undefined && flags[name] !== false);
   const named = [...platforms, ...(['github', 'gitlab'] as const).filter((name) => flags[name] !== undefined)];
@@ -402,7 +409,7 @@ export async function bindingFrom(
     if (ci !== undefined) throw new Error(`--${ci} says which CI runs a --github or --gitlab binding takes: --${kind} has none`);
     if (pipelines !== undefined && pipelines.length > 0) throw new Error(`--source takes CIDRs, such as 162.220.232.0/24: ${pipelines.join(', ')} is none`);
     const binding = await platformBinding(kind as Platform, flags, options.platforms ?? platformLookup());
-    return checked(binding, { ...binding.policy, ...policy }, options.service);
+    return checked(binding, { ...binding.policy, ...policy }, options.service, options.uploaded === true);
   }
 
   const events = listOf(flags.event);
@@ -420,7 +427,7 @@ export async function bindingFrom(
     : flags.gitlab !== undefined
       ? await gitlab(flags, pipelines !== undefined && pipelines.length > 0 ? pipelines : ['push'], lookup)
       : custom(flags);
-  if (flags.workload === true) return checked(binding, policy ?? {}, options.service);
+  if (flags.workload === true) return checked(binding, policy ?? {}, options.service, options.uploaded === true);
   if (policy !== undefined) {
     const flag = Object.entries(POLICY_FLAGS).find(([, field]) => policy[field] !== undefined)![0];
     throw new Error(`--${flag} is a key-bound session's: add --workload, for a binding that signs in at /api/auth/workload`);
@@ -439,7 +446,7 @@ function policyFrom(flags: TrustFlags, sources: string[] | undefined): PolicyReq
   };
   if (flags.reads !== undefined) policy.reads = readsFrom(flags.reads);
   if (sources !== undefined && sources.length > 0) policy.sources = sources;
-  for (const flag of ['session-hours', 'replicas', 'session-days', 'overlap-minutes'] as const) {
+  for (const flag of ['session-hours', 'replicas', 'session-days', 'overlap-minutes', 'token-minutes'] as const) {
     const value = whole(flag);
     if (value !== undefined) policy[POLICY_FLAGS[flag]] = value;
   }
@@ -482,7 +489,7 @@ export function readsFrom(values: string[]): Record<string, string[] | '*'> {
  * `reads`, which names keys only the server can find, as `checkPolicy`
  * checks it.
  */
-function checked(binding: BindingRequest, policy: PolicyRequest, service: string | undefined): BindingRequest {
+function checked(binding: BindingRequest, policy: PolicyRequest, service: string | undefined, uploaded: boolean): BindingRequest {
   const allowed = POLICY_FIELDS[binding.profile] as readonly string[];
   for (const [flag, field] of Object.entries(POLICY_FLAGS)) {
     if (policy[field] !== undefined && !allowed.includes(field)) {
@@ -491,7 +498,7 @@ function checked(binding: BindingRequest, policy: PolicyRequest, service: string
     }
   }
   try {
-    checkPolicy(binding.profile, { ...policy, reads: undefined }, { service: service ?? '' });
+    checkPolicy(binding.profile, { ...policy, reads: undefined }, { service: service ?? '', uploaded });
   } catch (error) {
     if (error instanceof BindingInvalid) throw new Error(error.message);
     throw error;
@@ -784,14 +791,22 @@ export function describeBinding(binding: Described): string[] {
   // A proof that is no ID token has no issuer to ask, and no keys.
   const urn = (Object.values(PROFILE_URNS) as string[]).includes(binding.issuer);
   const signer = urn ? [] : [`  issuer   ${binding.issuer}`, `  keys     ${keysLine(binding)}`];
-  return [`  profile  ${binding.profile}`, ...signer, ...claims, `  reaches  ${credentialScopeInWords(binding.scope ?? {})}`, ...policyLines(binding.profile, binding.policy ?? null)];
+  return [`  profile  ${binding.profile}`, ...signer, ...claims, `  reaches  ${credentialScopeInWords(binding.scope ?? {})}`, ...policyLines(binding.profile, binding.policy ?? null, { uploaded: binding.keys != null })];
+}
+
+/** A repeating token's lifetime as a person reads it: `an hour`, `2 hours`, `90 minutes`. */
+function tokenLife(minutes: number): string {
+  if (minutes === 60) return 'an hour';
+  return minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
 /**
  * A workload binding's policy, a line for each thing it says, and what
  * each costs: a key listed in `reads` is a value its platform then holds.
+ * Under keys it carries (`uploaded`), a token lives an hour at most, whatever
+ * its `tokenMinutes`, so the line says what holds.
  */
-export function policyLines(profile: string, policy: PolicyView | null): string[] {
+export function policyLines(profile: string, policy: PolicyView | null, { uploaded = false }: { uploaded?: boolean } = {}): string[] {
   if (policy === null) return [];
   const uploads = policy.unsignedUploads === true ? '; streamed uploads no digest binds go through' : '';
   // An enrollment's session lives as long as its code, renewed or dead within 90 s; a Worker's call is no session.
@@ -806,7 +821,12 @@ export function policyLines(profile: string, policy: PolicyView | null): string[
   for (const [i, [place, keys]] of reads.entries()) {
     lines.push(`  ${i === 0 ? 'reads   ' : '        '} ${place}: ${keys === '*' ? 'every key, those made later included' : keys.join(', ')}, exposed if ${profile} is breached`);
   }
-  if (policy.repeats === true) lines.push('  tokens   never spent: one signs in again, for any key, until its exp, an hour at most');
+  if (policy.repeats === true) {
+    const minutes = policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes;
+    const held = uploaded ? Math.min(minutes, POLICY_DEFAULTS.tokenMinutes) : minutes;
+    const said = held < minutes ? `, as its uploaded keys allow (its policy says ${tokenLife(minutes)})` : '';
+    lines.push(`  tokens   never spent: one signs in again, for any key, until its exp, ${tokenLife(held)} after its iat at most${said}`);
+  }
   if (policy.sources !== undefined) lines.push(`  from     ${policy.sources.join(', ')}`);
   if (profile === 'enrollment') {
     const minted = policy.mintedBy === undefined ? 'its managers' : `its managers and ${shownMember(policy.mintedBy)}`;

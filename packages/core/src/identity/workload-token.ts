@@ -28,7 +28,7 @@ export type WorkloadRefusal =
   | 'unknown_key'
   /** Past its `exp`. */
   | 'expired'
-  /** Its `iat` is more than an hour ago, or not yet. */
+  /** Its `iat` is more than an hour ago (or its binding's `tokenMinutes`, where its tokens repeat), or not yet. */
   | 'too_old'
   /** It lives longer than an hour, `exp` − `iat`, where its binding carries its keys. */
   | 'too_long'
@@ -103,15 +103,16 @@ export function decodeWorkloadToken(token: string): DecodedToken {
  * the issuer exactly; `exp`, `nbf` and `iat` within the tolerance, `iat` at
  * most an hour old; and the audience, this instance's public URL alone.
  * With `maxLifetime`, in seconds, a token whose `exp` is further than that
- * from its `iat` is refused too. With `maxAge: null`, its `iat` may be any
- * age, and its own `exp` alone ends it: a token its platform hands out
- * again for hours, a managed identity's (docs/design/workload-access.md,
- * section 4.2). Returns the verified claims.
+ * from its `iat` is refused too. With `maxAge`, in seconds, its `iat` may
+ * be that old (`loosestAge`, for a binding whose tokens repeat); with
+ * `maxAge: null`, any age, and its own `exp` alone ends it: a token its
+ * platform hands out again for hours, a managed identity's
+ * (docs/design/workload-access.md, section 4.2). Returns the verified claims.
  */
 export async function verifyWorkloadToken(
   token: string,
   keys: JSONWebKeySet,
-  expected: { issuer: string; audience: string; now: Date; maxLifetime?: number; maxAge?: null },
+  expected: { issuer: string; audience: string; now: Date; maxLifetime?: number; maxAge?: number | null },
 ): Promise<JWTPayload & DecodedToken['claims']> {
   const options = {
     algorithms: [...WORKLOAD_ALGORITHMS],
@@ -128,7 +129,7 @@ export async function verifyWorkloadToken(
     if (!(error instanceof errors.JWKSMultipleMatchingKeys)) throw refusalOf(error);
     payload = await anyKey(token, error, options);
   }
-  const issued = issuedRefusal(payload.iat!, expected.now.getTime() / 1000, expected.maxAge === null ? Infinity : MAX_TOKEN_AGE_SECONDS);
+  const issued = issuedRefusal(payload.iat!, expected.now.getTime() / 1000, expected.maxAge === null ? Infinity : (expected.maxAge ?? MAX_TOKEN_AGE_SECONDS));
   if (issued !== null) throw issued;
   if (expected.maxLifetime !== undefined && payload.exp! - payload.iat! > expected.maxLifetime) {
     throw new WorkloadTokenRefused('too_long', `the token lives longer than ${expected.maxLifetime / 60} minutes, from its iat to its exp: ask for a shorter one`);

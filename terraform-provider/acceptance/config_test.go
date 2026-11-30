@@ -298,7 +298,7 @@ resource "coffre_trust" "capy" {
   issuer         = %q
   claims         = { project = "2" }
   claim_prefixes = { sub = "org/1/project/2/" }
-  policy         = { repeats = true, session_hours = 4 }
+  policy         = { repeats = true, session_hours = 4, token_minutes = 120 }
 }
 `, name, grants, deployment.Issuer, label, deployment.Issuer)
 		}
@@ -323,6 +323,12 @@ resource "coffre_trust" "capy" {
 		expect(t, status == "active" && len(grants) == 1 && grants["cfg"].Role == "maintainer", "made, %s is %s holding %+v", service, status, grants)
 		bound := bindingsOf(t, service)
 		expect(t, len(bound) == 2, "made, %s has bindings %+v", service, bound)
+		// The repeating binding's own token lifetime, as coffre keeps it.
+		lives := false
+		for _, binding := range bound {
+			lives = lives || (binding.Policy["repeats"] == true && binding.Policy["tokenMinutes"] == float64(120))
+		}
+		expect(t, lives, "made, %s's repeating binding is %+v", service, bound)
 		sealed := fmt.Sprint(w.state("coffre_trust.main")["scope"])
 		expect(t, sealed == "map[cfg:maintainer]", "made with no scope, the state records %s, not what coffre sealed", sealed)
 		changes, out := w.planned()

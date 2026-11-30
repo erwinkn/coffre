@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **A repeating binding says how long its tokens may live.** A `custom`
+  workload binding that says `repeats` takes `tokenMinutes` beside it
+  (`coffre trust … --repeats --token-minutes 70`, the Terraform provider's
+  `policy = { repeats = true, token_minutes = 70 }`): whole minutes, 60
+  when left out, from 1 to 1440. Its token may live that long, `iat` to
+  `exp`, and be taken that long after its `iat`; until now an hour was the
+  fixed limit, which Capy's tokens, exactly 3600 seconds, sit right at. A
+  copy of such a token signs in until its `exp`, so this is the longest a
+  copy stays useful: set it to the issuer's lifetime with a little room
+  (docs/workloads.md recommends 70 for Capy). `coffre trust`, the API and
+  the vault refuse it without `repeats`, past 1440, below 1, or above 60
+  under keys the binding carries (`--jwks-file`), whose tokens live an hour
+  at most. A binding that says none takes what it took, and a spent token
+  keeps its hour. No migration: the field is in the binding's sealed
+  policy. Rolled back to 0.16.11, nothing needs removing: 0.16.11 refuses
+  to make such a binding (400), lists it with the field, and signs in with
+  it as one that repeats for an hour. A binding that says more than 60
+  then refuses `too_old` the tokens past the hour; one that says less
+  takes its tokens for the hour, a longer window than it says, so freeze
+  or revoke it before rolling back if its own must hold. Upgraded again,
+  each binding takes its own minutes. A release before 0.16.11 knows no
+  `repeats` and no prefix: a binding of exact claims alone spends each
+  token once there, so a sandbox's second run is refused `replayed`, and
+  one with a `--claim-prefix`, as Capy's, fails its sign-ins as a fault
+  (0.16.11's notes).
+
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

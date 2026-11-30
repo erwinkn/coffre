@@ -638,7 +638,7 @@ Generic OIDC settings, to the instance's URL, then:
 
 ```sh
 coffre trust capy-agent --issuer https://api.capy.ai/oidc/orgs/org_7Q --workload \
-  --claim-prefix sub=org/org_7Q/project/prj_42/ --claim project=prj_42 --repeats \
+  --claim-prefix sub=org/org_7Q/project/prj_42/ --claim project=prj_42 --repeats --token-minutes 70 \
   --scope market/dev=viewer --apply
 ```
 
@@ -663,14 +663,25 @@ coffre --url https://secrets.acme.example --service capy-agent run --proof "oidc
   second `coffre run` in the sandbox signs in with the token the first one
   used. Without it, that second run is refused `replayed`. In exchange,
   the binding takes such a token only on these terms:
-  - it lives an hour at most, from its `iat` to its `exp`, and is taken
-    at most an hour after its `iat`;
+  - it lives `--token-minutes` at most, from its `iat` to its `exp`, an
+    hour unless set, and is taken no later than that after its `iat`;
   - each session it makes ends at its `exp`;
   - its audience is the instance's URL and its issuer the binding's,
     signed by that issuer's keys, as for every token;
   - only a key-bound session's binding (`--workload`) repeats:
     `/api/auth/oidc`'s bearer credential, which reads values, still spends
     every token.
+- **`--token-minutes <n>`**, beside `--repeats` alone, is how long the
+  binding lets one of its tokens live: whole minutes, 60 unless set, 1440
+  (a day) at most. It bounds the tokens coffre accepts, not those the
+  issuer signs: a copy works until its token's `exp`, so this is the
+  longest window a copy can have. Set it to the issuer's lifetime with a
+  little room. Capy's tokens live exactly 3600 seconds, at the default's
+  edge: should Capy sign them a second longer, every sign-in would be
+  refused `too_old`. With 70, a token up to ten minutes longer still signs
+  in, and a larger change at Capy is refused until you raise it. Under keys
+  the binding carries (`--jwks-file`), 60 is the most it takes: such a
+  token lives an hour at most.
 - **`--proof oidc:<file>`** reads the token from the file before each
   sign-in, so a session's next proof sends the issuer's next token.
   `--proof oidc` still reads one token from standard input.
@@ -678,8 +689,8 @@ coffre --url https://secrets.acme.example --service capy-agent run --proof "oidc
 **What a copy of a repeating token does.** Without `--repeats`, a copy of
 a token signs in only if it reaches coffre before the sandbox's own
 sign-in, and once. With it, a copy, taken from the sandbox's disk or its
-logs, signs in for any key until the token's `exp`, an hour after its
-issuer signed it at most, as many times as it is sent. Its sessions are
+logs, signs in for any key until the token's `exp`, `--token-minutes`
+after its issuer signed it at most, as many times as it is sent. Its sessions are
 the binding's: use-only, within its scope, reading only its `reads`, and
 each ends at that `exp`. `--source` narrows where a copy works from, where
 the sandboxes' egress addresses are yours, and freezing the binding stops
@@ -906,7 +917,8 @@ an earlier exposure still works. By kind of credential:
   to every replica and restart for up to 24 hours, so coffre cannot spend it
   once. A leaked one works with any key until it expires. A NAT gateway's
   dedicated addresses in `sources` close that. A `custom` binding with
-  `--repeats` takes its issuer's tokens the same way, for an hour at most
+  `--repeats` takes its issuer's tokens the same way, for as long as its
+  `--token-minutes` says, an hour unless set
   ([above](#capy-and-any-issuer-whose-sub-names-each-run)). Vercel's function token
   repeats too. `vercel()` exchanges it for one that names the key, so a
   token copied on its way to coffre is useless to another key, but a leaked
