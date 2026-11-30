@@ -98,8 +98,8 @@ What it does not stop:
   link another account while the policy is on and its person has no
   passkey, so a stolen cookie alone cannot get one added.
 - **A stolen provider account before its person has a passkey.** Under
-  `optional`, an attacker with Bob's GitHub signs in and, on `?passkey=add`,
-  adds a passkey of their own. Bob is signed out everywhere then (rule 4),
+  `optional`, an attacker with Bob's GitHub signs in and, through the enrollment
+  sign-in (`?enroll=1`), adds a passkey of their own. Bob is signed out everywhere then (rule 4),
   so it is loud, and an Owner resets it. Owners add theirs at their next
   sign-in, which shortens this window for them. An account linked while the
   policy was `off` is one more provider account in the same position:
@@ -291,7 +291,20 @@ passkey, and there is none yet):
   `passkeys`. The new app reads that absence as "this vault has no
   passkeys", which is not `off`: `GET /me` says `passkeys: null`, the
   Passkeys tab is absent, the passkey routes answer `404
-  passkeys_unsupported`, and the app sends no `coffre-caller`. An upgraded
+  passkeys_unsupported`, and the app sends no `coffre-caller`, since that
+  reply has no `generation` either.
+- **The passkey routes that ask no `caller`.** `POST /api/auth/challenge`
+  asks the vault nothing, and draws a challenge whatever the vault: alone
+  it grants nothing. `POST /api/auth/confirm` and the passkey changes ask
+  `change` for an operation the previous vault does not know, which it
+  refuses before reading anything by throwing `TypeError: a change names an
+  operation the contract has` (`packages/vault/src/vault.ts`; Workers RPC
+  brings back a built-in error's type and message). The app maps that, for
+  its new operations alone, to `404 passkeys_unsupported`, not a fault. No
+  call is added to learn what the vault can do: the window is a deploy's
+  minute, and a request in it costs what it costs and answers 404. `POST
+  /api/auth/passkey` follows only a callback the new vault refused, which
+  the previous one never does. An upgraded
   vault under `off` answers `passkeys: { policy: 'off', … }`, and there the
   tab lists, renames and removes, which is what
   [recovery](#recovery) needs.
@@ -476,7 +489,9 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    null`. The vault decides who she is, as today, then reads her row's
    count: 2, so it refuses `touch_required` and writes nothing. The refusal
    carries what it resolved, `standing: { principal:
-   'user:admin@acme.example', generation: 0, epoch: 3 }`. A refusal of a
+   'user:admin@acme.example', generation: 0, epoch: 3 }`, a typed field
+   that reaches the app through the vault's public `change` ([the
+   contract](#the-vaults-part-in-short)). A refusal of a
    change nobody asks is not logged.
 2. The app sets the passkey cookie, sealed with its own key for five
    minutes: the account GitHub vouched for, the provider, where to land, the
@@ -492,10 +507,15 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    `navigator.credentials.get` (a touch must follow a click).
 4. `POST /api/auth/passkey` sends the answer. The app holds it to the same
    origin (`isSameOrigin`, as a change on a browser session), opens the
-   cookie, checks its age, and clears it whatever comes next. It asks
-   `signin` again, the same account, with `passkey: { touch }`. The vault
-   decides from the start, computes the act from the principal, generation
-   and epoch it resolves now, verifies the touch against her YubiKey's row,
+   cookie, checks its age, and clears it whatever comes next. It requires
+   the browser's session now to be the one the cookie recorded at the
+   callback, or none if it showed none, and answers `signin_changed`
+   otherwise: a tab that signed in while the prompt was open keeps its
+   session, which this step would end. It asks `signin` again, the same
+   account, with `passkey: { touch }` and `replaces` that session. The
+   vault decides from the start, computes the act from the principal,
+   generation and epoch it resolves now, verifies the touch against the
+   challenge sealed in that same cookie and her YubiKey's row,
    and writes her session with `confirmed_at` now and her epoch, the
    YubiKey's `last_touched_at`, the challenge spent and the session the
    browser showed ended, in one write.
@@ -510,7 +530,7 @@ Rules this keeps:
   (a new epoch), or, for an Owner the configuration names, a row made for
   them meanwhile (`generation: null` at step 1). The page says to sign in
   again, which is a new provider round trip. Example: Mallory, with Bob's
-  GitHub, opens `?passkey=add` at 10:00 while Bob has none (epoch 0), and
+  GitHub, starts the enrollment sign-in at 10:00 while Bob has none (epoch 0), and
   waits. Bob adds his passkey at 10:01 (epoch 1); seeing the "signed out
   everywhere" he did not expect, an Owner resets him at 10:03 (epoch 2,
   count none again). Mallory's `create()` answer at 10:04 was drawn for
@@ -560,9 +580,13 @@ Bob, with none under `optional`, signs in with GitHub alone. Projects shows
 "Add a passkey. Signing in will then take GitHub and a touch of your
 passkey, so a stolen GitHub account is not enough. It signs you out
 everywhere else, and ends your personal tokens." Not now hides it in this
-browser for 30 days. Add sends him through a sign-in, `/login?passkey=add`:
-the callback asks `signin` with `addPasskey: true`, which the vault answers
-`passkey_needed`, and the rest is the first sign-in above. His epoch moves
+browser for 30 days. Add sends him through a sign-in that starts from his session,
+`GET /auth/signin/github?enroll=1&next=/projects`, the provider's own
+start, as linking's is today: `/login` would not do, since its loader sends
+anyone signed in to Projects. The start seals `enroll` beside `next` in the
+round trip's pending cookie; the callback asks `signin` with `addPasskey:
+true`, which the vault answers `passkey_needed`, and the rest is the first
+sign-in above. His epoch moves
 on, so everything he held from before stops at its next use: his sessions,
 his personal tokens and the handles and MCP connections made on them
 (D170, 7; [question 7](#open-questions-for-erwin)).
@@ -613,7 +637,8 @@ one session at once: the first ends it, so the second's caller no longer
 stands, and it reloads with the new cookie.
 
 **No passkey yet, under `optional`.** The refusal is `add_passkey`; the
-dialog offers the sign-in with `?passkey=add`, and lands back on the page.
+dialog offers the enrollment sign-in (`?enroll=1`, with the page as
+`next`), and lands back on it.
 
 ### Approving a terminal
 
@@ -668,14 +693,27 @@ session in the one checked write that issues the new one, so of two
 approved redeems that replace one session, the change lock lets one
 through.
 
-The CLI's side is a compare and save under a lock of its own: it creates
-`<store>.lock` beside its sessions file with `wx` (exclusive create; one
-older than 30 seconds is a crashed command's, and is taken over), reads
-the file, saves the new session only if the saved one is still the one the
-command started with, renames as `writePrivate` does
-(`packages/cli/src/main.ts`), and removes the lock. If another `coffre
-login` saved a session meanwhile, the command ends its own new session and
-says so; else it runs the command again. With `add_passkey` it says to add one
+On the CLI's side:
+
+- **The retry runs where the command ran.** The command resolved its
+  target (instance and session) once. It reruns the refused request once,
+  against that target, with the session the redeem returned, held in
+  memory: never through a `target()` resolved again from the store or the
+  directory, so a `coffre use <other>` meanwhile redirects nothing.
+- **Every write of the store goes through one helper**, `updateStore(edit)`
+  (`packages/cli/src/main.ts`): it creates `<store>.lock` beside the
+  sessions file (`wx`, exclusive), reads the file afresh, applies `edit`,
+  renames as `writePrivate` does, and removes the lock. The lock holds its
+  owner's PID: one whose process no longer runs is a crashed command's and
+  is taken over; a live one is waited for, up to 10 seconds, after which the
+  command fails naming that process. Age proves nothing: a slow command is
+  alive. `keepSession`, `logout`, `use` and the step-up all write through
+  it, and each edit compares with what it acted on. The step-up saves its
+  session only if the saved one is still the one it replaced, else ends its
+  new session and says so, and runs nothing; `keepSession` writes back only
+  if the saved session is still the one its `/me` checked, so it never puts
+  back one a step-up ended meanwhile; `logout` removes the session it
+  ended, not whatever is saved by then. With `add_passkey` it says to add one
 in the browser. It adds no command and no flag ([question
 5](#open-questions-for-erwin)). A service token or a CI run's credential is
 never asked ([who is asked](#what-needs-a-fresh-touch)).
@@ -708,16 +746,23 @@ connection from before its person's epoch moved on, or one the factor rule
 would refuse now, redeems no code, rotates no refresh token and carries no
 change.
 
-**What counts toward the 20.** `mcp.connect` caps a person at
-`MAX_CONNECTIONS` (20) connections not revoked and not expired
-(`packages/vault/src/ops/mcp.ts`). An epoch moving on revokes no row, so
-the count also leaves out every connection that no longer `stands`: Bob at
-20 connections whose passkeys are reset can connect again at once. The
-same filter applies to every list of a person's credentials (Account →
-Sessions and Connected apps, `liveSessions` in
-`packages/server/src/db/queries/signin.ts`, which compare the row's epoch
-to the person's in the join they already make) and to what a removal
-says it will end.
+**What counts toward the 20, and what the lists show.** `mcp.connect`
+caps a person at `MAX_CONNECTIONS` (20) connections not revoked and not
+expired (`packages/vault/src/ops/mcp.ts`). An epoch moving on revokes no
+row, so every read of a person's connections, the vault's and the app's,
+joins the person's row and keeps, in SQL, only what `stands`: the
+connection's generation and epoch the person's (`coalesce(c.epoch, 0) =
+coalesce(p.epoch, 0)`), and a `confirmed_at` when the person has a passkey
+and the policy is on. Those reads are the quota's and its checked write's
+(`ops/mcp.ts`); Connected apps and the consent page's preview of what a
+new connection supersedes (`redeemed`, `packages/server/src/db/queries/mcp.ts`);
+the member report (`packages/server/src/db/queries/members.ts`); and
+Account → Sessions (`liveSessions`,
+`packages/server/src/db/queries/signin.ts`). So Bob at 20 connections whose
+passkeys are reset connects again at once, and however many resets came
+before, each read returns at most the 20 that stand: rows an earlier epoch
+left are never read again, and expire. What a removal says it will end
+counts the same way.
 
 ### Linking an account
 
@@ -731,24 +776,43 @@ round trip:
 
 1. Account → Link Google asks `POST /api/auth/challenge { act: 'link',
    provider: 'google' }` and calls `navigator.credentials.get`.
-2. The page submits the answer as a form, `POST
-   /auth/signin/google?link=1` (same origin), instead of today's `GET`. The
-   app seals the touch into the pending cookie beside the session's hash,
-   as it seals the round trip's state today, and redirects to Google. A
-   touch whose sealed cookie would pass 4,096 bytes is refused
-   `touch_too_long` before leaving; a platform passkey's touch is about 600
-   bytes.
-3. Back at the callback, the app asks `account.link` with the account and
-   the touch. The vault verifies it, bound to that session and that
-   provider, and links in one write that spends the challenge.
+2. The page sends the answer with `POST /api/auth/link { provider:
+   'google', touch }`, an API request on the same origin carrying
+   `coffre-caller`, as every change the page asks. The app seals the touch
+   and that caller into the pending cookie beside the session's hash, as it
+   seals the round trip's state today, and answers `{ url }`, Google's
+   authorization URL, to which the page navigates itself: the consent
+   page's pattern (`packages/ui/src/pages/oauth-authorize.tsx`). A form
+   whose response redirects to Google would be stopped: the sign-in pages'
+   CSP says `form-action 'self'` (`packages/server/src/app.ts`), and
+   Chromium holds a form's redirects to it.
+3. Back at the callback, the app asks `account.link` with the account, the
+   touch, and the sealed caller as `Presented.expect`. The vault holds the
+   session to that caller (`caller_changed` otherwise), verifies the touch,
+   bound to that session and that provider, and links in one write that
+   spends the challenge.
+
+The caller is pinned when the link starts. The callback's check that the
+browser still shows the session that left covers a switch during the round
+trip; `expect` covers a tab already stale before it: Ada's Account page,
+left open while another tab signed in as Cy, links nothing for Cy with
+Cy's touch.
+
+**It fits, mostly.** A touch whose sealed cookie would pass 4,096 bytes is
+refused `touch_too_long` before leaving. A platform passkey's touch is
+about 600 bytes, but one at the verifier's limits (a 1,023-byte credential
+ID, a 512-byte RSA signature) seals to about 3,800 bytes at a short origin
+and over 4,500 at a long one: a passkey that signs in can be too large to
+link with, and the page then says to touch another.
 
 The touch is good for five minutes from step 1. A round trip that takes
 longer, or a touch that fails, ends at the callback with the page "Linking
 took too long: start again", having linked nothing; the provider's code is
 spent, as on any failed callback. Under `optional`, a person with no
 passkey is told `add_passkey` before leaving, from what `GET /me` says, and
-the vault refuses the same at the callback. Under `off` the start stays a
-`GET` and nothing is asked.
+the vault refuses the same at the callback. Under `off` the same `POST
+/api/auth/link` starts it, with no touch, and still seals the caller when
+`GET /me` named a `generation`; `GET /auth/signin/:provider?link=1` goes.
 
 ### Adding, renaming and removing passkeys
 
@@ -1017,7 +1081,9 @@ export type Touch = { origin: string; challenge: string; credential: string; cli
 export type NewPasskey = { origin: string; challenge: string; credential: string; clientData: string; authenticatorData: string; publicKey: string; algorithm: -8 | -7 | -257; name: string };
 
 type Signin = { op: 'signin'; account; session; replaces; passkey: { touch: Touch } | { add: NewPasskey } | null; addPasskey?: true };
-// Its refusals `touch_required` and `passkey_needed` carry what the second step is bound to; `signin_changed` when it moved.
+// Its refusals `touch_required` and `passkey_needed` carry `standing`, what the second step is bound to; `signin_changed` when it moved.
+// So `Refusal` gains `standing?: Standing`, which `signin` alone sets, and the engine keeps it through the two places that
+// rebuild a refusal today (`refuse` in `decided`, and `refused`, `packages/vault/src/change.ts`), which return a bare `{ refused }`.
 type Standing = { principal: string; generation: number | null; epoch: number };
 type PasskeyConfirm = { op: 'passkey.confirm'; touch: Touch; session: NewCredential };
 type PasskeyAdd = { op: 'passkey.add'; touch: Touch; passkey: NewPasskey };
@@ -1028,8 +1094,8 @@ type PasskeyRemove = { op: 'passkey.remove'; member: string; passkey: string | n
 // `replaces?: string` on `device.redeem`, a standing CLI session of the approver, ended in the same write;
 // `expect?: { principal: string; generation: number }` on `Presented`, whom the page was rendered for.
 
-// Absent from a vault without passkeys (the previous release): not the same as `off`.
-type Called = { /* … */ generation: number; passkeys?: { policy: 'off' | 'optional' | 'required'; enrolled: boolean; confirmedAt: string | null } };
+// Both absent from the previous release's vault. No `passkeys` is not `off`; no `generation`, no `coffre-caller` sent.
+type Called = { /* … */ generation?: number; passkeys?: { policy: 'off' | 'optional' | 'required'; enrolled: boolean; confirmedAt: string | null } };
 ```
 
 - **The rules live outside `@coffre/core/access`**, in
@@ -1056,7 +1122,7 @@ one, and a refusal that is logged one more, at most once a minute (D236);
 | `POST /api/auth/passkey` | 1 `change` (`signin`) | 0 |
 | `POST /api/auth/confirm` | 1 `change` (`passkey.confirm`) | 0 |
 | `POST /device-logins/:code` with a touch | 1 `change`, as today | 0, as today |
-| `POST /auth/signin/:provider?link=1`, with a touch | 0, as today's `GET` | 0 |
+| `POST /api/auth/link`, with a touch or, under `off`, without | 0, as today's `GET` start | 0 |
 | `GET /auth/callback/:provider`, linking | 1 `change` (`account.link`), as today | 0, as today |
 | `POST /api/oauth/authorizations`, `POST /api/approvals/:id` with a touch | as today | as today |
 | `GET /api/passkeys` | 1 `caller` | 1: the person's passkeys, and what a removal would end, counted |
@@ -1071,7 +1137,7 @@ one, and a refusal that is logged one more, at most once a minute (D236);
 | Sign-in with a touch, or adding a first passkey | callback, `GET /auth/passkey`, `POST /api/auth/passkey` | 2 `change` (the first refused) | 0 |
 | A browser step-up | the act refused, `POST /api/auth/challenge`, `POST /api/auth/confirm`, the act again | the act's twice, and `passkey.confirm` | the act's twice |
 | A terminal approved with a touch | the `/auth/device` render (its loader asks `GET /me`, `/projects` and `GET /api/device-logins/:code`, which share one `caller`), `POST /api/auth/challenge`, `POST /device-logins/:code` | 1 `caller`, 1 `change` | the render's, as today (four for a person with projects), and none more |
-| Linking an account, with a touch | `POST /api/auth/challenge`, `POST /auth/signin/:provider?link=1`, the callback | 1 `change` | 0 |
+| Linking an account, with a touch | `POST /api/auth/challenge`, `POST /api/auth/link`, the provider, the callback | 1 `change` | 0 |
 | The CLI's step-up | the act refused; `POST /api/auth/device`; in the browser the `/auth/device` render, a challenge and Approve; the CLI's polls; its `GET /me`; the act again | the act's twice; 1 `change` for the start, 1 `caller` for the render, 1 `change` for Approve; 1 `change` a poll; 1 `caller` | the act's twice; 1 (the device cap); the render's, as above; 1 (`/me`) |
 
 Inside the vault, a `caller` is one read, and, at most once per five
@@ -1093,7 +1159,8 @@ request runs the same statements and the same rows as before.
 | `POST /api/auth/passkey` | the same, same origin, with the cookie | `signin` | the touch or the new passkey; clears the cookie; sets the session's |
 | `POST /api/auth/challenge` | a browser session, same origin | none | a challenge for one act, bound to the session |
 | `POST /api/auth/confirm` | a browser session, same origin | `passkey.confirm` | the step-up; sets the new session's cookie |
-| `POST /auth/signin/:provider?link=1` | a browser session, same origin, a form with a touch | none | seals the touch into the round trip's cookie and leaves for the provider; under `off`, today's `GET` |
+| `POST /api/auth/link` | a browser session, same origin, with `coffre-caller` and, unless `off`, a touch | none | seals the touch and the caller into the round trip's cookie and answers the provider's URL, which the page navigates to; replaces `GET /auth/signin/:provider?link=1` |
+| `GET /auth/signin/:provider?enroll=1` | a person's browser session, under `optional` with no passkey | none | the provider's start, with `enroll` sealed beside `next` |
 | `GET /api/passkeys` | a person's session | `caller` | their passkeys, the reset notice, and what a removal would end |
 | `POST /api/passkeys` | a browser session, with a touch | `passkey.add` | |
 | `PATCH /api/passkeys/:id` | a person's session | `passkey.rename` | |
@@ -1179,16 +1246,33 @@ reason goes to the server's log.
   first try as on a retry, generation included; two redeems replacing one
   CLI session, one issued; `access.grant` admitting a service account with
   every role `null`, asked a touch; a person at 20 MCP connections, reset,
-  connecting again; the challenge spent once; each operation's round trips.
+  connecting again, and one reset three times at 20 each, whose quota read
+  returns 20 rows; `standing` of `touch_required` and `passkey_needed` read
+  through the public `vault.change`, as the app gets it; an Owner added to
+  the configuration after adoption, so with no row (`generation: null`),
+  adding a first passkey with one principal write, and the same second
+  step, held while a row is made for them, `signin_changed`; the challenge
+  spent once; each operation's round trips.
+- **The second step and linking in the server** (`packages/server/test/`):
+  the second step `signin_changed` when the browser's session is not the
+  one the callback saw (another tab signed in; none then and one now); the
+  link start sealing the caller, and `account.link` refused
+  `caller_changed` for a tab rendered for someone else; a link touch whose
+  serialized cookie is 4,096 bytes set, one byte more `touch_too_long`.
 - **Mixed versions**: the new app against a vault double that answers the
   previous contract (`Called` without `passkeys` or `generation`): no
   `coffre-caller` sent, the passkey routes `404 passkeys_unsupported`,
+  `POST /api/auth/confirm` included, whose `change` that vault throws on,
   sign-in as today; and the new vault fed the previous app's requests, with
   none of the new fields, under `off`, writing none of the new columns.
   `pnpm test:compat` already runs a whole previous deployment on this
   schema once a 0.16 release is on npm.
-- **The CLI's store**: two step-ups on one saved session, and a `coffre
-  login` racing one, leave one session saved and end the other.
+- **The CLI's store** (`packages/cli/test/`): two step-ups on one saved
+  session, and a `coffre login` racing one, leave one session saved and end
+  the other; a `keepSession` whose `/me` is in flight while a step-up
+  replaces the session leaves the new one saved; a `coffre use` during a
+  step-up does not move its retry; a lock held by a live process is waited
+  for, one whose process is gone is taken over.
 - **Costs**: every new route in `request-cost.test.ts`, with its rows fixed;
   `app-workers.test.ts` runs a sign-in with a touch in workerd, so
   WebCrypto's verify is the platform's.
@@ -1236,8 +1320,9 @@ reason goes to the server's log.
       passkey is reset.
   14. Under `optional`, a person with no passkey cannot link an account
       (`add_passkey`); one with a passkey links with a touch taken before
-      leaving, and a touch older than five minutes at the callback links
-      nothing.
+      leaving, through `POST /api/auth/link` and the page's own navigation
+      to the provider under the deployment's CSP, and a touch older than
+      five minutes at the callback links nothing.
   15. Under `required`, on an empty database, the configured Owner signs
       in, adds a passkey and lands; then signs in again with it.
   16. Under `optional`, an Owner of the instance with no passkey adds one at
@@ -1251,6 +1336,9 @@ reason goes to the server's log.
       adds no passkey and issues no session (`signin_changed`).
   20. A Save from a tab rendered for one person, sent after another tab
       signed in as someone else and touched, is `409 caller_changed`.
+  21. Under `optional`, from a standing session, the Projects prompt's Add
+      and the step-up dialog's `add_passkey` both reach the provider and
+      come back with a passkey and a confirmed session.
 - **The dev loop**: `pnpm dev` serves browsers at `http://localhost:<port>`
   (a relying party; `127.0.0.1` is not), and `COFFRE_DEV_PASSKEYS` sets the
   dev deployment's policy, `optional` unless said. The seed signs its Owner
@@ -1376,7 +1464,7 @@ test harness. Each pull request that adds a log action adds its sentence to
    operation it names; `passkey.add`, `passkey.rename`, `passkey.remove`
    with the epoch and the replacement session; the MCP touches and the
    connection cap and lists counting only what stands; linking's touch
-   and `POST /auth/signin/:provider?link=1`; the passkeys routes and the
+   and `POST /api/auth/link`; the `?enroll=1` start; the passkeys routes and the
    member's reset; the new log actions and their
    sentences; budgets; `pnpm --filter @coffre/client generate`.
 4. **The pages.** `/auth/passkey`, "Confirm it's you", Account → Passkeys,
