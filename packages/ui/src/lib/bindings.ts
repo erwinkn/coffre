@@ -1,7 +1,6 @@
 import { CoffreError, type BindingPlan, type BindingView } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
 import {
-  BindingInvalid,
   claimPrefix,
   claimValues,
   fullRef,
@@ -61,8 +60,9 @@ export function claimInWords(value: ClaimValue): string {
   return `${shown.match} ${shown.value}`;
 }
 
-// Shown bare: no quote, backslash or comma, no space but single ones between words, nothing invisible.
-const BARE = /^[^\p{C}\p{Z}",\\]+(?: [^\p{C}\p{Z}",\\]+)*$/u;
+// Shown bare: no quote, backslash or comma, no space but single ones between words, nothing invisible:
+// no control, format or separator, nor a default-ignorable one, such as U+034F, which renders as nothing.
+const BARE = /^[^\p{C}\p{Z}\p{DI}",\\]+(?: [^\p{C}\p{Z}\p{DI}",\\]+)*$/u;
 
 /**
  * A value as a page can show it and be read one way only: bare when it is
@@ -72,7 +72,7 @@ const BARE = /^[^\p{C}\p{Z}",\\]+(?: [^\p{C}\p{Z}",\\]+)*$/u;
  */
 function visible(value: string): string {
   if (BARE.test(value)) return value;
-  return JSON.stringify(value).replace(/[\p{C}\p{Z}]/gu, (char) => {
+  return JSON.stringify(value).replace(/[\p{C}\p{Z}\p{DI}]/gu, (char) => {
     if (char === ' ') return char;
     const code = char.codePointAt(0)!;
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
@@ -317,10 +317,13 @@ export function bindingOf(
     if (index > 0 && name === '' && claim.value === '') continue;
     if (name === '') throw new Error(`"${claim.value}" needs its claim's name`);
     if (entries.has(name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
+    // The API's JSON parser drops a `__proto__` key before the server weighs it: the binding would match less than the form says.
+    if (name === '__proto__') throw new Error('"__proto__" is not a claim name a binding can match');
     const what = name === 'sub' ? 'The subject' : `The claim ${name}`;
     if (claim.value === '') throw new Error(`${what} is needed`);
     // A value goes as typed, spaces and all, as `--claim` and `--claim-prefix` send it: trimmed, it would match another.
-    entries.set(name, claim.match === 'prefix' ? prefixOf(name, claim.value, what) : claim.value);
+    // A prefix is held to core's rule, which the server holds it to, and core's sentence says the spelling that works.
+    entries.set(name, claim.match === 'prefix' ? claimPrefix(name, claim.value) : claim.value);
   }
   const claims: BindingClaims = Object.fromEntries(entries);
   const jwks = keySetOf(form.jwks);
@@ -334,14 +337,13 @@ export function bindingOf(
   };
 }
 
-/** A claim's prefix, by core's rule, which the server holds it to: one that stops inside a segment is told the spelling that works. */
-function prefixOf(name: string, prefix: string, what: string): { prefix: string } {
-  try {
-    return claimPrefix(name, prefix);
-  } catch (problem) {
-    if (problem instanceof BindingInvalid) throw new Error(`${what}'s ${problem.message.replace(`claim ${name}'s `, '')}`);
-    throw problem;
-  }
+/**
+ * Why a paste or a drop into a claim's field is refused, or null: a
+ * one-line field drops a line break, and would match a value other than the
+ * one pasted. `coffre trust --claim` sends one as typed.
+ */
+export function lineBreakRefused(text: string): string | null {
+  return /[\r\n]/.test(text) ? 'A claim\'s value holds no line break here: the field would drop it. coffre trust --claim sends one as typed.' : null;
 }
 
 /** A JWKS, as the API takes it: each key the server checks. */

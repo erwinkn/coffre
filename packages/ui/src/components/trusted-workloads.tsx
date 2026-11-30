@@ -10,6 +10,7 @@ import {
   EMPTY_FORM,
   githubTarget,
   keySetOf,
+  lineBreakRefused,
   listedIds,
   listingGap,
   planned,
@@ -462,6 +463,13 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   const repeatsHint = useId();
   const setClaim = (index: number, changes: Partial<ClaimField>) =>
     set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
+  // A one-line field drops a pasted or dropped line break: refused, rather than a matcher other than the one pasted.
+  const keepLineBreaks = (event: { preventDefault: () => void }, text: string) => {
+    const refused = lineBreakRefused(text);
+    if (refused === null) return;
+    event.preventDefault();
+    setError(refused);
+  };
 
   const field = (label: string, key: keyof Form, props: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
     <label className="field">
@@ -697,6 +705,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                         placeholder={claim.match === 'prefix' ? 'org/<org>/project/<project>/' : undefined}
                         spellCheck={false}
                         onChange={(event) => setClaim(index, { value: event.target.value })}
+                        onPaste={(event) => keepLineBreaks(event, event.clipboardData.getData('text'))}
+                        onDrop={(event) => keepLineBreaks(event, event.dataTransfer.getData('text'))}
                       />
                       {index > 0 && (
                         <button

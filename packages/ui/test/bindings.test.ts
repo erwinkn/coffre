@@ -14,6 +14,7 @@ import {
   EMPTY_FORM,
   githubTarget,
   keySetOf,
+  lineBreakRefused,
   keysOf,
   lookupable,
   listedIds,
@@ -184,10 +185,10 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   // Without its last "/", it would take prj_423's threads too: the field says the spelling that works.
   assert.throws(
     () => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42', 'prefix']) })),
-    (error: Error) => error.message === 'The subject\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
+    (error: Error) => error.message === 'claim sub\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
   );
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org//project/', 'prefix']) })), /^Error: The subject's prefix is whole segments/);
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['repo', 'acme', 'prefix']) })), /^Error: The claim repo's prefix ends at a "\/"/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org//project/', 'prefix']) })), /^BindingInvalid: claim sub's prefix is whole segments/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['repo', 'acme', 'prefix']) })), /^BindingInvalid: claim repo's prefix ends at a "\/"/);
   // A prefix goes as typed, as `--claim-prefix sub=" team/jobs/"` sends it: trimmed, it would take other subjects.
   assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' team/jobs/', 'prefix']) })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
   // Exact, the same text is the sub itself.
@@ -196,10 +197,15 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   const mixed = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' worker'], ['repo', 'team/', 'prefix']), repeats: true }));
   assert.deepEqual(mixed.claims, { sub: ' worker', repo: { prefix: 'team/' } });
   checkBinding(mixed);
-  // A row named __proto__ stays in the request, for the server to refuse, rather than vanish into the prototype.
-  const proto = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['__proto__', 'team/', 'prefix']) }));
-  assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(proto.claims))), ['sub', '__proto__']);
-  assert.throws(() => checkBinding(proto), /"__proto__" is not a claim name/);
+  // A row named __proto__ is refused before the review: the API's parser would drop it, and the binding match less than the form says.
+  for (const match of ['exact', 'prefix'] as const) {
+    assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['__proto__', 'team/', match]) })), /^Error: "__proto__" is not a claim name a binding can match$/);
+  }
+  assert.equal(JSON.parse('{"__proto__":"x"}').__proto__, 'x');
+  assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: JSON.parse('{"sub":"x","__proto__":"x"}') }), /"__proto__" is not a claim name/);
+  // A line break pasted or dropped into a one-line field would be dropped: the field refuses it, and the CLI sends it.
+  for (const text of ['worker\nwest', 'worker\r\nwest', 'worker\r']) assert.match(lineBreakRefused(text) ?? '', /no line break here.*coffre trust --claim/);
+  assert.equal(lineBreakRefused('worker west'), null);
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/', 'prefix'], ['sub', 'x']) })), /sub is named twice/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['hd', 'a'], ['hd', 'b', 'prefix']) })), /hd is named twice/);
@@ -254,7 +260,9 @@ test("a claim shows how it matches apart from its value, and a value that could 
   assert.equal(claimInWords(['push', 'pull_request ']), 'is one of push, "pull_request "');
   assert.equal(claimInWords(['a, b']), 'is "a, b"');
   assert.equal(claimInWords('acme corp'), 'is acme corp');
-  const shown = ['a\tb', '"a\\tb"', 'starts with x/', ' x/', 'x/'].flatMap((value) => [claimInWords(value), claimInWords({ prefix: value })]);
+  // A default-ignorable character, outside the control, format and separator classes, renders as nothing: spelled out too.
+  assert.equal(claimInWords('wor\u034fker'), 'is "wor\\u034fker"');
+  const shown = ['a\tb', '"a\\tb"', 'starts with x/', ' x/', 'x/', 'worker', 'wor\u034fker', 'wor\u2060ker'].flatMap((value) => [claimInWords(value), claimInWords({ prefix: value })]);
   assert.equal(new Set(shown).size, shown.length);
   const listed = summary({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: ' team/jobs/' } } });
   assert.equal(listed.detail, 'sub starts with " team/jobs/"');

@@ -704,7 +704,10 @@ repeating-tokens checkbox is `--workload --repeats`, and Reaches is
 request again, whichever sent it. The review and the binding's Claims
 table say how each claim matches (`is …`, `starts with …`) apart from its
 value, and put a value in quotes, escaped, when it could read two ways:
-spaces a page would blur, a quote, a comma, a character no one sees. `--source`, `--reads` and a key-bound
+spaces a page would blur, a quote, a comma, a character no one sees. A
+value goes as typed, spaces and all; one with a line break, which a
+one-line field would drop, is refused there and goes with `--claim`, as is
+a claim named `__proto__`, which the API's parser drops. `--source`, `--reads` and a key-bound
 binding whose tokens are spent are still made with `coffre trust`.
 
 ### Any language
