@@ -168,7 +168,7 @@ function claimLabel(claim: ClaimField, index: number): string {
 function Decomposed() {
   return (
     <span className="tag tag-amber claim-decomposed" title={DECOMPOSED}>
-      decomposed Unicode<span className="visually-hidden">. {DECOMPOSED}</span>
+      non-NFC Unicode<span className="visually-hidden">. {DECOMPOSED}</span>
     </span>
   );
 }

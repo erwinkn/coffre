@@ -8,6 +8,7 @@ import {
   githubWorkflow,
   gitlabProject,
   isClaimPrefix,
+  POLICY_DEFAULTS,
   type BearerProfile,
   type BindingClaims,
   type ClaimValue,
@@ -58,11 +59,11 @@ export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'st
 
 /** What the listing's marker says of a value outside NFC. */
 export const DECOMPOSED =
-  'Contains decomposed Unicode characters: it may look identical to a different value, which matches differently. coffre compares bytes and normalizes nothing.';
+  "Not in Unicode's NFC form, as decomposed characters are: it may look identical to a different value, which matches differently. coffre compares bytes and normalizes nothing.";
 
 /**
  * Whether a claim holds a value outside Unicode's NFC form, such as `cafe\u0301`,
- * which renders as `café` and is not it. The pages flag it; the value saved and
+ * which renders as `café` and is not it, or `\u2126`, the ohm sign, which NFC makes `Ω`. The pages flag it; the value saved and
  * matched stays as it is: normalizing would let two names that look alike match as one.
  */
 export function decomposed(value: ClaimValue): boolean {
@@ -378,8 +379,16 @@ export function keySetOf(text: string): KeySet | undefined {
   return { keys: keys as Record<string, unknown>[] };
 }
 
-/** What a repeating binding does with its issuer's tokens, and what a copy of one can do (docs/workloads.md). */
-export const REPEATS = 'Never spent: a copy of one signs in again, for any key, until it expires, an hour at most.';
+/**
+ * What a repeating binding does with its issuer's tokens, and what a copy of
+ * one can do, for as long as its policy lets a token live (docs/workloads.md):
+ * `tokenMinutes`, which a policy leaves out at its default.
+ */
+export function repeatsInWords(policy: { tokenMinutes?: number }): string {
+  const minutes = policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes;
+  const lifetime = minutes === 60 ? 'an hour' : minutes % 60 === 0 ? `${minutes / 60} hours` : minutes === 1 ? 'a minute' : `${minutes} minutes`;
+  return `Never spent: a copy of one signs in again, for any key, until it expires, ${lifetime} at most after its issuer signed it.`;
+}
 
 /**
  * A binding's rows, as its Claims table shows them: the issuer, every claim
@@ -395,7 +404,7 @@ export function claimRows(
     { key: 'iss', name: 'iss', value: binding.issuer },
     ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name, ...shownClaim(value) })),
     { key: 'keys', name: 'Signing keys', value: keysOf(binding) },
-    ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true as const }] : []),
+    ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: repeatsInWords(binding.policy), words: true as const }] : []),
   ];
 }
 

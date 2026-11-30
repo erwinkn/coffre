@@ -19,7 +19,7 @@
   refused, rather than saved as another; so is a claim named `__proto__`,
   which no binding can match, from the UI or the CLI. A value outside
   Unicode's NFC form, which may look like another, is marked
-  "decomposed Unicode" in the listing and matched as it is: nothing
+  "non-NFC Unicode" in the listing and matched as it is: nothing
   normalizes a claim.
 - **A repeating binding says how long its tokens may live.** A `custom`
   workload binding that says `repeats` takes `tokenMinutes` beside it

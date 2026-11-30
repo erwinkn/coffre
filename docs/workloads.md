@@ -703,14 +703,19 @@ admits only the `sub`s under it, an exact claim only its value, and no
 binding takes a token of another issuer or audience.
 
 **In the web UI.** A service account's Trust a workload, under Other
-issuer, makes the same binding with no CLI step, and names no issuer of
-its own: each field is one of the flags above and one field of the API's
+issuer, makes the same binding with no CLI step, but for
+`--token-minutes`: its tokens live 60 minutes at most, the default, so a
+Capy binding needs the command above for its 70. The form names no issuer
+of its own: each field is one of the flags above and one field of the API's
 request, which both send as they are. The issuer is `--issuer`. Each claim
 is a row (`sub` first, then any others) that matches exactly (`--claim`)
 or by its prefix (`--claim-prefix`), so a prefix applies to any claim, as
 the API allows, not only `sub`. Pasted keys are `--jwks-file`, the
 repeating-tokens checkbox is `--workload --repeats`, and Reaches is
-`--scope`. The form checks a prefix with the rule `coffre trust` uses
+`--scope` over the account's grants as it holds them, each kept or left
+out, at its role or a smaller one: narrowing a project-wide grant to one of
+its environments (`--scope market/dev=viewer` under `developer` on
+`market`) is the CLI's alone, as it is for a service token. The form checks a prefix with the rule `coffre trust` uses
 (`claimPrefix` in `@coffre/core/workloads`), and the server checks every
 request again, whichever sent it. The review and the binding's Claims
 table say how each claim matches (`is …`, `starts with …`) apart from its
@@ -725,7 +730,7 @@ CLI or the server: `cafe` followed by a combining accent (U+0301) looks
 like `café` and is another value, and folding the two into one would let
 a token match a claim it was never meant to, such as a branch whose name
 only looks like the one trusted. So the listing marks a value outside
-Unicode's NFC form "decomposed Unicode", and leaves it as it is.
+Unicode's NFC form "non-NFC Unicode", and leaves it as it is.
 `--source`, `--reads`, `--token-minutes` and a key-bound binding whose
 tokens are spent are still made with `coffre trust`.
 

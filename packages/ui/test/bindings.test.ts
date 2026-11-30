@@ -25,7 +25,7 @@ import {
   lookupOf,
   planned,
   reached,
-  REPEATS,
+  repeatsInWords,
   summary,
   type ClaimField,
   type ClaimMatch,
@@ -237,12 +237,17 @@ test("a binding's claims table shows a prefix as one, and says what a repeating 
     { key: 'claim:sub', name: 'sub', match: 'starts with', value: 'org/org_7Q/project/prj_42/' },
     { key: 'claim:project', name: 'project', match: 'is', value: 'prj_42' },
     { key: 'keys', name: 'Signing keys', value: `${CAPY}/.well-known/jwks.json` },
-    { key: 'repeats', name: 'Repeating tokens', value: REPEATS, words: true },
+    { key: 'repeats', name: 'Repeating tokens', value: repeatsInWords({ repeats: true }), words: true },
   ]);
   // Claims called keys or tokens are claims, keyed apart from the rows that are not.
   const named = claimRows({ ...binding, claims: { ...binding.claims, keys: 'k', tokens: 't' }, policy: { repeats: true } });
   assert.equal(new Set(named.map((row) => row.key)).size, named.length);
-  assert.match(REPEATS, /a copy of one signs in again, for any key, until it expires/);
+  assert.match(repeatsInWords({}), /a copy of one signs in again, for any key, until it expires, an hour at most/);
+  // A binding made with --token-minutes says its own lifetime, never the default's.
+  const longer = claimRows({ ...binding, policy: { repeats: true, tokenMinutes: 70 } }).find((row) => row.key === 'repeats')!;
+  assert.match(longer.value, /70 minutes at most/);
+  assert.match(repeatsInWords({ tokenMinutes: 120 }), /2 hours at most/);
+  assert.match(repeatsInWords({ tokenMinutes: 1 }), /a minute at most/);
   // A bearer binding, or a key-bound one whose tokens are spent, has no such row.
   for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.key === 'repeats'), false);
 });
@@ -288,7 +293,9 @@ test('a value outside NFC is flagged where it shows, and saved and matched as ty
   assert.equal(decomposed({ prefix: composed }), false);
   assert.deepEqual(shownClaim({ prefix: decomposedSub }), { match: 'starts with', value: decomposedSub, decomposed: true });
   assert.deepEqual(shownClaim({ prefix: composed }), { match: 'starts with', value: composed });
-  assert.match(DECOMPOSED, /decomposed Unicode/);
+  assert.match(DECOMPOSED, /Not in Unicode's NFC form/);
+  // Outside NFC with nothing decomposed: the ohm sign, which NFC makes an omega.
+  assert.equal(decomposed('\u2126'), true);
   const saved = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', decomposedSub, 'prefix'], ['team', 'cafe\u0301']) }));
   assert.deepEqual(saved.claims, { sub: { prefix: decomposedSub }, team: 'cafe\u0301' });
   const listed = claimRows({ issuer: CAPY, jwksUri: `${CAPY}/jwks`, keys: null, claims: saved.claims, policy: null });
