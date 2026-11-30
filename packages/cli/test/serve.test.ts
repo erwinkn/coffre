@@ -150,6 +150,35 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   }
 });
 
+test("coffre serve's /read/<key> reads in a session's one environment; a plan that is none gets a 502 in the sidecar's words, never use_only", async (t) => {
+  const [SID, ODD, CUT] = ['AC_canary_0193', 'canary-odd-91c2', 'canary-cut-4a7e'];
+  let plan: Record<string, unknown> = { environment: 'market/prod', values: { TWILIO_SID: SID, ODD: [ODD] }, credentials: [], tunnels: {} };
+  const coffre = await fakeCoffre({ places: ['market/prod'], plan: () => plan });
+  t.after(() => coffre.close());
+  const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  const got = async (path: string) => {
+    const response = await fetch(`${listener}${path}`);
+    return { status: response.status, body: await response.text() };
+  };
+  assert.deepEqual(await got('/read/TWILIO_SID'), { status: 200, body: SID });
+  // A value that is no string, a plan with no values, or none at all: coffre's answer is broken, not a refusal.
+  const broken = [await got('/read/ODD')];
+  plan = { environment: 'market/prod', credentials: [CUT] };
+  broken.push(await got('/read/TWILIO_SID'));
+  plan = { environment: 'market/prod', values: CUT };
+  broken.push(await got('/read/TWILIO_SID'));
+  for (const [i, { status, body }] of broken.entries()) {
+    assert.equal(status, 502, body);
+    assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes('use_only'), body);
+    assert.match(JSON.parse(body).message, i === 0 ? /^coffre gave no answer to read ODD in market\/prod$/ : /^coffre gave no answer to read TWILIO_SID in market\/prod$/);
+  }
+  run.child.kill('SIGTERM');
+  assert.equal((await once(run.child, 'exit'))[0], 0, run.stderr());
+  const output = run.stdout() + run.stderr();
+  for (const value of [SID, ODD, CUT]) assert.ok(!output.includes(value), `the sidecar wrote ${value} out: ${output}`);
+});
+
 test('coffre serve on a Unix socket: only its owner may connect', async (t) => {
   const coffre = await fakeCoffre();
   t.after(() => coffre.close());

@@ -766,7 +766,9 @@ DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
 `POST /use/<project>/<env>` goes through the same way, which carries
-`sign`, `verify`, `presign` and `mint`. A tunnel opens only for each
+`sign`, `verify`, `presign` and `mint`; a request there that sends
+`x-coffre-place: <project>/<env>`, as the SDK does, reaches the place even
+where a credential shares the project's name. A tunnel opens only for each
 `--tunnel` named. Its password is empty: each WebSocket upgrade is signed by
 the session instead.
 
@@ -815,9 +817,13 @@ a 403 and no value:
 ```
 
 An environment the session does not reach gets a 404, and a refusal of
-coffre's keeps its status and reason. Each request is one call to coffre,
-logged as a read is, so each answer is the value as it stands. The sidecar
-keeps no value, and writes none in its output, an error's included.
+coffre's keeps its status and reason; an answer from coffre that is no
+plan gets a 502 in the sidecar's own words, never `use_only`. Each request
+is one call to coffre, which reads the environment's plan as the service:
+coffre's log records that read, of every value the plan holds, the asked
+one or not, once a minute at most for the same value, so each answer is
+the value as it stands. The sidecar keeps no value, and writes none in
+its output, an error's included.
 
 **Who may ask.** Anything that reaches the listener, at any time, as for
 `/use/`: there is no token and no boot window. That gives nothing away,
@@ -831,7 +837,7 @@ would close nothing. Against env vars, the values reach fewer places:
 | Who can read them later | Any process of the same user, from `/proc/<pid>/environ`, at any time | Any process in the pod that asks the listener, which already reaches them through `/use/`; in the app's memory, only a process allowed to trace it |
 | Child processes | Inherit them all | Get none |
 | Dumps of the environment (`env`, Node's diagnostic report, debug pages) | Carry them | Do not |
-| A trace | None | Each read in coffre's log, as the service |
+| A trace | None | The plan's reads in coffre's log, as the service |
 
 Two gates were weighed and left out. A token the sidecar writes to a
 shared volume of mode `0600` keeps out only processes of other users, the

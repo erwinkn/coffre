@@ -57,7 +57,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
 import { CoffreError } from '@coffre/client';
-import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_BODY } from '@coffre/client/dpop';
+import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, PLACE_HEADER, UNSIGNED_BODY } from '@coffre/client/dpop';
 import { constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
 import type { Upstream } from '@coffre/core/vault';
@@ -647,6 +647,14 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
   }
   // A bound Worker's RPC method (`operation`): its path names a place, whatever credential shares the project's name.
   if (isOperation(request)) return raw.length === 2 ? compute(request, coffre, proxy, `${place[0]}/${place[1]}`) : failure(404, 'an operation names its place as /use/<project>/<environment>');
+  // A request that says so (`x-coffre-place`, as the SDK's read, its computations and `coffre run` send it): the place's
+  // plan or computation, never the upstream of a credential that shares the project's name.
+  const placed = request.headers.get(PLACE_HEADER);
+  if (placed !== null) {
+    if (raw.length !== 2 || placed !== `${place[0]}/${place[1]}`) return failure(400, `${PLACE_HEADER} names the place its path is, /use/<project>/<environment>`);
+    if (request.method === 'POST') return compute(request, coffre, proxy, placed);
+    return request.method === 'GET' ? plan(request, coffre, proxy, placed) : failure(405, 'GET for the plan, POST to presign or sign');
+  }
   const stable = proxy.credentials.get(place[0]!);
   // A raw sign, `POST /use/<a>/<b>` whose body is the message (octet-stream): no handle is ever looked for in that body,
   // and `signRaw` refuses before a byte of it is read.

@@ -2,8 +2,9 @@
 // (docs/workloads.md, "Values in memory"), against the app on its database:
 // a session signed in with an ID token naming its key reads the plain values
 // and those its binding lists in `reads`, in its place or another it reaches
-// by path, each read one use of the vault; any other key rejects `use_only`,
-// with no value, and a place it does not reach is never asked about.
+// by path, each read one use of the vault, though a credential shares the
+// project's name; any other key rejects `use_only`, with no value, and a
+// place it does not reach is never asked about.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -38,7 +39,8 @@ const app = await openApp({
   transport,
   workloads: {},
   gates: (service) => gates(service),
-  plugins: [credentialProxy({ credentials: { stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') } } })],
+  // `market` shares the project's name: `/use/market/prod` is its upstream's `/prod`, unless the request names a place.
+  plugins: [credentialProxy({ credentials: { stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') }, market: { upstream: 'https://market.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') } } })],
 });
 const { world } = app;
 after(() => app.close());
@@ -119,10 +121,16 @@ test("a session reads its plain values and those its binding lists in reads, by 
     assert.deepEqual([refused.status, refused.reason, calls], [403, 'use_only', ['use']], key);
     for (const held of [STRIPE, ROOT]) assert.ok(!refused.message.includes(held), refused.message);
   }
+  // The plan, as `coffre serve` forwards `GET /use/market/prod` with the header: the values read gives, and no more.
+  const planned = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json', 'x-coffre-place': 'market/prod' } });
+  assert.deepEqual([planned.status, ((await planned.json()) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
+  const elsewhere = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json', 'x-coffre-place': 'market/staging' } });
+  assert.equal(elsewhere.status, 400);
 });
 
-test("a session of one place reads a bare key there; a place it does not reach is refused before coffre is asked", async (t) => {
+test("a session started in a place reads a bare key there; a place it does not reach is refused before coffre is asked", async (t) => {
   const session = await signedIn(t, 'market/prod');
+  assert.equal(session.places.length, 2);
   assert.deepEqual(await cost(() => session.read('TWILIO_SID')), [SID, ['use']]);
   const [outside, calls] = await cost(() => session.read('market/dev/TWILIO_SID'));
   assert.ok(outside instanceof CoffreError);

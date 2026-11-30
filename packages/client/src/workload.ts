@@ -30,7 +30,7 @@
 import type { Sealed } from './credential.ts';
 
 export type { Sealed };
-import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
+import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, PLACE_HEADER, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError } from './index.ts';
 import type { Proof, ProofContext } from './workload-proofs.ts';
 
@@ -536,13 +536,15 @@ function surface(core: Core): Workload {
     if (place === undefined) throw new Error(`${core.service} reaches ${places.join(', ') || 'no environment'}: name the one to use, workload({ place })`);
     return place;
   };
-  const placeUrl = () => `${origin}/use/${placeOf().split('/').map(encodeURIComponent).join('/')}`;
+  const placeUrl = (place = placeOf()) => `${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`;
   const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${placeUrl()}/${encodeURIComponent(name)}`);
 
   /** What coffre makes with the environment's values, at the environment's URL: a signature, a verdict, a presigned URL, a minted child. */
-  const compute = (asked: Record<string, unknown>, what: string) => computed(placeUrl(), { 'content-type': 'application/json' }, JSON.stringify(asked), what);
-  const computed = async (at: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
-    const response = await signed(at, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
+  const compute = (asked: Record<string, unknown>, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
+  // At the place's URL, which says it names a place: a credential that shares the project's name never takes it.
+  const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
+    const place = placeOf();
+    const response = await signed(`${placeUrl(place)}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json', [PLACE_HEADER]: place }, body: sent });
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok || body === null) throw refusal(response.status, body, `coffre ${what} nothing`);
     return body;
@@ -568,7 +570,7 @@ function surface(core: Core): Workload {
         const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
         // Past what JSON takes, raw: its bytes as the body, which the proof binds by the Content-Digest `signed` declares.
         const body = await (bytes.length > JSON_MESSAGE_BYTES
-          ? computed(`${placeUrl()}?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
+          ? computed(`?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
           : compute({ sign: { credential: name, message: bytesOf(bytes) } }, 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
         return body.signature;
@@ -602,11 +604,17 @@ function surface(core: Core): Workload {
       const place = parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf();
       // Only a place the session reaches: `/use/<a>/<b>` of another could be the credential `<a>`'s upstream, at `/<b>`.
       if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
-      const response = await signed(`${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' } });
-      const body = (await response.json().catch(() => null)) as { values?: Record<string, unknown> } | null;
-      if (!response.ok) throw refusal(response.status, body as Record<string, unknown> | null, `coffre answered no plan for ${place}`);
-      const value = body?.values?.[name];
-      if (typeof value === 'string') return value;
+      const response = await signed(placeUrl(place), { headers: { accept: 'application/json', [PLACE_HEADER]: place } });
+      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!response.ok) throw refusal(response.status, body, `coffre answered no plan for ${place}`);
+      // A plan that is none (cut short, or not coffre's) is no refusal: in its words, never its own, which could hold a value.
+      const values = body?.values;
+      if (typeof values !== 'object' || values === null || Array.isArray(values)) throw new Error(`coffre answered no plan for ${place}`);
+      if (Object.hasOwn(values, name)) {
+        const value = (values as Record<string, unknown>)[name];
+        if (typeof value === 'string') return value;
+        throw new Error(`coffre's plan for ${place} holds ${name} as no string`);
+      }
       throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${place}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
     },
     write: async (path, value) => {
