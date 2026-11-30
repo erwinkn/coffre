@@ -1590,6 +1590,10 @@ coffre serve --url https://secrets.acme.example --service api-prod --proof kuber
   config names that URL. R14 holds: the app chooses its
   own provider URLs, and coffre writes none. `POST /use/<project>/<env>`
   forwards `sign`, `verify`, `presign` and `mint` alike.
+- **Values.** `GET http://127.0.0.1:7300/read/<project>/<env>/<KEY>`
+  answers what the SDK's `read` does, the value as the body, so an app in
+  any language holds what it must in memory rather than in its
+  environment (docs/workloads.md, "Values in memory").
 - **Postgres.** Each tunnel in the plan gets a listener on its own port
   (`--tunnel db=127.0.0.1:7432`), as `coffre run` opens one for people.
   Its password is empty, because the sidecar's boundary is the pod.

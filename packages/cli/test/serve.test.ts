@@ -89,6 +89,67 @@ test("coffre serve forwards the app's requests signed, as sent, carries a tunnel
   assert.ok(coffre.log.includes('GET /use/market/prod/db upgrade'), coffre.log.join('\n'));
 });
 
+test("coffre serve's /read/ answers what read does, the value alone and no-store; a key it only uses, or a place it does not reach, gets no value; no value reaches its output", async (t) => {
+  // A key's PEM, byte for byte: its newlines and its last one kept, as an app's config wants it.
+  const ROOT = '-----BEGIN PRIVATE KEY-----\nclé-5f1c-root\n-----END PRIVATE KEY-----\n';
+  const [WEBHOOK, SID, APP] = ['whsec_canary_7d2e', 'AC_canary_0193', 'market-staging-canary'];
+  const coffre = await fakeCoffre({
+    places: ['market/prod', 'market/staging'],
+    plan: (place) =>
+      place === 'market/prod'
+        ? { environment: place, values: { ROOT_ENCRYPTION_KEY: ROOT, STRIPE_WEBHOOK_SECRET: WEBHOOK, TWILIO_SID: SID }, credentials: ['stripe'], tunnels: {}, useOnly: ['STRIPE_SECRET_KEY'] }
+        : { environment: place, values: { APP_NAME: APP }, credentials: [], tunnels: {}, useOnly: [] },
+  });
+  t.after(() => coffre.close());
+  const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--place', 'market/prod', '--listen', '127.0.0.1:0']);
+  const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  assert.match(run.stderr(), /\/read\/<key> answers a value it reads/);
+  const got = async (path: string, init?: RequestInit) => {
+    const response = await fetch(`${listener}${path}`, init);
+    return { status: response.status, type: response.headers.get('content-type'), cache: response.headers.get('cache-control'), body: await response.text() };
+  };
+
+  assert.deepEqual(await got('/read/market/prod/ROOT_ENCRYPTION_KEY'), { status: 200, type: 'text/plain; charset=utf-8', cache: 'no-store', body: ROOT });
+  assert.equal((await got('/read/market/prod/STRIPE_WEBHOOK_SECRET')).body, WEBHOOK);
+  // A bare key is in --place; another place the session reaches, by its path, percent-encoded or not.
+  assert.equal((await got('/read/TWILIO_SID')).body, SID);
+  assert.equal((await got('/read/market/%73taging/APP_NAME')).body, APP);
+  // Each read is one call to coffre: the plan, signed, as the SDK's read asks it.
+  assert.deepEqual(coffre.log.filter((line) => line.startsWith('GET /use/')), ['GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/staging 200']);
+
+  // What the session only uses, or does not hold, is refused as read refuses it: 403 use_only, and no value.
+  const refused = await got('/read/market/prod/STRIPE_SECRET_KEY');
+  assert.deepEqual([refused.status, refused.cache, JSON.parse(refused.body)], [403, 'no-store', {
+    error: 'forbidden',
+    reason: 'use_only',
+    message: 'api-prod reads no STRIPE_SECRET_KEY in market/prod: it reads plain values and those its binding lists in reads, and uses every other through coffre',
+  }]);
+  assert.equal((await got('/read/market/staging/TWILIO_SID')).status, 403);
+  // A place it does not reach is never asked about: coffre sees no request for it.
+  const calls = coffre.log.length;
+  const outside = await got('/read/market/dev/TWILIO_SID');
+  assert.deepEqual([outside.status, JSON.parse(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
+  for (const path of ['/read/', '/read/market/TWILIO_SID', '/read/a/b/c/KEY', '/read/market/prod/%2F', '/read/market/prod/']) assert.equal((await got(path)).status, 404, path);
+  assert.equal((await got('/read/%E0%A4%A')).status, 400);
+  const posted = await fetch(`${listener}/read/TWILIO_SID`, { method: 'POST', body: 'x' });
+  assert.deepEqual([posted.status, posted.headers.get('allow')], [405, 'GET']);
+  assert.equal(coffre.log.length, calls);
+
+  // Without --place, a session of two environments names the one in the path.
+  const unplaced = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, other] = await said(unplaced, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  const bare = await fetch(`${other}/read/TWILIO_SID`);
+  assert.deepEqual([bare.status, ((await bare.json()) as { message: string }).message], [400, 'api-prod reaches market/prod, market/staging: name the one, /read/<project>/<env>/TWILIO_SID, or start coffre serve with --place']);
+  assert.equal(await (await fetch(`${other}/read/market/prod/TWILIO_SID`)).text(), SID);
+
+  for (const each of [run, unplaced]) {
+    each.child.kill('SIGTERM');
+    assert.equal((await once(each.child, 'exit'))[0], 0, each.stderr());
+    const output = each.stdout() + each.stderr();
+    for (const value of [ROOT, 'clé-5f1c-root', WEBHOOK, SID, APP]) assert.ok(!output.includes(value), `the sidecar wrote ${value} out: ${output}`);
+  }
+});
+
 test('coffre serve on a Unix socket: only its owner may connect', async (t) => {
   const coffre = await fakeCoffre();
   t.after(() => coffre.close());

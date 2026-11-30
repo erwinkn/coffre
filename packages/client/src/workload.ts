@@ -80,7 +80,12 @@ export interface Workload {
   /** A credential's URL on coffre's proxy, an SDK's base URL: `<url>/use/<name>`, or `<url>/use/<project>/<env>/<name>` with several places. */
   url(name: string): string;
   credential(name: string): UsedCredential;
-  /** The escape hatch: a plain value, or one the binding lists in `reads`. Anything else rejects with `use_only`. */
+  /**
+   * The escape hatch: a plain value, or one the binding lists in `reads`, of
+   * a key in the session's place, `read('TWILIO_SID')`, or in another it
+   * reaches, `read('market/staging/TWILIO_SID')`. Anything else rejects with
+   * `use_only`; a place it does not reach, with 404.
+   */
   read(key: string): Promise<string>;
   /**
    * Writes a key's value as this session, where its grant lets it write:
@@ -590,13 +595,19 @@ function surface(core: Core): Workload {
       },
       mint: async <T>() => (await compute({ mint: { credential: name } }, 'minted')) as T & { expiresAt: string },
     }),
-    read: async (name) => {
-      const response = await signed(placeUrl(), { headers: { accept: 'application/json' } });
+    read: async (path) => {
+      const parts = path.split('/');
+      if ((parts.length !== 1 && parts.length !== 3) || parts.includes('')) throw new TypeError(`read a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);
+      const name = parts.at(-1)!;
+      const place = parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf();
+      // Only a place the session reaches: `/use/<a>/<b>` of another could be the credential `<a>`'s upstream, at `/<b>`.
+      if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
+      const response = await signed(`${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' } });
       const body = (await response.json().catch(() => null)) as { values?: Record<string, unknown> } | null;
-      if (!response.ok) throw refusal(response.status, body as Record<string, unknown> | null, `coffre answered no plan for ${placeOf()}`);
+      if (!response.ok) throw refusal(response.status, body as Record<string, unknown> | null, `coffre answered no plan for ${place}`);
       const value = body?.values?.[name];
       if (typeof value === 'string') return value;
-      throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${placeOf()}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
+      throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${place}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
     },
     write: async (path, value) => {
       const parts = path.split('/');

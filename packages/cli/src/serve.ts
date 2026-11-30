@@ -10,6 +10,9 @@
 //   OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai
 //   DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 //
+// and the values the app keeps in memory, read at boot: `GET
+// http://127.0.0.1:7300/read/market/prod/ROOT_ENCRYPTION_KEY`.
+//
 // Anything that can reach the listener uses the session, as anything in a
 // process can use the SDK's key: its boundary is the pod's network
 // namespace, or, on a shared machine, a Unix socket only its owner opens.
@@ -67,9 +70,9 @@ export async function serve(
   // A sidecar stops with its pod: it logs out first, so the session ends with it.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => void stop(0));
   try {
-    const local = await forwarder(coffre, origin, address);
+    const local = await forwarder(coffre, origin, address, values.place);
     opened.push(local);
-    const lines = [`coffre: ${values.service} in ${coffre.places.join(', ')}, key-bound: ${local.url}/use/<credential>/… forwards to ${origin}, signed`];
+    const lines = [`coffre: ${values.service} in ${coffre.places.join(', ')}, key-bound: ${local.url}/use/<credential>/… forwards to ${origin}, signed; ${local.url}/read/<key> answers a value it reads`];
     for (const { name, where } of tunnels) {
       // Coffre's end of a tunnel, as the plan names it: a database by name, under the session's environment.
       const listener = await listen({ key: name, url: tunnelUrl(coffre, name) }, coffre, { address: where });

@@ -28,6 +28,17 @@
   one with a `--claim-prefix`, as Capy's, fails its sign-ins as a fault
   (0.16.11's notes).
 
+- **The sidecar answers the values its session reads.** `coffre serve`
+  answers `GET /read/<project>/<env>/<KEY>`, and `/read/<KEY>` in
+  `--place` or its one environment, with the value as the body and
+  `Cache-Control: no-store`: what the SDK's `read` returns, a plain value
+  or one the binding lists in `reads`, and for any other key a 403
+  `use_only` with no value. An app in any language can then keep its
+  database password or encryption key in memory, read at boot, rather than
+  in its environment, where every child process inherits it. The listener
+  stays its only gate, since `GET /use/<project>/<env>` through it already
+  answered the same values (docs/workloads.md, "Values in memory").
+  `Workload.read` takes `<project>/<environment>/KEY` as `write` does.
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

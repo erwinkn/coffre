@@ -427,8 +427,8 @@ test("write sets a key as the session, in its place or one it names; null archiv
   assert.equal(coffre.written.length, 3);
 });
 
-test('with several environments, URLs name the one chosen', async (t) => {
-  const coffre = await fakeCoffre({ places: ['market/prod', 'market/staging'] });
+test('with several environments, URLs name the one chosen, and read takes a key of either by its path', async (t) => {
+  const coffre = await fakeCoffre({ places: ['market/prod', 'market/staging'], plan: (place) => ({ environment: place, values: { APP_NAME: place }, credentials: [], tunnels: {} }) });
   t.after(() => coffre.close());
   const unnamed = await workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), log: quiet });
   t.after(() => unnamed.close().catch(() => undefined));
@@ -436,6 +436,13 @@ test('with several environments, URLs name the one chosen', async (t) => {
   const named = await workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/staging', log: quiet });
   t.after(() => named.close().catch(() => undefined));
   assert.equal(named.url('openai'), `${coffre.url}/use/market/staging/openai`);
+  assert.deepEqual([await named.read('APP_NAME'), await named.read('market/prod/APP_NAME'), await unnamed.read('market/staging/APP_NAME')], ['market/staging', 'market/prod', 'market/staging']);
+  await assert.rejects(unnamed.read('APP_NAME'), /name the one to use/);
+  // A place the session does not reach is refused here: `/use/market/dev` could be a credential `market`'s upstream.
+  const asked = coffre.log.length;
+  await assert.rejects(named.read('market/dev/APP_NAME'), (error) => error instanceof CoffreError && error.status === 404 && /reaches market\/prod, market\/staging, not market\/dev/.test(error.message));
+  for (const path of ['market/APP_NAME', 'a/b/c/KEY', 'market/prod/', '']) await assert.rejects(named.read(path), TypeError);
+  assert.equal(coffre.log.length, asked);
   await assert.rejects(workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/dev', log: quiet }), /not market\/dev/);
 });
 

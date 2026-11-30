@@ -166,14 +166,53 @@ const DROPPED = new Set([...UNSIGNED_HEADERS, 'expect', 'x-coffre-handle']);
 /** Headers no answer carries back: the transport's, and what fetch undid (a body it decompressed is no longer its encoding). */
 const UNANSWERED = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'transfer-encoding', 'dpop-nonce']);
 
+/** What `GET /read/…` answers: a status, its headers and its body. */
+type Answered = [number, Record<string, string>, string];
+
+/**
+ * `GET /read/<project>/<env>/<KEY>`, or `/read/<KEY>` in `place` or the
+ * session's one place (docs/workloads.md, "Values in memory"): the value
+ * `coffre.read` returns, as the body alone, which nothing here keeps or
+ * writes out; any refusal, with no value.
+ */
+async function readValue(coffre: Workload, pathname: string, method: string, place: string | undefined): Promise<Answered> {
+  const refuse = (status: number, error: string, message: string, reason?: string, more: Record<string, string> = {}): Answered => [
+    status,
+    { 'content-type': 'application/json', 'cache-control': 'no-store', ...more },
+    JSON.stringify({ error, ...(reason === undefined ? {} : { reason }), message }),
+  ];
+  const form = '/read/<KEY>, or /read/<project>/<env>/<KEY>';
+  if (method !== 'GET') return refuse(405, 'method_not_allowed', `GET ${form}`, undefined, { allow: 'GET' });
+  let parts: string[];
+  try {
+    parts = pathname.slice('/read/'.length).split('/').map(decodeURIComponent);
+  } catch {
+    return refuse(400, 'bad_request', 'the path is not valid percent-encoding');
+  }
+  if ((parts.length !== 1 && parts.length !== 3) || parts.some((part) => part === '' || part.includes('/'))) return refuse(404, 'not_found', `this listener reads ${form}`);
+  const key = parts.at(-1)!;
+  const where = parts.length === 3 ? `${parts[0]}/${parts[1]}` : (place ?? (coffre.places.length === 1 ? coffre.places[0] : undefined));
+  if (where === undefined) return refuse(400, 'bad_request', `${coffre.service} reaches ${coffre.places.join(', ') || 'no environment'}: name the one, /read/<project>/<env>/${key}, or start coffre serve with --place`);
+  try {
+    const value = await coffre.read(`${where}/${key}`);
+    return [200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, value];
+  } catch (error) {
+    // A refusal's words are coffre's or the SDK's, which name keys and places, never a value.
+    if (error instanceof CoffreError) return refuse(error.status, error.code, error.message, error.reason);
+    return refuse(502, 'bad_gateway', `coffre did not answer: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /**
  * A local listener that forwards each request under `/use/` to coffre,
  * signed by the session, as the app sent it: its method, path, query, headers
  * and body. The app's config names it (`OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai`),
- * and coffre writes no URL into the app's environment (R14). On a Unix
+ * and coffre writes no URL into the app's environment (R14). `GET /read/…`
+ * answers a value the session reads, which an app keeps in memory rather
+ * than in its environment; `place`, where `/read/<KEY>` reads. On a Unix
  * socket, only the socket's owner may connect.
  */
-export async function forwarder(coffre: Workload, origin: string, address: Address): Promise<{ url: string; close: () => void }> {
+export async function forwarder(coffre: Workload, origin: string, address: Address, place?: string): Promise<{ url: string; close: () => void }> {
   const server = createServer((req, res) => {
     const answer = (status: number, error: string, message: string) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ error, message }));
     let target: URL;
@@ -182,7 +221,11 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
     } catch {
       return answer(400, 'bad_request', 'this request names no URL');
     }
-    if (target.origin !== origin || !target.pathname.startsWith('/use/')) return answer(404, 'not_found', 'this listener forwards /use/… to coffre, and nothing else');
+    if (target.origin === origin && target.pathname.startsWith('/read/')) {
+      void readValue(coffre, target.pathname, req.method ?? 'GET', place).then(([status, headers, body]) => res.writeHead(status, headers).end(body));
+      return;
+    }
+    if (target.origin !== origin || !target.pathname.startsWith('/use/')) return answer(404, 'not_found', 'this listener forwards /use/… to coffre, and reads /read/…; nothing else');
     // An app that goes away ends the request to coffre, and its answer's body.
     const gone = new AbortController();
     res.on('close', () => gone.abort());
