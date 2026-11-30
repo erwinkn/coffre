@@ -72,8 +72,8 @@ names a UI definition of `market/dev`. It finds the handle in the
 of its own:
 
 ```ts
-use({ token, project: 'market', environment: 'dev', mine: false, keys: [], purpose: 'use',
-      route: { name: 'openai', does: 'fetch', method: 'POST', path: '/chat/completions' } })
+use({ token, project: 'market', environment: 'dev', mine: false, keys: [], purpose: 'use', upstream: null,
+      route: { name: 'openai', does: 'fetch', serves: 1, method: 'POST', path: '/chat/completions' } })
 ```
 
 The vault's one read finds Bo's handle, his grants, `market/dev` and its
@@ -165,22 +165,25 @@ port's checklist.
 
 ```sql
 CREATE TABLE proxy_routes (
-  id               uuid PRIMARY KEY,
   environment_id   uuid NOT NULL REFERENCES environments(id) ON DELETE RESTRICT,
   name             text NOT NULL CHECK (name ~ '^[a-z][a-z0-9-]{0,31}$'),
   definition       text NOT NULL,      -- canonical JSON, kind included
   keys             text[] NOT NULL,    -- the keys it reads, worked out by the vault at save
+  level            integer NOT NULL,   -- the first release format that serves it (section 5)
   saved_by         text NOT NULL REFERENCES principals(id) ON DELETE RESTRICT,
   saved_generation integer NOT NULL,   -- the editor's generation at the save
   saved_at         timestamptz(3) NOT NULL,
   mac              bytea NOT NULL,
-  CONSTRAINT proxy_routes_name_key UNIQUE (environment_id, name)
+  PRIMARY KEY (environment_id, name)
 );
 GRANT SELECT ON proxy_routes TO coffre_app, coffre_vault, coffre_backup;
 GRANT INSERT, UPDATE, DELETE ON proxy_routes TO coffre_vault;
 ```
 
-The migration is this and nothing else: a new table, its index, its grants.
+The migration is this and nothing else: a new table, its key, its grants.
+A row has one identity, `(environment_id, name)`: every use, save and the
+signer's mirror (`nameOf` in `packages/vault/src/rows.ts`, which names a
+row by its primary key) name it so, and no caller needs a UUID.
 It is expand-only, and the release before it never reads the table. No
 deployment ran 0.15, so nothing comes from 0.15's `proxy_definitions`.
 
@@ -191,12 +194,15 @@ deployment ran 0.15, so nothing comes from 0.15's `proxy_definitions`.
   sealed object because its seal had to be checked against the log's newest
   change; 0.16's row MAC needs no such thing (section 9).
 - **Under the vault's MAC, and in the signer's mirror.** It is a starred
-  table like `grants`: the MAC covers the table, the id and every column,
+  table like `grants`: the MAC covers the table, the key and every column,
   `keys` and the editor included, and the signer keeps each row's MAC and
   checks the rows every minute. So a database writer cannot forge one or
-  edit one, and a genuine old row put back, or a row deleted, alerts within
-  the minute (D215, D216). The signer's and the adoption's lists of starred
-  tables gain it (`packages/vault/src/signer.ts`).
+  edit one that the vault would take, and a genuine old row put back, or a
+  row deleted, alerts within the minute (D215, D216). The signer's list of
+  mirrored tables (`MIRRORED` in `packages/vault/src/signer.ts`) is every
+  schema table with a `mac`, so it gains the table with the schema; what
+  that means for a signer of an older release is section 5, "Two releases
+  at once".
 - **`keys` is a column, not a field of the JSON,** so that the use's
   statement can read the keys by `= ANY(keys)` without parsing anything
   before the MAC is checked. A row someone wrote with broken JSON is a row
@@ -204,11 +210,17 @@ deployment ran 0.15, so nothing comes from 0.15's `proxy_definitions`.
 - **`saved_generation`** makes a route its editor's in the generation they
   saved it in, as a grant is its member's. Removed and let back in, Ada is a
   new member, and her old routes are cleared by nobody until saved again.
-- **A save writes by name.** An item is an upsert on `(environment_id,
-  name)`, a removal a delete by name, both in the change's locked write. The
+- **A save writes by key.** An item is an upsert on `(environment_id,
+  name)`, a removal a delete by key, both in the change's locked write,
+  which re-reads the rows it decided on as every change's does. The
   decision has already held each item to the row it read, so a row of that
-  name the vault did not count (one whose MAC fails) is replaced, never a
-  unique-key failure.
+  key the vault did not count (one whose MAC fails) is written over in
+  place, under the new MAC, and the entry names the row by the same key.
+  There is never a second row, and never a key failure.
+- **`level`** is the release format a definition needs: 1 for the kinds of
+  PR D, 2 for those of F, 3 for tunnels (G). The vault works it out at
+  save, from the kind and the inject, so an app can say what it serves and
+  be refused, before anything opens, a definition it does not.
 - **Deleting a definition deletes its row.** The `proxy.save` entry holds
   it whole, so the audit page can show what was removed and an Owner can
   put it back.
@@ -267,7 +279,9 @@ A row whose MAC fails is no row to the vault. A page that read a forged row
 sends its revision, the vault holds none, and the save is `stale` with
 "none". The page then shows that item as "not written by coffre" and offers
 to replace it, which sends `was: null`, and the upsert writes over it. The
-signer has alerted by then.
+signer alerts on a row whose stored MAC moved; a writer who edits a row's
+text and keeps its MAC moves nothing the signer compares, so only the
+vault's refusal of the row tells (section 6).
 
 ### What a route may send, at each use
 
@@ -315,8 +329,10 @@ can give a service account a sensitive read (credential-proxy.md, section
 The rule is the editor's standing now, not at the save. So a route Ada saved
 for `billing`'s key while she did not own `billing` starts sending the day
 she is made its Owner. That is accepted: from that day she could save it
-again and have the same, and until then the tab marks it "not served: ada
-does not own billing".
+again and have the same, and until then its uses are refused
+`route_not_cleared`. The tab does not resolve references (section 8), so
+it marks only what its one statement reads: whether the editor still owns
+the definition's project.
 
 ## 5. A use, step by step
 
@@ -326,27 +342,38 @@ does not own billing".
 
 ```ts
 /** A use of the place's UI definition `name`, for what the app is about to do with it. */
-route?: { name: string; does: 'fetch' | 'presign' | 'sign' | 'verify' | 'encrypt' | 'decrypt' | 'dial'; method?: string; path?: string; revision?: string };
+route?: { name: string; does: 'fetch' | 'presign' | 'sign' | 'verify' | 'encrypt' | 'decrypt' | 'dial'; serves: number; method?: string; path?: string; revision?: string };
 /** On a `peek` or an `expose`: every UI definition the place serves, for a plan. */
-routes?: true;
+routes?: { serves: number };
 
 // Used, Peeked:
-route?: { name: string; revision: string; in: string; definition: ProxyDefinition };
-routes?: { name: string; revision: string; in: string; definition: ProxyDefinition; cleared: boolean }[];
+route?: { name: string; revision: string; in: string; keys: string[]; definition: ProxyDefinition };
+routes?: { name: string; revision: string; in: string; keys: string[]; level: number; definition: ProxyDefinition | null; cleared: boolean }[];
 ```
 
 `method` and `path` are the request's, the path below the route as the app
 sent it, for `fetch` and `presign`. `revision` is a tunnel's, on its
-rechecks (below). `in` is the environment that defines it, `market/dev`, so
-the tab and the log can say where an inherited definition lives. With
-`route`, `keys` is empty and the app sends no `upstream`: the keys are the
+rechecks (below). `serves` is the highest `level` the app's release serves
+(section 3). `in` is the environment that defines it, `market/dev`, so the
+tab and the log can say where an inherited definition lives. With `route`,
+`keys` is empty and `upstream` is `null`, as `asked` in
+`packages/vault/src/vault.ts` already takes it: the keys are the
 definition's, and the vault names the upstream itself,
 `{ credential: route.name, host }` from the definition. That is the name a
 narrowed session's `credentials` list is held to, as code's credential name
-is today (`within(…, ask.upstream?.credential)` in `use.ts` reads it).
+is today (`within(…, ask.upstream?.credential)` in `use.ts` reads it). A
+plan's `routes` lists a definition above its `serves` with its keys and
+`definition: null`: the app covers those keys and serves nothing by it.
 
 A vault of this release answers `routes` whenever it was asked, an empty
 list included.
+
+**What the app can tell of an answer.** A refusal is served as a refusal,
+whichever release of the vault gave it: it fails closed, and only its
+reason can differ. An older vault ignores `route`, so a narrowed session
+may hear its `narrowed` (it sees no credential name), and anyone else an
+answer that opened nothing. An answer that is not a refusal and carries no
+`route` is a 503 `vault_outdated`, never a send.
 
 ### In the vault
 
@@ -354,8 +381,10 @@ list included.
 route it gains four parts and two conditions, and stays one statement:
 
 ```sql
+-- A use of one route: its row by name, at each layer of the chain.
 r AS (SELECT t.* FROM proxy_routes t WHERE t.environment_id IN (SELECT id FROM chain) AND t.name = $route),
-wanted AS (SELECT unnest($keys::text[]) AS key UNION SELECT unnest(t.keys) FROM r t),
+-- With a route, the keys it reads; with a list, those keys: one selection for the secrets and the dismissals.
+wanted AS (SELECT unnest(t.keys) AS key FROM r t),
 keyed AS (SELECT s.* FROM secrets s WHERE … AND s.key IN (SELECT key FROM wanted)),
 …
 UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE … AND t.key IN (SELECT key FROM wanted)
@@ -366,18 +395,23 @@ UNION ALL SELECT 'editorGrant', to_jsonb(t) FROM grants t
     AND t.project_id IN (SELECT id FROM p UNION SELECT project_id FROM held)
 ```
 
-`wanted` is the one key selection: the secrets and the fork's dismissed
-keys both read by it, so a fork that dismissed `OPENAI_API_KEY` sends none
-of its parent's. The editors' grants are their owner grants on the place's
-project and on the projects the keys' references reach, and no others, so
-an editor with owner grants on 400 projects adds at most one row per
-project the use touches. For a plan (`routes: true`) the part `r` takes
-every definition of the chain, 64 a layer at most, and `wanted` all their
-keys.
+The key selection is today's `keyed` (`packages/vault/src/use.ts`): `true`
+when the ask's `keys` is null, `= ANY($keys)` when it names keys, and, with
+`route`, the route's own `keys`, which is what `wanted` above spells out.
+The secrets and the fork's dismissed keys are read by that one selection,
+so a fork that dismissed `OPENAI_API_KEY` sends none of its parent's. A
+plan's `peek` and a workload's `expose` ask `keys: null` and keep reading
+every key and every dismissal the environment holds, as today: `routes`
+adds the chain's definitions beside them (64 a layer at most) and their
+editors, and narrows nothing. The editors' grants are their owner grants
+on the place's project and on the projects the keys' references reach, and
+no others, so an editor with owner grants on 400 projects adds at most one
+row per project the use touches.
 
 The statement's text is one of four today, by whether the ask names keys
-and whether it comes over a service binding. A route, or `routes`, makes
-it one of twelve. Each is still prepared once per connection.
+and whether it comes over a service binding. The key selection becomes one
+of four (every key, every key with the definitions, a list, a route), so
+the text is one of eight. Each is still prepared once per connection.
 
 Then `decide`, in this order, with nothing opened until the last step:
 
@@ -390,7 +424,9 @@ Then `decide`, in this order, with nothing opened until the last step:
    a route, `presign` one whose inject is `sigv4`, `sign` a signer, `verify`
    a verifier or a signer as code's does, `encrypt` and `decrypt` a cipher,
    `dial` a tunnel), else `not_<kind>`, which the app words as 404. A
-   route's `rules` decide `method` and `path` with the matcher code uses:
+   definition whose `level` is above the ask's `serves` is
+   `route_unsupported`, a 503 that says the app's release is older than
+   the definition. A route's `rules` decide `method` and `path` with the matcher code uses:
    none matching, or a deny, is `rule` (403). So a UI route, like a code
    one, refuses a request before any value opens, and the log never says a
    key was used for a request that was not sent.
@@ -424,24 +460,37 @@ definition included, as any proxied use.
 The app's job is the request: read the URL, find the caller's token, make
 the one use, and send by what comes back.
 
-**The URL.** A UI definition has the named URL alone. The app reads a path
-as today, and a UI name where today it answers 404:
+**The URL.** A UI definition has the named URL alone. `serve` in
+`packages/server/src/plugins/credential-proxy.ts` keeps its order, and a UI
+name takes only the paths where it answers 404 today. In that order, first
+match wins:
 
-| Path | Read as |
-|---|---|
-| `/use/<a>/…`, `<a>` a code name | code's stable URL, as today, whose handle row decides when `<a>/<b>` is the handle's place instead |
-| `/use/<a>/<b>` | the plan (`GET`) or a computation (`POST`), as today, a UI signer's included |
-| `/use/<a>/<b>/<c>/…`, `<c>` a code name | code's named URL, as today |
-| `/use/<a>/<b>/<c>/…`, otherwise | UI definition `<c>` of `<a>/<b>`: one use, no statement |
+| # | Request | Read as, today and after |
+|---|---|---|
+| 1 | `/use`, `GET` | the list of code names, as today (`GET /use`, below) |
+| 2 | `/use`, `POST` | a workload's computation for the one environment its session reaches: a UI signer, verifier or cipher named in the body that no code one names is one use with `route` |
+| 3 | a bound Worker's RPC operation (`isOperation`) | its computation at `/use/<a>/<b>`, a UI kind as in 2 |
+| 4 | `/use/<a>/…`, `<a>` a code name, from a workload's session or a bound Worker | code's stable URL, as today, always |
+| 5 | `/use/<a>/…`, `<a>` a code name, from a handle | code's stable URL, unless the handle's row names `<a>/<b>` as its place: then on to 6 to 8 |
+| 6 | `/use/<a>/<b>` | the plan (`GET`) or a computation (`POST`), as today, a UI kind as in 2 |
+| 7 | `/use/<a>/<b>/<c>/…`, `<c>` a code name | code's named URL, as today, for every caller |
+| 8 | `/use/<a>/<b>/<c>/…`, otherwise | UI definition `<c>` of `<a>/<b>`: one use with `route`, for every caller |
 
-So a code name always means code, the stable URL keeps the statement it
-costs today (`routed` reads the handle's row at each request, keeping it
-only for an outage), and a UI route at its named URL costs what code's
-does there: no statement. A project whose slug is a code name reaches its
-UI definitions through the stable URL's handle row, which says that
-`<a>/<b>` is a place: one statement, as code's named URL costs that project
-today. A name that is neither code's nor the place's is the vault's
-`unknown_route`, a 404.
+So a code name always means code, every path served today is read as
+today, and a UI route at its named URL costs what code's does there. A name
+that is neither code's nor the place's is the vault's `unknown_route`, a
+404. Section 7 counts each row by caller.
+
+Row 4 is a collision today's code has too: if `maps` is both a code
+credential and a project, a workload's `/use/maps/dev/openai` is code's
+`maps` with the path `/dev/openai`, whether `openai` is code's or the
+UI's, since nothing tells a session's place before its one statement. So a
+UI definition in a project whose slug is a code name is served to handles
+(row 5, at the one statement the handle's row costs) and not to workloads
+or bound Workers. The save's review says so ("workloads cannot reach
+definitions of maps: maps is also a code credential"), and so does the tab.
+Fixing it for code and the UI alike is a change to row 4 that this note
+leaves alone.
 
 UI names get no stable URL. To serve `/use/openai/…` for a UI `openai`, the
 app would have to read the handle's row at every three-segment request,
@@ -470,16 +519,33 @@ know of a UI route before the answer. A definition cannot add one either
 (section 2).
 
 **A workload's request.** The gate runs before the use, as today, on the
-request's proof. Code's SigV4 credential takes the body's line from
-`x-amz-content-sha256` when the proof does not bind a `content-digest`;
-the app knows the kind before the gate. For a UI route it does not, so it
-reads the body's line the same way for every UI request that carries
-`x-amz-content-sha256`, holds that header to the proof's `hdr`, and hands
-the gate that line. A SigV4 definition in the answer is then signed with
-the line the gate authenticated, and nothing else. After the answer, as
-for code: `constraintsAllow` against the route's name, the final target and
-the method; the narrowed session's own override check on the headers that
-leave; the unsigned-upload refusal.
+request's proof, and the proof's body line must be one coffre can hold the
+bytes to whatever the definition turns out to be. For a code credential
+the app knows the kind before the gate (`carried` and `workloadForward`):
+a SigV4 credential takes the line from `x-amz-content-sha256`, checks a
+buffered body against it and leaves a streamed one to AWS, which checks
+the bytes against the hash coffre signs; every other credential takes a
+`Content-Digest`, which coffre checks itself as the bytes pass (`scanned`),
+or the digest of the bytes read whole. For a UI route the kind comes with
+the answer, after the gate, so the line is chosen by what the request
+declares, and each choice is checked for every kind:
+
+| The request declares | Line | Bytes held to it |
+|---|---|---|
+| `Content-Digest` (with or without `x-amz-content-sha256`; if both, they must name the same SHA-256, else 400) | its SHA-256 | by coffre, buffered or streamed (`scanned`), for every kind |
+| `x-amz-content-sha256`, a hex SHA-256, alone | that hash | buffered: by coffre, before the gate. Streamed: by AWS if the answer is a SigV4 definition, as code's; by coffre (`scanned`) otherwise |
+| `x-amz-content-sha256: UNSIGNED-PAYLOAD` | none | refused, after the answer and before any byte goes, unless the definition is SigV4 and the binding says `unsignedUploads`, as code's refusal is placed today |
+| neither | the bytes' digest | by coffre, read whole (16 MiB) |
+
+A stream's declared length is held, after the answer and before any byte
+goes, to the cap of what checks it: 5 GiB where AWS does, `MAX_DIGESTED_BODY`
+where coffre does, as code's caps are. The header that chose the line must
+be in the proof's `hdr`, as today. A `STREAMING-…` hash or `aws-chunked` encoding is refused before the gate,
+as code's SigV4 refuses it. A SigV4 definition is then signed with the
+line the gate authenticated, and nothing else. After the answer, as for
+code: `constraintsAllow` against the route's name, the final target and the
+method; the narrowed session's own override check on the headers that
+leave.
 
 **The send.** The app takes the definition from the answer and nowhere else:
 the target is rebuilt from its `upstream`, the climb check and the inject
@@ -499,24 +565,40 @@ values its isolate kept between requests; 0.16's app keeps none.
 
 ### The plan, signers, tunnels
 
-- **`coffre run`'s plan** (`GET /use/<p>/<e>`) is a `peek` and an `expose`
-  today. The peek asks `routes: true` and answers every definition the
-  place serves (nearest layer first, 64 a layer at most), each with
-  `cleared`, from rows its one statement reads beside the keys. The plan
-  shapes UI definitions as it shapes code's: a key a route covers becomes
-  the handle, the route's URL is its named one, and two routes reading one
-  key with different placeholders are a 409, as for code. A definition that
-  is not cleared still covers its keys, as a code credential with no
-  upstream for the environment does: the app holds the handle, never the
-  value, its uses are refused `route_not_cleared`, and `coffre run` says
-  so. A UI definition code shadows is left out. Still two calls, no
-  statement.
+- **What a plan hands back is what its caller reads, routes or none.**
+  Coverage, a key a definition uses becoming the handle in the app's
+  environment, is a rule of the handle's plan about placeholders: it
+  hands back less, never more, and decides no access. A workload's plan has
+  no placeholders and is not held to it.
+- **`coffre run`'s plan** (`GET /use/<p>/<e>`) is a `peek` of every key, then
+  an `expose` of the keys the app is handed, skipped when there are none,
+  as today (`plan` in the plugin). The peek asks `routes` and answers every
+  definition the place serves (nearest layer first, 64 a layer at most),
+  each with `cleared`, from rows its one statement reads beside the keys.
+  The plan shapes UI definitions as it shapes code's: a key a route covers
+  becomes the handle, the route's URL is its named one, and two routes
+  reading one key with different placeholders are a 409, as for code. A
+  definition that is not cleared, or whose `level` the app does not serve,
+  still covers its keys, as a code credential with no upstream for the
+  environment does: the app holds the handle, its uses are refused, and
+  `coffre run` says why. A UI definition code shadows is left out. Coverage
+  is fixed at the peek: the `expose` asks only the keys the peek left
+  uncovered, and the vault hands each only if the person reads it (plain,
+  or a secret they read; never a sensitive one). A save that lands between
+  the two calls changes the next plan, and lets this one hand nothing the
+  person could not `coffre read`.
 - **A peek asked for `routes` that answers none** is a vault of an older
   release, and the plan is a 503: never a plan built on a list the app did
   not get.
-- **A workload's plan** is one `expose` after its gate, and stays one: the
-  `expose` asks `routes: true`, and the plan lists the UI definitions its
-  values cover beside code's.
+- **A workload's plan** is one `expose` of every key after its gate, and
+  stays one: the `expose` asks `routes`, and the plan lists the UI
+  definitions it may use beside code's. Its `values` are what the vault
+  hands the workload, as today: plain values and the keys its binding
+  lists in `reads`, a sensitive one only where `readsSensitive` in
+  `@coffre/core/access` allows it (workload-access.md, 6.2). A UI
+  definition that uses one of those keys
+  does not withhold it: the binding's `reads` is the Owner's explicit
+  grant of that read.
 - **Sign, verify, encrypt, decrypt and presign** (`POST /use/<p>/<e>` with
   `{ sign: { credential: 'dfns-key', … } }`) make one use with `does` set, as
   code's make one use now. The definition in the answer says the encoding,
@@ -536,22 +618,40 @@ values its isolate kept between requests; 0.16's app keeps none.
 
 ### Two releases at once
 
-An app and a vault of different releases meet during a deploy, and an
-older app meets a newer vault until its isolates go. The rule: an older
-component can fail to use a UI definition, never send by one, and a plan
-never hands a value its caller does not read.
+An app, a vault and the vault's signer (a Durable Object, which Cloudflare
+may keep on its old code for a while after a deploy) of different releases
+meet during a deploy. The rule: an older component can fail to use a UI
+definition, never send by one, and a plan never hands a value its caller
+does not read.
 
-- A newer app and an older vault: a route use is a 503 (no `route` in the
-  answer), a plan a 503 (no `routes`). An older vault refuses
-  `proxy.save` as an unknown change.
-- An older app and a newer vault: the older app does not know UI names, so
-  their URLs are its 404, and its plans leave UI definitions out. A key a UI
-  route covers is then handed only if it is plain, or a secret its caller
-  reads: what the caller would get from `coffre read`. A sensitive key never
-  is.
+- **A newer app, an older vault.** A route use that opens is a 503
+  `vault_outdated` (no `route` in the answer); a refusal is a refusal
+  (section 5, "The contract"). A plan is a 503 (no `routes`). An older vault
+  refuses `proxy.save` as an unknown change.
+- **An older app, a newer vault.** An app before D does not know UI names,
+  so their URLs are its 404, and its plans leave UI definitions out. A key a
+  UI route covers is then handed as any key is: a person's plain values and
+  the secrets they read, never a sensitive one; a workload's plain values
+  and its `reads`. Nothing the caller could not read already.
+- **An app of D, a definition of F or G.** The app's `serves` is 1, so a use
+  of a level-2 definition is refused `route_unsupported` before anything
+  opens, and its plan covers the definition's keys and serves nothing by it
+  (section 5, "The plan").
+- **An older signer.** A signer before C mirrors every row an entry names,
+  but its full check reads only the tables of its own schema. Given a
+  `proxy.save`, it would mirror the rows and then report each as missing
+  at every minute's check: a false alarm, never a silent one, but an alarm
+  that must not happen. So the table and the signer's scan ship in C, and
+  `proxy.save` one release later, in D: every signer that meets a save has
+  scanned the table since the release before.
 
-So a save takes effect as soon as the vault takes it, and the release notes
-say to finish the deploy before the first save.
+**Rolling back.** Below D, with definitions saved: the vault refuses saves
+and serves none, the app 404s UI names, and C's signer keeps checking the
+rows. Nothing to do. Below C, with definitions saved: the older signer
+raises the false alarm above. So an Owner deletes every definition first
+(one save per environment that has any), which the signer's mirror follows, and
+the release notes of C and D say so. A UI definition is never served by a
+release that does not know it.
 
 ## 6. Code and UI definitions together
 
@@ -620,34 +720,54 @@ proposed as accepted beside D234 and D241:
 - **A forged row copied.** The tab reads rows with the app's login and does
   not check their MAC, so it can show a destination a writer forged. An
   Owner who copies it into another environment seals it there under their
-  own name. Copy's review shows each item's full upstream URL and the keys
-  it will send, so what the Owner authorizes is what they read, and the
-  source's forged row alerts within the minute. 0.15's tab, which the vault
+  own name. The safeguard is Copy's review, which shows each item's full
+  upstream URL and the keys it will send, so what the Owner authorizes is
+  what they read. Nothing else need tell: a writer who edits a row's text
+  and keeps its MAC moves nothing the signer compares, and the vault, which
+  refuses the source row, is not asked. 0.15's tab, which the vault
   answered, did not have this edge; 0.16's pages read the app's tables
   (section 9).
 
 ## 7. What each flow costs
 
-"Vault calls" are calls from the app to the vault. "App statements" are the
-app's own. "Vault round trips" are the vault's trips to the database, as
-0.16.md counts them: 0 when the vault's memory answers, then one read, then
-one write the first time in a minute a credential is logged for a key.
-`bounded` pipelines a write's statements, so a trip may carry several.
+Each row is one request, by caller and by the URL table's row (section 5).
+"Vault calls" are the app's calls to the vault, by name, as
+`request-cost.test.ts` lists them. "Gate" is the workload gate's Durable
+Object, which takes the proof and counts limits and is no vault call.
+"App statements" are the app's own. "Vault trips" are the vault's round
+trips to the database for those calls:
 
-| Flow | Vault calls | App statements | Vault round trips |
-|---|---|---|---|
-| A code credential, any URL | unchanged | unchanged | unchanged |
-| A UI route through a handle, at its named URL | 1 `use` | 0 | 0 to 2 |
-| The same, for a project whose slug is a code name | 1 `use` | 1, `routedCredential`, as code's today | 0 to 2 |
-| A UI route through a workload's session | the gate, then 1 `use` | as for a code credential at its named URL | 0 to 2 |
-| A UI route through a bound Worker | 1 `use` | as for a code credential | 0 to 2 |
-| Sign, verify, encrypt, decrypt, presign by a UI definition | 1 `use` | 0 | 0 to 2 |
-| A UI tunnel's connection | 1 `use` | as for a code tunnel (the handle's row, for its end) | 0 to 2 |
-| A UI tunnel's recheck | 1 `stands` | 0 | 1 |
-| `coffre run`'s plan | 1 `peek` (`routes`), 1 `expose` | 0 | as today: 2 reads, 1 write a minute |
-| A workload's plan | the gate, then 1 `expose` (`routes`) | as today | as today |
-| The Proxy tab, read | 1 `caller` | 1 | 1, and the caller's last-use write at most every five minutes |
-| A save | 1 `change` | 0 | 2 |
+- a `use` is 0 trips when its memory answers (2 seconds), else 1 read; then
+  1 write, `bounded`, whose statements (exposures, the bulk cap, the log
+  entry, the credential's last use) are pipelined in one trip, when a key's
+  once-a-minute mark is cold (by credential, key, purpose, upstream
+  credential, host and, now, revision) or the credential's last use is due
+  (every five minutes). So 0 to 2;
+- a `peek` or a `stands` asked fresh is 1 read and writes nothing;
+- a `change` is 2: its read, then its locked write.
+
+| Flow | Row | Vault calls | Gate | App statements | Vault trips |
+|---|---|---|---|---|---|
+| A code credential, any URL | 4 to 7 | as today | as today | as today | as today |
+| A handle, a UI route, at its named URL | 8 | `use` | no | 0 | 0 to 2 |
+| The same, in a project whose slug is a code name | 5, then 8 | `use` | no | 1, the handle's row | 0 to 2 |
+| A workload's session, a UI route, at its named URL | 8 | `use` | yes | 1, the session's row (gate, key, place) | 0 to 2 |
+| A bound Worker, a UI route, at its named URL | 8 | `use` | yes | 0 | 0 to 2 |
+| A handle's sign, verify, encrypt, decrypt or presign by a UI definition | 6 | `use` | no | 0 | 0 to 2 |
+| The same, a workload's session | 2 or 6 | `use` | yes | 1, the session's row | 0 to 2 |
+| The same, a bound Worker's operation | 3 | `use` | yes | 0, or 1 to find its one environment when the URL names none | 0 to 2 |
+| A handle's UI tunnel, its connection | 8 | `use` | no | 1, the handle's row, for where its run ends | 0 to 2 |
+| The same tunnel, its session's login | | `stands` | no | 0 | 1 |
+| The same tunnel, each check of its group, an interval apart | | `stands` | no | 0 | 1 |
+| A handle's plan | 6 | `peek` (every key, `routes`), then `expose`, skipped when no key is handed | no | 0 | 1, then 0 or 1 to 2 |
+| A workload's plan | 6 | `expose` (every key, `routes`) | yes | 1, the session's row | 1 to 2 |
+| The Proxy tab, read | | `caller` | no | 1 | the caller's, as every page's |
+| A save | | `change` | no | 0 | 2 |
+
+Every row's vault calls and app statements are a budget in
+`request-cost.test.ts` (section 10), beside code's at the same row, and the
+vault's trips are counted where today's are (`test/proxy-plan.test.ts`, the
+vault's use tests).
 
 The use's one read reads, beside what it reads today, at most one route row
 per layer of the chain (4), one principal row per such row's editor (4),
@@ -666,8 +786,21 @@ takes.
 
 The environment page (`packages/ui/src/pages/environment.tsx`) gets a
 second tab, Proxy, as a search parameter (`?tab=proxy`) of its existing
-route. No new file route, so a deployment gets the tab by upgrading its
-packages, with nothing for `coffre init` or `coffre update` to write.
+route. No new file route, so the page needs nothing from `coffre update`.
+
+**Only where the proxy is.** The definitions are served by the
+`credentialProxy` plugin, so the tab and its API exist only beside it. A
+plugin takes one prefix (`/use`), so the API stays coffre's, and answers
+`GET` and `PATCH /proxy/…` only when the deployment's plugins
+(`runtime.plugins`) include `credentialProxy`; the page shows the tab on
+the same condition. Without it, there is no tab and `/proxy/…` is a 404,
+so nobody saves a
+definition that nothing serves. The vault takes a `proxy.save` either way,
+which only the app asks. `examples/workers` has no `credentialProxy` today
+(`dev/deployment` has one); Q8 asks whether `coffre init` should write
+`credentialProxy({})`, with no code definitions, so that every new
+deployment has the tab. The conformance check of section 10 needs it in
+the example either way.
 
 ```
 market / dev                                         Keys   Proxy
@@ -704,11 +837,12 @@ dfns-key   signer   DFNS_PRIVATE_KEY                                            
 - **Review** names, for each item, where it will send which key, in words:
   "openai will send market/dev's OPENAI_API_KEY to api.openai.com", for a
   copy where it came from, and for a name code defines that it is saved
-  shadowed, with what code's has that it lacks. The confirmation says: "New
-  requests follow within 2 seconds (the vault's memory). A request already
-  sent finishes where it was going. Through a database outage, requests may
-  follow the last definition read for up to N seconds" when the deployment
-  set `outageSeconds`.
+  shadowed, with what code's has that it lacks. The confirmation says:
+  "Requests follow the new definition within 2 seconds: one the vault
+  answered from its memory in that time may still go by the old one, and
+  one already answered finishes where it was going." With `outageSeconds`
+  set, it adds: "Through a database outage, requests may follow the last
+  definition read for up to N seconds."
 - **Copy from…** picks another environment the Owner can see, reads its
   definitions (one page read), and fills the pending edits with every
   field, upstream included. Saving them is an ordinary save in the target.
@@ -720,7 +854,11 @@ dfns-key   signer   DFNS_PRIVATE_KEY                                            
 - **Code's definitions** are listed from the app's config, locked, with
   their rules as code matches them.
 - **"Not served"** marks come from the tab's own read and are a display: the
-  use decides again, on rows under the MAC.
+  use decides again, on rows under the MAC. That read knows whether the
+  editor still owns the definition's project ("not served: lin no longer
+  owns market"), whether a code name shadows it, and whether the project's
+  slug is a code name (section 5); it does not resolve references, so it
+  never says whether the editor owns the project a reference reaches.
 - **The audit page** shows a `proxy.save` as a diff:
   `openai: upstream api.openai.com → eu.api.openai.com`, with the keys each
   changed item sends.
@@ -742,7 +880,7 @@ where they read "no CLI command yet" until one exists.
 | `proxy.edit`, a place permission, with "a role that edits the proxy reads values" | Owners of the project only (Q1) | A route taps traffic as well as keys. Owner-only needs no new permission and no change to the Lean model |
 | Frozen holdings at save, intersected with the editor's standing at each use | The editor's standing now: owns the definition's project and the value's | Freezing guarded against a role widened later. An Owner already holds everything a wider role could give; gaining a project later is accepted (section 4) |
 | Reserved names, the per-isolate gate, `proxy.code`, `proxy.release` | Code shadows by name, the UI definition kept and marked; a save under a code name is saved shadowed (Q2) | Section 6 |
-| A release gate on every vault call (`deploying`) | A route answer without its route, or a plan without its routes, is a 503 | An older vault ignores the fields; failing closed on that is enough (section 5, "Two releases at once") |
+| A release gate on every vault call (`deploying`) | An opening answer without its route, or a plan without its routes, is a 503; a definition above the app's `serves` is refused before it opens; the save ships one release after the table | An older vault ignores the fields and an older app the names; failing closed on that is enough (section 5, "Two releases at once") |
 | A tunnel's group by its item's digest | By the revision its admission was answered with | The same protection, against 0.16's `stands` |
 | `limit` on UI items | Not in the first release (Q4) | The gate counts before the use; the definition comes with it |
 | `publicFetch` and `publicConnect` on Node | A condition on Node's return, in its checklist | 0.16.0 serves Workers only |
@@ -772,7 +910,11 @@ where they read "no CLI command yet" until one exists.
   falling back; a forged row as no row; a narrowed session that lists the
   route and one that does not; `rule`, `not_<kind>` and `frozen`, each
   refused before anything opens and with no entry; the entry's host from
-  the definition; `routes` answered, empty included. `proxy.save`:
+  the definition; `routes` answered, empty included; `route_unsupported`
+  for a level above `serves`, before anything opens; a plan's `peek` and a
+  workload's `expose` with `routes` reading every key and dismissal as
+  without, both with no UI definition and with one beside an unrelated key
+  and a recipe. `proxy.save`:
   Owner-only, session-only, `stale` with each item's revision, a forged row
   replaced by `was: null`, 64 at most, 8 keys at most, an override inject
   refused, a no-op save writing nothing, and `weigh` answering as the save
@@ -780,28 +922,39 @@ where they read "no CLI command yet" until one exists.
 - **Core**: `definitionProblem` and the matcher, moved, with the plugin's
   existing tests passing unchanged against them; property tests that code
   and UI definitions of the same data validate and match alike.
-- **Server**: each row of section 5's URL table, a project whose slug is a
-  code name included; the handle found by shape and then held to its slot;
-  sessions and bound Workers; code winning and a shadowed definition never
-  served; 405 on an override; a workload's `constraintsAllow` and
-  narrowed override on the request that leaves; a route answer without its
-  route as 503, a plan without `routes` as 503; the plan with UI
-  definitions, cleared or not, an uncleared one's keys never handed;
-  redaction; sign, verify, presign; tunnel sessions of two revisions in two
-  groups, and a recheck that sees another revision ending its group.
-- **Cost**: `packages/server/test/request-cost.test.ts` budgets for `GET`
-  and `PATCH /proxy/…`, a UI route at its named URL (0 statements, 1
-  `use`), the same for a project whose slug is a code name (1 statement),
-  through a workload's session and a bound Worker, and both plans with UI
-  definitions; a vault test that counts the use's statements and rows with
+- **Server**: each row of section 5's URL table for each caller (handle,
+  workload session, bound Worker), with code's computation and plan paths
+  answering as today beside UI names, and a project whose slug is a code
+  name (handles served, workloads reaching code's stable URL); the handle
+  found by shape and then held to its slot; code winning and a shadowed
+  definition never served; 405 on an override; a workload's
+  `constraintsAllow` and narrowed override on the request that leaves;
+  each row of the body-line table, buffered and streamed, through a SigV4
+  and a header definition: a wrong `Content-Digest`, a wrong
+  `x-amz-content-sha256`, the two disagreeing, `UNSIGNED-PAYLOAD` with and
+  without `unsignedUploads`, a stream over its cap; an opening answer
+  without its route as 503, a refusal from an older vault as its refusal,
+  a plan without `routes` as 503; the plan with UI definitions, cleared or
+  not and of a level the app does not serve, their keys covered; a save
+  between the plan's two calls; a workload's plan handing its `reads`
+  whatever a definition uses; redaction; sign, verify, presign; tunnel
+  sessions of two revisions in two groups, and a recheck that sees another
+  revision ending its group.
+- **Cost**: `packages/server/test/request-cost.test.ts` holds every row of
+  section 7's table as a budget, beside code's existing ones, which do not
+  move; a vault test that counts the use's statements and rows with
   1 and with 64 definitions, a chain of 4, and an editor holding owner
   grants on 400 unrelated projects.
 - **Schema**: `pnpm test:schema` (the backup login reads the table, the app's
   login only reads it), `pnpm test:upgrade` (migration and `schema.ts`
-  agree), and the signer's minute check over the new table.
-- **Conformance**: one UI route through the Workers example, saved through
-  the API and used through a handle, and a row edited behind the vault that
-  is never served.
+  agree), and the signer's minute check over the new table: a row saved, a
+  row put back, a row deleted.
+- **Two releases**: D's app against C's vault (503s, refusals as
+  refusals), C's app against D's vault (UI names 404, plans hand only what
+  the caller reads), and D's app against a definition of level 2.
+- **Conformance**: the Workers example with `credentialProxy` (Q8): the tab's
+  API 404 without the plugin; one UI route saved through the API and used
+  through a handle; a row edited behind the vault that is never served.
 - **Pages**: the tab for an Owner and for a Developer, a save, a stale save,
   a shadowed save's review, a copy's review wording.
 
@@ -830,15 +983,17 @@ the editor rule calls `ownsProject`, which it models.
 |---|---|---|
 | A | This note, and 0.16.md's Pages row and Node checklist | |
 | B | `@coffre/core/proxy` (the shapes, `definitionProblem`, the matcher, `routeRevision`) moved out of the plugin, with no change in behaviour | A |
-| C | `proxy_routes`, its migration, the signer's lists; `proxy.save` and its entry; `GET` and `PATCH /proxy/…` with their budgets and parity entries | B |
-| D | The use: `route` and `routes` on `use`, `peek` and `expose`, the editor rule, the vault's rules check; the app's URL table and routing for routes that send in a header, the query, Basic or the path, with a `prefix` placeholder or none, for handles, sessions and bound Workers; both plans | C |
+| C | `proxy_routes` and its migration, which the signer then scans; `GET /proxy/…` (code's definitions, and any rows) with its budget and parity entry. No save yet, so every signer has scanned the table before the first one (section 5) | B |
+| D | `proxy.save` and its entry, `PATCH /proxy/…`; the use: `route` and `routes` on `use`, `peek` and `expose`, `serves` and `level`, the editor rule, the vault's rules check; the app's URL table and routing for routes that send in a header, the query, Basic or the path, with a `prefix` placeholder or none, for handles, sessions and bound Workers; both plans; the body-line table. A save and its use ship together | C, released |
 | E | The Proxy tab and the audit page's wording of `proxy.save` | C (D to try a route end to end) |
 | F | The other kinds: form and JSON, SigV4 and presign, `jwt` placeholders with their plan cost, signers, verifiers, ciphers | D |
 | G | Tunnels, and `Tunnel.tla`'s revisions | D |
 
-B to E make a release worth shipping: an Owner writes a header, query, Basic
-or path route in the browser and every caller uses it. F and G follow, each
-one release. Each PR adds its `CHANGELOG.md` lines.
+C is one release and D one after it, for the signer; E can ride with D.
+Then an Owner writes a header, query, Basic or path route in the browser
+and every caller uses it. F and G follow, each one release, each raising
+`serves`. Each PR adds its `CHANGELOG.md` lines, C's and D's with the
+rollback rule of section 5.
 
 ## 11. Open questions for Erwin
 
@@ -882,3 +1037,10 @@ Each comes with the recommendation the design above takes.
   path the app serves today keeps its cost. (b) `/use/<name>/…` for UI
   names too, at one app statement for every three-segment request, code's
   named ones included, to read the handle's row and choose the reading.
+- **Q8. Does `coffre init` write the proxy?** (a) Yes (recommended):
+  `credentialProxy({})`, with no code definitions, so a new deployment has
+  the Proxy tab, and `examples/workers` (which `init` writes, and a test
+  diffs) has it for conformance. Until a definition exists it costs a
+  request to an unknown name one `use`, which answers 404. (b) No: a deployment adds the
+  plugin to get the tab, and conformance runs the UI case against a
+  fixture of its own.
