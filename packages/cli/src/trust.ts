@@ -370,12 +370,13 @@ const POLICY_FLAGS = {
  * The binding the flags describe, its IDs looked up where they were not
  * given: one, whatever the events (GitHub) or pipeline sources (GitLab) it
  * names; `push` unless told. A workload's platform, or `--workload`, makes
- * one with a policy, for a key-bound session. Throws a sentence.
+ * one with a policy, for a key-bound session; `uploaded` when its keys are
+ * uploaded with it (`--jwks-file`). Throws a sentence.
  */
 export async function bindingFrom(
   flags: TrustFlags,
   lookup: Lookup,
-  options: { service?: string; platforms?: PlatformLookup } = {},
+  options: { service?: string; platforms?: PlatformLookup; uploaded?: boolean } = {},
 ): Promise<BindingRequest> {
   const platforms = PLATFORMS.filter((name) => flags[name] !== undefined && flags[name] !== false);
   const named = [...platforms, ...(['github', 'gitlab'] as const).filter((name) => flags[name] !== undefined)];
@@ -408,7 +409,7 @@ export async function bindingFrom(
     if (ci !== undefined) throw new Error(`--${ci} says which CI runs a --github or --gitlab binding takes: --${kind} has none`);
     if (pipelines !== undefined && pipelines.length > 0) throw new Error(`--source takes CIDRs, such as 162.220.232.0/24: ${pipelines.join(', ')} is none`);
     const binding = await platformBinding(kind as Platform, flags, options.platforms ?? platformLookup());
-    return checked(binding, { ...binding.policy, ...policy }, options.service, flags['jwks-file'] !== undefined);
+    return checked(binding, { ...binding.policy, ...policy }, options.service, options.uploaded === true);
   }
 
   const events = listOf(flags.event);
@@ -426,7 +427,7 @@ export async function bindingFrom(
     : flags.gitlab !== undefined
       ? await gitlab(flags, pipelines !== undefined && pipelines.length > 0 ? pipelines : ['push'], lookup)
       : custom(flags);
-  if (flags.workload === true) return checked(binding, policy ?? {}, options.service, flags['jwks-file'] !== undefined);
+  if (flags.workload === true) return checked(binding, policy ?? {}, options.service, options.uploaded === true);
   if (policy !== undefined) {
     const flag = Object.entries(POLICY_FLAGS).find(([, field]) => policy[field] !== undefined)![0];
     throw new Error(`--${flag} is a key-bound session's: add --workload, for a binding that signs in at /api/auth/workload`);

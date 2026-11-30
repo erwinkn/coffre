@@ -172,6 +172,9 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '0' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '2h' }, lookup), /--token-minutes takes a whole number, not 2h/);
+  // Under keys uploaded with it (--jwks-file), an hour at most.
+  await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '61' }, lookup, { uploaded: true }), /tokenMinutes is 60 at most under keys a binding carries/);
+  assert.deepEqual((await bindingFrom({ ...flags, 'token-minutes': '45' }, lookup, { uploaded: true })).policy, { repeats: true, tokenMinutes: 45 });
   await assert.rejects(bindingFrom({ ...flags, workload: undefined, 'token-minutes': '120' }, lookup), /is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest`, 'role-id': ROLE_ID, 'token-minutes': '120' }, lookup), /an aws binding takes .*, not --token-minutes/);
   const tokens = (tokenMinutes: number) => policyLines('custom', { repeats: true, tokenMinutes }).find((line) => line.startsWith('  tokens'));
