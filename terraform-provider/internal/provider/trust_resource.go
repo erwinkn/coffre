@@ -211,6 +211,7 @@ func (r *trustResource) ValidateConfig(ctx context.Context, req resource.Validat
 		}
 	}
 	if p := config.Policy; p != nil {
+		lonelyMinutes(*p, &resp.Diagnostics)
 		if slices.Contains(keyNaming, profile) && !p.KeyAudience.IsUnknown() && !p.KeyAudience.IsNull() && !p.KeyAudience.ValueBool() {
 			resp.Diagnostics.AddAttributeError(path.Root("policy").AtName("key_audience"), "A "+profile+" token names the session's key",
 				fmt.Sprintf("%s lets its caller choose a token's audience, so coffre requires it to name the session's key: a copied token then works for no other key. Leave key_audience out.", profile))
@@ -228,6 +229,16 @@ func (r *trustResource) ValidateConfig(ctx context.Context, req resource.Validat
 			}
 		}
 	}
+}
+
+// lonelyMinutes refuses token_minutes on a binding that does not say repeats, once both are known:
+// a spent token's lifetime is its issuer's, so coffre takes the field beside repeats alone.
+func lonelyMinutes(p policyModel, diags *diag.Diagnostics) {
+	if p.TokenMinutes.IsNull() || p.TokenMinutes.IsUnknown() || p.Repeats.IsUnknown() || p.Repeats.ValueBool() {
+		return
+	}
+	diags.AddAttributeError(path.Root("policy").AtName("token_minutes"), "token_minutes needs repeats",
+		"Only a binding whose tokens repeat says how long they may live: a spent token is taken once, an hour after its iat at most. Set repeats = true, or leave token_minutes out.")
 }
 
 // cidr is a block as coffre writes it: RFC 5952's spelling, no bit set past its length.
@@ -333,6 +344,8 @@ func shapeOf(ctx context.Context, m trustModel, diags *diag.Diagnostics) (*shape
 		if !known(ctx, p.Audience, p.KeyAudience, p.Sources, p.SessionHours, p.UnsignedUploads, p.Repeats, p.TokenMinutes) {
 			return nil, false
 		}
+		// Checked before normal() drops a 60, coffre's default, which coffre would refuse here too.
+		lonelyMinutes(*p, &read)
 		s.Policy = &policyShape{Audience: p.Audience.ValueString(), KeyAudience: p.KeyAudience.ValueBool(), Sources: setStrings(ctx, p.Sources, &read),
 			SessionHours: p.SessionHours.ValueInt64(), Unsigned: p.UnsignedUploads.ValueBool(), Repeat: p.Repeats.ValueBool(), TokenMinutes: p.TokenMinutes.ValueInt64()}
 	}

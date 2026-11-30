@@ -16,10 +16,14 @@
   under keys the binding carries (`--jwks-file`), whose tokens live an hour
   at most. A binding that says none takes what it took, and a spent token
   keeps its hour. No migration: the field is in the binding's sealed
-  policy. Before rolling back to 0.16.11 or earlier, nothing needs
-  removing: those releases refuse to make such a binding (400), list it
-  with the field, and sign in with it as one that repeats for an hour,
-  refusing `too_old` any token that lives longer.
+  policy. Rolled back to 0.16.11, nothing needs removing: 0.16.11 refuses
+  to make such a binding (400), lists it with the field, and signs in with
+  it as one that repeats for an hour. A binding that says more than 60
+  then refuses `too_old` the tokens past the hour; one that says less
+  takes its tokens for the hour, a longer window than it says, so freeze
+  or revoke it before rolling back if its own must hold. Upgraded again,
+  each binding takes its own minutes. A release before 0.16.11 knows no
+  `repeats` at all, and spends each token of such a binding once.
 
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's

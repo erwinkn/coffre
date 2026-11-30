@@ -332,21 +332,24 @@ test("a repeating binding's tokenMinutes lets its tokens live, and be taken, pas
   published.set(CAPY_KEYS, { keys: [jwk(capy1.publicKey, 'capy-1')] });
   await write(world, ...rows('bindings', binding(DEPLOY, { profile: 'custom', issuer: CAPY, jwksUri: CAPY_KEYS, claims: canonicalClaims(PROJECT), scope: VIEWER, policy: '{"repeats":true,"tokenMinutes":120}', label: 'capy' })));
   // Capy's hour and a second, its two hours exactly, and two hours taken 90 minutes in, which an hour's age would refuse.
-  for (const [iat, exp] of [[now() - 10, now() + 3591], [now() - 10, now() + 7190], [now() - 5400, now() + 1800]] as const) {
+  // One clock read a case: two that straddle a second would make a token a second longer than it says.
+  const t = now();
+  for (const [iat, exp] of [[t - 10, t + 3591], [t - 10, t + 7190], [t - 5400, t + 1800]] as const) {
     const signed = await signIn({ oidc: capyToken({ iat, exp }) });
     assert.equal(signed.status, 200, JSON.stringify(signed.body));
     assert.equal(Date.parse(signed.body.notAfter!), exp * 1000);
   }
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 10, exp: now() + 7191 }) })), [401, 'too_old']);
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 7300, exp: now() + 60 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 7191 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 7300, exp: t + 60 }) })), [401, 'too_old']);
 });
 
 test('a repeating binding that says no tokenMinutes takes an hour-long token and not a second more, as before', async () => {
   published.set(CAPY_KEYS, { keys: [jwk(capy1.publicKey, 'capy-1')] });
   await write(world, ...rows('bindings', binding(DEPLOY, { profile: 'custom', issuer: CAPY, jwksUri: CAPY_KEYS, claims: canonicalClaims(PROJECT), scope: VIEWER, policy: '{"repeats":true}' })));
-  assert.equal((await signIn({ oidc: capyToken({ iat: now() - 10, exp: now() + 3590 }) })).status, 200);
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 10, exp: now() + 3591 }) })), [401, 'too_old']);
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 3700, exp: now() + 60 }) })), [401, 'too_old']);
+  const t = now();
+  assert.equal((await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 3590 }) })).status, 200);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 3591 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 3700, exp: t + 60 }) })), [401, 'too_old']);
 });
 
 test('without repeats, a prefix binding spends its token: the second sign-in with it is replayed', async () => {

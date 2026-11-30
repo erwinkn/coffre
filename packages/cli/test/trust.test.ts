@@ -181,6 +181,10 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   assert.equal(tokens(120), '  tokens   never spent: one signs in again, for any key, until its exp, 2 hours after its iat at most');
   assert.equal(tokens(90), '  tokens   never spent: one signs in again, for any key, until its exp, 90 minutes after its iat at most');
   assert.equal(tokens(1), '  tokens   never spent: one signs in again, for any key, until its exp, 1 minute after its iat at most');
+  // Moved onto uploaded keys (--replace-keys), a two-hour binding's tokens hold to the hour, and the line says so.
+  const uploaded = (tokenMinutes: number) => policyLines('custom', { repeats: true, tokenMinutes }, { uploaded: true }).find((line) => line.startsWith('  tokens'));
+  assert.equal(uploaded(120), '  tokens   never spent: one signs in again, for any key, until its exp, an hour after its iat at most, as its uploaded keys allow (its policy says 2 hours)');
+  assert.equal(uploaded(45), '  tokens   never spent: one signs in again, for any key, until its exp, 45 minutes after its iat at most');
 });
 
 test('the flags name one platform, and one of a branch or a tag', async () => {

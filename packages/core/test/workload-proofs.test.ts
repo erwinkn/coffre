@@ -309,6 +309,9 @@ test("a repeating binding's tokenMinutes is its own cap on a token's lifetime, i
   const quarter = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 15 } });
   assert.equal(typeof match(lives(900), [quarter], SESSION, CAPY), 'object');
   assert.equal(match(lives(901), [quarter], SESSION, CAPY), 'too_old');
+  // And its age: a 15-minute token a second past its exp, inside the clock's leeway, is too old, not taken.
+  assert.equal(match(lives(900, 901), [quarter], SESSION, CAPY), 'too_old');
+  assert.equal(typeof match(lives(900, 880), [quarter], SESSION, CAPY), 'object');
   // A spent token keeps its hour of age, beside a looser repeating binding, which lends it none: the oldest that matches answers.
   const older = binding({ profile: 'custom', ...CAPY, claimed, rules: {}, createdAt: new Date(NOW - 3_600_000) });
   const newer = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 120 }, createdAt: new Date(NOW) });

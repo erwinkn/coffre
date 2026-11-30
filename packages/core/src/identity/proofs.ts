@@ -174,14 +174,14 @@ export function tokenLifetime(policy: BindingPolicy): number {
 /**
  * The oldest a token a binding takes may be, by its `iat`, in seconds, or
  * null for any age: any for a platform that hands its tokens out again
- * (`REPEATING_PROFILES`), whose own `exp` ends them; as long as it may live,
- * and an hour at least, where its policy says its tokens repeat; an hour for
- * any other.
+ * (`REPEATING_PROFILES`), whose own `exp` ends them; as long as it may live
+ * (`tokenLifetime`) where its policy says its tokens repeat; an hour for any
+ * other.
  */
 export function maxAgeOf(binding: Pick<ProofBinding, 'profile' | 'policy'>): number | null {
   if (REPEATING_PROFILES.includes(binding.profile as WorkloadProfile)) return null;
   const policy = policyOf(binding);
-  return policy?.repeats === true ? Math.max(MAX_TOKEN_AGE_SECONDS, tokenLifetime(policy)) : MAX_TOKEN_AGE_SECONDS;
+  return policy?.repeats === true ? tokenLifetime(policy) : MAX_TOKEN_AGE_SECONDS;
 }
 
 /** The oldest a token may be for any of `bindings`, before one is picked: the one that matches holds it to its own (`maxAgeOf`) after. */

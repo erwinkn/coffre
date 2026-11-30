@@ -211,6 +211,35 @@ func TestBindingUnknowns(t *testing.T) {
 	}
 }
 
+// token_minutes without repeats is refused, a 60 too, before normal() would drop it as coffre's
+// default and ask for a binding that spends its tokens; unknown, it waits for apply.
+func TestTokenMinutesNeedsRepeats(t *testing.T) {
+	ctx := context.Background()
+	model := func(repeats types.Bool, minutes int64) trustModel {
+		return trustModel{
+			Service: types.StringValue("token:deploy"), Profile: types.StringValue("custom"), Issuer: types.StringValue("https://api.capy.ai/oidc/orgs/org_7Q"),
+			Claims: strmap(map[string]string{"project": "prj_42"}), Events: types.SetNull(types.StringType),
+			ClaimPrefixes: types.MapNull(types.StringType), Scope: types.MapNull(types.StringType), Label: types.StringNull(),
+			Policy: &policyModel{Audience: types.StringNull(), KeyAudience: types.BoolNull(), Sources: types.SetNull(types.StringType), SessionHours: types.Int64Null(), UnsignedUploads: types.BoolNull(), Repeats: repeats, TokenMinutes: types.Int64Value(minutes)},
+		}
+	}
+	for _, repeats := range []types.Bool{types.BoolNull(), types.BoolValue(false)} {
+		for _, minutes := range []int64{60, 120} {
+			var diags diag.Diagnostics
+			if asked, ok := shapeOf(ctx, model(repeats, minutes), &diags); ok || asked != nil || !diags.HasError() {
+				t.Errorf("token_minutes = %d beside repeats %v read as %+v, %v, with %v", minutes, repeats, asked, ok, diags)
+			}
+		}
+	}
+	var diags diag.Diagnostics
+	if _, ok := shapeOf(ctx, model(types.BoolUnknown(), 60), &diags); ok || diags.HasError() {
+		t.Errorf("an unknown repeats read as known, or refused: %v", diags)
+	}
+	if asked, ok := shapeOf(ctx, model(types.BoolValue(true), 60), &diags); !ok || diags.HasError() || asked.Policy.TokenMinutes != 0 || !asked.Policy.Repeat {
+		t.Errorf("repeats with token_minutes = 60 read as %+v, %v, with %v", asked, ok, diags)
+	}
+}
+
 // A null element is no binding's: reading it fails, saying so, rather than ask for less.
 func TestBindingNulls(t *testing.T) {
 	ctx := context.Background()

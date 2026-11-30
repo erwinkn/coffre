@@ -791,7 +791,7 @@ export function describeBinding(binding: Described): string[] {
   // A proof that is no ID token has no issuer to ask, and no keys.
   const urn = (Object.values(PROFILE_URNS) as string[]).includes(binding.issuer);
   const signer = urn ? [] : [`  issuer   ${binding.issuer}`, `  keys     ${keysLine(binding)}`];
-  return [`  profile  ${binding.profile}`, ...signer, ...claims, `  reaches  ${credentialScopeInWords(binding.scope ?? {})}`, ...policyLines(binding.profile, binding.policy ?? null)];
+  return [`  profile  ${binding.profile}`, ...signer, ...claims, `  reaches  ${credentialScopeInWords(binding.scope ?? {})}`, ...policyLines(binding.profile, binding.policy ?? null, { uploaded: binding.keys != null })];
 }
 
 /** A repeating token's lifetime as a person reads it: `an hour`, `2 hours`, `90 minutes`. */
@@ -803,8 +803,10 @@ function tokenLife(minutes: number): string {
 /**
  * A workload binding's policy, a line for each thing it says, and what
  * each costs: a key listed in `reads` is a value its platform then holds.
+ * Under keys it carries (`uploaded`), a token lives an hour at most, whatever
+ * its `tokenMinutes`, so the line says what holds.
  */
-export function policyLines(profile: string, policy: PolicyView | null): string[] {
+export function policyLines(profile: string, policy: PolicyView | null, { uploaded = false }: { uploaded?: boolean } = {}): string[] {
   if (policy === null) return [];
   const uploads = policy.unsignedUploads === true ? '; streamed uploads no digest binds go through' : '';
   // An enrollment's session lives as long as its code, renewed or dead within 90 s; a Worker's call is no session.
@@ -819,7 +821,12 @@ export function policyLines(profile: string, policy: PolicyView | null): string[
   for (const [i, [place, keys]] of reads.entries()) {
     lines.push(`  ${i === 0 ? 'reads   ' : '        '} ${place}: ${keys === '*' ? 'every key, those made later included' : keys.join(', ')}, exposed if ${profile} is breached`);
   }
-  if (policy.repeats === true) lines.push(`  tokens   never spent: one signs in again, for any key, until its exp, ${tokenLife(policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes)} after its iat at most`);
+  if (policy.repeats === true) {
+    const minutes = policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes;
+    const held = uploaded ? Math.min(minutes, POLICY_DEFAULTS.tokenMinutes) : minutes;
+    const said = held < minutes ? `, as its uploaded keys allow (its policy says ${tokenLife(minutes)})` : '';
+    lines.push(`  tokens   never spent: one signs in again, for any key, until its exp, ${tokenLife(held)} after its iat at most${said}`);
+  }
   if (policy.sources !== undefined) lines.push(`  from     ${policy.sources.join(', ')}`);
   if (profile === 'enrollment') {
     const minted = policy.mintedBy === undefined ? 'its managers' : `its managers and ${shownMember(policy.mintedBy)}`;
