@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CoffreError } from '@coffre/client';
+import { CoffreError, type CoffreClient } from '@coffre/client';
 import { checkBinding, checkPolicy, claimPrefix } from '@coffre/core/workloads';
 
 import {
@@ -32,6 +32,7 @@ import {
   type GitHubLookups,
   type ScopeChoice,
 } from '../src/lib/bindings.ts';
+import { removeBinding } from '../src/lib/changes.ts';
 
 const SHA = 'c'.repeat(40);
 const form = (changes: Partial<Form>): Form => ({ ...EMPTY_FORM, ...changes });
@@ -305,6 +306,23 @@ test('a binding reads in a line: what it trusts, and at which ref', () => {
   });
   assert.equal(keysOf({ jwksUri: 'https://idp.acme.example/keys', keys: null }), 'https://idp.acme.example/keys');
   assert.equal(keysOf({ jwksUri: 'sha256:00', keys: [{ kid: 'k8s', alg: 'RS256', thumbprint: 't1' }, { kid: null, alg: 'ES256', thumbprint: 't2' }] }), 'Uploaded: k8s (RS256), t2 (ES256)');
+});
+
+test("a custom binding names GitHub's claims as any others: matched by a prefix, it lists, and it removes", async () => {
+  // Only a GitHub binding's workflow_ref is parsed: a custom binding's may be a prefix, an object, which has no split.
+  const binding = { id: 'b1', label: null, profile: 'custom' as const, issuer: CAPY, jwksUri: `${CAPY}/jwks`, keys: null, policy: null, claims: { sub: 'run', workflow_ref: { prefix: 'acme/api/' } } };
+  assert.deepEqual(summary(binding), { title: 'api.capy.ai', detail: 'sub is run' });
+  assert.deepEqual(
+    claimRows(binding).filter((row) => row.key.startsWith('claim:')).map(({ name, match, value }) => [name, match, value]),
+    [['sub', 'is', 'run'], ['workflow_ref', 'starts with', 'acme/api/']],
+  );
+  const removed: [string, string][] = [];
+  const client = { bindings: { remove: async (member: string, id: string) => void removed.push([member, id]) } } as unknown as CoffreClient;
+  const change = removeBinding(client, 'ci-deploy');
+  assert.equal(change.label(binding), 'the binding');
+  assert.deepEqual(change.targets(binding), [{ id: 'b1', kind: 'removing' }]);
+  await change.run(binding);
+  assert.deepEqual(removed, [['token:ci-deploy', 'b1']]);
 });
 
 test('a binding with no scope, one 0.4 made and never sealed, reads as reaching nothing, as its exchange gives', () => {

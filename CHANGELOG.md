@@ -15,8 +15,9 @@
   what a copy of one can do, and each claim says how it matches apart
   from its value, which shows in quotes when it could read two ways. Every
   value goes as typed, spaces and all, as the CLI sends it. A claim named
-  twice, a value with a line break, which the field would drop, and a
-  claim named `__proto__` are refused, rather than saved as another.
+  twice and a value with a line break, which the field would drop, are
+  refused, rather than saved as another; so is a claim named `__proto__`,
+  which no binding can match, from the UI or the CLI.
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

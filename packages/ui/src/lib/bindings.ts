@@ -25,9 +25,10 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
   const claims = binding.claims as Record<string, string | undefined>;
   const events = claimValues(binding.claims.event_name).join(', ');
   const short = (ref: string | undefined) => ref?.replace(/^refs\/(heads|tags)\//, '') ?? '';
-  const [workflow, at] = (claims.workflow_ref ?? '').split('@');
   const environment = claims.environment === undefined ? '' : `, in environment ${claims.environment}`;
   if (binding.profile === 'github') {
+    // Parsed here only: a custom binding may name any claim, `workflow_ref` too, and match it by a prefix.
+    const [workflow, at] = (claims.workflow_ref ?? '').split('@');
     const [owner, repository, , , file] = (workflow ?? '').split('/');
     return { title: `${owner}/${repository} · ${file}`, detail: `${events} at ${short(at)}${environment}` };
   }
