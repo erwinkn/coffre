@@ -652,8 +652,8 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
   const placed = request.headers.get(PLACE_HEADER);
   if (placed !== null) {
     if (raw.length !== 2 || placed !== `${place[0]}/${place[1]}`) return failure(400, `${PLACE_HEADER} names the place its path is, /use/<project>/<environment>`);
-    if (request.method === 'POST') return compute(request, coffre, proxy, placed);
-    return request.method === 'GET' ? plan(request, coffre, proxy, placed) : failure(405, 'GET for the plan, POST to presign or sign');
+    if (request.method === 'POST') return compute(request, coffre, proxy, placed, PLACE_HEADER);
+    return request.method === 'GET' ? plan(request, coffre, proxy, placed, PLACE_HEADER) : failure(405, 'GET for the plan, POST to presign or sign');
   }
   const stable = proxy.credentials.get(place[0]!);
   // A raw sign, `POST /use/<a>/<b>` whose body is the message (octet-stream): no handle is ever looked for in that body,
@@ -746,9 +746,10 @@ const WHOLE_HANDLE = new RegExp(`^${HANDLE.source}$`);
  * all of it, so the map costs nothing more. Never a key held in the
  * person's own config sensitive: theirs, which the app goes without (R18).
  */
-async function plan(request: Request, coffre: PluginContext, proxy: Proxy, path: string): Promise<Response> {
-  // A workload's proof signs the request's content as every request under /use does: here, no body.
-  const caller = await workloadOf(request, coffre, { place: path, body: await bodyDigest(new Uint8Array(0)) });
+async function plan(request: Request, coffre: PluginContext, proxy: Proxy, path: string, signs?: string): Promise<Response> {
+  // A workload's proof signs the request's content as every request under /use does: here, no body, and the header
+  // that chose this route where one did (`signs`).
+  const caller = await workloadOf(request, coffre, { place: path, body: await bodyDigest(new Uint8Array(0)), ...(signs === undefined ? {} : { signs }) });
   if (caller instanceof Response) return caller;
   // A Worker over a service binding uses credentials through coffre, and is handed no value, a plain one included.
   if (caller !== null && coffre.bound) return failure(403, 'a call over a service binding uses credentials through coffre and is handed no values: it has no plan', 'bound');
@@ -1406,9 +1407,9 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
  * the signer, verifier, cipher or credential as its upstream, and nothing
  * is kept past the request (docs/design/0.16.md, "The proxy").
  */
-async function compute(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
+async function compute(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null, signs?: string): Promise<Response> {
   // A message sent raw, the body itself, which is never read whole: an hmac() signer's (`signRaw`).
-  if (isRaw(request)) return signRaw(request, coffre, proxy, path);
+  if (isRaw(request)) return signRaw(request, coffre, proxy, path, signs);
   // Read up to what the longest message takes, as base64url in JSON beside the rest.
   const raw = await boundedBody(request, Math.ceil(proxy.messageBytes / 3) * 4 + 4096);
   if (raw === null) return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
@@ -1439,7 +1440,7 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
       : operation === 'sign' ? sign(coffre, proxy, at, who, name, signer!, given)
         : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
           : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
-  return asCaller(request, coffre, path, { place: path, body: await bodyDigest(raw ?? new Uint8Array(0)), ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
+  return asCaller(request, coffre, path, { place: path, body: await bodyDigest(raw ?? new Uint8Array(0)), ...countsOf(name, (signer ?? cipher ?? credential!).limit), ...(signs === undefined ? {} : { signs }) }, run);
 }
 
 const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt'] as const;
@@ -1571,7 +1572,7 @@ const RAW_LATE_MS = 60_000;
  * digest, within `RAW_LATE_MS` of the use and before the caller's
  * credential ends (the use's `expiresAt`): later is 503 `late`.
  */
-async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
+async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null, signs?: string): Promise<Response> {
   const name = new URL(request.url).searchParams.get('sign') ?? '';
   const signer = proxy.signers.get(name);
   if (signer?.kind === 'private-key') return failure(415, `${name} signs with a private key, whose message goes as JSON, ${sized(MESSAGE_BYTES)} at most: { sign: { credential, message } }`);
@@ -1592,7 +1593,7 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
     return failure(400, "a workload's raw message declares its SHA-256, which its proof signs: Content-Digest: sha-256=:<base64>:, as @coffre/client/workload and coffre serve send it");
   }
   const body = session ? { body: await bodyLine({ declared: digest, length }) } : {};
-  return asCaller(request, coffre, path, { place: path, ...body, ...countsOf(name, signer.limit) }, async (who, at) => {
+  return asCaller(request, coffre, path, { place: path, ...body, ...countsOf(name, signer.limit), ...(signs === undefined ? {} : { signs }) }, async (who, at) => {
     // The header that binds the body is one the proof signs, as through a credential (`workloadForward`).
     if (typeof who !== 'string' && digest !== null && length > 0 && who.hdr !== null && !who.hdr.includes('content-digest')) return failure(400, 'content-digest says what binds the body, so the proof signs it: name it in hdr');
     const { secret, expiresAt } = await hmacSecret(coffre, proxy, at, who, name, signer);

@@ -36,14 +36,18 @@
   `use_only` with no value. An app in any language can then keep its
   database password or encryption key in memory, read at boot, rather than
   in its environment, where every child process inherits it. The listener
-  stays its only gate, since `GET /use/<project>/<env>` through it already
-  answered the same values (docs/workloads.md, "Values in memory").
+  stays its only gate, since `GET /use/<project>/<env>` through it, with
+  the header below, answers the same values (docs/workloads.md, "Values in
+  memory"). `read`'s refusals keep coffre's status and codes in words of
+  their own, and an answer that is no plan for the place asked about is an
+  error, never a value or `use_only`.
   `Workload.read` takes `<project>/<environment>/KEY` as `write` does.
   Its read, its `sign`, `verify`, `presign` and `mint`, and a key-bound
   `coffre run`'s plan send `x-coffre-place: <project>/<env>`, which takes
   `/use/<project>/<env>` to the place even where a credential shares the
   project's name: such a credential answered them before, with its
-  upstream's `/<env>`.
+  upstream's `/<env>`. A session's proof must sign the header, or coffre
+  answers 400.
 
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's

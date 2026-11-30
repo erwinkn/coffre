@@ -57,8 +57,14 @@ const proof: Proof = {
     return { oidc: `${input}.${sign('sha256', Buffer.from(input), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}` };
   },
 };
+/** Headers something on the way adds to each request, after the SDK signed it. */
+let added: Record<string, string> = {};
 /** The app as the SDK reaches it: every request on its public URL. */
-const through = ((input: RequestInfo | URL, init?: RequestInit) => app.request(input instanceof Request ? input.url : String(input), init)) as typeof fetch;
+const through = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const headers = new Headers(init?.headers);
+  for (const [name, value] of Object.entries(added)) headers.set(name, value);
+  return app.request(input instanceof Request ? input.url : String(input), { ...init, headers });
+}) as typeof fetch;
 
 const market = project('market');
 const prod = environment(market, 'prod');
@@ -69,6 +75,7 @@ beforeEach(async () => {
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
   forgetKeys();
   gates = processGates();
+  added = {};
   const held = {
     sid: value(world, secret(prod, 'TWILIO_SID'), SID, { plain: true }),
     webhook: value(world, secret(prod, 'STRIPE_WEBHOOK_SECRET'), WEBHOOK),
@@ -126,6 +133,14 @@ test("a session reads its plain values and those its binding lists in reads, by 
   assert.deepEqual([planned.status, ((await planned.json()) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
   const elsewhere = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json', 'x-coffre-place': 'market/staging' } });
   assert.equal(elsewhere.status, 400);
+  // The header chooses the route only where the proof signs it: added on the way to a credential's request, it is refused,
+  // and the plan is never answered.
+  added = { 'x-coffre-place': 'market/prod' };
+  const [unsigned, calls] = await cost(() => session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json' } }));
+  assert.ok(unsigned instanceof Response);
+  const body = await unsigned.text();
+  assert.deepEqual([unsigned.status, JSON.parse(body).message, calls], [400, 'x-coffre-place chose this route, so the proof signs it: name it in hdr', []]);
+  for (const held of [SID, WEBHOOK]) assert.ok(!body.includes(held), body);
 });
 
 test("a session started in a place reads a bare key there; a place it does not reach is refused before coffre is asked", async (t) => {

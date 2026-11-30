@@ -37,6 +37,8 @@ export type FakeOptions = {
   sigv4?: string[];
   /** The plan's answer, at `GET /use/<project>/<env>`, or each place's; and how long it takes. */
   plan?: Record<string, unknown> | ((place: string) => Record<string, unknown>);
+  /** The plan's status, 200 unless this says otherwise: a refusal's, its body the plan's answer. */
+  planStatus?: () => number;
   planDelayMs?: number;
   /** Whether the tunnel paces by credit, as a coffre on Workers does, or not, as one on Node. */
   paced?: boolean;
@@ -227,7 +229,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
             log.push(`GET ${url.pathname} waiting`);
             await new Promise((resolve) => setTimeout(resolve, options.planDelayMs));
           }
-          return answer(res, { status: 200, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
+          return answer(res, { status: options.planStatus?.() ?? 200, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
         }
         forwarded.push(sent);
         return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: JSON.parse(sent.body) } });

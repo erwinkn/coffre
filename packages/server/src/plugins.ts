@@ -15,6 +15,7 @@ import { stopOf } from './api/routes/secrets.ts';
 import { routedBinding, routedCredential, type RoutedCredential } from './db/queries/sessions.ts';
 import { exchangeToken } from './exchange.ts';
 import { tokenClient } from './fetch-api.ts';
+import { errorResponse } from './http.ts';
 import type { CoffreRuntime } from './runtime.ts';
 import { boundGated, dpopToken, gated, SessionRefused, sessionProof, sessionStopped, unknown } from './sessions.ts';
 import { logout } from './signin.ts';
@@ -163,6 +164,8 @@ export type WorkloadAt = {
   body?: string;
   /** The counts, or how to make them for the service, `token:<name>`, which only its row tells (a limit per workload). */
   counts?: readonly GateCount[] | ((service: string) => readonly GateCount[]);
+  /** A header that chose the request's route, `x-coffre-place`, which a session's proof must sign: nobody on the way picks the route. */
+  signs?: string;
 };
 
 /**
@@ -421,6 +424,10 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       if (token === null) return null;
       try {
         const parsed = sessionProof(asked, runtime, token);
+        // Refused before the gate takes the proof: whatever else it signs, it does not fix which route the caller meant.
+        if (at.signs !== undefined && !(parsed.hdr ?? []).includes(at.signs)) {
+          throw await workloadRefused(errorResponse(new ApiError('bad_request', `${at.signs} chose this route, so the proof signs it: name it in hdr`)));
+        }
         const row = await routed(runtime, hashToken(token));
         if (row === null || row.kind !== 'workload' || row.jkt === null) throw unknown();
         const counts = typeof at.counts === 'function' ? at.counts(row.principal) : at.counts;

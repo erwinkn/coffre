@@ -150,10 +150,11 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   }
 });
 
-test("coffre serve's /read/<key> reads in a session's one environment; a plan that is none gets a 502 in the sidecar's words, never use_only", async (t) => {
+test("coffre serve's /read/<key> reads in a session's one environment; a plan that is none, or for another place, gets a 502 in the sidecar's words, never use_only; a refusal keeps no word of coffre's answer", async (t) => {
   const [SID, ODD, CUT] = ['AC_canary_0193', 'canary-odd-91c2', 'canary-cut-4a7e'];
-  let plan: Record<string, unknown> = { environment: 'market/prod', values: { TWILIO_SID: SID, ODD: [ODD] }, credentials: [], tunnels: {} };
-  const coffre = await fakeCoffre({ places: ['market/prod'], plan: () => plan });
+  let plan: Record<string, unknown> = { environment: 'market/prod', values: { TWILIO_SID: SID }, credentials: [], tunnels: {} };
+  let status = 200;
+  const coffre = await fakeCoffre({ places: ['market/prod'], plan: () => plan, planStatus: () => status });
   t.after(() => coffre.close());
   const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
   const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
@@ -162,17 +163,34 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
     return { status: response.status, body: await response.text() };
   };
   assert.deepEqual(await got('/read/TWILIO_SID'), { status: 200, body: SID });
-  // A value that is no string, a plan with no values, or none at all: coffre's answer is broken, not a refusal.
-  const broken = [await got('/read/ODD')];
-  plan = { environment: 'market/prod', credentials: [CUT] };
-  broken.push(await got('/read/TWILIO_SID'));
-  plan = { environment: 'market/prod', values: CUT };
-  broken.push(await got('/read/TWILIO_SID'));
-  for (const [i, { status, body }] of broken.entries()) {
-    assert.equal(status, 502, body);
-    assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes('use_only'), body);
-    assert.match(JSON.parse(body).message, i === 0 ? /^coffre gave no answer to read ODD in market\/prod$/ : /^coffre gave no answer to read TWILIO_SID in market\/prod$/);
+  // A value that is no string, beside the one asked for or as it; a plan with no values, or none at all; one for
+  // another place, as an older coffre's credential at the path could answer: coffre's answer is broken, not a refusal.
+  const broken = [];
+  for (const each of [
+    { environment: 'market/prod', values: { TWILIO_SID: SID, ODD: [ODD] } },
+    { environment: 'market/prod', values: { TWILIO_SID: [ODD] } },
+    { environment: 'market/prod', credentials: [CUT] },
+    { environment: 'market/prod', values: CUT },
+    { environment: 'market/staging', values: { TWILIO_SID: CUT } },
+    { values: { TWILIO_SID: CUT } },
+  ]) {
+    plan = each;
+    broken.push(await got('/read/TWILIO_SID'));
   }
+  for (const { status, body } of broken) {
+    assert.equal(status, 502, body);
+    assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes(SID) && !body.includes('use_only'), body);
+    assert.equal(JSON.parse(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
+  }
+  // A refusal keeps its status and codes; its words, whatever they quote, stay out.
+  status = 429;
+  plan = { error: 'too_many_requests', reason: 'limit', message: `past the limit, says ${CUT}` };
+  const limited = await got('/read/TWILIO_SID');
+  assert.deepEqual([limited.status, JSON.parse(limited.body)], [429, { error: 'too_many_requests', reason: 'limit', message: 'coffre refused api-prod its plan for market/prod (limit): status 429' }]);
+  status = 502;
+  plan = { error: `bad ${CUT}`, reason: CUT.toUpperCase(), message: CUT };
+  const upstream = await got('/read/TWILIO_SID');
+  assert.deepEqual([upstream.status, JSON.parse(upstream.body)], [502, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 502' }]);
   run.child.kill('SIGTERM');
   assert.equal((await once(run.child, 'exit'))[0], 0, run.stderr());
   const output = run.stdout() + run.stderr();

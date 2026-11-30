@@ -768,7 +768,9 @@ DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 `POST /use/<project>/<env>` goes through the same way, which carries
 `sign`, `verify`, `presign` and `mint`; a request there that sends
 `x-coffre-place: <project>/<env>`, as the SDK does, reaches the place even
-where a credential shares the project's name. A tunnel opens only for each
+where a credential shares the project's name. A session's proof must sign
+that header (`hdr`), as the SDK's does, or coffre refuses the request with
+a 400: nobody on the way turns a credential's request into a plan. A tunnel opens only for each
 `--tunnel` named. Its password is empty: each WebSocket upgrade is signed by
 the session instead.
 
@@ -816,21 +818,27 @@ a 403 and no value:
 { "error": "forbidden", "reason": "use_only", "message": "api-prod reads no STRIPE_SECRET_KEY in market/prod: it reads plain values and those its binding lists in reads, and uses every other through coffre" }
 ```
 
-An environment the session does not reach gets a 404, and a refusal of
-coffre's keeps its status and reason; an answer from coffre that is no
-plan gets a 502 in the sidecar's own words, never `use_only`. Each request
-is one call to coffre, which reads the environment's plan as the service:
+An environment the session does not reach gets a 404. A refusal of
+coffre's keeps its status and its codes (`error`, `reason`), in the SDK's
+own words, never the answer's. An answer that is no plan for the place
+asked about (cut short, or an older coffre's credential at that path)
+gets a 502 in the sidecar's own words, never `use_only`. Each request is
+one call to coffre, which reads the environment's plan as the service:
 coffre's log records that read, of every value the plan holds, the asked
-one or not, once a minute at most for the same value, so each answer is
-the value as it stands. The sidecar keeps no value, and writes none in
+one or not. The vault skips an entry for a value it logged in the last
+minute for the same session, in its own memory: replicas, each with its
+own session, and calls another vault isolate answers log it again. Each
+answer is the value as it stands. The sidecar keeps no value, and writes none in
 its output, an error's included.
 
 **Who may ask.** Anything that reaches the listener, at any time, as for
 `/use/`: there is no token and no boot window. That gives nothing away,
-because the same listener already forwards `GET /use/<project>/<env>`,
-the session's plan, which carries every value it reads, and already uses
-every credential and database the binding gives. A gate on `/read/` alone
-would close nothing. Against env vars, the values reach fewer places:
+because the same listener already forwards `GET /use/<project>/<env>`
+with `x-coffre-place`, the session's plan, which carries every value it
+reads, and already uses every credential and database the binding gives.
+A gate on `/read/` alone would close nothing. (Before this release a
+credential that shared the project's name answered that path instead of
+the plan; the header now reaches the plan whatever credential is there.) Against env vars, the values reach fewer places:
 
 | | Env vars | `/read/`, kept in memory |
 |---|---|---|

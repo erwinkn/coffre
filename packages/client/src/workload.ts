@@ -606,15 +606,19 @@ function surface(core: Core): Workload {
       if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
       const response = await signed(placeUrl(place), { headers: { accept: 'application/json', [PLACE_HEADER]: place } });
       const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!response.ok) throw refusal(response.status, body, `coffre answered no plan for ${place}`);
-      // A plan that is none (cut short, or not coffre's) is no refusal: in its words, never its own, which could hold a value.
-      const values = body?.values;
-      if (typeof values !== 'object' || values === null || Array.isArray(values)) throw new Error(`coffre answered no plan for ${place}`);
-      if (Object.hasOwn(values, name)) {
-        const value = (values as Record<string, unknown>)[name];
-        if (typeof value === 'string') return value;
-        throw new Error(`coffre's plan for ${place} holds ${name} as no string`);
+      // Every answer but a value is in read's own words, never in the answer's, which could quote one: a refusal keeps
+      // its status and the codes that say why.
+      if (!response.ok) {
+        const [error, reason] = [codeOf(body?.error), codeOf(body?.reason)];
+        throw new CoffreError(response.status, error ?? 'refused', `coffre refused ${core.service} its plan for ${place}${reason === undefined ? '' : ` (${reason})`}: status ${response.status}`, reason);
       }
+      // A plan for the place asked about, every value a string, or none (cut short, not coffre's, or an older coffre's
+      // credential at that path): never a value, nor use_only, read from what is not one.
+      const values = body?.values;
+      if (body?.environment !== place || typeof values !== 'object' || values === null || Array.isArray(values) || Object.values(values).some((value) => typeof value !== 'string')) {
+        throw new Error(`coffre answered no plan for ${place}`);
+      }
+      if (Object.hasOwn(values, name)) return (values as Record<string, string>)[name]!;
       throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${place}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
     },
     write: async (path, value) => {
@@ -784,6 +788,11 @@ function refusal(status: number, body: Record<string, unknown> | null, what: str
   const reason = typeof body?.reason === 'string' ? body.reason : undefined;
   const message = typeof body?.message === 'string' ? body.message : `status ${status}`;
   return new CoffreError(status, typeof body?.error === 'string' ? body.error : 'refused', `${what}${reason === undefined ? '' : ` (${reason})`}: ${message}`, reason);
+}
+
+/** A refusal's code, `use_only`, as coffre words one: anything else could be words of the answer's own. */
+function codeOf(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : undefined;
 }
 
 /** `Retry-After`, in milliseconds, or `fallback`. */
