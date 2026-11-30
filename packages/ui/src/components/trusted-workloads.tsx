@@ -2,7 +2,7 @@ import type { BindingPlan, BindingView, CoffreClient, KeysPlan } from '@coffre/c
 import { credentialScopeInWords } from '@coffre/core/access';
 import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES } from '@coffre/core/workloads';
 import { useQuery } from '@tanstack/react-query';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import {
   askedScope,
   bindingOf,
@@ -20,7 +20,8 @@ import {
   type KeySet,
   type RefKind,
   type ScopeChoice,
-  type SubMatch,
+  type ClaimField,
+  type ClaimMatch,
 } from '../lib/bindings';
 import { removeBinding } from '../lib/changes';
 import { memberRef, statusOf, useCoffre } from '../lib/coffre';
@@ -86,7 +87,7 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
                                   </span>
                                 )}
                               </span>
-                              <small>{binding.label === null ? detail : `${title} · ${detail}`}</small>
+                              <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
                               <details className="claims">
                                 <summary>Claims</summary>
                                 <Claims binding={binding} />
@@ -152,6 +153,11 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
       </div>
     </>
   );
+}
+
+/** A claim's row by name, for a screen reader: `sub`, the name typed, or its place until it has one. */
+function claimLabel(claim: ClaimField, index: number): string {
+  return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
 }
 
 function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
@@ -447,6 +453,11 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     });
   }
 
+  const claimsHint = useId();
+  const prefixHint = useId();
+  const setClaim = (index: number, changes: Partial<ClaimField>) =>
+    set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
+
   const field = (label: string, key: keyof Form, props: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
     <label className="field">
       <span className="label">{label}</span>
@@ -647,43 +658,72 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                   placeholder: 'https://accounts.google.com',
                   hint: form.jwks.trim() === '' ? undefined : 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.',
                 })}
-                <div className="form-row">
-                  <label className="field" style={{ flex: '0 0 9rem' }}>
-                    <span className="label">Match</span>
-                    <select className="select" value={form.subMatch} onChange={(event) => set({ subMatch: event.target.value as SubMatch })}>
-                      <option value="exact">Is exactly</option>
-                      <option value="prefix">Starts with</option>
-                    </select>
-                  </label>
-                  {field(form.subMatch === 'exact' ? 'Subject (sub)' : 'Subject (sub) prefix', 'sub', {
-                    mono: true,
-                    placeholder: form.subMatch === 'exact' ? undefined : 'org/<org>/project/<project>/',
-                  })}
-                </div>
-                <p className="hint">
-                  {form.subMatch === 'exact' ? (
-                    "You vouch for what this issuer's subject means: a Google service account's unique ID, say."
-                  ) : (
-                    <>
-                      Whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID: Capy names each thread{' '}
-                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/thread/&lt;thread&gt;</span>, and{' '}
-                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes every thread of that project. A subject
-                      must go on past the prefix: one that is the prefix alone is refused. Pin the rest with other claims.
-                    </>
+                <fieldset className="field claim-fields">
+                  <legend className="label">Claims its tokens carry</legend>
+                  {form.claims.map((claim, index) => (
+                    // Rows only grow at the end or lose one: their index keys them, and their fields hold what the form does.
+                    <div className="claim-field" key={index}>
+                      {index === 0 ? (
+                        <span className="claim-field-name mono">sub</span>
+                      ) : (
+                        <input
+                          className="input mono claim-field-name"
+                          aria-label={`Claim ${index + 1}'s name`}
+                          value={claim.name}
+                          placeholder="name"
+                          spellCheck={false}
+                          onChange={(event) => setClaim(index, { name: event.target.value })}
+                        />
+                      )}
+                      <select
+                        className="select"
+                        aria-label={`How ${claimLabel(claim, index)} matches`}
+                        value={claim.match}
+                        onChange={(event) => setClaim(index, { match: event.target.value as ClaimMatch })}
+                      >
+                        <option value="exact">is exactly</option>
+                        <option value="prefix">starts with</option>
+                      </select>
+                      <input
+                        className="input mono claim-value"
+                        aria-label={`${claim.match === 'prefix' ? 'Prefix' : 'Value'} of ${claimLabel(claim, index)}`}
+                        aria-describedby={claim.match === 'prefix' ? prefixHint : claimsHint}
+                        value={claim.value}
+                        placeholder={claim.match === 'prefix' ? 'org/<org>/project/<project>/' : undefined}
+                        spellCheck={false}
+                        onChange={(event) => setClaim(index, { value: event.target.value })}
+                      />
+                      {index > 0 && (
+                        <button
+                          className="btn btn-quiet btn-sm btn-icon"
+                          type="button"
+                          aria-label={`Remove ${claimLabel(claim, index)}`}
+                          onClick={() => set({ claims: form.claims.filter((_, at) => at !== index) })}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div>
+                    <button className="btn btn-sm" type="button" onClick={() => set({ claims: [...form.claims, { name: '', match: 'exact', value: '' }] })}>
+                      <Plus size={14} />
+                      Add a claim
+                    </button>
+                  </div>
+                  <span className="hint" id={claimsHint}>
+                    You vouch for what this issuer's subject means: a Google service account's unique ID, say. Pin what else it must be with other
+                    claims; a nested one goes by its path, its names joined by dots.
+                  </span>
+                  {form.claims.some((claim) => claim.match === 'prefix') && (
+                    <span className="hint" id={prefixHint}>
+                      A prefix is whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID:{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/run/&lt;run&gt;</span> and everything else under it, but not
+                      the prefix alone: a value must go on past it.
+                    </span>
                   )}
-                </p>
-                <label className="field">
-                  <span className="label">Other claims, one <span className="mono">name=value</span> a line</span>
-                  <textarea
-                    className="input mono"
-                    rows={3}
-                    value={form.extra}
-                    spellCheck={false}
-                    placeholder="kubernetes.io.serviceaccount.uid=…"
-                    onChange={(event) => set({ extra: event.target.value })}
-                  />
-                  <span className="hint">A nested claim goes by its path, its names joined by dots.</span>
-                </label>
+                </fieldset>
                 <label className="field">
                   <span className="label">Keys (optional)</span>
                   <textarea

@@ -8,9 +8,10 @@ import {
   githubReusable,
   githubWorkflow,
   gitlabProject,
-  shownClaim,
+  isClaimPrefix,
   type BearerProfile,
   type BindingClaims,
+  type ClaimValue,
 } from '@coffre/core/workloads';
 
 /**
@@ -42,6 +43,19 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
   // A custom binding's sub, exact or by its prefix: `sub starts with org/1/project/2/`.
   const sub = binding.claims.sub;
   return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${shownClaim(sub)}` };
+}
+
+/**
+ * A claim's value as the pages show it: a prefix as `starts with …`, and a
+ * value whose whitespace a page would blur (at an end, in a run, a tab or a
+ * newline) in quotes and escaped, since ` team/` and `team/` match apart.
+ */
+export function shownClaim(value: ClaimValue): string {
+  return isClaimPrefix(value) ? `starts with ${visible(value.prefix)}` : claimValues(value).map(visible).join(', ');
+}
+
+function visible(value: string): string {
+  return value === '' || /^\s|\s$|\s\s|[^\S ]/.test(value) ? JSON.stringify(value) : value;
 }
 
 /** What a binding's credentials reach, in words; a null scope, one 0.4 made and never sealed, reaches nothing. */
@@ -78,7 +92,11 @@ export function planned(choice: ScopeChoice, plan: Pick<BindingPlan, 'scope'>): 
 
 export type Platform = 'github' | 'gitlab' | 'other';
 export type RefKind = 'branch' | 'tag';
-export type SubMatch = 'exact' | 'prefix';
+/** How a claim of another issuer's binding matches: exactly, or by a prefix of whole segments (`--claim`, `--claim-prefix`). */
+export type ClaimMatch = 'exact' | 'prefix';
+
+/** A claim the other issuer's form names: the first is always `sub`. */
+export type ClaimField = { name: string; match: ClaimMatch; value: string };
 
 export const EMPTY_FORM = {
   platform: 'github' as Platform,
@@ -107,10 +125,8 @@ export const EMPTY_FORM = {
   sources: ['push'] as string[],
   // Any other issuer
   issuer: '',
-  sub: '',
-  // The sub exactly, or every sub under a prefix of whole segments: Capy's, which names each thread.
-  subMatch: 'exact' as SubMatch,
-  extra: '',
+  // Its claims, each exactly or by its prefix: the subject first, which every such binding names.
+  claims: [{ name: 'sub', match: 'exact', value: '' }] as ClaimField[],
   // The issuer hands out the same token again until it expires: never spent, for a key-bound session.
   repeats: false,
   // Its keys, a JWKS pasted, for an issuer coffre cannot fetch them from; empty, they are fetched.
@@ -272,15 +288,17 @@ export function bindingOf(
       issuer: form.gitlabUrl.trim() === '' ? null : form.gitlabUrl.trim(),
     };
   }
-  const sub = needed(form.sub, 'The subject');
-  // A prefix goes as typed, spaces and all, as `--claim-prefix` sends it: a trimmed one would take other subjects.
-  const claims: BindingClaims = { sub: form.subMatch === 'prefix' ? subPrefix(form.sub) : sub };
-  for (const line of form.extra.split('\n').map((each) => each.trim()).filter((each) => each !== '')) {
-    const at = line.indexOf('=');
-    if (at <= 0) throw new Error(`"${line}" is not <claim>=<value>`);
-    const name = line.slice(0, at).trim();
-    if (Object.hasOwn(claims, name)) throw new Error(`${name} is named twice: a claim matches one value${name === 'sub' ? ', the subject above' : ''}`);
-    claims[name] = line.slice(at + 1).trim();
+  const claims: BindingClaims = {};
+  for (const [index, claim] of form.claims.entries()) {
+    const name = claim.name.trim();
+    // A row added and left empty asks for nothing.
+    if (index > 0 && name === '' && claim.value.trim() === '') continue;
+    if (name === '') throw new Error(`"${claim.value.trim()}" needs its claim's name`);
+    if (Object.hasOwn(claims, name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
+    const what = name === 'sub' ? 'The subject' : `The claim ${name}`;
+    if (claim.value.trim() === '') throw new Error(`${what} is needed`);
+    // A prefix goes as typed, spaces and all, as `--claim-prefix` sends it: a trimmed one would take other values.
+    claims[name] = claim.match === 'prefix' ? prefixOf(name, claim.value, what) : claim.value.trim();
   }
   const jwks = keySetOf(form.jwks);
   return {
@@ -293,12 +311,12 @@ export function bindingOf(
   };
 }
 
-/** The sub's prefix, by core's rule, which the server holds it to: one that stops inside a segment is told the spelling that works. */
-function subPrefix(prefix: string): { prefix: string } {
+/** A claim's prefix, by core's rule, which the server holds it to: one that stops inside a segment is told the spelling that works. */
+function prefixOf(name: string, prefix: string, what: string): { prefix: string } {
   try {
-    return claimPrefix('sub', prefix);
+    return claimPrefix(name, prefix);
   } catch (problem) {
-    if (problem instanceof BindingInvalid) throw new Error(`The subject's ${problem.message.replace(/^claim sub's /, '')}`);
+    if (problem instanceof BindingInvalid) throw new Error(`${what}'s ${problem.message.replace(`claim ${name}'s `, '')}`);
     throw problem;
   }
 }

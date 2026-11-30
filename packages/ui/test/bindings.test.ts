@@ -9,6 +9,7 @@ import {
   askedScope,
   bindingOf,
   claimRows,
+  shownClaim,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
@@ -22,6 +23,8 @@ import {
   reached,
   REPEATS,
   summary,
+  type ClaimField,
+  type ClaimMatch,
   type Form,
   type GitHubIds,
   type GitHubLookups,
@@ -30,6 +33,8 @@ import {
 
 const SHA = 'c'.repeat(40);
 const form = (changes: Partial<Form>): Form => ({ ...EMPTY_FORM, ...changes });
+/** The other issuer's claim rows, `sub` first: each `[name, value]`, exactly, or `[name, value, 'prefix']`. */
+const rows = (...claims: [string, string, ClaimMatch?][]): ClaimField[] => claims.map(([name, value, match = 'exact']) => ({ name, match, value }));
 /** `acme/api` as GitHub's lookup finds it, and its owner. */
 const API: GitHubIds = { github: 'acme/api', repositoryId: '41532', ownerId: '9919' };
 const ACME: GitHubIds = { github: 'acme', ownerId: '9919' };
@@ -147,47 +152,55 @@ test('the GitLab form names the namespace and the project, and the other issuer 
   checkBinding(gitlab);
   assert.equal(bindingOf(form({ platform: 'gitlab', gitlabUrl: 'https://gitlab.acme.example', projectId: '1', namespaceId: '2' })).issuer, 'https://gitlab.acme.example');
 
-  const other = bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', sub: '104', extra: 'email_verified=true\n\n  hd = acme.example ' }));
+  const other = bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', '104'], ['email_verified', 'true'], ['', ''], [' hd ', ' acme.example ']) }));
   assert.deepEqual(other, { profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104', email_verified: 'true', hd: 'acme.example' } });
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', sub: 'x', extra: 'oops' })), /"oops" is not <claim>=<value>/);
+  // A row added and left empty asks for nothing; one with a value and no name, or a name and no value, is refused.
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', 'x'], ['', 'oops']) })), /"oops" needs its claim's name/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example', claims: rows(['sub', 'x'], ['hd', ' ']) })), /The claim hd is needed/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: 'https://idp.acme.example' })), /The subject is needed/);
 
   // A private cluster's keys, pasted: sent with it, for the server to check.
   const cluster = 'https://kubernetes.default.svc.cluster.local';
   const keys = { keys: [{ kty: 'RSA', kid: 'k8s', n: 'AQAB', e: 'AQAB' }] };
-  const pasted = bindingOf(form({ platform: 'other', issuer: cluster, sub: 'system:serviceaccount:ci:deploy', extra: 'kubernetes.io.serviceaccount.uid=4f1c', jwks: JSON.stringify(keys) }));
+  const pasted = bindingOf(form({ platform: 'other', issuer: cluster, claims: rows(['sub', 'system:serviceaccount:ci:deploy'], ['kubernetes.io.serviceaccount.uid', '4f1c']), jwks: JSON.stringify(keys) }));
   assert.deepEqual(pasted, { profile: 'custom', issuer: cluster, claims: { sub: 'system:serviceaccount:ci:deploy', 'kubernetes.io.serviceaccount.uid': '4f1c' }, jwks: keys });
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, sub: 'x', jwks: '{ keys' })), /not JSON/);
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, sub: 'x', jwks: '{"kty":"RSA"}' })), /a key set/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, claims: rows(['sub', 'x']), jwks: '{ keys' })), /not JSON/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: cluster, claims: rows(['sub', 'x']), jwks: '{"kty":"RSA"}' })), /a key set/);
   assert.equal(keySetOf('  '), undefined);
 });
 
 const CAPY = 'https://api.capy.ai/oidc/orgs/org_7Q';
 
-test("the other issuer's subject matches exactly, or by a prefix of whole segments, which one that stops inside a segment is told", () => {
-  const prefix = bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42/', subMatch: 'prefix', extra: 'project=prj_42' }));
+test("the other issuer's claims match exactly, or by a prefix of whole segments, which one that stops inside a segment is told", () => {
+  const prefix = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42/', 'prefix'], ['project', 'prj_42']) }));
   assert.deepEqual(prefix, { profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } });
   checkBinding(prefix);
+  // Any claim, not the subject alone, as `--claim-prefix <name>=…` takes it.
+  const other = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'agent'], ['repo', 'acme/', 'prefix']) }));
+  assert.deepEqual(other.claims, { sub: 'agent', repo: { prefix: 'acme/' } });
+  checkBinding(other);
   // Without its last "/", it would take prj_423's threads too: the field says the spelling that works.
   assert.throws(
-    () => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42', subMatch: 'prefix' })),
+    () => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42', 'prefix']) })),
     (error: Error) => error.message === 'The subject\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
   );
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org//project/', subMatch: 'prefix' })), /^Error: The subject's prefix is whole segments/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org//project/', 'prefix']) })), /^Error: The subject's prefix is whole segments/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['repo', 'acme', 'prefix']) })), /^Error: The claim repo's prefix ends at a "\/"/);
   // A prefix goes as typed, as `--claim-prefix sub=" team/jobs/"` sends it: trimmed, it would take other subjects.
-  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, sub: ' team/jobs/', subMatch: 'prefix' })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
+  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' team/jobs/', 'prefix']) })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
   // Exact, the same text is the sub itself.
-  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42' })).claims, { sub: 'org/org_7Q/project/prj_42' });
+  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42']) })).claims, { sub: 'org/org_7Q/project/prj_42' });
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/', subMatch: 'prefix', extra: 'sub=x' })), /sub is named twice: a claim matches one value, the subject above/);
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'x', extra: 'hd=a\nhd=b' })), /hd is named twice/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/', 'prefix'], ['sub', 'x']) })), /sub is named twice/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['hd', 'a'], ['hd', 'b', 'prefix']) })), /hd is named twice/);
 });
 
 test("repeats makes the other issuer's binding a key-bound session's, never spent; GitHub's and GitLab's forms never send it, and their profiles refuse it", () => {
-  const capy = bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'org/org_7Q/project/prj_42/', subMatch: 'prefix', extra: 'project=prj_42', repeats: true }));
+  const capy = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42/', 'prefix'], ['project', 'prj_42']), repeats: true }));
   // What `coffre trust --issuer … --workload --claim-prefix sub=… --claim project=… --repeats` sends.
   assert.deepEqual(capy.policy, { repeats: true });
   assert.deepEqual(checkPolicy(capy.profile, capy.policy, { service: 'token:capy-agent' }), { repeats: true });
-  assert.equal('policy' in bindingOf(form({ platform: 'other', issuer: CAPY, sub: 'x' })), false);
+  assert.equal('policy' in bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x']) })), false);
 
   // Ticked under Other issuer, then GitHub or GitLab chosen: the checkbox is gone, and so is what it said.
   const github = bindingOf(form({ repository: 'acme/api', workflow: 'deploy.yml', repeats: true }), API);
@@ -213,6 +226,18 @@ test("a binding's claims table shows a prefix as one, and says what a repeating 
   assert.match(REPEATS, /a copy of one signs in again, for any key, until it expires/);
   // A bearer binding, or a key-bound one whose tokens are spent, has no such row.
   for (const policy of [null, { sessionHours: 4 }]) assert.equal(claimRows({ ...binding, policy }).some((row) => row.key === 'repeats'), false);
+});
+
+test("a claim's value shows whitespace a page would blur in quotes, so a prefix reviewed is the prefix matched", () => {
+  assert.equal(shownClaim({ prefix: 'team/jobs/' }), 'starts with team/jobs/');
+  assert.equal(shownClaim({ prefix: ' team/jobs/' }), 'starts with " team/jobs/"');
+  assert.equal(shownClaim({ prefix: 'team/a  b/' }), 'starts with "team/a  b/"');
+  assert.equal(shownClaim('a\tb'), '"a\\tb"');
+  assert.equal(shownClaim(['push', 'pull_request ']), 'push, "pull_request "');
+  assert.equal(shownClaim('acme corp'), 'acme corp');
+  const listed = summary({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: ' team/jobs/' } } });
+  assert.equal(listed.detail, 'sub starts with " team/jobs/"');
+  assert.equal(claimRows({ issuer: CAPY, jwksUri: null, keys: null, claims: { sub: { prefix: ' team/jobs/' } }, policy: null })[1]!.value, 'starts with " team/jobs/"');
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {

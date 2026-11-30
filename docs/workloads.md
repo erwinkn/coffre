@@ -691,6 +691,21 @@ an audit lists the sessions one token made. Nothing else changes: a prefix
 admits only the `sub`s under it, an exact claim only its value, and no
 binding takes a token of another issuer or audience.
 
+**In the web UI.** A service account's Trust a workload, under Other
+issuer, makes the same binding with no CLI step, and names no issuer of
+its own: each field is one of the flags above and one field of the API's
+request, which both send as they are. The issuer is `--issuer`. Each claim
+is a row (`sub` first, then any others) that matches exactly (`--claim`)
+or by its prefix (`--claim-prefix`), so a prefix applies to any claim, as
+the API allows, not only `sub`. Pasted keys are `--jwks-file`, the
+repeating-tokens checkbox is `--workload --repeats`, and Reaches is
+`--scope`. The form checks a prefix with the rule `coffre trust` uses
+(`claimPrefix` in `@coffre/core/workloads`), and the server checks every
+request again, whichever sent it. The review and the binding's Claims
+table show a prefix as `starts with …`, and put a value in quotes when its
+spaces would blur on the page. `--source`, `--reads` and a key-bound
+binding whose tokens are spent are still made with `coffre trust`.
+
 ### Any language
 
 Run the sidecar beside the app, or wrap the app's command:

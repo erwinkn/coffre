@@ -2,16 +2,19 @@
 
 ## Unreleased
 
-- **The web UI trusts a workload by a `sub` prefix, and its repeated
-  tokens.** "Trust a workload"'s Other issuer takes its subject exactly or
-  by what it starts with (`org/org_7Q/project/prj_42/`, whole segments, a
-  loose one told the spelling that works), and a checkbox for an issuer
-  that hands out the same token again until it expires, which makes the
-  binding a key-bound session's: what `coffre trust --issuer … --workload
-  --claim-prefix sub=… --repeats` makes, so a Capy sandbox's binding is
-  made from the browser too. The listing tags such a binding "repeating
-  tokens", and its claims say what a copy of one can do. A claim named
-  twice in the form is refused, rather than one replacing the other.
+- **The web UI trusts a workload by a claim's prefix, and its repeated
+  tokens.** "Trust a workload"'s Other issuer takes its claims as rows,
+  `sub` first, each matched exactly or by what it starts with
+  (`org/<org>/project/<project>/`, whole segments, a loose one told the
+  spelling that works), and a checkbox for an issuer that hands out the
+  same token again until it expires, which makes the binding a key-bound
+  session's: what `coffre trust --issuer … --workload --claim-prefix
+  sub=… --repeats` makes, so an issuer whose `sub` names each run, such as
+  Capy's, is trusted from the browser too (`docs/workloads.md`, "In the web
+  UI"). The listing tags such a binding "repeating tokens", its claims say
+  what a copy of one can do, and a value whose spaces would blur shows in
+  quotes. A claim named twice is refused, rather than one replacing the
+  other.
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or
