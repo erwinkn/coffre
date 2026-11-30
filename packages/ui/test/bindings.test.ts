@@ -10,6 +10,8 @@ import {
   bindingOf,
   claimRows,
   claimInWords,
+  decomposed,
+  DECOMPOSED,
   shownClaim,
   EMPTY_FORM,
   githubTarget,
@@ -273,6 +275,28 @@ test("a claim shows how it matches apart from its value, and a value that could 
     match: 'starts with',
     value: '" team/jobs/"',
   });
+});
+
+test('a value outside NFC is flagged where it shows, and saved and matched as typed', () => {
+  // `cafe\u0301/` renders as `café/`, and is not it: the pages mark it, and touch neither.
+  const composed = 'org/caf\u00e9/';
+  const decomposedSub = 'org/cafe\u0301/';
+  assert.equal(decomposed(composed), false);
+  assert.equal(decomposed(decomposedSub), true);
+  assert.equal(decomposed({ prefix: decomposedSub }), true);
+  assert.equal(decomposed(['push', 'cafe\u0301']), true);
+  assert.equal(decomposed({ prefix: composed }), false);
+  assert.deepEqual(shownClaim({ prefix: decomposedSub }), { match: 'starts with', value: decomposedSub, decomposed: true });
+  assert.deepEqual(shownClaim({ prefix: composed }), { match: 'starts with', value: composed });
+  assert.match(DECOMPOSED, /decomposed Unicode/);
+  const saved = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', decomposedSub, 'prefix'], ['team', 'cafe\u0301']) }));
+  assert.deepEqual(saved.claims, { sub: { prefix: decomposedSub }, team: 'cafe\u0301' });
+  const listed = claimRows({ issuer: CAPY, jwksUri: `${CAPY}/jwks`, keys: null, claims: saved.claims, policy: null });
+  assert.deepEqual(
+    listed.filter((row) => row.decomposed).map((row) => row.key),
+    ['claim:sub', 'claim:team'],
+  );
+  assert.equal(listed.find((row) => row.key === 'iss')!.decomposed, undefined);
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {

@@ -17,7 +17,10 @@
   value goes as typed, spaces and all, as the CLI sends it. A claim named
   twice and a value with a line break, which the field would drop, are
   refused, rather than saved as another; so is a claim named `__proto__`,
-  which no binding can match, from the UI or the CLI.
+  which no binding can match, from the UI or the CLI. A value outside
+  Unicode's NFC form, which may look like another, is marked
+  "decomposed Unicode" in the listing and matched as it is: nothing
+  normalizes a claim.
 - **A repeating binding says how long its tokens may live.** A `custom`
   workload binding that says `repeats` takes `tokenMinutes` beside it
   (`coffre trust … --repeats --token-minutes 70`, the Terraform provider's

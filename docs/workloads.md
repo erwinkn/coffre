@@ -716,11 +716,18 @@ request again, whichever sent it. The review and the binding's Claims
 table say how each claim matches (`is …`, `starts with …`) apart from its
 value, and put a value in quotes, escaped, when it could read two ways:
 spaces a page would blur, a quote, a comma, a character no one sees. A
-value goes as typed, spaces and all; one with a line break, which a
-one-line field would drop, is refused there and goes with `--claim`. A
-claim named `__proto__` is refused by the form and cannot be matched at
-all: the API's parser drops it, and so does `--claim`. `--source`, `--reads` and a key-bound
-binding whose tokens are spent are still made with `coffre trust`.
+value goes as typed, spaces and all. The form's fields are one line each:
+a value with a line break is refused there, and goes with `coffre trust
+--claim`. A claim named `__proto__` is refused by the form and cannot be
+matched at all: the API's parser drops it, and so does `--claim`. A
+value is matched byte for byte, and nothing normalizes it, the form, the
+CLI or the server: `cafe` followed by a combining accent (U+0301) looks
+like `café` and is another value, and folding the two into one would let
+a token match a claim it was never meant to, such as a branch whose name
+only looks like the one trusted. So the listing marks a value outside
+Unicode's NFC form "decomposed Unicode", and leaves it as it is.
+`--source`, `--reads`, `--token-minutes` and a key-bound binding whose
+tokens are spent are still made with `coffre trust`.
 
 ### Any language
 

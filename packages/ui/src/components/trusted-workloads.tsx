@@ -7,6 +7,8 @@ import {
   askedScope,
   bindingOf,
   claimRows,
+  decomposed,
+  DECOMPOSED,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
@@ -87,6 +89,7 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
                                     repeating tokens
                                   </span>
                                 )}
+                                {Object.values(binding.claims).some(decomposed) && <Decomposed />}
                               </span>
                               <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
                               <details className="claims">
@@ -161,6 +164,15 @@ function claimLabel(claim: ClaimField, index: number): string {
   return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
 }
 
+/** A value outside NFC, flagged where it shows: it may look the same as another, and matches only itself. */
+function Decomposed() {
+  return (
+    <span className="tag tag-amber claim-decomposed" title={DECOMPOSED}>
+      decomposed Unicode<span className="visually-hidden">. {DECOMPOSED}</span>
+    </span>
+  );
+}
+
 function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
   return (
     <table className="claims-table">
@@ -172,6 +184,7 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
               {/* How a claim matches, apart from its value: the exact value `starts with team/` is no prefix. */}
               {row.match !== undefined && <span className="claim-match">{row.match} </span>}
               {row.value}
+              {row.decomposed && <Decomposed />}
             </td>
           </tr>
         ))}

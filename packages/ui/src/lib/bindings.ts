@@ -49,10 +49,24 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
  * A claim as the pages show it: how it matches, apart from what it matches,
  * so that the exact value `starts with team/` never reads as a prefix.
  */
-export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string } {
-  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix) };
+export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string; decomposed?: true } {
+  const flag = decomposed(value) ? { decomposed: true as const } : {};
+  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix), ...flag };
   const values = claimValues(value);
-  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', ') };
+  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', '), ...flag };
+}
+
+/** What the listing's marker says of a value outside NFC. */
+export const DECOMPOSED =
+  'Contains decomposed Unicode characters: it may look identical to a different value, which matches differently. coffre compares bytes and normalizes nothing.';
+
+/**
+ * Whether a claim holds a value outside Unicode's NFC form, such as `cafe\u0301`,
+ * which renders as `café` and is not it. The pages flag it; the value saved and
+ * matched stays as it is: normalizing would let two names that look alike match as one.
+ */
+export function decomposed(value: ClaimValue): boolean {
+  return (isClaimPrefix(value) ? [value.prefix] : claimValues(value)).some((v) => v !== v.normalize('NFC'));
 }
 
 /** A claim in a line: `is 104`, `starts with org/1/project/2/`. */
@@ -375,7 +389,7 @@ export const REPEATS = 'Never spent: a copy of one signs in again, for any key, 
  */
 export function claimRows(
   binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>,
-): { key: string; name: string; value: string; match?: string; words?: true }[] {
+): { key: string; name: string; value: string; match?: string; words?: true; decomposed?: true }[] {
   // A claim may be called `keys` or `tokens`: the rows that are not claims key apart from every claim's.
   return [
     { key: 'iss', name: 'iss', value: binding.issuer },
