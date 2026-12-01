@@ -462,6 +462,15 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
     assert.deepEqual([error.status, error.code, error.reason, error.message], [403, 'forbidden', 'frozen', 'api-prod could not sign in to read in market/prod (frozen): status 403']);
     return true;
   });
+  // An issuer out of reach, as coffre's sign-in says it: its reason kept, which no binding's failure shares.
+  const outage = { status: 503, body: { error: 'unavailable', reason: 'issuer_unavailable', message: `keys out of reach, says ${CUT}` } };
+  const { session: out } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : outage) });
+  await sleep(600);
+  await assert.rejects(out.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'unavailable', 'issuer_unavailable', 'api-prod could not sign in to read in market/prod (issuer_unavailable): status 503']);
+    return true;
+  });
   refused.body = { error: CUT, reason: CUT, message: CUT };
   const { session: other } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
   await sleep(600);
@@ -472,6 +481,19 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
   const { session: third } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
   await sleep(600);
   await assert.rejects(third.read('TWILIO_SID'), (error) => !(error instanceof CoffreError) && (error as Error).message === 'coffre answered no plan for market/prod');
+});
+
+test('a session keeps the places coffre names that are paths: a string that is none, at sign-in or again, is no place, nor in any error', async (t) => {
+  const CUT = 'canary place 51ab';
+  const plan = { environment: 'market/prod', values: { TWILIO_SID: 'AC_1' }, credentials: [], tunnels: {} };
+  const { coffre, session } = await signedIn(t, { lifetimeMs: 5_500, places: ['market/prod', CUT], plan: () => plan });
+  assert.deepEqual(session.places, ['market/prod']);
+  // Near its expiry at once: the read proves it again, with the same places.
+  await sleep(600);
+  assert.equal(await session.read('TWILIO_SID'), 'AC_1');
+  assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 2, coffre.log.join('\n'));
+  assert.deepEqual(session.places, ['market/prod']);
+  await assert.rejects(session.read('acme/dev/TWILIO_SID'), (error) => error instanceof CoffreError && error.status === 404 && error.message === 'api-prod reaches market/prod, not acme/dev');
 });
 
 test('a narrowed session signs with its own key, and ends with its parent', async (t) => {

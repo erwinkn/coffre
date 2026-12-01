@@ -766,7 +766,7 @@ DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
 `POST /use/<project>/<env>` goes through the same way, which carries
-`sign`, `verify`, `presign` and `mint`. So does `/use/_place/<project>/<env>`,
+`sign`, `verify`, `presign`, `encrypt` and `decrypt`. So does `/use/_place/<project>/<env>`,
 where the SDK sends them, and its read: the place's plan or computation
 even where a credential shares the project's name (`market`, whose
 `/use/market/prod` is its upstream's `/prod`), since no credential's name,

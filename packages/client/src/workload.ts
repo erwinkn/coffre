@@ -239,7 +239,8 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       const [expiresAt, notAfter] = [Date.parse(String(body?.expiresAt)), Date.parse(String(body?.notAfter))];
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
-        const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string') : [];
+        // A place is a path, `<project>/<environment>`, both slugs: one that is none is no place, and no error ever quotes it.
+        const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string' && PLACE.test(place)) : [];
         return { token: body.token, expiresAt, notAfter, places, issuedAt: Date.now() };
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
@@ -620,7 +621,8 @@ function surface(core: Core): Workload {
         if (!(error instanceof CoffreError) || error.status < 400) throw unanswered;
         throw refused(error.status, error.code, error.reason, `${core.service} could not sign in to read in ${place}`);
       }
-      if (response.status < 400 && !response.ok) throw unanswered;
+      // A plan is a 200's whole body: a 206's is part of one, and no other success is a plan.
+      if (response.status < 400 && response.status !== 200) throw unanswered;
       if (!response.ok) throw refused(response.status, body?.error, body?.reason, `coffre refused ${core.service} its plan for ${place}`);
       const values = body?.values;
       if (body?.environment !== place || typeof values !== 'object' || values === null || Array.isArray(values) || Object.values(values).some((value) => typeof value !== 'string')) throw unanswered;
@@ -798,12 +800,18 @@ function refusal(status: number, body: Record<string, unknown> | null, what: str
 
 /** The codes coffre's API answers with (`ERROR_STATUS` in @coffre/server), and the proxy's own. */
 const ERRORS = new Set(['bad_request', 'unauthenticated', 'forbidden', 'registration_required', 'cross_origin', 'vault_refused', 'bulk_limit', 'insufficient_scope', 'not_found', 'method_not_allowed', 'conflict', 'too_many_requests', 'not_implemented', 'unavailable', 'migrating', 'adopting', 'tampered', 'internal_error', 'credential_proxy']);
-/** Why: the vault's refusals (`RefusalCode` in @coffre/core/vault), a session's and its gate's (@coffre/server's `sessions.ts`), and the proxy's own. */
+/**
+ * Why: the vault's refusals (`RefusalCode` in @coffre/core/vault), a session's and its gate's (@coffre/server's
+ * `sessions.ts`), a sign-in's (`exchange.ts`, `WorkloadRefusal` in @coffre/core), Cloudflare Access's, and the proxy's own.
+ */
 const REASONS = new Set([
   'removed', 'not_a_member', 'no_grant', 'expired', 'bulk_limit', 'bad_claim', 'sensitive', 'not_owner_issued', 'use_only', 'deleted', 'ended', 'personal', 'not_allowed', 'last_owner', 'invalid', 'policy_changed', 'access_changed', 'wrong_kek', 'tampered',
   'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
   'bound', 'narrowed', 'rule', 'late', 'unavailable',
+  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'malformed', 'signature', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
 ]);
+/** A place's path, `<project>/<environment>`: two slugs (`slug` in @coffre/core's schemas). */
+const PLACE = /^[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** A refusal in read's words: its status, and its codes where coffre names them, never another string, which could be a value. */
 function refused(status: number, error: unknown, reason: unknown, what: string): CoffreError {

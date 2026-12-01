@@ -203,6 +203,10 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
   const redirected = await got('/read/TWILIO_SID');
   assert.deepEqual([redirected.status, JSON.parse(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.deepEqual(coffre.log.slice(asked), ['GET /use/_place/market/prod 302']);
+  // A success that is not a 200 is no plan, though its body is one: a 206's is part of one.
+  status = 206;
+  const partial = await got('/read/TWILIO_SID');
+  assert.deepEqual([partial.status, JSON.parse(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   run.child.kill('SIGTERM');
   assert.equal((await once(run.child, 'exit'))[0], 0, run.stderr());
   const output = run.stdout() + run.stderr();
@@ -360,6 +364,32 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.equal((await fetch(`${at}/use/openai/v1/models`)).status, 200);
   assert.equal(sidecar.child.exitCode, null, sidecar.stderr());
   assert.equal(sidecar.stderr().split(`coffre: ${later.url} is behind Cloudflare Access`).length, 2, sidecar.stderr());
+
+  // Its other form, coffre's own 401 for a credential behind Access: the read gets it, its reason kept, and the same once.
+  const json = await fakeCoffre({ planStatus: () => 401, plan: () => ({ error: 'unauthenticated', reason: 'browsers_only', message: 'browsers only' }) });
+  t.after(() => json.close());
+  const behind = cli(t, ['serve', '--url', json.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, there] = await said(behind, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  for (let i = 0; i < 2; i++) {
+    const read = await fetch(`${there}/read/TWILIO_SID`);
+    assert.deepEqual([read.status, await read.json()], [401, { error: 'unauthenticated', reason: 'browsers_only', message: 'coffre refused api-prod its plan for market/prod (browsers_only): status 401' }]);
+  }
+  assert.equal((await fetch(`${there}/use/openai/v1/models`)).status, 200);
+  assert.equal(behind.child.exitCode, null, behind.stderr());
+  assert.equal(behind.stderr().split(`coffre: ${json.url} is behind Cloudflare Access`).length, 2, behind.stderr());
+});
+
+test("coffre serve's bare /read/<key> names a session's places, never a string coffre sent among them that is no place", async (t) => {
+  const CUT = 'canary place 3c9e';
+  const coffre = await fakeCoffre({ places: ['market/prod', 'market/staging', CUT] });
+  t.after(() => coffre.close());
+  const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  const read = await fetch(`${listener}/read/TWILIO_SID`);
+  assert.deepEqual([read.status, (await read.json()).message], [400, 'api-prod reaches market/prod, market/staging: name the one, /read/<project>/<env>/TWILIO_SID, or start coffre serve with --place']);
+  run.child.kill('SIGTERM');
+  await once(run.child, 'exit');
+  assert.ok(!(run.stdout() + run.stderr()).includes(CUT), run.stdout() + run.stderr());
 });
 
 test("coffre serve's /read/ while its session is proved again: a 200 with no session gets a 502, never that 200, and an approval's link stays out of its output", async (t) => {
