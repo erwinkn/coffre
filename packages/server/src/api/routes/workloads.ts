@@ -11,8 +11,7 @@ import { route } from '../route.ts';
 import { workloadsOf } from './bindings.ts';
 
 /**
- * What a trust binding names, looked up for whoever sets one up
- * (docs/design/0.16.md, "A workload signing in"): a GitHub repository's or
+ * What a trust binding names, looked up for whoever sets one up: a GitHub repository's or
  * owner's IDs, a GitLab project's, and the repositories the deployment's
  * GitHub App is installed on. The pages cannot ask those hosts themselves,
  * since they connect only to coffre, and the vault reaches no network: the

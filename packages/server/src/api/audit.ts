@@ -11,8 +11,7 @@ import type { Path } from './paths.ts';
 import { memberOf } from './routes/members.ts';
 
 /**
- * The audit page on the 0.16 log (docs/design/0.16.md, "The log's head,
- * when asked", and "Pages"). One call to the vault, `caller` with the head
+ * The audit page on the 0.16 log. One call to the vault, `caller` with the head
  * it signed; then a stretch of `log`, or of `log_index` for a filter, and
  * the tiles that prove what the page shows, against that head:
  *

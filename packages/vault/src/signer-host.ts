@@ -6,7 +6,7 @@ import type { Key } from './rows.ts';
 import { Signer, type Finding, type Store } from './signer.ts';
 
 /**
- * What runs the signer (docs/design/0.16.md, "The signer"): its storage,
+ * What runs the signer: its storage,
  * its clock, and where a finding goes. On Workers, a Durable Object of the
  * vault's (`signerObject` in cloudflare-signer.ts), whose alarm is the
  * clock.
@@ -164,7 +164,7 @@ export class SignerHost {
     // A mark left on disk: the last adoption never returned, whatever it got to. Said once, by whichever call opens the signer first.
     const since = this.#on.storage.kv.get(ADOPTING);
     if (typeof since === 'number') {
-      const error = `the adoption started at ${new Date(since).toISOString()} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call (docs/design/0.16.md, "The adoption")`;
+      const error = `the adoption started at ${new Date(since).toISOString()} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call`;
       this.#failed = { at: since, error };
       console.error(`coffre: ${error}`);
       this.#on.storage.kv.delete(ADOPTING);
@@ -181,7 +181,7 @@ export class SignerHost {
 
   /** That a signer whose storage was empty took the database as it stood, on disk and in the log, once. */
   async #took(at: number, what: string): Promise<void> {
-    const said = `the signer's storage was empty: it took the database as it stands, ${what} (docs/design/0.16.md, "Losing the signer's storage")`;
+    const said = `the signer's storage was empty: it took the database as it stands, ${what}`;
     console.error(`coffre: ${said}`);
     this.#on.storage.kv.put(TOOK, { at, said } satisfies Took);
     await this.#on.storage.sync();
@@ -189,8 +189,7 @@ export class SignerHost {
 
   /**
    * Whether the vault may serve: the database adopted, its first entry
-   * signed and the mirror filled (docs/design/0.16.md, "Upgrade from 0.14",
-   * step 4). If not, it is adopted now, for this signer, and the adoption's
+   * signed and the mirror filled. If not, it is adopted now, for this signer, and the adoption's
    * entry signed, alone: no other call of the object runs meanwhile, and no
    * entry but the adoption's can be signed first, since the vault serves
    * nothing until this answers true. Once true, answered from memory.

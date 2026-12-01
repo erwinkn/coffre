@@ -1,4 +1,4 @@
-// `coffre serve` (docs/design/workload-access.md, section 9.3): a
+// `coffre serve`: a
 // workload's sidecar, for any language in any container. It signs in once
 // with the platform's proof, holds the session and its key in memory, and
 // forwards what the app sends its local listener, signed; each `--tunnel`

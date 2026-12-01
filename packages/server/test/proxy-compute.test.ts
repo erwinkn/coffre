@@ -1,5 +1,4 @@
-// What the app asks coffre to make with an environment's values, which it never holds (docs/design/0.16.md, "The
-// proxy"): a presigned URL, a signature, a signature checked, AES-256-GCM. Each is one `use` of the vault, naming what
+// What the app asks coffre to make with an environment's values, which it never holds: a presigned URL, a signature, a signature checked, AES-256-GCM. Each is one `use` of the vault, naming what
 // makes it as its upstream, for a handle or a workload's session, and nothing is kept. That each makes what Node and
 // the providers make is credential-proxy-sign, -hmac, -aes and -s3.test.ts's; here, the caller: a session's proof,
 // gate and limits, a narrowed session, a revoked or frozen credential, and how long a presigned URL lasts.

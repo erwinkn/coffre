@@ -1,6 +1,5 @@
 /**
- * Checking a workload's proof (docs/design/workload-access.md, section
- * 5.1): the verifying half of `@coffre/client/dpop`, whose canonicalization
+ * Checking a workload's proof: the verifying half of `@coffre/client/dpop`, whose canonicalization
  * it runs, so both sides agree on every byte. Cheapest first:
  *
  *   1. shape     at most 2 KiB, `typ` exactly `dpop+jwt`, `alg` exactly `ES256`

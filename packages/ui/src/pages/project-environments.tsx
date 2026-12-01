@@ -444,7 +444,7 @@ function EnvironmentCard({
 }
 
 /**
- * The project's personal configs, `dev@me` (docs/design/forking.md), for
+ * The project's personal configs, `dev@me`, for
  * whoever manages its environments: that they exist, whose, of what, and
  * their key names, never a value, which only their owners read. Delete is
  * how offboarding cleans one up: its values are erased.
@@ -498,7 +498,7 @@ function PersonalConfigs({ project }: { project: string }) {
 
 /**
  * A new environment, empty, or forked from one you can read: inheriting
- * its keys live (docs/design/forking.md), or each of them copied, value and
+ * its keys live, or each of them copied, value and
  * folder, without history, or a reference to it. Copying is a read, and
  * logged as one; inheriting reads nothing until the fork is read.
  */

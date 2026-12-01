@@ -1,6 +1,6 @@
 /**
  * The signer on Workers: one Durable Object of the vault Worker's for the
- * instance (docs/design/0.16.md, "The signer"). It holds the vault's keys,
+ * instance. It holds the vault's keys,
  * since it checks each entry's MAC and adopts the database (adopt.ts), and
  * storage of its own, which whoever writes the database does not write. Its alarm is the signer's clock
  * (signer-host.ts).

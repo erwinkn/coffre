@@ -61,7 +61,7 @@ A CI run can sign in as a service account by OIDC, with the ID token its
 platform signs for it, instead of a bearer token kept in the CI's secrets. An
 owner trusts the workflow, on the service account's page under "Sign in with
 OIDC", or with
-`coffre trust` ([how a binding is checked](design/oidc.md)). Each run then
+`coffre trust`. Each run then
 trades its ID token for a credential that lasts five minutes, and nothing
 long-lived is stored. A deployment `coffre init` writes has this on; an
 older one turns it on ([deploy.md](deploy.md#ci-runs-without-a-stored-token)).

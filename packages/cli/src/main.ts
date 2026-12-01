@@ -339,8 +339,7 @@ function dropped(error: unknown): boolean {
  * one from GitHub's runner, traded for a credential. Asked again while the
  * instance cannot answer it yet (`momentary`), or the connection dropped
  * before it answered, each time with a fresh ID token from GitHub: an
- * exchange that committed and lost its answer has spent the one before
- * (docs/design/oidc.md, section 3).
+ * exchange that committed and lost its answer has spent the one before.
  */
 async function signIn(origin: string, service: string, given?: string): Promise<{ issued: { token: string; expiresAt: string }; idTokens: string[] }> {
   // Each ID token it asked for, to hide from the log: one whose exchange failed may still be good until it expires.
@@ -1095,7 +1094,7 @@ async function set(args: string[]): Promise<void> {
 
   const { project, environment, key } = parsePath(target);
   if (!key) fail('usage: coffre set <project>/<environment>/<KEY>');
-  // Who sees the value: said, or a secret, and sensitive where the key is now (`Sensitivity`, docs/design/credential-proxy.md).
+  // Who sees the value: said, or a secret, and sensitive where the key is now (`Sensitivity`).
   const levels = (['plain', 'secret', 'sensitive'] as const).filter((level) => values[level] === true);
   if (levels.length > 1) fail(`--plain, --secret or --sensitive: one says who sees the value, not ${levels.map((level) => `--${level}`).join(' and ')}`);
   const sensitivity = levels[0];
@@ -1332,7 +1331,7 @@ type Plan = { env: Record<string, string>; credentials: Record<string, string>; 
 
 /**
  * Placeholders for the environments named, where the instance has the
- * credential proxy (docs/design/credential-proxy.md) and the session is a
+ * credential proxy and the session is a
  * person's: one handle for the run, which the proxy takes in place of each
  * credential's keys, and the values the person may read, as they are. Null where the instance has no
  * proxy, or for a service account, which reads values (R13).
@@ -1866,7 +1865,7 @@ async function trust(args: string[]): Promise<void> {
       throw new UsageError((error as Error).message);
     }
   })();
-  // A workload's binding, its profile and policy, is the route's from PR 1a of docs/design/workload-access.md on: until then, the server refuses it with a 400.
+  // A workload's binding, its profile and policy, requires server support for workload bindings.
   const input = { ...binding, ...(scope === undefined ? {} : { scope }), ...(jwks === undefined ? {} : { jwks }), label: label ?? null, replaces: replace ?? [] } as Parameters<CoffreClient['bindings']['preview']>[1];
   const plan = await coffre.bindings.preview(member, input);
   const events = describeEvents(plan);

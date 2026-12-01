@@ -315,7 +315,7 @@ export const queries = {
 
   /**
    * The instance's roles and instance roles, as an Owner edited and made
-   * them (docs/design/roles.md), and whether the caller edits them. Any
+   * them, and whether the caller edits them. Any
    * member reads them: they are what every grant picker offers.
    */
   roles: (client: CoffreClient) =>

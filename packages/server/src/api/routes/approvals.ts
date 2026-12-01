@@ -9,8 +9,7 @@ export type { ApprovalView, Decision } from '../../mcp/approvals.ts';
 const SHA256 = /^[0-9a-f]{64}$/;
 
 /**
- * A change an MCP client asked for, on the page where its person decides it
- * (docs/design/0.16.md, "An MCP client's changes"): only theirs, on their
+ * A change an MCP client asked for, on the page where its person decides it: only theirs, on their
  * browser session, from coffre's own page (`mcp/approvals.ts`).
  */
 export const approvalRoutes = {

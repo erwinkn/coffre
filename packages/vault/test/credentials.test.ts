@@ -1,5 +1,5 @@
 // Ending a credential, and linking and unlinking an account
-// (src/ops/signin.ts, docs/design/0.16.md, "Signing in"): changes a caller
+// (src/ops/signin.ts): changes a caller
 // asks. Through the contract as the app calls it, with the signer reading
 // what it wrote.
 import assert from 'node:assert/strict';

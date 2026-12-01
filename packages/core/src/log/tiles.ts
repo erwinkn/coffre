@@ -1,7 +1,7 @@
 import { HASH_SIZE, nodeHash, treeHash, type Hash, type Nodes } from './tree.ts';
 
 /**
- * The tree's storage (docs/design/0.16.md, `log_tiles`): tiles, as Go's sumdb
+ * The tree's storage: tiles, as Go's sumdb
  * and C2SP tlog-tiles lay them out, of height 8. The tile at (level t, index
  * i) holds up to 256 hashes: the nodes at tree level 8t numbered i·256
  * onwards, concatenated. A level-0 tile holds leaf hashes; a level-1 tile,

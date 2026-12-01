@@ -1,5 +1,5 @@
 // A fake coffre for the workload SDK and sidecar, speaking
-// docs/design/workload-access.md's wire format: the exchange, renew, logout
+// the workload wire format: the exchange, renew, logout
 // and narrow; a gate whose nonces are epochs, which remembers each epoch's
 // `jti`s; and `/use/`, where every proof is checked by core's `verifyProof`,
 // as the server checks it, and only the headers `hdr` names are forwarded.

@@ -21,9 +21,6 @@ Someone who copies Railway's variables gets `COFFRE_ENROLL`. It works only
 through coffre, raises an alert the moment it is used, and stops working once
 the next deploy promotes a new code. Stripe's key was never there to copy.
 
-The design, its threat model and every rule behind this guide are in
-[docs/design/workload-access.md](design/workload-access.md).
-
 **What is built.** The SDK, `coffre serve` and key-bound `coffre run` are.
 The server side lands in its own changes: the exchange and sessions, the new
 `coffre trust` flags, enrollment codes (no release has `coffre enroll` yet:
@@ -138,8 +135,6 @@ if (!(Math.abs(Date.now() / 1000 - timestampSent) <= 300)) throw new Unauthorize
 An HMAC among `signers` signs too (`credential('iframe-token').sign(payload)`,
 as its scheme writes the signature) and checks its own signatures. A
 verifier never signs, so a stolen session cannot forge the provider's calls.
-The details, and each provider's scheme, are in
-[credential-proxy.md](design/credential-proxy.md), section 5.
 
 ### A long message to sign: SumSub's document upload
 
@@ -176,7 +171,7 @@ const verdict = await coffre.credential('turnstile').fetch('/siteverify', {
 The field must be there exactly once, in a body of the rule's type, 64 KiB
 and 256 fields at most. Every other byte goes on as the app sent it. The proof signs the
 body as sent, and coffre recomputes the `Content-Digest` of the body that
-goes out ([credential-proxy.md, section 5](design/credential-proxy.md#5-the-other-shapes)).
+goes out.
 
 ### `read`: the escape hatch
 
@@ -333,9 +328,7 @@ Each section shows the app's side and the trust binding beside it. The
 `--fly`, `--vercel`, `--cloudflare`, `--enrollment`) come with the
 server-side proofs and enrollment changes. Today `coffre trust` takes
 `--github`, `--gitlab` and `--issuer`. The binding pins the claims that
-name one workload by IDs the platform never reuses, as
-[section 4.2 of the design](design/workload-access.md#42-profiles-which-platform-claims-bind)
-lists.
+name one workload by IDs the platform never reuses.
 
 ### Railway, Render, a VM
 
@@ -990,7 +983,7 @@ an earlier exposure still works. By kind of credential:
 | Issues short-lived children from a parent | Minting. The parent stays in coffre's vault, and the upstream sees only children. | AWS (`AssumeRole`), GitHub App installations, R2 temporary credentials, GCP service-account impersonation, Azure client credentials |
 | A static key whose issuer can pin a source address | Pinning coffre's egress. On Workers, through a credential's `egress`: a VPC Service to a fixed-address host, or Cloudflare's dedicated egress where the account has it. Never Cloudflare's shared addresses, which would admit every Worker. | Stripe restricted keys (IP allowlist), AWS IAM users (`aws:SourceIp`), Cloudflare API tokens (client IP filtering), most banking APIs (Schuman) |
 | A static key that cannot be pinned | Keeping it in the vault. Mark it sensitive, list it in no binding's `reads`, and rotate it on a schedule through the provider's API. A copy from an earlier exposure works until that rotation. | OpenAI project keys, most SaaS API keys |
-| A database password | The network. `pg_hba.conf` or a firewall admits the role only from coffre's address ([credential-proxy.md, section 6](design/credential-proxy.md#6-security)). Minted logins come later. | Postgres |
+| A database password | The network. `pg_hba.conf` or a firewall admits the role only from coffre's address. Minted logins come later. | Postgres |
 | A key the workload must hold | Reading it: listed in `reads`, and flagged on the binding's page. Prefer a key whose upstream can pin source addresses. | An SDK with no base URL |
 
 ## Limits
@@ -1005,8 +998,6 @@ an earlier exposure still works. By kind of credential:
   shares the code's slots until a person acts on the alert or the next
   deploy promotes a new code. A thief who keeps reading the platform's
   store reads every new code too: the answer is a platform with an identity.
-  The [design's section 4.4](design/workload-access.md#44-enrollment-platforms-that-sign-nothing)
-  lists what a copy can and cannot do.
 - **coffre is on the request path.** Each upstream call is one more hop, and
   coffre's availability becomes the app's. A short outage stops uses but not
   sessions, which last an hour.

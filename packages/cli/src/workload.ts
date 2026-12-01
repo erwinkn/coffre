@@ -1,6 +1,6 @@
 /**
  * A CI run signing in as a service, with the ID token its platform signs
- * for it (docs/design/oidc.md), and no bearer token: `coffre --service
+ * for it, and no bearer token: `coffre --service
  * api-deploy …` for one command, or `coffre login <url> --service
  * api-deploy` for the commands after it. The CLI takes the run's ID token,
  * trades it at `POST /api/auth/oidc` for a credential that lasts five
@@ -86,8 +86,7 @@ export async function exchange(origin: string, service: string, token: string, f
 }
 
 /**
- * Key-bound, the same CLI (docs/design/workload-access.md, sections 6.3 and
- * 9.3): `coffre serve` and `coffre --service <name> run` sign in at
+ * Key-bound, the same CLI: `coffre serve` and `coffre --service <name> run` sign in at
  * `POST /api/auth/workload` with a platform's proof, and hold a session bound
  * to a key that lives in the CLI's memory alone. The app reaches its
  * credentials through a local listener, which forwards what it sends,

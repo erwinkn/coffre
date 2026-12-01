@@ -149,7 +149,7 @@ function scopeOf(row: Row<typeof bindings>): ScopeGrant[] {
 
 /**
  * Trust a workload as a service, or give its bindings on an issuer new keys
- * (`TokenBind`; docs/design/0.16.md, "A workload signing in"). 0.14.7's
+ * (`TokenBind`). 0.14.7's
  * `bind` and `replaceKeys`, on the vault's rows: the caller and who
  * manages the service (`token.create`'s, `serviceParts`), its live
  * bindings, the places the scope and the reads name, and the keys the
@@ -505,5 +505,5 @@ function tokenUnbind(input: Presented & TokenUnbind, vault: Deciding): Operation
   };
 }
 
-/** The changes of trust bindings (docs/design/0.16.md, "A workload signing in"). */
+/** The changes of trust bindings. */
 export const bindingOperations: Operations<TokenBind | TokenUnbind> = { 'token.bind': tokenBind, 'token.unbind': tokenUnbind };

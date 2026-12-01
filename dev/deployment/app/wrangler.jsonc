@@ -31,7 +31,7 @@
     { "tag": "sockets", "new_sqlite_classes": ["CoffreSockets"] },
     { "tag": "gates", "new_sqlite_classes": ["CoffreGates"] }
   ],
-  // Workload exchanges, per caller's address and in total (docs/design/oidc.md),
+  // Workload exchanges, per caller's address and in total,
   // then MCP's OAuth requests the same way, and each connection's tool calls.
   "ratelimits": [
     { "name": "WORKLOADS_PER_SOURCE", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },

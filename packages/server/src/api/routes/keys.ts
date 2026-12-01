@@ -13,8 +13,7 @@ import { readersAt } from './members.ts';
 import { environmentOf, stopOf, versionOf } from './secrets.ts';
 
 /**
- * An environment's keys as its pages list them (docs/design/0.16.md,
- * "Pages"): the keys, a key's versions, the references into and out of a
+ * An environment's keys as its pages list them: the keys, a key's versions, the references into and out of a
  * place, what an environment is missing, and its version. Never a value,
  * but a plain one's copy for the pages. The lists are each one call to the
  * vault, `caller`, and one statement; what the caller may see is worked

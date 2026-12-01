@@ -1,4 +1,4 @@
-// The workload gate (docs/design/workload-access.md, section 5.2), through
+// The workload gate, through
 // PR 0's `Gate` and the state behind it: a proof is taken once, across a
 // restart too; a stale nonce is answered with the current one, under which
 // the proof then passes; past the ceiling, `overloaded`; past a limit, a

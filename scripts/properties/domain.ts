@@ -5,7 +5,7 @@
  * grants, personal tokens, service tokens and trust bindings.
  *
  * An independent model: transcribed from the README's role tables and the
- * standing rules (docs/design/roles.md, docs/design/forking.md), never
+ * standing rules, never
  * imported from the code it checks, so a test that compares the two
  * compares two readings of the rules. Plain data only, no `@coffre/*`
  * import: each test maps it onto the types it calls.

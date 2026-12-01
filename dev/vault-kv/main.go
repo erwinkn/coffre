@@ -1,6 +1,6 @@
 // The calls ESO v2.13.0's Vault provider makes with tokenSecretRef, through
 // the client it pins (hashicorp/vault/api v1.22.0), plus `vault kv get`'s
-// mount lookup, against `pnpm dev`'s Vault adapter (docs/design/plugins.md).
+// mount lookup, against `pnpm dev`'s Vault adapter.
 // It expects the seed: ci-deploy reads market/prod, not market/dev. From
 // this directory, with ci-deploy's token from the seed's output:
 //

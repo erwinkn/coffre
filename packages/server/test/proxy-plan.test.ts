@@ -1,5 +1,5 @@
 // `coffre run`'s plan of an environment, `GET /use/<project>/<env>`, on the
-// 0.16 contract (docs/design/0.16.md, "The proxy"): a peek, which says what
+// 0.16 contract: a peek, which says what
 // the handle may use and each key's nature and opens nothing, then one use
 // that opens and logs only what the app is handed. 0.14.7's assertions
 // (packages/server/test/credential-proxy.test.ts, "the plan: …" and the

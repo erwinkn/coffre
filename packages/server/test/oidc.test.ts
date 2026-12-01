@@ -1,5 +1,4 @@
-// A CI run's exchange, POST /api/auth/oidc, on the 0.16 contract
-// (docs/design/0.16.md, "A workload signing in"): admission, one statement
+// A CI run's exchange, POST /api/auth/oidc, on the 0.16 contract: admission, one statement
 // to learn which keys to verify under, the signature verified under them,
 // then one `token.exchange`, which decides. What the vault decides is its
 // own suite's (packages/vault/test/workloads.test.ts); here, the app's part,
@@ -355,7 +354,7 @@ test("a binding removed ends the credentials it issued once the vault's memory o
   assert.equal(await me(), 200);
   const removed = await app.request(`/api/members/${DEPLOY}/bindings/${main.id}`, { method: 'DELETE', headers: { authorization: 'Bearer root-cli' } });
   assert.equal(removed.status, 200, await removed.text());
-  // The vault remembers who a credential is for its memory's length, 2 seconds (docs/design/0.16.md, D218): then it reads the binding gone.
+  // The vault remembers who a credential is for its memory's length, 2 seconds: then it reads the binding gone.
   world.memory.callers.clear();
   assert.equal(await me(), 401);
   assert.deepEqual(refused(await exchange(idToken())), [401, 'unauthenticated', 'no_match']);

@@ -72,14 +72,14 @@ export type SigninConfig = {
   cliSessionDays: number;
   /** CI runs signing in as services with their platform's ID token, when on (`workloads.ts`). */
   workloads: WorkloadsConfig | null;
-  /** MCP clients acting as the people who connect them, when on (docs/design/mcp.md). */
+  /** MCP clients acting as the people who connect them, when on. */
   mcp: McpConfig | null;
 };
 
 /**
  * Workload identity: CI runs that sign in as a service with the ID token
  * their platform signs for them, through the trust bindings an owner sets
- * on the service (docs/design/oidc.md). Off unless the deployment turns it on.
+ * on the service. Off unless the deployment turns it on.
  */
 export type WorkloadsOptions = {
   /**
@@ -107,8 +107,7 @@ export type WorkloadsOptions = {
    */
   github?: GitHubApp;
   /**
-   * Leaves services nothing but key-bound sessions (docs/design/
-   * workload-access.md, section 6.3): no service token is issued or taken,
+   * Leaves services nothing but key-bound sessions: no service token is issued or taken,
    * and `/api/auth/oidc` answers 410. Its sessions still read their
    * bindings' listed `reads`. Taken, and not yet enforced: that design's PR
    * 1a does.
@@ -136,7 +135,7 @@ export type WorkloadsConfig = {
 
 /**
  * MCP clients, Claude among them, acting as the people who connect them,
- * with coffre as their OAuth authorization server (docs/design/mcp.md). Off
+ * with coffre as their OAuth authorization server. Off
  * unless the deployment turns it on.
  */
 export type McpOptions = {

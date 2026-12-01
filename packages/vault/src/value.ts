@@ -19,8 +19,7 @@ export function natureOf(version: Labelled): NonNullable<Row<typeof secrets>['na
 }
 
 /**
- * What a version's encryption names (docs/design/0.16.md, "Value
- * encryption"): its secret and where it lives, its number, a personal
+ * What a version's encryption names: its secret and where it lives, its number, a personal
  * config's owner, and its nature as its row says it, sensitive or plain.
  * One function for the write that seals a value and the use that opens it,
  * so a version relabelled in its row opens as nothing.

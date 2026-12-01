@@ -66,10 +66,9 @@ const NO_ACCESS = { status: 403, reason: 'no_access' } as const;
  * ordinary revocation is until the vault's memory lapses (D216). The
  * signer names a row inserted or put back in its alert within the minute;
  * a row edited under the MAC it had is refused at use and not named, since
- * the minute's check compares MACs (docs/design/0.16.md, "What it
- * promises" and "How long the log is kept"). 0.14 refused all three at
+ * the minute's check compares MACs. 0.14 refused all three at
  * use and logged `vault.tampered`; 0.16 logs no such entry, and its
- * members' `tampered` is always false (docs/design/0.16.md, "Members").
+ * members' `tampered` is always false.
  */
 export async function memberTampering(deployment: Deployment, people: People, kind: 'grant' | 'member' | 'stale'): Promise<string> {
   const person = await member(deployment, people, `tamper-${kind}`);
@@ -159,7 +158,7 @@ export async function noAuditNoAccess(deployment: Deployment, people: People): P
 /**
  * The vault's change lock (`CHANGE_LOCK` in @coffre/vault's change.ts): a
  * change's write takes it, then writes each row only if its MAC is still
- * the one it read (docs/design/0.16.md, "A change").
+ * the one it read.
  */
 const CHANGE_LOCK = '109330110509669';
 

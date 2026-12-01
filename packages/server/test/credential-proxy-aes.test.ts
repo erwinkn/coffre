@@ -1,9 +1,9 @@
-// AES-256-GCM through the handle (docs/design/credential-proxy.md, section 5): a cipher's key stays in coffre, and the
+// AES-256-GCM through the handle: a cipher's key stays in coffre, and the
 // app asks it to encrypt or decrypt, `credential(name).encrypt(plaintext, aad)`. Here both directions against Node's
 // createCipheriv, Equisafe's three stored formats, each built as its backend builds it, one answer for every failed
 // decrypt, the key's length checked after decoding, and no plaintext, AAD or key in the log, an error or the console.
 //
-// 0.14.7's assertions, on 0.16 (docs/design/0.16.md, "The proxy"): each encrypt or decrypt is one `use` of the vault,
+// 0.14.7's assertions, on 0.16: each encrypt or decrypt is one `use` of the vault,
 // naming the cipher as its upstream, and the proxy keeps no key; the vault logs a credential's use of a key once a
 // minute, `secret.read` with `detail.credential` the cipher's name.
 import assert from 'node:assert/strict';

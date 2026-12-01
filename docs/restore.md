@@ -65,7 +65,7 @@ the backup, and would report each one as tampered with, for good.
 ## The signer after a restore
 
 The signer keeps, in its own storage, the head it signed last and what each
-sealed row should be ([design](design/0.16.md#operations), "The signer"). A restored
+sealed row should be. A restored
 database is behind it. So a restore names a new signer object, in the vault
 Worker's configuration:
 
@@ -88,7 +88,7 @@ every older entry, as any signer's does), takes the rows as they stand, and numb
 the next entry after the head's last. The vault's log says so once:
 
 ```
-coffre: the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head (docs/design/0.16.md, "Losing the signer's storage")
+coffre: the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head
 ```
 
 If the head is not the vault's (the keys are not the ones the database was
@@ -340,8 +340,7 @@ What loses it:
 A new signer over a database whose log was begun goes on from its head, as
 after a restore, holding the head to the vault's keys and the log to the
 head. What it cannot tell is a database a writer emptied or rolled back
-behind it: an emptied log is adopted again, with whatever rows were planted
-([design](design/0.16.md#still-to-design), "Losing the signer's storage").
+behind it: an emptied log is adopted again, with whatever rows were planted.
 
 How you know: the vault's log and the signer's `status` (`took`) say
 `the signer's storage was empty: it took the database as it stands`, with
@@ -363,16 +362,28 @@ when you must keep them.
 
 ## Going back after the upgrade from 0.14
 
-The upgrade ([design](design/0.16.md#upgrade-from-014)) takes coffre offline
+The upgrade takes coffre offline
 and backs up the 0.14 database before it migrates. That backup is the way
 back, and 0.14.7's own CLI takes it, checks it and restores it: 0.16's
 CLI cannot.
 
-**At the upgrade, step 2**, once the two runtime logins are `NOLOGIN`:
+### Before the upgrade backup
+
+1. While 0.14.7 is online, run `npx @coffre/cli@0.14.7 verify log`. Check the members page for
+   standing tamper reports. Remove each affected member, then add them again
+   if they should retain access.
+2. Check `vault_grants` for old global grants (both `project_id` and
+   `environment_id` are null). Have each holder sign in on 0.14.7 to convert
+   the grant, or remove that member.
+3. Set every runtime login that belongs to `coffre_app` or `coffre_vault`,
+   directly or through another role, to `NOLOGIN`. End all their existing
+   sessions on the coffre database. The migration excludes its own login,
+   superusers and roles with `CREATEROLE`.
+4. With coffre offline, take and verify the backup:
 
 ```sh
-printf '%s' "$BACKUP_URL" | npx coffre@0.14.7 backup coffre-0.14.7-$(date -u +%Y%m%dT%H%MZ).dump
-printf '%s\n%s\n%s\n' "$SCRATCH_OWNER_URL" "$VAULT_KEY" "$APP_KEY" | npx coffre@0.14.7 verify backup coffre-0.14.7-….dump --keys
+printf '%s' "$BACKUP_URL" | npx @coffre/cli@0.14.7 backup coffre-0.14.7-$(date -u +%Y%m%dT%H%MZ).dump
+printf '%s\n%s\n%s\n' "$SCRATCH_OWNER_URL" "$VAULT_KEY" "$APP_KEY" | npx @coffre/cli@0.14.7 verify backup coffre-0.14.7-….dump --keys
 ```
 
 `verify backup --keys` restores the dump into an empty scratch database and
@@ -381,14 +392,18 @@ opens every value (0.14.7's `docs/restore.md`, "Checking a backup").
 Run it on your own machine, never in a pipeline: it holds both keys. Upgrade
 only once it passes.
 
-**Going back**, once 0.16.0 has been deployed:
+If the upgrade stops before the migration commits, re-enable the runtime logins
+and resume 0.14.7 on its unchanged schema. If the migration has committed,
+restore the verified backup before running 0.14.7 again.
 
-1. Take coffre offline: set the two runtime logins `NOLOGIN` and end their
+### Going back once 0.16.0 has been deployed
+
+1. Take coffre offline again: set the same runtime logins to `NOLOGIN` and end their
    sessions. What 0.16 wrote since the upgrade is lost.
 2. Restore into an empty database, as the owner, with 0.14.7's CLI:
 
    ```sh
-   printf '%s\n%s\n%s\n' "$OWNER_URL_OF_COFFRE_RESTORED" "$VAULT_KEY" "$APP_KEY" | npx coffre@0.14.7 restore coffre-0.14.7-….dump --keys
+   printf '%s\n%s\n%s\n' "$OWNER_URL_OF_COFFRE_RESTORED" "$VAULT_KEY" "$APP_KEY" | npx @coffre/cli@0.14.7 restore coffre-0.14.7-….dump --keys
    ```
 
    It checks what `verify backup` checks, and lists what is left to do.
@@ -414,8 +429,8 @@ only once it passes.
    be made again under its name: keeping the class needs neither.
 4. Point both Hyperdrive configs at the restored database, and deploy
    0.14.7: the vault, then the app.
-5. Set the two runtime logins `LOGIN`.
-6. Check the result as 0.14.7's `docs/restore.md` says: `coffre@0.14.7 verify log`,
+5. Set the runtime logins you disabled back to `LOGIN`.
+6. Check the result as 0.14.7's `docs/restore.md` says: `npx @coffre/cli@0.14.7 verify log`,
    a canary, `/readyz` checkpointed.
 
 **Upgrading again** later is the upgrade from the start, with one change:

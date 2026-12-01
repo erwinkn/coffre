@@ -1,10 +1,9 @@
-// The local end of the credential proxy's database tunnel
-// (docs/design/credential-proxy.md, "Postgres through a tunnel"): a listener
+// The local end of the credential proxy's database tunnel: a listener
 // on 127.0.0.1 for the app `coffre run` starts, which carries each of its
 // connections over a WebSocket to coffre, with the run's handle. It holds no
 // value and reads no byte: coffre logs in to the database, and the app's
 // password, the handle, is checked there. For a workload, `coffre serve`'s
-// or `coffre run --service`'s (docs/design/workload-access.md, section 9.3),
+// or `coffre run --service`'s,
 // each upgrade is signed by the session's key instead, DPoP, and the app's
 // password is empty: the sidecar's boundary is the pod.
 import { createServer, type Socket } from 'node:net';

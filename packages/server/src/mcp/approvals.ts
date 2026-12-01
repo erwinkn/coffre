@@ -1,5 +1,4 @@
-// Approvals (docs/design/mcp.md, section 7; docs/design/0.16.md, "An MCP
-// client's changes"): every change an MCP client asks for waits here until its
+// Approvals: every change an MCP client asks for waits here until its
 // person decides it on coffre's own page. The vault writes each: the client's
 // ask (`mcp.ask`), a denial or a value shown (`mcp.decide`), and an Approve,
 // which is the change itself, made there and then on the person's browser

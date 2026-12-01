@@ -1,5 +1,4 @@
-// Sign-in's paths on the 0.16 contract (docs/design/0.16.md, "Signing in
-// from the server"): the browser's round trip through a provider, linking
+// Sign-in's paths on the 0.16 contract: the browser's round trip through a provider, linking
 // and unlinking an account, signing out, and the device login over HTTP,
 // each one call to the vault, with the real vault. What each costs,
 // request-cost.test.ts holds. Cases from 0.14.7's signin-service tests where

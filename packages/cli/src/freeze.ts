@@ -1,5 +1,4 @@
-// `coffre freeze` and `coffre unfreeze` (docs/design/workload-access.md,
-// section 8.2): every use under a target refused from its next request, and
+// `coffre freeze` and `coffre unfreeze`: every use under a target refused from its next request, and
 // lifted; alone, what is frozen. Each one request (`GET /freezes`,
 // `POST /freezes`, `DELETE /freezes/:target`).
 import { shownMember, type CoffreClient } from '@coffre/client';

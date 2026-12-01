@@ -12,8 +12,7 @@ first live instance.
   deployment (`--node` too, which waits for Node's return), and `coffre setup` prepares its database and keys in one go
   ([deploy.md](deploy.md)). Releases are on npm, published from a version
   tag with provenance.
-- **One database** (#22 to #46, designed in
-  [design/single-database.md](design/single-database.md)): one Postgres
+- **One database** (#22 to #46): one Postgres
   database, two components each with its own login, one audit log, the
   vault's member list, checkpoints as log entries, `/readyz` as a query, a
   vault key check, and a restore runbook drilled locally
@@ -47,12 +46,11 @@ first live instance.
    rewrap command.
 4. **A signer someone hears.** 0.16's signer alerts within about a minute
    on an access row added, deleted or put back from an older copy, and on a
-   log cut or edited; it revokes nothing ([design](design/0.16.md#what-it-promises));
-   what `/readyz` says of it is [still to design](design/0.16.md#still-to-design).
+   log cut or edited; it revokes nothing;
+   what `/readyz` says of it is still to design.
    Attaching an external monitor is part of phase 3's setup.
 5. **The log's head off the box.** Done in 0.16: the signer keeps it, and
-   its copy of every access row's MAC, outside the database
-   ([design](design/0.16.md#four-rules)).
+   its copy of every access row's MAC, outside the database.
 6. **Backups.** PlanetScale's point-in-time recovery, part of phase 3.
 7. **Guard main.** Still open, and only a setting: `main` is unprotected.
    `.github/workflows/validate.yml` runs the whole suite on every pull
@@ -89,8 +87,7 @@ The deployment lives in its own repository and imports the packages; this
 repository holds no instance's configuration.
 
 - **Database:** PlanetScale Postgres (the smallest cluster), reached through
-  two Hyperdrive configs with caching off
-  ([design, question 9](design/single-database.md#9-planetscale-and-hyperdrive)).
+  two Hyperdrive configs with caching off.
 - **Sign-in:** coffre's own, with GitHub. Machines get coffre service tokens.
 - **Moving in:** `coffre import` from the existing `.env` files.
 - **Monitoring:** an external check on `/readyz` that pages.
@@ -140,8 +137,7 @@ Azure, Fly, Vercel, CI; a service binding on Cloudflare; an enrollment
 code where a platform signs nothing), holds a session bound to a key that
 never leaves its memory, and uses its credentials through coffre, under
 live limits and freezes. A copy of its environment, disk or logs is worth
-nothing. The design, its guarantees per platform and attacker, and its
-build plan are in [design/workload-access.md](design/workload-access.md).
+nothing. See [Workload access](workloads.md).
 
 ## Later
 
@@ -153,11 +149,9 @@ build plan are in [design/workload-access.md](design/workload-access.md).
   the threat model need them ([the limits](architecture.md#limits)):
   witnesses, where each CLI and browser remembers the newest entry it saw
   and checks the log still holds it.
-- **Changing the app's key**, which signs nothing in 0.16
-  ([still to design](design/0.16.md#still-to-design)), and with KMS the vault's signing key.
+- **Changing the app's key**, which signs nothing in 0.16, and with KMS the vault's signing key.
 - **The current-version pointer**, a
-  schema tidy-up from the storage review
-  ([design, plan step 11](design/single-database.md#implementation-plan)).
+  schema tidy-up from the storage review.
 - A retention policy, beside [deleting](architecture.md#deleting-for-good) an
   archived project or environment by hand: values erased on a schedule.
 - Import from other secret managers such as Infisical, after settling how

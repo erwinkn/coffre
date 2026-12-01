@@ -1,6 +1,5 @@
 // What arranges and fills environments: folders, which change nothing but
-// how lists read, forks, and references, which the vault seals
-// (docs/design/environments.md).
+// how lists read, forks, and references, which the vault seals.
 import { randomUUID } from 'node:crypto';
 
 import { CoffreError, type AuditEntryView } from '@coffre/client';
@@ -69,7 +68,7 @@ const INHERITS = `${PROJECT}/prod-inherits`;
 
 /**
  * A fork that inherits reads its parent's values live and copies none, and
- * lends nothing (docs/design/forking.md): the reader, a viewer on dev given
+ * lends nothing: the reader, a viewer on dev given
  * the fork alone, reads none of what it inherits from prod.
  */
 export async function inheritance({ admin, reader }: People, canaries: Canaries): Promise<string> {
@@ -101,8 +100,7 @@ export async function inheritance({ admin, reader }: People, canaries: Canaries)
 const PERSONAL = 'CONFORMANCE_PERSONAL';
 
 /**
- * A personal config's values are its owner's alone (docs/design/forking.md,
- * R8): the reader, a viewer on dev, keeps a value in `dev@me` and reads it;
+ * A personal config's values are its owner's alone: the reader, a viewer on dev, keeps a value in `dev@me` and reads it;
  * the admin, an Owner of the whole instance, sees that it exists and its
  * key's name, and reads none of it, and their own `dev@me` is dev; and a
  * row made the admin's around coffre, in the database, opens nothing,
@@ -283,7 +281,7 @@ export async function loosening({ admin, reader, leaver }: People): Promise<stri
     const versions = (await admin.api.secrets.history(path)).versions.map((version) => version.sensitivity);
     expect(versions.join() === 'secret,sensitive', 'the loosening changed the old version too, or made none', versions);
     // The page lists what the signer has published, within its minute. The entry's line for the key says the nature it
-    // `was` and the one it is now (docs/design/0.16.md, "A change that makes any key looser is logged `secret.loosen`").
+    // `was` and the one it is now.
     let logged: AuditEntryView[] = [];
     await until('the loosening on the audit page', async () => {
       logged = (await admin.api.audit.list({ path, limit: 50 })).entries.filter((entry) => entry.action === 'secret.loosen');

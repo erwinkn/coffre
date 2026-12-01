@@ -250,7 +250,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/prepare
       - name: Node conformance
-        # Runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198; docs/design/0.16.md, "Node in 0.16.0").
+        # Runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198).
         run: |
           ships="$(node scripts/node-ships.mjs 'Node conformance')"
           if [[ "$ships" == true ]]; then
@@ -296,7 +296,7 @@ jobs:
       - name: Name Node.js 24
         run: echo "COFFRE_CLIENT_NODES=$COFFRE_CLIENT_NODES $(command -v node)" >> "$GITHUB_ENV"
       - name: Packed consumer
-        # Node's leg runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198; docs/design/0.16.md, "Node in 0.16.0").
+        # Node's leg runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198).
         env:
           KIND: ${{ matrix.kind }}
         run: |
@@ -321,8 +321,7 @@ jobs:
           # The schema comes from this checkout's sources; the release from npm.
           build: 'false'
       - name: The newest release of this line, migrated with this revision's migrations
-        # 0.16 upgrades a 0.14 database in place, with coffre offline
-        # (docs/design/0.16.md, "Upgrade from 0.14"): no release before 0.16.0
+        # 0.16 upgrades a 0.14 database in place, with coffre offline: no release before 0.16.0
         # serves on 0.16's schema, by design, as none before 0.4.0 served on
         # 0.4.0's. So the check waits for an earlier release on this schema:
         # while npm's newest @coffre/cli is below 0.16.0 it says so and passes,

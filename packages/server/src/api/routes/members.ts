@@ -18,7 +18,7 @@ import { manages, managesAny } from './bindings.ts';
 import { tokenScope, tokenView, type TokenView } from './tokens.ts';
 
 /**
- * Members and what they hold (docs/design/0.16.md, "The server"): the
+ * Members and what they hold: the
  * directory, one member's access, and the changes of members and grants,
  * in 0.14.7's shapes. A list is one call to the vault, `caller`, and fixed
  * statements, scoped by its answer; what the caller is shown is worked out

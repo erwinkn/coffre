@@ -26,7 +26,7 @@ import * as domain from '../../../scripts/properties/domain.ts';
 import { propertySettings } from './properties.ts';
 
 // Random policies, protected environments and credentials against the
-// domain model's reading of docs/design/roles.md. The model is
+// domain model for roles. The model is
 // scripts/properties/domain.ts's tables and the few lines below, never
 // access.ts's helpers.
 

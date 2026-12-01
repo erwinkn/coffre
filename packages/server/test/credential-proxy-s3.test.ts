@@ -1,12 +1,10 @@
-// S3 through the credential proxy (docs/design/credential-proxy.md, "S3 and
-// SigV4"): the AWS SDK signs with the handle as its access key, at the
+// S3 through the credential proxy: the AWS SDK signs with the handle as its access key, at the
 // proxy's endpoint, and the proxy discards that signature and signs again
 // with the real keys, for the upstream. The fake S3 here checks each request
 // with the SDK's own signer (`@smithy/signature-v4`) under the real secret,
-// as S3 would, and keeps objects in memory; MinIO in Docker did the same by
-// hand (the design's section 5).
+// as S3 would, and keeps objects in memory.
 //
-// 0.14.7's assertions, on 0.16 (docs/design/0.16.md, "The proxy"): each
+// 0.14.7's assertions, on 0.16: each
 // request through the proxy, and each presign, is one `use` of the vault,
 // which logs the pair once a minute; the log no longer names a presign's path
 // or life. Then what 0.16 adds: a presigned URL never outlasts the handle,

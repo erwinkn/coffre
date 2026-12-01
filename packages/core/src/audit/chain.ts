@@ -2,7 +2,7 @@ import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 /**
  * The audit log's format: one chain, written by two authors, the app and the
- * vault (docs/design/single-database.md, question 6).
+ * vault.
  *
  *   mac  = HMAC-SHA256(author's key, "coffre.audit.mac.v2"   ‖ prev_hash ‖ fields)
  *   hash = SHA-256(                  "coffre.audit.chain.v2" ‖ prev_hash ‖ fields ‖ mac)

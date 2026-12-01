@@ -12,8 +12,7 @@ import { route } from '../route.ts';
 import { memberOf } from './members.ts';
 
 /**
- * A member's tokens, handles, and ending a session (docs/design/0.16.md,
- * "Signing in from the server"), in 0.14.7's shapes. Making or ending one
+ * A member's tokens, handles, and ending a session, in 0.14.7's shapes. Making or ending one
  * is one change of the vault's (`token.create`, `credential.end`), which
  * decides it, and no statement; a member's list is one call to the vault,
  * `caller`, and one statement.
@@ -271,7 +270,7 @@ export const tokenRoutes = {
   }),
 
   /**
-   * A handle, for `coffre run` (docs/design/credential-proxy.md): a
+   * A handle, for `coffre run`: a
    * placeholder for the values of `paths`, which only the credential proxy
    * takes. A person makes one, on a session or a personal token of theirs.
    * Twelve hours unless told, a week at most. One change, no statement.

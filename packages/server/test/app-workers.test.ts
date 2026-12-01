@@ -1,5 +1,4 @@
-// The app in workerd, as it runs on Cloudflare (docs/design/0.16.md, "The
-// server"): a request to the app Worker, its token hashed, the vault
+// The app in workerd, as it runs on Cloudflare: a request to the app Worker, its token hashed, the vault
 // Worker called over the service binding, the vault's signer told over
 // another, each Worker on a Hyperdrive binding of its own. app.test.ts
 // holds what each route answers; this holds that a request goes all the

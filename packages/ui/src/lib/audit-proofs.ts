@@ -1,8 +1,7 @@
 import type { AuditEntryView, RouteOutput } from '@coffre/client';
 
 /**
- * What the audit page says of each entry it shows (docs/design/0.16.md,
- * "Pages"): `GET /audit` proves it against the head the vault signed, in
+ * What the audit page says of each entry it shows: `GET /audit` proves it against the head the vault signed, in
  * the same answer, and the page shows that, one state a row:
  *
  *   proven     the vault signed it as it is, where it is

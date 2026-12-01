@@ -1,5 +1,4 @@
-// Projects and environments over HTTP on the 0.16 contract (docs/design/0.16.md,
-// "The server"): each change one of the vault's, each list scoped by the
+// Projects and environments over HTTP on the 0.16 contract: each change one of the vault's, each list scoped by the
 // vault's answer about its caller. What each costs, request-cost.test.ts holds.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';

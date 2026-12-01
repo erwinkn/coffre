@@ -1,5 +1,4 @@
-// A workload's requests through the credential proxy on 0.16 (docs/design/workload-access.md,
-// sections 5.1, 7.1 and 8; docs/design/0.16.md, "The proxy"), 0.14.7's
+// A workload's requests through the credential proxy on 0.16, 0.14.7's
 // credential-proxy-workload.test.ts on the 0.16 contract: a key-bound session's proof signs
 // the request whole, so only the headers it signs go upstream, and a query, header, path or
 // body changed on the way is refused; a streamed upload is bound by the digest it declares

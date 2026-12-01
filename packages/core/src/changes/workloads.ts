@@ -3,8 +3,7 @@ import type { VerifiedUnder } from '../identity/proofs.ts';
 import type { Issued } from './signin.ts';
 
 /**
- * The changes of workloads signing in (`packages/vault/src/ops/workloads.ts`,
- * docs/design/0.16.md, "A workload signing in").
+ * The changes of workloads signing in (`packages/vault/src/ops/workloads.ts`).
  */
 export type WorkloadChanges = TokenExchange | WorkloadSignin | WorkloadRenew | TokenBind | TokenUnbind;
 
@@ -34,7 +33,7 @@ export type WorkloadsUnasked = 'token.exchange' | 'workload.signin';
  *   audience.
  * - `credential` is the SHA-256 of the token the app drew, lowercase hex.
  *
- * Refused (docs/design/0.16.md, "A refusal"): `no_match`, `audience`,
+ * Refused: `no_match`, `audience`,
  * `expired`, `too_old`, `malformed`, `replayed`, `unknown_signer`, and
  * `tampered` for a binding or the service's row written behind the vault.
  * A refusal writes nothing and is not logged.

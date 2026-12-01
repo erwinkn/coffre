@@ -1,5 +1,4 @@
-// Each component's database login writes what it must and nothing else
-// (docs/design/0.16.md, "Four rules"): the app's only reads; the vault's
+// Each component's database login writes what it must and nothing else: the app's only reads; the vault's
 // writes every row and entry, but not 0.14's archived log, and neither
 // changes the schema or steps around its privileges. 0.14 also held the
 // vault's login off the app's tables and both off rewriting the log; in

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The upgrade from 0.14 (docs/design/0.16.md, "Upgrade from 0.14") on a
+# The upgrade from 0.14 on a
 # disposable cluster, since it sets the runtime logins NOLOGIN, which are the
 # cluster's. A 0.14 database with a row of every kind is upgraded in place
 # (packages/db/test/upgrade/from-0.14.ts); then three databases must have one

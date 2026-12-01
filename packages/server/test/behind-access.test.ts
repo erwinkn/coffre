@@ -1,5 +1,4 @@
-// Signing in behind Cloudflare Access (docs/design/0.16.md, "Behind
-// Cloudflare Access"): every request's assertion verified against the team's
+// Signing in behind Cloudflare Access: every request's assertion verified against the team's
 // keys, a browser's first request signed in to a session of coffre's, the
 // companion cookie that ties it to the Access subject, and what the CLI,
 // machines and people coffre does not know are told. The dev IdP plays

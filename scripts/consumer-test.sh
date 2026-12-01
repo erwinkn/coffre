@@ -29,7 +29,7 @@ if [[ "${1:-}" == --kind ]]; then
     esac
 else
     kinds=(workers)
-    # Node too once @coffre/server exports ./node: 0.16.0 is Workers only (D198; docs/design/0.16.md, "Node in 0.16.0").
+    # Node too once @coffre/server exports ./node: 0.16.0 is Workers only (D198).
     node_ships="$(node "$root/scripts/node-ships.mjs" 'The Node deployment')"
     if [[ "$node_ships" == true ]]; then kinds+=(node); fi
 fi

@@ -10,7 +10,7 @@ import { ApiError, badRequest, refusal } from '../errors.ts';
 import { route } from '../route.ts';
 
 /**
- * Projects and environments (docs/design/0.16.md, "The server"): their
+ * Projects and environments: their
  * lists, and their changes, each one call to the vault, which decides it.
  * A place goes by its slug: `name`, a label from before 0.6.2 that older
  * CLIs still send, is taken and changes nothing, and every answer gives the

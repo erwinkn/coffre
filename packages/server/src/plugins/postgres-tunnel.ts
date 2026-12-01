@@ -1,6 +1,5 @@
 /**
- * Postgres through the credential proxy's tunnel (docs/design/credential-proxy.md,
- * "Postgres through a tunnel"): coffre speaks Postgres's startup to the
+ * Postgres through the credential proxy's tunnel: coffre speaks Postgres's startup to the
  * app as a server, takes the handle as its password, logs in to the real
  * database itself with the real password, then pipes bytes both ways. The
  * app's driver is unchanged: `DATABASE_URL=postgres://app:<handle>@127.0.0.1:<port>/app`,
@@ -164,7 +163,7 @@ export type TunnelSession = {
   /**
    * The handle this tunnel was opened with, which the app must give as its
    * password; null for a workload's, whose signed upgrade authenticated it,
-   * and whose app is asked for no password (docs/design/workload-access.md, section 9.3).
+   * and whose app is asked for no password.
    */
   handle: string | null;
   /** Which tunnel of the handle's this is, and so how it dials, `<handle>\0<project>/<env>\0<tunnel>`: a cancel reaches its own tunnel's sessions only. */

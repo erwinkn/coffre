@@ -1,5 +1,4 @@
-// An MCP client connecting as Claude does (docs/design/mcp.md, section 14,
-// checks 1 and 6): told to sign in by a 401, it reads both metadata
+// An MCP client connecting as Claude does: told to sign in by a 401, it reads both metadata
 // documents, registers, sends a person to the consent page, and redeems the
 // code. Its token is good at /mcp and nowhere else, nothing else is good
 // there, a reused code or refresh token ends the connection, disconnecting
@@ -213,8 +212,7 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   expect((await people.reader.api.apps.list()).apps.length === 0, 'a disconnected app is still listed');
 
   // Every step in the log, under the client. 0.16 names it `client`; a reused code or refresh token is the vault's
-  // own disconnect, with no actor, so the whole log is read; Connected apps' is the credential's end, `token.revoke`
-  // (docs/design/0.16.md, "MCP"). The page lists an entry once the signer has published it, within its minute.
+  // own disconnect, with no actor, so the whole log is read; Connected apps' is the credential's end, `token.revoke`. The page lists an entry once the signer has published it, within its minute.
   let entries: AuditEntryView[] = [];
   let mine: AuditEntryView[] = [];
   let counts = {};
@@ -271,8 +269,7 @@ export async function connectedApp(deployment: Deployment, person: Person): Prom
 }
 
 /**
- * The Read tools, as a client calls them (design section 14, checks 1, 4
- * and 5): on 2026-07-28 and through a 2025-11-25 `initialize`, as the
+ * The Read tools, as a client calls them: on 2026-07-28 and through a 2025-11-25 `initialize`, as the
  * reader, who sees dev and not prod. No value appears in any answer, the
  * headers must agree with the body, and every call is in the log under the
  * client, the API's own entries naming the connection.
@@ -330,8 +327,7 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
   expect(leaked.length === 0, 'a Read tool answered with a secret value', leaked);
 
-  // 0.16 writes no entry for a tools/call: the vault's use and change log what matters, and these calls read names alone
-  // (docs/design/0.16.md, "The server", MCP's OAuth). 0.14.7 logged each, `mcp.read` and `mcp.call`, under the client.
+  // 0.16 writes no entry for a tools/call: the vault's use and change log what matters, and these calls read names alone. 0.14.7 logged each, `mcp.read` and `mcp.call`, under the client.
   // Its connection's own entries aside, nothing names the client (`client`) or its connection (`via`): not on the
   // page, once the connection's entry is published, nor among the entries signed or waiting, read from the database.
   let entries: AuditEntryView[] = [];
@@ -363,7 +359,7 @@ type ToolAnswer = {
 };
 
 /**
- * Changes, as a client asks for them (design section 14, checks 2 and 3):
+ * Changes, as a client asks for them:
  * Read cannot ask at all, and with Write nothing changes until the person
  * approves on coffre's page. A client without URL elicitation gets the link
  * and calls again; one with it is asked to open the page, and retries with
@@ -439,7 +435,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(decided.status === 'approved' && (await archived('OLD')), 'Approve did not make the change', decided);
   const again = await changer.api.approvals.decide(approval!.id, { approve: true, digest: shown.digest, basis: shown.basis }).then(() => null, (error: unknown) => error);
   expect(again instanceof CoffreError && again.status === 409, 'an approval was decided twice', again);
-  // A client with no requestState names its approval to be told how it ended (docs/design/0.16.md, "The server", an MCP client's changes).
+  // A client with no requestState names its approval to be told how it ended.
   const reported = await call(write, 'archive_secret', { secret: `${place}/OLD`, approval: approval!.id });
   expect(reported.result?.structuredContent?.status === 'approved' && reported.result.isError !== true, 'calling again does not report the approved change', reported.result);
 
@@ -503,14 +499,14 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(changed(), 'the changes are not each made once, via the client and its approval', once);
   // 0.16 logs a change's Approve as the change itself, naming its approval, and no `mcp.approve` beside it (that is a
   // shown value's alone); the app refuses a decision already made or for another digest before the vault, which writes
-  // nothing (docs/design/0.16.md, "Where 0.14.7 answered otherwise"). 0.14.7 logged four approvals and those two refusals.
+  // nothing. 0.14.7 logged four approvals and those two refusals.
   const decisions = entries.filter((entry) => entry.action === 'mcp.approve' || entry.action === 'mcp.deny').map((entry) => `${entry.action} ${entry.decision} ${entry.reason ?? ''}`.trim());
   expect(decisions.length === 0, 'an approved change or a refused decision wrote an entry of its own', decisions);
   return `Read stepped up to Write, saying how as its result; Write ticked beyond what was asked; with Write, the link without URL elicitation and an elicitation with it; nothing changed until ${changer.email} approved on coffre's page, another person, another site and a CLI session refused, a replayed requestState refused; each change made once, via the client and its approval; a value typed on the page only, and one coffre made reaching no one`;
 }
 
 /**
- * Values (design section 14, checks 2 and 4): Read cannot get one, Reveal
+ * Values: Read cannot get one, Reveal
  * values gets what the person may, a value shown on coffre's page goes to
  * the person and not the client, and one a client asks coffre to make
  * reaches no one.

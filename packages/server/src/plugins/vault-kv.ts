@@ -1,7 +1,7 @@
 /**
  * Reading coffre as a HashiCorp Vault KV v2 store, for the tools that speak
  * Vault: External Secrets Operator first, and `vault kv get`, vals, Terraform's
- * `vault_kv_secret_v2` (docs/design/plugins.md, "The Vault KV adapter"). In
+ * `vault_kv_secret_v2`. In
  * the deployment's configuration:
  *
  *   import { vaultKv } from '@coffre/server/plugins/vault-kv';

@@ -1,4 +1,4 @@
-// MCP's OAuth over HTTP (docs/design/0.16.md, "MCP connections"): the two
+// MCP's OAuth over HTTP: the two
 // metadata documents, and the token, registration and revocation endpoints,
 // each one call to the vault and no statement of the app's. `app.ts` routes
 // to them and checks the method.

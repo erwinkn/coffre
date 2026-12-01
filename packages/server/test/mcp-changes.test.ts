@@ -1,5 +1,4 @@
-// The change tools past a value's (docs/design/mcp.md, section 6; docs/design/0.16.md,
-// "An MCP client's changes"): each asks for an approval, and its person's Approve on
+// The change tools past a value's: each asks for an approval, and its person's Approve on
 // coffre's page runs the API's own route, once, on their browser session with the
 // connection named. A token's or a binding's approval is bound to what the vault
 // weighs it would reach: changed since the page opened, Approve is refused.

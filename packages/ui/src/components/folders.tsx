@@ -7,8 +7,7 @@ import { ConfirmDialog, MenuPopup, Modal } from './ui';
 
 /**
  * A folder's heading row inside a table: the rows after it, up to the next
- * heading, are filed in it. Folders only arrange a list
- * (docs/design/environments.md).
+ * heading, are filed in it. Folders only arrange a list.
  */
 export function FolderRow({ folder, count, columns, actions }: { folder: string; count: number; columns: number; actions?: ReactNode }) {
   return (

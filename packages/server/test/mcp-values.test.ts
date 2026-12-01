@@ -1,5 +1,4 @@
-// Values through MCP on the 0.16 contract (docs/design/mcp.md, section 7;
-// docs/design/0.16.md, "`/mcp`"): what the approval page tells a person
+// Values through MCP on the 0.16 contract: what the approval page tells a person
 // whose connection holds Reveal values; a sensitive value, which no
 // connection is handed; and a person's own config, `dev@me`, theirs alone.
 // Cases from 0.14.7's mcp-values, credential-proxy and personal-overlay

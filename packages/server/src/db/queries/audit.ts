@@ -3,7 +3,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql, type SQL } from 'drizzle-orm';
 
 /**
- * The audit page's statements (docs/design/0.16.md, "Pages"): the places a
+ * The audit page's statements: the places a
  * page is about, a stretch of the log, and the tiles that prove what it
  * shows. Read as they are: the page proves each entry it shows against the
  * head the vault vouched for, and the places only scope and name what it

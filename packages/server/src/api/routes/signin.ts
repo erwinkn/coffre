@@ -22,8 +22,7 @@ async function ownSession(ctx: ApiContext): Promise<Called> {
 }
 
 /**
- * A person's own sign-in through the API (docs/design/0.16.md, "Signing in
- * from the server"): their sessions and accounts listed, unlinking one of
+ * A person's own sign-in through the API: their sessions and accounts listed, unlinking one of
  * their accounts, and the page `coffre login` opens, which shows a device
  * login and decides it. The browser's round trip and the device login's
  * own calls are paths outside the API, in `signin.ts`.

@@ -1,6 +1,5 @@
 /**
- * The changes of sign-in and of credentials (`packages/vault/src/ops/signin.ts`,
- * docs/design/0.16.md, "Signing in").
+ * The changes of sign-in and of credentials (`packages/vault/src/ops/signin.ts`).
  */
 export type SigninChanges = Signin | CredentialEnd | AccountLink | AccountUnlink | TokenCreate | DeviceStart | DeviceDecide | DeviceRedeem;
 
@@ -135,7 +134,7 @@ export type AccountUnlink = { op: 'account.unlink'; identity: string };
  *   that manages no access and that they hold all of at its place now, in
  *   a project's protected environments too (0.14.7's `personalScope`).
  * - `handle`: a person, on a session or a personal token of theirs, for
- *   the proxy (docs/design/credential-proxy.md); a label, a week at most
+ *   the proxy; a label, a week at most
  *   and never past the token it is made on, and the environments it stands
  *   in for by path, `@me` for the person's personal config of one. It
  *   reaches each, and each parent it inherits from that they read or use,

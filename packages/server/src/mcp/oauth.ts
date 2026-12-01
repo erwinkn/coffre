@@ -1,5 +1,4 @@
-// coffre as the OAuth 2.1 authorization server of MCP clients
-// (docs/design/0.16.md, "MCP connections"), what its paths share: whether
+// coffre as the OAuth 2.1 authorization server of MCP clients, what its paths share: whether
 // the deployment turns MCP on, the limits of the paths anyone may call, and
 // an authorization request checked, which the consent page shows and its
 // Approve sends again. Every write is the vault's: `mcp.connect`,

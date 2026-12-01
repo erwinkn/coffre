@@ -12,7 +12,7 @@ import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key
 import { contextOf, natureOf } from './value.ts';
 
 /**
- * A change: anything that writes (docs/design/0.16.md, "Operations"). Every
+ * A change: anything that writes. Every
  * one runs the same way, in two database calls.
  *
  * 1. One read of the rows it depends on. A row whose MAC is not the vault's
@@ -293,8 +293,7 @@ const LOCK_WAIT_MS = 2000;
  * a connection it commits within the two waits of its date, seven seconds,
  * well inside the minute the signer takes it in (`FRESH_MS` in signer.ts).
  * The wait for that connection comes before, and is the pool's to bound:
- * Hyperdrive's does, at 15 seconds; postgres.js's own, on Node, does not
- * (docs/design/0.16.md). An operation whose decision holds until a time
+ * Hyperdrive's does, at 15 seconds; postgres.js's own, on Node, does not. An operation whose decision holds until a time
  * (`Plan.until`) leaves this much before what it must land ahead of: the
  * write's statement starts by then and ends within this, with its commit
  * right behind.

@@ -1,5 +1,4 @@
-// The instance's roles and settings over HTTP on the 0.16 contract
-// (docs/design/0.16.md, "The server"), in 0.14.7's shapes: the list, a
+// The instance's roles and settings over HTTP on the 0.16 contract, in 0.14.7's shapes: the list, a
 // change, and a change weighed first and made as weighed. What each costs,
 // request-cost.test.ts holds. Cases from 0.14.7's roles-api and
 // instance-roles tests where they still hold.

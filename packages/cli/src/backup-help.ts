@@ -3,8 +3,7 @@
 // help loads nothing.
 
 /**
- * Why the three refuse until they are moved (docs/design/0.16.md, "Build
- * order", the core's step: `coffre restore`'s check of a backup): they read
+ * Why the three refuse until they are moved: they read
  * 0.14's audit log, its chain head and its envelopes, which the 0.16 schema
  * does not hold. Their code stays in backup.ts and restore.ts, to be moved,
  * and loads for none of them.

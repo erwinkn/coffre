@@ -41,7 +41,7 @@ import { CheckCircle, GitHub, Key, Link, Plus, X } from './icons';
 
 /**
  * The CI runs that may sign in as a service, by the ID token their platform
- * signs for each run (docs/design/oidc.md). A run is trusted only when
+ * signs for each run. A run is trusted only when
  * every claim of a binding matches, so the claims are what the page shows,
  * in full, before anything is saved.
  */

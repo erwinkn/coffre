@@ -1,5 +1,4 @@
-// The workload gate's Durable Object in workerd (docs/design/workload-access.md,
-// section 5.2): one object per workload, a proof taken once, a limit's
+// The workload gate's Durable Object in workerd: one object per workload, a proof taken once, a limit's
 // refusal, and a restart of workerd itself, its storage kept: the object's
 // day of counts comes back, written by its alarm, and its epoch does not,
 // so a proof taken before is refused for its nonce.

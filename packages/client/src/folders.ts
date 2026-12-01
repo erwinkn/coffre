@@ -1,7 +1,7 @@
 /**
  * Rows grouped by folder, as every list shows them: those in no folder
  * first, then each folder by name, each keeping the order it was given. A
- * folder only arranges a list (docs/design/environments.md).
+ * folder only arranges a list.
  */
 export function byFolder<T extends { folder: string | null }>(rows: readonly T[]): [string | null, T[]][] {
   const groups = new Map<string | null, T[]>([[null, []]]);

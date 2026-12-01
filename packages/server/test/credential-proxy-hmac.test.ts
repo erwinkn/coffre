@@ -1,4 +1,4 @@
-// HMAC through the handle (docs/design/credential-proxy.md, section 5): an
+// HMAC through the handle: an
 // inbound webhook's secret stays in coffre, and the app asks whether a
 // signature is the secret's, `credential(name).verify(body, signature)`;
 // a key of the app's own signs too. Here Yousign's, DFNS's and Lemonway's
@@ -7,7 +7,7 @@
 // coffre answers, logs or says on the console. And SumSub's document
 // upload, a message of 12 MiB signed raw, as its bytes come.
 //
-// 0.14.7's assertions, on 0.16 (docs/design/0.16.md, "The proxy"): each
+// 0.14.7's assertions, on 0.16: each
 // sign or verify is one `use` of the vault, which logs it (`secret.read`,
 // purpose `use`, naming the signer or verifier) once a minute, and the
 // proxy keeps no value; a raw message that comes late is bounded at 60 s

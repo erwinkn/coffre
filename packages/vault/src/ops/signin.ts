@@ -64,7 +64,7 @@ function verified(account: Account | undefined): string[] | undefined {
 }
 
 /**
- * A person signs in to a browser (docs/design/0.16.md, "Signing in"), with
+ * A person signs in to a browser, with
  * an account the app verified: nobody asks it, and the vault takes the
  * account on the app's word, which the entry says. One statement writes
  * the session, the identity bound or signed in again, an Owner the
@@ -468,12 +468,11 @@ export function sealedScope(issued: readonly Issued[]): ScopeGrant[] {
  * row: a service's token on its project takes holding the role in each
  * environment the read finds protected, as 0.14.7 did (`givesService`), so
  * one made without the row is made as if it were not protected, which
- * 0.16 accepts (D241, docs/design/0.16.md); a personal token made without
+ * 0.16 accepts; a personal token made without
  * it, which would have been refused, keeps what its person holds in that column on
  * the whole project (`heldColumns`), and so uses, and never reads, where
  * they only use. A service's grant is
- * the one that would let a caller manage the service when they would not
- * (the "Not caught within the minute" item of docs/design/0.16.md): the
+ * the one that would let a caller manage the service when they would not: the
  * service holds dev and prod, the caller is a Developer of dev, and the
  * prod grant is taken away while they mint. The token they make holds its
  * sealed scope and no more, each grant of it one they hold every
@@ -696,7 +695,7 @@ export const adopted = (rows: readonly unknown[], unsealed: number): Refusal | u
  * or written behind the vault, is refused alike, since the table's unique
  * keys would refuse the write too; a row deleted for the decision lets the
  * one write through. How many wait at once is the app's to count, before
- * it asks (docs/design/0.16.md, "A cap on strangers is the app's").
+ * it asks.
  */
 function deviceStart(input: Asked<'device.start'>): Operation<Parts, Answers['device.start']> {
   const from = traced(input);
@@ -861,7 +860,7 @@ function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['
   };
 }
 
-/** The changes of sign-in and of credentials (docs/design/0.16.md, "Signing in"). */
+/** The changes of sign-in and of credentials. */
 export const signinOperations: Operations<SigninChanges> = {
   signin,
   'credential.end': credentialEnd,

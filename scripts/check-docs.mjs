@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 // Check that the docs name only things that exist: every relative link and
 // its #anchor, every repository path in backticks, and every `pnpm <script>`.
-// The design record and the spikes describe what was, so only their links
-// are checked.
 //
 //   pnpm check:docs
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -27,7 +25,6 @@ const files = [
   ...markdown('examples').filter((path) => !path.includes('node_modules')),
   ...readdirSync(join(root, 'packages')).map((name) => `packages/${name}/README.md`).filter((path) => existsSync(join(root, path))),
 ];
-const historical = (path) => path.startsWith('docs/design/') || path.startsWith('docs/spikes/');
 
 /** GitHub's anchor for a heading. */
 function slug(heading) {
@@ -69,7 +66,6 @@ for (const file of files) {
       problems.push(`${file}: links to ${target}, but ${resolved} has no heading #${anchor}`);
     }
   }
-  if (historical(file)) continue;
 
   for (const [, token] of text.matchAll(/`([^`\s]+)`/g)) {
     const path = token.replace(/[.,:;)]+$/, '').replace(/:\d+$/, '');

@@ -1,7 +1,6 @@
 # 0.16's models
 
-Three [Quint](https://quint.sh) models of the design in
-[docs/design/0.16.md](../../docs/design/0.16.md). No script runs them yet:
+Three [Quint](https://quint.sh) models of the 0.16 vault. No script runs them yet:
 `pnpm formal` still checks 0.14's TLA+ models, and takes these over when
 0.16's vault is built. Until then, run them from a folder with
 `@informalsystems/quint` 0.33.1 installed, and a Java runtime for TLC.

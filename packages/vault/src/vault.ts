@@ -13,8 +13,7 @@ import { keyOf } from './rows.ts';
 import { memoryOf, peek, use, type Ask, type Serving } from './use.ts';
 
 /**
- * The vault behind its contract (`Vault` in @coffre/core/vault,
- * docs/design/0.16.md, "The contract"): each call is the engine's, a use
+ * The vault behind its contract (`Vault` in @coffre/core/vault): each call is the engine's, a use
  * or a change, with JSON on either side of it. Nothing is decided here.
  */
 

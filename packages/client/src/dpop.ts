@@ -1,6 +1,5 @@
 /**
- * The signing half of a workload's proofs (docs/design/workload-access.md,
- * section 5.1): DPoP (RFC 9449) with two claims of coffre's own, `hdr` and
+ * The signing half of a workload's proofs: DPoP (RFC 9449) with two claims of coffre's own, `hdr` and
  * `req`, which sign the request's headers, query and body as well as its
  * method and URL. The SDK and the server run this one canonicalization, so
  * what a workload signs is exactly what coffre recomputes and forwards;

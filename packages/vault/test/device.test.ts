@@ -1,4 +1,4 @@
-// A device login (src/ops/signin.ts, docs/design/0.16.md, "Signing in"):
+// A device login (src/ops/signin.ts):
 // a CLI starts it, a person approves or denies it in a browser, and the CLI
 // collects its session. Two of the three changes nobody asks. Through the
 // contract as the app calls it, with the signer reading what it wrote.

@@ -220,8 +220,7 @@ test("a presigned URL's query is held as a request's: an override is refused whe
 });
 
 // D179 (Erwin's choice): coffre reads no body for an override. A `_method` field of a POST's form, multipart or JSON
-// body, which Rails, Laravel and Spring honour, goes on through a credential that takes POST alone, as it came
-// (docs/design/credential-proxy.md, section 4). Should coffre ever read bodies for one, this test changes with it, on
+// body, which Rails, Laravel and Spring honour, goes on through a credential that takes POST alone, as it came. Should coffre ever read bodies for one, this test changes with it, on
 // purpose.
 test('a _method field in a body is not read: it goes on as it came, even where the credential limits its methods', async () => {
   const { reached, opened, ask } = proxy({ methods: ['POST'] });

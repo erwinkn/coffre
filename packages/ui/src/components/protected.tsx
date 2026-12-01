@@ -13,7 +13,7 @@ const MEANING = 'Protected: each person here holds their role’s protected colu
 const WHO_UNPROTECTS = 'Only an Owner of its project takes protection off.';
 
 /**
- * An environment's protection (docs/design/roles.md), on its card and its
+ * An environment's protection, on its card and its
  * page. Whoever manages the project's environments protects one, and only
  * an Owner of its project, or of the whole instance, takes it off, as the
  * server says (`unprotectable`): for them the tag is the button that does,

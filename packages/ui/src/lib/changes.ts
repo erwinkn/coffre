@@ -431,7 +431,7 @@ export function renameEnvironment(client: CoffreClient, project: string): Change
 }
 
 /**
- * Protect an environment, or take its protection off (docs/design/roles.md):
+ * Protect an environment, or take its protection off:
  * shown at once, on its card and its page, which say if the server
  * refuses. Only an Owner of its project, or of the whole instance,
  * unprotects one, which the page offers to them alone (`unprotectable`).
@@ -732,7 +732,7 @@ export function archiveSecret(
 }
 
 /**
- * In a fork, a key's standing to its parent's (docs/design/forking.md):
+ * In a fork, a key's standing to its parent's:
  * `remove` does without the parent's key and `restore` inherits it again,
  * a dismissal and its end; `reset` drops an override for the parent's
  * value, its own kept, and `override` serves its own again. Each shows at

@@ -218,8 +218,7 @@ test("`use` takes back only the caller coffre made for its own request: not a lo
 
 // 0.14.7 answered 409 to a plugin that asked `workload` for one place and read another with the caller it got: its
 // statement had checked the first by ID. 0.16's `workload` checks no place, it only names one (`WorkloadUse.path`), and
-// the vault decides the use at the place it names, on the scope it sealed on the session (docs/design/0.16.md, "the
-// place"), as it would a URL naming staging.
+// the vault decides the use at the place it names, on the scope it sealed on the session, as it would a URL naming staging.
 test("a plugin that asks `workload` for prod and uses staging gets the vault's answer for staging: refused, nothing logged, for a session scoped to prod", async () => {
   const staging = environment(market, 'staging');
   await write(world, ...rows('environments', staging), ...rows('secrets', value(world, secret(staging, STRIPE), 'sk_live_staging')));

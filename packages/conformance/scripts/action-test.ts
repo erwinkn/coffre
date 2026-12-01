@@ -45,7 +45,7 @@ async function serve(readyFile: string, environmentFile: string): Promise<void> 
     process.once('SIGINT', resolve);
   });
   // On the local Postgres, as `pnpm conformance:workers` runs it: the workflow made its logins (scripts/ensure-database.mjs).
-  // On Workers: 0.16.0 ships for Workers only (docs/design/0.16.md, "Node in 0.16.0").
+  // On Workers: 0.16.0 ships for Workers only.
   const local = (login: string) => `postgresql://${login}@127.0.0.1:${process.env.COFFRE_POSTGRES_PORT ?? '55432'}/postgres`;
   const deployment = await boot('workers', fileURLToPath(new URL('../../../examples/workers', import.meta.url)), {
     port: 3982,

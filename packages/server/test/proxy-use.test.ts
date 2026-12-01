@@ -1,5 +1,4 @@
-// The credential proxy on the 0.16 contract (docs/design/0.16.md, "The
-// proxy"): a request through a credential is one `use` of the vault, by the
+// The credential proxy on the 0.16 contract: a request through a credential is one `use` of the vault, by the
 // handle or the workload's session the request carries, and the proxy keeps
 // no value. The app reads the credential's row only to route: the place a
 // stable URL goes to, and a session's gate and key. What the vault decides of

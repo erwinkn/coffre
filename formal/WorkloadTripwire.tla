@@ -1,6 +1,6 @@
 --------------------------- MODULE WorkloadTripwire ---------------------------
 (***************************************************************************)
-(* The enrollment tripwire (docs/design/workload-access.md, 4.4, item 3):  *)
+(* The enrollment tripwire:                                                *)
 (* which histories of one code's sessions freeze its binding. The rule is  *)
 (* arithmetic over the code's roots, live or ended, so the model is a      *)
 (* timeline rather than a race: the deployment's instances crash, restart, *)

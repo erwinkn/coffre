@@ -1,5 +1,4 @@
-// What a request through the credential proxy sends, and what comes back
-// (docs/design/credential-proxy.md, sections 3 and 4), on the 0.16 fixture:
+// What a request through the credential proxy sends, and what comes back, on the 0.16 fixture:
 // 0.14.7's assertions (credential-proxy.test.ts, -properties,
 // -placeholders, -egress-workers and plain-values.test.ts) ported. A
 // credential's egress is its only way out; a redirect stays on the proxy or

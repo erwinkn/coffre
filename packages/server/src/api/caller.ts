@@ -52,7 +52,7 @@ export function can(who: Pick<Called, 'principal' | 'holds'>, permission: Permis
   const { protected: _, personal, ...at } = place;
   if (personal === undefined) return allows(held, permission, at as CorePlace);
   const parent = { projectId: place.projectId, ...personal.parent };
-  // A personal config's values: its owner's alone, no grant or role reaches them, an Owner's included (docs/design/forking.md, section 3).
+  // A personal config's values: its owner's alone, no grant or role reaches them, an Owner's included.
   // A credential's scope caps it still, at what it must hold at the parent: as much, but for reading, which use there allows.
   if (SECRET_PERMISSIONS.includes(permission)) {
     return who.principal === personal.owner

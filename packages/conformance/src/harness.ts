@@ -320,7 +320,7 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
       fresh: false,
       // `serve` runs the job as it starts, and every five minutes after: so restart the server, as the Cron trigger's
       // request does on Workers. 0.14's run ended with the vault's checkpoint entry, which this waited for; 0.16's app has
-      // no job left, the signer's minute does the upkeep (docs/design/0.16.md, "The server"), so the server answering is its end.
+      // no job left, the signer's minute does the upkeep, so the server answering is its end.
       async scheduled() {
         await halt(server);
         server = startServer();

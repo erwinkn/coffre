@@ -1,5 +1,4 @@
-// An environment's keys over HTTP on the 0.16 contract (docs/design/0.16.md,
-// "Pages"): the list, a key's versions, references and missing keys, each
+// An environment's keys over HTTP on the 0.16 contract: the list, a key's versions, references and missing keys, each
 // scoped by the vault's answer about its caller, never a value but a plain
 // one's copy; and the environment's version, a `peek` of the vault's, the one
 // a reveal answers. What each costs, request-cost.test.ts holds.

@@ -1,7 +1,6 @@
 /**
  * A workload's use stopped at its next request, and let go again
- * (`packages/vault/src/ops/freezes.ts`, docs/design/workload-access.md,
- * 8.2): a freeze is a field of the row it stops, and keeps the sessions,
+ * (`packages/vault/src/ops/freezes.ts`): a freeze is a field of the row it stops, and keeps the sessions,
  * codes and bindings under it, so lifting it restores service with no new
  * sign-in. An upstream credential's is its environment's
  * (`upstream.freeze`, `upstream.thaw`).

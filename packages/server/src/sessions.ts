@@ -1,5 +1,4 @@
-// A workload's session, on each of its requests (docs/design/0.16.md, "What
-// the app reads of a workload, and decides nothing on"). Its token comes as
+// A workload's session, on each of its requests. Its token comes as
 // `Authorization: DPoP coffre_wl_…`, with a proof its key signed for this
 // request, and the app holds the one to the other before the vault hears of
 // it, cheapest first:

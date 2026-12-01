@@ -12,7 +12,7 @@ import { RowFailure, rowClass } from './row-state';
 
 /**
  * Keys the environment's siblings have and it lacks, by name, whether you
- * read them or not (docs/design/environments.md): each with Add, which opens
+ * read them or not: each with Add, which opens
  * a new row with its name, and Dismiss, which the whole team then sees, and
  * below them Dismiss all. Nothing shows when nothing is missing, dismissed
  * keys included: they are restored from the CLI (`coffre missing

@@ -1,6 +1,6 @@
 // A workload signing in with a key, POST /api/auth/workload, renewing its
 // session, /api/auth/workload/renew, and signing out, POST /api/auth/logout
-// with its key's proof (docs/design/0.16.md, "A workload signing in"). What
+// with its key's proof. What
 // the vault decides is its own suite's (packages/vault/test/workloads.test.ts);
 // here, the app's part: the DPoP proof, the issuer's keys or STS, what each
 // refusal tells the workload and what it costs, and the gate's nonce.

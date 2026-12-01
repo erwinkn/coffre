@@ -1,4 +1,4 @@
-// The app on the 0.16 contract (docs/design/0.16.md, "The server"): a
+// The app on the 0.16 contract: a
 // request's credential hashed and handed to the vault, which decides. In
 // process, with the real vault; app-workers.test.ts holds the same through
 // the Workers themselves.

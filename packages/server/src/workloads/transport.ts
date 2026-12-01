@@ -2,7 +2,7 @@ import type { StsTransport } from './aws.ts';
 
 /**
  * How coffre fetches what an issuer publishes for its bindings: its
- * discovery document, then its keys (docs/design/oidc.md, section 4). One
+ * discovery document, then its keys. One
  * transport for both, with the same limits whatever the runtime: one
  * deadline for everything from DNS to the last byte, no redirects, no
  * credentials, a 200 with JSON, and at most `MAX_BODY_BYTES` of it.

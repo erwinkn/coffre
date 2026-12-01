@@ -20,7 +20,7 @@ import {
 import { checkBinding, claimAt, differingClaims, type WorkloadProfile } from '@coffre/core/workloads';
 import { propertySettings } from './properties.ts';
 
-// The rules, transcribed from docs/design/oidc.md (sections 1, 3 and 8) and
+// The rules, based on
 // RFC 7515, 7517, 7518 and 7638, never computed by the code under test:
 // a size of 8,192, a tolerance of 30 s, an age of an hour, 32 keys.
 const MAX_TOKEN = 8192;

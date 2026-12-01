@@ -8,7 +8,7 @@ import type { CoffrePlugin } from './plugins.ts';
 import type { WorkloadTransport } from './workloads/transport.ts';
 
 /**
- * What a request is served with (docs/design/0.16.md, "The server"): the
+ * What a request is served with: the
  * app's database, for what its pages list, the vault, which decides every
  * use and change, and what the deployment's configuration says.
  */

@@ -26,7 +26,7 @@ import { Card } from './page';
 import { Check, Lock, Pencil, Plus, RotateBack, Trash } from './icons';
 import { ConfirmDialog, ErrorLine, Modal, Notice, Spinner } from './ui';
 
-// Settings › Roles (docs/design/roles.md): what each role holds, in two
+// Settings › Roles: what each role holds, in two
 // columns, an environment's and a protected one's, which a person holds
 // there; a service account holds the first everywhere. Any member reads
 // them; an Owner of the whole instance edits them, each change weighed

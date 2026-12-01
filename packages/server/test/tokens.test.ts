@@ -1,5 +1,5 @@
 // A member's tokens, handles and ending a session over HTTP on the 0.16
-// contract (docs/design/0.16.md, "Signing in from the server"): making or
+// contract: making or
 // ending one is one `change`; a member's list is scoped by the vault's
 // answer about its caller, in 0.14.7's shapes. What each costs,
 // request-cost.test.ts holds. Cases from 0.14.7's signin-service and

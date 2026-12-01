@@ -40,7 +40,7 @@ it. Then the app marks the sessions, tokens, linked accounts and connected
 apps revoked, so they no longer list as live. The removal dialog names the
 apps it disconnects, and so does the person's page, for owners, on its
 **Connected apps** tab, where each can be disconnected on its own. Their
-personal tokens ([design](design/personal-tokens.md)) are counted in the
+personal tokens are counted in the
 dialog and listed on their page and in `coffre offboard`, each revocable
 there too.
 

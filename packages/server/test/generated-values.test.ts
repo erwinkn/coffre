@@ -1,4 +1,4 @@
-// Values of a person's own (docs/design/credential-proxy.md, section 2): in
+// Values of a person's own: in
 // an environment the deployment lists under `generate`, a person's use reads
 // their personal config of it, and the plan names each key their app would
 // go without, a sensitive one no credential uses, that a recipe made, for
@@ -6,7 +6,7 @@
 // config. Each write replaces the version
 // the plan read, so of two runs at once one writes and the other is refused.
 //
-// 0.14.7's assertions, on 0.16 (docs/design/0.16.md, "The proxy"): the plan
+// 0.14.7's assertions, on 0.16: the plan
 // is the vault's peek, which says each key's version id and recipe, and one
 // use; the map costs nothing more. The writes are the API's, as `coffre run`
 // makes them (`PATCH /secrets/<project>/<env>@me`).

@@ -3,7 +3,7 @@
 // list and the missing keys), and by the vault as a use opens values. Random
 // worlds of forks, a personal config, overrides, resets, references and
 // dismissals, some restored, written as the vault's rows, hold both to one
-// rule (docs/design/0.16.md): a key is settled by the nearest environment of
+// rule: a key is settled by the nearest environment of
 // the chain that holds it live, or dismissed it. And an environment misses
 // what its project's other live environments hold, apart from its own
 // forks and the personal configs, unless it holds or inherits it, or once

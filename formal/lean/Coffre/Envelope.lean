@@ -26,8 +26,7 @@ is one the vault made for exactly that context.
   asked for does not open: an older version's row put back over the newer,
   or a wrap of before format 2, which names no version. A write to the
   database can still make the older version the current one, which then
-  opens as itself: the rollback coffre accepts everywhere
-  (docs/design/oidc.md, "Rollback is the accepted limit").
+  opens as itself: the rollback coffre accepts everywhere.
 -/
 
 namespace Coffre.Envelope

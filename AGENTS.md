@@ -3,8 +3,7 @@
 `coffre` is a pnpm monorepo secrets manager, shipped as packages a deployment imports
 and configures in code: `packages/server` (`@coffre/server`: `/api`, sign-in,
 its queries in `src/db`; `/cloudflare` and, once Node returns, `/node` entry
-points (`docs/design/0.16.md`, "Node in 0.16.0"); the optional plugins a deployment adds, in `src/plugins`,
-`docs/design/plugins.md`), `packages/db` (`@coffre/db`: the Drizzle schema for Postgres, its
+points; the optional plugins a deployment adds, in `src/plugins`), `packages/db` (`@coffre/db`: the Drizzle schema for Postgres, its
 migrations and migrator, the dialect helpers, and the connections, Hyperdrive's
 included), `packages/ui` (`@coffre/ui`: the TanStack
 Start pages as a library, route options a deployment's own Start app mounts as file
@@ -138,8 +137,7 @@ while npm's newest `@coffre/cli` is below 0.16.0, and holds 0.16.0 from
 0.16.1 on, by itself.
 
 **Transactions and the vault.** The app's database login only reads: the
-vault writes every row and every log entry (`docs/design/0.16.md`, "Four
-rules"), so the app opens no transaction. A vault change reads its rows in
+vault writes every row and every log entry, so the app opens no transaction. A vault change reads its rows in
 a short transaction of its own, then, with none open, runs its `check` (a
 signature, asynchronous on Workers) and decides synchronously on what it
 read, and writes its rows and its entry in one more. Each is `bounded` in
@@ -148,11 +146,9 @@ nothing is awaited inside it. A row read that moved by the write starts the
 change over.
 
 **Reviews.** coffre's adversary can write any row of its database but holds
-none of the vault's keys (`docs/design/0.16.md`, "What it promises"). A
+none of the vault's keys. A
 finding that needs that write access is not a P1 or a P2: an edge case in
-which someone with database access can cheat is accepted and documented in
-the design's [Decisions](docs/design/0.16.md#decisions) (D237, D240, D241,
-D244), and work continues.
+which someone with database access can cheat is accepted, and work continues.
 
 **What an isolate keeps.** On Workers, every call opens its own database
 and its I/O belongs to it; the isolate keeps state between calls (the vault's
@@ -203,7 +199,7 @@ unsupported diff select full validation.
   as such an owner: setup makes cluster-wide roles, so never on the shared
   one.
 - `pnpm test:upgrade` upgrades a 0.14 database with a row of every kind to
-  0.16 (`docs/design/0.16.md`, "Upgrade from 0.14"), on a disposable
+  0.16, on a disposable
   cluster, since it sets the runtime logins NOLOGIN, which are the cluster's;
   then requires that database, one migrated from nothing and one made from
   `schema.ts` alone to have the same schema. It needs Docker.
@@ -229,7 +225,7 @@ unsupported diff select full validation.
   output. 0.16.0 ships for Workers only: until `@coffre/server` exports `./node` again,
   Node conformance and the packed consumer's `node` leg pass in CI with a notice
   (`scripts/node-ships.mjs`), `pnpm typecheck` skips `examples/node`, and
-  `pnpm conformance:node` and `pnpm bench:node` fail (`docs/design/0.16.md`, "Node in 0.16.0").
+  `pnpm conformance:node` and `pnpm bench:node` fail.
 - `pnpm test:compat [--release <v>] [--schema <v>]` installs
   the newest release of this checkout's line (`0.14.x`) from npm as `init` writes it, has its own conformance
   migrate with this checkout's migrations, and requires it conformant; then

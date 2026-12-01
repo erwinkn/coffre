@@ -1,6 +1,5 @@
 /**
- * How a workload proves who it is, once per session (docs/design/workload-access.md,
- * section 4): each platform's own proof, asked for afresh at each exchange,
+ * How a workload proves who it is, once per session: each platform's own proof, asked for afresh at each exchange,
  * and bound to the session's key wherever the platform lets the caller say
  * so. `workload({ proof })` takes one of these:
  *

@@ -2,8 +2,7 @@ import type { McpScope } from '../mcp.ts';
 
 /**
  * The changes of MCP connections and of the OAuth clients that make them
- * (`packages/vault/src/ops/mcp.ts`, docs/design/0.16.md, "MCP
- * connections"). A connection is a credential of kind `mcp` of the person
+ * (`packages/vault/src/ops/mcp.ts`). A connection is a credential of kind `mcp` of the person
  * who approved it: its row holds the code until the client redeems it, then
  * the refresh token. Each access token is a credential of its own, of an
  * hour, under it (`ancestors`): it stands while its connection does, so

@@ -5,8 +5,7 @@ import { PROJECT_PAGES } from './pages.ts';
 
 export const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 /**
- * Your personal config of an environment, in a path: `market/dev@me`
- * (docs/design/forking.md). A read falls back to `market/dev` when you have
+ * Your personal config of an environment, in a path: `market/dev@me`. A read falls back to `market/dev` when you have
  * none; a write never does.
  */
 export const PERSONAL_SUFFIX = '@me';

@@ -9,7 +9,7 @@ import { parsePath, type Path } from '../paths.ts';
 import { route } from '../route.ts';
 
 /**
- * The audit page (docs/design/0.16.md, "Pages"): a stretch of the log,
+ * The audit page: a stretch of the log,
  * each entry it shows proven against the head the vault vouched for in the
  * page's own call, in 0.14.7's shapes with what 0.16 adds (`proof`, `head`,
  * `holes`, `next`). One call to the vault, `caller` with the head, and at

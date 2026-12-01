@@ -6,8 +6,7 @@ from coffre: External Secrets Operator (ESO), the `vault` CLI, vals and
 helmfile, Terraform, and GitHub's vault-action. Each read is coffre's own
 reveal, as the token's holder. The same access rules apply, the same vault
 opens the value, and the audit log records the read under the token's
-name. The design, and why each piece is as it is, is in
-[design/plugins.md](design/plugins.md).
+name.
 
 To run `coffre` itself in a pod instead, without ESO and without a stored
 token, see [kubernetes.md](kubernetes.md).

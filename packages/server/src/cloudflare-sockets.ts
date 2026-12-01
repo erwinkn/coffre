@@ -80,7 +80,7 @@ const MOST_WAITING_MS = 15_000;
  * or per path and workload session, which the name is a digest of, so that
  * the bearer, a handle, names no object anyone can read. A session's token
  * names one session for its whole life, renewals included, so its object is
- * the session's (docs/design/workload-access.md, section 7.1) with nothing
+ * the session's with nothing
  * to look up before it; its proof is checked there, as the plugin admits it.
  */
 export async function forwardSocket(request: Request, sockets: SocketsNamespace): Promise<Response> {

@@ -1,4 +1,4 @@
-// Making a token (src/ops/signin.ts, docs/design/0.16.md, "Signing in"): a
+// Making a token (src/ops/signin.ts): a
 // person's personal token, a handle, a service account's token, each with
 // its scope sealed on its row. Through the contract as the app calls it,
 // with the signer reading what it wrote.

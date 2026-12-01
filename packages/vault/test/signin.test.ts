@@ -1,4 +1,4 @@
-// A person signs in (src/ops/signin.ts, docs/design/0.16.md, "Signing in"):
+// A person signs in (src/ops/signin.ts):
 // the one change nobody asks, on an account the app verified. Through the
 // contract as the app calls it, with the signer reading what it wrote.
 import assert from 'node:assert/strict';

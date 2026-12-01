@@ -1,6 +1,6 @@
 name: Terraform provider
 
-# The provider (terraform-provider/, docs/design/terraform-provider.md), on a
+# The provider (terraform-provider/), on a
 # change to it or to what it calls: the secrets API, the sign-in, the vault's
 # write, and the deployment its acceptance tests boot.
 on:

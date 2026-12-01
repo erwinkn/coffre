@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { GRANT_JSON, GRANT_PLACES, grantRow, liveFor, type RawGrant, type ServiceGrantRow } from './bindings.ts';
 
 /**
- * The freezes standing (docs/design/workload-access.md, section 8.2), as
+ * The freezes standing, as
  * the rows keep them: the policy row's for every workload, and a service
  * account's, one of its bindings' or one of its workloads' sessions'. The
  * rows are read as they are, their MACs unchecked: a listing decides

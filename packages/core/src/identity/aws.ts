@@ -2,9 +2,7 @@ import { oldestMatching, policyOf, type ExchangeRefused, type ProofBinding } fro
 import { PROFILE_URNS } from './workloads.ts';
 
 /**
- * The `aws` proof's answer, held to a service's bindings
- * (docs/design/workload-access.md, section 4.3; docs/design/0.16.md, "A
- * workload signing in"). The app checks the request the workload signed,
+ * The `aws` proof's answer, held to a service's bindings. The app checks the request the workload signed,
  * a `GetCallerIdentity` naming this instance and the session's key, sends
  * it to STS, and hands the vault STS's answer, on its word: which account,
  * and whose credentials. The vault says which binding that is.

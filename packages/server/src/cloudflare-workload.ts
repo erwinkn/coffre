@@ -1,5 +1,5 @@
 // What another Worker of the account binds to use coffre with nothing to
-// prove (docs/design/workload-access.md, section 9.2): an entrypoint whose
+// prove: an entrypoint whose
 // caller's `props` name its service,
 //
 //   "services": [{ "binding": "COFFRE", "service": "coffre", "entrypoint": "CoffreWorkload", "props": { "service": "edge-api" } }]

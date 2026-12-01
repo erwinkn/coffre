@@ -21,7 +21,7 @@ import {
 import { ACTIVE_SUBJECT, relationsOf } from './relations.ts';
 
 /**
- * 0.16's schema (docs/design/0.16.md). Three rules hold across it.
+ * 0.16's schema. Three rules hold across it.
  *
  * The vault's login writes every table, and the app's only reads.
  *
@@ -103,7 +103,7 @@ export const environments = pgTable(
     createdAt: at('created_at').notNull(),
     archivedAt: at('archived_at'),
     // The environment it inherits from, in the same project: its keys are
-    // this one's, but for those it sets or removes (docs/design/forking.md).
+    // this one's, but for those it sets or removes.
     // Set when it is made and never after, so no chain can loop.
     parentId: uuid('parent_id'),
     // A personal config's owner, `user:<email>`: a fork whose values only they
@@ -111,7 +111,7 @@ export const environments = pgTable(
     owner: text(),
     // What restricts an environment lives in its row, so that deleting a row
     // only ever removes access: whether it is protected, and the upstream
-    // credentials frozen in it, by name (docs/design/workload-access.md, section 8.2).
+    // credentials frozen in it, by name.
     protected: boolean().notNull(),
     frozenCredentials: text('frozen_credentials').array().notNull(),
     mac: mac(),
@@ -163,7 +163,7 @@ export const secrets = pgTable(
     // Within its environment: the same key elsewhere has its own.
     folder: text(),
     // A reference: the secret whose value this one's is, read live through it
-    // by whoever reads this one's environment (docs/design/environments.md).
+    // by whoever reads this one's environment.
     sourceId: uuid('source_id'),
     // Who pointed it at its source, and when: set with `source_id`, cleared with it. Under the MAC: the member report
     // lists what a member lent through references they made, which outlive their access to the source.
@@ -221,7 +221,7 @@ export const secrets = pgTable(
   ],
 );
 
-/** No MAC: a version's encryption names its secret, its number and whether it is plain or sensitive, so one moved or relabelled does not open (docs/design/0.16.md, "Value encryption", which says what that leaves unbound). */
+/** No MAC: a version's encryption names its secret, its number and whether it is plain or sensitive, so one moved or relabelled does not open. */
 export const secretVersions = pgTable(
   'secret_versions',
   {
@@ -273,7 +273,7 @@ export const secretVersions = pgTable(
 /**
  * Keys an environment is missing, which its team decided it does not need:
  * the project's other environments have them, and its missing-keys list
- * leaves them out until someone restores them (docs/design/environments.md).
+ * leaves them out until someone restores them.
  * One row per environment and key, updated in place: restoring sets
  * `restored_at`, dismissing again clears it. Under a MAC: a fork that
  * dismissed a key does not inherit it, so a row decides what a use of the
@@ -326,7 +326,7 @@ export const principals = pgTable(
     createdBy: text('created_by').notNull(),
     statusChangedAt: at('status_changed_at').notNull(),
     statusChangedBy: text('status_changed_by').notNull(),
-    // A service account whose every workload use is refused until the freeze is lifted (docs/design/workload-access.md, section 8.2).
+    // A service account whose every workload use is refused until the freeze is lifted.
     frozenAt: at('frozen_at'),
     mac: mac(),
   },
@@ -419,7 +419,7 @@ export const roles = pgTable(
 /**
  * The instance's one policy row. An instance's key is the key this row is
  * under: a vault writes every row and entry under the key of the policy row
- * it read (docs/design/0.16.md, "Rotating the vault's key").
+ * it read.
  */
 export const policy = pgTable(
   'policy',
@@ -582,7 +582,7 @@ export const credentials = pgTable(
     frozenAt: at('frozen_at'),
     revokedAt: at('revoked_at'),
     revokedBy: text('revoked_by'),
-    // A workload's session (docs/design/workload-access.md, section 11), null on every other credential:
+    // A workload's session, null on every other credential:
     // the thumbprint of the key its proofs are signed by, and its hard end.
     jkt: text(),
     notAfter: at('not_after'),
@@ -700,7 +700,7 @@ export const deviceLogins = pgTable(
 );
 
 /**
- * Enrollment codes (docs/design/workload-access.md, section 4.4): what CI
+ * Enrollment codes: what CI
  * mints for a platform that signs no identity, exchanged for a workload's
  * session at `/api/auth/workload`. Never a credential itself. Its scope,
  * fixed at minting, is the binding's within what the minter held. A code a
@@ -785,7 +785,7 @@ export const oauthClients = pgTable(
 
 /**
  * A change an MCP client asked for, waiting for its person on coffre's own
- * page (docs/design/mcp.md, section 7). It holds the tool and its arguments,
+ * page. It holds the tool and its arguments,
  * never a value: the page shows what they would do and, on Approve, does it,
  * once, as the person, through the connection. Its digest is of the tool
  * and arguments, which the page sends back with the decision, so what runs

@@ -10,8 +10,7 @@ import { dpopToken } from './sessions.ts';
 import { describeUserAgent } from './signin.ts';
 
 /**
- * Signing in behind Cloudflare Access (docs/design/0.16.md, "Behind
- * Cloudflare Access"). Access authenticates a person before any request
+ * Signing in behind Cloudflare Access. Access authenticates a person before any request
  * reaches coffre, and sends its signed assertion with each one. The vault
  * finds a caller only by a credential's hash, so a browser holds a session
  * of coffre's as with any provider: Access is the provider, and the first

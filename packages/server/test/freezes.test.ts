@@ -1,5 +1,4 @@
-// Freezes over HTTP on the 0.16 contract (docs/design/workload-access.md,
-// section 8.2; docs/design/0.16.md, "The server"): a workload's use frozen
+// Freezes over HTTP on the 0.16 contract: a workload's use frozen
 // and the freeze lifted, each one change of the vault's, the target in any
 // spelling `freezeTarget` takes and answered in its one; and the freezes
 // standing, each listed to whoever may know of it. What each costs,

@@ -63,8 +63,7 @@ export type CoffreWorker<Env> = {
   /**
    * 0.14's audit anchor's Durable Object, inert: a 0.14 deployment's app still
    * binds and exports it (`export const CoffreAnchor = coffre.Anchor`), and
-   * keeping the class keeps its storage for going back (docs/design/0.16.md,
-   * "At Equisafe"). The release after 0.16.0 removes it, with the
+   * keeping the class keeps its storage for going back. The release after 0.16.0 removes it, with the
    * `deleted_classes` migration the deployment then needs.
    */
   Anchor: typeof CoffreAnchor;
