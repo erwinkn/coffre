@@ -82,7 +82,7 @@ async function consentUrl(deployment: Deployment): Promise<string> {
 }
 
 /** The Chrome to run, the one given or the one found; skips the check when there is none. */
-function chromeOrSkip(browser: string | null): string {
+export function chromeOrSkip(browser: string | null): string {
   const executable = browser ?? findChrome();
   if (executable === null) throw new Skip('no Chrome or Chromium here: --browser <path> names one');
   return executable;
@@ -106,6 +106,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     [`${account}/activity`, `service:${name}`, 'Activity'],
     ['/account', 'Account', 'Profile'],
     ['/account/sessions', 'Account', 'Sessions'],
+    ['/account/passkeys', 'Account', 'Passkeys'],
     ['/account/apps', 'Account', 'Connected apps'],
     ['/account/appearance', 'Account', 'Appearance'],
   ] as const;

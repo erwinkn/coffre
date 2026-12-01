@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Passkeys, in the web app.** A deployment's vault takes `passkeys:
+  'off' | 'optional' | 'required'` (`off` when left out, so an existing
+  deployment changes nothing); `coffre init` writes `PASSKEYS` as
+  `optional` in `vault/wrangler.jsonc` (in `vault.env` on Node). A sign-in
+  that needs one goes on to `/auth/passkey`, to touch it or add a first.
+  Account › Passkeys lists, adds, renames and removes yours; Sessions says
+  when a passkey last confirmed each browser; an Owner resets someone's
+  from their page; and Projects invites you to add one where they are
+  optional. A sensitive change from a browser whose last touch is over 30
+  minutes old opens "Confirm it's you" (or offers to add a passkey), then
+  goes ahead by itself. `coffre update` adds the two pages' routes,
+  `_solo/auth.passkey.tsx` and `_coffre/account.passkeys.tsx`; to turn
+  passkeys on in an existing deployment, add `passkeys: env.PASSKEYS` to
+  its vault and the var to its config (`docs/deployment-auth.md`,
+  "Passkeys").
+
 - Every deployment serves `/use` and `/compute`. Configure credentials, tunnels and signing keys in `createCoffre({ proxy: { … } })`. Existing `credentialProxy(…)` configurations continue to work.
 
 - **The web UI trusts a workload by a claim's prefix, and its repeated

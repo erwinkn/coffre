@@ -10,6 +10,7 @@ import { ThemeToggle } from './components/theme';
 import { PreferencesContext, rememberSidebar, rememberTheme, type Preferences, type Theme } from './lib/preferences';
 import type { RouterContext } from './router';
 import { LiveRegion } from './components/row-state';
+import { PasskeyStepUp } from './components/passkey-confirm';
 import { useShell } from './lib/use-shell';
 
 function Toasts() {
@@ -40,7 +41,8 @@ function Toasts() {
  * coffre's element, drawn in the visitor's theme, its sidebar folded or not,
  * as their cookies say, from the first byte: the server and the browser
  * both render it from them, so nothing waits for a script. Tooltips, toasts
- * and the live region, which the deployment's own pages may use too. The
+ * and the live region, which the deployment's own pages may use too, and
+ * the passkey prompt a guarded change opens (`lib/step-up.ts`). The
  * query client comes with the router (`createRouter`).
  */
 export function CoffreProvider({ children }: { children: ReactNode }) {
@@ -76,6 +78,7 @@ export function CoffreProvider({ children }: { children: ReactNode }) {
           {children}
           <Toasts />
           <LiveRegion />
+          <PasskeyStepUp />
         </TooltipProvider>
       </div>
     </PreferencesContext.Provider>

@@ -25,6 +25,16 @@ export function statusOf(error: unknown): number | undefined {
   return error instanceof CoffreError ? error.status : undefined;
 }
 
+/** The vault's passkey refusals, in words: a step-up cancelled (`lib/step-up.ts`) ends in the first two. */
+const PASSKEY_REFUSALS: Record<string, string> = {
+  fresh_check_required: 'This change needs a recent passkey check. Confirm it’s you with your passkey, then retry.',
+  add_passkey: 'This change needs a passkey. Add one in Account › Passkeys, then retry.',
+  touch_failed: 'The passkey could not be verified. Nothing was changed; try again.',
+  last_passkey: 'This instance requires a passkey, so your last one stays. Add another before you remove it.',
+  no_passkeys: 'There is no passkey to remove.',
+  too_many_passkeys: 'coffre keeps at most ten passkeys a person. Remove one before you add another.',
+};
+
 /** What to tell the person when a call fails. */
 export function failureMessage(error: unknown): string {
   if (error instanceof Refusal) return error.message;
@@ -33,6 +43,8 @@ export function failureMessage(error: unknown): string {
   if (error.code === 'cross_origin') return 'coffre refused a change that did not come from this page. Reload, then retry.';
   // Only an Owner of the whole instance makes, changes or removes an Owner: the API's sentence says so, where a 403's would say a grant is missing.
   if (error.code === 'vault_refused' && error.reason === 'not_allowed') return error.message;
+  const passkey = error.reason === undefined ? undefined : PASSKEY_REFUSALS[error.reason];
+  if (passkey !== undefined) return passkey;
   if (error.status === 403) {
     return 'You hold no grant that covers this. Someone with grant.manage on the project can add one.';
   }

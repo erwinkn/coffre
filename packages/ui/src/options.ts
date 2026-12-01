@@ -330,6 +330,20 @@ export const accountSessions = {
   },
 };
 
+/**
+ * `/account/passkeys`, your passkeys, under coffre's own sign-in and a vault
+ * that keeps them; even with the instance's passkeys off, where removing one
+ * is how you recover from a lost device.
+ */
+export const accountPasskeys = {
+  loader: async ({ context }: Loader) => {
+    const { coffre, queryClient } = coffreOf(context);
+    const shell = await loadShell(queryClient, coffre);
+    if (shell.passkeys === null) throw redirect({ to: '/account' });
+    await queryClient.fetchQuery(queries.passkeys(coffre, true));
+  },
+};
+
 /** `/account/apps`, how to connect an MCP client and the ones you connected, where the deployment serves MCP. */
 export const accountApps = {
   loader: async ({ context }: Loader) => {
@@ -392,6 +406,18 @@ export const deviceLogin = {
     if (!shell.auth.signin) return { ok: false as const, error: 'This instance has no CLI sign-in.' };
     const code = deps.code;
     return uiResult(() => coffre.deviceLogins.get(code));
+  },
+};
+
+/**
+ * `/auth/passkey`, a sign-in's second step where the instance asks for a
+ * passkey. Its own read, as the device login's: the sign-in it finishes is
+ * sealed in a cookie only the server opens, and lives five minutes.
+ */
+export const passkeySignin = {
+  loader: ({ context }: Loader) => {
+    const { coffre } = coffreOf(context);
+    return uiResult(() => coffre.passkeys.pending());
   },
 };
 
