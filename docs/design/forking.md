@@ -43,8 +43,10 @@ market/dev    DATABASE_URL=postgres://dev    STRIPE_KEY=sk_test_1
 - **Nothing is re-encrypted.** The fork opens the parent's ciphertext as
   the parent's. The vault and the key formats don't change for overlays.
   The vault gains one log label, `through`, which decides nothing.
-- **A personal config is readable by its owner alone,** instance Owners
-  included, and its sensitive values by nobody, its owner included (R18).
+- **A personal config is readable by its owner alone,** and its sensitive
+  values by nobody, its owner included (R18). Who writes the deployment's
+  proxy definitions, its code or an instance Owner in the UI, decides where
+  the owner's own uses send them (D288, `proxy-ui.md`).
   The vault enforces it by binding the owner into each wrapped
   data key, so a forged database row fails to decrypt instead of granting
   access. A plain value, which is in the clear by being plain, is held to
@@ -320,7 +322,11 @@ config's slug never matters, because nobody's grant decides it (below).
 
 **Personal configs: the owner alone.** Ada's `market/dev@ada` is hers.
 Nobody else reads or writes its values: not Cy, not the project's Owners,
-not the instance's Owners. The vault reads it for Ada only while Ada reads
+not the instance's Owners. This is no promise against the instance's
+Owners, though: whoever writes a proxy definition (the deployment's code,
+or an instance Owner in the UI) decides where Ada's value goes when her
+own run uses it through that definition. Erwin decided so (D288,
+2026-12-01; [proxy-ui.md](proxy-ui.md#2-one-definition)). The vault reads it for Ada only while Ada reads
 dev, deciding on dev's place. So losing dev also loses her personal dev,
 and a scope or a grant on the personal environment itself means nothing.
 Values in a personal config are typically the person's own (their
