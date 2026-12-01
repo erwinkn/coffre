@@ -123,7 +123,13 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
       return caller(serving, { ...presented(input), head: input.head === true });
     },
     async change(input) {
-      return change(serving, operation(input));
+      const result = await change(serving, operation(input));
+      if ('answer' in result) {
+        // A reset invalidates other sessions too. Other changes need only forget the request's caller.
+        if (input.op === 'passkey.remove') serving.memory.callers.clear();
+        else if ('token' in input && typeof input.token === 'string') serving.memory.callers.delete(input.token);
+      }
+      return result;
     },
     async weigh(input) {
       if (Object.hasOwn(UNASKED, input.op)) throw new TypeError('a change nobody asks is not weighed');

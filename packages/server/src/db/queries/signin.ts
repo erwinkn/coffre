@@ -59,6 +59,7 @@ export type SessionRow = {
   expiresAt: string;
   lastUsedAt: string | null;
   lastUsedIp: string | null;
+  confirmedAt: string | null;
   current: boolean;
 };
 
@@ -84,18 +85,19 @@ const iso = (value: Date | string | null) => (value === null ? null : new Date(v
  */
 export async function liveSessions(db: Queryable, principal: string, at: Date): Promise<{ sessions: Omit<SessionRow, 'current'>[]; more: boolean }> {
   const rows = await rowsOf<{
-    id: string; kind: 'browser' | 'cli'; label: string | null; token_hint: string | null; provider: string | null;
+    id: string; kind: 'browser' | 'cli'; label: string | null; confirmed_at: Date | string | null; token_hint: string | null; provider: string | null;
     created_at: Date | string; expires_at: Date | string; last_used_at: Date | string | null; last_used_ip: string | null;
   }>(
     db,
     sql`
-      SELECT c.id, c.kind, c.label, c.token_hint, i.provider, c.created_at, c.expires_at, c.last_used_at, c.last_used_ip
+      SELECT c.id, c.kind, c.label, c.token_hint, i.provider, c.confirmed_at, c.created_at, c.expires_at, c.last_used_at, c.last_used_ip
       FROM principals m
       JOIN credentials c ON c.principal = m.id AND c.generation = m.generation
       LEFT JOIN identities i ON i.id = c.identity_id AND i.principal = c.principal AND i.generation = c.generation
       WHERE m.id = ${principal} AND m.status = 'active'
         AND c.revoked_at IS NULL AND c.expires_at > ${at.toISOString()}::timestamptz AND c.frozen_at IS NULL
         AND c.kind IN ('browser', 'cli') AND c.created_by NOT LIKE 'binding:%'
+        AND (c.kind <> 'browser' OR m.passkeys_reset_at IS NULL OR c.created_at >= m.passkeys_reset_at)
         AND (CASE WHEN c.identity_id IS NULL THEN c.kind = 'cli' ELSE i.id IS NOT NULL AND i.revoked_at IS NULL END)
       ORDER BY coalesce(c.last_used_at, c.created_at) DESC, c.id
       LIMIT ${SESSIONS_LISTED + 1}`,
@@ -105,6 +107,7 @@ export async function liveSessions(db: Queryable, principal: string, at: Date): 
     kind: row.kind,
     label: row.label,
     hint: row.token_hint ?? '',
+    confirmedAt: iso(row.confirmed_at),
     provider: row.provider,
     createdAt: iso(row.created_at)!,
     expiresAt: iso(row.expires_at)!,
@@ -134,4 +137,18 @@ export async function linkedIdentities(db: Queryable, principal: string): Promis
   );
   const identities = rows.slice(0, IDENTITIES_LISTED).map((row) => ({ id: row.id, provider: row.provider, email: row.email, createdAt: iso(row.created_at)!, lastSignInAt: iso(row.last_sign_in_at) }));
   return { identities, more: rows.length > IDENTITIES_LISTED };
+}
+
+export async function listPasskeys(db: Queryable, principal: string) {
+  const generation = sql`(SELECT generation FROM principals WHERE id = ${principal})`;
+  const live = await rowsOf<{ id: string; name: string; algorithm: number; created_at: Date; last_touched_at: Date | null }>(db, sql`
+    SELECT id, name, algorithm, created_at, last_touched_at FROM passkeys
+    WHERE principal = ${principal} AND generation = ${generation} AND removed_at IS NULL ORDER BY created_at, id`);
+  const [reset] = await rowsOf<{ removed_by: string; removed_at: Date }>(db, sql`
+    SELECT removed_by, removed_at FROM passkeys WHERE principal = ${principal} AND generation = ${generation}
+    AND removed_by <> ${principal} ORDER BY removed_at DESC LIMIT 1`);
+  return {
+    passkeys: live.map((key) => ({ id: key.id, name: key.name, algorithm: key.algorithm, createdAt: iso(key.created_at)!, lastTouchedAt: iso(key.last_touched_at) })),
+    resetNotice: reset ? { by: reset.removed_by, at: iso(reset.removed_at)! } : null,
+  };
 }

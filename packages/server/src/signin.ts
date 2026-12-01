@@ -13,6 +13,8 @@ import {
   type SigninProfile,
   type SigninProvider,
 } from '@coffre/core/identity';
+import { PASSKEY_CHALLENGE_TTL_MS, drawChallenge, verifyChallengeTag } from '@coffre/core/passkeys';
+import { challengeOptions, registrationBody, touchBody, unsupported } from './passkeys.ts';
 import { emailAddress } from '@coffre/core/schemas';
 import type { Account, Answers, Asked, Change, Refused } from '@coffre/core/vault';
 import { z } from 'zod';
@@ -130,6 +132,10 @@ const minutesOf = (minutes: number) => Math.max(1, Math.round(minutes));
 
 /** A token as the vault knows it: its SHA-256, lowercase hex. */
 const hashed = (token: string) => hashToken(token).toString('hex');
+
+export function browserCredential(token: string, hours: number, label: string | null) {
+  return { token: hashed(token), minutes: minutesOf(hours * 60), label };
+}
 
 /** A change of the vault's, by the path that asks it: its answer, or its refusal. */
 async function ask<O extends Change['op']>(runtime: CoffreRuntime, change: Asked<O>): Promise<{ answer: Answers[O] } | Refused> {
@@ -267,7 +273,7 @@ export async function finishSignin(request: Request, runtime: CoffreRuntime, sou
       const linked = await ask<'account.link'>(runtime, { ...shown, op: 'account.link', account });
       if (!('refused' in linked)) return redirectResponse(`/account?${new URLSearchParams({ linked: provider.id })}`, [clearPending]);
       if (linked.refused === 'unauthenticated' || linked.refused === 'no_access') return fail('link_session');
-      if (linked.refused === 'already_linked') return fail('already_linked');
+      if (['already_linked', 'fresh_check_required', 'add_passkey'].includes(linked.refused)) return fail(linked.refused);
       return refused(route, shown.request, linked.refused, [clearPending]);
     }
 
@@ -277,12 +283,19 @@ export async function finishSignin(request: Request, runtime: CoffreRuntime, sou
       ...trace,
       op: 'signin',
       account,
-      session: { token: hashed(token), minutes: minutesOf(auth.signin.browserSessionHours * 60), label: describeUserAgent(request.headers.get('user-agent')) },
+      session: browserCredential(token, auth.signin.browserSessionHours, describeUserAgent(request.headers.get('user-agent'))),
       // Signing in again on the same browser ends the session it had, rather than leaving it alive until it expires.
       replaces: session === null ? null : hashed(session),
     });
     if ('refused' in signedIn) {
       const code = signedIn.refused;
+      if (code === 'touch_required' || code === 'passkey_needed') {
+        const step = code === 'touch_required' ? 'assert' : 'enroll';
+        const challenge = drawChallenge(runtime.challengeKey, signinPurpose(step, account));
+        const value: PendingPasskey = { step, account, challenge, next: pending.next, replaces: session === null ? null : hashed(session) };
+        const ttl = PASSKEY_CHALLENGE_TTL_MS / 1000;
+        return redirectResponse('/auth/passkey', [clearPending, cookieHeader(auth, passkeyCookie(auth), seal(runtime.signinKey, value, ttl), ttl)]);
+      }
       if (code === 'not_registered') return fail(account.emails.length === 0 ? 'no_verified_email' : code);
       if (code === 'deactivated' || code === 'account_mismatch') return fail(code);
       return refused(route, trace.request, code, [clearPending]);
@@ -293,6 +306,49 @@ export async function finishSignin(request: Request, runtime: CoffreRuntime, sou
     const response = errorResponse(error);
     response.headers.append('set-cookie', clearPending);
     return response;
+  }
+}
+
+type PendingPasskey = { step: 'assert' | 'enroll'; account: Account; challenge: string; next: string; replaces: string | null };
+export type PendingPasskeyInfo = { pending: (Pick<PendingPasskey, 'step' | 'challenge' | 'next'> & ReturnType<typeof challengeOptions> & { provider: string }) | null };
+const passkeyCookie = (auth: AuthConfig) => secure(auth) ? '__Host-coffre_passkey' : 'coffre_passkey';
+const signinPurpose = (step: PendingPasskey['step'], account: Account) => `signin:${step}:${account.provider}:${account.issuer}:${account.subject}`;
+
+export async function pendingPasskey(request: Request, runtime: CoffreRuntime, sourceIp: string | null, page?: Request): Promise<Response> {
+  const { auth } = runtime;
+  const name = passkeyCookie(auth);
+  const pending = unseal<PendingPasskey>(runtime.signinKey, readCookie(request.method === 'GET' ? page ?? request : request, name));
+  const valid = auth.mode === 'signin' && (pending?.step === 'assert' || pending?.step === 'enroll');
+  if (request.method === 'GET') {
+    if (!valid) return jsonResponse({ pending: null });
+    const { account, next, step, challenge } = pending;
+    return jsonResponse({ pending: { step, challenge, next, provider: account.provider, ...challengeOptions(runtime.publicUrl, account.emails[0] ?? account.subject) } } satisfies PendingPasskeyInfo);
+  }
+  if (!isSameOrigin(request, runtime.publicUrl)) return errorResponse(new ApiError('cross_origin', 'complete sign-in from coffre itself'));
+  if (!valid) return errorResponse(new ApiError('bad_request', 'start sign-in again'));
+  const clear = clearCookieHeader(auth, name);
+  try {
+    const { account, step, challenge, replaces } = pending;
+    const raw = await readJson(request, 32 * 1024);
+    const parsed = (step === 'assert' ? touchBody : registrationBody).safeParse(raw);
+    if (!parsed.success) return errorResponse(refusal('touch_failed'));
+    const proof = parsed.data;
+    const submitted = 'touch' in proof ? proof.touch : proof.passkey;
+    if (submitted.challenge !== challenge || !verifyChallengeTag(runtime.challengeKey, challenge, signinPurpose(step, account)).ok) return errorResponse(refusal('touch_failed'));
+    const token = generateToken('browser');
+    const trace = { request: crypto.randomUUID(), ip: sourceIp };
+    const origin = runtime.publicUrl;
+    const signed = await ask<'signin'>(runtime, { ...trace, op: 'signin', account, replaces,
+      session: browserCredential(token, auth.signin.browserSessionHours, describeUserAgent(request.headers.get('user-agent'))),
+      passkey: 'touch' in proof ? { origin, touch: proof.touch } : { origin, add: proof.passkey },
+    }).catch((error: unknown) => { throw error instanceof TypeError ? unsupported() : error; });
+    if ('refused' in signed) return refused('POST /api/auth/passkey', trace.request, signed.refused, signed.refused === 'touch_failed' ? [] : [clear]);
+    const response = jsonResponse({ next: pending.next });
+    response.headers.append('set-cookie', clear);
+    response.headers.append('set-cookie', cookieHeader(auth, sessionCookieName(auth), token, (Date.parse(signed.answer.expiresAt) - Date.now()) / 1000));
+    return response;
+  } catch (error) {
+    return errorResponse(error, { 'set-cookie': clear });
   }
 }
 

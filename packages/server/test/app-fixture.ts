@@ -69,8 +69,8 @@ export type TestApp = {
 /** A test's transport unless it brings its own: it asks no issuer anything. */
 const FETCHES_NOTHING: WorkloadTransport = { json: (url) => Promise.reject(new FetchRefused(url, "this test fetches nothing")) };
 
-export async function openApp({ database, auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })] }), transport, workloads, gates = null, plugins }: { database?: string; auth?: Auth; transport?: WorkloadTransport; workloads?: { noReads?: boolean; useOnly?: boolean }; gates?: Gates | null; plugins?: readonly CoffrePlugin[] } = {}): Promise<TestApp> {
-  const { world, vault } = await openConfiguredVault({ kek: { id: 'app-test', key: Buffer.alloc(32, 9).toString('base64') }, owners: ['root@acme.example'], workloads: workloads ?? null });
+export async function openApp({ database, auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })] }), transport, workloads, passkeys, gates = null, plugins }: { database?: string; auth?: Auth; passkeys?: 'off' | 'required' | 'optional'; transport?: WorkloadTransport; workloads?: { noReads?: boolean; useOnly?: boolean }; gates?: Gates | null; plugins?: readonly CoffrePlugin[] } = {}): Promise<TestApp> {
+  const { world, vault } = await openConfiguredVault({ passkeys, kek: { id: 'app-test', key: Buffer.alloc(32, 9).toString('base64') }, owners: ['root@acme.example'], workloads: workloads ?? null });
   const url = new URL(APP_URL);
   if (database !== undefined) url.pathname = `/${database}`;
   checkDatabaseUrl(url.href);

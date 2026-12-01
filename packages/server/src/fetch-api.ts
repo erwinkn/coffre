@@ -10,7 +10,7 @@ import { BROWSERS_ONLY, machineCredential, unadmitted, unregisteredMe, type Admi
 import { errorResponse, jsonResponse, methodNotAllowed } from './http.ts';
 import type { CoffreRuntime } from './runtime.ts';
 import { dpopToken, provenSession, SessionRefused, sessionStopped, withNonce } from './sessions.ts';
-import { describeSignin } from './signin.ts';
+import { describeSignin, pendingPasskey } from './signin.ts';
 
 /**
  * How a request proves who it is. A cookie is `ambient`: the browser attaches
@@ -52,7 +52,7 @@ export function isSameOrigin(request: Request, publicUrl: string): boolean {
 }
 
 /** How a call learns who its request is: of the vault, or of the page's render it is part of. */
-type AskCaller = (shown: Presented) => Promise<Called>;
+type AskCaller = (shown: Presented, activity: boolean) => Promise<Called>;
 
 /**
  * The API: `/api/*`. The browser reaches it over HTTP, and a page's server
@@ -75,6 +75,10 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
   // for no credential and nothing of the vault. Of the page's own request in its render: whether Access sent an assertion.
   if (new URL(request.url).pathname === '/api/auth') {
     return request.method === 'GET' || request.method === 'HEAD' ? describeSignin(options.page ?? request, runtime, options.sourceIp) : methodNotAllowed(['GET']);
+  }
+  if (new URL(request.url).pathname === '/api/auth/passkey') {
+    if (request.method !== 'GET' && request.method !== 'POST') return methodNotAllowed(['GET', 'POST']);
+    return pendingPasskey(request, runtime, options.sourceIp, options.page);
   }
   let nonce: string | null = null;
   let response: Response;
@@ -111,21 +115,30 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
       shown = presented(credential.token, options.sourceIp);
       crossSite = credential.ambient && !(options.page === undefined ? isSameOrigin(request, runtime.publicUrl) : topLevel(options.page));
     }
-    const ask = options.caller ?? ((from) => callerOf(runtime.vault, from));
+    // A background request embedded by another site cannot keep a confirmation fresh.
+    const initiator = options.page ?? request;
+    const site = initiator.headers.get('sec-fetch-site');
+    const origin = initiator.headers.get('origin');
+    const activity = (site === null || site === 'none' || site === 'same-origin') &&
+      (origin === null || origin === runtime.publicUrl) && (options.page === undefined || topLevel(initiator));
+    const ask: AskCaller = options.caller ?? ((from, active) => callerOf(runtime.vault, from, active));
     // Asked once a request, by the handler that needs it. The promise is this request's alone.
     let asked: Promise<Called> | undefined;
+    const headers = new Headers();
     response = await serveApi(request, {
+      browser: { origin: runtime.publicUrl, challengeKey: runtime.challengeKey, sameOrigin: isSameOrigin(request, runtime.publicUrl), headers },
       db: runtime.db,
       vault: runtime.vault,
       shown,
       // With the log's head, its own call: a head is never shared, nor remembered.
-      caller: (wanted) => (wanted?.head === true ? callerOf(runtime.vault, { ...shown, head: true }) : (asked ??= ask(shown))),
+      caller: (wanted) => (wanted?.head === true ? callerOf(runtime.vault, { ...shown, head: true }, activity) : (asked ??= ask(shown, activity))),
       crossSite,
       auth: runtime.auth,
       plugins: runtime.plugins,
       rotateAfterDays: runtime.rotateAfterDays,
       transport: runtime.transport,
     });
+    for (const cookie of headers.getSetCookie()) response.headers.append('set-cookie', cookie);
   } catch (error) {
     // A session the gate took and the vault then stopped is answered as 0.14.7 answered its workload.
     response = error instanceof SessionRefused ? error.response : errorResponse(nonce === null ? error : sessionStopped(error, options.sourceIp));
@@ -182,6 +195,6 @@ export function tokenClient(token: string, runtime: CoffreRuntime, sourceIp: str
 /** A client whose calls go straight to `fetchApi` with `headers`, asking the vault about their caller once for all of them. */
 function inProcess(url: string, headers: Record<string, string>, runtime: CoffreRuntime, options: { sourceIp: string | null; page?: Request; access?: Admission }): CoffreClient {
   let asked: Promise<Called> | undefined;
-  const caller: AskCaller = (shown) => (asked ??= callerOf(runtime.vault, shown));
+  const caller: AskCaller = (shown, activity) => (asked ??= callerOf(runtime.vault, shown, activity));
   return createClient({ url, headers: () => headers, transport: (request) => fetchApi(request, runtime, { ...options, caller }) });
 }

@@ -485,6 +485,12 @@ async function send(request: Request, to: Target, hint?: Hint, handled: readonly
     fail(`${to.origin} redirected to ${response.headers.get('location') ?? 'elsewhere'}; is that the right address?`);
   }
   if (response.status === 401) fail(refused(to));
+  if (response.status === 403) {
+    const body = await response.clone().json().catch(() => null);
+    if (body?.reason === 'fresh_check_required' || body?.reason === 'add_passkey') {
+      fail(`This change needs a passkey check. Make it in the web app: ${to.origin}`);
+    }
+  }
   if (handled.includes(response.status)) return response;
   const json = isJsonContentType(response.headers.get('content-type'));
   if (!response.ok) {

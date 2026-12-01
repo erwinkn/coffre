@@ -10,7 +10,7 @@
  * its own handling of Cloudflare Access redirects. A request that never
  * reaches the instance throws `Unreachable`, which says why.
  */
-import type { Api, AuthInfo, BindingPlan, DeletionResult, DryRunOutcome, DryRunResult, KeysPlan, RoleImpact, SetResult, TokenPlan } from './api.ts';
+import type { Api, AuthInfo, PendingPasskeyInfo, BindingPlan, DeletionResult, DryRunOutcome, DryRunResult, KeysPlan, RoleImpact, SetResult, TokenPlan } from './api.ts';
 import { Unreachable } from './reach.ts';
 
 export type {
@@ -19,6 +19,7 @@ export type {
   ApprovalView,
   AuditEntryView,
   AuthInfo,
+  PendingPasskeyInfo,
   AuthorizationView,
   BindingPlan,
   BindingView,
@@ -364,6 +365,19 @@ export function createClient(options: ClientOptions) {
       /** What they should hold at each place; the server applies the difference. `null` revokes. */
       set: (member: string, access: RouteInput<'PATCH /access/:member'>) =>
         call('PATCH /access/:member', { member }, access),
+    },
+
+    /** Browser sign-in, session confirmation and passkey management. */
+    passkeys: {
+      pending: () => send('GET', '/auth/passkey', undefined) as Promise<PendingPasskeyInfo>,
+      signin: (input: RouteInput<'POST /passkeys'> | RouteInput<'POST /auth/confirm'>) => send('POST', '/auth/passkey', input) as Promise<{ next: string }>,
+      challenge: (act: 'add' | 'confirm') => call('POST /auth/challenge', {}, { act }),
+      confirm: (touch: RouteInput<'POST /auth/confirm'>['touch']) => call('POST /auth/confirm', {}, { touch }),
+      list: () => call('GET /passkeys', {}),
+      add: (passkey: RouteInput<'POST /passkeys'>['passkey']) => call('POST /passkeys', {}, { passkey }),
+      rename: (id: string, name: string) => call('PATCH /passkeys/:id', { id }, { name }),
+      remove: (id: string) => call('DELETE /passkeys/:id', { id }),
+      reset: (member: string) => call('DELETE /members/:member/passkeys', { member }),
     },
 
     /** Where I am signed in. Only where coffre runs its own sign-in. */

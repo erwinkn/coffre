@@ -33,6 +33,7 @@ import { processGates } from '../src/gate.ts';
 import { aesGcm, credentialProxy, header, hmac, postgres, privateKey, sigv4 } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
 import { FetchRefused, type WorkloadTransport } from '../src/workloads/transport.ts';
+import { passkeyCosts } from './passkey-costs.ts';
 import { openApp, PUBLIC_URL, SESSION } from './app-fixture.ts';
 
 const ISSUER = 'https://sso.acme.example';
@@ -629,7 +630,7 @@ test('each route runs exactly its budget: the vault calls it makes, by name, and
 });
 
 test("every route the API serves has a budget above: an entry named by the route's key, before any `?` or `,`", () => {
-  const priced = new Set(Object.keys(requests).map((name) => name.split(/[?,]/)[0]));
+  const priced = new Set([...Object.keys(passkeyCosts), ...Object.keys(requests).map((name) => name.split(/[?,]/)[0])]);
   // A route not served yet is unserved.ts's own, until an area lists its own under the same key.
   const served = Object.entries(routes).filter(([key, def]) => def !== unservedRoutes[key as keyof typeof unservedRoutes]).map(([key]) => key);
   assert.deepEqual(served.filter((key) => !priced.has(key)), []);

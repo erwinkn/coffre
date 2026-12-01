@@ -557,6 +557,7 @@ export type Api = {
     };
     output: {
       members: {
+        passkeyCount?: number;
         member: string;
         principalType: "service" | "user";
         principalId: string;
@@ -597,6 +598,7 @@ export type Api = {
   "GET /members/:member": {
     input: undefined;
     output: {
+      passkeyCount?: number;
       principalType: "service" | "user";
       principalId: string;
       status: "active" | "removed" | "tampered";
@@ -787,6 +789,7 @@ export type Api = {
         apps: number;
       };
       report: null | {
+        passkeyCount?: number;
         principalType: "service" | "user";
         principalId: string;
         status: "active" | "removed" | "tampered";
@@ -983,6 +986,11 @@ export type Api = {
         environment: string;
         permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
       }[];
+      passkeys: null | {
+        policy: "off" | "optional" | "required";
+        enrolled: boolean;
+        confirmedAt: string | null;
+      };
     };
   };
   "GET /projects": {
@@ -1174,6 +1182,7 @@ export type Api = {
         expiresAt: string;
         lastUsedAt: string | null;
         lastUsedIp: string | null;
+        confirmedAt: string | null;
         current: boolean;
       }[];
       more: boolean;
@@ -1907,6 +1916,88 @@ export type Api = {
       }[];
     };
   };
+  "POST /auth/challenge": {
+    input: {
+      act: "add" | "confirm";
+    };
+    output: {
+      rpId: string;
+      origin: string;
+      userName: string;
+      challenge: string;
+    };
+  };
+  "POST /auth/confirm": {
+    input: {
+      touch: {
+        origin: string;
+        challenge: string;
+        credential: string;
+        clientData: string;
+        authenticatorData: string;
+        signature: string;
+      };
+    };
+    output: {
+      confirmedAt: string;
+    };
+  };
+  "GET /passkeys": {
+    input: undefined;
+    output: {
+      passkeys: {
+        id: string;
+        name: string;
+        algorithm: number;
+        createdAt: string;
+        lastTouchedAt: string | null;
+      }[];
+      resetNotice: null | {
+        by: string;
+        at: string;
+      };
+    };
+  };
+  "POST /passkeys": {
+    input: {
+      passkey: {
+        origin: string;
+        challenge: string;
+        credential: string;
+        clientData: string;
+        authenticatorData: string;
+        publicKey: string;
+        algorithm: -257 | -7 | -8;
+        name: string;
+      };
+    };
+    output: {
+      id: string;
+      name: string;
+      createdAt: string;
+    };
+  };
+  "PATCH /passkeys/:id": {
+    input: {
+      name: string;
+    };
+    output: {
+      id: string;
+      name: string;
+    };
+  };
+  "DELETE /passkeys/:id": {
+    input: undefined;
+    output: {
+      remaining: number;
+    };
+  };
+  "DELETE /members/:member/passkeys": {
+    input: undefined;
+    output: {
+      remaining: number;
+    };
+  };
 };
 
 export type AccessValue = string | null | {
@@ -2007,6 +2098,18 @@ export type AuthInfo = {
   };
   access: null | {
     assertion: boolean;
+  };
+};
+
+export type PendingPasskeyInfo = {
+  pending: null | {
+    challenge: string;
+    next: string;
+    step: "assert" | "enroll";
+    rpId: string;
+    origin: string;
+    userName: string;
+    provider: string;
   };
 };
 
@@ -2316,9 +2419,15 @@ export type Me = {
     environment: string;
     permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
   }[];
+  passkeys: null | {
+    policy: "off" | "optional" | "required";
+    enrolled: boolean;
+    confirmedAt: string | null;
+  };
 };
 
 export type Member = {
+  passkeyCount?: number;
   member: string;
   principalType: "service" | "user";
   principalId: string;
@@ -2388,6 +2497,7 @@ export type MissingKey = {
 };
 
 export type OffboardingReport = {
+  passkeyCount?: number;
   principalType: "service" | "user";
   principalId: string;
   status: "active" | "removed" | "tampered";
@@ -2669,6 +2779,7 @@ export type SessionRow = {
   expiresAt: string;
   lastUsedAt: string | null;
   lastUsedIp: string | null;
+  confirmedAt: string | null;
   current: boolean;
 };
 

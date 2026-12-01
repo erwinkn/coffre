@@ -63,6 +63,7 @@ export const meRoutes = {
       return {
         principal: { type: person ? 'user' : 'service', id: who.principal.slice(who.principal.indexOf(':') + 1) },
         // Anyone else is refused before here: the vault has one answer for a credential that does not stand.
+        passkeys: who.passkeys ?? null,
         registered: true,
         tampered: false,
         instanceRole: who.holds.role,

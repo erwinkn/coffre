@@ -610,7 +610,7 @@ test("a member's report: the keys whose current value they read or wrote, a rest
   const { exposed, ...rest } = adas;
   assert.ok(exposed.every((key) => !Number.isNaN(Date.parse(key.at))));
   assert.deepEqual(rest, {
-    principalType: 'user', principalId: 'ada@acme.example', status: 'active', instanceRole: 'member', scope: { projects: 'all', environments: 'all' }, declared: false,
+    principalType: 'user', principalId: 'ada@acme.example', passkeyCount: 0, status: 'active', instanceRole: 'member', scope: { projects: 'all', environments: 'all' }, declared: false,
     removedAt: null, removedBy: null, live: { grants: 2, sessions: 1, tokens: 0, identities: 0, apps: 0 }, rotated: 0,
     issuedTokens: [], apps: [], personalTokens: [], references: [], totals: { issuedTokens: 0, personalTokens: 0, references: 0 }, personal: [{ project: 'market', of: 'prod', slug: 'prod-ada' }],
   });
