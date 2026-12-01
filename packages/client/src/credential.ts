@@ -58,6 +58,11 @@ export type ProxiedCredential = {
 
 type Env = Record<string, string | undefined>;
 
+async function credentialAnswer(answer: Response) {
+  const json = answer.json();
+  return (await (answer.ok ? json : json.catch(() => null))) ?? {};
+}
+
 /** The credential `name`, as `coffre run` gave the app it; `env` and `fetcher` for tests and odd runtimes. */
 export function credential(
   name: string,
@@ -82,7 +87,7 @@ export function credential(
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
       body: JSON.stringify(asked),
     });
-    return { answer, body: ((await answer.json().catch(() => null)) ?? {}) as { url?: string; expiresAt?: string; signature?: string; valid?: boolean; iv?: string; ciphertext?: string; tag?: string; plaintext?: string | null; message?: string } };
+    return { answer, body: (await credentialAnswer(answer)) as { url?: string; expiresAt?: string; signature?: string; valid?: boolean; iv?: string; ciphertext?: string; tag?: string; plaintext?: string | null; message?: string } };
   };
   /** A message past what JSON takes, signed raw: its bytes as the body, with the SHA-256 that `coffre serve` streams it by, and coffre checks. */
   const raw = async (bytes: Uint8Array) => {
@@ -92,7 +97,7 @@ export function credential(
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), 'content-digest': `sha-256=:${btoa(String.fromCharCode(...digest))}:` },
       body: bytes as Uint8Array<ArrayBuffer>,
     });
-    return { answer, body: ((await answer.json().catch(() => null)) ?? {}) as { signature?: string; message?: string } };
+    return { answer, body: (await credentialAnswer(answer)) as { signature?: string; message?: string } };
   };
   return {
     url,

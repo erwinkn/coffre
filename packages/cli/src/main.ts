@@ -247,7 +247,7 @@ function fetching(instance?: string, serving?: () => boolean): typeof fetch {
     const response = await sent(input, { ...init, redirect: 'manual' });
     const url = new URL(input instanceof Request ? input.url : input);
     // Instance-only callers include the person's plan. Workloads use _place for plans and relay every other /use/ path.
-    const own = instance === undefined || (url.origin === instance && (!url.pathname.startsWith('/use/') || url.pathname.startsWith('/use/_place/')));
+    const own = instance === undefined || (url.origin === instance && (url.pathname === '/use/' || !url.pathname.startsWith('/use/') || url.pathname.startsWith('/use/_place/')));
     if (own && (await accessAnswered(response))) {
       if (serving?.() !== true) fail(browsersOnly(url.origin));
       if (!warned) stderr(browsersOnly(url.origin));

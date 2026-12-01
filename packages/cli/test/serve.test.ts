@@ -354,10 +354,12 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
 
   // Access in front of coffre after the sidecar signed in: the read it answered gets a 502, the sidecar says why once, and
   // stays up for the requests it can still carry.
-  const later = await fakeCoffre({ access: (path) => path === '/use/_place/market/prod' });
+  const later = await fakeCoffre({ access: (path) => path === '/use/' || path === '/use/_place/market/prod' });
   t.after(() => later.close());
   const sidecar = cli(t, ['serve', '--url', later.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
   const [, at] = await said(sidecar, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  assert.equal((await fetch(`${at}/use/`, { redirect: 'manual' })).status, 302);
+  await said(sidecar, /is behind Cloudflare Access/);
   for (let i = 0; i < 2; i++) {
     const read = await fetch(`${at}/read/TWILIO_SID`);
     assert.deepEqual([read.status, (await read.json()).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);

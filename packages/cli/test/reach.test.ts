@@ -16,7 +16,7 @@ const ORIGIN = 'https://secrets.acme.example';
 const WHY = "getaddrinfo ENOTFOUND secrets.acme.example; the name does not resolve here: check the address, or flush this machine's DNS cache";
 
 /** The CLI, in a home of its own, signed in to ORIGIN as a person or not at all, its fetch failing as Node's does for a name that does not resolve. */
-async function cli(t: test.TestContext, args: string[], signedIn = true, failure = 'fetch failed') {
+async function cli(t: test.TestContext, args: string[], signedIn = true, failure = 'fetch failed', code = 'ENOTFOUND') {
   const home = mkdtempSync(join(tmpdir(), 'coffre-reach-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   if (signedIn) {
@@ -28,7 +28,7 @@ async function cli(t: test.TestContext, args: string[], signedIn = true, failure
   writeFileSync(
     stub,
     `globalThis.fetch = async () => {
-  const cause = Object.assign(new Error('getaddrinfo ENOTFOUND secrets.acme.example'), { code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: 'secrets.acme.example' });
+  const cause = Object.assign(new Error('getaddrinfo ENOTFOUND secrets.acme.example'), { code: ${JSON.stringify(code)}, syscall: 'getaddrinfo', hostname: 'secrets.acme.example' });
   throw new TypeError(${JSON.stringify(failure)}, { cause });
 };\n`,
   );
@@ -54,10 +54,12 @@ test('a command, through the API, says why it could not reach the instance', asy
 });
 
 test('a reveal does not retry an unrelated TypeError with a cause', async (t) => {
-  const { status, stderr } = await cli(t, ['--verbose', 'get', 'market/dev/KEY'], true, 'invalid request');
-  assert.equal(status, 1);
-  assert.match(stderr, /POST \/api\/reveals/);
-  assert.doesNotMatch(stderr, /asking again/);
+  for (const [message, code] of [['invalid request', 'ENOTFOUND'], ['fetch failed', 'ERR_INVALID_URL']] as const) {
+    const { status, stderr } = await cli(t, ['--verbose', 'get', 'market/dev/KEY'], true, message, code);
+    assert.equal(status, 1);
+    assert.match(stderr, /POST \/api\/reveals/);
+    assert.doesNotMatch(stderr, /asking again/);
+  }
 });
 
 test('logout says why it could not end the session, and that nothing changed', async (t) => {

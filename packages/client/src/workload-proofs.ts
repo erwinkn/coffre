@@ -44,7 +44,7 @@ export interface Proof {
   readonly name: string;
   /** An enrollment session's expiry is its liveness: it renews every 30 seconds, and can never re-prove past its code's end. */
   readonly kind: 'oidc' | 'aws' | 'enrollment';
-  /** The proof always supplies the same token, so a replay refusal is final. */
+  /** Set true when the proof always supplies the same token. Otherwise re-proof retries after replay so the provider can supply a fresh token. */
   readonly singleUse?: boolean;
   /** A fresh proof, for this key at this instance. */
   prove(context: ProofContext): Promise<PlatformProof>;

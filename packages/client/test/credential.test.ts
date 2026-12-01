@@ -22,3 +22,9 @@ test('a gateway error retains its HTTP status for both JSON and raw signing requ
   await assert.rejects(files.sign('small'), /coffre signed nothing: 502/);
   await assert.rejects(files.sign(new Uint8Array(JSON_MESSAGE_BYTES + 1)), /coffre signed nothing: 502/);
 });
+
+test('a successful HTTP status preserves a JSON body error', async () => {
+  const files = credential('files', env, async () => new Response('invalid JSON'));
+  await assert.rejects(files.sign('small'), SyntaxError);
+  await assert.rejects(files.sign(new Uint8Array(JSON_MESSAGE_BYTES + 1)), SyntaxError);
+});
