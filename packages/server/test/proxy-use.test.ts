@@ -121,6 +121,7 @@ beforeEach(async () => {
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
   asked.length = 0;
+  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
 });
 
 /** What a request cost: the vault's calls, the app's statements and the gates asked. */

@@ -65,7 +65,7 @@ export function resolveConfig(config: CoffreConfig): ResolvedConfig {
     auth: config.auth.resolve(publicUrl),
     auditChainKey,
     rotateAfterDays,
-    plugins: checkPlugins(legacy || !Array.isArray(plugins) ? plugins : [...plugins, proxyRoutes(config.proxy ?? {})]),
+    plugins: checkPlugins(!Array.isArray(plugins) ? plugins : legacy ? [...plugins] : [...plugins, proxyRoutes(config.proxy ?? {})]),
   };
 }
 

@@ -108,7 +108,7 @@ async function asToken(method: string, path: string, body?: string): Promise<Ans
 /** Each route's parameters, named as the sweep fills them: places deploy reads, deploy itself, and IDs nothing has. */
 const NOTHING = randomUUID();
 const PARAMS: Record<string, string> = {
-  project: 'market', environment: 'prod', key: STRIPE, folder: 'shared', member: DEPLOY, id: NOTHING, code: 'BCDF-GHJK',
+  name: 'new-route', project: 'market', environment: 'prod', key: STRIPE, folder: 'shared', member: DEPLOY, id: NOTHING, code: 'BCDF-GHJK',
   role: 'viewer', target: encodeURIComponent(`service:${DEPLOY.slice('token:'.length)}`), enrollment: NOTHING,
 };
 /**
@@ -118,6 +118,7 @@ const PARAMS: Record<string, string> = {
  */
 const PERSON_ONLY = [
   'GET /sessions', 'GET /identities', 'GET /device-logins/:code', 'POST /device-logins/:code',
+  'GET /proxy', 'PUT /proxy/:name', 'DELETE /proxy/:name',
   'GET /oauth/authorizations', 'POST /oauth/authorizations', 'POST /handles', 'POST /members/:member/tokens',
 ];
 
@@ -127,6 +128,8 @@ const BODIES: Record<string, unknown> = {
   'PATCH /access/:member': { 'market/prod': 'viewer' },
   'PUT /roles/:role': ROLE,
   'PUT /instance-roles/:role': ROLE,
+  'PUT /proxy/:name': { digest: '0'.repeat(64), definition: { name: 'new-route', kind: 'tunnel', key: 'DATABASE_URL' } },
+  'DELETE /proxy/:name': { digest: '0'.repeat(64) },
   'PUT /settings': { serviceAccounts: {} },
   'PATCH /projects/:project/:environment': { protected: true },
   'POST /device-logins/:code': { approve: true },
@@ -149,7 +152,7 @@ test("a session reaches every route of the API as its service's own token does, 
   for (const name of served) {
     const [method, pattern] = name.split(' ') as [string, string];
     const path = `/api${pattern.replace(/:([a-z]+)/g, (_, param: string) => PARAMS[param] ?? assert.fail(`no value for :${param} in ${name}`))}`;
-    const body = method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(BODIES[name] ?? {});
+    const body = method === 'GET' || (method === 'DELETE' && !(name in BODIES)) ? undefined : JSON.stringify(BODIES[name] ?? {});
     const [held, issued] = [await asSession(method, `${PUBLIC_URL}${path}`, body === undefined ? {} : { body }), await asToken(method, path, body)];
     answers.set(name, held);
     const shown = (answer: Answer) => `${answer.status} ${answer.body.error ?? ''} ${answer.body.reason ?? ''}`;

@@ -10,6 +10,7 @@ import { hashToken, type BindingPolicy, type Constraints, type GateCount } from 
 import type { Bound, Peeked, Presented, Upstream, Used as VaultUsed } from '@coffre/core/vault';
 import { isUnreachable } from '@coffre/db/dialect';
 
+import { storedProxyRoutes, proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { ApiError, refusal, toErrorBody } from './api/errors.ts';
 import { stopOf } from './api/routes/secrets.ts';
 import { routedBinding, routedCredential, type RoutedCredential } from './db/queries/sessions.ts';
@@ -59,6 +60,7 @@ export type Connect = (host: string, port: number, signal?: AbortSignal) => Prom
 
 /** What a plugin's route answers with: where coffre is, the values a request's credential may use, and the API as a token's holder. */
 export type PluginContext = {
+  [proxyReader]?: { scope: readonly CoffrePlugin[]; read(): Promise<ProxyRow[]>; track(work: Promise<unknown>): void };
   publicUrl: string;
   /**
    * The request came over a Cloudflare service binding, from another
@@ -108,7 +110,7 @@ export type PluginContext = {
    * whether the read found their personal config (`personal`). A
    * `CoffreError` for a refusal of the whole place.
    */
-  held(caller: string, path: string): Promise<Pick<Peeked, 'personal' | 'items'>>;
+  held(caller: string, path: string): Promise<Pick<Peeked, 'personal' | 'items' | 'routes'>>;
   /**
    * Values handed back to the caller's own app (purpose `expose`): the keys
    * named, or every key with `null`. One call to the vault, which logs what
@@ -126,7 +128,7 @@ export type PluginContext = {
    * workload's asks without a new proof or its gate. False for any refusal,
    * of the place or of a key.
    */
-  stands(caller: string | WorkloadUse, asked: { path: string; keys: readonly string[]; upstream: string }): Promise<boolean>;
+  stands(caller: string | WorkloadUse, asked: { path: string; keys: readonly string[]; upstream: string; route?: string }): Promise<boolean>;
   /**
    * The environments a handle was made for, by path as they are named now
    * (`market/dev@me`), or null where one was deleted, and when it ends: the
@@ -186,7 +188,7 @@ export class WorkloadRefused extends CoffreError {
 }
 
 /** What a plugin opens values for (`PluginContext.use`): the keys by name, why, and what they are used for and where they go, which the log says (`Upstream`). */
-export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; upstream: Upstream };
+export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream };
 
 /**
  * Values a plugin opened, by key; those that are plain, no secret, which an
@@ -204,7 +206,7 @@ export type Used = {
 };
 
 /** What `expose` hands back: by key, the values given and those that opened plain, and why the others are not given. */
-export type Exposed = { values: Record<string, string>; plain: string[]; refused: Record<string, string>; environment: { path: string; personal: boolean } };
+export type Exposed = { routes?: string; values: Record<string, string>; plain: string[]; refused: Record<string, string>; environment: { path: string; personal: boolean } };
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const PREFIX = /^(\/[a-z0-9][a-z0-9._-]*)+$/;
@@ -393,6 +395,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
   });
   return {
+    [proxyReader]: { scope: runtime.plugins, read: () => storedProxyRoutes(runtime.db), track },
     publicUrl: runtime.publicUrl,
     bound: bound !== null,
     api: (token) => {
@@ -452,9 +455,10 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     },
     use: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, upstream: asked.upstream });
+      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream });
       const word = wording(caller);
       if ('refused' in answer) throw word(refusal(answer.refused, asked.path));
+      if (asked.route !== undefined && asked.route !== answer.route) throw word(refusal('route_changed'));
       return usedOf(answer, asked, place.mine, word);
     },
     held: async (caller, path) => {
@@ -462,13 +466,13 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       // Read now: a plan right after `coffre run` wrote the values it generated must see them (`UseInput.fresh`).
       const answer = await runtime.vault.peek({ ...shown, ...place, keys: null, purpose: 'use', upstream: null, fresh: true });
       if ('refused' in answer) throw wording(caller)(refusal(answer.refused, path));
-      return { personal: answer.personal, items: answer.items };
+      return { personal: answer.personal, items: answer.items, routes: answer.routes };
     },
     expose: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
       const answer = await runtime.vault.use({ ...shown, ...place, keys: asked.keys === null ? null : [...asked.keys], purpose: 'expose', upstream: null, fresh: true });
       if ('refused' in answer) throw wording(caller)(refusal(answer.refused, asked.path));
-      const exposed: Exposed = { values: Object.create(null), plain: [], refused: Object.create(null), environment: { path: asked.path.replace(/@me$/, ''), personal: place.mine } };
+      const exposed: Exposed = { routes: answer.routes, values: Object.create(null), plain: [], refused: Object.create(null), environment: { path: asked.path.replace(/@me$/, ''), personal: place.mine } };
       for (const item of answer.values) {
         if ('refused' in item) exposed.refused[item.key] = item.refused;
         else {
@@ -481,7 +485,8 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     stands: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
       // Read now: a check that answers from the vault's memory could miss a revocation made within it (`UseInput.fresh`).
-      const answer = await runtime.vault.peek({ ...shown, ...place, keys: [...asked.keys], purpose: 'use', upstream: { credential: asked.upstream }, fresh: true });
+      const answer = await runtime.vault.peek({ ...shown, ...place, keys: [...asked.keys], purpose: 'use', upstream: { credential: asked.upstream }, route: asked.route, fresh: true });
+      if ('refused' in answer && answer.refused === 'route_changed') throw thrown(refusal(answer.refused));
       return !('refused' in answer) && asked.keys.every((key) => answer.items.some((item) => item.key === key && !('refused' in item)));
     },
   };

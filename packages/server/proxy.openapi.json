@@ -1,0 +1,822 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Coffre proxy routes",
+    "version": "1"
+  },
+  "components": {
+    "schemas": {
+      "Definition": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "credential"
+              },
+              "name": {
+                "type": "string"
+              },
+              "upstream": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": "string"
+                    }
+                  }
+                ]
+              },
+              "inject": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "header"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "template": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "template"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "form",
+                          "json",
+                          "query"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "template": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "template"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "path"
+                      },
+                      "template": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "template"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "basic"
+                      },
+                      "user": {
+                        "type": "string"
+                      },
+                      "password": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "user",
+                      "password"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "sigv4"
+                      },
+                      "accessKeyId": {
+                        "type": "string"
+                      },
+                      "secretAccessKey": {
+                        "type": "string"
+                      },
+                      "sessionToken": {
+                        "type": "string"
+                      },
+                      "region": {
+                        "type": "string"
+                      },
+                      "service": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "accessKeyId",
+                      "secretAccessKey",
+                      "region",
+                      "service"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "placeholder": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "jwt"
+                      },
+                      "claims": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "claims"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "prefix"
+                      },
+                      "prefix": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "prefix"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              },
+              "methods": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "verdict": {
+                      "type": "string",
+                      "enum": [
+                        "allow",
+                        "deny"
+                      ]
+                    },
+                    "methods": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "*"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "verdict",
+                    "methods",
+                    "path"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "limit": {
+                "type": "object",
+                "properties": {
+                  "perMinute": {
+                    "type": "number"
+                  },
+                  "perDay": {
+                    "type": "number"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "upstream",
+              "inject"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "tunnel"
+              },
+              "name": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "signer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "signer": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "hmac"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "limit": {
+                        "type": "object",
+                        "properties": {
+                          "perMinute": {
+                            "type": "number"
+                          },
+                          "perDay": {
+                            "type": "number"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "encoding": {
+                        "type": "string",
+                        "enum": [
+                          "hex",
+                          "base64",
+                          "base64url"
+                        ]
+                      },
+                      "keyEncoding": {
+                        "type": "string",
+                        "enum": [
+                          "hex",
+                          "base64",
+                          "base64url"
+                        ]
+                      },
+                      "prefix": {
+                        "type": "string"
+                      },
+                      "maxBytes": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "key",
+                      "encoding"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "private-key"
+                      },
+                      "key": {
+                        "type": "string"
+                      },
+                      "limit": {
+                        "type": "object",
+                        "properties": {
+                          "perMinute": {
+                            "type": "number"
+                          },
+                          "perDay": {
+                            "type": "number"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "key"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "signer"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "verifier"
+              },
+              "name": {
+                "type": "string"
+              },
+              "verifier": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "hmac"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "object",
+                    "properties": {
+                      "perMinute": {
+                        "type": "number"
+                      },
+                      "perDay": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "encoding": {
+                    "type": "string",
+                    "enum": [
+                      "hex",
+                      "base64",
+                      "base64url"
+                    ]
+                  },
+                  "keyEncoding": {
+                    "type": "string",
+                    "enum": [
+                      "hex",
+                      "base64",
+                      "base64url"
+                    ]
+                  },
+                  "prefix": {
+                    "type": "string"
+                  },
+                  "maxBytes": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "key",
+                  "encoding"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "verifier"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "cipher"
+              },
+              "name": {
+                "type": "string"
+              },
+              "cipher": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "aes-gcm"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "object",
+                    "properties": {
+                      "perMinute": {
+                        "type": "number"
+                      },
+                      "perDay": {
+                        "type": "number"
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "keyEncoding": {
+                    "type": "string",
+                    "enum": [
+                      "hex",
+                      "base64",
+                      "base64url"
+                    ]
+                  },
+                  "maxBytes": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "key",
+                  "keyEncoding"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "cipher"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-coffre_session"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    },
+    {
+      "session": []
+    }
+  ],
+  "paths": {
+    "/api/proxy": {
+      "get": {
+        "operationId": "listProxyRoutes",
+        "description": "Requires an instance Owner on a browser or CLI session.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "digest",
+                    "routes"
+                  ],
+                  "properties": {
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "routes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "kind",
+                          "source",
+                          "definition",
+                          "digest",
+                          "savedBy",
+                          "savedAt"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                          },
+                          "kind": {
+                            "enum": [
+                              "credential",
+                              "tunnel",
+                              "signer",
+                              "verifier",
+                              "cipher"
+                            ]
+                          },
+                          "source": {
+                            "enum": [
+                              "code",
+                              "database"
+                            ]
+                          },
+                          "definition": {
+                            "$ref": "#/components/schemas/Definition"
+                          },
+                          "digest": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^[0-9a-f]{64}$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "savedBy": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "savedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Owner session required"
+          }
+        }
+      }
+    },
+    "/api/proxy/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "saveProxyRoute",
+        "description": "Requires an instance Owner on a browser or CLI session.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "digest",
+                  "definition"
+                ],
+                "properties": {
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "definition": {
+                    "$ref": "#/components/schemas/Definition"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "savedAt",
+                    "digest",
+                    "routeDigest"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                    },
+                    "savedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "routeDigest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Owner session required"
+          },
+          "409": {
+            "description": "Stale digest or conflicting route"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteProxyRoute",
+        "description": "Requires an instance Owner on a browser or CLI session.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "digest"
+                ],
+                "properties": {
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "savedAt",
+                    "digest"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                    },
+                    "savedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Owner session required"
+          },
+          "404": {
+            "description": "Unknown route"
+          },
+          "409": {
+            "description": "Stale digest or conflicting route"
+          }
+        }
+      }
+    }
+  }
+}

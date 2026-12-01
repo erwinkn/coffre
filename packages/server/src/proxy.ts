@@ -53,7 +53,7 @@
  * verification or a cipher's work is one `use`, naming the signer, verifier,
  * cipher or credential as its upstream.
  */
-import { parseDefinition, type Definition } from './plugins/definition.ts';
+import { keyReference, parseDefinition, type Definition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
@@ -62,8 +62,9 @@ import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY,
 import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
 import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
-import type { Upstream } from '@coffre/core/vault';
+import { proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
 
+import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type WorkloadAt, type WorkloadUse } from './plugins.ts';
 import { hmacParts, hmacSign, hmacVerify, keyBytes, type Encoding } from './plugins/hmac.ts';
@@ -575,8 +576,11 @@ export function definitionOf(input: unknown, options: Pick<ProxyOptions, 'insecu
   const limit = codeOnly?.limit ? { limit: codeOnly.limit } : {};
   switch (definition.kind) {
     case 'credential': {
-      if (!codeOnly && definition.inject.kind === 'basic' && !/^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/.test(definition.inject.password)) {
-        throw new Error('a stored Basic password must be a {KEY} placeholder');
+      const { inject } = definition;
+      if (!codeOnly) {
+        if (inject.kind === 'basic' && !keyReference.test(inject.password)) throw new Error('a stored Basic password must be a {KEY} placeholder');
+        if (inject.kind === 'sigv4' && !keyReference.test(inject.secretAccessKey)) throw new Error('a stored SigV4 secretAccessKey must be a {KEY} placeholder');
+        if (inject.kind === 'sigv4' && inject.sessionToken !== undefined && !keyReference.test(inject.sessionToken)) throw new Error('a stored SigV4 sessionToken must be a {KEY} placeholder');
       }
       const credential: Credential = { ...definition, ...limit };
       if (codeOnly && 'egress' in codeOnly) credential.egress = codeOnly.egress;
@@ -633,7 +637,7 @@ function codeDefinitions(options: ProxyOptions): Compiled[] {
   return definitions;
 }
 
-export function proxyOf(definitions: readonly Compiled[]) {
+function collecting() {
   const credentials = new Map<string, Resolved>();
   const tunnels = new Map<string, Tunnel>();
   const signers = new Map<string, Signer>();
@@ -641,18 +645,18 @@ export function proxyOf(definitions: readonly Compiled[]) {
   const ciphers = new Map<string, Cipher>();
   const names = new Map<string, string>();
   const placeholders = new Map<string, { name: string; shape?: string }>();
-  for (const entry of definitions) {
+  function add(entry: Compiled) {
     const { name } = entry.definition;
     const previous = names.get(name);
     if (previous !== undefined) throw new Error(`credentialProxy: ${name} names a ${previous} and a ${entry.kind}`);
-    names.set(name, entry.kind);
     const keys = entry.kind === 'credential' ? entry.value.keys : entry.kind === 'tunnel' ? [] : [entry.value.key];
     const shape = entry.kind === 'credential' ? JSON.stringify(entry.value.placeholder) : undefined;
     for (const key of keys) {
       const other = placeholders.get(key);
       if (other && other.shape !== shape) throw new Error(`credentialProxy: ${other.name} and ${name} read ${key} with different placeholders, and the app holds one value for it`);
-      placeholders.set(key, { name, shape });
     }
+    names.set(name, entry.kind);
+    for (const key of keys) placeholders.set(key, { name, shape });
     switch (entry.kind) {
       case 'credential': credentials.set(name, entry.value); break;
       case 'tunnel': tunnels.set(name, entry.value); break;
@@ -661,12 +665,53 @@ export function proxyOf(definitions: readonly Compiled[]) {
       case 'cipher': ciphers.set(name, entry.value); break;
     }
   }
-  const messageBytes = Math.min(Math.max(...[...signers.values(), ...verifiers.values(), ...ciphers.values()].map(longest), MESSAGE_BYTES), MAX_MESSAGE_BYTES);
-  return { credentials, tunnels, signers, verifiers, ciphers, messageBytes };
+  function maps() {
+    const messageBytes = Math.min(Math.max(...[...signers.values(), ...verifiers.values(), ...ciphers.values()].map(longest), MESSAGE_BYTES), MAX_MESSAGE_BYTES);
+    return { credentials, tunnels, signers, verifiers, ciphers, messageBytes };
+  }
+  return { add, maps };
+}
+
+export function proxyOf(definitions: readonly Compiled[]) {
+  const set = collecting();
+  definitions.forEach(set.add);
+  return set.maps();
 }
 
 // Shared across copies of the package (a deployment may bundle a plugin separately).
 const proxyPlugin = Symbol.for('@coffre/server/credential-proxy');
+type ProxyConfig = {
+  code: readonly Compiled[];
+  compile(input: unknown): Compiled;
+  invalidate(scope: readonly CoffrePlugin[]): void;
+};
+
+export function proxyConfig(plugins: readonly CoffrePlugin[]): ProxyConfig {
+  const plugin = plugins.find(isCredentialProxy);
+  if (!plugin) throw new Error('the deployment has no credential proxy');
+  return (plugin as CoffrePlugin & { [proxyPlugin]: ProxyConfig })[proxyPlugin];
+}
+
+export function mergeProxyRows(config: ProxyConfig, rows: readonly ProxyRow[]) {
+  const set = collecting();
+  config.code.forEach(set.add);
+  const entries = [...config.code];
+  const stored = new Map<string, ProxyRow>();
+  for (const row of rows) {
+    try {
+      if (createHash('sha256').update(row.definition).digest('hex') !== row.digest) throw new Error('digest mismatch');
+      const entry = config.compile(JSON.parse(row.definition));
+      if (entry.definition.name !== row.name) throw new Error('name mismatch');
+      set.add(entry);
+      entries.push(entry);
+      stored.set(row.name, row);
+    } catch {
+      console.warn('skipping invalid or conflicting stored proxy route', row.name);
+    }
+  }
+  return { entries, stored, maps: set.maps() };
+}
+
 export function isCredentialProxy(plugin: CoffrePlugin): boolean {
   return Object.hasOwn(plugin, proxyPlugin);
 }
@@ -677,7 +722,8 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
 
 /** Construct routes from the deployment and an optional snapshot of stored definitions. */
 export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []): CoffrePlugin {
-  const maps = proxyOf([...codeDefinitions(options), ...rows.map((row) => definitionOf(row, options))]);
+  const code = [...codeDefinitions(options), ...rows.map((row) => definitionOf(row, options))];
+  const maps = proxyOf(code);
   if (options.expose !== undefined) {
     throw new Error("credentialProxy: expose is gone in 0.10, as each key says who sees it: a person's app holds as they are the values they may read. Remove expose, and mark sensitive the keys no person may read (coffre mark <env> sensitive)");
   }
@@ -688,6 +734,52 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
   const cacheMs = (options.cacheSeconds ?? 60) * 1000;
   if (!Number.isFinite(cacheMs) || cacheMs < 0 || cacheMs > 3_600_000) throw new Error('credentialProxy: cacheSeconds is between 0 and 3600');
   const proxy: Proxy = { ...maps, insecure: options.insecureUpstreams === true, generate, recheckMs, groups: new Map() };
+  type Snapshot = { at: number; proxy: Proxy; stored: Map<string, ProxyRow>; digest: string };
+  const snapshots = new WeakMap<readonly CoffrePlugin[], { value?: Snapshot; refreshAt: number }>();
+  const config: ProxyConfig = { code, compile: (row) => definitionOf(row, options), invalidate: (scope) => snapshots.delete(scope) };
+  async function current(coffre: PluginContext) {
+    const reader = coffre[proxyReader];
+    if (!reader) return { proxy, coffre };
+    const { scope } = reader;
+    let cache = snapshots.get(scope);
+    if (!cache) snapshots.set(scope, cache = { refreshAt: 0 });
+    const cached = cache.value;
+    const slot = cache;
+    const read = async () => {
+      const rows = await reader.read();
+      const { maps, stored } = mergeProxyRows(config, rows);
+      const next = { at: Date.now(), proxy: { ...proxy, ...maps, stored }, stored, digest: proxyRoutesDigest(rows) };
+      // An invalidation detaches this slot. A slower concurrent read cannot overwrite its successor.
+      if (slot.value === cached) slot.value = next;
+      return next;
+    };
+    const now = Date.now();
+    if (cached && now - Math.max(cached.at, slot.refreshAt) >= 5000) {
+      slot.refreshAt = now;
+      reader.track(read().catch(() => { console.warn('proxy route refresh failed'); }));
+    }
+    const snapshot = cached ?? await read();
+    function confirm(routes: string | undefined) {
+      if (routes !== snapshot.digest) {
+        config.invalidate(scope);
+        throw new CoffreError(503, 'unavailable', 'the proxy routes changed; retry the request', 'route_changed');
+      }
+    }
+    async function checked<T>(answer: Promise<T>) {
+      try { return await answer; } catch (error) {
+        if (error instanceof CoffreError && error.reason === 'route_changed') config.invalidate(scope);
+        throw error;
+      }
+    }
+    const confirmed: PluginContext = {
+      ...coffre,
+      use: (caller, ask) => checked(coffre.use(caller, { ...ask, route: snapshot.stored.get(ask.upstream.credential)?.digest })),
+      stands: (caller, ask) => checked(coffre.stands(caller, { ...ask, route: snapshot.stored.get(ask.upstream)?.digest })),
+      held: async (caller, path) => { const held = await checked(coffre.held(caller, path)); confirm(held.routes); return held; },
+      expose: async (caller, ask) => { const exposed = await checked(coffre.expose(caller, ask)); confirm(exposed.routes); return exposed; },
+    };
+    return { proxy: snapshot.proxy, coffre: confirmed };
+  }
   const plugin: CoffrePlugin = {
     name: 'credential-proxy',
     reservedProjectSlugs: new Set(maps.credentials.keys()),
@@ -695,7 +787,8 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       prefix: ['/use', '/compute'],
       fetch: async (request, coffre) => {
         try {
-          return await serve(request, coffre, proxy);
+          const snapshot = await current(coffre);
+          return await serve(request, snapshot.coffre, snapshot.proxy);
         } catch (error) {
           if (error instanceof CoffreError) return relayed(error);
           throw error;
@@ -703,7 +796,8 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       },
       socket: async (request, coffre) => {
         try {
-          return await open(request, coffre, proxy);
+          const snapshot = await current(coffre);
+          return await open(request, snapshot.coffre, snapshot.proxy);
         } catch (error) {
           if (error instanceof CoffreError) return relayed(error);
           throw error;
@@ -711,10 +805,11 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       },
     },
   };
-  return Object.assign(plugin, { [proxyPlugin]: true });
+  return Object.assign(plugin, { [proxyPlugin]: config });
 }
 
 type Proxy = ReturnType<typeof proxyOf> & {
+  stored?: Map<string, ProxyRow>;
   insecure: boolean;
   generate: Map<string, 'all' | readonly string[]>;
   recheckMs: number;
@@ -2649,7 +2744,7 @@ async function open(request: Request, coffre: PluginContext, proxy: Proxy): Prom
     database: db,
     // Just before a login: the vault's word afresh, opening nothing, and the group's last.
     stands: async () => (proxy.groups.get(key)?.stands ?? true) && (await stands().catch(() => false)),
-    watch: (end) => watch(proxy, key, { check: { every: proxy.recheckMs, run: stands }, bound: proxy.recheckMs + Math.min(proxy.recheckMs, RECHECK_DEADLINE_MS), until: Date.parse(expiresAt) }, end),
+    watch: (end) => watch(proxy, key, { route: proxy.stored?.get(name)?.digest, check: { every: proxy.recheckMs, run: stands }, bound: proxy.recheckMs + Math.min(proxy.recheckMs, RECHECK_DEADLINE_MS), until: Date.parse(expiresAt) }, end),
   });
 }
 
@@ -2685,7 +2780,7 @@ async function workloadTunnel(request: Request, coffre: PluginContext, proxy: Pr
     group: key,
     database: db,
     stands: async () => (proxy.groups.get(key)?.stands ?? true) && (await stands().catch(() => false)),
-    watch: (end) => watch(proxy, key, { check: { every: (bound * 2) / 3, run: stands }, bound, until: null }, end),
+    watch: (end) => watch(proxy, key, { route: proxy.stored?.get(name)?.digest, check: { every: (bound * 2) / 3, run: stands }, bound, until: null }, end),
   });
 }
 
@@ -2736,6 +2831,8 @@ function through(network: Network): Connect {
 
 /** A group of tunnel sessions: how to end each, its last answer (settled, never pending), and its timers: its check's, the one its bytes stop by, and its end's. */
 type Group = {
+  revisionChanged(): void;
+  route?: string;
   ends: Set<() => void>;
   stands: boolean;
   timer: ReturnType<typeof setInterval> | undefined;
@@ -2755,10 +2852,16 @@ type Check = { every: number; run: () => Promise<boolean> };
  * keeps nothing open. It lives as long as its sessions, and goes with the
  * last.
  */
-function watch(proxy: Proxy, key: string, tunnel: { check: Check; bound: number; until: number | null }, end: () => void): () => void {
+function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check; bound: number; until: number | null }, end: () => void): () => void {
   let group = proxy.groups.get(key);
+  if (group && group.route !== tunnel.route) {
+    // Either admission may be the older one. Ask the vault about the existing group now.
+    group.revisionChanged();
+    queueMicrotask(end);
+    return () => {};
+  }
   if (group === undefined) {
-    const made: Group = { ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
+    const made: Group = { revisionChanged, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
     const close = () => {
       made.stands = false;
       for (const ending of [...made.ends]) ending();
@@ -2771,7 +2874,12 @@ function watch(proxy: Proxy, key: string, tunnel: { check: Check; bound: number;
     // One at a time for the group, however many sessions it holds. One that has not answered by the bound has the
     // watchdog end the group: the bound is its deadline, and a late yes, after that, opens nothing again.
     let checking = false;
-    const recheck = async () => {
+    let changedDuringCheck = false;
+    function revisionChanged() {
+      if (checking) changedDuringCheck = true;
+      else void recheck();
+    }
+    async function recheck() {
       if (checking || !made.stands) return;
       checking = true;
       const started = Date.now();
@@ -2780,7 +2888,11 @@ function watch(proxy: Proxy, key: string, tunnel: { check: Check; bound: number;
       if (!made.stands) return;
       if (!stands) return close();
       arm(started);
-    };
+      if (changedDuringCheck) {
+        changedDuringCheck = false;
+        void recheck();
+      }
+    }
     made.timer = setInterval(() => void recheck(), check.every);
     // Let in just now, on the admission's own use.
     arm(Date.now());
@@ -2866,7 +2978,7 @@ function proxyRefusal(status: number, message: string, reason?: string): Respons
     headers: {
       'content-type': 'application/json', 'cache-control': 'no-store', 'coffre-proxy': 'refused',
       // coffre could not answer for a moment (`errorResponse`): the app's client hears when to ask again.
-      ...(status === 503 && reason === 'unavailable' ? { 'retry-after': UNAVAILABLE_RETRY_AFTER } : {}),
+      ...(status === 503 && (reason === 'unavailable' || reason === 'route_changed') ? { 'retry-after': UNAVAILABLE_RETRY_AFTER } : {}),
     },
   });
 }
