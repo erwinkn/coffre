@@ -21,13 +21,13 @@ const person = user('ada');
 const owner = user('bo');
 const key = randomBytes(32);
 const challenge = (purpose: string, age = 0) => drawChallenge(key, purpose, world.now() - age);
-const signinChallenge = (ceremony: 'enroll' | 'assert', subject: string, age = 0) => challenge(`signin:${ceremony}:github:github:${subject}`, age);
+const signinChallenge = (ceremony: 'enroll' | 'assert', subject: string, age = 0) => challenge(`signin:${ceremony}:github:github-issuer:${subject}`, age);
 const ready = (policy: PasskeyPolicy) => openVault(world.db, { ...world, memory: memoryOf(0), passkeys: policy }, world);
 const from = { ip: null, request: null };
 const session = (label = randomUUID() as string) => ({ token: tokenOf(label).toString('hex'), minutes: 1440, label });
 const shown = (label: string) => ({ ...from, proof: null, token: session(label).token });
 const signin = (id: string, label: string, passkey?: Asked<'signin'>['passkey']): Asked<'signin'> => ({
-  ...from, op: 'signin', account: { provider: 'github', issuer: 'github', subject: id, emails: [id.slice(5)] }, replaces: null, session: session(label), passkey,
+  ...from, op: 'signin', account: { provider: 'github', issuer: 'github-issuer', subject: id, emails: [id.slice(5)] }, replaces: null, session: session(label), passkey,
 });
 const unwrap = <T>(result: { answer: T } | { refused: string }) => {
   assert.ok('answer' in result, JSON.stringify(result));
