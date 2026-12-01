@@ -161,10 +161,11 @@ takes them as a second argument that only `credentialProxy` passes:
 **Why an Owner of the instance.** A definition is instance-wide: `openai`
 sends whichever environment's `OPENAI_API_KEY` its caller uses, in any
 project. Whoever edits it decides where every project's key goes, which is a
-read of that key. An Owner of the whole instance already reads every value
-(break-glass, `ownsProject`), so editing gives them nothing new. A project's
-Owner does not: editing an instance-wide definition would hand them other
-projects' values. Letting project Owners edit means project-scoped
+read of that key. An Owner of the whole instance already reads every
+shared value (break-glass, `ownsProject`), so for those, editing gives them
+nothing new; for a person's own `@me` values it gives them where a use sends
+them, never a read (below, D288). A project's Owner holds neither: editing
+an instance-wide definition would hand them other projects' values. Letting project Owners edit means project-scoped
 definitions, which is a second shape (Q1).
 
 **Personal configs (D288).** A definition sends whatever value its caller's
@@ -247,9 +248,11 @@ writer changed under its old digest therefore makes the two differ.
 **What freshness bounds, and what it does not.** No safety property rests
 on it: a UI use sends only on the vault's confirmation of its row (below),
 a plan chooses only from a set its answers confirm (Plans, below). Freshness
-bounds when an isolate sees a save: on its first load that starts after
-it, which starts after the first answer that comes `S` or more after the
-previous load started. Until that load lands, the isolate answers as just before the save: a new name 404, `GET
+bounds when an isolate sees a save: once a load whose snapshot includes it
+succeeds. Such a load starts no sooner than the first answer that comes `S`
+or more after the previous load started, and no sooner than that load ends;
+a load that fails leaves the save unseen until a later one succeeds. So `S`
+is a minimum between starts, not a bound on staleness. Until then, the isolate answers as just before the save: a new name 404, `GET
 /use` the old list, a compute 413 above the old `messageBytes`, and a use
 of an edited or deleted definition `route_changed`. An isolate idle for an
 hour serves its first request on an hour-old set, under the same
@@ -343,10 +346,16 @@ row the isolate leaves out (a field from a newer release, a conflict, a
 shadow) is not served and gets no placeholder, but its `keys` column
 (section 5), outside its JSON, still reserves its keys: when the handle
 holds them all, they count as covered and filled in, so neither their
-secret nor their plain values are handed, and they are listed `left`
-unless a served definition places them. They are not placed, so they
-never go to `generate` either: a plan offers no recipe for a key a row it
-cannot serve may read, and `coffre run` writes no override for it. The
+secret nor their plain values are handed. Placement runs first, over the
+served definitions only, as today: a reserved key a served definition also
+reads (a shadowed row's code twin, or a code route that shares `TOKEN`) is
+placed by that definition and gets its placeholder and recipe, exactly as
+without the row. A reserved key no served definition places is listed
+`left` and never goes to `generate`: a plan offers no recipe for a key only
+a row it cannot serve reads, and `coffre run` writes no override for it.
+Excluding reserved keys before placement instead would let a shadowed UI
+row take its code twin's keys out of every plan, a code behavior lost to a
+UI save. The
 matching `routes` says the isolate saw every row's `keys`.
 
 A workload's plan hands what the vault authorizes it to read, and no
@@ -390,8 +399,10 @@ hash. `UNSIGNED-PAYLOAD` binds nothing and needs the workload binding's
 
 **JWT placeholders.** A `jwt({ claims })` placeholder copies the named
 claims of the real token into what the app holds. That discloses those
-claims to whoever runs the app, as the definition's writer chose. Both
-writers could read the whole token, so both may authorize it.
+claims to whoever runs the app, as the definition's writer chose. Either
+writer already decides where the whole token goes (for a person's `@me`
+token, where their use sends it, not a read of it: D288), so both may
+authorize sending part of it to the app.
 
 **Upstreams.** One check for both (`upstreamOf`): HTTPS, no query or user,
 and a host that is not a private address or a local name as written. It
@@ -601,6 +612,9 @@ check maps to the page. The page exists when the deployment configures
   conflicting one, hands neither its secret nor its plain keys and lists
   them `left`; such a reserved key with a recipe the deployment generates
   for stays `left`, is not in `generate`, and `coffre run` writes nothing;
+  a reserved `TOKEN` that a served code route of another name also reads,
+  and a row shadowed by its code twin, are placed by the served definition
+  as without the row, and not listed `left`;
   a workload's plan is today's, its list from the merged set.
 - *Saves.* A project's Owner, a token and a service are refused; a stale
   `routes`, the cap, a project's slug and a conflicting set too; two Owners
