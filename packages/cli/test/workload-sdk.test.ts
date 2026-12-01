@@ -449,6 +449,7 @@ test('with several environments, URLs name the one chosen, and read takes a key 
   for (const path of ['market/APP_NAME', 'a/b/c/KEY', 'market/prod/', '']) await assert.rejects(named.read(path), TypeError);
   assert.equal(coffre.log.length, asked);
   await assert.rejects(workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/dev', log: quiet }), /not market\/dev/);
+  assert.equal(coffre.log.at(-1), 'POST /api/auth/logout 200');
 });
 
 test("read keeps the reasons coffre names, a proof's clock or a vault still adopting, and never their words", async (t) => {

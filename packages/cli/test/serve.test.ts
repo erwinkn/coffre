@@ -345,11 +345,12 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
     instances: { [other]: { mode: 'cloudflare', obtainedAt: '2026-09-01T00:00:00Z' } },
   });
   const [, listener] = await said(serve, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
-  const response = await fetch(`${listener}/use/partner/v1/orders`, { redirect: 'manual' });
+  const response = await fetch(`${listener}/use/partner/orders`, { redirect: 'manual' });
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('location'), 'https://partner.cloudflareaccess.com/cdn-cgi/access/login/api.partner.example');
   assert.equal(serve.child.exitCode, null, serve.stderr());
-  assert.deepEqual(relayed.forwarded.map(({ path }) => path), ['/use/partner/v1/orders']);
+  assert.doesNotMatch(serve.stderr(), /is behind Cloudflare Access/);
+  assert.deepEqual(relayed.forwarded.map(({ path }) => path), ['/use/partner/orders']);
 
   // Access in front of coffre after the sidecar signed in: the read it answered gets a 502, the sidecar says why once, and
   // stays up for the requests it can still carry.

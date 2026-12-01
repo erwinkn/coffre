@@ -12,7 +12,7 @@
  * `COFFRE_HANDLE`, the handle that stands in for the environment's values;
  * the proxy injects the key, and the app never holds it.
  */
-import { fromBase64url, JSON_MESSAGE_BYTES } from './dpop.ts';
+import { base64url, fromBase64url, JSON_MESSAGE_BYTES } from './dpop.ts';
 
 /** What a cipher's encrypt gives: the IV coffre drew, 12 bytes, the ciphertext, and the 16-byte tag, which the app stores in its own format. */
 export type Sealed = { iv: Uint8Array; ciphertext: Uint8Array; tag: Uint8Array };
@@ -82,7 +82,7 @@ export function credential(
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
       body: JSON.stringify(asked),
     });
-    return { answer, body: (await answer.json()) as { url?: string; expiresAt?: string; signature?: string; valid?: boolean; iv?: string; ciphertext?: string; tag?: string; plaintext?: string | null; message?: string } };
+    return { answer, body: ((await answer.json().catch(() => null)) ?? {}) as { url?: string; expiresAt?: string; signature?: string; valid?: boolean; iv?: string; ciphertext?: string; tag?: string; plaintext?: string | null; message?: string } };
   };
   /** A message past what JSON takes, signed raw: its bytes as the body, with the SHA-256 that `coffre serve` streams it by, and coffre checks. */
   const raw = async (bytes: Uint8Array) => {
@@ -92,20 +92,14 @@ export function credential(
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), 'content-digest': `sha-256=:${btoa(String.fromCharCode(...digest))}:` },
       body: bytes as Uint8Array<ArrayBuffer>,
     });
-    return { answer, body: (await answer.json()) as { signature?: string; message?: string } };
-  };
-  const bytesOf = (message: Uint8Array | string) => {
-    const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return { answer, body: ((await answer.json().catch(() => null)) ?? {}) as { signature?: string; message?: string } };
   };
   return {
     url,
-    fetch: (path, init = {}) => {
+    fetch: async (path, init = {}) => {
       const headers = new Headers(init.headers);
       headers.set('x-coffre-handle', handle);
-      return fetcher(`${url}${path.startsWith('/') ? '' : '/'}${path}`, { ...init, headers });
+      return fetcher(credentialPath(url, path, name), { ...init, headers });
     },
     presign: async (path, options = {}) => {
       const { answer, body } = await compute({ presign: { credential: name, path, ...options } });
@@ -114,23 +108,23 @@ export function credential(
     },
     sign: async (message) => {
       const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
-      const { answer, body } = bytes.length > JSON_MESSAGE_BYTES ? await raw(bytes) : await compute({ sign: { credential: name, message: bytesOf(bytes) } });
+      const { answer, body } = bytes.length > JSON_MESSAGE_BYTES ? await raw(bytes) : await compute({ sign: { credential: name, message: base64url(bytes) } });
       if (!answer.ok || body.signature === undefined) throw new Error(`coffre signed nothing: ${body.message ?? answer.status}`);
       return body.signature;
     },
     verify: async (message, signature) => {
-      const { answer, body } = await compute({ verify: { credential: name, message: bytesOf(message), signature } });
+      const { answer, body } = await compute({ verify: { credential: name, message: base64url(message), signature } });
       if (!answer.ok || typeof body.valid !== 'boolean') throw new Error(`coffre verified nothing: ${body.message ?? answer.status}`);
       return body.valid;
     },
     encrypt: async (plaintext, aad) => {
-      const { answer, body } = await compute({ encrypt: { credential: name, plaintext: bytesOf(plaintext), ...(aad === undefined ? {} : { aad: bytesOf(aad) }) } });
+      const { answer, body } = await compute({ encrypt: { credential: name, plaintext: base64url(plaintext), ...(aad === undefined ? {} : { aad: base64url(aad) }) } });
       const [iv, ciphertext, tag] = [body.iv, body.ciphertext, body.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
       if (!answer.ok || !iv || !ciphertext || !tag) throw new Error(`coffre encrypted nothing: ${body.message ?? answer.status}`);
       return { iv, ciphertext, tag };
     },
     decrypt: async ({ iv, ciphertext, tag }, aad) => {
-      const { answer, body } = await compute({ decrypt: { credential: name, iv: bytesOf(iv), ciphertext: bytesOf(ciphertext), tag: bytesOf(tag), ...(aad === undefined ? {} : { aad: bytesOf(aad) }) } });
+      const { answer, body } = await compute({ decrypt: { credential: name, iv: base64url(iv), ciphertext: base64url(ciphertext), tag: base64url(tag), ...(aad === undefined ? {} : { aad: base64url(aad) }) } });
       if (!answer.ok || (body.plaintext !== null && typeof body.plaintext !== 'string')) throw new Error(`coffre decrypted nothing: ${body.message ?? answer.status}`);
       if (body.plaintext === null) return null;
       const plaintext = fromBase64url(body.plaintext);
@@ -138,4 +132,12 @@ export function credential(
       return plaintext;
     },
   };
+}
+
+/** Resolve a path within the named credential before attaching its authorization. */
+export function credentialPath(base: string, path: string, name: string): string {
+  const target = new URL(`${base}${path.startsWith('/') ? '' : '/'}${path}`);
+  const under = new URL(base).pathname;
+  if (target.pathname !== under && !target.pathname.startsWith(`${under}/`)) throw new TypeError(`${JSON.stringify(path)} leaves ${name}'s URL: a credential's fetch reaches its own upstream only`);
+  return target.href;
 }

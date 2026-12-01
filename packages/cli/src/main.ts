@@ -234,7 +234,7 @@ function target(): Target {
  * Access's answer, to whichever request got it, ends the command with what
  * 0.16.0 does there (`accessAnswered`, `browsersOnly`): one place, so no
  * command needs a check of its own. Not for a request the credential proxy
- * relays (`relayed`), whose answer is another service's. Nor, once
+ * relays, whose answer is another service's. Nor, once
  * `serving` says so, for a sidecar's: Access in front of coffre after it
  * signed in fails the request it answered, which the sidecar says once,
  * and not every other its listeners carry.
@@ -246,7 +246,9 @@ function fetching(instance?: string, serving?: () => boolean): typeof fetch {
     const asked = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
     const response = await sent(input, { ...init, redirect: 'manual' });
     const url = new URL(input instanceof Request ? input.url : input);
-    if (!relayed(url) && (await accessAnswered(response))) {
+    // Instance-only callers include the person's plan. Workloads use _place for plans and relay every other /use/ path.
+    const own = instance === undefined || (url.origin === instance && (!url.pathname.startsWith('/use/') || url.pathname.startsWith('/use/_place/')));
+    if (own && (await accessAnswered(response))) {
       if (serving?.() !== true) fail(browsersOnly(url.origin));
       if (!warned) stderr(browsersOnly(url.origin));
       warned = true;
@@ -254,19 +256,6 @@ function fetching(instance?: string, serving?: () => boolean): typeof fetch {
     if (asked === 'error' && response.status >= 300 && response.status < 400) throw new TypeError(`fetch failed: ${url.href} redirects, and redirect is "error"`);
     return response;
   };
-}
-
-/**
- * Whether `url` is one the credential proxy relays to another service, a
- * credential's path under it: `/use/<project>/<env>/<name>/…`, or the stable
- * `/use/<name>/<a>/…`, three segments or more. Not `/use`, nor the plan,
- * `/use/<project>/<env>` or `/use/_place/<project>/<env>`, which are coffre's
- * own. A stable URL's one-segment path, `/use/<name>/<a>`, reads as coffre's:
- * an Access login page that service answers there ends the command as
- * coffre's would.
- */
-function relayed(url: URL): boolean {
-  return !url.pathname.startsWith('/use/_place/') && /^\/use\/[^/]+\/[^/]+\/./.test(url.pathname);
 }
 
 /** A request to the instance. */
@@ -330,6 +319,8 @@ function momentary(status: number, body: { error?: unknown; reason?: unknown } |
   return body?.error === 'unavailable' && (body.reason === undefined || body.reason === 'busy' || body.reason === 'issuer_unavailable');
 }
 
+const NETWORK_ERRORS = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+
 /**
  * Whether `fetch` threw for the network: the connection reset, timed out or
  * closed, or the name did not resolve (undici's `TypeError: fetch failed`,
@@ -337,7 +328,9 @@ function momentary(status: number, body: { error?: unknown; reason?: unknown } |
  * refusal of a redirect, which has no cause.
  */
 function dropped(error: unknown): boolean {
-  return error instanceof TypeError && error.cause !== undefined;
+  if (!(error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error)) return false;
+  const code = (error.cause as NodeJS.ErrnoException).code;
+  return code !== undefined && NETWORK_ERRORS.has(code);
 }
 
 /**

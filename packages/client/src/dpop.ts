@@ -64,8 +64,9 @@ export const UNSIGNED_HEADERS: ReadonlySet<string> = new Set([
 
 const ENCODER = new TextEncoder();
 
-/** Bytes as base64url, without padding. */
-export function base64url(bytes: Uint8Array): string {
+/** Bytes (or a string's UTF-8) as base64url, without padding. */
+export function base64url(input: Uint8Array | string): string {
+  const bytes = typeof input === 'string' ? ENCODER.encode(input) : input;
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
