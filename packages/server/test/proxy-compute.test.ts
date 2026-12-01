@@ -28,7 +28,7 @@ const AWS_ID = 'AKIAREAL0123456789AB';
 
 const proxy = testProxy({
   credentials: { s3: { upstream: 'https://s3.eu-west-3.example', inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: 'eu-west-3', service: 's3' }) } },
-  signers: { 'dfns-key': privateKey('SIGNING_KEY'), 'sumsub-key': hmac('WEBHOOK_SECRET', { encoding: 'hex' }) },
+  signers: { 'metered-key': privateKey('SIGNING_KEY', { limit: (service) => service === DEPLOY ? { perMinute: 1 } : undefined }), 'dfns-key': privateKey('SIGNING_KEY'), 'sumsub-key': hmac('WEBHOOK_SECRET', { encoding: 'hex' }) },
   verifiers: { webhook: hmac('WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' }) },
   ciphers: { tokens: aesGcm('CIPHER_KEY', { keyEncoding: 'hex', limit: { perMinute: 2 } }) },
 });
@@ -209,6 +209,13 @@ test("a session's raw message is bound by its Content-Digest, which its proof si
   tampered[0] = 0x30;
   const [other, otherCalls] = await cost(() => raw(tampered, declared));
   assert.deepEqual([(await failed(other))[0], otherCalls], [400, ['use']]);
+});
+
+test("a signer's per-service function limit still applies beside serialized definitions", async () => {
+  const request = { sign: { ...SIGN.sign, credential: 'metered-key' } };
+  await json(await asSession(deploy, request));
+  const [limited, calls] = await cost(() => asSession(deploy, request));
+  assert.deepEqual([...(await failed(limited)), calls], [429, 'limit', []]);
 });
 
 test("a cipher's limit is the gate's: past it, 429 and nothing opened", async () => {

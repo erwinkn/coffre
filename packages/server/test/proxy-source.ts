@@ -1,6 +1,6 @@
 // The same request suites run once with deployment maps and once with a
 // snapshot of JSON rows. Bindings and executable rules stay in code.
-import { credentialProxy, proxyRoutes, type CredentialProxyOptions, type ProxyOptions } from '../src/proxy.ts';
+import { credentialProxy, proxyRoutes, type CredentialProxyOptions, type ProxyOptions, type Limits } from '../src/proxy.ts';
 
 export function testProxy(options: CredentialProxyOptions) {
   if (!process.execArgv.includes('--conditions=coffre:proxy-rows')) return credentialProxy(options);
@@ -16,8 +16,16 @@ export function testProxy(options: CredentialProxyOptions) {
     if ('connect' in tunnel) code.tunnels![name] = tunnel;
     else rows.push({ name, kind: 'tunnel', key: tunnel.key, hosts: tunnel.hosts });
   }
-  for (const [kind, group] of Object.entries({ signer: signers, verifier: verifiers, cipher: ciphers })) {
-    for (const [name, value] of Object.entries(group ?? {})) rows.push({ name, kind, [kind]: value });
+  function codeOnly<T extends { limit?: Limits }>(kind: 'signer' | 'verifier' | 'cipher', group: Record<string, T> = {}) {
+    const kept: Record<string, T> = {};
+    for (const [name, value] of Object.entries(group)) {
+      if (typeof value.limit === 'function') kept[name] = value;
+      else rows.push({ name, kind, [kind]: value });
+    }
+    return kept;
   }
-  return proxyRoutes(code, () => JSON.parse(JSON.stringify(rows)));
+  code.signers = codeOnly('signer', signers);
+  code.verifiers = codeOnly('verifier', verifiers);
+  code.ciphers = codeOnly('cipher', ciphers);
+  return proxyRoutes(code, JSON.parse(JSON.stringify(rows)));
 }

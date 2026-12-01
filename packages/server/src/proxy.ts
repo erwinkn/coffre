@@ -606,14 +606,20 @@ function codeDefinitions(options: ProxyOptions): Compiled[] {
       throw new Error(`credentialProxy: ${name}'s identifiers are gone in 0.10: mark each key plain instead, coffre set <env>/<KEY> <value> --plain, and remove identifiers`);
     }
     const { egress, rules, limit, ...data } = credential;
+    if ('name' in data || 'kind' in data) throw new Error(`credentialProxy: credentials.${name} specifies its name and kind in the deployment map`);
     const code: CodeOnly = 'egress' in credential ? { egress } : {};
     if (typeof limit === 'function') code.limit = limit;
     if (Array.isArray(rules)) code.bodies = rules.map((rule) => rule?.body);
-    const serialRules = Array.isArray(rules) ? rules.map(({ body: _body, ...rule }) => rule) : rules;
+    const serialRules = Array.isArray(rules) ? rules.map((rule) => {
+      if (!rule || typeof rule !== 'object' || !('body' in rule)) return rule;
+      const { body: _body, ...data } = rule;
+      return data;
+    }) : rules;
     definitions.push(definitionOf({ ...data, name, kind: 'credential', rules: serialRules, limit: code.limit ? undefined : limit }, options, code));
   }
   for (const [name, tunnel] of Object.entries(options.tunnels ?? {})) {
     const { kind, connect, ...data } = tunnel;
+    if ('name' in data) throw new Error(`credentialProxy: tunnels.${name} specifies its name in the deployment map`);
     if (kind !== 'postgres') throw new Error(`credentialProxy: tunnel ${name} is postgres(…), the only kind there is`);
     definitions.push(definitionOf({ ...data, kind: 'tunnel', name }, options, 'connect' in tunnel ? { connect } : {}));
   }
@@ -670,8 +676,8 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
 }
 
 /** Construct routes from the deployment and an optional snapshot of stored definitions. */
-export function proxyRoutes(options: ProxyOptions, rows: () => readonly unknown[] = () => []): CoffrePlugin {
-  const maps = proxyOf([...codeDefinitions(options), ...rows().map((row) => definitionOf(row, options))]);
+export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []): CoffrePlugin {
+  const maps = proxyOf([...codeDefinitions(options), ...rows.map((row) => definitionOf(row, options))]);
   if (options.expose !== undefined) {
     throw new Error("credentialProxy: expose is gone in 0.10, as each key says who sees it: a person's app holds as they are the values they may read. Remove expose, and mark sensitive the keys no person may read (coffre mark <env> sensitive)");
   }

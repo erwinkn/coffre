@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { basic, credentialProxy, definitionOf, proxyOf } from '../src/proxy.ts';
+import { basic, credentialProxy, definitionOf, proxyOf, postgres, type Rule } from '../src/proxy.ts';
 
 const row = { name: 'maps', kind: 'credential', upstream: 'https://maps.example', inject: { kind: 'header', name: 'X-Key', template: '{KEY}' } };
 const parse = (input: unknown) => definitionOf(input, {});
@@ -47,4 +47,16 @@ test('conflicts between definitions are rejected in either order', () => {
     assert.throws(() => proxyOf([other, credential]), /different placeholders/);
   }
   assert.throws(() => proxyOf([credential, credential]), /maps names a credential and a credential/);
+});
+
+test('malformed deployment rules and misplaced definition fields fail at startup', () => {
+  const credential = { upstream: row.upstream, inject: basic('api', '{PASSWORD}') };
+  for (const rule of [null, undefined, 'allow GET /']) {
+    assert.throws(() => credentialProxy({ credentials: { a: { ...credential, rules: [rule as unknown as Rule] } } }), /credentialProxy: a rules\.0: .*object/);
+  }
+  for (const extra of [{ name: 'b' }, { kind: 'credential' }]) {
+    assert.throws(() => credentialProxy({ credentials: { a: { ...credential, ...extra } } }), /credentials\.a specifies its name and kind/);
+  }
+  const tunnel = { ...postgres('DATABASE_URL'), name: 'b' };
+  assert.throws(() => credentialProxy({ credentials: {}, tunnels: { a: tunnel } }), /tunnels\.a specifies its name/);
 });
