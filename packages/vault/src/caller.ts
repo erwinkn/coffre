@@ -1,3 +1,4 @@
+import { browserSessionStands, nonBrowserCredentialStands, type PasskeyPolicy } from '@coffre/core/passkeys';
 import { allows, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
 import { addressWithin, checkConstraints, type BindingPolicy, type Constraints } from '@coffre/core/identity';
 import { bindings, credentials, environments, grants, identities, policy, principals, roles } from '@coffre/db/schema';
@@ -45,6 +46,8 @@ export type Shown = {
   /** The address it came from. */
   ip: string | null;
 };
+
+type CallerConfig = { workloads: Workloads; passkeys: PasskeyPolicy };
 
 /** What the deployment says of workloads: null, it takes none. */
 export type Workloads = {
@@ -177,7 +180,7 @@ function sessionOf(rows: CallerRows, session: Row<typeof credentials>, binding: 
  * of a binding since removed; a workload's session without its key. One
  * answer for all of these, so that none says which.
  */
-export function callerOf(rows: CallerRows, shown: Shown, workloads: Workloads, at: number): Caller | null {
+export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: policy }: CallerConfig, at: number): Caller | null {
   const [credential] = rows.credential;
   const [principal] = rows.principal;
   if (credential === undefined || principal === undefined) return null;
@@ -189,6 +192,11 @@ export function callerOf(rows: CallerRows, shown: Shown, workloads: Workloads, a
   // A browser's session is an account's, always; any credential that names an account goes with it.
   if (credential.identityId === null ? credential.kind === 'browser' : !rows.identity.some((identity) => identity.id === credential.identityId && identity.revokedAt === null)) return null;
 
+  const enrolled = principal.passkeys !== null;
+  const stands = (row: Row<typeof credentials>) => row.kind === 'browser'
+    ? browserSessionStands({ policy, enrolled, createdAt: row.createdAt, confirmedAt: row.confirmedAt, passkeysResetAt: principal.passkeysResetAt })
+    : nonBrowserCredentialStands({ policy, enrolled });
+  if (['browser', 'cli', 'personal'].includes(credential.kind) && !stands(credential)) return null;
   const service = principal.id.startsWith('token:');
   const scope = principal.scope === null ? EVERYWHERE : parsed(principal.scope);
   if (!isScope(scope)) return null;
@@ -214,7 +222,8 @@ export function callerOf(rows: CallerRows, shown: Shown, workloads: Workloads, a
       const above = credential.kind === 'handle' && credential.ancestors !== null ? parsed(credential.ancestors) : [];
       if (!Array.isArray(above) || above.length > 1) return null;
       const maker = above.length === 0 ? null : rows.ancestors.find((row) => row.id === above[0]);
-      if (maker !== null && (maker === undefined || !['browser', 'cli', 'personal'].includes(maker.kind) || maker.principal !== credential.principal || maker.generation !== credential.generation
+      if (credential.kind === 'handle' && maker === null && !(policy === 'off' || (policy === 'optional' && !enrolled))) return null;
+      if (maker !== null && (maker === undefined || !stands(maker) || !['browser', 'cli', 'personal'].includes(maker.kind) || maker.principal !== credential.principal || maker.generation !== credential.generation
         || maker.revokedAt !== null || maker.frozenAt !== null || endOf(maker) <= at
         || (maker.identityId === null ? maker.kind === 'browser' : !rows.identity.some((identity) => identity.id === maker.identityId && identity.revokedAt === null)))) return null;
       credentialScope = capOf(credential.scope);
@@ -403,20 +412,20 @@ export type Asking = Caller & { may(permission: Permission, environment: Row<typ
  * asks for waits for its person, who makes it on their own session, so the vault decides none on
  * its word, and weighs none.
  */
-export function callerFrom(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, workloads: Workloads, at: number): Asking | null {
-  const caller = standing(seen, shown, workloads, at);
+export function callerFrom(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: CallerConfig, at: number): Asking | null {
+  const caller = standing(seen, shown, vault, at);
   return caller?.mcp != null ? null : caller;
 }
 
 /** An MCP connection's access token that stands, for the one change it asks itself, an approval (`mcp.ask`); null for any other caller. */
-export function mcpCallerFrom(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, workloads: Workloads, at: number): (Asking & { mcp: Mcp }) | null {
-  const caller = standing(seen, shown, workloads, at);
+export function mcpCallerFrom(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: CallerConfig, at: number): (Asking & { mcp: Mcp }) | null {
+  const caller = standing(seen, shown, vault, at);
   return caller?.mcp != null ? (caller as Asking & { mcp: Mcp }) : null;
 }
 
 /** The caller as `callerFrom` has them, an MCP connection too: who a page's request is (`caller`). */
-function standing(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, workloads: Workloads, at: number): Asking | null {
-  const caller = callerOf({ credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.places, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy }, shown, workloads, at);
+function standing(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: CallerConfig, at: number): Asking | null {
+  const caller = callerOf({ credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.places, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy }, shown, vault, at);
   if (caller === null || caller.credential.kind === 'handle') return null;
   const protectedIn: Record<string, { environmentId: string; slug: string | null }[]> = {};
   // Archived, an environment still protects: it may be brought back. Only a deleted one's tombstone does not.
@@ -446,11 +455,11 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export function refusedTo<S extends Seen<ReturnType<typeof callerParts>>>(
   action: LogAction,
   shown: Shown & { request: string | null },
-  workloads: Workloads,
+  vault: CallerConfig,
   about: { where?: Record<string, string>; objects?(seen: S): string[] } = {},
 ) {
   return (seen: S, at: number, refusal: Refusal): Denied | null => {
-    const caller = callerFrom(seen, shown, workloads, at);
+    const caller = callerFrom(seen, shown, vault, at);
     if (caller === null) return null;
     const where = Object.fromEntries(Object.entries(about.where ?? {}).map(([name, slug]) => [name, SLUG.test(slug) ? slug : null]));
     return {
@@ -535,7 +544,7 @@ export type CallerRead = { at: number; seen: Seen<ReturnType<typeof callerParts>
  * signer, from its own copy, tells. Never from memory: the head moves at
  * each signing, and a remembered one would leave the newest entries past it.
  */
-export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { memory: Memory; workloads: Workloads }, shown: Shown & { token: Buffer; head?: boolean }): Promise<Called | Refusal> {
+export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { memory: Memory } & CallerConfig, shown: Shown & { token: Buffer; head?: boolean }): Promise<Called | Refusal> {
   const { memory } = vault;
   const key = shown.token.toString('hex');
   const now = vault.now();
@@ -550,7 +559,7 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   }
   found ??= { at: now, seen: (await readParts(vault, callerParts(shown.token, null))).seen };
   const at = vault.now();
-  const asking = standing(found.seen, shown, vault.workloads, at);
+  const asking = standing(found.seen, shown, vault, at);
   // A session that stands and is stopped is told why, as at a use; a narrowed one reaches no page.
   const refused = asking === null ? 'unauthenticated' : (asking.workload?.stop ?? (asking.workload?.narrowed === true ? 'narrowed' : null));
   if (asking === null || refused !== null) {
@@ -564,5 +573,5 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   if (memory.seconds > 0 && !((memory.callers.get(key)?.at ?? -Infinity) > found.at)) keep(memory.callers, key, found, at - memory.seconds * 1000);
   const { id, kind, expiresAt, label } = asking.credential;
   const mcp = asking.mcp === null ? {} : { connection: asking.mcp.connection.id, scopes: asking.mcp.scopes };
-  return { principal: asking.principal, credential: { id, kind, expiresAt: expiresAt.toISOString(), label, ...mcp }, holds: asking.holds, ...(head === undefined ? {} : { head }) };
+  return { passkeys: { policy: vault.passkeys, enrolled: found.seen.principal[0]!.passkeys !== null, confirmedAt: asking.credential.confirmedAt?.toISOString() ?? null }, principal: asking.principal, credential: { id, kind, expiresAt: expiresAt.toISOString(), label, ...mcp }, holds: asking.holds, ...(head === undefined ? {} : { head }) };
 }

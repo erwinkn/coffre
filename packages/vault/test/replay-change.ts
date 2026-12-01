@@ -63,7 +63,7 @@ try {
     await emptyDatabase(vault.owner);
     const people = Object.keys(states[0]!.role);
     const admitted = people.map((person): Fresh<typeof principals> => ({
-      id: id(person), status: 'active', role: 'owner', scope: null, generation: 0, createdAt: at, createdBy: id(person), statusChangedAt: at, statusChangedBy: id(person), frozenAt: null,
+      id: id(person), passkeys: null, passkeysResetAt: null, status: 'active', role: 'owner', scope: null, generation: 0, createdAt: at, createdBy: id(person), statusChangedAt: at, statusChangedBy: id(person), frozenAt: null,
     }));
     await change(vault, { read: { none: part(principals, sql`false`) }, decide: () => ({ writes: admitted.map((row) => put(principals, row)), entry: { kept: true, action: 'test.admit', actor: null, credential: null, request: null, ip: null, objects: [], detail: {} }, answer: null }) });
     // What a use reads: one key of one environment, which every member views, whatever their role on the instance.

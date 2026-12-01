@@ -251,7 +251,7 @@ test('a dry run tells what a mark would do and writes nothing; a looser one is r
 
 test('a value written over the key between the mark\'s read and its write: the mark starts over, and marks the new value', async () => {
   const input = marking('ada-cli', { API_KEY: 'sensitive' });
-  const prepared = await prepare(world, OPERATIONS[input.op](input as never, { workloads: world.workloads, owners: world.owners }));
+  const prepared = await prepare(world, OPERATIONS[input.op](input as never, world));
   assert.ok(!('refused' in prepared));
   assert.ok('answer' in await vault.change(writing('ada-cli', [{ key: 'API_KEY', value: 'sk_live_rotated' }])));
   assert.equal(await commit(world, prepared as Prepared<unknown>), false);
@@ -332,7 +332,7 @@ test(`marks open and seal again ${MOST_COPIED / 2 ** 20} MiB of values at most i
   assert.deepEqual(await vault.change(all), { refused: 'too_much_to_copy' });
   assert.deepEqual(await counts(), before);
   // Its read found what they weigh, and none of them: no ciphertext came to the vault.
-  const operation = OPERATIONS[all.op](all as never, { workloads: world.workloads, owners: world.owners });
+  const operation = OPERATIONS[all.op](all as never, world);
   const read = await readParts(world, operation.read, operation.beside);
   assert.deepEqual([(read.seen as unknown as { marked: unknown[] }).marked.length, (read.beside.weighed![0] as { bytes: number }).bytes > MOST_COPIED], [0, true]);
   // One fewer fits: marked, every value kept.

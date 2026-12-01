@@ -321,6 +321,8 @@ export const principals = pgTable(
     // under an older generation is dead, whatever its own row says: removing
     // someone is to write their row and their accounts', which a unique
     // index would otherwise hold for good, however much else they hold.
+    passkeys: integer(),
+    passkeysResetAt: at('passkeys_reset_at'),
     generation: integer().notNull(),
     createdAt: at('created_at').notNull(),
     createdBy: text('created_by').notNull(),
@@ -336,6 +338,7 @@ export const principals = pgTable(
     check('principals_user_lowercase', sql`${table.id} NOT LIKE 'user:%' OR ${table.id} = lower(${table.id})`),
     check('principals_status_check', sql`${table.status} IN ('active', 'removed')`),
     check('principals_role_check', sql`${table.role} ~ ${ROLE_ID}`),
+    check('principals_passkeys_check', sql`${table.passkeys} IS NULL OR ${table.passkeys} BETWEEN 1 AND 10`),
     check('principals_generation_check', sql`${table.generation} >= 0`),
     check('principals_frozen_check', sql`${table.frozenAt} IS NULL OR ${table.id} LIKE 'token:%'`),
     macCheck('principals_mac_check', table.mac),
@@ -562,6 +565,7 @@ export const credentials = pgTable(
     kind: text().notNull(),
     tokenHash: bytea('token_hash').notNull(),
     tokenHint: text('token_hint'),
+    confirmedAt: at('confirmed_at'),
     previousTokenHash: bytea('previous_token_hash'),
     codeHash: bytea('code_hash'),
     generation: integer().notNull(),
@@ -604,6 +608,7 @@ export const credentials = pgTable(
   },
   (table) => [
     unique('credentials_token_hash_key').on(table.tokenHash),
+    check('credentials_confirmed_check', sql`${table.confirmedAt} IS NULL OR ${table.kind} = 'browser'`),
     check('credentials_kind_check', sql`${table.kind} IN ('browser', 'cli', 'service', 'personal', 'handle', 'workload', 'mcp')`),
     check('credentials_principal_check', sql`${table.principal} LIKE 'user:%' OR ${table.principal} LIKE 'token:%'`),
     check('credentials_kind_matches_principal', sql`(${table.kind} IN ('service', 'workload')) = (${table.principal} LIKE 'token:%')`),
@@ -1014,4 +1019,28 @@ export const proxyRoutes = pgTable('proxy_routes', {
   check('proxy_routes_definition', sql`octet_length(${t.definition}) <= 8192`),
   check('proxy_routes_digest', sql`${t.digest} ~ '^[0-9a-f]{64}$'`),
   macCheck('proxy_routes_mac', t.mac),
+]);
+
+export const passkeys = pgTable('passkeys', {
+  id: uuid().primaryKey(),
+  principal: text().notNull().references(() => principals.id),
+  generation: integer().notNull(),
+  credentialId: bytea('credential_id').notNull().unique(),
+  publicKey: bytea('public_key').notNull(),
+  algorithm: integer().notNull(),
+  name: text().notNull(),
+  createdAt: at('created_at').notNull(),
+  createdBy: text('created_by').notNull(),
+  lastTouchedAt: at('last_touched_at'),
+  removedAt: at('removed_at'),
+  removedBy: text('removed_by'),
+  mac: mac(),
+}, (t) => [
+  check('passkeys_credential_length', sql`octet_length(${t.credentialId}) BETWEEN 16 AND 1023`),
+  check('passkeys_key_length', sql`octet_length(${t.publicKey}) BETWEEN 1 AND 600`),
+  check('passkeys_algorithm', sql`${t.algorithm} IN (-8, -7, -257)`),
+  check('passkeys_name', sql`char_length(${t.name}) BETWEEN 1 AND 64`),
+  check('passkeys_removed', sql`(${t.removedAt} IS NULL) = (${t.removedBy} IS NULL)`),
+  macCheck('passkeys_mac', t.mac),
+  index('passkeys_principal_live_idx').on(t.principal, t.generation).where(sql`${t.removedAt} IS NULL`),
 ]);

@@ -227,7 +227,7 @@ test('a version row that is not what it says refuses the restore, unreadable, an
 
 test('a version row changed after the read makes the write start over; a key service that fails fails the restore', async () => {
   await typed('DATABASE_URL', 'postgres://two');
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = await prepare(world, OPERATIONS['secret.write'](restoring('ada-cli', 'DATABASE_URL', 1), deciding));
   assert.ok(!('refused' in prepared));
   // Its row has no MAC: it is read again whole.

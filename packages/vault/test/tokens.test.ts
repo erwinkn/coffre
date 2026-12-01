@@ -93,7 +93,7 @@ const personal = (label: string, scope: Record<string, string>, minutes = 60, me
 const handle = (label: string, paths: string[], minutes = 60) => ({ ...shown(label), op: 'token.create', kind: 'handle', credential: made(minutes, 'run'), hint: 'coffre_use_…Ab_9', paths }) as Asked<'token.create'>;
 const serviceToken = (label: string, member: string, scope: Record<string, string> | null = null, minutes = 60) =>
   ({ ...shown(label), op: 'token.create', kind: 'service', credential: made(minutes, null), hint: 'coffre_svc_…Ab_9', member, scope }) as Asked<'token.create'>;
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 
 /** The token made, as the vault answers a request that shows it, and its row. */
 const minted = async () => {

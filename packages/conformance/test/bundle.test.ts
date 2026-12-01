@@ -6,14 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 import { clientFiles, SERVER_TABLES, serverCodeIn } from '../src/bundle.ts';
 
-test('the check knows every table the schema names with an underscore', () => {
+test('the check knows the schema tables that identify server code', () => {
   const schema = readFileSync(new URL('../../db/src/schema.ts', import.meta.url), 'utf8');
-  const tables = [...schema.matchAll(/pgTable\(\s*'([a-z_]+)'/g)].map((match) => match[1]!).filter((name) => name.includes('_'));
+  const tables = [...schema.matchAll(/pgTable\(\s*'([a-z_]+)'/g)].map((match) => match[1]!).filter((name) => name.includes('_') || name === 'passkeys');
   assert.ok(tables.length > 0);
   assert.deepEqual([...SERVER_TABLES].sort(), tables.sort());
 });
 
 test('what the browser loads is refused when it carries the database, a driver or configuration', () => {
+  assert.deepEqual(serverCodeIn([{ name: 'page.js', code: 'label = "Manage passkeys"' }]), []);
+  assert.deepEqual(serverCodeIn([{ name: 'db.js', code: 'SELECT * FROM passkeys' }]), ['db.js: the table passkeys']);
   assert.deepEqual(serverCodeIn([{ name: 'index.js', code: 'const page = () => fetch("/api/secrets")' }]), []);
   assert.deepEqual(
     serverCodeIn([

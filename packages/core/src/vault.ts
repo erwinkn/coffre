@@ -1,3 +1,6 @@
+import type { PasskeyPolicy } from './passkeys.ts';
+import type { PasskeyChanges, PasskeyAnswers } from './changes/passkeys.ts';
+export type { PasskeyChanges, PasskeyAnswers } from './changes/passkeys.ts';
 import { createHash } from 'node:crypto';
 
 import type { CallerKind, CredentialScope, GrantPlace, Holdings, InstanceRole, Policy, Role, RoleDefinition, Scope, ServiceSetting } from './access.ts';
@@ -240,6 +243,7 @@ export type Peeked = {
  * every environment the instance protects.
  */
 export type Called = {
+  passkeys: { policy: PasskeyPolicy; enrolled: boolean; confirmedAt: string | null };
   principal: string;
   /**
    * `expiresAt` is ISO 8601, the row's own end: a use's `Used.expiresAt`
@@ -287,8 +291,8 @@ export function proxyRoutesDigest(rows: readonly { name: string; digest: string 
   return hash.digest('hex');
 }
 
-export type Change = ProxySave | SecretsChanges | PlacesChanges | AccessChanges | SigninChanges | WorkloadChanges | FreezeChanges | McpChanges;
-export type Answers = { 'proxy.save': { name: string; savedAt: string } } & SecretsAnswers & PlacesAnswers & AccessAnswers & SigninAnswers & WorkloadAnswers & FreezeAnswers & McpAnswers;
+export type Change = PasskeyChanges | ProxySave | SecretsChanges | PlacesChanges | AccessChanges | SigninChanges | WorkloadChanges | FreezeChanges | McpChanges;
+export type Answers = PasskeyAnswers & { 'proxy.save': { name: string; savedAt: string } } & SecretsAnswers & PlacesAnswers & AccessAnswers & SigninAnswers & WorkloadAnswers & FreezeAnswers & McpAnswers;
 
 /**
  * Every action the vault writes to the log, an entry's `action`: each
@@ -297,6 +301,12 @@ export type Answers = { 'proxy.save': { name: string; savedAt: string } } & Secr
  * or a sentence left for one no writer writes, fails the typecheck.
  */
 export const LOG_ACTIONS = [
+  'passkey.confirm',
+  'passkey.extend',
+  'passkey.add',
+  'passkey.remove',
+  'passkey.rename',
+  'passkey.reset',
   'proxy.save', 'secret.read', 'secret.write', 'secret.loosen', 'secret.rename', 'secret.refile', 'reference.break', 'missing.dismiss',
   'project.create', 'project.update', 'project.archive', 'project.restore', 'project.move', 'project.delete', 'folder.refile',
   'environment.create', 'environment.update', 'environment.archive', 'environment.restore', 'environment.delete',

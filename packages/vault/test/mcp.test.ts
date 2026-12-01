@@ -464,7 +464,7 @@ test('a code redeemed, or a refresh made, in its last moments is written only if
   await redeemed(byCode('code-2', 'acc-2', 'ref-2', { minutes: 2 }));
   // 50 ms before a write's time is left of the code's minute, and of the connection's two: each is decided, and its write waits longer than that.
   world.tick(MINUTE - WRITE_MS - 50);
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const late = [await prepare(world, OPERATIONS['mcp.token'](byCode('code-1', 'acc-1', 'ref-1'), deciding))];
   world.tick(MINUTE);
   late.push(await prepare(world, OPERATIONS['mcp.token'](byRefresh('ref-2', 'acc-3', 'ref-3'), deciding)));
@@ -593,7 +593,7 @@ test('a token given back whose row, or whose connection\'s, was written behind t
   assert.equal((await stored(connection)).revoked_at, null);
 });
 
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 /** A connect Ada approves through her connection, as the vault makes it (`through`), to prepare and commit apart. */
 const approving = (input: Asked<'mcp.connect'>) => through(OPERATIONS['mcp.connect'](input, deciding), input.via, tokenOf('ada-web'));
 const ARGS = '{"secret":"market/prod/KEY"}';

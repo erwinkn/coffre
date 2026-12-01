@@ -74,7 +74,7 @@ const shown = (label: string): Presented => ({ token: hex(label), proof: label =
 const start = (code: string, userCode: string, label: string | null = 'coffre on laptop'): Asked<'device.start'> => ({ ...from, ip: '198.51.100.4', op: 'device.start', code: hex(code), userCode, label });
 const decide = (label: string, userCode: string, approve = true): Asked<'device.decide'> => ({ ...shown(label), op: 'device.decide', userCode, approve });
 const redeem = (code: string, token: string, minutes = 30 * 24 * 60): Asked<'device.redeem'> => ({ ...from, op: 'device.redeem', code: hex(code), session: { token: hex(token), minutes } });
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 
 /** Who a token is, as the vault answers any request that shows it. */
 const who = async (label: string) => {

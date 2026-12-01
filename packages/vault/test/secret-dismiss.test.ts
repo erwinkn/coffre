@@ -189,7 +189,7 @@ test(`one change dismisses ${MOST_KEYS} keys at most: one more is refused, nothi
 
 test('a key the fork is given a value of between the dismissal\'s read and its write: the dismissal starts over, and is refused', async () => {
   const input = dismissing('eu', { SENTRY_DSN: true });
-  const prepared = await prepare(world, OPERATIONS[input.op](input as never, { workloads: world.workloads, owners: world.owners }));
+  const prepared = await prepare(world, OPERATIONS[input.op](input as never, world));
   assert.ok(!('refused' in prepared));
   assert.ok('answer' in await vault.change({ ...shown('cy-cli'), op: 'secret.write', project: 'market', environment: 'eu', keys: [{ key: 'SENTRY_DSN', value: 'sentry-eu' }] }));
   assert.equal(await commit(world, prepared as Prepared<unknown>), false);

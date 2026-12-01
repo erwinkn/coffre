@@ -1,3 +1,4 @@
+import type { NewPasskey, Touch } from '../passkeys.ts';
 /**
  * The changes of sign-in and of credentials (`packages/vault/src/ops/signin.ts`).
  */
@@ -70,7 +71,7 @@ export type Issued = { principal: string; credential: string; expiresAt: string 
  * `replaces` is the SHA-256 of the session token the browser showed, if it
  * showed one: that session ends in the same change, whoever's it was.
  */
-export type Signin = { op: 'signin'; account: Account; session: NewCredential; replaces: string | null };
+export type Signin = { op: 'signin'; passkey?: { origin: string; touch: Touch } | { origin: string; add: NewPasskey }; account: Account; session: NewCredential; replaces: string | null };
 
 /**
  * End a credential: write its row revoked. Ending one that is already

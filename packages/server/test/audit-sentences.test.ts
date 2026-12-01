@@ -8,12 +8,18 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
+import { drawChallenge } from '@coffre/core/passkeys';
 import { canonicalClaims, github, signin } from '@coffre/core/identity';
 import { LOG_ACTIONS, proxyRoutesDigest, type KeyWrite } from '@coffre/core/vault';
+import { credentials } from '@coffre/db/schema';
+import { eq } from 'drizzle-orm';
 import { describe, lines, plain, runLabel, who, type AuditEntry } from '@coffre/ui/audit-sentences';
 
 import {
   adoptFresh,
+  amend,
+  openLocalVault,
+  softwareAuthenticator,
   binding,
   credential,
   emptyDatabase,
@@ -185,6 +191,26 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   const token = await ok('cy-cli', 'POST', '/members/token:ci/tokens', { label: 'deploy', expiresInDays: 1 });
   await ok('cy-cli', 'DELETE', `/members/token:ci/tokens/${token.id as string}`);
   await made(app.vault.change({ ...as('cy-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
+  // The vault serves passkey changes directly.
+  const keys = openLocalVault(world.db, { ...world, passkeys: 'optional' }, world);
+  const called = await keys.caller(as('cy-web'));
+  assert.ok(!('refused' in called));
+  const id = called.credential.id;
+  const authenticator = softwareAuthenticator();
+  const draw = (purpose: string) => drawChallenge(randomBytes(32), purpose, world.now());
+  const added = await made(keys.change({ ...as('cy-web'), op: 'passkey.add', origin: PUBLIC_URL, passkey: authenticator.registration(PUBLIC_URL, draw('add:' + id)) }));
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.confirm', origin: PUBLIC_URL, touch: authenticator.assertion(PUBLIC_URL, draw('confirm:' + id)) }));
+  // Backdate only the session's last confirmation so the next change extends it.
+  await amend(world, 'credentials', eq(credentials.id, id), { confirmedAt: new Date(world.now() - 300000) });
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.extend' }));
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.rename', passkey: String(added.id), name: 'Laptop' }));
+  const adas = identity(ada);
+  const adaWeb = credential('ada-web-passkeys', ada, { kind: 'browser', identityId: adas.id });
+  await write(world, ...rows('identities', adas), ...rows('credentials', adaWeb));
+  await made(keys.change({ ...as('ada-web-passkeys'), op: 'passkey.add', origin: PUBLIC_URL, passkey: softwareAuthenticator().registration(PUBLIC_URL, draw('add:' + adaWeb.id)) }));
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.remove', member: ada, passkey: null }));
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.remove', member: cy, passkey: String(added.id) }));
+
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.freeze', project: 'market', environment: 'prod', upstream: 'stripe' }));
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.thaw', project: 'market', environment: 'prod', upstream: 'stripe' }));
   const kube = 'https://kubernetes.acme.example';
@@ -300,6 +326,13 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
     'token.create: issued a bearer token to service:ci, reaching viewer on 1 place',
     'token.revoke: revoked a bearer token of service:ci',
     'proxy.save: saved proxy route payments',
+    'passkey.add: added a passkey',
+    'passkey.confirm: confirmed a browser session with a passkey',
+    'passkey.extend: extended a browser session’s passkey confirmation',
+    'passkey.rename: renamed a passkey',
+    'passkey.add: added a passkey',
+    'passkey.reset: reset a member’s passkeys',
+    'passkey.remove: removed a passkey',
     'upstream.freeze: froze the upstream credential stripe in market/prod',
     'upstream.thaw: unfroze the upstream credential stripe in market/prod',
     'token.bind: trusted tokens from https://kubernetes.acme.example to sign in as service:ci, reaching viewer on 1 place',
@@ -475,6 +508,15 @@ test('a refused change says what kind of change was refused, where and why, and 
   ] as const) assert.notEqual((await call('ed-cli', method, path, body))[0], 200, `${method} ${path}`);
   const refused = async (asked: Promise<{ answer: unknown } | { refused: string }>) => assert.ok('refused' in (await asked));
   await refused(app.vault.change({ ...as('ed-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
+  const authenticator = softwareAuthenticator();
+  const add = authenticator.registration(PUBLIC_URL, drawChallenge(randomBytes(32), 'add:unused'));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.add', origin: PUBLIC_URL, passkey: add }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.confirm', origin: PUBLIC_URL, touch: authenticator.assertion(PUBLIC_URL, 'unused') }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.extend' }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.rename', passkey: randomUUID(), name: 'Laptop' }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.remove', member: ed, passkey: randomUUID() }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.remove', member: cy, passkey: null }));
+
   for (const op of ['upstream.freeze', 'upstream.thaw'] as const) await refused(app.vault.change({ ...as('ed-cli'), op, project: 'market', environment: 'prod', upstream: 'stripe' }));
   const kube = 'https://kubernetes.acme.example';
   await refused(app.vault.change({ ...as('ed-cli'), op: 'token.bind', member: 'token:ci', binding: { profile: 'custom', issuer: kube, claims: { sub: 'pods' }, keys: { uri: `${kube}/jwks` }, policy: null, scope: null, label: null, replaces: [] } }));
@@ -531,6 +573,12 @@ test('a refused change says what kind of change was refused, where and why, and 
     'token.revoke: tried to end a credential: unknown credential',
     'account.unlink: tried to unlink a sign-in account: unknown identity',
     'proxy.save: tried to edit a proxy route: no access',
+    'passkey.add: tried to add a passkey: no access',
+    'passkey.confirm: tried to confirm a browser session with a passkey: no access',
+    'passkey.extend: tried to extend a browser session’s passkey confirmation: no access',
+    'passkey.rename: tried to rename a passkey: no access',
+    'passkey.remove: tried to remove a passkey: no access',
+    'passkey.reset: tried to reset a member’s passkeys: no access',
     'upstream.freeze: tried to freeze an upstream credential at market/prod: no access',
     'upstream.thaw: tried to unfreeze an upstream credential at market/prod: no access',
     'token.bind: tried to change a trust binding: no access',

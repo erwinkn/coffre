@@ -282,7 +282,7 @@ test('asked for the head, the same statement brings the one the vault signed, ne
   await put(other);
   assert.equal((await heading('ada')).head, null, "another key's");
   // Under a key the vault signed with before, the head stands: the rows are under one key, the head under the other.
-  const rotated = await caller({ db: vault.db, keys: [...vault.keys, other], now: vault.now, memory: memoryOf(0), workloads: vault.workloads }, { ...shown('ada'), head: true });
+  const rotated = await caller({ db: vault.db, keys: [...vault.keys, other], now: vault.now, memory: memoryOf(0), passkeys: vault.passkeys, workloads: vault.workloads }, { ...shown('ada'), head: true });
   assert.ok(!('refused' in rotated));
   assert.deepEqual(rotated.head, signed);
 

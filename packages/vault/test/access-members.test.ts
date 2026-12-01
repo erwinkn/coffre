@@ -304,7 +304,7 @@ test('a removal says how many ways in it ended, by kind: those of their generati
 
 test('a removal counts what is live as its write runs, behind the change lock: a session that lapsed while it waited starts it over', async () => {
   await write(world, ...rows('credentials', credential('bo-soon', bo, { kind: 'browser', expiresAt: new Date(Date.now() + 600) })));
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = await prepare(world, OPERATIONS['member.remove']({ ...shown('fay-cli'), op: 'member.remove', principal: bo }, deciding));
   assert.deepEqual('answer' in prepared && prepared.answer, removed(2, { sessions: 2 }).answer);
   const { landing } = await world.owner.transaction(async (holder) => {
@@ -438,7 +438,7 @@ test('a put does what the member\'s row calls for: of an active member with no r
 });
 
 test('two puts of one new member side by side: one adds them, the other starts over and finds them active', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const fresh = user('new');
   const op = (label: string, role: 'developer' | null) => OPERATIONS['member.put']({ ...shown(label), op: 'member.put', principal: fresh, role, scope: null }, deciding);
   const [first, second] = await Promise.all([prepare(world, op('fay-cli', null)), prepare(world, op('ada-cli', 'developer'))]);
@@ -451,7 +451,7 @@ test('two puts of one new member side by side: one adds them, the other starts o
 });
 
 test('two Owners demoting each other side by side: the second starts over, finds itself no Owner, and one stays', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const op = (label: string, who: string) => OPERATIONS['member.put']({ ...shown(label), op: 'member.put', principal: who, role: 'admin', scope: null }, deciding);
   const [first, second] = await Promise.all([prepare(world, op('ada-cli', cy)), prepare(world, op('cy-cli', ada))]);
   assert.ok(!('refused' in first!) && !('refused' in second!), 'each decided alone, with another Owner left');
@@ -482,7 +482,7 @@ test('a service account\'s row that reads Owner keeps no Owner of the whole inst
 });
 
 test('a removal and a demotion side by side, each counting on the other Owner: the second starts over and keeps the last one', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const removing = OPERATIONS['member.remove']({ ...shown('ada-cli'), op: 'member.remove', principal: cy }, deciding);
   const stepping = OPERATIONS['member.put']({ ...shown('cy-cli'), op: 'member.put', principal: ada, role: 'admin', scope: null }, deciding);
   const [first, second] = await Promise.all([prepare(world, removing), prepare(world, stepping)]);
@@ -502,7 +502,7 @@ test('three Owners stepping down at once: each decided alone, and the last one i
 });
 
 test('a removal beside a new grant of the member\'s starts over, and takes that grant too', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = await prepare(world, OPERATIONS['member.remove']({ ...shown('fay-cli'), op: 'member.remove', principal: bo }, deciding));
   assert.ok(!('refused' in prepared));
   await write(world, ...rows('grants', grant(bo, 'developer', { project: billing })));
@@ -512,7 +512,7 @@ test('a removal beside a new grant of the member\'s starts over, and takes that 
 });
 
 test('a removal beside a sign-in that binds an account of the member\'s starts over, and revokes that account too', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = await prepare(world, OPERATIONS['member.remove']({ ...shown('fay-cli'), op: 'member.remove', principal: bo }, deciding));
   assert.ok(!('refused' in prepared));
   const bound = identity(bo, { email: 'bo@acme.example' });

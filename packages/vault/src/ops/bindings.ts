@@ -223,7 +223,7 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
     read,
     // The places of its projects that hold a sensitive value, which the answer names where a binding reads none.
     beside: { sensitive: sensitiveIn(sql`(${named} UNION ${projectsOf(member)})`) },
-    denied: refusedTo('token.bind', shown, vault.workloads, { objects: (seen: Read) => seen.account.map((row) => `principal:${row.id}`) }),
+    denied: refusedTo('token.bind', shown, vault, { objects: (seen: Read) => seen.account.map((row) => `principal:${row.id}`) }),
     async check() {
       if (!uploads) return null;
       try {
@@ -479,7 +479,7 @@ function tokenUnbind(input: Presented & TokenUnbind, vault: Deciding): Operation
   type Read = Seen<typeof read>;
   return {
     read,
-    denied: refusedTo('token.unbind', shown, vault.workloads, { objects: () => [`principal:${member}`, `binding:${id}`] }),
+    denied: refusedTo('token.unbind', shown, vault, { objects: () => [`principal:${member}`, `binding:${id}`] }),
     decide(seen: Read, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;

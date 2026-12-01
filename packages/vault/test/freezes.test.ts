@@ -185,7 +185,7 @@ test('a row of what a freeze weighs, written behind the vault, refuses it, tampe
 });
 
 test('a freeze beside a grant that takes the service account out of their hands: the one that commits second starts over, and is refused', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const freezingIt = OPERATIONS['workload.freeze'](freezing('dv-cli', ci!), deciding);
   const widening = OPERATIONS['access.grant']({ ...shown('fay-cli'), op: 'access.grant', principal: ci!, changes: [{ project: 'market', environment: 'prod', role: 'viewer', expiresAt: null }] } as never, deciding);
   const [first, second] = await Promise.all([prepare(world, freezingIt), prepare(world, widening)]);

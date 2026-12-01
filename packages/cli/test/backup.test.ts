@@ -500,7 +500,13 @@ test('a database the vault adopted, its log gone, is not one awaiting adoption; 
   assert.equal(invalid.code, 1);
   assert.match(invalid.stderr, /a database awaiting adoption already contains proxy routes/);
 
-  const older = await tampered('older-unadopted.dump', `${UNADOPTED}; DROP TABLE proxy_routes; DELETE FROM drizzle.__drizzle_migrations WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)`);
+  const strayKey = await tampered('unadopted-key.dump', `${UNADOPTED}; INSERT INTO passkeys (id, principal, generation, credential_id, public_key, algorithm, name, created_at, created_by)
+      SELECT gen_random_uuid(), id, generation, decode(repeat('00',32),'hex'), decode('00','hex'), -7, 'stray', now(), id FROM principals LIMIT 1`);
+  const unexpected = await coffre(['verify', 'backup', strayKey], owner(await database()));
+  assert.equal(unexpected.code, 1);
+  assert.match(unexpected.stderr, /already contains passkeys/);
+
+  const older = await tampered('older-unadopted.dump', `${UNADOPTED}; DROP TABLE passkeys; ALTER TABLE principals DROP COLUMN passkeys, DROP COLUMN passkeys_reset_at; ALTER TABLE credentials DROP COLUMN confirmed_at; DELETE FROM drizzle.__drizzle_migrations WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)`);
   const valid = await coffre(['verify', 'backup', older], owner(await database()));
   assert.equal(valid.code, 0, valid.stderr);
   assert.match(valid.stderr, /the vault has signed no entry/);

@@ -351,7 +351,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
     return { place, environment, config: environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~')) };
   };
-  const refused = refusedTo('secret.write', shown, vault.workloads, {
+  const refused = refusedTo('secret.write', shown, vault, {
     where: { project: projectSlug, environment: environmentSlug },
     objects: (seen: Seen<typeof read>) => {
       const { place, environment, config: own } = placed(seen);
@@ -368,7 +368,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       return said !== null && refusal.refused === 'not_owner' ? { ...said, action: 'secret.loosen' } : said;
     },
     decide(seen: Seen<typeof read>, at: number, unsealed, _checked, beside) {
-      const caller = callerFrom(seen, shown, vault.workloads, at);
+      const caller = callerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       if (caller.workload?.stop != null) return { refused: caller.workload.stop };
       // A narrowed session uses values, and changes nothing.
@@ -739,7 +739,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
   };
   return {
     read,
-    denied: refusedTo('secret.rename', shown, vault.workloads, {
+    denied: refusedTo('secret.rename', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
         const { place, environment, config } = placed(seen);
@@ -747,7 +747,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault.workloads, at);
+      const caller = callerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       if (caller.workload?.stop != null) return { refused: caller.workload.stop };
       if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
@@ -900,7 +900,7 @@ function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operati
   };
   return {
     read,
-    denied: refusedTo('secret.refile', shown, vault.workloads, {
+    denied: refusedTo('secret.refile', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
         const { place, environment } = placed(seen);
@@ -908,7 +908,7 @@ function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operati
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault.workloads, at);
+      const caller = callerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       if (caller.workload?.stop != null) return { refused: caller.workload.stop };
       if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
@@ -980,7 +980,7 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
   };
   return {
     read,
-    denied: refusedTo('reference.break', shown, vault.workloads, {
+    denied: refusedTo('reference.break', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
         const { place, environment } = placed(seen);
@@ -988,7 +988,7 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault.workloads, at);
+      const caller = callerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       if (caller.workload?.stop != null) return { refused: caller.workload.stop };
       if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
@@ -1065,7 +1065,7 @@ function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Ope
   };
   return {
     read,
-    denied: refusedTo('missing.dismiss', shown, vault.workloads, {
+    denied: refusedTo('missing.dismiss', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
         const { place, named, config } = placed(seen);
@@ -1073,7 +1073,7 @@ function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Ope
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault.workloads, at);
+      const caller = callerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       if (caller.workload?.stop != null) return { refused: caller.workload.stop };
       if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
