@@ -151,6 +151,7 @@ beforeEach(async () => {
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
   app.inputs.length = 0;
+  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
 });
 
 type Plan = { environment: string; env: Record<string, string>; credentials: Record<string, string>; tunnels: Record<string, { key: string; url: string }>; left: string[] };

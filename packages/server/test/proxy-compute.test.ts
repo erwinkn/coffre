@@ -93,6 +93,7 @@ beforeEach(async () => {
   await world.owner.execute(sql`DELETE FROM log_pending`);
   app.calls.length = 0;
   asked.length = 0;
+  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
 });
 
 /** What a request cost: its answer, the vault's calls, the app's statements and the gates asked. */

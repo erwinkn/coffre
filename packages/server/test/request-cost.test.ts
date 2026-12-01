@@ -179,6 +179,7 @@ const reveal = (label: string, path: string, keys?: string[]) => api(label, 'POS
 const asCy = { cookie: `${SESSION}=cy-web`, 'sec-fetch-site': 'same-origin' };
 
 /** What one round of the table made, for the entries after it to end: each round ends all it made but places and versions. */
+let proxyDigest = '';
 let round = 0;
 let device = { device_code: '', user_code: '' };
 let collected = '';
@@ -515,7 +516,11 @@ const requests: Record<string, Entry> = {
   // Its generate map is told by the peek, and costs nothing more. Asked again at once, as `coffre run` does after it writes
   // what it generated, it costs the same: both calls read now (`fresh`), the vault's memory on or off; the vault's own
   // reads and write are counted in test/proxy-plan.test.ts (2 reads, and 1 write a minute).
-  'GET /use/:project/:environment': { request: () => app.request('/use/market/dev', { headers: { authorization: `Bearer ${handleToken}` } }), calls: ['peek', 'use'], statements: 0, fixed: true },
+  'GET /proxy': { request: () => take<{ digest: string }>(api('cy-cli', 'GET', '/proxy'), (body) => { proxyDigest = body.digest; }), calls: ['caller'], statements: 1 },
+  'PUT /proxy/:name': { request: () => take<{ digest: string }>(api('cy-cli', 'PUT', '/proxy/cost', { definition: { name: 'cost', kind: 'tunnel', key: 'DB' }, digest: proxyDigest }), (body) => { proxyDigest = body.digest; }), calls: ['caller', 'change'], statements: 1 },
+  'DELETE /proxy/:name': { request: () => api('cy-cli', 'DELETE', '/proxy/cost', { digest: proxyDigest }), calls: ['caller', 'change'], statements: 1 },
+  // The deletion invalidated this isolate. The first plan reloads, the next is warm.
+  'GET /use/:project/:environment': { request: () => app.request('/use/market/dev', { headers: { authorization: `Bearer ${handleToken}` } }), calls: ['peek', 'use'], statements: 1, fixed: true },
   'GET /use/:project/:environment, again': { request: () => app.request('/use/market/dev', { headers: { authorization: `Bearer ${handleToken}` } }), calls: ['peek', 'use'], statements: 0, fixed: true },
   // A tunnel's WebSocket, as its Durable Object admits it (`admitSocket`): the handle's row, where its run ends, then one use,
   // which opens the database's URL. Its login asks one `peek` more, and each check of its group one, an interval apart,

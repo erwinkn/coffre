@@ -233,13 +233,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const endedAfter = async (client: AppClient, from: number) => (await Promise.race([client.ended, sleep(5_000).then(() => Infinity)])) - from;
 
 test("queries through the tunnel run as the real login: one use opens the URL, one peek before the login, and the app's database only routes", async () => {
-  // The migration door, asked once for the object's life (`admitSocket`): two statements, the first WebSocket's.
+  // The migration door, asked once for the object's life (`admitSocket`): two statements, plus one cold proxy route read.
   const [, , door] = await cost(async () => {
     path = '/use/market/prod/nope';
     await refusal();
     path = '/use/market/prod/db';
   });
-  assert.ok(door <= 2, `${door} statements`);
+  assert.ok(door <= 3, `${door} statements`);
   const client = appClientOf();
   try {
     const [rows, calls, statements] = await cost(async () => [...(await client.unsafe('SELECT current_user AS who, 1 + 1 AS two'))]);
@@ -506,7 +506,7 @@ test("a workload's tunnel: its gate takes the proof, the vault one use, the app 
     const [rows, calls, statements] = await cost(async () => [...(await client.unsafe('SELECT current_user AS who'))]);
     assert.deepEqual(rows, [{ who: 'coffre_runtime' }]);
     assert.deepEqual(calls, ['use', 'peek']);
-    assert.equal(statements, 1, "the session's row, read to route it");
+    assert.equal(statements, 2, "the cold proxy route snapshot and the session row");
     assert.deepEqual(gated, [DEPLOY], 'its gate, once');
     const frozen = Date.now();
     await amend(world, 'credentials', sql`token_hash = ${tokenOf(deploy.token)}`, { frozenAt: new Date() });
@@ -954,4 +954,29 @@ function cancelRequest({ pid, secret }: { pid: number; secret: number }): Buffer
   packet.writeUInt32BE(pid >>> 0, 8);
   packet.writeUInt32BE(secret >>> 0, 12);
   return packet;
+}
+
+for (const change of ['edit', 'delete']) {
+  test(`a live stored tunnel closes on the next check after a route ${change}`, async () => {
+    const name = 'stored-db';
+    const owner = 'user:tunnel-owner';
+    await write(world, ...rows('principals', principal(owner, { role: 'owner' })), ...rows('credentials', credential('editor', owner)));
+    const request = async (method: string, body?: object) => {
+      const response = await app.request('/api/proxy' + (body ? '/' + name : ''), { method, headers: { authorization: 'Bearer editor' }, body: body && JSON.stringify(body) });
+      assert.equal(response.status, 200, await response.clone().text());
+      return (await response.json()).digest as string;
+    };
+    const definition = { name, kind: 'tunnel', key: 'DATABASE_URL' };
+    const digest = await request('PUT', { definition, digest: await request('GET') });
+    path = '/use/market/prod/' + name;
+    const client = appClientOf();
+    try {
+      await client.unsafe('SELECT 1');
+      if (change === 'edit') await request('PUT', { definition: { ...definition, hosts: ['other.example'] }, digest });
+      else await request('DELETE', { digest });
+      assert.ok(await endedAfter(client, Date.now()) < 1000);
+    } finally {
+      await client.end();
+    }
+  });
 }

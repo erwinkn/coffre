@@ -85,6 +85,7 @@ beforeEach(async () => {
       credential(tokens.kid, KID_ONLY, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: kid.id, role: 'developer' }]) })),
   );
   await world.owner.execute(sql`DELETE FROM log_pending`);
+  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
 });
 
 type Body = { reason?: string; message?: string } & Record<string, unknown>;

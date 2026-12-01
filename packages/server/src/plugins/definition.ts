@@ -23,7 +23,7 @@ const placeholder = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prefix'), prefix: text }),
 ]);
 const rule = z.strictObject({ verdict: z.enum(['allow', 'deny']), methods: z.union([z.literal('*'), methods]), path: text });
-const schema = z.discriminatedUnion('kind', [
+export const definitionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('credential'), name: text, upstream: z.union([text, z.record(text, text)]), inject, placeholder: placeholder.optional(), methods: methods.optional(), paths: strings.optional(), rules: z.array(rule).optional(), limit }),
   z.strictObject({ kind: z.literal('tunnel'), name: text, key: text, hosts: strings.optional() }),
   z.strictObject({ kind: z.literal('signer'), name: text, signer: z.discriminatedUnion('kind', [hmac, z.strictObject({ kind: z.literal('private-key'), ...key })]) }),
@@ -31,10 +31,10 @@ const schema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('cipher'), name: text, cipher: z.strictObject({ kind: z.literal('aes-gcm'), ...key, keyEncoding: encoding, maxBytes: z.number().optional() }) }),
 ]);
 
-export type Definition = z.infer<typeof schema>;
+export type Definition = z.infer<typeof definitionSchema>;
 
 export function parseDefinition(input: unknown): Definition {
-  const parsed = schema.safeParse(input);
+  const parsed = definitionSchema.safeParse(input);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
     const name = input && typeof input === 'object' && 'name' in input && typeof input.name === 'string' ? input.name : 'definition';

@@ -469,6 +469,12 @@ export function createClient(options: ClientOptions) {
       set: (input: RouteInput<'PUT /settings'>) => call('PUT /settings', {}, input),
     },
 
+    proxy: {
+      list: () => call('GET /proxy', {}),
+      save: (name: string, input: RouteInput<'PUT /proxy/:name'>) => call('PUT /proxy/:name', { name }, input),
+      remove: (name: string, input: RouteInput<'DELETE /proxy/:name'>) => call('DELETE /proxy/:name', { name }, input),
+    },
+
     audit: {
       list: (query: RouteInput<'GET /audit'> = {}) => call('GET /audit', {}, query),
       /** What an escrowed key is checked against: public material, for admins and owners of the whole instance. */

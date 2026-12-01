@@ -108,7 +108,7 @@ async function asToken(method: string, path: string, body?: string): Promise<Ans
 /** Each route's parameters, named as the sweep fills them: places deploy reads, deploy itself, and IDs nothing has. */
 const NOTHING = randomUUID();
 const PARAMS: Record<string, string> = {
-  project: 'market', environment: 'prod', key: STRIPE, folder: 'shared', member: DEPLOY, id: NOTHING, code: 'BCDF-GHJK',
+  name: 'new-route', project: 'market', environment: 'prod', key: STRIPE, folder: 'shared', member: DEPLOY, id: NOTHING, code: 'BCDF-GHJK',
   role: 'viewer', target: encodeURIComponent(`service:${DEPLOY.slice('token:'.length)}`), enrollment: NOTHING,
 };
 /**

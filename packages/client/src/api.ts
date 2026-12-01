@@ -1666,6 +1666,247 @@ export type Api = {
     input: undefined;
     output: never;
   };
+  "PUT /proxy/:name": {
+    input: {
+      digest: string;
+      definition: {
+        kind: "credential";
+        name: string;
+        upstream: string | {
+          [key: string]: string;
+        };
+        inject: {
+          kind: "header";
+          name: string;
+          template: string;
+        } | {
+          kind: "form" | "json" | "query";
+          name: string;
+          template: string;
+        } | {
+          kind: "path";
+          template: string;
+        } | {
+          kind: "basic";
+          user: string;
+          password: string;
+        } | {
+          kind: "sigv4";
+          accessKeyId: string;
+          secretAccessKey: string;
+          region: string;
+          service: string;
+          sessionToken?: string;
+        };
+        placeholder?: {
+          kind: "jwt";
+          claims: string[];
+        } | {
+          kind: "prefix";
+          prefix: string;
+        };
+        methods?: string[];
+        paths?: string[];
+        rules?: {
+          verdict: "allow" | "deny";
+          methods: "*" | string[];
+          path: string;
+        }[];
+        limit?: {
+          perMinute?: number;
+          perDay?: number;
+        };
+      } | {
+        kind: "tunnel";
+        name: string;
+        key: string;
+        hosts?: string[];
+      } | {
+        kind: "signer";
+        name: string;
+        signer: {
+          encoding: "base64" | "base64url" | "hex";
+          key: string;
+          kind: "hmac";
+          keyEncoding?: "base64" | "base64url" | "hex";
+          prefix?: string;
+          maxBytes?: number;
+          limit?: {
+            perMinute?: number;
+            perDay?: number;
+          };
+        } | {
+          key: string;
+          kind: "private-key";
+          limit?: {
+            perMinute?: number;
+            perDay?: number;
+          };
+        };
+      } | {
+        kind: "verifier";
+        name: string;
+        verifier: {
+          encoding: "base64" | "base64url" | "hex";
+          key: string;
+          kind: "hmac";
+          keyEncoding?: "base64" | "base64url" | "hex";
+          prefix?: string;
+          maxBytes?: number;
+          limit?: {
+            perMinute?: number;
+            perDay?: number;
+          };
+        };
+      } | {
+        kind: "cipher";
+        name: string;
+        cipher: {
+          keyEncoding: "base64" | "base64url" | "hex";
+          key: string;
+          kind: "aes-gcm";
+          maxBytes?: number;
+          limit?: {
+            perMinute?: number;
+            perDay?: number;
+          };
+        };
+      };
+    };
+    output: {
+      routeDigest: string;
+      digest: string;
+      name: string;
+      savedAt: string;
+    };
+  };
+  "DELETE /proxy/:name": {
+    input: {
+      digest: string;
+    };
+    output: {
+      digest: string;
+      name: string;
+      savedAt: string;
+    };
+  };
+  "GET /proxy": {
+    input: undefined;
+    output: {
+      digest: string;
+      routes: {
+        name: string;
+        kind: "cipher" | "credential" | "signer" | "tunnel" | "verifier";
+        definition: {
+          kind: "credential";
+          name: string;
+          upstream: string | {
+            [key: string]: string;
+          };
+          inject: {
+            kind: "header";
+            name: string;
+            template: string;
+          } | {
+            kind: "form" | "json" | "query";
+            name: string;
+            template: string;
+          } | {
+            kind: "path";
+            template: string;
+          } | {
+            kind: "basic";
+            user: string;
+            password: string;
+          } | {
+            kind: "sigv4";
+            accessKeyId: string;
+            secretAccessKey: string;
+            region: string;
+            service: string;
+            sessionToken?: string;
+          };
+          placeholder?: {
+            kind: "jwt";
+            claims: string[];
+          } | {
+            kind: "prefix";
+            prefix: string;
+          };
+          methods?: string[];
+          paths?: string[];
+          rules?: {
+            verdict: "allow" | "deny";
+            methods: "*" | string[];
+            path: string;
+          }[];
+          limit?: {
+            perMinute?: number;
+            perDay?: number;
+          };
+        } | {
+          kind: "tunnel";
+          name: string;
+          key: string;
+          hosts?: string[];
+        } | {
+          kind: "signer";
+          name: string;
+          signer: {
+            encoding: "base64" | "base64url" | "hex";
+            key: string;
+            kind: "hmac";
+            keyEncoding?: "base64" | "base64url" | "hex";
+            prefix?: string;
+            maxBytes?: number;
+            limit?: {
+              perMinute?: number;
+              perDay?: number;
+            };
+          } | {
+            key: string;
+            kind: "private-key";
+            limit?: {
+              perMinute?: number;
+              perDay?: number;
+            };
+          };
+        } | {
+          kind: "verifier";
+          name: string;
+          verifier: {
+            encoding: "base64" | "base64url" | "hex";
+            key: string;
+            kind: "hmac";
+            keyEncoding?: "base64" | "base64url" | "hex";
+            prefix?: string;
+            maxBytes?: number;
+            limit?: {
+              perMinute?: number;
+              perDay?: number;
+            };
+          };
+        } | {
+          kind: "cipher";
+          name: string;
+          cipher: {
+            keyEncoding: "base64" | "base64url" | "hex";
+            key: string;
+            kind: "aes-gcm";
+            maxBytes?: number;
+            limit?: {
+              perMinute?: number;
+              perDay?: number;
+            };
+          };
+        };
+        source: "code" | "database";
+        digest: string | null;
+        savedBy: string | null;
+        savedAt: string | null;
+      }[];
+    };
+  };
 };
 
 export type AccessValue = string | null | {

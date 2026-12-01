@@ -9,6 +9,7 @@ import { meRoutes } from './routes/me.ts';
 import { memberRoutes } from './routes/members.ts';
 import { oauthRoutes } from './routes/oauth.ts';
 import { placeRoutes } from './routes/places.ts';
+import { proxyManagementRoutes } from './routes/proxy.ts';
 import { roleRoutes } from './routes/roles.ts';
 import { secretRoutes } from './routes/secrets.ts';
 import { settingsRoutes } from './routes/settings.ts';
@@ -21,7 +22,7 @@ import { workloadRoutes } from './routes/workloads.ts';
  * The API, as `METHOD /route`: every area's routes. An area adds its list here, and nothing else of the router.
  * Those not served yet come first, so that an area serving one replaces it.
  */
-export const routes = { ...unservedRoutes, ...meRoutes, ...placeRoutes, ...secretRoutes, ...keyRoutes, ...memberRoutes, ...bindingRoutes, ...workloadRoutes, ...roleRoutes, ...settingsRoutes, ...freezeRoutes, ...signinRoutes, ...tokenRoutes, ...oauthRoutes, ...auditRoutes, ...approvalRoutes };
+export const routes = { ...unservedRoutes, ...meRoutes, ...placeRoutes, ...secretRoutes, ...keyRoutes, ...memberRoutes, ...bindingRoutes, ...workloadRoutes, ...roleRoutes, ...settingsRoutes, ...proxyManagementRoutes, ...freezeRoutes, ...signinRoutes, ...tokenRoutes, ...oauthRoutes, ...auditRoutes, ...approvalRoutes };
 
 export type Routes = typeof routes;
 export type RouteKey = keyof Routes;
