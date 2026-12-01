@@ -346,6 +346,42 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.equal(response.headers.get('location'), 'https://partner.cloudflareaccess.com/cdn-cgi/access/login/api.partner.example');
   assert.equal(serve.child.exitCode, null, serve.stderr());
   assert.deepEqual(relayed.forwarded.map(({ path }) => path), ['/use/partner/v1/orders']);
+
+  // Access in front of coffre after the sidecar signed in: the read it answered gets a 502, the sidecar says why once, and
+  // stays up for the requests it can still carry.
+  const later = await fakeCoffre({ access: (path) => path === '/use/_place/market/prod' });
+  t.after(() => later.close());
+  const sidecar = cli(t, ['serve', '--url', later.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, at] = await said(sidecar, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  for (let i = 0; i < 2; i++) {
+    const read = await fetch(`${at}/read/TWILIO_SID`);
+    assert.deepEqual([read.status, (await read.json()).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  }
+  assert.equal((await fetch(`${at}/use/openai/v1/models`)).status, 200);
+  assert.equal(sidecar.child.exitCode, null, sidecar.stderr());
+  assert.equal(sidecar.stderr().split(`coffre: ${later.url} is behind Cloudflare Access`).length, 2, sidecar.stderr());
+});
+
+test("coffre serve's /read/ while its session is proved again: a 200 with no session gets a 502, never that 200, and an approval's link stays out of its output", async (t) => {
+  const CUT = 'canary-approve-6b0d';
+  const coffre = await fakeCoffre({
+    lifetimeMs: 5_500,
+    exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : attempt === 2 ? { status: 202, body: { pending: 's1', approve: `${CUT}` } } : { status: 200, body: { error: 'forbidden', message: CUT } }),
+  });
+  t.after(() => coffre.close());
+  const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
+  const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
+  // The session's expiry is near at once: the read proves it again first, which waits on approval once, then gets a 200 with none.
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const read = await fetch(`${listener}/read/TWILIO_SID`);
+  const body = await read.text();
+  assert.deepEqual([read.status, JSON.parse(body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.ok(!body.includes(CUT), body);
+  run.child.kill('SIGTERM');
+  await once(run.child, 'exit');
+  const output = run.stdout() + run.stderr();
+  assert.match(output, /waits for a person to approve it in coffre/);
+  assert.ok(!output.includes(CUT), output);
 });
 
 test('coffre serve sends no proof to an instance outside TLS, and survives a request with no URL; --place picks the environment of its tunnels', async (t) => {
@@ -510,22 +546,26 @@ test("through the sidecar, a raw message to sign, from credential(name).sign pas
   // At 1 MiB, JSON, as before.
   await sumsub.sign(message.subarray(0, 1024 * 1024));
   assert.equal(coffre.forwarded.at(-1)!.headers['content-type'], 'application/json');
-  // Streamed, not held: coffre has 6 MiB of it before the app sends past 8 MiB, which a sidecar reading it whole would wait for.
-  const start = coffre.received;
-  let sent = 0;
-  const body = new ReadableStream<Uint8Array>({
-    pull: async (out) => {
-      if (sent >= message.length) return out.close();
-      for (let waited = 0; sent === 8 * 1024 * 1024 && coffre.received - start < 6 * 1024 * 1024; waited += 10) {
-        if (waited > 20_000) return out.error(new Error(`coffre got ${coffre.received - start} bytes while the sidecar held the rest`));
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      out.enqueue(message.subarray(sent, sent + 1024 * 1024));
-      sent += 1024 * 1024;
-    },
-  });
-  const streamed = await fetch(`${listener}/use/market/prod?sign=sumsub-key`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(message.length), 'content-digest': `sha-256=:${sha256.toString('base64')}:` }, body, duplex: 'half' } as RequestInit);
-  assert.deepEqual(await streamed.json(), { signature: `sign=sumsub-key:${sha256.toString('hex')}:${message.length}` });
+  // Streamed, not held: coffre has 6 MiB of it before the app sends past 8 MiB, which a sidecar reading it whole would wait
+  // for. At the place's own URL, as the SDK sends it, and at the one a credential's name may share.
+  for (const place of ['/use/_place/market/prod', '/use/market/prod']) {
+    const start = coffre.received;
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull: async (out) => {
+        if (sent >= message.length) return out.close();
+        for (let waited = 0; sent === 8 * 1024 * 1024 && coffre.received - start < 6 * 1024 * 1024; waited += 10) {
+          if (waited > 20_000) return out.error(new Error(`coffre got ${coffre.received - start} bytes while the sidecar held the rest`));
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        out.enqueue(message.subarray(sent, sent + 1024 * 1024));
+        sent += 1024 * 1024;
+      },
+    });
+    const streamed = await fetch(`${listener}${place}?sign=sumsub-key`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(message.length), 'content-digest': `sha-256=:${sha256.toString('base64')}:` }, body, duplex: 'half' } as RequestInit);
+    assert.deepEqual(await streamed.json(), { signature: `sign=sumsub-key:${sha256.toString('hex')}:${message.length}` });
+    assert.equal(coffre.forwarded.at(-1)!.path, place);
+  }
 });
 
 test("a service's run refuses a credential two of its environments name, and a run stopped before its command starts logs out first", async (t) => {

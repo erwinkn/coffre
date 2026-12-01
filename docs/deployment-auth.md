@@ -189,7 +189,9 @@ What it holds to there is three things:
    behind Access (`"reason": "browsers_only"`), ends any command with the
    first line above, at the first request it answers: `coffre verify
    instance`'s checks as no one included, so its session or token is not
-   sent after them, and a run's plan, `GET /use/<project>/<env>`. Not what
+   sent after them, and a run's plan, `GET /use/_place/<project>/<env>`.
+   A `coffre serve` already signed in stays up: the request Access answered
+   fails (a `/read/` with a 502), and it says the line above once. Not what
    the credential proxy relays from another service, under
    `/use/<project>/<env>/<name>/…` or `/use/<name>/<path>/…`: that service's
    own Access login page is the app's answer.

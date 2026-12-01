@@ -27,14 +27,15 @@ import { addressOf, forwarder, proofOf, PROOFS } from './workload.ts';
 /**
  * `coffre serve --url <url> --service <name> --proof <proof> [--place <project>/<env>] [--listen <address>] [--tunnel <name>=<address>]…`;
  * `url`, the session flag's, if given before the command; `fetching`, the
- * fetch for the instance at an origin, timed under `--verbose`;
+ * fetch for the instance at an origin, timed under `--verbose`, which ends
+ * the process on Cloudflare Access's answer until `serving` says it serves;
  * `refuseKnown`, what stops it before the proof is read, behind Cloudflare
  * Access as a session saved here knows.
  */
 export async function serve(
   args: string[],
   sessionUrl: string | undefined,
-  fetching: (instance: string) => typeof fetch,
+  fetching: (instance: string, serving: () => boolean) => typeof fetch,
   refuseKnown: (origin: string) => void,
 ): Promise<void> {
   const { values } = parse(
@@ -59,7 +60,10 @@ export async function serve(
   const proof = await proofOf(values.proof, process.env);
   const say = (line: string) => process.stderr.write(`${line}\n`);
 
-  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin) });
+  // Signed in, it serves: Access in front of coffre from then on fails the request it answers, never the sidecar.
+  let serving = false;
+  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin, () => serving) });
+  serving = true;
   const opened: { url: string; close: () => void }[] = [];
   const stop = async (code: number) => {
     for (const each of opened) each.close();

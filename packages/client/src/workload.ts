@@ -244,7 +244,8 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
       if (response.status === 202 && Date.now() - start < PENDING_MS) {
-        say(`coffre: ${options.service}'s session waits for a person to approve it${typeof body?.approve === 'string' ? `, at ${body.approve}` : ''}`);
+        // In words of its own: the answer's (an approval link, say) would reach a log through any request that signs in again.
+        say(`coffre: ${options.service}'s session waits for a person to approve it in coffre`);
         await sleep(5000, lifetime.signal);
         continue;
       }
@@ -559,6 +560,8 @@ function surface(core: Core): Workload {
     url,
     credential: (name) => ({
       fetch: async (path, init) => {
+        // `_place` is the place's own URL, no credential's: no credential's name starts with `_`.
+        if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
         // A path stays under its credential: `/../stripe/…`, from an object key or a file name, would otherwise spend another.
         const base = url(name);
         const target = new URL(`${base}${path.startsWith('/') ? '' : '/'}${path}`);
@@ -613,7 +616,8 @@ function surface(core: Core): Workload {
         response = await signed(placeUrl(place), { headers: { accept: 'application/json' }, redirect: 'error' });
         body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       } catch (error) {
-        if (!(error instanceof CoffreError)) throw unanswered;
+        // A refusal below 400, a sign-in's 200 with no session say, is no refusal: an app would take a success's body for the value.
+        if (!(error instanceof CoffreError) || error.status < 400) throw unanswered;
         throw refused(error.status, error.code, error.reason, `${core.service} could not sign in to read in ${place}`);
       }
       if (response.status < 400 && !response.ok) throw unanswered;

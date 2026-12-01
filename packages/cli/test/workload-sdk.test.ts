@@ -217,13 +217,14 @@ test('a full enrollment code is waited out, by its Retry-After', async (t) => {
 
 test('a session awaiting approval is asked for again every 5 seconds, with the same key', async (t) => {
   const jkts: string[] = [];
-  const coffre = await fakeCoffre({ exchange: (_proof, jkt, attempt) => (jkts.push(jkt), attempt < 2 ? { status: 202, body: { pending: 's1', approve: 'https://coffre/approve/s1' } } : null) });
+  const coffre = await fakeCoffre({ exchange: (_proof, jkt, attempt) => (jkts.push(jkt), attempt < 2 ? { status: 202, body: { pending: 's1', approve: 'https://coffre/approve/canary_9a1b' } } : null) });
   t.after(() => coffre.close());
   const said: string[] = [];
   const session = await workload({ url: coffre.url, service: 'api-prod', proof: enrollment(`coffre_enr_${'p'.repeat(43)}`), log: (line) => said.push(line) });
   t.after(() => session.close().catch(() => undefined));
   assert.equal(new Set(jkts).size, 1);
-  assert.match(said[0]!, /waits for a person to approve it, at https:\/\/coffre\/approve\/s1/);
+  // In its own words: the answer's link stays out of the log.
+  assert.deepEqual(said, ["coffre: api-prod's session waits for a person to approve it in coffre"]);
 });
 
 test('a restarted process finds its projected token spent (replayed) and waits for the kubelet to write the next', async (t) => {
@@ -402,6 +403,10 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   ]);
   assert.equal(await session.read('TWILIO_SID'), 'AC012');
   await assert.rejects(session.read('STRIPE_SECRET_KEY'), (error) => error instanceof CoffreError && error.reason === 'use_only');
+  // The place's own URL is no credential's: `_place`, which no credential's name is, reaches nothing through credential().
+  const before = coffre.log.length;
+  await assert.rejects(session.credential('_place').fetch('/market/prod'), TypeError);
+  assert.equal(coffre.log.length, before);
   // Past 1 MiB, a message goes raw: its bytes as the body, its digest declared and signed by the proof.
   const message = new Uint8Array(1024 * 1024 + 1).fill(7);
   const asked = coffre.forwarded.length;
@@ -461,6 +466,12 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
   const { session: other } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
   await sleep(600);
   await assert.rejects(other.read('TWILIO_SID'), (error) => error instanceof CoffreError && error.code === 'refused' && error.reason === undefined && !error.message.includes(CUT));
+  // A 200 with no session is no refusal, whose status an app could take for a success: no plan, in read's words.
+  refused.status = 200;
+  refused.body = { error: 'forbidden', reason: 'frozen', message: CUT };
+  const { session: third } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
+  await sleep(600);
+  await assert.rejects(third.read('TWILIO_SID'), (error) => !(error instanceof CoffreError) && (error as Error).message === 'coffre answered no plan for market/prod');
 });
 
 test('a narrowed session signs with its own key, and ends with its parent', async (t) => {

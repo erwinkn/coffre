@@ -198,7 +198,8 @@ async function readValue(coffre: Workload, pathname: string, method: string, pla
     return [200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, value];
   } catch (error) {
     // A refusal's words are coffre's or the SDK's, which name keys and places, never a value.
-    if (error instanceof CoffreError) return refuse(error.status, error.code, error.message, error.reason);
+    // A refusal is a 4xx or a 5xx: never a status an app takes for its value.
+    if (error instanceof CoffreError && error.status >= 400 && error.status < 600) return refuse(error.status, error.code, error.message, error.reason);
     // Anything else, in words of its own: an error's could quote what coffre sent.
     return refuse(502, 'bad_gateway', `coffre gave no answer to read ${key} in ${where}`);
   }
@@ -241,10 +242,10 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       let again = false;
       if (method !== 'GET' && method !== 'HEAD') {
         const length = req.headers['content-length'];
-        // A raw message to sign (`credential(name).sign` past 1 MiB: `POST /use/<a>/<b>?sign=`, octet-stream) is bound by the
+        // A raw message to sign (`credential(name).sign` past 1 MiB: `POST /use/_place/<a>/<b>?sign=`, or `/use/<a>/<b>?sign=`, octet-stream) is bound by the
         // SHA-256 and the length it declares, which coffre holds its bytes to as they pass, and answers no signature
         // otherwise: it streams too, never held here. Any other request, a `?sign=` in an upstream's query say, is read whole.
-        const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/use\/[^/]+\/[^/]+$/.test(target.pathname)
+        const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/use\/(?:_place\/)?[^/]+\/[^/]+$/.test(target.pathname)
           && (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
         let raw = false;
         try {

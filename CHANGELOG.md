@@ -41,12 +41,14 @@
   `read`'s refusals keep coffre's status and the codes its API names, in
   words of their own, a failed renewal's included, and an answer that is
   no plan for the place asked about, a redirect's included, is an error,
-  never a value or `use_only`.
+  never a value or `use_only`, nor a status below 400. A session that
+  waits for a person to approve it says so in words of its own, without
+  the answer's link.
   `Workload.read` takes `<project>/<environment>/KEY` as `write` does.
 
 - **A place has a path no credential takes.** `/use/_place/<project>/<env>`
   answers what `/use/<project>/<env>` does, the plan (`GET`) and `sign`,
-  `verify`, `presign` and `mint` (`POST`), even where a credential shares
+  `verify`, `encrypt`, `decrypt` and `presign` (`POST`), even where a credential shares
   the project's name, which answers `/use/<project>/<env>` with its
   upstream's `/<env>`: no credential's name, nor a project's, starts with
   `_`. The SDK's `read` and computations and a key-bound `coffre run`'s
