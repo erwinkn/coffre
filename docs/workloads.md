@@ -702,6 +702,35 @@ an audit lists the sessions one token made. Nothing else changes: a prefix
 admits only the `sub`s under it, an exact claim only its value, and no
 binding takes a token of another issuer or audience.
 
+**In the web UI.** A service account's Trust a workload, under Other
+issuer, makes the same binding with no CLI step, but for
+`--token-minutes`: its tokens live 60 minutes at most, the default, so a
+Capy binding needs the command above for its 70. The form names no issuer
+of its own: each field is one of the flags above and one field of the API's
+request, which both send as they are. The issuer is `--issuer`. Each claim
+is a row (`sub` first, then any others) that matches exactly (`--claim`)
+or by its prefix (`--claim-prefix`), so a prefix applies to any claim, as
+the API allows, not only `sub`. Pasted keys are `--jwks-file`, the
+repeating-tokens checkbox is `--workload --repeats`, and Reaches is
+`--scope` over the account's grants as it holds them, each kept or left
+out, at its role or a smaller one: narrowing a project-wide grant to one of
+its environments (`--scope market/dev=viewer` under `developer` on
+`market`) is the CLI's alone, as it is for a service token. The form checks a prefix with the rule `coffre trust` uses
+(`claimPrefix` in `@coffre/core/workloads`), and the server checks every
+request again, whichever sent it. A claim's name and value in the form are
+printable ASCII on one line (`0x20` to `0x7E`), typed or pasted; the name
+is trimmed and the value goes as typed, spaces and all; any other value, a line break or `café`, goes with
+`coffre trust --claim`. The review and the binding's Claims table say how
+each claim matches (`is …`, `starts with …`) apart from its value, which
+shows bare when it is plain ASCII, else in quotes, in escaped ASCII: a
+value with a quote, a comma, a backslash, spaces a page would blur, or
+any other character (`"caf\u00e9"`), so that two values, which coffre
+matches byte for byte, never look alike. A claim named `__proto__` is
+refused by the form and cannot be matched at all: the API's parser drops
+it, and so does `--claim`.
+`--source`, `--reads`, `--token-minutes` and a key-bound binding whose
+tokens are spent are still made with `coffre trust`.
+
 ### Any language
 
 Run the sidecar beside the app, or wrap the app's command:

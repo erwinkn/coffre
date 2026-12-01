@@ -1,15 +1,16 @@
 import type { BindingPlan, BindingView, CoffreClient, KeysPlan } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
-import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES, shownClaim } from '@coffre/core/workloads';
+import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES } from '@coffre/core/workloads';
 import { useQuery } from '@tanstack/react-query';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useId, useState } from 'react';
 import {
   askedScope,
   bindingOf,
+  claimRows,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
-  keysOf,
+  notAscii,
   listedIds,
   listingGap,
   planned,
@@ -20,6 +21,8 @@ import {
   type KeySet,
   type RefKind,
   type ScopeChoice,
+  type ClaimField,
+  type ClaimMatch,
 } from '../lib/bindings';
 import { removeBinding } from '../lib/changes';
 import { memberRef, statusOf, useCoffre } from '../lib/coffre';
@@ -77,8 +80,15 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
                           <span className="cell-account">
                             {binding.profile.startsWith('github') ? <GitHub size={15} /> : <Link size={15} />}
                             <span className="cell-stack">
-                              <span>{binding.label ?? title}</span>
-                              <small>{binding.label === null ? detail : `${title} · ${detail}`}</small>
+                              <span>
+                                {binding.label ?? title}
+                                {binding.policy?.repeats === true && (
+                                  <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>
+                                    repeating tokens
+                                  </span>
+                                )}
+                              </span>
+                              <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
                               <details className="claims">
                                 <summary>Claims</summary>
                                 <Claims binding={binding} />
@@ -146,24 +156,25 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
   );
 }
 
-function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims'> }) {
+/** A claim's row by name, for a screen reader: `sub`, the name typed, or its place until it has one. */
+function claimLabel(claim: ClaimField, index: number): string {
+  return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
+}
+
+function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
   return (
     <table className="claims-table">
       <tbody>
-        <tr>
-          <th>iss</th>
-          <td className="mono">{binding.issuer}</td>
-        </tr>
-        {Object.entries(binding.claims).map(([name, value]) => (
-          <tr key={name}>
-            <th className="mono">{name}</th>
-            <td className="mono">{shownClaim(value)}</td>
+        {claimRows(binding).map((row) => (
+          <tr key={row.key}>
+            <th className={row.match === undefined ? undefined : 'mono'}>{row.name}</th>
+            <td className={row.words ? undefined : 'mono'}>
+              {/* How a claim matches, apart from its value: the exact value `starts with team/` is no prefix. */}
+              {row.match !== undefined && <span className="claim-match">{row.match} </span>}
+              {row.value}
+            </td>
           </tr>
         ))}
-        <tr>
-          <th>keys</th>
-          <td className="mono">{keysOf(binding)}</td>
-        </tr>
       </tbody>
     </table>
   );
@@ -447,6 +458,19 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     });
   }
 
+  const claimsHint = useId();
+  const prefixHint = useId();
+  const repeatsHint = useId();
+  const setClaim = (index: number, changes: Partial<ClaimField>) =>
+    set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
+  // A claim's name and value are printable ASCII on one line: a paste or a drop of anything else is refused, never silently changed.
+  const asciiOnly = (event: { preventDefault: () => void }, text: string) => {
+    const refused = notAscii(text);
+    if (refused === null) return;
+    event.preventDefault();
+    setError(`Not pasted: ${refused}.`);
+  };
+
   const field = (label: string, key: keyof Form, props: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
     <label className="field">
       <span className="label">{label}</span>
@@ -644,22 +668,79 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
             {form.platform === 'other' && (
               <>
                 {field('Issuer', 'issuer', {
-                  placeholder: 'https://accounts.google.com',
+                  placeholder: 'https://idp.example.com',
                   hint: form.jwks.trim() === '' ? undefined : 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.',
                 })}
-                {field('Subject (sub)', 'sub', { mono: true, hint: "You vouch for what this issuer's subject means: a Google service account's unique ID, say." })}
-                <label className="field">
-                  <span className="label">Other claims, one <span className="mono">name=value</span> a line</span>
-                  <textarea
-                    className="input mono"
-                    rows={3}
-                    value={form.extra}
-                    spellCheck={false}
-                    placeholder="kubernetes.io.serviceaccount.uid=…"
-                    onChange={(event) => set({ extra: event.target.value })}
-                  />
-                  <span className="hint">A nested claim goes by its path, its names joined by dots.</span>
-                </label>
+                <fieldset className="field claim-fields">
+                  <legend className="label">Claims its tokens carry</legend>
+                  {form.claims.map((claim, index) => (
+                    // Rows only grow at the end or lose one: their index keys them, and their fields hold what the form does.
+                    <div className="claim-field" key={index}>
+                      {index === 0 ? (
+                        <span className="claim-field-name mono">sub</span>
+                      ) : (
+                        <input
+                          className="input mono claim-field-name"
+                          aria-label={`Claim ${index + 1}'s name`}
+                          value={claim.name}
+                          placeholder="name"
+                          spellCheck={false}
+                          onChange={(event) => setClaim(index, { name: event.target.value })}
+                          onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
+                          onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
+                        />
+                      )}
+                      <select
+                        className="select"
+                        aria-label={`How ${claimLabel(claim, index)} matches`}
+                        value={claim.match}
+                        onChange={(event) => setClaim(index, { match: event.target.value as ClaimMatch })}
+                      >
+                        <option value="exact">is exactly</option>
+                        <option value="prefix">starts with</option>
+                      </select>
+                      <input
+                        className="input mono claim-value"
+                        aria-label={`${claim.match === 'prefix' ? 'Prefix' : 'Value'} of ${claimLabel(claim, index)}`}
+                        aria-describedby={claim.match === 'prefix' ? prefixHint : claimsHint}
+                        value={claim.value}
+                        placeholder={claim.match === 'prefix' ? 'org/<org>/project/<project>/' : undefined}
+                        spellCheck={false}
+                        onChange={(event) => setClaim(index, { value: event.target.value })}
+                        onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
+                        onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
+                      />
+                      {index > 0 && (
+                        <button
+                          className="btn btn-quiet btn-sm btn-icon"
+                          type="button"
+                          aria-label={`Remove ${claimLabel(claim, index)}`}
+                          onClick={() => set({ claims: form.claims.filter((_, at) => at !== index) })}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <div>
+                    <button className="btn btn-sm" type="button" onClick={() => set({ claims: [...form.claims, { name: '', match: 'exact', value: '' }] })}>
+                      <Plus size={14} />
+                      Add a claim
+                    </button>
+                  </div>
+                  <span className="hint" id={claimsHint}>
+                    You vouch for what this issuer's subject means: an account's, a job's or a run's ID. Pin what else it must be with other
+                    claims; a nested one goes by its path, its names joined by dots. Names and values are printable ASCII.
+                  </span>
+                  {form.claims.some((claim) => claim.match === 'prefix') && (
+                    <span className="hint" id={prefixHint}>
+                      A prefix is whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID:{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes{' '}
+                      <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/run/&lt;run&gt;</span> and everything else under it, but not
+                      the prefix alone: a value must go on past it.
+                    </span>
+                  )}
+                </fieldset>
                 <label className="field">
                   <span className="label">Keys (optional)</span>
                   <textarea
@@ -675,6 +756,14 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                     <span className="mono">kubectl get --raw /openid/v1/jwks</span>
                   </span>
                 </label>
+                <label className="check">
+                  <input type="checkbox" aria-describedby={repeatsHint} checked={form.repeats} onChange={(event) => set({ repeats: event.target.checked })} />
+                  The issuer hands out the same token again until it expires
+                </label>
+                <p className="hint" id={repeatsHint}>
+                  A copied token then signs in again, for any key, until it expires, an hour at most. Its sessions are key-bound, for{' '}
+                  <span className="mono">coffre run --proof oidc:&lt;file&gt;</span>, and each ends at the token's <span className="mono">exp</span>.
+                </p>
               </>
             )}
 
@@ -701,8 +790,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
         ) : (
           <div className="form">
             <p>
-              Runs whose ID token matches these claims sign in as <span className="mono">service:{serviceId}</span> and reach{' '}
-              {credentialScopeInWords(plan.scope)}, as long as the account holds it.
+              {plan.policy === null ? 'Runs' : 'Workloads'} whose ID token matches these claims sign in as <span className="mono">service:{serviceId}</span>
+              {plan.policy === null ? '' : ', for key-bound sessions,'} and reach {credentialScopeInWords(plan.scope)}, as long as the account holds it.
             </p>
             <Claims binding={plan} />
             <Exposure events={claimValues(plan.claims.event_name)} />

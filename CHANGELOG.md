@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **The web UI trusts a workload by a claim's prefix, and its repeated
+  tokens.** "Trust a workload"'s Other issuer takes its claims as rows,
+  `sub` first, each matched exactly or by what it starts with
+  (`org/<org>/project/<project>/`, whole segments, a loose one told the
+  spelling that works), and a checkbox for an issuer that hands out the
+  same token again until it expires, which makes the binding a key-bound
+  session's: what `coffre trust --issuer … --workload --claim-prefix
+  sub=… --repeats` makes, so an issuer whose `sub` names each run, such as
+  Capy's, is trusted from the browser too (`docs/workloads.md`, "In the web
+  UI"). The listing tags such a binding "repeating tokens", its claims say
+  what a copy of one can do, and each claim says how it matches apart
+  from its value, shown bare when it is plain ASCII, else quoted and
+  escaped in ASCII (`"caf\u00e9"`), so that no two values look alike.
+  The form's claim names and values are printable ASCII on one line, and
+  go as typed, spaces and all, as the CLI sends them; anything else,
+  typed or pasted, is refused, and goes with `coffre trust --claim`. So
+  is a claim named twice, and one named `__proto__`, which no binding can
+  match, from the UI or the CLI.
 - **A repeating binding says how long its tokens may live.** A `custom`
   workload binding that says `repeats` takes `tokenMinutes` beside it
   (`coffre trust … --repeats --token-minutes 70`, the Terraform provider's

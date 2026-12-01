@@ -1,6 +1,18 @@
 import { CoffreError, type BindingPlan, type BindingView } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
-import { claimValues, fullRef, githubReusable, githubWorkflow, gitlabProject, shownClaim, type BearerProfile, type BindingClaims } from '@coffre/core/workloads';
+import {
+  claimPrefix,
+  claimValues,
+  fullRef,
+  githubReusable,
+  githubWorkflow,
+  gitlabProject,
+  isClaimPrefix,
+  POLICY_DEFAULTS,
+  type BearerProfile,
+  type BindingClaims,
+  type ClaimValue,
+} from '@coffre/core/workloads';
 
 /**
  * Trust bindings as the pages show and make them. A binding is its claims;
@@ -14,9 +26,10 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
   const claims = binding.claims as Record<string, string | undefined>;
   const events = claimValues(binding.claims.event_name).join(', ');
   const short = (ref: string | undefined) => ref?.replace(/^refs\/(heads|tags)\//, '') ?? '';
-  const [workflow, at] = (claims.workflow_ref ?? '').split('@');
   const environment = claims.environment === undefined ? '' : `, in environment ${claims.environment}`;
   if (binding.profile === 'github') {
+    // Parsed here only: a custom binding may name any claim, `workflow_ref` too, and match it by a prefix.
+    const [workflow, at] = (claims.workflow_ref ?? '').split('@');
     const [owner, repository, , , file] = (workflow ?? '').split('/');
     return { title: `${owner}/${repository} · ${file}`, detail: `${events} at ${short(at)}${environment}` };
   }
@@ -28,9 +41,55 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
   if (binding.profile === 'gitlab') {
     return { title: `GitLab project ${claims.project_id}`, detail: `${claimValues(binding.claims.pipeline_source).join(', ')} at ${claims.ref_type} ${claims.ref}` };
   }
-  // A custom binding's sub, exact or by its prefix: `sub starts with org/1/project/2/`.
+  // A custom binding's sub, its operator always said: `sub is 104`, `sub starts with org/1/project/2/`.
   const sub = binding.claims.sub;
-  return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${shownClaim(sub)}` };
+  return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${claimInWords(sub)}` };
+}
+
+/**
+ * A claim as the pages show it: how it matches, apart from what it matches,
+ * so that the exact value `starts with team/` never reads as a prefix.
+ */
+export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string } {
+  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix) };
+  const values = claimValues(value);
+  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', ') };
+}
+
+/** A claim in a line: `is 104`, `starts with org/1/project/2/`. */
+export function claimInWords(value: ClaimValue): string {
+  const shown = shownClaim(value);
+  return `${shown.match} ${shown.value}`;
+}
+
+// Shown bare: printable ASCII but the quote, the comma and the backslash, its spaces single ones between words.
+const BARE = /^[\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+(?: [\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+)*$/;
+
+/**
+ * A value as a page can show it and read one way only: bare when it is plain
+ * ASCII, else quoted, in ASCII alone, every other character escaped
+ * (`"caf\u00e9"`). No bare value holds a quote or a comma, so it is never
+ * taken for a quoted one, nor a list for one value; and no character shows
+ * that looks like another, whatever the CLI saved.
+ */
+function visible(value: string): string {
+  if (BARE.test(value)) return value;
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, (char) => {
+    const code = char.codePointAt(0)!;
+    return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
+  });
+}
+
+/**
+ * Why a claim's name or value is refused, or null: the form takes printable
+ * ASCII on one line, which reads one way only. `coffre trust --claim` sends
+ * any other as typed.
+ */
+export function notAscii(text: string): string | null {
+  const char = [...text].find((c) => c < ' ' || c > '~');
+  if (char === undefined) return null;
+  const code = `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  return `the form takes printable ASCII only (letters, digits, punctuation, spaces), on one line, and ${code} is not; coffre trust --claim sends any value`;
 }
 
 /** What a binding's credentials reach, in words; a null scope, one 0.4 made and never sealed, reaches nothing. */
@@ -67,6 +126,11 @@ export function planned(choice: ScopeChoice, plan: Pick<BindingPlan, 'scope'>): 
 
 export type Platform = 'github' | 'gitlab' | 'other';
 export type RefKind = 'branch' | 'tag';
+/** How a claim of another issuer's binding matches: exactly, or by a prefix of whole segments (`--claim`, `--claim-prefix`). */
+export type ClaimMatch = 'exact' | 'prefix';
+
+/** A claim the other issuer's form names: the first is always `sub`. */
+export type ClaimField = { name: string; match: ClaimMatch; value: string };
 
 export const EMPTY_FORM = {
   platform: 'github' as Platform,
@@ -95,8 +159,10 @@ export const EMPTY_FORM = {
   sources: ['push'] as string[],
   // Any other issuer
   issuer: '',
-  sub: '',
-  extra: '',
+  // Its claims, each exactly or by its prefix: the subject first, which every such binding names.
+  claims: [{ name: 'sub', match: 'exact', value: '' }] as ClaimField[],
+  // The issuer hands out the same token again until it expires: never spent, for a key-bound session.
+  repeats: false,
   // Its keys, a JWKS pasted, for an issuer coffre cannot fetch them from; empty, they are fetched.
   jwks: '',
 };
@@ -198,7 +264,7 @@ export function lookupFailure(name: string, failure: unknown): GitHubLookup {
 export function bindingOf(
   form: Form,
   found: GitHubIds | null = null,
-): { profile: BearerProfile; issuer: string | null; claims: BindingClaims; jwks?: KeySet } {
+): { profile: BearerProfile; issuer: string | null; claims: BindingClaims; jwks?: KeySet; policy?: { repeats: true } } {
   const needed = (value: string, what: string) => {
     if (value.trim() === '') throw new Error(`${what} is needed`);
     return value.trim();
@@ -256,14 +322,37 @@ export function bindingOf(
       issuer: form.gitlabUrl.trim() === '' ? null : form.gitlabUrl.trim(),
     };
   }
-  const claims: BindingClaims = { sub: needed(form.sub, 'The subject') };
-  for (const line of form.extra.split('\n').map((each) => each.trim()).filter((each) => each !== '')) {
-    const at = line.indexOf('=');
-    if (at <= 0) throw new Error(`"${line}" is not <claim>=<value>`);
-    claims[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  // Entries, not assignments: a row named `__proto__` stays a claim the server refuses, not the object's prototype.
+  const entries = new Map<string, ClaimValue>();
+  for (const [index, claim] of form.claims.entries()) {
+    // Checked before the blank row is skipped: trimmed, a name of one U+00A0 would look empty and the row vanish.
+    for (const [text, what] of [[claim.name, `Claim ${index + 1}'s name`], [claim.value, `Claim ${index + 1}'s value`]] as const) {
+      const refused = notAscii(text);
+      if (refused !== null) throw new Error(`${what}: ${refused}`);
+    }
+    const name = claim.name.trim();
+    // A row added and left empty asks for nothing.
+    if (index > 0 && name === '' && claim.value === '') continue;
+    if (name === '') throw new Error(`"${claim.value}" needs its claim's name`);
+    if (entries.has(name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
+    // The API's JSON parser drops a `__proto__` key before the server weighs it: the binding would match less than the form says.
+    if (name === '__proto__') throw new Error('"__proto__" is not a claim name a binding can match');
+    const what = name === 'sub' ? 'The subject' : `The claim ${name}`;
+    if (claim.value === '') throw new Error(`${what} is needed`);
+    // A value goes as typed, spaces and all, as `--claim` and `--claim-prefix` send it: trimmed, it would match another.
+    // A prefix is held to core's rule, which the server holds it to, and core's sentence says the spelling that works.
+    entries.set(name, claim.match === 'prefix' ? claimPrefix(name, claim.value) : claim.value);
   }
+  const claims: BindingClaims = Object.fromEntries(entries);
   const jwks = keySetOf(form.jwks);
-  return { profile: 'custom', issuer: needed(form.issuer, 'The issuer'), claims, ...(jwks === undefined ? {} : { jwks }) };
+  return {
+    profile: 'custom',
+    issuer: needed(form.issuer, 'The issuer'),
+    claims,
+    ...(jwks === undefined ? {} : { jwks }),
+    // A policy makes it a key-bound session's binding, the only kind that repeats (`--workload --repeats`).
+    ...(form.repeats ? { policy: { repeats: true as const } } : {}),
+  };
 }
 
 /** A JWKS, as the API takes it: each key the server checks. */
@@ -281,6 +370,35 @@ export function keySetOf(text: string): KeySet | undefined {
   const keys = (value as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(keys)) throw new Error('The keys are a key set, { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it');
   return { keys: keys as Record<string, unknown>[] };
+}
+
+/**
+ * What a repeating binding does with its issuer's tokens, and what a copy of
+ * one can do, for as long as its policy lets a token live (docs/workloads.md):
+ * `tokenMinutes`, which a policy leaves out at its default.
+ */
+export function repeatsInWords(policy: { tokenMinutes?: number }): string {
+  const minutes = policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes;
+  const lifetime = minutes === 60 ? 'an hour' : minutes % 60 === 0 ? `${minutes / 60} hours` : minutes === 1 ? 'a minute' : `${minutes} minutes`;
+  return `Never spent: a copy of one signs in again, for any key, until it expires, ${lifetime} at most after its issuer signed it.`;
+}
+
+/**
+ * A binding's rows, as its Claims table shows them: the issuer, every claim
+ * in full, a prefix as one (`starts with org/1/project/2/`), its keys, and
+ * whether its tokens repeat. `claim` marks a claim's name, `words` a value
+ * that is a sentence, not one to copy.
+ */
+export function claimRows(
+  binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>,
+): { key: string; name: string; value: string; match?: string; words?: true }[] {
+  // A claim may be called `keys` or `tokens`: the rows that are not claims key apart from every claim's.
+  return [
+    { key: 'iss', name: 'iss', value: visible(binding.issuer) },
+    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name: visible(name), ...shownClaim(value) })),
+    { key: 'keys', name: 'Signing keys', value: keysOf(binding) },
+    ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: repeatsInWords(binding.policy), words: true as const }] : []),
+  ];
 }
 
 /** Where a binding's keys come from, in a line: the URL coffre fetches, or the keys uploaded with it, by `kid` or thumbprint. */
