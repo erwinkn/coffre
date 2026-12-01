@@ -228,9 +228,15 @@ export const UI_PARITY: { [K in RouteKey]: Reach } = {
     ],
   },
   'GET /settings': { ui: [{ does: 'Settings › Service accounts: where people set them up', in: 'pages/settings.tsx', call: 'settings.get' }] },
-  'GET /proxy': { inFlight: 'Settings › Proxy (C2 in the Proxy Tab design, #859)' },
-  'PUT /proxy/:name': { inFlight: 'Settings › Proxy (C2 in the Proxy Tab design, #859)' },
-  'DELETE /proxy/:name': { inFlight: 'Settings › Proxy (C2 in the Proxy Tab design, #859)' },
+  'GET /proxy': {
+    ui: [{ does: 'Settings › Proxy routes, for an Owner of the whole instance: the routes, in code and saved', in: 'lib/queries.ts', call: 'proxy.list' }],
+  },
+  'PUT /proxy/:name': {
+    ui: [{ does: 'Settings › Proxy routes › Add route, or a saved route’s Edit › Save', in: 'lib/proxy-routes.ts', call: 'proxy.save' }],
+  },
+  'DELETE /proxy/:name': {
+    ui: [{ does: 'Settings › Proxy routes › a saved route’s Delete › Delete route', in: 'components/proxy-routes.tsx', call: 'proxy.remove' }],
+  },
   'PUT /settings': { ui: [{ does: 'Settings › Service accounts › Edit', in: 'pages/settings.tsx', call: 'settings.set' }] },
   'GET /audit/keys': { ui: [{ does: 'Settings › Keys: what the keys you keep are checked against', in: 'pages/settings.tsx', call: 'audit.keys' }] },
 };

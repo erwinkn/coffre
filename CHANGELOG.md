@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Every deployment serves `/use` and `/compute`. Configure credentials, tunnels and signing keys in `createCoffre({ proxy: { … } })`. Existing `credentialProxy(…)` configurations continue to work.
+- **Proxy routes in Settings.** An Owner of the whole instance lists every route `/use` and `/compute` serve, those in the deployment's code read-only, and adds, edits and deletes the others from the browser: HTTP credentials, Postgres tunnels, signers, verifiers and ciphers, each served without a deploy (`docs/deploy.md`, "Proxy routes in Settings").
 
 - **The web UI trusts a workload by a claim's prefix, and its repeated
   tokens.** "Trust a workload"'s Other issuer takes its claims as rows,

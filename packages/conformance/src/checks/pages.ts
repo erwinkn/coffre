@@ -54,6 +54,12 @@ const openFromMenu = (menu: string, item: string) => `(async () => {
   [...document.querySelectorAll('[role=menuitem]')].find((entry) => entry.textContent.includes(${JSON.stringify(item)}))?.click();
 })()`;
 
+/** Settings › Proxy routes › Add route, opened as a person would, by its button. */
+const ADD_ROUTE = `(async () => {
+  [...document.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Add route')?.click();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+})()`;
+
 /** A service account of the pages' own, whose page shows how it signs in. */
 const SERVICE = 'token:conformance-pages';
 
@@ -114,7 +120,8 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   try {
     for (const [path, heading, tab] of pages) {
       // On the service account's page, its removal is opened, and not confirmed: the dialog says first what it would revoke.
-      const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : undefined;
+      // In Settings, a new proxy route's form is opened, and not saved.
+      const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : path === '/settings' ? ADD_ROUTE : undefined;
       const loaded = await chrome.load(new URL(path, deployment.origin).href, admin.browser.cookies(), undefined, then);
       expect(loaded.errors.length === 0, `${path}, signed in, reported errors in the browser`, loaded.errors.join('\n'));
       // The heading, then what may follow it in the h1.
@@ -126,7 +133,13 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
         expect(ways.join(' then ') === 'Sign in with OIDC then Bearer tokens', `${path} does not show OIDC, then bearer tokens`, loaded.cards);
         expect(loaded.dialog?.includes('Removing revokes 0 grants, 0 bearer tokens') === true, `${path}: Remove… does not preview what it would revoke`, loaded.dialog);
       }
-      if (path === '/settings') expect(loaded.cards.includes('Keys'), '/settings does not show what the keys are checked against', loaded.cards);
+      if (path === '/settings') {
+        expect(loaded.cards.includes('Keys'), '/settings does not show what the keys are checked against', loaded.cards);
+        expect(loaded.cards.includes('Proxy routes'), '/settings does not show the Owner the proxy routes', loaded.cards);
+        for (const shown of ['Add proxy route', 'HTTP credential', 'Key goes in', 'Restrictions and options']) {
+          expect(loaded.dialog?.includes(shown) === true, `/settings: Add route does not open a form that shows "${shown}"`, loaded.dialog);
+        }
+      }
       if (path === `${person}/apps`) expect(loaded.cards.includes('Connected apps'), `${path} does not show an owner the person's connected apps`, loaded.cards);
       if (path === '/account/apps') {
         expect(loaded.cards.join(' then ') === 'Connect an app then Connected apps', `${path} does not show Connect an app, then the connected apps`, loaded.cards);
@@ -163,7 +176,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   } finally {
     await chrome.close();
   }
-  return `${pages.map(([path]) => path).join(', ')}, signed in, in Chrome: each rendered, on its tab, no error from their scripts; a project's tabs by their links, back and forward; a service account shown as service:${name}, OIDC then bearer tokens, its removal previewed; the keys' checks in Settings; its grant on dev, project by project; the account's Connected apps tab, with this instance's MCP URL and Claude Code's command; the MCP consent page, a registered client shown as unverified`;
+  return `${pages.map(([path]) => path).join(', ')}, signed in, in Chrome: each rendered, on its tab, no error from their scripts; a project's tabs by their links, back and forward; a service account shown as service:${name}, OIDC then bearer tokens, its removal previewed; the keys' checks and the proxy routes in Settings, Add route's form; its grant on dev, project by project; the account's Connected apps tab, with this instance's MCP URL and Claude Code's command; the MCP consent page, a registered client shown as unverified`;
 }
 
 /** Where values are pasted in: an environment of their own, the others' values being the canaries'. */
