@@ -322,8 +322,8 @@ config's slug never matters, because nobody's grant decides it (below).
 
 **Personal configs: the owner alone.** Ada's `market/dev@ada` is hers.
 Nobody else reads or writes its values: not Cy, not the project's Owners,
-not the instance's Owners. This is no promise against the instance's
-Owners, though: whoever writes a proxy definition (the deployment's code,
+not the instance's Owners: the API shows them none of it. Routing is
+another matter: whoever writes a proxy definition (the deployment's code,
 or an instance Owner in the UI) decides where Ada's value goes when her
 own run uses it through that definition. Erwin decided so (D288,
 2026-12-01; [proxy-ui.md](proxy-ui.md#2-one-definition)). The vault reads it for Ada only while Ada reads

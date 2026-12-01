@@ -33,8 +33,10 @@ definitions in the browser.
    it already makes, and the app sends only on an answer that confirms it.
 4. **One set of trust rules.** SigV4 uploads stream for both sources, as
    code's do today (D284); JWT placeholders work for both.
-5. **An Owner of the whole instance edits,** who can already read every
-   value.
+5. **An Owner of the whole instance edits.** They read every shared
+   value through the API already; a person's `@me` value they cannot read,
+   but a definition they write decides where it goes when its owner uses
+   it, as a deployment's code does (D288).
 6. **Costs.** Every flow costs what it costs today, for both sources. On
    top: one app statement to load the rows, before an isolate's first
    request, then at most once per 5 seconds after an answer, which no
@@ -195,16 +197,22 @@ code, and `GET /use` lists the merged set's credentials.
 **One freshness rule.** An isolate keeps settled values only, never a
 pending load (AGENTS.md, "What an isolate keeps"): its set, `{ rows,
 routes }` with `routes` the rows' digest (below), and its last
-load's `startedAt` and `settled`, a time and a flag. `S` is 5 seconds,
+load's `attempt`, `startedAt` and `settled`: a counter, a time and a
+flag. `S` is 5 seconds,
 fixed, whatever the vault's `memorySeconds`.
 
 **Admission.** A request may start a load when the last one has settled
-and started at least `S` ago. It checks and sets `startedAt` (now) and
-`settled` (false) in one synchronous step, at the moment it starts the
-query, so `S` runs from one query's start to the next's. The request that
-started the load sets `settled` when its query ends, whatever the outcome.
-A load whose invocation was cancelled never settles, so a load that started
-more than 30 seconds ago counts as settled.
+and started at least `S` ago. It bumps `attempt` and sets `startedAt`
+(now) and `settled` (false) in one synchronous step, at the moment it
+starts the query, so `S` runs from one query's start to the next's. When
+the query ends, whatever the outcome, the load acts only if its attempt is
+still the isolate's: it then sets `settled` and, on success, the set. A
+load whose invocation was cancelled never settles, so one that started more
+than 30 seconds ago counts as abandoned, and the next admitted load bumps
+`attempt` past it: if the abandoned query answers after all, its answer is
+dropped, so the set never moves back to an older table. Nothing in the
+database waits on that: the query is one indexed read of 128 rows at most,
+on its invocation's own connection, which closes with the invocation.
 
 - **Cold** (no set yet): an admitted request loads, then serves. A request
   that is not admitted (another's cold load is running, or the last one
@@ -221,8 +229,10 @@ more than 30 seconds ago counts as settled.
 - A `route_changed` refusal (the vault's below, or a plan's) asks for the
   same background load, under the same admission.
 
-So an isolate runs one load at a time, their starts at least `S` apart,
-whatever its traffic, and a warm request never waits for a load. The
+So an isolate admits one load at a time, their starts at least `S` apart,
+whatever its traffic; only the latest admitted one can change the set; two
+overlap only past a 30-second abandonment; and a warm request never waits
+for a load. The
 promise of a load belongs to the request that started it, as its own
 query does.
 
@@ -312,11 +322,13 @@ refused request, rare and retriable, is simpler.
 stale set, or from two snapshots mixed, could hand a person the value of a
 readable secret that a definition covers, and a later refusal cannot take
 it back. So `held` and `expose` answers carry `routes`, read in the same
-snapshot. A person's plan makes two reads: `held` chooses the keys, from
-the request's set, and `expose` opens them. Both answers' `routes` must
-equal the set's, or the plan refuses `route_changed` (503, `Retry-After:
-1`), hands nothing, and asks for the load; the caller's retry runs on the
-new set. A save that commits between the two reads changes `expose`'s
+snapshot. A person's plan makes up to two reads: `held` chooses the keys,
+from the request's set, and `expose` opens them, when there is any to open
+(today's `plan` skips it otherwise). `held`'s `routes`, and `expose`'s when
+it runs, must equal the set's, or the plan refuses `route_changed` (503,
+`Retry-After: 1`), hands nothing, and asks for the load. A retry runs on
+the new set once that load has landed; until then (admission put it off,
+or it failed and the old set stays) the retry is refused the same way. A save that commits between the two reads changes `expose`'s
 `routes`, so its values, opened under the new table and perhaps a newer
 version, never leave the app, as with `vault_outdated` (section 7).
 
@@ -332,7 +344,9 @@ shadow) is not served and gets no placeholder, but its `keys` column
 (section 5), outside its JSON, still reserves its keys: when the handle
 holds them all, they count as covered and filled in, so neither their
 secret nor their plain values are handed, and they are listed `left`
-unless a served definition places them. The
+unless a served definition places them. They are not placed, so they
+never go to `generate` either: a plan offers no recipe for a key a row it
+cannot serve may read, and `coffre run` writes no override for it. The
 matching `routes` says the isolate saw every row's `keys`.
 
 A workload's plan hands what the vault authorizes it to read, and no
@@ -349,9 +363,11 @@ it does not for code. The save entries hold each revision's projection
 ## 4. Trust rules belong to the definition
 
 For each rule, the question is whether it leans on who wrote the
-definition. Both writers can already read every value a definition sends:
-the deploy runs the code that holds them, and the instance's Owner reads
-them. So no rule assumes one writer is more trusted than the other. Each
+definition. Both writers already decide where every value a definition
+sends goes: the deploy runs the code that holds them; the instance's Owner
+reads every shared value through the API, and a person's `@me` value,
+which the API does not show them, reaches the definition's upstream when
+its owner uses it (D288), as it does through code's. So no rule assumes one writer is more trusted than the other. Each
 holds by what the definition says.
 
 **A body's digest.** With a `Content-Digest`, coffre checks the bytes,
@@ -404,13 +420,17 @@ connection and refuses private addresses.
 A save is one change, `proxy.save { name, keys, definition, routes }`,
 with `definition: null` to delete. The app first reads the table afresh
 (the load's statement, whole), never its isolate's set. For a definition,
-it runs `definitionOf` on it and `proxyOf` on code's definitions, every
-stored row that parses and is not shadowed (served or left out), and the
-new one; refuses a name its code defines or a set that conflicts (409). The
-cross checks are about keys (two credentials that read one key give it one
-placeholder; a signer does not share its key with a credential), so a
-stored row this app cannot parse blocks them only where its `keys` meet the
-new definition's: that save is refused 409 `unreadable`, naming the row,
+it runs `definitionOf` on it and `proxyOf` on the set the save would
+leave: code's definitions and every stored row that parses and is not
+shadowed (served or left out), with the row of the saved name, if any,
+replaced by the new definition. So an edit that keeps a route's name and
+key and changes its prefix checks against the others, not its old self.
+It refuses a name its code defines or a set that conflicts (409). The
+cross checks are today's and are about keys (two credentials that read one
+key give it one placeholder; a signer does not share its key with a
+credential that sets its own `placeholder`), so a
+stored row this app cannot parse, other than the replaced one, blocks them
+only where its `keys` meet the new definition's: that save is refused 409 `unreadable`, naming the row,
 which a newer release saves past or an Owner deletes. The app then sends
 the canonical text, its keys and the `routes` of what it read. A delete
 needs no check, so a shadowed, left-out or unreadable row can always be
@@ -558,15 +578,19 @@ check maps to the page. The page exists when the deployment configures
   a load; many requests and plans at once start one load per `S`; a slow
   load admits no second until it settles, and a slow answer that starts
   its load late starts none if another started within `S`; a load whose
-  request was cancelled holds admission 30 seconds, no longer; cold
+  request was cancelled holds admission 30 seconds, no longer; a slow load
+  past 30 seconds that answers after the next one started, before or after
+  that one lands, changes neither the set nor `settled`; cold
   requests beside a cold load serve code and answer 503 to the rest; a new
   name answers 404 until the background load lands, then is served; a
   failed load keeps the old set, and UI uses on it still confirm; a cold
   load that fails serves code and answers 503 to the rest.
 - *Races:* an edit in flight (refused `route_changed`, served after the
   load it starts); a plan whose set and `held` differ, either way round
-  (refused, nothing exposed, served after the load); a save between a
-  plan's `held` and `expose` (refused, nothing handed); a row whose `keys`
+  (refused, nothing exposed, served after the load; while admission puts
+  the load off or it fails, retries are refused the same way); a save
+  between a plan's `held` and `expose` (refused, nothing handed); a plan
+  that asks nothing of `expose` checks `held` alone; a row whose `keys`
   a test changes under its digest (plans refused); a tunnel edited with a
   connection open (two checks, each of its own key; a cancel from a new
   connection reaches the old one; a cancel after an edit to a key the
@@ -575,13 +599,17 @@ check maps to the page. The page exists when the deployment configures
 - *Plans:* a Basic definition, from either source, hands its plain account
   ID beside its secret's placeholder; a row the isolate cannot parse, or a
   conflicting one, hands neither its secret nor its plain keys and lists
-  them `left`; a workload's plan is today's, its list from the merged set.
+  them `left`; such a reserved key with a recipe the deployment generates
+  for stays `left`, is not in `generate`, and `coffre run` writes nothing;
+  a workload's plan is today's, its list from the merged set.
 - *Saves.* A project's Owner, a token and a service are refused; a stale
   `routes`, the cap, a project's slug and a conflicting set too; two Owners
   saving two names that conflict, at once or one after the other on an
   isolate that has not loaded the first (the second refused); a save whose
   keys meet a row the app cannot parse (refused `unreadable`), one whose
-  keys do not (saved); deletes of a shadowed row, an unreadable one and one
+  keys do not (saved); an edit that keeps a route's name and key and
+  changes its prefix (saved); a signer sharing a key with a credential
+  that sets no `placeholder` (saved) and with one that does (refused); deletes of a shadowed row, an unreadable one and one
   whose name a project took later (none refused).
 - *Masking.* An unscoped Admin's page and the save entry show a code
   `basic()` literal and a row's masked; the entry holds the revision, not
@@ -594,7 +622,8 @@ check maps to the page. The page exists when the deployment configures
 **Models.** None changes. A save is an ordinary change of one row that no
 other flow writes, under the change lock as every change. A use takes no
 lock and reads the row in its one snapshot, as it reads a grant. The
-freshness rule (`S`, one load at a time per isolate) is held by the
+freshness rule (`S`, one admitted load at a time per isolate, the latest
+alone changing the set) is held by the
 tests above; no safety property rests on it. The Lean proofs are about
 `@coffre/core/access`, which does not change.
 
