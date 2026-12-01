@@ -249,7 +249,8 @@ function fetching(instance?: string, serving?: () => boolean): typeof fetch {
     // Instance-only callers include the person's plan. Workloads use _place for plans and relay every other /use/ path.
     const own = instance === undefined || (url.origin === instance && (url.pathname === '/use/' || !url.pathname.startsWith('/use/') || url.pathname.startsWith('/use/_place/')));
     if (own && (await accessAnswered(response))) {
-      if (serving?.() !== true) fail(browsersOnly(url.origin));
+      if (serving === undefined) fail(browsersOnly(url.origin));
+      if (!serving()) throw new Error(browsersOnly(url.origin));
       if (!warned) stderr(browsersOnly(url.origin));
       warned = true;
     }

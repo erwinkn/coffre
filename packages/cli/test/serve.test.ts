@@ -334,6 +334,13 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.match(run.stderr(), new RegExp(`coffre: ${planned.url} is behind Cloudflare Access, where coffre 0\\.16\\.0 signs people in through the browser only; the CLI and machines come back in 0\\.16\\.x\n$`));
   assert.deepEqual(planned.log, ['POST /api/auth/workload 200', 'GET /use/_place/market/prod access']);
 
+  const cleanup = await fakeCoffre({ access: (path) => path === '/api/auth/logout' });
+  t.after(() => cleanup.close());
+  const misplaced = cli(t, ['serve', '--url', cleanup.url, '--service', 'api-prod', '--proof', 'enrollment', '--place', 'market/dev']);
+  await once(misplaced.child, 'exit');
+  assert.match(misplaced.stderr(), /reaches market\/prod, not market\/dev/);
+  assert.ok(cleanup.log.includes('POST /api/auth/logout access'));
+
   // An upstream behind an Access of its own, through the sidecar: its login redirect is the app's answer, and the sidecar
   // stays up. Its default instance, another one behind Access as a 0.14 session says, is not the one it names.
   const relayed = await fakeCoffre({ upstream: () => ({ status: 302, headers: { location: 'https://partner.cloudflareaccess.com/cdn-cgi/access/login/api.partner.example' } }) });
@@ -575,7 +582,7 @@ test("through the sidecar, a raw message to sign, from credential(name).sign pas
   const sha256 = createHash('sha256').update(message).digest();
   assert.equal(await sumsub.sign(message), `sign=sumsub-key:${sha256.toString('hex')}:${message.length}`);
   const forwarded = coffre.forwarded.at(-1)!;
-  assert.deepEqual([forwarded.path, forwarded.headers['content-digest'], forwarded.headers['content-type']], ['/use/market/prod', `sha-256=:${sha256.toString('base64')}:`, 'application/octet-stream']);
+  assert.deepEqual([forwarded.path, forwarded.headers['content-digest'], forwarded.headers['content-type']], ['/use/_place/market/prod', `sha-256=:${sha256.toString('base64')}:`, 'application/octet-stream']);
   // At 1 MiB, JSON, as before.
   await sumsub.sign(message.subarray(0, 1024 * 1024));
   assert.equal(coffre.forwarded.at(-1)!.headers['content-type'], 'application/json');

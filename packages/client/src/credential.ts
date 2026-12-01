@@ -80,9 +80,12 @@ export function credential(
   if (typeof url !== 'string' || handle === undefined) {
     throw new Error(`no credential ${name} here: \`coffre run\` gives the app the credentials its environment holds, which the deployment's proxy names`);
   }
+  // The key-bound listener (empty handle) signs place requests at the reserved route, even when a credential shares the project's name.
+  const parent = url.slice(0, url.lastIndexOf('/'));
+  const place = handle === '' ? parent.replace(/\/use\/([^/]+\/[^/]+)$/, '/use/_place/$1') : parent;
   /** What the handle asks coffre to make with the environment's values, at the environment's own URL on the proxy, which the credential's is under. */
   const compute = async (asked: unknown) => {
-    const answer = await fetcher(url.slice(0, url.lastIndexOf('/')), {
+    const answer = await fetcher(place, {
       method: 'POST',
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
       body: JSON.stringify(asked),
@@ -92,7 +95,7 @@ export function credential(
   /** A message past what JSON takes, signed raw: its bytes as the body, with the SHA-256 that `coffre serve` streams it by, and coffre checks. */
   const raw = async (bytes: Uint8Array) => {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
-    const answer = await fetcher(`${url.slice(0, url.lastIndexOf('/'))}?sign=${encodeURIComponent(name)}`, {
+    const answer = await fetcher(`${place}?sign=${encodeURIComponent(name)}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), 'content-digest': `sha-256=:${btoa(String.fromCharCode(...digest))}:` },
       body: bytes as Uint8Array<ArrayBuffer>,
