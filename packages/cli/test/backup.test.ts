@@ -2,7 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -560,7 +560,7 @@ function halfway(then: string): NodeJS.ProcessEnv {
   const real = spawnSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(
     join(bin, 'pg_restore'),
-    `#!/bin/sh\ncase " $* " in *" --list "*) exec "${real}" "$@";; esac\n"${real}" "$@" > "${bin}/sql" && head -c 40000 "${bin}/sql"\n${then}\n`,
+    `#!/bin/sh\ncase " $* " in *" --list "*|*" --version "*) exec "${real}" "$@";; esac\n"${real}" "$@" > "${bin}/sql" && head -c 40000 "${bin}/sql"\n${then}\n`,
     { mode: 0o755 },
   );
   return { ...process.env, PATH: `${bin}:${process.env.PATH}` };
@@ -629,7 +629,7 @@ async function gone(pid: number): Promise<boolean> {
 
 test('psql ended by a signal is named the cause, not pg_restore, whose pipe it closed', postgres, async () => {
   const target = await database();
-  const { env } = stubbed('psql', () => 'kill -TERM $$');
+  const { env } = stubbed('psql', () => `case " $* " in *" --version "*) exec "${real('psql')}" "$@";; esac\nkill -TERM $$`);
   const { code, stderr } = await coffre(['restore', dump], owner(target), { env });
   assert.equal(code, 1);
   assert.match(stderr, /✗ psql failed: ended by SIGTERM\nNothing was restored: the restore runs in one transaction/);
@@ -638,16 +638,61 @@ test('psql ended by a signal is named the cause, not pg_restore, whose pipe it c
 
 test("a pg_restore that writes no \\restrict is refused before psql starts, which would run a tampered dump's \\! commands", postgres, async () => {
   const target = await database();
-  // pg_restore before 16.10, 17.6 and the like: the same SQL, without the lines that restrict psql.
+  // pg_restore before 16.10, 17.6 and the like, claiming a patched release: the same SQL, without the lines that restrict psql.
   const { bin, env } = stubbed(
     'pg_restore',
-    () => `case " $* " in *" --list "*) exec "${real('pg_restore')}" "$@";; esac\n"${real('pg_restore')}" "$@" | sed '/^\\\\restrict /d; /^\\\\unrestrict /d'`,
+    () => `case " $* " in *" --list "*|*" --version "*) exec "${real('pg_restore')}" "$@";; esac\n"${real('pg_restore')}" "$@" | sed '/^\\\\restrict /d; /^\\\\unrestrict /d'`,
   );
-  writeFileSync(join(bin, 'psql'), `#!/bin/sh\ntouch "${bin}/ran"\nexec "${real('psql')}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'psql'), `#!/bin/sh\ncase " $* " in *" --version "*) exec "${real('psql')}" "$@";; esac\ntouch "${bin}/ran"\nexec "${real('psql')}" "$@"\n`, { mode: 0o755 });
   const { code, stderr } = await coffre(['verify', 'backup', dump], owner(target), { env });
   assert.equal(code, 1);
-  assert.match(stderr, /this pg_restore writes no \\restrict, .* so nothing was restored: run PostgreSQL's client tools 13\.22, 14\.19, 15\.14, 16\.10, 17\.6 or later/);
+  assert.match(stderr, /this pg_restore's SQL does not start with \\restrict, .* so nothing was restored: run PostgreSQL's client tools 14\.24, 15\.19, 16\.15, 17\.11, 18\.6 or later/);
   assert.equal(existsSync(join(bin, 'ran')), false, 'psql ran');
+});
+
+test("a \\restrict after the banner, where a dump's own text can be, is refused: its key could be the dump's", postgres, async () => {
+  const target = await database();
+  // pg_restore before the fix writes the dump's version strings into its header's comments: a tampered one's could hold a line of its choosing.
+  const { bin, env } = stubbed(
+    'pg_restore',
+    (folder) =>
+      `case " $* " in *" --list "*|*" --version "*) exec "${real('pg_restore')}" "$@";; esac\n` +
+      `printf -- '--\\n-- PostgreSQL database dump\\n--\\n\\n-- Dumped from database version 16.9\\n\\\\restrict known\\n\\\\unrestrict known\\n\\\\! touch "${folder}/pwned"\\n'`,
+  );
+  writeFileSync(join(bin, 'psql'), `#!/bin/sh\ncase " $* " in *" --version "*) exec "${real('psql')}" "$@";; esac\ntouch "${bin}/ran"\nexec "${real('psql')}" "$@"\n`, { mode: 0o755 });
+  const { code, stderr } = await coffre(['verify', 'backup', dump], owner(target), { env });
+  assert.equal(code, 1);
+  assert.match(stderr, /this pg_restore's SQL does not start with \\restrict/);
+  assert.equal(existsSync(join(bin, 'ran')), false, 'psql ran');
+  assert.equal(existsSync(join(bin, 'pwned')), false, "the dump's command ran");
+});
+
+test('a psql or pg_restore without the fixes for CVE-2025-8714 and CVE-2026-18408 is refused before either reads the dump', postgres, async () => {
+  const target = await database();
+  for (const [tool, said] of [
+    ['psql', 'psql (PostgreSQL) 16.14'],
+    ['pg_restore', 'pg_restore (PostgreSQL) 17.10 (Debian 17.10-1)'],
+    ['psql', 'psql (PostgreSQL) 13.22'],
+  ] as const) {
+    const { bin, env } = stubbed(tool, (folder) => `case " $* " in *" --version "*) echo '${said}'; exit 0;; esac\ntouch "${folder}/ran"\nexec "${real(tool)}" "$@"`);
+    const { code, stderr } = await coffre(['restore', dump], owner(target), { env });
+    assert.equal(code, 1, said);
+    assert.match(stderr, new RegExp(`${tool} ${said.split(' ')[2]!.replace('.', '\\.')} runs commands a tampered dump would hold, on this machine \\(CVE-2025-8714, CVE-2026-18408\\), so nothing was restored: run PostgreSQL's client tools 14\\.24, 15\\.19, 16\\.15, 17\\.11, 18\\.6 or later`));
+    assert.equal(existsSync(join(bin, 'ran')), false, `${tool} ran`);
+  }
+  assert.equal(await restoredTables(target), 0);
+});
+
+test("a pg_restore that cannot start for the dump's SQL is named, as any tool not found, with no stack trace", postgres, async () => {
+  const target = await database();
+  // PATH holds only this folder: once the listing is done, no pg_restore is left to start.
+  const { bin, env } = stubbed('pg_restore', (folder) => `"${real('pg_restore')}" "$@"; status=$?\ncase " $* " in *" --list "*) /bin/rm -f "${folder}/pg_restore";; esac\nexit $status`);
+  symlinkSync(real('psql'), join(bin, 'psql'));
+  const { code, stderr } = await coffre(['restore', dump], owner(target), { env: { ...env, PATH: bin } });
+  assert.equal(code, 1, stderr);
+  assert.match(stderr, /pg_restore is not on PATH/);
+  assert.doesNotMatch(stderr, /\n\s+at /);
+  assert.equal(await restoredTables(target), 0);
 });
 
 test('restore reads the dump once: a file the path names anew half-way is not the one restored', postgres, async () => {

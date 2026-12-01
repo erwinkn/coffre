@@ -62,9 +62,10 @@
   empty is the one restored into; COMMIT follows only once pg_restore has
   written the whole dump, and a restore stopped before, by a failure or a
   signal, leaves the database empty. The client tools must be PostgreSQL
-  13.22, 14.19, 15.14, 16.10, 17.6 or later: a `pg_restore` that writes no
-  `\restrict` is refused before psql starts, since psql would otherwise
-  run a tampered dump's backslash commands (CVE-2025-8714). It restores from a private copy of
+  14.24, 15.19, 16.15, 17.11, 18.6 or later, and older ones are refused
+  before they read the dump, since psql would otherwise run a tampered
+  dump's backslash commands (CVE-2025-8714, CVE-2026-18408); so is a
+  `pg_restore` whose SQL does not start with its banner and `\restrict`. It restores from a private copy of
   the dump, read once and hashed as copied, so a file the path names anew
   meanwhile is never restored in place of the one checked. A signal stops
   each tool's process group whole, and a `coffre backup` stopped leaves

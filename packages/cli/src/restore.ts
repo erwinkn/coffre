@@ -368,6 +368,7 @@ const ok = (outcome: Outcome) => outcome.code === 0;
  * deployment migrates as.
  */
 async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void> {
+  await patchedTools();
   await noLargeObjects(dump);
   const options = ['--no-owner', '--exit-on-error', '--file=-'];
   if (mode === 'verify') options.push('--no-acl');
@@ -408,12 +409,6 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
     const more = (JSON.parse(found) as string[]).length - names.length;
     throw new BackupError(`${libpq.database} is not empty: it holds ${listed(more > 0 ? [...names, `${more} more`] : names, 'and')}. Restore into a new database: createdb, as the owner`);
   }
-  if (/invalid command \\restrict/.test(failed)) {
-    throw new BackupError(
-      `${failed}\nThis psql is older than the pg_restore that wrote the SQL it runs: pg_restore 13.22, 14.19, 15.14, 16.10, 17.6 and later write \\restrict, which psql before them does not know. ` +
-        "Nothing was restored: run pg_restore and psql of one PostgreSQL release, the server's major version",
-    );
-  }
   if (/unrecognized configuration parameter/.test(failed)) {
     throw new BackupError(`${failed}\nThis pg_restore is newer than the server, and writes a setting it lacks, so nothing was restored: restore with the pg_restore of the server's major version`);
   }
@@ -434,14 +429,47 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
 }
 
 /**
+ * The first release of each major whose pg_restore and psql keep a dump's
+ * SQL from running commands on this machine. pg_restore before 13.22,
+ * 14.19, 15.14, 16.10, 17.6 copies a dump's definitions as they are, so a
+ * tampered dump's `\! <command>` would run here, as this user, the vault's
+ * keys in reach (CVE-2025-8714); from them on, pg_restore writes
+ * `\restrict <key>` first, and psql refuses every backslash command after
+ * it, but a psql before these releases still runs one under it
+ * (CVE-2026-18408). 13 and earlier have no fix. Later majors have both.
+ */
+const PATCHED: Readonly<Record<number, number>> = { 14: 24, 15: 19, 16: 15, 17: 11, 18: 6 };
+const PATCHED_LIST = `${Object.entries(PATCHED)
+  .map(([major, minor]) => `${major}.${minor}`)
+  .join(', ')} or later`;
+
+/** Refuses a pg_restore or psql older than PATCHED, before either reads the dump. */
+async function patchedTools(): Promise<void> {
+  for (const tool of ['pg_restore', 'psql'] as const) {
+    const run = pgTool(tool, ['--version'], null, { stdout: 'pipe' });
+    let said = '';
+    run.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (said += chunk));
+    const outcome = await run.done;
+    if (!ok(outcome)) throw new BackupError(`${failure(tool, outcome)}\nNothing was restored: coffre could not tell its version`);
+    const version = /\(PostgreSQL\) (\d+)(?:\.(\d+))?/.exec(said);
+    if (version === null) throw new BackupError(`${tool} --version said ${JSON.stringify(said.trim())}, no PostgreSQL release, so nothing was restored`);
+    const [major, minor] = [Number(version[1]), Number(version[2] ?? 0)];
+    const least = PATCHED[major];
+    if (major > 18 || (least !== undefined && minor >= least)) continue;
+    throw new BackupError(
+      `${tool} ${major}.${minor} runs commands a tampered dump would hold, on this machine (CVE-2025-8714, CVE-2026-18408), so nothing was restored: ` +
+        `run PostgreSQL's client tools ${PATCHED_LIST}`,
+    );
+  }
+}
+
+/**
  * pg_restore's SQL up to and including its `\restrict <key>`, and what came
- * with it, before psql starts. pg_restore 13.22, 14.19, 15.14, 16.10, 17.6
- * and later write that line after their header's comments (CVE-2025-8714):
- * psql then refuses every backslash command until `\unrestrict` and the
- * same random key, which no dump knows. Earlier ones copy a dump's
- * definitions as they are, so a tampered dump's `\! <command>` would run on
- * this machine, as its user, the vault's keys in reach: their SQL never
- * reaches psql.
+ * with it, before psql starts. A patched pg_restore writes that line right
+ * after its fixed banner, before anything of the dump's own: a `\restrict`
+ * anywhere else could be the dump's, its key known to whoever tampered with
+ * it, who could then `\unrestrict`. So any other start is refused, its SQL
+ * never reaching psql.
  */
 async function restricted(writer: { child: ChildProcess; done: Promise<Outcome> }): Promise<{ head: Buffer; rest: Buffer }> {
   const out = writer.child.stdout!;
@@ -455,11 +483,17 @@ async function restricted(writer: { child: ChildProcess; done: Promise<Outcome> 
     const more = (chunk: Buffer) => {
       sql = Buffer.concat([sql, chunk]);
       const end = restrictEnd(sql);
-      if (end === null || (end === undefined && sql.length > 64 * 1024)) settle(null);
+      if (end === null) settle(null);
       else if (end !== undefined) settle({ head: sql.subarray(0, end), rest: sql.subarray(end) });
     };
     const none = () => settle(null);
     out.on('data', more).once('end', none).once('close', none).once('error', reject);
+    // A pg_restore that never started, or failed before its first line, says why here, not in an unhandled rejection.
+    writer.done.catch(reject);
+  }).catch((error: unknown) => {
+    out.destroy();
+    stopTool(writer.child);
+    throw error;
   });
   if (read !== null) return read;
   // Its output unread would hold its close, which `done` waits on.
@@ -468,19 +502,22 @@ async function restricted(writer: { child: ChildProcess; done: Promise<Outcome> 
   const outcome = await writer.done;
   if (!ok(outcome) && outcome.signal !== 'SIGKILL') throw new BackupError(`${failure('pg_restore', outcome)}\nNothing was restored`);
   throw new BackupError(
-    'this pg_restore writes no \\restrict, which keeps psql from running commands a tampered dump would hold, so nothing was restored: ' +
-      "run PostgreSQL's client tools 13.22, 14.19, 15.14, 16.10, 17.6 or later, pg_restore and psql of one release",
+    "this pg_restore's SQL does not start with \\restrict, which keeps psql from running commands a tampered dump would hold, so nothing was restored: " +
+      `run PostgreSQL's client tools ${PATCHED_LIST}`,
   );
 }
 
-/** Where the first line of `sql` that is no comment ends, if it is `\restrict <key>`; null if another; undefined before one. */
+/** pg_restore's banner, exactly, then the `\restrict` it writes before anything of the dump's. */
+const RESTRICTED = Buffer.from('--\n-- PostgreSQL database dump\n--\n\n\\restrict ');
+
+/** Where `sql`'s `\restrict <key>` line ends, if it starts as RESTRICTED and the key is pg_restore's; null if it starts otherwise; undefined before it can tell. */
 function restrictEnd(sql: Buffer): number | null | undefined {
-  for (let start = 0, end = sql.indexOf(10); end !== -1; start = end + 1, end = sql.indexOf(10, start)) {
-    const line = sql.subarray(start, end).toString('utf8');
-    if (line === '' || line.startsWith('--')) continue;
-    return /^\\restrict [A-Za-z0-9]+$/.test(line) ? end + 1 : null;
-  }
-  return undefined;
+  const start = sql.subarray(0, RESTRICTED.length);
+  if (!start.equals(RESTRICTED.subarray(0, start.length))) return null;
+  const end = sql.indexOf(10, RESTRICTED.length);
+  // pg_restore's key is letters and digits, and short.
+  if (end === -1) return sql.length > RESTRICTED.length + 256 ? null : undefined;
+  return /^[A-Za-z0-9]+$/.test(sql.subarray(RESTRICTED.length, end).toString('latin1')) ? end + 1 : null;
 }
 
 /**

@@ -11,9 +11,9 @@
 #
 #   pnpm build && ./scripts/restore-drill.sh
 #
-# It uses the compose Postgres, the CLI from this checkout with the compose
-# server's own pg_dump, pg_restore and psql (its image's, run on this
-# machine's network), the dev IdP for sign-in and .env.dev's keys, on ports
+# It uses the compose Postgres, the CLI from this checkout with pg_dump,
+# pg_restore and psql of the compose server's major version, at a release
+# the CLI accepts (an image's, run on this machine's network), the dev IdP for sign-in and .env.dev's keys, on ports
 # 3400 to 3402 and 8481 (COFFRE_DEV_PORT, COFFRE_DEV_IDP_PORT), over four
 # databases of its own, coffre_drill_<random> and the same with _check,
 # _wrong and _restored after it (COFFRE_DRILL_DATABASE names the prefix,
@@ -129,11 +129,13 @@ DATABASE_URL="$(owner_url "$source_db")" node --conditions=coffre:source dev/see
 node scripts/restore-drill.mjs prepare >"$scratch/state.json"
 stop_coffre
 
-# The compose server's own pg_dump, pg_restore and psql, of its major version, which `coffre` finds first on PATH: its
-# image's, on this machine's network, writing and reading the scratch folder as this user, with the libpq settings
+# pg_dump, pg_restore and psql of the compose server's major version, which `coffre` finds first on PATH, at a release
+# whose psql runs no dump's commands (CVE-2026-18408), which the CLI requires: postgres:16.16's, on this machine's network, writing and reading the scratch folder as this user, with the libpq settings
 # coffre gives them (packages/cli/src/libpq.ts). Each container is named for this run, for the cleanup above. The CLI's
 # private files, a restore's copy of the dump among them, go in the scratch folder too, where the containers see them.
-image="$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q postgres)")"
+image=postgres:16.16-alpine
+server="$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q postgres)")"
+[[ "$server" == postgres:16.* ]] || { echo "restore-drill: the compose server is $server, and the tools are $image: one major" >&2; exit 1; }
 mkdir "$scratch/bin" "$scratch/tmp"
 for tool in pg_dump pg_restore psql; do
     printf '#!/usr/bin/env bash\nexec docker run --rm -i --name "%s-%s-$$-$RANDOM" --network host -u "$(id -u):$(id -g)" -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE -e PGSSLROOTCERT -e PGSSLCRL -e PGSSLCERT -e PGSSLKEY -e PGSSLNEGOTIATION -e PGSERVICEFILE -e PGSERVICE -e PGGSSENCMODE -e PGCONNECT_TIMEOUT -e PGOPTIONS -e PGAPPNAME -v %q:%q -w %q %q %s "$@"\n' \

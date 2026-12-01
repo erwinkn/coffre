@@ -284,8 +284,8 @@ unsupported diff select full validation.
   `coffre_drill_<random>` and the same with `_check`, `_wrong` and
   `_restored` (`COFFRE_DEV_PORT`, `COFFRE_DEV_IDP_PORT`,
   `COFFRE_DRILL_DATABASE` names the prefix; `docs/restore.md`). The CLI runs
-  the compose server's own `pg_dump`, `pg_restore` and `psql`, from its
-  image, and the drill drops the databases it made, and no other, and stops
+  `pg_dump`, `pg_restore` and `psql` of the compose server's major version,
+  from `postgres:16.16`'s image, a release whose `psql` it accepts, and the drill drops the databases it made, and no other, and stops
   its processes and the tools' containers, named for the run, however it
   ends. `packages/cli/test/backup.test.ts` runs
   the commands against a database the vault wrote, and needs `pg_dump`,

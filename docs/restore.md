@@ -178,22 +178,25 @@ restoring; `coffre migrate` reasserts the database privileges afterwards.
 This is what the drill runs.
 
 Use PostgreSQL's `pg_dump` of the server's major version or newer, and
-`pg_restore` and `psql` of the server's own, both from one release, and
-that release 13.22, 14.19, 15.14, 16.10, 17.6 or later: a newer
-`pg_restore` writes settings an older server lacks, and from those
-releases on `pg_restore` writes `\restrict` first, which an earlier `psql`
-does not know. Either way the restore stops at once, restoring nothing,
-and says which. A `pg_restore` that writes no `\restrict` is refused
-before `psql` starts: without it, `psql` runs any backslash command a
-tampered dump's definitions hold, `\!` a shell command among them, on
-the machine that holds the vault's keys (CVE-2025-8714). The tools check the server's certificate against the same CAs as
+`pg_restore` and `psql` of the server's major version, each 14.24,
+15.19, 16.15, 17.11, 18.6 or later: a newer major's `pg_restore` writes
+settings an older server lacks, which stops the restore at once,
+restoring nothing. Older client tools are refused before they read the
+dump, since a tampered dump's backslash commands, `\!` a shell command
+among them, would run on the machine that holds the vault's keys:
+`pg_restore` before 13.22, 14.19, 15.14, 16.10 and 17.6 writes them as
+they are (CVE-2025-8714), and `psql` before the releases above runs one
+even under the `\restrict` later ones write first (CVE-2026-18408).
+PostgreSQL 13 has neither fix. The restore also requires `pg_restore`'s
+SQL to start with its banner and then `\restrict`, before anything of
+the dump's own, and refuses any other start before `psql` runs. The tools check the server's certificate against the same CAs as
 coffre's own connections: the URL's `sslrootcert` file, or else the ones
 Node trusts for it, which the CLI hands them in a file of its own. They
 read nothing of the user's `~/.postgresql` or `~/.pgpass`: they check
 the certificate in the modes coffre's own connections do, so
 `sslmode=require` verifies the chain and the host, and only
-`sslmode=no-verify`, or `uselibpqcompat=true&sslmode=require` without an
-`sslrootcert`, checks nothing, whatever `root.crt` is there, a client certificate is the URL's `sslcert`,
+`sslmode=no-verify`, `uselibpqcompat=true&sslmode=prefer`, or
+`uselibpqcompat=true&sslmode=require` without an `sslrootcert`, checks nothing, whatever `root.crt` is there, a client certificate is the URL's `sslcert`,
 or none, and a password the URL's. A revocation list is the URL's
 `sslcrl`, a file of PEM CRLs, which coffre's own connections check too and
 the CLI hands the tools as it read it; a list in it that cannot be read is
@@ -653,8 +656,8 @@ Cloudflare account, before the upgrade.
 
 `scripts/restore-drill.sh` runs the plain-Postgres backup, check and
 restore end to end on this machine, against the compose Postgres, with the
-CLI of this checkout and the compose server's own `pg_dump`, `pg_restore`
-and `psql`, after `pnpm build`, over four databases of its own, which it
+CLI of this checkout and `pg_dump`, `pg_restore` and `psql` of the compose
+server's major version, at a release the CLI accepts (`postgres:16.16`'s), after `pnpm build`, over four databases of its own, which it
 creates and alone drops, named by a random suffix:
 
 1. It builds the Workers example (as `coffre init` writes it) and starts it
