@@ -13,6 +13,7 @@ import { memoryStore, openTestVault, type TestVault } from './database.ts';
 
 export { APP_URL, emptyDatabase, slowPostgres, VAULT_URL, type TestVault } from './database.ts';
 export * from './world.ts';
+export { softwareAuthenticator } from './passkeys-software.ts';
 
 /**
  * The suite's database as a vault of `config` writes it, under its keys and

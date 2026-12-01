@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 
+import { drawChallenge } from '@coffre/core/passkeys';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
@@ -18,6 +19,7 @@ import { checked } from '../src/rows.ts';
 import { headText } from '../src/signer.ts';
 import { prepareVault } from '../src/vault.ts';
 import { backupOf, emptyDatabase, openTestVault, slowPostgres, VAULT_URL } from './database.ts';
+import { softwareAuthenticator } from './passkeys-software.ts';
 import { vaultWorker, type Answer } from './workers/boot.ts';
 import { credential, environment, grant, principal, project, role, rows, secret, user, value, write } from './world.ts';
 
@@ -340,5 +342,20 @@ test('in workerd too, a query on the database inside its own transaction is refu
   } finally {
     await vault.stop();
     await database.close();
+  }
+});
+
+test('workerd verifies registration and assertion with Ed25519, ES256 and RS256', async () => {
+  const vault = await freshVault(VAULT_URL);
+  const expected = { origin: 'https://vault.example', rpId: 'vault.example', purpose: 'workerd' };
+  try {
+    for (const algorithm of [-8, -7, -257] as const) {
+      const key = softwareAuthenticator(algorithm);
+      const challenge = () => drawChallenge(randomBytes(32), expected.purpose);
+      const answer = await vault.post('/passkeys', { expected, registration: key.registration(expected.origin, challenge()), assertion: key.assertion(expected.origin, challenge()) });
+      assert.deepEqual(answer, { ok: true }, JSON.stringify({ algorithm, answer }));
+    }
+  } finally {
+    await vault.stop();
   }
 });

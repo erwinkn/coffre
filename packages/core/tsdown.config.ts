@@ -13,6 +13,7 @@ export default defineConfig({
     log: 'src/log/index.ts',
     // MCP's scopes and client rules, for the server and the consent page.
     mcp: 'src/mcp.ts',
+    passkeys: 'src/passkeys.ts',
     pages: 'src/pages.ts',
     // How a generated value is made, for the pages, the CLI and the server's checks.
     recipe: 'src/recipe.ts',

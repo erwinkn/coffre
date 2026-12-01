@@ -6,6 +6,7 @@
 // how it stands: the one the vault calls, or the object its body names, or,
 // past the object's own calls, what it keeps, or its alarm fired. `/logs`
 // gives the lines the isolate logged of its calls' time on the database.
+import type { NewPasskey, Touch } from '@coffre/core/passkeys';
 import type { Account, Vault as Contract } from '@coffre/core/vault';
 
 import { createDatabase } from '@coffre/db';
@@ -13,6 +14,7 @@ import { HyperdrivePool } from '@coffre/db/hyperdrive';
 import { sql } from 'drizzle-orm';
 
 import { CoffreSigner as Signer, postgres, vault } from '../../src/cloudflare.ts';
+import { verifyPasskeyAssertion, verifyPasskeyRegistration } from '../../src/passkeys.ts';
 import { SIGNER, signerOf, type SignerNamespace } from '../../src/cloudflare-signer.ts';
 
 /** The vault's signer, as it exports it, counting how often the vault asked whether the database is adopted. */
@@ -57,6 +59,15 @@ export const Vault = vault((env: Env) => ({
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    if (new URL(request.url).pathname === '/passkeys') {
+      const { registration, assertion, expected } = await request.json() as {
+        registration: NewPasskey; assertion: Touch; expected: { origin: string; rpId: string; purpose: string };
+      };
+      const key = await verifyPasskeyRegistration(registration, expected);
+      if (!key.ok) return Response.json({ error: key.reason });
+      const proof = await verifyPasskeyAssertion(assertion, { ...expected, publicKey: key.publicKey, algorithm: key.algorithm });
+      return Response.json(proof.ok ? { ok: true } : { error: proof.reason });
+    }
     // A query on the database inside its own transaction, as no code may make: refused at once, here in workerd too.
     if (new URL(request.url).pathname === '/query-outside-transaction') {
       const pool = new HyperdrivePool(env.VAULT_HYPERDRIVE.connectionString);
