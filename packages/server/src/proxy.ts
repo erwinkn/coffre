@@ -2831,7 +2831,7 @@ function through(network: Network): Connect {
 
 /** A group of tunnel sessions: how to end each, its last answer (settled, never pending), and its timers: its check's, the one its bytes stop by, and its end's. */
 type Group = {
-  recheck(): Promise<void>;
+  revisionChanged(): void;
   route?: string;
   ends: Set<() => void>;
   stands: boolean;
@@ -2856,12 +2856,12 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
   let group = proxy.groups.get(key);
   if (group && group.route !== tunnel.route) {
     // Either admission may be the older one. Ask the vault about the existing group now.
-    void group.recheck();
+    group.revisionChanged();
     queueMicrotask(end);
     return () => {};
   }
   if (group === undefined) {
-    const made: Group = { recheck, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
+    const made: Group = { revisionChanged, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
     const close = () => {
       made.stands = false;
       for (const ending of [...made.ends]) ending();
@@ -2874,6 +2874,11 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
     // One at a time for the group, however many sessions it holds. One that has not answered by the bound has the
     // watchdog end the group: the bound is its deadline, and a late yes, after that, opens nothing again.
     let checking = false;
+    let changedDuringCheck = false;
+    function revisionChanged() {
+      if (checking) changedDuringCheck = true;
+      else void recheck();
+    }
     async function recheck() {
       if (checking || !made.stands) return;
       checking = true;
@@ -2883,6 +2888,10 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
       if (!made.stands) return;
       if (!stands) return close();
       arm(started);
+      if (changedDuringCheck) {
+        changedDuringCheck = false;
+        void recheck();
+      }
     }
     made.timer = setInterval(() => void recheck(), check.every);
     // Let in just now, on the admission's own use.

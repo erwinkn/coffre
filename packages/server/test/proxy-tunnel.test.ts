@@ -991,6 +991,7 @@ test('an admission for a revised tunnel triggers a check of the existing group i
   const digest = await openStoredTunnel();
   const first = appClientOf();
   const colliding = appClientOf();
+  const another = appClientOf();
   const retry = appClientOf();
   try {
     await first.unsafe('SELECT 1');
@@ -999,10 +1000,18 @@ test('an admission for a revised tunnel triggers a check of the existing group i
     const plan = await app.request('/use/market/prod', { headers: { authorization: `Bearer ${handle}` } });
     assert.equal((await plan.json()).reason, 'route_changed');
     const changedAt = Date.now();
+    current.stall = true;
     await assert.rejects(colliding.unsafe('SELECT 1'));
+    assert.equal(current.stalled.length, 1, 'the collision triggered a check');
+    await assert.rejects(another.unsafe('SELECT 1'));
+    assert.equal(current.stalled.length, 1, 'only one check in flight');
+    // Simulate an in-flight check that saw the old revision. The second admission needs a fresh answer.
+    current.stall = false;
+    current.stalled[0]!(true);
     assert.ok(await endedAfter(first, changedAt) < 5000, 'the old group closed before its periodic check');
     await retry.unsafe('SELECT 1');
   } finally {
-    await Promise.all([first.end(), colliding.end(), retry.end()]);
+    current.stall = false;
+    await Promise.all([first.end(), colliding.end(), another.end(), retry.end()]);
   }
 });
