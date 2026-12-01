@@ -824,10 +824,11 @@ those of its codes (`error`, `reason`) coffre's API names, in the SDK's
 own words, never the answer's. An answer that is no plan for the place
 asked about (cut short, or a redirect) gets a 502 in the sidecar's own
 words, never `use_only`. A coffre older than this release has no
-`/use/_place/`, and refuses the read. Each request is
-one call to coffre, which reads the environment's plan as the service:
-coffre's log records that read, of every value the plan holds, the asked
-one or not. The vault skips an entry for a value it logged in the last
+`/use/_place/`, and refuses the read. Each request reads the
+environment's plan once, as the service: one request to coffre, sent
+again if coffre asks for a fresh DPoP nonce, and after a sign-in when the
+session is near its end. coffre's log records that read, of every value
+the plan holds, the asked one or not. The vault skips an entry for a value it logged in the last
 minute for the same session, in its own memory: replicas, each with its
 own session, and calls another vault isolate answers log it again. Each
 answer is the value as it stands. The sidecar keeps no value, and writes none in

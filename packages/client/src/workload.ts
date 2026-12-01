@@ -798,18 +798,35 @@ function refusal(status: number, body: Record<string, unknown> | null, what: str
   return new CoffreError(status, typeof body?.error === 'string' ? body.error : 'refused', `${what}${reason === undefined ? '' : ` (${reason})`}: ${message}`, reason);
 }
 
-/** The codes coffre's API answers with (`ERROR_STATUS` in @coffre/server), and the proxy's own. */
-const ERRORS = new Set(['bad_request', 'unauthenticated', 'forbidden', 'registration_required', 'cross_origin', 'vault_refused', 'bulk_limit', 'insufficient_scope', 'not_found', 'method_not_allowed', 'conflict', 'too_many_requests', 'not_implemented', 'unavailable', 'migrating', 'adopting', 'tampered', 'internal_error', 'credential_proxy']);
 /**
- * Why: the vault's refusals (`RefusalCode` in @coffre/core/vault), a session's and its gate's (@coffre/server's
- * `sessions.ts`), a sign-in's (`exchange.ts`, `WorkloadRefusal` in @coffre/core), Cloudflare Access's, and the proxy's own.
+ * The codes coffre's API answers with (`ERROR_STATUS` in @coffre/server), and the proxy's own: what a read's refusal keeps
+ * as its `code`. @coffre/server's tests hold this list to every code it can answer (`test/refusal-codes.test.ts`).
  */
-const REASONS = new Set([
-  'removed', 'not_a_member', 'no_grant', 'expired', 'bulk_limit', 'bad_claim', 'sensitive', 'not_owner_issued', 'use_only', 'deleted', 'ended', 'personal', 'not_allowed', 'last_owner', 'invalid', 'policy_changed', 'access_changed', 'wrong_kek', 'tampered',
+export const REFUSAL_ERRORS = [
+  'bad_request', 'unauthenticated', 'forbidden', 'registration_required', 'cross_origin', 'vault_refused', 'bulk_limit', 'insufficient_scope', 'not_found',
+  'method_not_allowed', 'conflict', 'too_many_requests', 'not_implemented', 'unavailable', 'migrating', 'adopting', 'tampered', 'internal_error', 'credential_proxy',
+] as const;
+/**
+ * Why, as coffre names it: the vault's refusals (`RefusalCode` in @coffre/core/vault, and those @coffre/server words
+ * itself), a DPoP proof's (`ProofReason`), a session's and its gate's, a sign-in's (`WorkloadRefusal` in @coffre/core,
+ * and the exchange's own), Cloudflare Access's and the proxy's: what a read's refusal keeps as its `reason`.
+ * @coffre/server's tests hold this list to every reason it can answer (`test/refusal-codes.test.ts`).
+ */
+export const REFUSAL_REASONS = [
+  ...REFUSAL_ERRORS,
+  'removed', 'not_a_member', 'no_grant', 'expired', 'bad_claim', 'sensitive', 'not_owner_issued', 'use_only', 'deleted', 'ended', 'personal', 'not_allowed', 'last_owner', 'invalid', 'policy_changed', 'access_changed', 'wrong_kek',
+  'no_access', 'parent_unreadable', 'no_value', 'unknown_version', 'unreadable', 'archived', 'broken_chain', 'exists', 'referenced', 'reference_to_itself',
+  'reference_to_reference', 'no_reference', 'stale', 'duplicate_key', 'duplicate_key_below', 'no_folder', 'not_inherited', 'inherited', 'not_archived', 'held_here',
+  'no_config', 'too_many_dismissals', 'is_reference', 'inherited_key', 'looser', 'not_owner', 'too_much_to_copy', 'too_many_keys', 'too_large', 'parent_archived',
+  'too_deep', 'personal_token', 'workload_cannot_issue', 'not_a_person', 'configured_owner', 'role_granted', 'unknown_principal', 'no_grants', 'unknown_binding',
+  'keys_differ', 'same_keys', 'too_many_bindings', 'unknown_identity', 'unknown_code', 'unknown_credential', 'unknown_approval', 'disconnected',
+  'malformed', 'key', 'jkt', 'signature', 'htm', 'htu', 'ath', 'req', 'iat',
   'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
-  'bound', 'narrowed', 'rule', 'late', 'unavailable',
-  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'malformed', 'signature', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
-]);
+  'bound', 'narrowed', 'rule', 'late', 'no_upstream', 'unsigned_upload', 'handle', 'workload',
+  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
+] as const;
+const ERRORS = new Set<string>(REFUSAL_ERRORS);
+const REASONS = new Set<string>(REFUSAL_REASONS);
 /** A place's path, `<project>/<environment>`: two slugs (`slug` in @coffre/core's schemas). */
 const PLACE = /^[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62}$/;
 

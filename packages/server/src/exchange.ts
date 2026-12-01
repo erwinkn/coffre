@@ -16,10 +16,11 @@ import {
   type DecodedToken,
   type VerifiedUnder,
   type WorkloadProfile,
+  type WorkloadRefusal,
   type WorkloadsConfig,
 } from '@coffre/core/identity';
 import { isServiceMember, shownMember } from '@coffre/core/schemas';
-import type { WorkloadProof } from '@coffre/core/vault';
+import type { RefusalCode, WorkloadProof } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import { unknownKeyAlert } from './alerts.ts';
@@ -102,7 +103,13 @@ let inFlight = 0;
 const REFUSED_CODE = { 401: 'unauthenticated', 429: 'too_many_requests', 503: 'unavailable' } as const;
 
 /** An exchange refused, as its client reads it: 401 with the reason, or 429 and 503 with when to come back (`Retry-After`). */
-function refuse(reason: string, message: string, status: 401 | 429 | 503 = 401, retryAfter?: string): Response {
+/**
+ * Why an exchange or a sign-in is refused, beside the vault's codes it passes on: a workload's reads keep each
+ * (`REFUSAL_REASONS` in @coffre/client, test/refusal-codes.test.ts).
+ */
+export type SignInReason = WorkloadRefusal | 'busy' | 'dpop' | 'issuer_unavailable' | 'no_match';
+
+function refuse(reason: SignInReason | VaultSaid, message: string, status: 401 | 429 | 503 = 401, retryAfter?: string): Response {
   const later = retryAfter ?? (status === 503 ? UNAVAILABLE_RETRY_AFTER : '60');
   return jsonResponse({ error: REFUSED_CODE[status], reason, message }, status, status === 401 ? {} : { 'retry-after': later });
 }
@@ -130,6 +137,8 @@ const WORDS: Record<string, string> = {
   replayed: 'this token was exchanged already: ask your CI for a fresh one',
   unknown_signer: "the token is signed by a key the binding's keys lack: if its issuer rotated them, upload them again",
 };
+/** A refusal of the vault's, as a sign-in passes it on. */
+type VaultSaid = RefusalCode | WorkloadRefusal | 'replayed' | 'frozen' | 'unknown_key';
 /** The vault's words a run is told in 0.14.7's: `unknown_key` is a secret's key in the vault's, a signing key's on the wire. */
 const SAID: Record<string, string> = { unknown_signer: 'unknown_key' };
 
@@ -201,10 +210,12 @@ async function exchanged(request: Request, runtime: CoffreRuntime, workloads: Wo
 
 /** A refusal of the vault's, in `words` where they have it; a fault, `tampered` or `adopting`, as the API answers it. */
 function vaultRefused(reason: string, words: Record<string, string>, route: string, requestId: string): Response {
-  if (Object.hasOwn(words, reason)) return refuse(SAID[reason] ?? reason, words[reason]!);
+  // The vault's code, as it said it: a `RefusalCode` or a `WorkloadRefusal` (@coffre/core), or one SAID renames.
+  const said = reason as VaultSaid;
+  if (Object.hasOwn(words, reason)) return refuse((SAID[reason] as VaultSaid | undefined) ?? said, words[reason]!);
   const error = refusal(reason);
   noteTampered(error, route, requestId);
-  return error instanceof ApiError && error.code === 'vault_refused' ? refuse(reason, error.message) : errorResponse(error);
+  return error instanceof ApiError && error.code === 'vault_refused' ? refuse(said, error.message) : errorResponse(error);
 }
 
 /** A workload's sign-in's body: the service, by its name or `token:<name>`, and one proof by its kind. */
@@ -274,7 +285,7 @@ async function signedIn(request: Request, runtime: CoffreRuntime, workloads: Wor
   const service = body.service.startsWith('token:') ? body.service : `token:${body.service}`;
   const [kind] = Object.keys(body.proof) as [string];
   const given = body.proof[kind];
-  const said = (reason: string, message: string, status?: 401 | 503) => {
+  const said = (reason: SignInReason, message: string, status?: 401 | 503) => {
     if (isServiceMember(service)) logRefusal(SIGNIN, reason, service, sourceIp, {});
     return refuse(reason, message, status);
   };

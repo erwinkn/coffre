@@ -17,7 +17,7 @@
 // no vault call; a proof replayed is refused before it can make a change
 // twice. A row edited behind the vault can send a proof to the wrong gate,
 // which never issued its nonce, or name a key the vault's row does not.
-import { hashToken, parseProof, tokenKind, verifyProof, type GateAdmission, type GateCount, type ParsedProof } from '@coffre/core/identity';
+import { hashToken, parseProof, tokenKind, verifyProof, type GateAdmission, type GateCount, type ParsedProof, type ProofReason } from '@coffre/core/identity';
 
 import { limitAlert, sendAlert } from './alerts.ts';
 import { ApiError } from './api/errors.ts';
@@ -58,7 +58,7 @@ const refused = (error: ApiError, headers: HeadersInit = {}) => new SessionRefus
 export const unknown = () => refused(new ApiError('unauthenticated', 'that credential is unknown, expired or revoked'));
 
 /** A proof refused (RFC 9449, section 7.1): 401, `invalid_dpop_proof`, and why. */
-const proofRefused = (reason: string, message: string) => refused(new ApiError('unauthenticated', message, reason), { 'www-authenticate': 'DPoP error="invalid_dpop_proof"' });
+const proofRefused = (reason: ProofReason | 'dpop' | 'replayed', message: string) => refused(new ApiError('unauthenticated', message, reason), { 'www-authenticate': 'DPoP error="invalid_dpop_proof"' });
 
 /** A proof without the gate's current nonce: 401, `use_dpop_nonce`, and the nonce to sign with, which the SDK retries with once. */
 const useNonce = (nonce: string) =>

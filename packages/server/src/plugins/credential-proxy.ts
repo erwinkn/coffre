@@ -593,7 +593,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
         try {
           return await serve(request, coffre, proxy);
         } catch (error) {
-          if (error instanceof CoffreError) return failure(error.status, error.message, error.reason ?? error.code);
+          if (error instanceof CoffreError) return relayed(error);
           throw error;
         }
       },
@@ -601,7 +601,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
         try {
           return await open(request, coffre, proxy);
         } catch (error) {
-          if (error instanceof CoffreError) return failure(error.status, error.message, error.reason ?? error.code);
+          if (error instanceof CoffreError) return relayed(error);
           throw error;
         }
       },
@@ -1395,7 +1395,7 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
     return nonced(await work(), caller);
   } catch (error) {
     if (!(error instanceof CoffreError)) throw error;
-    return nonced(failure(error.status, error.message, error.reason ?? error.code), caller);
+    return nonced(relayed(error), caller);
   }
 }
 
@@ -2578,7 +2578,7 @@ async function workloadTunnel(request: Request, coffre: PluginContext, proxy: Pr
     used = await coffre.use(caller, { path, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
   } catch (error) {
     if (!(error instanceof CoffreError)) throw error;
-    return nonced(failure(error.status, error.message, error.reason ?? error.code), caller);
+    return nonced(relayed(error), caller);
   }
   if (!constraintsAllow(used.workload?.constraints ?? null, { place: path, credential: name })) return nonced(failure(403, `this narrowed session may not open ${name}`, 'narrowed'), caller);
   const db = dialled(proxy, path, name, tunnel, used.values[tunnel.key]!);
@@ -2810,8 +2810,20 @@ function answer(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
+/** Why the proxy refuses in its own words, beside those it relays: a workload's reads keep each (`REFUSAL_REASONS` in @coffre/client, test/refusal-codes.test.ts). */
+export type ProxyReason = 'bound' | 'late' | 'narrowed' | 'no_upstream' | 'rule' | 'unsigned_upload';
+
 /** coffre's own refusal, told apart from the upstream's by its header. */
-function failure(status: number, message: string, reason?: string): Response {
+function failure(status: number, message: string, reason?: ProxyReason): Response {
+  return proxyRefusal(status, message, reason);
+}
+
+/** A refusal coffre's API or vault answered, by its reason, or its code. */
+function relayed(error: CoffreError): Response {
+  return proxyRefusal(error.status, error.message, error.reason ?? error.code);
+}
+
+function proxyRefusal(status: number, message: string, reason?: string): Response {
   return new Response(JSON.stringify({ error: 'credential_proxy', message, ...(reason === undefined ? {} : { reason }) }), {
     status,
     headers: {

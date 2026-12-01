@@ -451,6 +451,27 @@ test('with several environments, URLs name the one chosen, and read takes a key 
   await assert.rejects(workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/dev', log: quiet }), /not market\/dev/);
 });
 
+test("read keeps the reasons coffre names, a proof's clock or a vault still adopting, and never their words", async (t) => {
+  const CUT = 'canary_cut_5b1a';
+  // The plan's gate refuses the proof for its iat, as coffre's sessions do (`ProofReason`): the reason is the fix, a clock.
+  const { session } = await signedIn(t, { planStatus: () => 401, plan: { error: 'unauthenticated', reason: 'iat', message: `the proof's iat is off, says ${CUT}` } });
+  await assert.rejects(session.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason], [401, 'unauthenticated', 'iat']);
+    assert.ok(!error.message.includes(CUT) && error.message.includes('(iat)'), error.message);
+    return true;
+  });
+  // A sign-in while the vault has not taken the database over: 503 `adopting`, which says to wait, kept.
+  const adopting = { status: 503, body: { error: 'adopting', reason: 'adopting', message: `not yet, says ${CUT}` } };
+  const { session: early } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : adopting) });
+  await sleep(600);
+  await assert.rejects(early.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'adopting', 'adopting', 'api-prod could not sign in to read in market/prod (adopting): status 503']);
+    return true;
+  });
+});
+
 test("read's refusal of a sign-in it could not renew is in its own words: its status and coffre's codes, never the exchange's message", async (t) => {
   const CUT = 'canary_cut_8e3f';
   const refused = { status: 403, body: { error: 'forbidden', reason: 'frozen', message: `frozen, says ${CUT}` } };
