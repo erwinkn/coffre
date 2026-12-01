@@ -22,8 +22,13 @@ export type Loaded = {
   dialog: string | null;
   /** What `then` returned, as JSON gives it; null without one. */
   answer: unknown;
+  /** What the tab's virtual authenticator holds at the end, given one (`passkeys`): to hand the next tab. */
+  passkeys: VirtualCredential[];
   errors: string[];
 };
+
+/** A passkey a virtual authenticator holds, as DevTools' WebAuthn domain gives and takes it. */
+export type VirtualCredential = Record<string, unknown> & { credentialId: string; rpId?: string };
 
 /** How long one DevTools call may take: a Chrome stalled on a loaded host fails the call rather than hang whoever waits on it. */
 const ANSWER_MS = 60_000;
@@ -143,9 +148,11 @@ export class Chrome {
    * shows once its scripts have run and settled, and every uncaught error,
    * console error and failed load along the way. `then`, a script run once
    * the page settles, does what a person would next, such as open a dialog,
-   * whose text is read with the rest, and may answer what it saw.
+   * whose text is read with the rest, and may answer what it saw. With
+   * `passkeys`, the tab has a platform authenticator that verifies its user
+   * at once, holding those: WebAuthn's ceremonies run as on a device.
    */
-  async load(url: string, cookies: [string, string][], settle = 2_000, then?: string): Promise<Loaded> {
+  async load(url: string, cookies: [string, string][], settle = 2_000, then?: string, passkeys?: VirtualCredential[]): Promise<Loaded> {
     const { targetId } = (await this.#send('Target.createTarget', { url: 'about:blank' })) as { targetId: string };
     const { sessionId } = (await this.#send('Target.attachToTarget', { targetId, flatten: true })) as { sessionId: string };
     const errors: string[] = [];
@@ -171,6 +178,13 @@ export class Chrome {
     try {
       for (const domain of ['Runtime', 'Log', 'Page', 'Network']) await this.#send(`${domain}.enable`, {}, sessionId);
       for (const [name, value] of cookies) await this.#send('Network.setCookie', { name, value, url }, sessionId);
+      let authenticatorId: string | null = null;
+      if (passkeys !== undefined) {
+        await this.#send('WebAuthn.enable', { enableUI: false }, sessionId);
+        const options = { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
+        ({ authenticatorId } = (await this.#send('WebAuthn.addVirtualAuthenticator', { options }, sessionId)) as { authenticatorId: string });
+        for (const credential of passkeys) await this.#send('WebAuthn.addCredential', { authenticatorId, credential }, sessionId);
+      }
       await this.#send('Page.navigate', { url }, sessionId);
       await Promise.race([load, new Promise((resolve) => setTimeout(resolve, 30_000))]);
       // What streams in after the load, and hydration, have their time: the page may render, then fail.
@@ -196,7 +210,8 @@ export class Chrome {
       const { result } = (await this.#send('Runtime.evaluate', { expression, returnByValue: true }, sessionId)) as {
         result: { value: { heading: string | null; tab: string | null; cards: string[]; text: string; href: string; dialog: string | null } };
       };
-      return { ...result.value, answer, errors };
+      const held = authenticatorId === null ? [] : ((await this.#send('WebAuthn.getCredentials', { authenticatorId }, sessionId)) as { credentials: VirtualCredential[] }).credentials;
+      return { ...result.value, answer, passkeys: held, errors };
     } finally {
       this.#listeners.delete(listener);
       await this.#send('Target.closeTarget', { targetId }).catch(() => {});

@@ -2,14 +2,18 @@ import type { IdentityRow, SessionRow } from '@coffre/client';
 import { Link, Outlet } from '@tanstack/react-router';
 import { useSuspenseQuery } from '@tanstack/react-query';
 
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { isFresh } from '@coffre/core/passkey-policy';
 import { useShell } from '../lib/use-shell';
 import { Card, Fact, PageHeader } from '../components/page';
 import { PageTabs } from '../components/tabs';
 import { ThemeCards } from '../components/theme';
 import { InstanceRole } from '../components/directory';
 import { ConfirmButton, CopyButton, EmptyState, ErrorLine, Notice, Timestamp } from '../components/ui';
-import { Link as LinkIcon, Monitor, ProviderMark, SignOut, Sun, Terminal, User, X } from '../components/icons';
+import { Link as LinkIcon, Monitor, Passkey, ProviderMark, SignOut, Sun, Terminal, User, X } from '../components/icons';
+import { PasskeysCard } from '../components/passkeys';
+import { freshBeforehand } from '../lib/step-up';
 import { signinErrorMessage } from '../lib/signin-errors';
 import { useOneTime } from '../lib/one-time';
 import { memberRef, useCoffre } from '../lib/coffre';
@@ -34,7 +38,7 @@ const Route = pageRoute<typeof accountProfile>();
  * a deployment's `_coffre/account.tsx` mounts.
  */
 export function AccountPage() {
-  const { principal, auth, features } = useShell();
+  const { principal, auth, features, passkeys } = useShell();
   const mounted = useMounted();
   const person = principal?.type === 'user';
 
@@ -52,6 +56,12 @@ export function AccountPage() {
             <Link key="sessions" to="/account/sessions">
               <Monitor size={15} />
               Sessions
+            </Link>
+          ),
+          passkeys !== null && mounted('/account/passkeys') && (
+            <Link key="passkeys" to="/account/passkeys">
+              <Passkey size={15} />
+              Passkeys
             </Link>
           ),
           person && features.mcp && mounted('/account/apps') && (
@@ -110,15 +120,24 @@ export function AccountProfilePage() {
 
 /** Where you are signed in, browsers and command lines, and the personal tokens that act as you. */
 export function AccountSessionsPage() {
-  const { auth, principal } = useShell();
+  const { auth, principal, passkeys } = useShell();
   const { data: sessions } = useSuspenseQuery(queries.sessions(useCoffre()));
   if (!sessions.ok) return <ErrorLine error={sessions.error} />;
   return (
     <>
-      <Sessions sessions={sessions.sessions} providers={auth.signin?.providers ?? []} />
+      <Sessions sessions={sessions.sessions} providers={auth.signin?.providers ?? []} passkeys={passkeys !== null} />
       {principal?.type === 'user' && <PersonalTokens email={principal.id} />}
     </>
   );
+}
+
+/** Your passkeys: what signs you in beside your account, and confirms sensitive changes. */
+export function AccountPasskeysPage() {
+  const { passkeys } = useShell();
+  const { data: listed } = useSuspenseQuery(queries.passkeys(useCoffre(), passkeys !== null));
+  if (passkeys === null || listed === null) return null;
+  if (!listed.ok) return <ErrorLine error={listed.error} />;
+  return <PasskeysCard passkeys={passkeys} listed={listed} />;
 }
 
 /** The personal tokens you made, for a script or an agent: each acts as you, within what it reaches, until it expires or you revoke it. */
@@ -193,7 +212,13 @@ function SigninAccountsCard({
   // Shown once: a reload shows the accounts, not the last link's outcome again.
   const { linked, error } = useOneTime(Route.useSearch(), ['linked', 'error']);
   const message = signinErrorMessage(error);
-  const change = unlinkIdentity(useCoffre());
+  const client = useCoffre();
+  const queryClient = useQueryClient();
+  const change = unlinkIdentity(client);
+  async function linkWhenFresh(): Promise<boolean> {
+    const me = await queryClient.fetchQuery({ ...queries.me(client), staleTime: 0 }).catch(() => null);
+    return freshBeforehand(me?.registered ? me.passkeys : null);
+  }
   const unlink = useChange(change);
   const { status, dismiss } = useChangeStatus(change.list.queryKey);
 
@@ -312,6 +337,12 @@ function SigninAccountsCard({
               key={provider.id}
               className="btn"
               href={`/auth/signin/${encodeURIComponent(provider.id)}?link=1`}
+              onClick={(event) => {
+                // Linking needs a fresh passkey touch where passkeys are on: asked here, as the provider's page is a full navigation away.
+                event.preventDefault();
+                const href = event.currentTarget.href;
+                void linkWhenFresh().then((go) => go && window.location.assign(href));
+              }}
             >
               <ProviderMark brand={provider.brand} size={14} />
               {provider.label}
@@ -326,9 +357,12 @@ function SigninAccountsCard({
 function Sessions({
   sessions,
   providers,
+  passkeys,
 }: {
   sessions: SessionRow[];
   providers: Provider[];
+  /** Whether to say which browsers a passkey confirmed, and when. */
+  passkeys: boolean;
 }) {
   const change = endSession(useCoffre());
   const end = useChange(change);
@@ -373,6 +407,7 @@ function Sessions({
                               {session.kind === 'cli'
                                 ? 'coffre login'
                                 : `via ${providerLabel(providers, session.provider)}`}
+                              {passkeys && session.kind === 'browser' && <PasskeyConfirmation confirmedAt={session.confirmedAt} />}
                               {session.lastUsedIp !== null && (
                                 <>
                                   {' · '}
@@ -440,6 +475,22 @@ function Sessions({
         </div>
       )}
     </Card>
+  );
+}
+
+/**
+ * When a passkey last confirmed a browser session: within 30 minutes, it
+ * makes sensitive changes without asking again.
+ */
+function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
+  const [now] = useState(() => Date.now());
+  if (confirmedAt === null) return <>{' · no passkey yet'}</>;
+  return (
+    <>
+      {' · '}
+      {isFresh(Date.parse(confirmedAt), now) ? 'passkey confirmed ' : 'passkey last confirmed '}
+      <Timestamp iso={confirmedAt} display="relative" />
+    </>
   );
 }
 

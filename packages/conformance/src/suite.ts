@@ -15,6 +15,7 @@ import { canaryScan } from './checks/canaries.ts';
 import { Cli, cliLogin, manageByCli, verifyAsOwner, verifyAsUser, verifyInterrupted, verifyKeys, verifyLeftovers, verifyWithToken } from './checks/cli.ts';
 import { pageLoad, personas, setUp, setUpLive, signInAdmin } from './checks/people.ts';
 import { pagesInBrowser, pastedValues, signinErrorOnce } from './checks/pages.ts';
+import { passkeysInBrowser } from './checks/passkeys.ts';
 import { browserBundle, headers, health, readyOnceAdopted } from './checks/surface.ts';
 import { cliSignsIn, exchangesLimited, keysUploaded, runSignsIn, runsRefused, runUnbound, spentOnce, tokensUnlogged, trustRun } from './checks/workloads.ts';
 
@@ -107,5 +108,7 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('edited generation', { people }, ({ people }) => editedGeneration(deployment, people));
   await report.check('log cut', { people }, ({ people }) => logCut(deployment, people));
   await report.check('canary scan', all, ({ people, canaries }) => canaryScan(deployment, people, canaries));
+  // Last: it restarts the deployment with passkeys on, at localhost, then off again.
+  await report.check('passkeys in a browser', { admin }, ({ admin }) => passkeysInBrowser(deployment, admin, options.browser));
   return report.failed;
 }

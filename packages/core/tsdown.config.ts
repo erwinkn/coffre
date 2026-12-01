@@ -14,6 +14,8 @@ export default defineConfig({
     // MCP's scopes and client rules, for the server and the consent page.
     mcp: 'src/mcp.ts',
     passkeys: 'src/passkeys.ts',
+    // Passkeys' rules and names alone, for the pages: none of the challenges' crypto.
+    'passkey-policy': 'src/passkey-policy.ts',
     pages: 'src/pages.ts',
     // How a generated value is made, for the pages, the CLI and the server's checks.
     recipe: 'src/recipe.ts',

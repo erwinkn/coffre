@@ -25,6 +25,8 @@ const MESSAGES: Record<string, string> = {
     'Your access record failed coffre’s integrity check: it was changed outside coffre. An owner must remove you and add you again.',
   unknown_provider: 'That sign-in option is not configured here.',
   link_session: 'Your session changed while linking. Sign in again, then retry.',
+  fresh_check_required: 'Linking an account needs a recent passkey check. Link it again, and confirm it’s you with your passkey when asked.',
+  add_passkey: 'Linking an account needs a passkey. Link it again, and add a passkey when asked.',
 };
 
 export function signinErrorMessage(code: string | undefined): string | null {

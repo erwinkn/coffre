@@ -15,6 +15,7 @@ import {
   Ellipsis,
   Eye as EyeGlyph,
   EyeOff as EyeOffGlyph,
+  FingerprintPattern,
   Folder as FolderGlyph,
   Hash as HashGlyph,
   History as HistoryGlyph,
@@ -176,6 +177,7 @@ export const Check = lucide(CheckGlyph);
 export const CheckCircle = lucide(CircleCheck);
 export const SlashCircle = lucide(Ban);
 export const ShieldCheck = lucide(ShieldCheckGlyph);
+export const Passkey = lucide(FingerprintPattern);
 export const AlertTriangle = lucide(TriangleAlert);
 export const AlertCircle = lucide(CircleAlert);
 export const Info = lucide(InfoGlyph);

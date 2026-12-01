@@ -62,6 +62,7 @@ export const keys = {
   tokenPlan: (member: string, scope: Record<string, string>) => ['token-plan', member, scope],
   identities: ['identities'],
   sessions: ['sessions'],
+  passkeys: ['passkeys'],
   apps: ['apps'],
   audit: ['audit'],
   auditKeys: ['audit', 'keys'],
@@ -291,6 +292,14 @@ export const queries = {
   /** Where you are signed in, under coffre's own sign-in. */
   sessions: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.sessions, queryFn: () => uiResult(() => client.sessions.list()) }),
+
+  /** Your passkeys, and who last reset them; null where the instance keeps none for you (`/me`'s `passkeys`). */
+  passkeys: (client: CoffreClient, allowed: boolean) =>
+    queryOptions({
+      queryKey: [...keys.passkeys, { allowed }],
+      queryFn: () => (allowed ? uiResult(() => client.passkeys.list()) : Promise.resolve(null)),
+    }),
+
   /** The MCP clients I connected, where the deployment serves MCP (`features.mcp`). */
   apps: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.apps, queryFn: () => uiResult(() => client.apps.list()) }),
@@ -384,6 +393,12 @@ export function shellOf(
     environments: member?.environments ?? [],
     /** Where you set up service accounts yourself, the instance's setting, projects by slug. */
     serviceSetup: member?.serviceSetup ?? null,
+    /**
+     * Passkeys, under coffre's own sign-in: the instance's policy, whether you
+     * have one, and when this session last touched one. Null behind
+     * Cloudflare Access, and from a vault that keeps none.
+     */
+    passkeys: auth.signin !== null && me?.principal.type === 'user' ? (member?.passkeys ?? null) : null,
   };
 }
 
@@ -682,6 +697,11 @@ export const affects = {
   /** Unlinking an account also ends the sessions it signed in. */
   identities: (): QueryKey[] => [keys.identities, keys.sessions],
   sessions: (): QueryKey[] => [keys.sessions],
+  /**
+   * A passkey added, renamed or removed: the list, and what `/me` says of
+   * them. Removing one signs out your other browsers, so the sessions too.
+   */
+  passkeys: (): QueryKey[] => [keys.passkeys, keys.me, keys.sessions],
   apps: (): QueryKey[] => [keys.apps],
 };
 

@@ -16,6 +16,14 @@
 #
 #   COFFRE_DEV_PUBLIC_URL=https://app.example COFFRE_DEV_IDP_PUBLIC_URL=https://idp.example pnpm dev
 #
+# Passkeys are off unless COFFRE_DEV_PASSKEYS says optional or required. A
+# browser offers passkeys only over HTTPS or at localhost, never at an IP
+# address such as 127.0.0.1: so with them on, open the stack at localhost, or
+# through a tunnel.
+#
+#   COFFRE_DEV_PASSKEYS=optional COFFRE_DEV_PUBLIC_URL=http://localhost:3000 \
+#   COFFRE_DEV_IDP_PUBLIC_URL=http://localhost:8081 pnpm dev
+#
 # coffre then takes its cookies, redirect URIs and origin checks from the first,
 # and the dev IdP sends browsers, and names itself as its issuer, at the second.
 # What one service calls another (the app reaching the IdP, the seed reaching
@@ -66,6 +74,20 @@ if [ "$COFFRE_DEV_PUBLIC_URL" = "$local_url" ] && [ "$COFFRE_DEV_IDP_PUBLIC_URL"
     echo "warning: only one of COFFRE_DEV_PUBLIC_URL and COFFRE_DEV_IDP_PUBLIC_URL is set; sign-in from another machine needs both" >&2
 fi
 export COFFRE_PUBLIC_URL="$COFFRE_DEV_PUBLIC_URL"
+# The dev vault's passkeys (deployment/vault/src/worker.ts), and the seed's: it signs in with a passkey of its own when asked.
+export COFFRE_DEV_PASSKEYS="${COFFRE_DEV_PASSKEYS:-off}"
+case "$COFFRE_DEV_PASSKEYS" in
+    off) ;;
+    optional | required)
+        if [[ "$COFFRE_DEV_PUBLIC_URL" =~ ^https?://[0-9.]+(:[0-9]+)?$ ]]; then
+            echo "warning: COFFRE_DEV_PASSKEYS=$COFFRE_DEV_PASSKEYS, but browsers offer no passkey at $COFFRE_DEV_PUBLIC_URL: set COFFRE_DEV_PUBLIC_URL=http://localhost:$port and COFFRE_DEV_IDP_PUBLIC_URL=http://localhost:$idp_port" >&2
+        fi
+        ;;
+    *)
+        echo "ERROR: COFFRE_DEV_PASSKEYS is $COFFRE_DEV_PASSKEYS: expected off, optional or required" >&2
+        exit 1
+        ;;
+esac
 export COFFRE_DEV_IDP_PORT="$idp_port"
 export COFFRE_STATE_DIR="$state_dir"
 export CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE="postgresql://coffre_runtime:local-runtime-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}/$database"

@@ -40,6 +40,7 @@ test("a page's heading, its cards' titles, its text and address, and what its sc
       href: `${origin}/fine`,
       dialog: null,
       answer: null,
+      passkeys: [],
       errors: [],
     });
     const removing = await browser.load(`${origin}/remove`, [], 200, '(document.getElementById("remove").click(), { clicked: true })');
