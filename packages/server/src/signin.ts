@@ -316,8 +316,6 @@ export const registrationBody = z.object({ passkey: ceremony.extend({
   publicKey: z.string(), algorithm: z.union([z.literal(-8), z.literal(-7), z.literal(-257)]), name: z.string(),
 }) }).strict();
 
-export const unsupported = () => new ApiError('not_found', 'this vault does not support passkeys', 'passkeys_unsupported');
-
 export function challengeOptions(publicUrl: string, userName: string) {
   const { hostname: rpId, origin } = new URL(publicUrl);
   return { rpId, origin, userName };

@@ -5,13 +5,15 @@ import { z } from 'zod';
 
 import { sessionCookieName } from '../../auth.ts';
 import { listPasskeys } from '../../db/queries/signin.ts';
-import { browserCredential, challengeOptions, cookieHeader, registrationBody, touchBody, unsupported } from '../../signin.ts';
+import { browserCredential, challengeOptions, cookieHeader, registrationBody, touchBody } from '../../signin.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, forbidden, refusal } from '../errors.ts';
 import { route } from '../route.ts';
 import { memberOf } from './members.ts';
 import { ownSession } from './signin.ts';
+
+const unsupported = () => new ApiError('not_found', 'this vault does not support passkeys', 'passkeys_unsupported');
 
 function browserRequest(ctx: ApiContext) {
   if (!ctx.browser) throw new ApiError('cross_origin', 'manage passkeys from coffre itself');
