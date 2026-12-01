@@ -407,9 +407,10 @@ notes are written for a deployment on it. 0.15.0 is not a path.
 ### Before you upgrade
 
 - **The upgrade is offline and one way.** In order: `coffre
-  verify log` on 0.14.7, both runtime logins `NOLOGIN`, a backup checked
-  with `coffre@0.14.7 verify backup --keys`, `coffre migrate` and the
-  deploy, then the logins `LOGIN`. The vault adopts the database at its
+  verify log` on 0.14.7, set both runtime logins to `NOLOGIN`, end their
+  existing sessions, then take a backup and check it
+  with `coffre@0.14.7 verify backup --keys`. Run `coffre migrate`, deploy,
+  then set the logins back to `LOGIN`. The vault adopts the database at its
   first call, and answers 503 `adopting` until then. `coffre migrate`
   refuses while a runtime login can still connect, and names what 0.14.7
   must settle first. The way back is the backup: what 0.16 wrote since is

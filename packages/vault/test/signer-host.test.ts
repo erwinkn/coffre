@@ -803,8 +803,8 @@ test("a database restored before a signer whose storage is new: it goes on from 
   host = start();
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal(await host.adopt(), true);
-  const said = /^the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head \(docs\/design\/0\.16\.md, "Losing the signer's storage"\)$/;
-  assert.equal(logged.mock.calls.map(({ arguments: [text] }) => String(text).replace(/^coffre: /, '')).filter((text) => said.test(text)).length, 1);
+  const said = "coffre: the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head";
+  assert.deepEqual(logged.mock.calls.map(({ arguments: args }) => args), [[said]]);
   const { took } = await host.status();
   assert.equal(took!.at, vault.now());
   // What waited is the next entry after the head, and the next change after it: no hole, nothing numbered again.
@@ -983,7 +983,7 @@ test("a log emptied, the policy and roles with it, before a signer whose storage
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal(await host.adopt(), true);
   const { took } = await host.status();
-  assert.match(took!.said, /^the signer's storage was empty: it took the database as it stands, adopting 2 rows it found there \(/);
+  assert.equal(took!.said, "the signer's storage was empty: it took the database as it stands, adopting 2 rows it found there");
   assert.equal(logged.mock.callCount(), 1);
   assert.ok('answer' in (await signin('mallory@acme.example')));
 });

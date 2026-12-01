@@ -42,8 +42,7 @@ every package's properties: projects, environments, forks to three deep and
 `@me` overlays, keys of each nature, references, a fork's removals, the role
 tables as the README has them, a policy an Owner edited (roles, custom roles,
 instance roles, protected environments), scopes, grants, personal tokens,
-service tokens and trust bindings. It is an independent model, transcribed
-from the README and docs/design, and imports nothing of Coffre's, so a test
+service tokens and trust bindings. The model imports nothing of Coffre's, so a test
 that compares the two compares two readings of the rules. Ids within a world
 never repeat, though Hegel shrinks each towards zeros.
 `packages/core/test/domain-properties.test.ts` holds every world it makes to
