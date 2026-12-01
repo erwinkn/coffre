@@ -55,8 +55,9 @@ function parameters(algorithm: PasskeyAlgorithm) {
 
 async function importKey(publicKey: Uint8Array, algorithm: PasskeyAlgorithm) {
   if (!publicKey.length || publicKey.length > limits.publicKeyMax) throw new InvalidPasskey('public key size');
-  const key = await crypto.subtle.importKey('spki', Uint8Array.from(publicKey), parameters(algorithm), false, ['verify']).catch(() => {
-    throw new InvalidPasskey('public key');
+  const key = await crypto.subtle.importKey('spki', Uint8Array.from(publicKey), parameters(algorithm), false, ['verify']).catch((error: unknown) => {
+    if (error instanceof DOMException && (error.name === 'DataError' || error.name === 'OperationError')) throw new InvalidPasskey('public key');
+    throw error;
   });
   if (algorithm === -257 && (key.algorithm as RsaKeyAlgorithm).modulusLength < 2048) throw new InvalidPasskey('RSA modulus');
   return key;

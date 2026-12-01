@@ -352,8 +352,12 @@ test('workerd verifies registration and assertion with Ed25519, ES256 and RS256'
     for (const algorithm of [-8, -7, -257] as const) {
       const key = softwareAuthenticator(algorithm);
       const challenge = () => drawChallenge(randomBytes(32), expected.purpose);
-      const answer = await vault.post('/passkeys', { expected, registration: key.registration(expected.origin, challenge()), assertion: key.assertion(expected.origin, challenge()) });
+      const registration = key.registration(expected.origin, challenge());
+      const assertion = key.assertion(expected.origin, challenge());
+      const answer = await vault.post('/passkeys', { expected, registration, assertion });
       assert.deepEqual(answer, { ok: true }, JSON.stringify({ algorithm, answer }));
+      const malformed = { ...registration, publicKey: Buffer.from('invalid SPKI').toString('base64url') };
+      assert.deepEqual(await vault.post('/passkeys', { expected, registration: malformed, assertion }), { error: 'public key' });
     }
   } finally {
     await vault.stop();
