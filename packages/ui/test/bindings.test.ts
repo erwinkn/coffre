@@ -10,13 +10,11 @@ import {
   bindingOf,
   claimRows,
   claimInWords,
-  decomposed,
-  DECOMPOSED,
   shownClaim,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
-  lineBreakRefused,
+  notAscii,
   keysOf,
   lookupable,
   listedIds,
@@ -206,9 +204,13 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   }
   assert.equal(JSON.parse('{"__proto__":"x"}').__proto__, 'x');
   assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: JSON.parse('{"sub":"x","__proto__":"x"}') }), /"__proto__" is not a claim name/);
-  // A line break pasted or dropped into a one-line field would be dropped: the field refuses it, and the CLI sends it.
-  for (const text of ['worker\nwest', 'worker\r\nwest', 'worker\r']) assert.match(lineBreakRefused(text) ?? '', /no line break here.*coffre trust --claim/);
-  assert.equal(lineBreakRefused('worker west'), null);
+  // A name or a value is printable ASCII on one line, typed or pasted: anything else is refused, named by its code point, and the CLI sends it.
+  assert.equal(notAscii(' worker/west ~!'), null);
+  for (const [text, code] of [['worker\nwest', 'U+000A'], ['project_\r\nid', 'U+000D'], ['a\tb', 'U+0009'], ['caf\u00e9', 'U+00E9'], ['a1\u05d0/', 'U+05D0'], ['x\u{1f600}', 'U+1F600'], ['\x7f', 'U+007F']]) {
+    assert.match(notAscii(text) ?? '', new RegExp(`printable ASCII only .*${code.replace('+', '\\+')} is not; coffre trust --claim sends any value`));
+  }
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/caf\u00e9/', 'prefix']) })), /^Error: Claim 1's value: .*U\+00E9 is not/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['project_\nid', 'y']) })), /^Error: Claim 2's name: .*U\+000A is not/);
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/', 'prefix'], ['sub', 'x']) })), /sub is named twice/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['hd', 'a'], ['hd', 'b', 'prefix']) })), /hd is named twice/);
@@ -262,15 +264,27 @@ test("a claim shows how it matches apart from its value, and a value that could 
   // A tab, and the six characters "a\tb" typed, read apart: a bare value never holds a quote or a backslash.
   assert.equal(claimInWords('a\tb'), 'is "a\\tb"');
   assert.equal(claimInWords('"a\\tb"'), 'is "\\"a\\\\tb\\""');
-  // Invisible characters are spelled out; a comma is quoted, so a list never reads as one value.
+  // Anything but printable ASCII is spelled out; a comma is quoted, so a list never reads as one value.
   assert.equal(claimInWords('a\u200bb'), 'is "a\\u200bb"');
   assert.equal(claimInWords('a\u00a0b'), 'is "a\\u00a0b"');
   assert.equal(claimInWords(['push', 'pull_request ']), 'is one of push, "pull_request "');
   assert.equal(claimInWords(['a, b']), 'is "a, b"');
   assert.equal(claimInWords('acme corp'), 'is acme corp');
-  // A default-ignorable character, outside the control, format and separator classes, renders as nothing: spelled out too.
+  // A binding the CLI made with any other character, which may look like another value, shows in escaped ASCII:
+  // a decomposed é, a composed one, the ohm sign, right-to-left letters in either order, a character that renders as nothing.
+  assert.equal(claimInWords({ prefix: 'org/cafe\u0301/' }), 'starts with "org/cafe\\u0301/"');
+  assert.equal(claimInWords({ prefix: 'org/caf\u00e9/' }), 'starts with "org/caf\\u00e9/"');
+  assert.equal(claimInWords('\u2126'), 'is "\\u2126"');
+  assert.equal(claimInWords('a1\u05d0/'), 'is "a1\\u05d0/"');
+  assert.equal(claimInWords('a\u05d01/'), 'is "a\\u05d01/"');
   assert.equal(claimInWords('wor\u034fker'), 'is "wor\\u034fker"');
-  const shown = ['a\tb', '"a\\tb"', 'starts with x/', ' x/', 'x/', 'worker', 'wor\u034fker', 'wor\u2060ker'].flatMap((value) => [claimInWords(value), claimInWords({ prefix: value })]);
+  assert.equal(claimInWords('x\u{1f600}\x7f'), 'is "x\\u{1f600}\\u007f"');
+  const shown = ['a\tb', '"a\\tb"', 'starts with x/', ' x/', 'x/', 'worker', 'wor\u034fker', 'wor\u2060ker', 'org/cafe\u0301/', 'org/caf\u00e9/', 'a1\u05d0/', 'a\u05d01/'].flatMap((value) => [
+    claimInWords(value),
+    claimInWords({ prefix: value }),
+  ]);
+  // Every one reads apart, in ASCII alone.
+  assert.ok(shown.every((text) => /^[\x20-\x7e]*$/.test(text)));
   assert.equal(new Set(shown).size, shown.length);
   const listed = summary({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: ' team/jobs/' } } });
   assert.equal(listed.detail, 'sub starts with " team/jobs/"');
@@ -280,30 +294,6 @@ test("a claim shows how it matches apart from its value, and a value that could 
     match: 'starts with',
     value: '" team/jobs/"',
   });
-});
-
-test('a value outside NFC is flagged where it shows, and saved and matched as typed', () => {
-  // `cafe\u0301/` renders as `café/`, and is not it: the pages mark it, and touch neither.
-  const composed = 'org/caf\u00e9/';
-  const decomposedSub = 'org/cafe\u0301/';
-  assert.equal(decomposed(composed), false);
-  assert.equal(decomposed(decomposedSub), true);
-  assert.equal(decomposed({ prefix: decomposedSub }), true);
-  assert.equal(decomposed(['push', 'cafe\u0301']), true);
-  assert.equal(decomposed({ prefix: composed }), false);
-  assert.deepEqual(shownClaim({ prefix: decomposedSub }), { match: 'starts with', value: decomposedSub, decomposed: true });
-  assert.deepEqual(shownClaim({ prefix: composed }), { match: 'starts with', value: composed });
-  assert.match(DECOMPOSED, /Not in Unicode's NFC form/);
-  // Outside NFC with nothing decomposed: the ohm sign, which NFC makes an omega.
-  assert.equal(decomposed('\u2126'), true);
-  const saved = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', decomposedSub, 'prefix'], ['team', 'cafe\u0301']) }));
-  assert.deepEqual(saved.claims, { sub: { prefix: decomposedSub }, team: 'cafe\u0301' });
-  const listed = claimRows({ issuer: CAPY, jwksUri: `${CAPY}/jwks`, keys: null, claims: saved.claims, policy: null });
-  assert.deepEqual(
-    listed.filter((row) => row.decomposed).map((row) => row.key),
-    ['claim:sub', 'claim:team'],
-  );
-  assert.equal(listed.find((row) => row.key === 'iss')!.decomposed, undefined);
 });
 
 test('a binding reads in a line: what it trusts, and at which ref', () => {

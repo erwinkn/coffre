@@ -7,12 +7,10 @@ import {
   askedScope,
   bindingOf,
   claimRows,
-  decomposed,
-  DECOMPOSED,
   EMPTY_FORM,
   githubTarget,
   keySetOf,
-  lineBreakRefused,
+  notAscii,
   listedIds,
   listingGap,
   planned,
@@ -89,7 +87,6 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
                                     repeating tokens
                                   </span>
                                 )}
-                                {Object.values(binding.claims).some(decomposed) && <Decomposed />}
                               </span>
                               <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
                               <details className="claims">
@@ -164,15 +161,6 @@ function claimLabel(claim: ClaimField, index: number): string {
   return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
 }
 
-/** A value outside NFC, flagged where it shows: it may look the same as another, and matches only itself. */
-function Decomposed() {
-  return (
-    <span className="tag tag-amber claim-decomposed" title={DECOMPOSED}>
-      non-NFC Unicode<span className="visually-hidden">. {DECOMPOSED}</span>
-    </span>
-  );
-}
-
 function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
   return (
     <table className="claims-table">
@@ -184,7 +172,6 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
               {/* How a claim matches, apart from its value: the exact value `starts with team/` is no prefix. */}
               {row.match !== undefined && <span className="claim-match">{row.match} </span>}
               {row.value}
-              {row.decomposed && <Decomposed />}
             </td>
           </tr>
         ))}
@@ -476,12 +463,12 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   const repeatsHint = useId();
   const setClaim = (index: number, changes: Partial<ClaimField>) =>
     set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
-  // A one-line field drops a pasted or dropped line break: refused, rather than a matcher other than the one pasted.
-  const keepLineBreaks = (event: { preventDefault: () => void }, text: string) => {
-    const refused = lineBreakRefused(text);
+  // A claim's name and value are printable ASCII on one line: a paste or a drop of anything else is refused, never silently changed.
+  const asciiOnly = (event: { preventDefault: () => void }, text: string) => {
+    const refused = notAscii(text);
     if (refused === null) return;
     event.preventDefault();
-    setError(refused);
+    setError(`Not pasted: ${refused}.`);
   };
 
   const field = (label: string, key: keyof Form, props: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
@@ -699,6 +686,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                           placeholder="name"
                           spellCheck={false}
                           onChange={(event) => setClaim(index, { name: event.target.value })}
+                          onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
+                          onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
                         />
                       )}
                       <select
@@ -718,8 +707,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                         placeholder={claim.match === 'prefix' ? 'org/<org>/project/<project>/' : undefined}
                         spellCheck={false}
                         onChange={(event) => setClaim(index, { value: event.target.value })}
-                        onPaste={(event) => keepLineBreaks(event, event.clipboardData.getData('text'))}
-                        onDrop={(event) => keepLineBreaks(event, event.dataTransfer.getData('text'))}
+                        onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
+                        onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
                       />
                       {index > 0 && (
                         <button
@@ -741,7 +730,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                   </div>
                   <span className="hint" id={claimsHint}>
                     You vouch for what this issuer's subject means: an account's, a job's or a run's ID. Pin what else it must be with other
-                    claims; a nested one goes by its path, its names joined by dots.
+                    claims; a nested one goes by its path, its names joined by dots. Names and values are printable ASCII.
                   </span>
                   {form.claims.some((claim) => claim.match === 'prefix') && (
                     <span className="hint" id={prefixHint}>

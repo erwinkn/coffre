@@ -717,20 +717,17 @@ out, at its role or a smaller one: narrowing a project-wide grant to one of
 its environments (`--scope market/dev=viewer` under `developer` on
 `market`) is the CLI's alone, as it is for a service token. The form checks a prefix with the rule `coffre trust` uses
 (`claimPrefix` in `@coffre/core/workloads`), and the server checks every
-request again, whichever sent it. The review and the binding's Claims
-table say how each claim matches (`is …`, `starts with …`) apart from its
-value, and put a value in quotes, escaped, when it could read two ways:
-spaces a page would blur, a quote, a comma, a character no one sees. A
-value goes as typed, spaces and all. The form's fields are one line each:
-a value with a line break is refused there, and goes with `coffre trust
---claim`. A claim named `__proto__` is refused by the form and cannot be
-matched at all: the API's parser drops it, and so does `--claim`. A
-value is matched byte for byte, and nothing normalizes it, the form, the
-CLI or the server: `cafe` followed by a combining accent (U+0301) looks
-like `café` and is another value, and folding the two into one would let
-a token match a claim it was never meant to, such as a branch whose name
-only looks like the one trusted. So the listing marks a value outside
-Unicode's NFC form "non-NFC Unicode", and leaves it as it is.
+request again, whichever sent it. A claim's name and value in the form are
+printable ASCII on one line (`0x20` to `0x7E`), typed or pasted, and go as
+typed, spaces and all; any other value, a line break or `café`, goes with
+`coffre trust --claim`. The review and the binding's Claims table say how
+each claim matches (`is …`, `starts with …`) apart from its value, which
+shows bare when it is plain ASCII, else in quotes, in escaped ASCII: a
+value with a quote, a comma, a backslash, spaces a page would blur, or
+any other character (`"caf\u00e9"`), so that two values, which coffre
+matches byte for byte, never look alike. A claim named `__proto__` is
+refused by the form and cannot be matched at all: the API's parser drops
+it, and so does `--claim`.
 `--source`, `--reads`, `--token-minutes` and a key-bound binding whose
 tokens are spent are still made with `coffre trust`.
 

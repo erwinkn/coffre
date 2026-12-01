@@ -13,14 +13,13 @@
   Capy's, is trusted from the browser too (`docs/workloads.md`, "In the web
   UI"). The listing tags such a binding "repeating tokens", its claims say
   what a copy of one can do, and each claim says how it matches apart
-  from its value, which shows in quotes when it could read two ways. Every
-  value goes as typed, spaces and all, as the CLI sends it. A claim named
-  twice and a value with a line break, which the field would drop, are
-  refused, rather than saved as another; so is a claim named `__proto__`,
-  which no binding can match, from the UI or the CLI. A value outside
-  Unicode's NFC form, which may look like another, is marked
-  "non-NFC Unicode" in the listing and matched as it is: nothing
-  normalizes a claim.
+  from its value, shown bare when it is plain ASCII, else quoted and
+  escaped in ASCII (`"caf\u00e9"`), so that no two values look alike.
+  The form's claim names and values are printable ASCII on one line, and
+  go as typed, spaces and all, as the CLI sends them; anything else,
+  typed or pasted, is refused, and goes with `coffre trust --claim`. So
+  is a claim named twice, and one named `__proto__`, which no binding can
+  match, from the UI or the CLI.
 - **A repeating binding says how long its tokens may live.** A `custom`
   workload binding that says `repeats` takes `tokenMinutes` beside it
   (`coffre trust … --repeats --token-minutes 70`, the Terraform provider's

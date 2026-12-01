@@ -50,24 +50,10 @@ export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claim
  * A claim as the pages show it: how it matches, apart from what it matches,
  * so that the exact value `starts with team/` never reads as a prefix.
  */
-export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string; decomposed?: true } {
-  const flag = decomposed(value) ? { decomposed: true as const } : {};
-  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix), ...flag };
+export function shownClaim(value: ClaimValue): { match: 'is' | 'is one of' | 'starts with'; value: string } {
+  if (isClaimPrefix(value)) return { match: 'starts with', value: visible(value.prefix) };
   const values = claimValues(value);
-  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', '), ...flag };
-}
-
-/** What the listing's marker says of a value outside NFC. */
-export const DECOMPOSED =
-  "Not in Unicode's NFC form, as decomposed characters are: it may look identical to a different value, which matches differently. coffre compares bytes and normalizes nothing.";
-
-/**
- * Whether a claim holds a value outside Unicode's NFC form, such as `cafe\u0301`,
- * which renders as `café` and is not it, or `\u2126`, the ohm sign, which NFC makes `Ω`. The pages flag it; the value saved and
- * matched stays as it is: normalizing would let two names that look alike match as one.
- */
-export function decomposed(value: ClaimValue): boolean {
-  return (isClaimPrefix(value) ? [value.prefix] : claimValues(value)).some((v) => v !== v.normalize('NFC'));
+  return { match: values.length === 1 ? 'is' : 'is one of', value: values.map(visible).join(', ') };
 }
 
 /** A claim in a line: `is 104`, `starts with org/1/project/2/`. */
@@ -76,23 +62,34 @@ export function claimInWords(value: ClaimValue): string {
   return `${shown.match} ${shown.value}`;
 }
 
-// Shown bare: no quote, backslash or comma, no space but single ones between words, nothing invisible:
-// no control, format or separator, nor a default-ignorable one, such as U+034F, which renders as nothing.
-const BARE = /^[^\p{C}\p{Z}\p{DI}",\\]+(?: [^\p{C}\p{Z}\p{DI}",\\]+)*$/u;
+// Shown bare: printable ASCII but the quote, the comma and the backslash, its spaces single ones between words.
+const BARE = /^[\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+(?: [\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+)*$/;
 
 /**
- * A value as a page can show it and be read one way only: bare when it is
- * plain, else quoted and escaped, each space a page would blur and each
- * invisible character spelled out. No bare value holds a quote or a comma,
- * so it is never taken for a quoted one, nor a list for one value.
+ * A value as a page can show it and read one way only: bare when it is plain
+ * ASCII, else quoted, in ASCII alone, every other character escaped
+ * (`"caf\u00e9"`). No bare value holds a quote or a comma, so it is never
+ * taken for a quoted one, nor a list for one value; and no character shows
+ * that looks like another, whatever the CLI saved.
  */
 function visible(value: string): string {
   if (BARE.test(value)) return value;
-  return JSON.stringify(value).replace(/[\p{C}\p{Z}\p{DI}]/gu, (char) => {
-    if (char === ' ') return char;
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, (char) => {
     const code = char.codePointAt(0)!;
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
   });
+}
+
+/**
+ * Why a claim's name or value is refused, or null: the form takes printable
+ * ASCII on one line, which reads one way only. `coffre trust --claim` sends
+ * any other as typed.
+ */
+export function notAscii(text: string): string | null {
+  const char = [...text].find((c) => c < ' ' || c > '~');
+  if (char === undefined) return null;
+  const code = `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  return `the form takes printable ASCII only (letters, digits, punctuation, spaces), on one line, and ${code} is not; coffre trust --claim sends any value`;
 }
 
 /** What a binding's credentials reach, in words; a null scope, one 0.4 made and never sealed, reaches nothing. */
@@ -331,6 +328,10 @@ export function bindingOf(
     const name = claim.name.trim();
     // A row added and left empty asks for nothing.
     if (index > 0 && name === '' && claim.value === '') continue;
+    for (const [text, what] of [[claim.name, `Claim ${index + 1}'s name`], [claim.value, `Claim ${index + 1}'s value`]] as const) {
+      const refused = notAscii(text);
+      if (refused !== null) throw new Error(`${what}: ${refused}`);
+    }
     if (name === '') throw new Error(`"${claim.value}" needs its claim's name`);
     if (entries.has(name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
     // The API's JSON parser drops a `__proto__` key before the server weighs it: the binding would match less than the form says.
@@ -351,15 +352,6 @@ export function bindingOf(
     // A policy makes it a key-bound session's binding, the only kind that repeats (`--workload --repeats`).
     ...(form.repeats ? { policy: { repeats: true as const } } : {}),
   };
-}
-
-/**
- * Why a paste or a drop into a claim's field is refused, or null: a
- * one-line field drops a line break, and would match a value other than the
- * one pasted. `coffre trust --claim` sends one as typed.
- */
-export function lineBreakRefused(text: string): string | null {
-  return /[\r\n]/.test(text) ? 'A claim\'s value holds no line break here: the field would drop it. coffre trust --claim sends one as typed.' : null;
 }
 
 /** A JWKS, as the API takes it: each key the server checks. */
@@ -398,11 +390,11 @@ export function repeatsInWords(policy: { tokenMinutes?: number }): string {
  */
 export function claimRows(
   binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'>,
-): { key: string; name: string; value: string; match?: string; words?: true; decomposed?: true }[] {
+): { key: string; name: string; value: string; match?: string; words?: true }[] {
   // A claim may be called `keys` or `tokens`: the rows that are not claims key apart from every claim's.
   return [
-    { key: 'iss', name: 'iss', value: binding.issuer },
-    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name, ...shownClaim(value) })),
+    { key: 'iss', name: 'iss', value: visible(binding.issuer) },
+    ...Object.entries(binding.claims).map(([name, value]) => ({ key: `claim:${name}`, name: visible(name), ...shownClaim(value) })),
     { key: 'keys', name: 'Signing keys', value: keysOf(binding) },
     ...(binding.policy?.repeats === true ? [{ key: 'repeats', name: 'Repeating tokens', value: repeatsInWords(binding.policy), words: true as const }] : []),
   ];
