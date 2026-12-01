@@ -255,7 +255,7 @@ SHA-256 of the presented token:
 
 | Touch for | The act |
 |---|---|
-| a sign-in, or a first passkey added in one | `{ op: 'signin', step, provider, issuer, subject, principal, generation, epoch }`, from the vault's first answer ([below](#signing-in)) |
+| a sign-in, or a first passkey added in one | `{ op: 'signin', step, provider, issuer, subject, principal, generation, epoch, email, replacing }`, the account and the vault's first answer's `standing` ([below](#signing-in)) |
 | a step-up | `{ op: 'passkey.confirm', session }` |
 | linking an account | `{ op: 'account.link', session, provider }` |
 | adding another passkey | `{ op: 'passkey.add', session }` |
@@ -304,6 +304,15 @@ the list; each has a line in the verifier and a negative test. For a touch:
 4. The signature over `authenticatorData ‖ SHA-256(clientDataJSON)`, by
    WebCrypto under the row's key.
 5. The challenge spent, in the write.
+
+One step is left out on purpose: the answer's `userHandle`. coffre keeps
+no account handle. `user.id` at enrolment is random and thrown away, and
+the person is known before every touch (the provider account at sign-in,
+the session otherwise). The W3C step it skips exists to tie the credential
+to that person; step 1 does it instead, by credential ID, which is unique
+(`passkeys_credential`) and whose row names the person under the MAC. The
+verifier ignores `userHandle` and says so in a comment, and a test sends
+one that names nobody and passes.
 
 **A new passkey** is taken on the browser's word: with attestation `none`
 there is no signature to check. The vault holds steps 2 and 3 (with
@@ -355,14 +364,24 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
 1. `/login` → GitHub → `GET /auth/callback/github`. The app asks `signin`
    as today. The vault resolves Ada, reads her count (2), and refuses
    `touch_required`, writing nothing. The refusal carries what it resolved,
-   `standing: { principal, generation, epoch, replacing }`, a typed field
-   the engine keeps through to the app. `replacing` says whether the session
-   the browser showed is a live browser session; a cookie whose session
-   ended elsewhere is `false`, as is no cookie.
+   `standing: { principal, generation, epoch, email, replacing }`, a typed
+   field the engine keeps through to the app. `email` is the address that
+   would bind the account (one of its verified emails matching a member or
+   a configured Owner), `null` when it is bound already. `replacing` says
+   whether the session the browser showed is a browser session not yet
+   revoked, expired or not; no cookie, or one whose session was revoked
+   elsewhere, is `false`.
 2. The app sets the passkey cookie, sealed with its sign-in key for five
-   minutes: the GitHub account, where to land, the session the browser
-   showed (if any), and a challenge whose act binds the account and that
-   `standing`. It is `__Host-coffre_passkey` on HTTPS and `coffre_passkey`
+   minutes: the GitHub account with `standing.email` as its only address,
+   where to land, the session the browser showed (if any), and the
+   challenge, whose act binds the account and the whole `standing`. One
+   address, not the provider's twenty, keeps the cookie small: at its
+   largest (a 255-character subject, a 254-character address, a `next` at
+   its 1,024-character cap, past which the app lands on `/projects` as
+   `safeNext` does for any path it refuses) it seals to under 3,000 bytes,
+   below the 4,096 a browser keeps. The second step's `signin` gets that
+   one address and finds the same member by it, and the act's digest holds
+   it to that. It is `__Host-coffre_passkey` on HTTPS and `coffre_passkey`
    on `http://localhost`, as `pendingCookieName` does today. Redirect to
    `/auth/passkey`.
 3. The page's button calls `navigator.credentials.get`.
@@ -386,21 +405,25 @@ What this guarantees:
   and 4, the act's digest differs and the vault refuses `signin_changed`.
   The page says to sign in again.
 - **It never overwrites another tab's session.** If the session the browser
-  showed was live at step 1 (`replacing`, bound into the act), the vault
-  requires it, at the checked write, to be live still: not ended, not
-  expired. Say a second tab signs Ada in
+  showed was unrevoked at step 1 (`replacing`, bound into the act), the
+  vault requires it, at the checked write, to be unrevoked still. Not
+  "live": a session that merely expires while Ada touches her key was not
+  taken by another sign-in, and expiry moves no row the engine would see
+  again under its lock. Revocation does: every sign-in that replaces a
+  session revokes it, expired or not, as `signin` does today, so the
+  engine's reread catches it. Say a second tab signs Ada in
   as Cy while the prompt is open, ending the session step 1 saw. Either the
   app sees the new cookie and refuses, or, if the two race inside the
   vault, the lock makes step 4 reread the replaced session, find it ended,
-  and refuse `signin_changed` instead of issuing (today's `signin` treats an
-  ended `replaces` as nothing to end; the second step does not). With no
+  and refuse `signin_changed` instead of issuing (today's `signin` treats a
+  revoked `replaces` as nothing to end; the second step does not). With no
   session to replace, there is nothing to compare: the later sign-in's
   cookie wins, as two sign-ins in two tabs do today, and every page
   rendered for the other person refuses its next change (`caller_changed`,
-  [below](#a-fresh-touch)). A cookie whose session was already over at step
-  1, say one Ada ended from her phone, is pinned (the browser must still
-  show it) but not required live: it is ended already, and her sign-in goes
-  through.
+  [below](#a-fresh-touch)). A cookie whose session was already revoked at
+  step 1, say one Ada ended from her phone, is pinned (the browser must
+  still show it) but not required unrevoked: it is ended already, and her
+  sign-in goes through.
 - **Nothing is written until the touch.** Someone who passed GitHub and not
   the passkey leaves no row, the configured-Owner row included.
 - **Once.** The challenge is spent at step 4 and the cookie cleared, so one
@@ -586,8 +609,11 @@ working under `required`.
 | `token.create`, a personal token from a browser session | holder, if Erwin agrees | it outlives the browser session |
 | everything else: revoking, freezing, every use | never | an incident must be quick |
 
-**From the CLI** these refuse `403 fresh_check_required` (or `add_passkey`)
-under `optional` and `required`, and the CLI says: "This change needs a
+**From the CLI** these refuse `403 fresh_check_required` under `optional`
+and `required`, whether or not the person has a passkey: after the usual
+authorization, the vault looks at the credential's kind before the
+person's count, and keeps `add_passkey` for a browser session that can
+enrol. The CLI says: "This change needs a
 passkey touch. Make it in the web app: https://secrets.acme.example/…".
 For instance `coffre trust --apply` (`token.bind`), and its preview too,
 since `weigh` is the same decision. A personal token is
@@ -669,7 +695,7 @@ export type NewPasskey = { origin: string; challenge: string; credential: string
 
 type Signin = { op: 'signin'; account; session; replaces; passkey: { touch: Touch } | { add: NewPasskey } | null; addPasskey?: true };
 // `touch_required` and `passkey_needed` carry `standing`; the engine keeps it through `refuse` and `refused` (change.ts).
-type Standing = { principal: string; generation: number | null; epoch: number; replacing: boolean };
+type Standing = { principal: string; generation: number | null; epoch: number; email: string | null; replacing: boolean };
 type PasskeyConfirm = { op: 'passkey.confirm'; touch: Touch; session: NewCredential };
 type PasskeyAdd = { op: 'passkey.add'; touch: Touch; passkey: NewPasskey };
 type PasskeyRename = { op: 'passkey.rename'; passkey: string; name: string };
@@ -778,11 +804,12 @@ UI's `TEMPLATES` in the pull request that adds it.
   and a personal token; a service with `grant.manage` let through under
   `required`; the count held to the rows (`tampered`); the second step
   after a reset or readmission (`signin_changed`); the second step whose
-  replaced session, live at step 1, another sign-in ended between the read
-  and the write, `signin_changed` with no session issued; a sign-in whose
-  cookie's session was ended from another browser before step 1, issued;
-  answers swapped between two pending sign-ins of the same person, both
-  refused; a member with passkeys removed and readmitted, asked to add one,
+  replaced session, unrevoked at step 1, another sign-in revoked between
+  the read and the write, `signin_changed` with no session issued; the same
+  session expiring between the read and the write instead, issued; a
+  sign-in whose cookie's session was revoked from another browser before
+  step 1, issued; a second step whose `replacing` or `email` differs from
+  the first's, `signin_changed`; a member with passkeys removed and readmitted, asked to add one,
   not to touch one; a `device.decide` approval from a CLI session refused
   under `optional` and `required`, its denial let through; a maker-less
   handle on `/use` refused after a first passkey and under `required`; `confirmed_at` equal to the
@@ -791,7 +818,14 @@ UI's `TEMPLATES` in the pull request that adds it.
   after, `denied`; `standing` read through the public `vault.change`.
 - **The server** (`packages/server/test/`): a challenge with a bad tag, or
   one drawn by hand a minute ahead, refused before the vault is asked; the
-  second step `signin_changed` when the browser's session changed; the link
+  second step `signin_changed` when the browser's session changed; two
+  pending sign-ins of the same person, each answer posted to
+  `POST /api/auth/passkey` with the other's cookie, neither setting a
+  session cookie (the app sends the cookie's challenge, not the
+  request's); the passkey cookie at its largest (a 255-character subject,
+  a 254-character address, a 1,024-character `next`) under 4,096 bytes,
+  and a longer `next` landing on `/projects`; a userHandle naming nobody,
+  ignored; the link
   start sealing touch and caller without a policy lookup; `account.link`
   `caller_changed` for a stale tab; `?link=1` answering the reload page and
   never signing in; the 4,096-byte cookie edge.
@@ -851,13 +885,15 @@ no lock, but they add conditions an issue must see again under the lock.
 - **It must hold**: no issue commits from a snapshot of the person's row
   that is not the row at its commit; no credential at an old epoch stands;
   no approval from an old epoch is collected; no second step completes
-  across a reset, a readmission or the end of the session it replaces;
+  across a reset, a readmission or the revocation of the session it
+  replaces;
   under `required`, no unconfirmed browser session stands; a second step
-  whose predecessor was over at its first step completes.
+  whose predecessor was revoked at its first step, or expires after it,
+  completes.
 - **It must fail**, each with one protection off: an issue that does not
   compare the person's row; a collection that ignores the approval's
   epoch; an epoch a reset sets back; a second step not bound to its first;
-  a second step that tolerates an ended `replaces`.
+  a second step that tolerates a revoked `replaces`.
 - **It runs** by hand, as `formal/quint/README.md` says of 0.16's models
   until `pnpm formal` takes them: `quint verify passkeys.qnt --main
   passkeysSound --invariant safe --backend tlc` passes, each failing module
