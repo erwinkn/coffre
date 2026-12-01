@@ -402,6 +402,18 @@ test('an instance that lets no binding list reads refuses one that does: 400, it
   }
 });
 
+test('a use-only deployment identifies its implicit workload policies on the binding list', async () => {
+  const auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })], workloads: { limits: processLimits(), useOnly: true } });
+  const strict = await openApp({ auth, transport, workloads: { useOnly: true } });
+  try {
+    const response = await strict.request(`/api/members/${ci}/bindings`, { headers: { authorization: 'Bearer ada-cli' } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as Body).useOnly, true);
+  } finally {
+    await strict.close();
+  }
+});
+
 test('with workloads off, each route says how to turn them on, and asks nothing', async () => {
   const off = await openApp();
   try {

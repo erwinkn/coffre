@@ -110,8 +110,17 @@ const environmentRow = async (slug: string, of = 'market') =>
   (await rowsOf<{ slug: string; archived: boolean; protected: boolean; parent: string | null }>(world.owner, sql`SELECT e.slug, e.archived_at IS NOT NULL AS archived, e.protected, parent.slug AS parent FROM environments e JOIN projects p ON p.id = e.project_id LEFT JOIN environments parent ON parent.id = e.parent_id WHERE p.slug = ${of} AND e.slug = ${slug}`))[0];
 const params = (query: unknown) => new PgDialect().sqlToQuery(query as SQL).params;
 
-type Listed = { slug: string; archivedAt: string | null; folder: string | null; permissions: string[]; secretCount: number | null; environments: { slug: string; accessible: boolean; parent: string | null; protected: boolean; unprotectable: boolean; personal: boolean; details: { archivedAt: string | null; secretCount: number | null } | null }[] };
+type Listed = { slug: string; archivedAt: string | null; folder: string | null; permissions: string[]; secretCount: number | null; environments: { slug: string; accessible: boolean; parent: string | null; protected: boolean; unprotectable: boolean; managesGrants: boolean; personal: boolean; details: { archivedAt: string | null; secretCount: number | null } | null }[] };
 const listed = async (label: string) => (await call(label, 'GET', '/projects'))[1].projects as Listed[];
+
+test('environment-scoped access management is visible only at the matching place', async () => {
+  await write(world, ...rows('roles', role(true, 'admin', ['grant.manage'], [])));
+  const [status] = await call('cy-cli', 'PUT', `/members/${ed}`, { role: 'admin', scope: { projects: { only: ['market'] }, environments: { only: ['fork'] } } });
+  assert.equal(status, 200);
+  const [market] = await listed('ed-cli');
+  assert.equal(market!.permissions.includes('grant.manage'), false);
+  assert.deepEqual(market!.environments.filter((env) => env.managesGrants).map((env) => env.slug), ['fork']);
+});
 
 test("the projects list is scoped by the vault's answer about its caller, however much there is", async () => {
   const [status, body] = await call('bo-cli', 'GET', '/projects');

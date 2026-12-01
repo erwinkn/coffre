@@ -423,3 +423,61 @@ func TestActionsIDTokens(t *testing.T) {
 		t.Errorf("refused, it says %v", err)
 	}
 }
+
+// Done reports when the second caller has joined the in-flight fetch.
+type observingContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func (ctx *observingContext) Done() <-chan struct{} {
+	ctx.once.Do(func() { close(ctx.joined) })
+	return ctx.Context.Done()
+}
+
+func TestSharedListingCancellation(t *testing.T) {
+	for _, resource := range []string{"projects", "keys"} {
+		t.Run(resource, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			f := newFake(t, func(n int, r *http.Request, _ []byte) (int, http.Header, string) {
+				if n == 1 {
+					close(started)
+				}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+				return 200, nil, `{"projects":[{"slug":"tf"}],"keys":[{"key":"K"}]}`
+			})
+			c, _ := client(f, Token(token))
+			read := func(ctx context.Context) error {
+				if resource == "projects" {
+					_, err := c.Project(ctx, "tf", false)
+					return err
+				}
+				_, err := c.Key(ctx, "tf", "prod", "K", false)
+				return err
+			}
+			first, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a, b := make(chan error, 1), make(chan error, 1)
+			go func() { a <- read(first) }()
+			<-started
+			second := &observingContext{Context: t.Context(), joined: make(chan struct{})}
+			go func() { b <- read(second) }()
+			<-second.joined
+			cancel()
+			if err := <-a; err != context.Canceled {
+				t.Errorf("first read: %v", err)
+			}
+			close(release)
+			if err := <-b; err != nil {
+				t.Fatal(err)
+			}
+			if err := read(t.Context()); err != nil || len(f.calls()) != 1 {
+				t.Fatalf("cached read: %v, %d requests", err, len(f.calls()))
+			}
+		})
+	}
+}

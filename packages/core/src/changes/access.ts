@@ -108,7 +108,8 @@ export type AccessGrant = {
   op: 'access.grant';
   principal: string;
   changes: { project: string; environment: string | null; role: Role | null; expiresAt: string | null; was?: { role: Role; expiresAt: string | null } | null }[];
-  admit?: boolean;
+  /** 'create' refuses an active service before changing any grants. */
+  admit?: boolean | 'create';
 };
 
 /**

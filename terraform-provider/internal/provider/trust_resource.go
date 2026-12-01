@@ -374,7 +374,7 @@ func listedShape(b coffre.Binding) *shape {
 			s.Events = append(s.Events, one)
 		case json.Unmarshal(raw, &one) == nil:
 			s.Claims[name] = one
-		case json.Unmarshal(raw, &several) == nil:
+		case name == event && json.Unmarshal(raw, &several) == nil:
 			s.Events = append(s.Events, several...)
 		case json.Unmarshal(raw, &prefix) == nil && prefix.Prefix != nil:
 			s.Prefixes[name] = *prefix.Prefix
@@ -397,19 +397,24 @@ func listedShape(b coffre.Binding) *shape {
 
 // unsaid names what of a listed binding coffre_trust cannot say, "" when nothing.
 func unsaid(b coffre.Binding) string {
+	for name, raw := range b.Claims {
+		if name != eventClaim(b.Profile) && len(raw) > 0 && raw[0] == '[' {
+			return "claim " + name + " has several values"
+		}
+	}
 	switch {
 	case !slices.Contains(trustProfiles, b.Profile):
 		return "profile, " + b.Profile + ", is none coffre_trust takes"
 	case len(b.Keys) > 0 && string(b.Keys) != "null":
 		return "issuer's keys are uploaded to coffre"
-	case b.Policy["reads"] != nil:
+	case b.Policy["reads"] != nil && string(b.Policy["reads"]) != "null":
 		return "policy names the reads it allows"
 	}
 	return ""
 }
 
 // model writes a listed binding's shape into the model, as a configuration would say it.
-func (s *shape) model(m *trustModel) {
+func (s *shape) model(m *trustModel, useOnly bool) {
 	optional := func(in map[string]string) types.Map {
 		if len(in) == 0 {
 			return types.MapNull(types.StringType)
@@ -456,7 +461,7 @@ func (s *shape) model(m *trustModel) {
 		}
 		// A workload platform's binding with coffre's defaults is written with no policy at all.
 		q := m.Policy
-		if !slices.Contains(bearerProfiles, s.Profile) && q.Audience.IsNull() && q.KeyAudience.IsNull() && q.Sources.IsNull() && q.SessionHours.IsNull() && q.UnsignedUploads.IsNull() && q.Repeats.IsNull() && q.TokenMinutes.IsNull() {
+		if (useOnly || !slices.Contains(bearerProfiles, s.Profile)) && q.Audience.IsNull() && q.KeyAudience.IsNull() && q.Sources.IsNull() && q.SessionHours.IsNull() && q.UnsignedUploads.IsNull() && q.Repeats.IsNull() && q.TokenMinutes.IsNull() {
 			m.Policy = nil
 		}
 	}
@@ -617,7 +622,7 @@ func (r *trustResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 	service := state.Service.ValueString()
-	bindings, live, err := r.data.client.Bindings(ctx, service)
+	list, err := r.data.client.Bindings(ctx, service)
 	switch {
 	case coffre.Is(err, http.StatusForbidden, ""):
 		resp.Diagnostics.AddError("Cannot see "+service+"'s trust bindings",
@@ -626,11 +631,11 @@ func (r *trustResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	case err != nil:
 		resp.Diagnostics.AddError("Could not list "+service+"'s trust bindings", err.Error())
 		return
-	case !live:
+	case list == nil:
 		resp.State.RemoveResource(ctx)
 		return
 	}
-	index := slices.IndexFunc(bindings, func(b coffre.Binding) bool { return b.ID == state.ID.ValueString() })
+	index := slices.IndexFunc(list.Bindings, func(b coffre.Binding) bool { return b.ID == state.ID.ValueString() })
 	if index < 0 {
 		// Removed or replaced in coffre: the next plan makes it again.
 		resp.State.RemoveResource(ctx)
@@ -640,19 +645,19 @@ func (r *trustResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	// in only an imported one, and the state keeps the configuration's spelling. Its scope is the
 	// exception: coffre seals it by place id and lists it by each place's slug now, so a renamed
 	// place shows here.
-	if listed := bindings[index].Scope; len(listed) > 0 {
-		state.Scope = types.MapValueMust(types.StringType, stringValues(listed))
-	}
 	if state.Profile.IsNull() {
 		// Imported: a profile is required, so only an import leaves it null. A binding this resource
 		// cannot say whole is refused, since the next change would make it again without what it left out.
-		listed := bindings[index]
+		listed := list.Bindings[index]
 		if why := unsaid(listed); why != "" {
 			resp.Diagnostics.AddError("Cannot import "+state.Service.ValueString()+"'s binding "+listed.ID,
 				"Its "+why+", which coffre_trust does not manage: a change to it would make it again without. Keep it out of Terraform, or remake it as coffre_trust says it.")
 			return
 		}
-		listedShape(listed).model(&state)
+		listedShape(listed).model(&state, list.UseOnly)
+	}
+	if listed := list.Bindings[index].Scope; listed != nil {
+		state.Scope = types.MapValueMust(types.StringType, stringValues(listed))
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }

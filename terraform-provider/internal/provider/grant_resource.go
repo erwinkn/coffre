@@ -184,9 +184,14 @@ func (r *grantResource) Read(ctx context.Context, req resource.ReadRequest, resp
 				resp.Diagnostics.AddError("Could not list the projects", err.Error())
 				return
 			}
-			if project == nil || !project.May("grant.manage") {
+			visible := project != nil && project.May("grant.manage")
+			if !visible && project != nil && !state.Environment.IsNull() {
+				env := project.Environment(state.Environment.ValueString())
+				visible = env != nil && env.ManagesGrants
+			}
+			if !visible {
 				resp.Diagnostics.AddError("Cannot see the grants at "+state.place(),
-					fmt.Sprintf("coffre shows %s only the grants at places where it manages access (grant.manage), and %s is not one. The state is kept: refresh as someone who manages access there.", r.data.whom(), state.Project.ValueString()))
+					fmt.Sprintf("coffre shows %s only the grants at places where it manages access (grant.manage), and %s is not one. The state is kept: refresh as someone who manages access there.", r.data.whom(), state.place()))
 				return
 			}
 		}

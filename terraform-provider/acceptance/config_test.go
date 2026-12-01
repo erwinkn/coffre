@@ -163,6 +163,9 @@ resource "coffre_environment" "late" {
 		w.write(provider, config(false, "coffre_environment.base.slug"))
 		said = w.fails("plan")
 		expect(t, strings.Contains(said, "stays protected") && strings.Contains(said, "Only an Owner of the project"), "unprotected by a service account, the plan says:\n%s", said)
+		// The prior apply saved state as a service. The Owner can plan from that state.
+		w.write(w.as(deployment.Sessions.Owner), config(false, "coffre_environment.base.slug"))
+		w.must("plan", "-refresh=false")
 		w.write(provider, config(true, `"prod"`))
 		said = w.fails("plan")
 		expect(t, strings.Contains(said, "its parent is fixed once made"), "another parent, the plan says:\n%s", said)
@@ -232,6 +235,16 @@ func TestGrant(t *testing.T) {
 		_, back := grants[at]
 		expect(t, !back, "the saved plan gave the grant back: %+v", grants)
 		// Planned again, the revocation shows, and the apply makes the grant again.
+		// Dana manages access only in this environment via her scoped instance role.
+		dana := deployment.Sessions.Dana
+		owner(t, http.MethodPut, "/members/"+url.PathEscape(dana.Member), map[string]any{"role": "admin", "scope": map[string]any{"projects": map[string]any{"only": []string{"cfg"}}, "environments": map[string]any{"only": []string{env}}}})
+		func() {
+			defer owner(t, http.MethodPut, "/members/"+url.PathEscape(dana.Member), map[string]any{"role": "member"})
+			w.write(w.as(dana), grant("eli", env, "contributor"))
+			changes, out := w.planned()
+			expect(t, changes, "externally revoked, Dana's plan says:\n%s", out)
+		}()
+		w.write(w.signedIn(deployment.Grants.Token), grant("eli", env, "contributor"))
 		w.must("apply", "-auto-approve")
 		_, grants = accessOf(t, deployment.Member)
 		expect(t, grants[at].Role == "contributor", "made again, %s holds %+v", deployment.Member, grants)
