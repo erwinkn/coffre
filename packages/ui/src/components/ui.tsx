@@ -364,6 +364,8 @@ export function ConfirmButton({
  * in the prompt to every dialog open. That one stays, its form as it was.
  */
 function underPrompt(next: boolean, details: { cancel: () => void }): boolean {
+  // The dialog under it hears the prompt's Escape and clicks before the prompt closes: its document listeners run before React's, which the prompt's are.
+  // Once the prompt has closed for an Escape, `Modal` stops that one going on to the dialogs under it.
   if (next || stepUp.current() === null) return false;
   details.cancel();
   return true;
@@ -432,7 +434,15 @@ export function Modal({
   const { portal } = usePreferences();
   if (!useHydrated(open)) return null;
   return (
-    <Dialog.Root open={open} onOpenChange={(next, details) => (!prompt && underPrompt(next, details)) || onOpenChange(next)}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next, details) => {
+        if (!prompt) return underPrompt(next, details) || onOpenChange(next);
+        // The prompt's own Escape, which React hands it first, goes no further: the dialog under it, listening on the document after React, keeps it open.
+        if (!next) details.event?.stopImmediatePropagation();
+        onOpenChange(next);
+      }}
+    >
       <Dialog.Portal container={portal}>
         <Dialog.Backdrop className={`overlay${prompt ? ' overlay-prompt' : ''}`} />
         <Dialog.Popup className={`dialog${wide ? ' dialog-wide' : ''}${prompt ? ' dialog-prompt' : ''}`}>

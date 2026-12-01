@@ -51,8 +51,15 @@ function StartAgain() {
 
 /** Where the sign-in resumes, as a path on this origin: the server's `next`, which it has checked, checked again before the browser leaves. */
 function sameOrigin(next: string): string {
-  const url = new URL(next, window.location.origin);
-  return next.startsWith('/') && url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : '/projects';
+  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/projects';
+  try {
+    const url = new URL(next, window.location.origin);
+    // A path that resolves to `//host`, such as `/.//host`, leaves the origin once assigned.
+    if (url.origin !== window.location.origin || url.pathname.startsWith('//')) return '/projects';
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return '/projects';
+  }
 }
 
 function PasskeyStep({ pending }: { pending: Pending }) {

@@ -1,9 +1,11 @@
 // Passkeys in a real browser: WebAuthn's two ceremonies, run by coffre's own
 // pages against Chrome's virtual authenticator, which verifies its user at
-// once. With passkeys optional, an Owner adds one to finish signing in, then
-// touches it at the next sign-in; and a member who has none, linking an
-// account, is asked to add one first, in the prompt every guarded change
-// opens. Passkeys go back off after, for the checks that follow.
+// once. With passkeys optional, a guarded change saved from a dialog opens
+// the prompt over it, which leaves the dialog as it was when dismissed; an
+// Owner adds a passkey to finish signing in, then touches it at the next
+// sign-in; and a member who has none, linking an account, is asked to add
+// one first, in that prompt. Passkeys go back off after, for the checks
+// that follow.
 import { Browser } from '../browser.ts';
 import { Chrome, type Loaded, type VirtualCredential } from '../chrome.ts';
 import { using } from '../database.ts';
@@ -40,6 +42,35 @@ const press = (label: string, within = 'body') => `(async () => {
 })()`;
 
 /**
+ * Save Settings' service-account scope, a guarded change, from its dialog,
+ * twice: the prompt opens over the dialog; dismissed by Escape, where focus
+ * is, then by its Cancel, it closes, and the dialog stays, with the refusal.
+ */
+const PROMPT_OVER_DIALOG = `(async () => {
+  ${UNTIL}
+  const dialogs = () => [...document.querySelectorAll('[role=dialog]')];
+  const prompt = () => dialogs().find((each) => each.textContent.includes('Add a passkey to continue')) ?? null;
+  const edit = await until(() => [...document.querySelectorAll('.card')].find((card) => card.querySelector('h2')?.textContent.trim() === 'Service accounts')?.querySelector('button'));
+  if (edit === null) return 'no Edit on Service accounts';
+  edit.click();
+  const form = await until(() => dialogs().find((each) => each.textContent.includes('Who sets up service accounts')));
+  if (form === null) return 'no dialog';
+  for (const dismiss of ['Escape', 'Cancel']) {
+    [...form.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Save').click();
+    const asked = await until(prompt);
+    if (asked === null) return 'no prompt over the dialog, for ' + dismiss;
+    if (dismiss === 'Escape') (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    else [...asked.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Cancel').click();
+    if ((await until(() => prompt() === null)) === null) return 'the prompt stayed, after ' + dismiss;
+    // Its close and the dialog's would have finished by now.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (!document.contains(form) || form.hasAttribute('data-ending-style')) return 'the dialog closed with the prompt, by ' + dismiss;
+    if (!form.innerText.includes('needs a passkey')) return 'the dialog does not say why, after ' + dismiss + ': ' + form.innerText;
+  }
+  return 'kept';
+})()`;
+
+/**
  * Sign in through the IdP's stand-in GitHub as `email`, at `origin`: where
  * the callback sends the browser, the passkey step or the app.
  */
@@ -56,8 +87,10 @@ async function startSignIn(deployment: Deployment, origin: string, browser: Brow
   return `${location.pathname}${location.search}`;
 }
 
-function clean(loaded: Loaded, what: string): void {
-  expect(loaded.errors.length === 0, `${what} reported errors in the browser`, loaded.errors.join('\n'));
+/** That the page reported no error in the browser, but the refusals it was meant to meet (`expected`). */
+function clean(loaded: Loaded, what: string, expected?: RegExp): void {
+  const errors = loaded.errors.filter((error) => expected === undefined || !expected.test(error));
+  expect(errors.length === 0, `${what} reported errors in the browser`, errors.join('\n'));
 }
 
 /** How many passkeys the vault keeps for someone, read beside coffre. */
@@ -75,6 +108,12 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
   try {
     const origin = await deployment.passkeys('optional');
     chrome = await Chrome.open(executable);
+
+    // The Owner's session from before, which stands while they have no passkey: a guarded change, saved from a dialog, opens the prompt over it, and dismissing the prompt, by Escape or its Cancel, leaves that dialog open, saying why nothing changed.
+    const guarded = await chrome.load(`${origin}/settings`, admin.browser.cookies(), SETTLE_MS, PROMPT_OVER_DIALOG);
+    // Each save is refused, as it must be until the touch: the browser logs those two 403s.
+    clean(guarded, '/settings, the prompt over a dialog,', /status of 403 \(Forbidden\) \(http:\/\/localhost:\d+\/api\/settings\)$/);
+    expect(guarded.answer === 'kept', `dismissing the passkey prompt did not leave the dialog under it as it was: ${String(guarded.answer)}`, guarded.text);
     // An Owner, with none yet, adds a passkey to finish signing in.
     const owner = new Browser(origin);
     const step = await startSignIn(deployment, origin, owner, deployment.owner);
@@ -119,7 +158,7 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
     expect(linking.passkeys.length === 1 && (await passkeyCount(deployment, `user:${MEMBER}`)) === 1, 'the prompt added no passkey', linking.text);
     expect(new URL(linking.href).origin === deployment.idp.origin, `with the passkey added, linking did not go on to GitHub: ${linking.href}`, linking.text);
 
-    return `with passkeys optional, at ${origin}, in Chrome's virtual authenticator: the Owner adds a passkey at /auth/passkey to finish signing in, and touches it at the next; a member without one, linking an account, is prompted, adds one there, and goes on to GitHub`;
+    return `with passkeys optional, at ${origin}, in Chrome's virtual authenticator: a guarded change saved from a dialog opens the prompt over it, which Escape and Cancel close, leaving the dialog; the Owner adds a passkey at /auth/passkey to finish signing in, and touches it at the next; a member without one, linking an account, is prompted, adds one there, and goes on to GitHub`;
   } finally {
     // Passkeys go back off whatever happened here, for the checks that follow.
     await chrome?.close().catch(() => {});
