@@ -36,7 +36,7 @@ const egress: Egress = {
 
 const proxy = credentialProxy({
   credentials: {
-    yousign: { upstream: { prod: `https://${PROD}/v3`, staging: `https://${SANDBOX}/v3` }, inject: header('authorization', 'Bearer {YOUSIGN_API_KEY}'), egress },
+    yousign: { upstream: { prod: `https://${PROD}/v3`, staging: `https://${SANDBOX}/sandbox/v2` }, inject: header('authorization', 'Bearer {YOUSIGN_API_KEY}'), egress },
     // Two more credentials of dfns's key with an upstream for staging alone, one declared before it and one after: in prod, neither takes its placeholder.
     'sandbox-dfns': { upstream: { staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
     dfns: { upstream: { prod: 'https://api.dfns.example', staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
@@ -128,7 +128,7 @@ test("each environment's request goes to its own host with its own key: prod's, 
   }
   for (const path of ['/use/yousign/documents', '/use/market/staging/yousign/documents']) {
     assert.equal((await asHandle('staging', path)).status, 200);
-    assert.equal(last().url.href, `https://${SANDBOX}/v3/documents`, path);
+    assert.equal(last().url.href, `https://${SANDBOX}/sandbox/v2/documents`, path);
     assert.equal(last().headers.get('authorization'), `Bearer ${SANDBOX_KEY}`);
   }
   assert.deepEqual(new Set(sent.filter((one) => one.headers.get('authorization') === `Bearer ${PROD_KEY}`).map((one) => one.url.hostname)), new Set([PROD]));
@@ -144,7 +144,7 @@ test("a session's request goes to its place's host, at the stable URL and naming
     assert.equal(last().headers.get('authorization'), `Bearer ${PROD_KEY}`);
   }
   assert.equal((await asSession('staging', '/use/yousign/documents')).status, 200);
-  assert.equal(last().url.href, `https://${SANDBOX}/v3/documents`);
+  assert.equal(last().url.href, `https://${SANDBOX}/sandbox/v2/documents`);
   assert.equal(last().headers.get('authorization'), `Bearer ${SANDBOX_KEY}`);
   assert.deepEqual(await logged(), new Set([`yousign ${PROD}`, `yousign ${SANDBOX}`]));
 });
@@ -201,16 +201,17 @@ test("a JWT placeholder copies its claims only for an environment a credential n
   assert.deepEqual(await planned('prod-copy'), { token: handles['prod-copy'], opened: 0 });
 });
 
-test('upstreams by environment are each a public HTTPS URL, for an environment by its name, all on one path', () => {
+test('upstreams by environment are each a public HTTPS URL, for an environment by its name', () => {
   const refused = (upstream: unknown, error: RegExp) => assert.throws(() => credentialProxy({ credentials: { a: { upstream: upstream as string, inject: header('x', '{K}') } } }), error);
   refused({}, /a's upstream is a URL, or one for each environment/);
-  refused({ prod: 'https://api.example/v3', dev: 'https://sandbox.example/v2' }, /a's upstreams are on one path, only the host differing by environment; got \/v3 and \/v2/);
-  // Only the host differs: a trailing slash is a path of its own, as a single upstream's is.
-  refused({ prod: 'https://api.example/v3', dev: 'https://sandbox.example/v3/' }, /on one path/);
+  for (const host of ['224.0.0.1', '240.0.0.1', '255.255.255.255', '[ff02::1]', '[2001::1]', '[100::1]', 'localhost.', 'idp.internal.']) {
+    refused(`https://${host}/`, /private address/);
+  }
   refused({ 'dev@me': 'https://api.example' }, /each for an environment by its name/);
   refused({ Prod: 'https://api.example' }, /each for an environment by its name/);
   refused({ prod: 'http://api.example' }, /a's prod upstream is HTTPS/);
   refused({ prod: 'https://10.0.0.1' }, /a's prod upstream 10\.0\.0\.1 is a private address/);
+  for (const suffix of ['?', '#']) refused(`https://api.example/v1${suffix}`, /with no query, fragment or user/);
   refused({ prod: 'https://api.example?key=1' }, /a's prod upstream is an origin and a path/);
   refused({ prod: 42 }, /a's prod upstream is a URL/);
   assert.doesNotThrow(() => credentialProxy({ credentials: { a: { upstream: { prod: 'https://api.example/v3', dev: 'https://sandbox.example/v3' }, inject: header('x', '{K}') } } }));

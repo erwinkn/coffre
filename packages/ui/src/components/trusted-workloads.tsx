@@ -734,7 +734,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                   </span>
                   {form.claims.some((claim) => claim.match === 'prefix') && (
                     <span className="hint" id={prefixHint}>
-                      A prefix is whole segments, each ended by <span className="mono">/</span>, so that it never stops inside an ID:{' '}
+                      A prefix ends with <span className="mono">/</span>, <span className="mono">:</span>, <span className="mono">|</span> or <span className="mono">.</span> to mark the boundary of an ID:{' '}
                       <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/</span> takes{' '}
                       <span className="mono">org/&lt;org&gt;/project/&lt;project&gt;/run/&lt;run&gt;</span> and everything else under it, but not
                       the prefix alone: a value must go on past it.

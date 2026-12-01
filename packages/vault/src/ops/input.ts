@@ -1,3 +1,4 @@
+import { isServiceMember } from '@coffre/core/schemas';
 import type { Bound, Presented, Trace } from '@coffre/core/vault';
 
 /**
@@ -40,7 +41,7 @@ export function presented(input: Presented): Trace & { token: Buffer; proof: str
  */
 export function bound(input: Bound): Trace & { bound: string } {
   const { bound: service } = input;
-  if (Object.hasOwn(input, 'token') || Object.hasOwn(input, 'proof') || !text(service) || !/^token:[^\s\p{Cc}]{1,249}$/u.test(service)) {
+  if (Object.hasOwn(input, 'token') || Object.hasOwn(input, 'proof') || !isServiceMember(service)) {
     throw new TypeError("a call over a service binding names the service its props name, token:<name>, and no token");
   }
   return { ...traced(input), bound: service };

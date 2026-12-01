@@ -4,6 +4,7 @@
 // as whoever a request's credential is, through the vault's `use`: the app
 // reads the credential's row to find the place it uses and, for a workload's
 // session, its gate, and the vault decides on its own rows.
+import { isDeepStrictEqual } from 'node:util';
 import { CoffreError, type CoffreClient } from '@coffre/client';
 import { hashToken, type BindingPolicy, type Constraints, type GateCount } from '@coffre/core/identity';
 import type { Bound, Peeked, Presented, Upstream, Used as VaultUsed } from '@coffre/core/vault';
@@ -283,49 +284,67 @@ async function answered(response: Response): Promise<unknown> {
  * most; a failure is remembered for two seconds, as the vault remembers
  * one, so the requests in them do not each wait for the database to fail.
  */
-type Routes = { rows: Map<string, { row: RoutedCredential; until: number }>; downUntil: number };
+type RouteCache<T> = Map<string, { row: T; until: number } | null>;
+const UNSEEN = Symbol('no successful read');
+type RouteReads = { pending: number; overlapped: boolean; first: unknown; conflict: boolean };
+export type Routes = {
+  rows: RouteCache<RoutedCredential>;
+  bindings: RouteCache<string | null>;
+  downUntil: number;
+  reading: Map<string, RouteReads>;
+};
 
 const ROUTES_KEPT = 1000;
 const ROUTE_MS = 3_600_000;
 const DOWN_MS = 2000;
 
-/** By the deployment's plugins, the configuration's own list: an isolate's or a process's, settled values only (AGENTS.md, "What an isolate keeps"). */
-const routing = new WeakMap<readonly CoffrePlugin[], Routes>();
-
-function routesOf(runtime: CoffreRuntime): Routes {
-  let routes = routing.get(runtime.plugins);
-  if (routes === undefined) routing.set(runtime.plugins, (routes = { rows: new Map(), downUntil: -Infinity }));
-  return routes;
-}
-
 /** The credential `token` hashes to, as the app routes it (`routedCredential`): read, or through an outage, the row read last. */
 export async function routed(runtime: CoffreRuntime, tokenHash: Buffer): Promise<RoutedCredential | null> {
-  const routes = routesOf(runtime);
-  const key = tokenHash.toString('hex');
+  const { routes } = runtime;
+  return (await cachedRoute(routes, routes.rows, tokenHash.toString('hex'), async () => (await routedCredential(runtime.db, tokenHash)) ?? undefined, (row) => row.expiresAt.getTime())) ?? null;
+}
+
+function bindingPath(runtime: CoffreRuntime, principal: string) {
+  const { routes } = runtime;
+  return cachedRoute(routes, routes.bindings, principal, () => routedBinding(runtime.db, principal));
+}
+
+async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, key: string, read: () => Promise<T | undefined>, expires?: (row: T) => number): Promise<T | undefined> {
   const kept = () => {
-    const held = routes.rows.get(key);
-    return held !== undefined && held.until > Date.now() ? held.row : undefined;
+    const held = cache.get(key);
+    return held != null && held.until > Date.now() ? held.row : undefined;
   };
   if (Date.now() < routes.downUntil) {
     const row = kept();
     if (row !== undefined) return row;
   }
-  let row: RoutedCredential | null;
+  // Database snapshots can arrive in either order. Keep a conflicting
+  // key cold (a null entry) until a successful read overlaps no other read of that key.
+  const batch = routes.reading.get(key) ?? { pending: 0, overlapped: false, first: UNSEEN, conflict: false };
+  routes.reading.set(key, batch);
+  if (++batch.pending > 1) batch.overlapped = true;
   try {
-    row = await routedCredential(runtime.db, tokenHash);
+    const row = await read();
+    if (batch.first === UNSEEN) batch.first = row;
+    else if (!isDeepStrictEqual(batch.first, row)) batch.conflict = true;
+    const cold = batch.conflict || (batch.overlapped && cache.get(key) === null);
+    const held = row === undefined ? undefined : { row, until: Math.min(Date.now() + ROUTE_MS, expires?.(row) ?? Infinity) };
+    const entry = cold ? null : held;
+    cache.delete(key);
+    if (entry !== undefined) {
+      if (cache.size >= ROUTES_KEPT) cache.delete(cache.keys().next().value!);
+      cache.set(key, entry);
+    }
+    return row;
   } catch (error) {
     if (!isUnreachable(error)) throw error;
     routes.downUntil = Date.now() + DOWN_MS;
     const held = kept();
     if (held === undefined) throw error;
     return held;
+  } finally {
+    if (--batch.pending === 0) routes.reading.delete(key);
   }
-  routes.rows.delete(key);
-  if (row !== null) {
-    if (routes.rows.size >= ROUTES_KEPT) routes.rows.delete(routes.rows.keys().next().value!);
-    routes.rows.set(key, { row, until: Math.min(Date.now() + ROUTE_MS, row.expiresAt.getTime()) });
-  }
-  return row;
 }
 
 /** Where a path names: `market/dev@me` is `market`, `dev`, its person's own. Null for anything else. */
@@ -409,7 +428,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
           throw error;
         }
         // Its environment, where the URL names none: the one its bindings name. A service with none is nobody, as the vault would say.
-        const path = at.place ?? (await routedBinding(runtime.db, bound));
+        const path = at.place ?? (await bindingPath(runtime, bound));
         if (path === undefined) throw await workloadRefused(unknown().response);
         const caller: WorkloadUse = { principal: bound, hdr: null, nonce: null, path };
         standings.set(caller, { bound });

@@ -222,22 +222,27 @@ test('claims are bounded strings with names a binding may match, and never the e
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: JSON.parse('{"sub":"x","__proto__":"y"}') as Record<string, unknown> }, /not a claim name/);
 });
 
-test('a custom binding matches a claim by its prefix, whole segments each ended by "/", so that no prefix stops in the middle of an ID', () => {
+test('a custom binding matches a claim by its prefix, ending at a delimiter used by the issuer', () => {
   const CAPY = 'https://api.capy.ai/oidc/orgs/org_7Q';
   const project = { prefix: 'org/org_7Q/project/prj_42/' };
   const made = checkBinding({ profile: 'custom', issuer: CAPY, claims: { sub: { ...project }, project: 'prj_42' } });
   assert.deepEqual(made.claims, { project: 'prj_42', sub: project });
   assert.equal(canonicalClaims(made.claims), '{"project":"prj_42","sub":{"prefix":"org/org_7Q/project/prj_42/"}}');
   assert.equal(shownClaim(made.claims.sub!), 'starts with org/org_7Q/project/prj_42/');
-  // Stopping mid-segment would take prj_423 too: refused, with the spelling that works.
-  refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/org_7Q/project/prj_42' } } }, /"org\/org_7Q\/project\/prj_42\/" takes only what is under it/);
-  // At the size limit, the spelling with its "/" would be past it: none is suggested.
-  assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'x'.repeat(256) } } }), (error: Error) => !/takes only what is under it/.test(error.message) && /whole segments/.test(error.message));
-  for (const prefix of ['', '/', '/org/', 'org//project/', 'org/\nx/', 'x'.repeat(256) + '/']) {
+  // Stopping mid-segment would take prj_423 too.
+  refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/org_7Q/project/prj_42' } } }, /delimiter its issuer uses/);
+  // A colon-separated subject needs guidance from its issuer, too.
+  assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'system:serviceaccount:prod' } } }), /delimiter its issuer uses/);
+  for (const prefix of ['', '/', 'org/\nx/', 'x'.repeat(256) + '/']) {
     refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix } } }, /prefix/);
   }
   refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/', exact: 'x' } } }, /a string, or a prefix/);
   refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 7 } } }, /a string, or a prefix/);
+  for (const prefix of ['system:serviceaccount:', 'org|', 'repo.', 'spiffe://cluster.local/ns/default/']) {
+    const { claims } = checkBinding({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix } } });
+    assert.deepEqual(differingClaims('custom', claims, { sub: prefix + 'api' }), []);
+    assert.deepEqual(differingClaims('custom', claims, { sub: prefix }), ['sub']);
+  }
   // The platforms' profiles pin IDs they never reuse: none takes a prefix.
   refused({ profile: 'kubernetes', issuer: 'https://kubernetes.acme.example', claims: { sub: { prefix: 'system/' }, 'kubernetes.io.serviceaccount.uid': 'x' } }, /only a custom binding/);
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, workflow_ref: { prefix: 'acme/api/' } } }, /only a custom binding/);
@@ -276,6 +281,8 @@ test('a URL coffre fetches is https on 443 at a public host name, with no creden
     ['https://169.254.169.254', /not an IP address/],
     ['https://localhost', /public host name/],
     ['https://metadata', /public host name/],
+    ['https://localhost./', /public host name/],
+    ['https://idp.internal./', /public host name/],
     ['https://idp.internal', /public host name/],
     ['https://printer.local', /public host name/],
     ['https://IdP.Acme.Example', /plain URL/],

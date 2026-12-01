@@ -409,7 +409,7 @@ test("a workload's plan: after its gate, one use of every key, handing back the 
   const response = await app.request('/use/market/dev', { headers: { authorization: `DPoP ${deploy.token}`, dpop: proof } });
   assert.equal(response.status, 200, await response.clone().text());
   assert.ok(response.headers.get('dpop-nonce'));
-  const plan = (await response.json()) as { environment: string; values: Record<string, string>; credentials: string[]; tunnels: Record<string, unknown>; useOnly: string[]; mints: unknown[] };
+  const plan = (await response.json()) as { environment: string; values: Record<string, string>; credentials: string[]; tunnels: Record<string, unknown>; useOnly: string[] };
   // A plain value is no secret, to a workload too, whatever uses it: as 0.14.7 handed them.
   assert.deepEqual(plan.values, { APP_NAME, AWS_KEY_ID: KEY_ID, CACHE_URL: COVERED.CACHE_URL, HOOK_SECRET: COVERED.HOOK_SECRET, TWILIO_SID: SID, WEBHOOK_SECRET: WEBHOOK });
   assert.deepEqual(plan.credentials, ['twilio', 's3', 'stripe', 'supa', 'signer', 'hook']);
@@ -417,7 +417,7 @@ test("a workload's plan: after its gate, one use of every key, handing back the 
   assert.deepEqual(plan.tunnels, { db: { key: 'DATABASE_URL', url: `${ws}/use/market/dev/db` }, cache: { key: 'CACHE_URL', url: `${ws}/use/market/dev/cache` } });
   // Every key it holds and is not handed: those it only uses, and one with no value yet.
   assert.deepEqual(plan.useOnly, ['AWS_SECRET', 'DATABASE_URL', 'EMPTY', 'SIGNING_KEY', 'STRIPE_KEY', 'SUPA_KEY', 'TWILIO_TOKEN', 'U_PASS']);
-  assert.deepEqual([plan.environment, plan.mints], ['market/dev', []]);
+  assert.equal(plan.environment, 'market/dev');
   // The session's row, by its token's hash, then one use.
   assert.deepEqual([app.calls.slice(calls), app.statements - statements], [['use'], 1]);
 });

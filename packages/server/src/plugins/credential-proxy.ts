@@ -58,7 +58,8 @@ import { createHash } from 'node:crypto';
 
 import { CoffreError } from '@coffre/client';
 import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_BODY } from '@coffre/client/dpop';
-import { constraintsAllow } from '@coffre/core/identity';
+import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
+import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
 import type { Upstream } from '@coffre/core/vault';
 
@@ -182,8 +183,8 @@ export type Rule = { verdict: 'allow' | 'deny'; methods: '*' | readonly string[]
  * place the request comes from (`{ project: 'ops', environment: 'prod' }`,
  * a personal config's its environment's), `true` lets it, anything else (a
  * throw included) refuses it. The body it is given is what goes upstream:
- * the app's JSON parsed, written again (`JSON.stringify`) and read again,
- * so `1e400`, which goes as `null`, is checked as `null`.
+ * the parsed JSON with numbers normalized as JSON.stringify writes them.
+ * For example, `1e400` goes upstream as `null` and is checked as `null`.
  */
 export type BodyCheck = (body: unknown, place: Place) => boolean;
 
@@ -215,7 +216,7 @@ function placeOf(path: string): Place {
  * rules after it. The body is read whole, 64 KiB at most, `application/json`,
  * UTF-8 and not compressed, and parsed; what goes upstream is that value
  * written again (`JSON.stringify`), as `Content-Type: application/json`, and
- * `body` checks those bytes, read again: a key the body gives twice, an
+ * `body` checks the value those bytes represent: a key the body gives twice, an
  * escape or a number JSON cannot hold reads upstream as `body` read it. A
  * credential whose key goes in the body, or signs it (`sigv4`), checks none.
  */
@@ -251,7 +252,7 @@ export type Credential = {
    * `{ prod: 'https://api.yousign.app/v3', dev: 'https://api-sandbox.yousign.app/v3' }`, prod's key and the sandbox's under
    * one name. A request goes to its environment's, `prod`'s for `market/prod` (and a personal config's, `dev@me`, to
    * `dev`'s); one from an environment the map does not name, a fork's included, is refused before anything opens, so a
-   * key never reaches another environment's host. Each on the same path: only the host differs.
+   * key never reaches another environment's host. Each may have its own base path.
    */
   upstream: string | Readonly<Record<string, string>>;
   inject: Inject;
@@ -512,10 +513,8 @@ const DROPPED_ANSWER = new Set(['connection', 'keep-alive', 'transfer-encoding',
 /**
  * `shape`: what a shaped placeholder's slot must be, the handle its one group; a path rule's is always one, the bare
  * handle in the key's place without a placeholder. `framed`: a path rule's template, the text around its key.
- * `upstreams`: a per-environment credential's, by environment, until `forEnvironment` picks the request's; its `base` meanwhile a
- * stand-in on the reserved `.invalid` domain, on their path, which a path is checked against and nothing is sent to.
  */
-type Resolved = Credential & { name: string; base: URL; upstreams?: ReadonlyMap<string, URL>; keys: string[]; shape?: RegExp; framed?: { before: string; after: string }; ruled?: readonly Ruled[] };
+type Resolved = Credential & { name: string; base: URL | Map<string, URL>; keys: string[]; shape?: RegExp; framed?: { before: string; after: string }; ruled?: readonly Ruled[] };
 
 /**
  * A `path()` rule's template: one segment, its key once, `bot{TELEGRAM_BOT_TOKEN}`. The text around the key goes out as
@@ -681,7 +680,7 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
       const read = rawSign ? null : await peekField(request, credential);
       if (read instanceof Response) refused = read;
       else if (read !== null) peeked.set(credential, read);
-      return handleIn(request, credential, url, within(credential, rest, url.search)?.relative ?? null, read instanceof Response ? null : (read?.field.value ?? null));
+      return handleIn(request, credential, url, `/${rest.join('/')}`, read instanceof Response ? null : (read?.field.value ?? null));
     };
     const handle = (await found(stable, raw.slice(1))) ?? (named === undefined ? null : await found(named, raw.slice(3))) ?? HANDLE.exec(bearer(request) ?? '')?.[0] ?? null;
     if (handle === null) return refused ?? failure(401, `send the handle \`coffre run\` gave your app where ${stable.name} takes its key, or as x-coffre-handle`);
@@ -862,7 +861,6 @@ async function workloadPlan(coffre: PluginContext, proxy: Proxy, caller: Workloa
     credentials: [...[...proxy.credentials.values()].filter((credential) => holds(credential.keys)).map((credential) => credential.name), ...keyed(proxy).filter(([, signer]) => holds([signer.key])).map(([name]) => name)],
     tunnels: Object.fromEntries([...proxy.tunnels].filter(([, tunnel]) => holds([tunnel.key])).map(([name, tunnel]) => [name, { key: tunnel.key, url: `${coffre.publicUrl.replace(/^http/, 'ws')}/use/${path}/${name}` }])),
     useOnly: keys.filter((key) => !Object.hasOwn(exposed.values, key)),
-    mints: [],
   });
 }
 
@@ -934,6 +932,7 @@ const sized = (bytes: number) => (bytes % 1024 ** 2 === 0 ? `${bytes / 1024 ** 2
  * path, the request's within it as the app sent it, and, through a `path()` rule, the index of its segment there (`pathSlot`).
  */
 /** `checks`: the body check of the allow that let the request in, which its body is held to before anything opens; null for none. */
+type Located = Resolved & { base: URL };
 type Aim = { target: URL; under: string; relative: string; slot: number; checks: BodyCheck | null };
 
 /**
@@ -949,15 +948,17 @@ function climbs(segment: string): boolean {
 }
 
 /**
- * The credential's own URL for a request's path under it, `rest`, as the app asked for it: `…/schumann` is the upstream
- * itself, `…/schumann/` the upstream and a slash; with the upstream's own path, and the request's under it. Null for a
- * URL that leaves the upstream.
+ * Append the authorized path to the environment's upstream. With no suffix at all, keep the configured
+ * pathname: `/use/name` reaches the base itself and `/use/name/` adds a trailing slash.
  */
-function within(credential: Resolved, rest: readonly string[], search: string): Omit<Aim, 'slot' | 'checks'> | null {
-  const target = new URL(`${rest.length === 0 ? credential.base.href : `${credential.base.href.replace(/\/$/, '')}/${rest.join('/')}`}${search}`);
-  const under = credential.base.pathname.replace(/\/$/, '');
-  if (target.origin !== credential.base.origin || (target.pathname !== under && !target.pathname.startsWith(`${under}/`))) return null;
-  return { target, under, relative: target.pathname.slice(under.length) || '/' };
+function targetOf(base: URL, checked: Omit<Aim, 'target' | 'under'>, hasPath: boolean, search: string): Aim | Response {
+  const under = base.pathname.replace(/\/$/, '');
+  const pathname = hasPath ? under + checked.relative : base.pathname;
+  const target = new URL(base);
+  target.pathname = pathname;
+  target.search = search;
+  if (target.pathname !== pathname) return failure(400, 'the request path changes when appended to the upstream');
+  return { ...checked, target, under };
 }
 
 /**
@@ -965,17 +966,13 @@ function within(credential: Resolved, rest: readonly string[], search: string): 
  * environment's upstream, a personal config's (`market/dev@me`) its environment's. Refused where the map names none,
  * before anything opens: a fork of prod, or an environment added since, reaches no host until the deployment names one.
  */
-function forEnvironment(credential: Resolved, path: string): Resolved | Response {
-  if (credential.upstreams === undefined) return credential;
+function forEnvironment(credential: Resolved, path: string): Located | Response {
+  if (credential.base instanceof URL) return { ...credential, base: credential.base };
   const { environment } = placeOf(path);
-  const base = credential.upstreams.get(environment);
-  if (base === undefined) return failure(403, `${credential.name} has no upstream for ${environment}, only for ${[...credential.upstreams.keys()].join(', ')}: the deployment's credentialProxy names each environment's`, 'no_upstream');
-  const { upstreams: _, ...one } = credential;
-  return { ...one, base };
+  const base = credential.base.get(environment);
+  if (base === undefined) return failure(403, `${credential.name} has no upstream for ${environment}, only for ${[...credential.base.keys()].join(', ')}: the deployment's credentialProxy names each environment's`, 'no_upstream');
+  return { ...credential, base };
 }
-
-/** Where a credential reaches, for a refusal to say: its upstream, or a per-environment one's path, its environment not yet known. */
-const reach = (credential: Resolved) => (credential.upstreams === undefined ? credential.base.href : `${credential.base.pathname} on its environment's upstream`);
 
 /** One of a credential's rules, compiled: its methods (null for any), its pattern's segments, whether a last `**` ends it, and the rule as written, for a refusal to quote. */
 type Ruled = { verdict: 'allow' | 'deny'; methods: ReadonlySet<string> | null; segments: readonly string[]; rest: boolean; said: string; body?: BodyCheck };
@@ -1001,38 +998,66 @@ function ruledOut(credential: Resolved, method: string, relative: string): Respo
 
 /**
  * The body that goes upstream of a request from `path` an allow with `body` let in: the app's JSON, parsed and written
- * again, once `checks` passes it as read again; or the refusal, 403 `rule`, before anything opens. It goes as
+ * again, once `checks` accepts its value; or the refusal, 403 `rule`, before anything opens. It goes as
  * `Content-Type: application/json` (`JSON_TYPE`), whatever parameter the app's had. Nothing of the body is quoted: a
  * secret may be in it.
  */
 function checkedBody(request: Request, credential: Resolved, relative: string, checks: BodyCheck, body: Uint8Array | undefined, path: string): Uint8Array<ArrayBuffer> | Response {
   const asked = `${request.method.toUpperCase()} ${relative}`;
-  const [media, ...parameters] = (request.headers.get('content-type') ?? '').split(';');
-  // Each charset the type names, spaced or quoted as it may be (`charset = "UTF-8"`): any but UTF-8 is refused.
-  const charsets = parameters.map((parameter) => [parameter.slice(0, Math.max(parameter.indexOf('='), 0)), parameter.slice(parameter.indexOf('=') + 1)] as const)
-    .filter(([name]) => name.trim().toLowerCase() === 'charset').map(([, value]) => value.trim().replace(/^"(.*)"$/, '$1').toLowerCase());
-  if (body === undefined || body.length === 0 || media!.trim().toLowerCase() !== 'application/json' || charsets.some((charset) => charset !== 'utf-8') || !/^(identity)?$/i.test(request.headers.get('content-encoding') ?? '')) {
+  if (body === undefined || body.length === 0 || parseContentType(request) !== JSON_TYPE) {
     return failure(403, `${credential.name} allows ${asked} with a JSON body it checks: application/json, UTF-8 and not compressed`, 'rule');
   }
   let value: unknown;
+  let text: string;
   try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body));
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
+    // Snapshot before calling deployment code: its body check may mutate the value.
+    text = JSON.stringify(value);
   } catch {
     return failure(403, `${credential.name} allows ${asked} with a JSON body it checks, and this one is no JSON`, 'rule');
   }
-  // Written before the check, and the check given what was written, read again: what goes is what it passed, whatever
-  // JSON could not write as the app sent it (`1e400` goes as `null`, `-0` as `0`), and whatever it does with its value.
-  const text = JSON.stringify(value);
-  return passes(checks, text, placeOf(path)) ? new TextEncoder().encode(text) : failure(403, `${credential.name} refuses ${asked}: its body is none its allow takes`, 'rule');
+  // JSON.stringify writes -0 as 0 and overflow as null. Normalize the callback's numbers
+  // without a recursive parse reviver, which fails on deeply nested valid JSON.
+  const normalize = (n: number) => Number.isFinite(n) ? n || 0 : null;
+  if (typeof value === 'number') value = normalize(value);
+  else if (value !== null && typeof value === 'object') {
+    const pending = [value as Record<string, unknown>];
+    while (pending.length > 0) {
+      const parent = pending.pop()!;
+      for (const [key, child] of Object.entries(parent)) {
+        if (typeof child === 'number') parent[key] = normalize(child);
+        else if (child !== null && typeof child === 'object') pending.push(child as Record<string, unknown>);
+      }
+    }
+  }
+  return passes(checks, value, placeOf(path)) ? new TextEncoder().encode(text) : failure(403, `${credential.name} refuses ${asked}: its body is none its allow takes`, 'rule');
+}
+
+/** The media type of an uncompressed UTF-8 body, or null for an unsupported encoding. */
+function parseContentType(request: Request): string | null {
+  if (!/^(identity)?$/i.test(request.headers.get('content-encoding') ?? '')) return null;
+  const type = request.headers.get('content-type') ?? '';
+  const end = type.indexOf(';');
+  if (end === -1) return type.trim().toLowerCase();
+  // Read each whole parameter, including semicolons and escaped quotes inside quoted values.
+  const parameter = /;((?:[^";]|"(?:[^"\\]|\\.)*")*)(?=;|$)/y;
+  parameter.lastIndex = end;
+  while (parameter.lastIndex < type.length) {
+    const match = parameter.exec(type);
+    if (!match) return null;
+    const part = match[1]!;
+    if (/^\s*charset\s*(?:=|$)/i.test(part) && !/^\s*charset\s*=\s*(?:utf-8|"utf-8")\s*$/i.test(part)) return null;
+  }
+  return type.slice(0, end).trim().toLowerCase();
 }
 
 /** The type a body a rule checked goes upstream as: JSON is UTF-8, and no parameter can say otherwise. */
 const JSON_TYPE = 'application/json';
 
-/** Whether `checks` lets the JSON `text` go on from `place`: `true`, and nothing else, a throw included. */
-function passes(checks: BodyCheck, text: string, place: Place): boolean {
+/** Whether `checks` lets the JSON value go on from `place`: `true`, and nothing else, a throw included. */
+function passes(checks: BodyCheck, value: unknown, place: Place): boolean {
   try {
-    return checks(JSON.parse(text), place) === true;
+    return checks(value, place) === true;
   } catch {
     return false;
   }
@@ -1058,7 +1083,7 @@ function deciding(ruled: readonly Ruled[], method: string, relative: string): Ru
 export function decide(rules: readonly Rule[], method: string, path: string, sent?: { body: unknown; place: string }): { allowed: boolean; rule: string | null } {
   const rule = deciding(rulesOf('rules', rules), method, path);
   const text = sent === undefined ? undefined : JSON.stringify(sent.body);
-  const allowed = rule?.verdict === 'allow' && (rule.body === undefined || (text !== undefined && passes(rule.body, text, placeOf(sent!.place))));
+  const allowed = rule?.verdict === 'allow' && (rule.body === undefined || (text !== undefined && passes(rule.body, JSON.parse(text), placeOf(sent!.place))));
   return { allowed, rule: rule?.said ?? null };
 }
 
@@ -1095,11 +1120,9 @@ function rulesOf(name: string, rules: unknown): Ruled[] {
  * nothing the app writes leaves the credential's upstream, and its methods
  * and paths hold. Whoever sends it, a handle's holder or a workload.
  */
-function aim(request: Request, credential: Resolved, rest: string[], search: string): Aim | Response {
+function aim(request: Request, credential: Resolved, rest: string[], search: string): Omit<Aim, 'target' | 'under'> | Response {
   if (rest.some(climbs)) return failure(400, 'the path may not climb out of the credential\'s upstream');
-  const at = within(credential, rest, search);
-  if (at === null) return failure(400, `${credential.name} reaches ${reach(credential)} only`);
-  const { target, under, relative } = at;
+  const relative = `/${rest.join('/')}`;
   if (credential.methods !== undefined && !credential.methods.includes(request.method)) return failure(405, `${credential.name} takes ${credential.methods.join(', ')}`);
   if (credential.paths !== undefined && !credential.paths.some((prefix) => relative === prefix || relative.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))) {
     return failure(403, `${credential.name} is not for ${relative}`);
@@ -1110,14 +1133,15 @@ function aim(request: Request, credential: Resolved, rest: string[], search: str
   const slot = credential.framed === undefined ? -1 : pathSlot(credential.framed, relative);
   if (credential.framed !== undefined && slot === -1) return failure(400, `${credential.name} takes its key in a segment of the path, ${(credential.inject as { template: string }).template}, and this path has none`);
   if (credential.inject.kind === 'sigv4') {
-    if (target.searchParams.has('X-Amz-Signature') || target.searchParams.has('X-Amz-Credential')) return failure(400, `a presigned URL signs with the real key: ${credential.name} takes requests the SDK signs in their headers`);
+    const query = new URLSearchParams(search);
+    if (query.has('X-Amz-Signature') || query.has('X-Amz-Credential')) return failure(400, `a presigned URL signs with the real key: ${credential.name} takes requests the SDK signs in their headers`);
     const hash = request.headers.get('x-amz-content-sha256') ?? '';
     if (hash.startsWith('STREAMING-') || /aws-chunked/i.test(request.headers.get('content-encoding') ?? '')) {
       return failure(400, `aws-chunked uploads chain their chunks' signatures from the real key: set requestChecksumCalculation: 'WHEN_REQUIRED' in the SDK, for UNSIGNED-PAYLOAD or a literal hash`);
     }
     if (hash !== '' && hash !== 'UNSIGNED-PAYLOAD' && !/^[0-9a-f]{64}$/.test(hash)) return failure(400, 'x-amz-content-sha256 is a SHA-256, hex, or UNSIGNED-PAYLOAD');
   }
-  return { target, under, relative, slot, checks: ruled?.body ?? null };
+  return { relative, slot, checks: ruled?.body ?? null };
 }
 
 /**
@@ -1168,11 +1192,13 @@ async function forward(request: Request, coffre: PluginContext, proxy: Proxy, pa
   // The environment's upstream, of a per-environment credential, or the refusal, before anything is read or opened.
   const credential = forEnvironment(named, path);
   if (credential instanceof Response) return credential;
-  const aimed = aim(request, credential, rest, search);
+  const checked = aim(request, credential, rest, search);
+  if (checked instanceof Response) return checked;
+  const aimed = targetOf(credential.base, checked, rest.length !== 0, search);
   if (aimed instanceof Response) return aimed;
   // A method override where the credential's methods are limited, before the body is read, or anything opened.
   const headers = outbound(request, null);
-  const override = overrideRefused(methodLimit(credential), credential.name, headers, aimed.target);
+  const override = overrideRefused(methodLimit(credential), credential.name, headers, aimed.target.search);
   if (override !== null) return override;
   const { target, relative } = aimed;
   const inject = credential.inject;
@@ -1237,9 +1263,9 @@ const overrideIn = (names: Iterable<string>, overrides: ReadonlySet<string>) => 
  * key of the query, decoded once as a form's, its pairs split at `&` and at `;`, as Rack before 3.0 splits them. Null
  * for none, or no limit. A body is not read for one (D179).
  */
-function overrideRefused(limit: string | undefined, who: string, headers: Headers, target: URL, narrowed = false): Response | null {
+function overrideRefused(limit: string | undefined, who: string, headers: Headers, search: string, narrowed = false): Response | null {
   if (limit === undefined) return null;
-  const named = overrideIn(headers.keys(), OVERRIDE_HEADERS) ?? overrideIn([...target.search.slice(1).matchAll(/[^&;]+/g)].map(([pair]) => bytesOf(pair.split('=', 1)[0]!.replace(/\+/g, ' '))), OVERRIDE_KEYS);
+  const named = overrideIn(headers.keys(), OVERRIDE_HEADERS) ?? overrideIn([...search.slice(1).matchAll(/[^&;]+/g)].map(([pair]) => bytesOf(pair.split('=', 1)[0]!.replace(/\+/g, ' '))), OVERRIDE_KEYS);
   if (named === undefined) return null;
   const said = `${who} ${limit}, and this request names a method in \`${named}\`, which an upstream may act on instead of its own`;
   return narrowed ? failure(403, said, 'narrowed') : failure(405, said);
@@ -1257,9 +1283,6 @@ function sessionToken(request: Request): string | null {
 }
 
 const SESSION = /^DPoP\s+(coffre_wl_\S+)$/i;
-
-/** Any coffre token, a handle or a session's say, anywhere: what a call over a service binding sends no further than coffre (`tokens.ts`). */
-const COFFRE_TOKEN = /coffre_(?:web|cli|svc|pat|use|wl|enr|mcp|mcr)_[A-Za-z0-9_-]{43}/;
 
 /** The request's workload (`PluginContext.workload`), its refusal as the answer, or null for no workload. */
 async function workloadOf(request: Request, coffre: PluginContext, at: WorkloadAt): Promise<WorkloadUse | Response | null> {
@@ -1313,7 +1336,7 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
   if (checked instanceof Response) return checked;
   // A method override in the query where the credential's methods are limited, before the body is read; one in a header
   // waits for the proof, which says which headers go on.
-  const queried = overrideRefused(methodLimit(credential), credential.name, new Headers(), checked.target);
+  const queried = overrideRefused(methodLimit(credential), credential.name, new Headers(), search);
   if (queried !== null) return queried;
   const content = await carried(request, credential, checked.checks);
   if (content instanceof Response) return content;
@@ -1343,7 +1366,7 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
     // The place's upstream, of a per-environment credential, or the refusal, before anything opens.
     const bound = forEnvironment(credential, caller.path);
     if (bound instanceof Response) return bound;
-    const aimed = bound === credential ? checked : aim(request, bound, rest, search);
+    const aimed = targetOf(bound.base, checked, rest.length !== 0, search);
     if (aimed instanceof Response) return aimed;
     // A body a rule checks, once the place is known and before anything opens: what goes is the JSON it read, the proof
     // binding the bytes the app sent.
@@ -1356,7 +1379,7 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
     const headers = outbound(request, caller.hdr);
     if (aimed.checks !== null) headers.set('content-type', JSON_TYPE);
     // A method override in what goes on, where the credential's methods are limited, before the values open.
-    const override = overrideRefused(methodLimit(credential), credential.name, headers, aimed.target);
+    const override = overrideRefused(methodLimit(credential), credential.name, headers, aimed.target.search);
     if (override !== null) return override;
     const used = await coffre.use(caller, { path: caller.path, keys: credential.keys, purpose: 'use', upstream: sentTo(bound, aimed.target) });
     const constraints = used.workload?.constraints ?? null;
@@ -1364,7 +1387,7 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
       return failure(403, `this narrowed session may not ${request.method} ${aimed.relative} through ${credential.name}`, 'narrowed');
     }
     // And where the narrowed session's are, where the request's own method is held to them.
-    const narrowed = overrideRefused(takes(constraints?.methods), 'this narrowed session', headers, aimed.target, true);
+    const narrowed = overrideRefused(takes(constraints?.methods), 'this narrowed session', headers, aimed.target.search, true);
     if (narrowed !== null) return narrowed;
     // A call over a service binding has no proof for a body to be bound to: what the Worker sent is what goes.
     if (!coffre.bound && body === UNSIGNED_BODY && used.workload?.policy.unsignedUploads !== true) {
@@ -1451,7 +1474,7 @@ async function asCaller(request: Request, coffre: PluginContext, path: string | 
   if (caller !== null) return answering(caller, async () => (caller.path === null ? failure(409, 'name the environment, POST /use/<project>/<environment>: this session reaches none, or several, or one gone') : run(caller, caller.path)));
   if (path === null) return failure(405, 'GET only: a handle names its environment, POST /use/<project>/<environment>');
   const handle = bearer(request);
-  if (handle === null || !HANDLE.test(handle)) return failure(401, 'send the handle `coffre run` made as a bearer token');
+  if (handle === null || !WHOLE_HANDLE.test(handle)) return failure(401, 'send the handle `coffre run` made as a bearer token');
   return run(handle, path);
 }
 
@@ -1708,7 +1731,7 @@ async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: U
     target.searchParams.set(name, value);
   }
   const under = credential.base.pathname.replace(/\/$/, '');
-  if (target.origin !== credential.base.origin || (target.pathname !== under && !target.pathname.startsWith(`${under}/`))) return failure(400, `${credential.name} reaches ${reach(credential)} only`);
+  if (target.origin !== credential.base.origin || (target.pathname !== under && !target.pathname.startsWith(`${under}/`))) return failure(400, `${credential.name} reaches ${credential.base.href} only`);
   if (target.pathname.split('/').some(climbs)) return failure(400, 'the path may not climb out of the credential\'s upstream');
   const relative = target.pathname.slice(under.length) || '/';
   if (credential.paths !== undefined && !credential.paths.some((prefix) => relative === prefix || relative.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))) {
@@ -1720,10 +1743,10 @@ async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: U
   // A URL is for sharing: the handle goes in none, its path or its query, encoded or not.
   if (HANDLE.test(bytesOf(target.href)) || HANDLE.test(target.href)) return failure(400, 'the handle goes in no presigned URL');
   // A method override in the URL's query, as in a request's through the credential: its methods first, before anything opens.
-  const override = overrideRefused(methodLimit(credential), credential.name, new Headers(), target);
+  const override = overrideRefused(methodLimit(credential), credential.name, new Headers(), target.search);
   if (override !== null) return override;
   const { values, expiresAt, workload } = await used(coffre, proxy, path, who, credential.name, credential.keys, { method, url: target });
-  const narrowed = overrideRefused(takes(workload?.constraints?.methods), 'this narrowed session', new Headers(), target, true);
+  const narrowed = overrideRefused(takes(workload?.constraints?.methods), 'this narrowed session', new Headers(), target.search, true);
   if (narrowed !== null) return narrowed;
   // Never past the handle's or the session's end, the vault's word: a revoke or a freeze since stops none already made.
   // One moment counts its life, and its second, the URL's X-Amz-Date, signs it and says when it ends, however long signing takes.
@@ -1772,7 +1795,7 @@ type Sending = Aim & Carried & {
  * upstream's answer, redacted: a redirect stays on the proxy, and what
  * authenticated the request to coffre goes nowhere upstream.
  */
-async function send(request: Request, credential: Resolved, out: Sending): Promise<Response> {
+async function send(request: Request, credential: Located, out: Sending): Promise<Response> {
   const { target, under, slot, streamed, declared, digest, headers, opened: { values, plain }, secret } = out;
   let { body } = out;
   const inject = credential.inject;
@@ -2145,9 +2168,7 @@ type Field = { value: string; rest: string; fill: (value: string) => Uint8Array<
 function fieldIn(request: Request, body: Uint8Array | undefined, name: string, inject: BodyRule): Field | Response {
   const type = inject.kind === 'form' ? 'application/x-www-form-urlencoded' : 'application/json';
   if (body === undefined || body.length === 0) return failure(400, `${name} takes its key in the ${inject.name} field of the body: send one, ${type}, with a POST or the like`);
-  const [media, ...parameters] = (request.headers.get('content-type') ?? '').split(';').map((part) => part.trim().toLowerCase());
-  const charset = parameters.find((parameter) => parameter.startsWith('charset='))?.slice('charset='.length).replace(/^"(.*)"$/, '$1');
-  if (media !== type || (charset !== undefined && charset !== 'utf-8') || !/^(identity)?$/i.test(request.headers.get('content-encoding') ?? '')) {
+  if (parseContentType(request) !== type) {
     return failure(415, `${name} takes its key in the ${inject.name} field of an ${type} body, UTF-8 and not compressed`);
   }
   const found = (inject.kind === 'form' ? formField : jsonField)(body, inject.name);
@@ -2215,7 +2236,7 @@ function jsonField(bytes: Uint8Array, name: string): Field | string {
   }
   let depth = 0;
   let from = 0;
-  let strings = 0;
+  let fields = 0;
   // Whether the last string was the field's name, its value next; and where that value lies.
   let named = false;
   let found: { start: number; end: number; value: string } | null = null;
@@ -2235,8 +2256,6 @@ function jsonField(bytes: Uint8Array, name: string): Field | string {
     for (const match of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"/g)) {
       const gap = text.slice(from, match.index);
       if (deeper(gap)) return `nests deeper than ${MAX_DEPTH}`;
-      // A name and a value each.
-      if (++strings > 2 * MAX_FIELDS) return `has more than ${MAX_FIELDS} fields`;
       from = match.index + match[0].length;
       const string = match[0].includes('\\') ? (JSON.parse(match[0]) as string) : match[0].slice(1, -1);
       if (named) {
@@ -2244,6 +2263,7 @@ function jsonField(bytes: Uint8Array, name: string): Field | string {
         found = { start: match.index, end: from, value: string };
         named = false;
       } else if (depth === 1 && ((colon.lastIndex = from), colon.test(text))) {
+        if (++fields > MAX_FIELDS) return `has more than ${MAX_FIELDS} fields`;
         // A name at the top: the field's, once; any other `alike` it makes it twice.
         if (string === name && found === null) named = true;
         else if (alike(string) === as) return string === name ? `has the ${name} field more than once` : `has a name alike ${name}, which some upstreams read as it`;
@@ -2389,17 +2409,16 @@ function redacted(upstream: Response, { scrub, whole, any }: Redactor, location:
   const text = /^text\/|json|xml|javascript|x-www-form-urlencoded|event-stream/i.test(type);
   if (upstream.body === null || !text || !any) return new Response(upstream.body, init);
   let carry = '';
-  const bytes = (part: string) => Uint8Array.from(part, (char) => char.charCodeAt(0));
   const body = upstream.body.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, out) {
         const { done, rest } = scrub(carry + binary(chunk), false);
         carry = rest;
-        if (done.length > 0) out.enqueue(bytes(done));
+        if (done.length > 0) out.enqueue(binaryBytes(done));
       },
       flush(out) {
         const last = whole(carry);
-        if (last.length > 0) out.enqueue(bytes(last));
+        if (last.length > 0) out.enqueue(binaryBytes(last));
       },
     }),
   );
@@ -2408,20 +2427,15 @@ function redacted(upstream: Response, { scrub, whole, any }: Redactor, location:
 
 function resolve(name: string, credential: Credential, insecure: boolean): Resolved {
   if (!NAME.test(name)) throw new Error(`credentialProxy: a credential's name is lowercase letters, digits and dashes; got ${JSON.stringify(name)}`);
-  let base: URL;
-  let upstreams: Map<string, URL> | undefined;
+  let base: Resolved['base'];
   if (typeof credential.upstream === 'string') base = upstreamOf(`${name}'s`, credential.upstream, insecure);
   else {
     const listed = typeof credential.upstream === 'object' && credential.upstream !== null ? Object.entries(credential.upstream) : [];
     if (listed.length === 0) throw new Error(`credentialProxy: ${name}'s upstream is a URL, or one for each environment, { prod: 'https://api.example.com/v1', dev: 'https://sandbox.example.com/v1' }`);
-    upstreams = new Map(listed.map(([environment, url]) => {
+    base = new Map(listed.map(([environment, url]) => {
       if (!ENVIRONMENT.test(environment)) throw new Error(`credentialProxy: ${name}'s upstreams are each for an environment by its name, prod or dev; got ${JSON.stringify(environment)}`);
       return [environment, upstreamOf(`${name}'s ${environment}`, url, insecure)];
     }));
-    // A path is checked against the upstream before the request's environment is known: one path for all of them.
-    const paths = new Set([...upstreams.values()].map((url) => url.pathname));
-    if (paths.size > 1) throw new Error(`credentialProxy: ${name}'s upstreams are on one path, only the host differing by environment; got ${[...paths].join(' and ')}`);
-    base = new URL(`https://${name}.upstream.invalid${[...paths][0]!}`);
   }
   const inject = credential.inject;
   const templates = inject.kind === 'basic' ? [inject.user, inject.password]
@@ -2458,7 +2472,7 @@ function resolve(name: string, credential: Credential, insecure: boolean): Resol
   }
   const shape = credential.placeholder === undefined && framed === undefined ? undefined : placeholderShape(name, credential.placeholder, inject);
   limited(name, credential.limit);
-  return { ...credential, ...(methods === undefined ? {} : { methods }), ...(ruled === undefined ? {} : { ruled }), ...(shape === undefined ? {} : { shape }), ...(framed === undefined ? {} : { framed: { before: framed[1]!, after: framed[3]! } }), name, base, ...(upstreams === undefined ? {} : { upstreams }), keys };
+  return { ...credential, ...(methods === undefined ? {} : { methods }), ...(ruled === undefined ? {} : { ruled }), ...(shape === undefined ? {} : { shape }), ...(framed === undefined ? {} : { framed: { before: framed[1]!, after: framed[3]! } }), name, base, keys };
 }
 
 /** An environment's name, as a per-environment upstream is listed by: `prod`, `dev`, never a personal config's `@me`. */
@@ -2473,11 +2487,11 @@ function upstreamOf(what: string, upstream: unknown, insecure: boolean): URL {
   } catch {
     throw new Error(`credentialProxy: ${what} upstream is a URL, https://api.example.com/v1; got ${JSON.stringify(upstream)}`);
   }
-  if (base.search !== '' || base.hash !== '' || base.username !== '' || base.password !== '') throw new Error(`credentialProxy: ${what} upstream is an origin and a path, with no query, fragment or user`);
+  if (/[?#]/.test(base.href) || base.username !== '' || base.password !== '') throw new Error(`credentialProxy: ${what} upstream is an origin and a path, with no query, fragment or user`);
   if (base.protocol !== 'https:' && !(insecure && base.protocol === 'http:')) {
     throw new Error(`credentialProxy: ${what} upstream is HTTPS${insecure ? ' or HTTP' : ': plain HTTP only with insecureUpstreams, for a local fake'}`);
   }
-  if (!insecure && privateHost(base.hostname)) throw new Error(`credentialProxy: ${what} upstream ${base.hostname} is a private address, which only insecureUpstreams, for a local fake, reaches`);
+  if (!insecure && !isPublicHost(base.hostname)) throw new Error(`credentialProxy: ${what} upstream ${base.hostname} is a private address, which only insecureUpstreams, for a local fake, reaches`);
   return base;
 }
 
@@ -2607,9 +2621,9 @@ function dialled(proxy: Proxy, path: string, name: string, tunnel: Tunnel, url: 
   if (tunnel.connect !== undefined) {
     // Inside the binding's private network, plaintext: TLS through it is no option yet.
     if (db.tls !== 'disable') return failure(409, `${path}'s ${tunnel.key} asks for TLS, which the tunnel ${name}'s network binding does not carry: sslmode=disable, for a database inside that network`);
-  } else if (!proxy.insecure && (privateHost(db.host) || db.tls === 'disable')) {
+  } else if (!proxy.insecure && (!isPublicHost(db.host) || db.tls === 'disable')) {
     return failure(403, `${path}'s ${tunnel.key} names a private address or turns TLS off, which only insecureUpstreams, for a local database, or the tunnel's network binding (connect), allows`);
-  } else if (!proxy.insecure && tunnel.hosts === undefined && !address(db.host)) {
+  } else if (!proxy.insecure && tunnel.hosts === undefined && !isPublicAddress(canonicalHost(db.host))) {
     // Whoever writes the value picks the name, and a name may resolve to a private address: only the deployment's are dialled by name.
     return failure(403, `${path}'s ${tunnel.key} names its host by name, which the tunnel ${name} dials only when its hosts list it: a name may resolve to a private address`);
   }
@@ -2714,7 +2728,7 @@ function checkTunnel(name: string, tunnel: Tunnel, credentials: Map<string, Reso
   if (tunnel.connect !== undefined && (tunnel.hosts ?? []).length === 0) throw new Error(`credentialProxy: tunnel ${name} dials through a network binding, and names the hosts it reaches there: hosts: ['10.0.1.5']`);
   // Each as it is dialled, 127.1 as 127.0.0.1, db.acme.example. as db.acme.example: what the URL's host is held to.
   const hosts = tunnel.hosts?.map((host) => canonicalHost(new URL(`http://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}`).hostname));
-  if (!insecure && tunnel.connect === undefined && hosts?.some(privateHost)) throw new Error(`credentialProxy: tunnel ${name} names a private host, which only insecureUpstreams, or a network binding (connect), reaches`);
+  if (!insecure && tunnel.connect === undefined && hosts?.some((host) => !isPublicHost(host))) throw new Error(`credentialProxy: tunnel ${name} names a private host, which only insecureUpstreams, or a network binding (connect), reaches`);
   return { ...tunnel, ...(hosts === undefined ? {} : { hosts }) };
 }
 
@@ -2756,45 +2770,6 @@ function checkListed(option: 'generate', listed: Record<string, 'all' | readonly
     if (keys !== 'all' && (!Array.isArray(keys) || keys.some((key) => !KEY.test(key)))) throw new Error(`credentialProxy: ${option}['${path}'] is 'all' or a list of keys`);
   }
   return new Map(Object.entries(listed));
-}
-
-/**
- * A host as a URL parsed it (every caller's has been: 127.1 and 2130706433
- * are 127.0.0.1 there, [0:0::1] is ::1), without brackets or trailing dots,
- * which the parser keeps on a name: `localhost.` is localhost.
- */
-function canonicalHost(host: string): string {
-  return host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
-}
-
-/** Whether a host is an IP address, not a name a resolver could point anywhere. */
-function address(host: string): boolean {
-  const name = canonicalHost(host);
-  return name.includes(':') || /^\d+\.\d+\.\d+\.\d+$/.test(name);
-}
-
-/** Whether a host is a private, loopback or link-local address, or localhost, however it is written. */
-function privateHost(host: string): boolean {
-  const name = canonicalHost(host);
-  if (name === 'localhost' || name.endsWith('.localhost')) return true;
-  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
-  if (v4 !== null) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
-  }
-  if (!name.includes(':')) return false;
-  // 6to4 carries an IPv4 address in its next 32 bits: 2002:a00:1:: is 10.0.0.1's.
-  const [first, high, low] = hextets(name);
-  if (first === 0x2002) return privateHost(`${high! >> 8}.${high! & 255}.${low! >> 8}.${low! & 255}`);
-  // ::/16 holds loopback, the unspecified address and IPv4 written as IPv6 (::ffff:a00:1, ::7f00:1); 64:ff9b:: is NAT64's; fe80::/10 is link-local, fec0::/10 site-local.
-  return /^(?:::|0:)/.test(name) || /^f[cd]/.test(name) || /^fe[89a-f]/.test(name) || name.startsWith('64:ff9b:');
-}
-
-/** An IPv6 address as a URL writes it (hex groups, `::` once at most), as its eight groups. */
-function hextets(address: string): number[] {
-  const [head, tail] = address.split('::').map((part) => (part === '' ? [] : part.split(':')));
-  const groups = tail === undefined ? head! : [...head!, ...Array<string>(8 - head!.length - tail.length).fill('0'), ...tail];
-  return groups.map((group) => parseInt(group, 16));
 }
 
 function answer(body: unknown): Response {

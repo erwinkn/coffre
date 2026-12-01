@@ -138,7 +138,7 @@ func (r *trustResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"claim_prefixes": schema.MapAttribute{
 				Optional: true, ElementType: types.StringType, Validators: []validator.Map{mapvalidator.NoNullValues()},
-				Description: "A `custom` binding's claims matched by their start, whole segments each ended by `/`: `{ sub = \"org/1/project/2/\" }`, for an issuer whose `sub` names each run.",
+				Description: "A `custom` binding's claims matched by their start, ending with `/`, `:`, `|` or `.`: `{ sub = \"org/1/project/2/\" }`, for an issuer whose `sub` names each run.",
 			},
 			"scope": schema.MapAttribute{
 				Optional: true, Computed: true, ElementType: types.StringType,

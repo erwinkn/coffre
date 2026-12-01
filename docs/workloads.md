@@ -646,10 +646,10 @@ coffre --url https://secrets.acme.example --service capy-agent run --proof "oidc
 - **`--claim-prefix <name>=<prefix>`** takes a claim that starts with the
   prefix and goes on after it: `org/org_7Q/project/prj_42/` takes
   `org/org_7Q/project/prj_42/thread/t_1`, and never
-  `org/org_7Q/project/prj_423/thread/t_1`. A prefix is one or more whole
-  segments, each ended by `/`, so it cannot stop in the middle of an ID:
+  `org/org_7Q/project/prj_423/thread/t_1`. Choose a delimiter that separates IDs in your issuer’s claim format. Coffre accepts
+  `/`, `:`, `|` or `.` at the end and compares the prefix literally. With slash-separated IDs,
   `org/org_7Q/project/prj_42` is refused by `coffre trust`, the API and
-  the vault, which say the spelling that works. A token whose claim is the
+  the vault. A token whose claim is the
   prefix alone, or no string, does not match. Only a `custom` binding
   (`--issuer`) takes a prefix: the platforms' profiles pin IDs their
   platform never reuses. Every other claim still matches exactly
@@ -674,10 +674,10 @@ coffre --url https://secrets.acme.example --service capy-agent run --proof "oidc
   longest window a copy can have. Set it to the issuer's lifetime with a
   little room. Capy's tokens live exactly 3600 seconds, at the default's
   edge: should Capy sign them a second longer, every sign-in would be
-  refused `too_old`. With 70, a token up to ten minutes longer still signs
-  in, and a larger change at Capy is refused until you raise it. Under keys
-  the binding carries (`--jwks-file`), 60 is the most it takes: such a
-  token lives an hour at most.
+  refused `too_long`. With 70, a token up to ten minutes longer still signs
+  in, and a larger change at Capy is refused until you raise it. Repeating bindings use the same limit with uploaded and fetched keys. A
+  non-repeating binding with uploaded keys retains a one-hour maximum lifetime.
+  Excess lifetime is refused as `too_long`, and excess age since issuance as `too_old`.
 - **`--proof oidc:<file>`** reads the token from the file before each
   sign-in, so a session's next proof sends the issuer's next token.
   `--proof oidc` still reads one token from standard input.

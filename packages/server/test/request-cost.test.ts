@@ -75,13 +75,13 @@ const workloads = { limits: processLimits({ perSource: 100_000, total: 100_000 }
 const mcp = { limits: processLimits({ perSource: 100_000, perConnection: 100_000, total: 100_000 }) };
 // The credential proxy, for `coffre run`'s plan: one credential of dev's keys, the rest handed back as they are, in an
 // environment it generates values for, so that the plan reads its person's personal config and names what to make; and
-// a tunnel to the database dev's DATABASE_URL names, `fake`, which its admission checks and never dials here.
+// a tunnel to the database dev's DATABASE_URL names, `db.example`, which its admission checks and never dials here.
 const proxy = credentialProxy({
   credentials: {
     cloudflare: { upstream: 'https://api.cloudflare.example/client/v4', inject: header('authorization', 'Bearer {CLOUDFLARE_API_TOKEN}') },
     r2: { upstream: 'https://r2.cloudflare.example', inject: sigv4({ accessKeyId: '{R2_ACCESS_KEY_ID}', secretAccessKey: '{R2_SECRET_ACCESS_KEY}', region: 'auto', service: 's3' }) },
   },
-  tunnels: { db: postgres('DATABASE_URL', { hosts: ['fake'] }) },
+  tunnels: { db: postgres('DATABASE_URL', { hosts: ['db.example'] }) },
   generate: { 'market/dev': 'all' },
   // What the app computes with and never holds: a presigned URL of R2's, a signature by a private key or an HMAC
   // secret, a webhook's checked, AES-256-GCM both ways.
@@ -137,7 +137,7 @@ before(async () => {
     ...rows('projects', market),
     ...rows('environments', dev, fork, environment(market, 'prod', { protected: true }), busy, adas),
     ...rows('secrets',
-      apiKey, value(world, secret(dev, 'DATABASE_URL'), 'postgres://fake'), ...SEVEN.map((key) => value(world, secret(dev, key), `fake-${key.toLowerCase()}`)),
+      apiKey, value(world, secret(dev, 'DATABASE_URL'), 'postgres://db.example'), ...SEVEN.map((key) => value(world, secret(dev, key), `fake-${key.toLowerCase()}`)),
       value(world, secret(dev, 'SIGNING_KEY'), SIGNING_KEY), value(world, secret(dev, 'BOX_KEY'), BOX_KEY),
       value(world, secret(fork, 'OWN'), 'fake-own'), value(world, secret(busy, 'KEY'), 'fake-0'), secret(busy, 'MIRROR', { sourceId: apiKey.id }), value(world, secret(adas, 'LOCAL'), 'fake-local')),
     ...rows('roles',
@@ -306,7 +306,7 @@ const requests: Record<string, Entry> = {
   'PUT /roles/:role?dryRun=1': { request: () => api('cy-cli', 'PUT', '/roles/viewer?dryRun=1', { name: 'Viewer', description: '', permissions: [], protected: [] }), calls: ['caller'], statements: 3 },
   // A write weighed and not made: one `weigh`, then one `use` to compare every value it would replace, and none when
   // it replaces none.
-  'PATCH /secrets/:project/:environment?dryRun=1': { request: () => api('bo-cli', 'PATCH', '/secrets/market/dev?dryRun=1', { API_KEY: 'fake-guess', DATABASE_URL: 'postgres://fake', NEW: 'fake-new' }), calls: ['weigh', 'use'], statements: 0 },
+  'PATCH /secrets/:project/:environment?dryRun=1': { request: () => api('bo-cli', 'PATCH', '/secrets/market/dev?dryRun=1', { API_KEY: 'fake-guess', DATABASE_URL: 'postgres://db.example', NEW: 'fake-new' }), calls: ['weigh', 'use'], statements: 0 },
   'PATCH /secrets/:project/:environment?dryRun=1, new keys only': { request: () => api('bo-cli', 'PATCH', '/secrets/market/busy?dryRun=1', { NEW: 'fake-new' }), calls: ['weigh'], statements: 0 },
   'GET /settings': { request: () => api('cy-cli', 'GET', '/settings'), calls: ['caller'], statements: 1, fixed: true },
 

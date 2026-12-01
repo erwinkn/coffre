@@ -57,16 +57,16 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
   const policy = checkPolicy('enrollment', {
     onContention: 'freeze',
     sources: ['162.220.232.0/24', '2001:DB8:0:0::/32', '162.220.232.0/24'],
-    reads: { [ENV.toUpperCase()]: { keys: [KEY, KEY.toUpperCase()], mints: ['aws', 'aws'] } },
+    reads: { [ENV.toUpperCase()]: { keys: [KEY, KEY.toUpperCase()] } },
     replicas: 2,
     mintedBy: 'deploy',
     sessionDays: 30,
     overlapMinutes: 15,
     approve: false,
   }, { service: SERVICE });
-  assert.equal(policyText(policy), `{"mintedBy":"token:deploy","reads":{"${ENV}":{"keys":["${KEY}"],"mints":["aws"]}},"replicas":2,"sources":["162.220.232.0/24","2001:db8::/32"]}`);
+  assert.equal(policyText(policy), `{"mintedBy":"token:deploy","reads":{"${ENV}":{"keys":["${KEY}"]}},"replicas":2,"sources":["162.220.232.0/24","2001:db8::/32"]}`);
   // The same, said otherwise, is the same text; and checking it again changes nothing.
-  const again = checkPolicy('enrollment', { replicas: 2, sources: ['2001:db8::/32', '162.220.232.0/24'], mintedBy: 'token:deploy', reads: { [ENV]: { mints: ['aws'], keys: [KEY] } } }, { service: SERVICE });
+  const again = checkPolicy('enrollment', { replicas: 2, sources: ['2001:db8::/32', '162.220.232.0/24'], mintedBy: 'token:deploy', reads: { [ENV]: { keys: [KEY] } } }, { service: SERVICE });
   assert.equal(policyText(again), policyText(policy));
   assert.deepEqual(checkPolicy('enrollment', JSON.parse(policyText(policy)), { service: SERVICE }), policy);
 
@@ -99,8 +99,7 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
     assert.throws(() => checkPolicy('custom', { ...without, tokenMinutes: 120 }, { service: SERVICE }), /tokenMinutes is for a binding whose tokens repeat/, JSON.stringify(without));
     assert.throws(() => checkPolicy('custom', { ...without, tokenMinutes: 60 }, { service: SERVICE }), /tokenMinutes is for a binding whose tokens repeat/, JSON.stringify(without));
   }
-  // Under keys the binding carries, every token lives an hour at most: a longer lifetime would say what is never so.
-  assert.throws(() => checkPolicy('custom', { repeats: true, tokenMinutes: 61 }, { service: SERVICE, uploaded: true }), /60 at most under keys a binding carries/);
+  assert.equal(checkPolicy('custom', { repeats: true, tokenMinutes: 1440 }, { service: SERVICE, uploaded: true }).tokenMinutes, 1440);
   assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 30 }, { service: SERVICE, uploaded: true })), '{"repeats":true,"tokenMinutes":30}');
   for (const profile of ['github', 'gitlab', 'kubernetes', 'gcp', 'azure', 'fly', 'vercel', 'aws', 'enrollment', 'cloudflare'] as const) {
     const more = profile === 'enrollment' ? { replicas: 1 } : profile === 'azure' ? { audience: 'api://coffre-acme' } : {};

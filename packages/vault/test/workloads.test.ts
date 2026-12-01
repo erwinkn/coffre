@@ -191,7 +191,7 @@ test("a token is refused for what it is: not this instance's, past its time, unr
     ['audience', exchange(idToken({ aud: [ORIGIN, 'https://elsewhere.example'] }), 'x')],
     ['expired', exchange(idToken({ iat: seconds(-400), exp: seconds(-31) }), 'x')],
     ['too_old', exchange(idToken({ iat: seconds(-3700), exp: seconds(300) }), 'x')],
-    ['too_old', exchange(idToken({ nbf: seconds(120) }), 'x')],
+    ['not_yet_valid', exchange(idToken({ nbf: seconds(120) }), 'x')],
     ['malformed', exchange('not.a.token', 'x')],
     ['malformed', exchange(idToken({}, { alg: 'RS256', kid: 'k1', crit: ['b64'], b64: false }), 'x')],
     ['no_match', exchange(idToken({ repository_id: '2' }), 'x')],
@@ -304,7 +304,7 @@ test('keys a binding carries: the vault verifies the signature itself, under the
   const [head, , signature] = signed(known.privateKey, 'k1').split('.');
   assert.equal(await refusal(exchange(`${head}.${forged.split('.')[1]}.${signature}`, 'k-2', { under })), 'malformed');
   // Keys an hour's lifetime at most, with no issuer to ask whether a token still stands.
-  assert.equal(await refusal(exchange(signed(known.privateKey, 'k1', { exp: seconds(3700) }), 'k-2', { under })), 'too_old');
+  assert.equal(await refusal(exchange(signed(known.privateKey, 'k1', { exp: seconds(3700) }), 'k-2', { under })), 'too_long');
   // The app's word that it verified a token under fetched keys takes no binding that carries its own; nor carried keys a binding of fetched ones.
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k2'), 'k-2', { under: { issuer: KUBE, jwksUri: `${KUBE}/openid/v1/jwks` } })), 'no_match');
   assert.equal(await refusal(exchange(idToken(), 'k-2', { under: { issuer: GITHUB, jwksUri: carriedUri(jwks) } })), 'no_match');

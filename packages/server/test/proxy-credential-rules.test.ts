@@ -334,7 +334,7 @@ test('a body is checked as it goes: written, read again, from its place, its typ
   assert.deepEqual(given.map((one) => one.body), [{ limit: null }, { limit: null }]);
   given.length = 0;
   // -0 goes as 0, which is what the check is given; the type goes as application/json whatever its parameters said.
-  const answer = await limited('{"limit":-0}', { 'content-type': 'Application/JSON ; Charset = "UTF-8"' });
+  const answer = await limited('\uFEFF{"limit":-0}', { 'content-type': 'Application/JSON ; Charset = "UTF-8"; profile="v1; charset; v2"' });
   assert.equal(answer.status, 200, await answer.clone().text());
   assert.deepEqual([sent[0]!.body, sent[0]!.headers.get('content-type')], ['{"limit":0}', 'application/json']);
   assert.ok(Object.is((given[0]!.body as { limit: number }).limit, 0));
@@ -342,6 +342,8 @@ test('a body is checked as it goes: written, read again, from its place, its typ
   sent.length = 0;
   assert.equal((await asSession('POST', '/limited/limit', { body: '{"limit":2}' })).status, 200);
   assert.deepEqual(given.map((one) => one.place), [{ project: 'ops', environment: 'prod' }, { project: 'ops', environment: 'prod' }]);
+  const nested = '['.repeat(2600) + '1' + ']'.repeat(2600);
+  assert.equal((await limited(`{"limit":1,"nested":${nested}}`)).status, 200);
   // decide gives its check the same value and place.
   given.length = 0;
   assert.equal(decide([allow('POST', '/limit', { body: counted })], 'POST', '/limit', { body: { limit: Infinity }, place: 'ops/dev@me' }).allowed, false);

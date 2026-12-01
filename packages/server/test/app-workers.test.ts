@@ -80,7 +80,9 @@ before(async () => {
   const used = { lastUsedAt: new Date() };
   const github = identity(bo);
   const deploy = binding(DEPLOY, { policy: '{}', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]) });
-  const edge = binding(EDGE, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: JSON.stringify([{ projectId: market.id, environmentId: apis.id, role: 'viewer' }]) });
+  const edge = binding(EDGE, { generation: 1, profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: JSON.stringify([{ projectId: market.id, environmentId: apis.id, role: 'viewer' }]) });
+  // The previous incarnation still has an unrevoked binding for another place.
+  const priorEdge = binding(EDGE, { ...edge, id: crypto.randomUUID(), generation: 0, scope: JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'viewer' }]) });
   edgeBindingId = edge.id;
   const keys = binding(KEYS, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: JSON.stringify([{ projectId: market.id, environmentId: keysEnv.id, role: 'viewer' }]) });
   keysBindingId = keys.id;
@@ -91,10 +93,10 @@ before(async () => {
     ...rows('secrets', url, apiKey, region, tunnelUrl, ...keyed, ...marked),
     ...rows('roles', role(false, 'viewer', ['secret.read', 'secret.use'], []), role(false, 'developer', ['secret.read', 'secret.write']), role(true, 'member', [])),
     ...rows('policy', instance()),
-    ...rows('principals', principal(ada), principal(bo), principal(DEPLOY), principal(EDGE), principal(KEYS), principal('token:ghost')),
+    ...rows('principals', principal(ada), principal(bo), principal(DEPLOY), principal(EDGE, { generation: 1 }), principal(KEYS), principal('token:ghost')),
     ...rows('identities', github),
-    ...rows('grants', grant(ada, 'viewer', { project: market }), grant(bo, 'developer', { project: market }), grant(bo, 'developer', { project: lab }), grant(DEPLOY, 'viewer', { project: market }), grant(EDGE, 'viewer', { project: market }), grant(KEYS, 'viewer', { project: market }), grant('token:ghost', 'viewer', { project: market })),
-    ...rows('bindings', deploy, edge, keys),
+    ...rows('grants', grant(ada, 'viewer', { project: market }), grant(bo, 'developer', { project: market }), grant(bo, 'developer', { project: lab }), grant(DEPLOY, 'viewer', { project: market }), grant(EDGE, 'viewer', { project: market }, { generation: 1 }), grant(KEYS, 'viewer', { project: market }), grant('token:ghost', 'viewer', { project: market })),
+    ...rows('bindings', deploy, edge, priorEdge, keys),
     ...rows('credentials', credential('ada-cli', ada, used), credential('bo-cli', bo, used), credential(BROWSER, bo, { ...used, kind: 'browser', identityId: github.id }), session(WORKLOAD, deploy, { jkt: await thumbprint(KEY.jwk), places: JSON.stringify([{ environmentId: apis.id }]) }),
       credential(HANDLE, ada, { kind: 'handle', scope: JSON.stringify([{ projectId: market.id, environmentId: apis.id, role: 'viewer' }]), places: JSON.stringify([{ environmentId: apis.id, personal: false }]) }), tunnelHandle),
   );

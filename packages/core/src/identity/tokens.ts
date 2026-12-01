@@ -40,7 +40,8 @@ const PREFIX: Record<TokenKind, string> = {
   'mcp-refresh': 'coffre_mcr_',
 };
 
-const TOKEN = /^coffre_(web|cli|svc|pat|use|wl|enr|mcp|mcr)_[A-Za-z0-9_-]{43}$/;
+export const COFFRE_TOKEN = new RegExp(`(?:${Object.values(PREFIX).join('|')})[A-Za-z0-9_-]{43}`);
+const TOKEN = new RegExp(`^${COFFRE_TOKEN.source}$`);
 
 export function generateToken(kind: TokenKind): string {
   return PREFIX[kind] + randomBytes(32).toString('base64url');

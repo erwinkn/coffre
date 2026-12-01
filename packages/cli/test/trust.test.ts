@@ -132,14 +132,9 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   // As the server stores it, which checks it again.
   assert.deepEqual(checkBinding({ profile: made.profile, issuer: made.issuer, claims: made.claims }).claims, { project: 'prj_42', sub: { prefix: 'org/org_7Q/project/prj_42/' } });
   // One that stops mid-segment would take prj_423 too: refused here, before anything is asked.
-  await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub=org/org_7Q/project/prj_42'] }, lookup), /--claim-prefix sub=org\/org_7Q\/project\/prj_42: .*would also take org\/org_7Q\/project\/prj_420\/…; "org\/org_7Q\/project\/prj_42\/" takes only what is under it/);
-  // An empty segment, or none at all, is no prefix the server takes, and none is suggested.
-  for (const loose of ['sub=', 'sub=/', 'sub=/org', 'sub=org//project/']) {
-    await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': [loose] }, lookup), (error: Error) => {
-      assert.match(error.message, /is whole segments, each ended by "\/", none empty/);
-      assert.doesNotMatch(error.message, /takes only what is under it/);
-      return true;
-    });
+  await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub=org/org_7Q/project/prj_42'] }, lookup), /--claim-prefix sub=.*delimiter its issuer uses/);
+  for (const loose of ['sub=', 'sub=/']) {
+    await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': [loose] }, lookup), /must contain a name/);
   }
   await assert.rejects(bindingFrom({ ...flags, claim: ['sub=x'] }, lookup), /name sub once/);
   await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub'] }, lookup), /--claim-prefix takes <name>=<value>/);
@@ -172,19 +167,15 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '0' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '2h' }, lookup), /--token-minutes takes a whole number, not 2h/);
-  // Under keys uploaded with it (--jwks-file), an hour at most.
-  await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '61' }, lookup, { uploaded: true }), /tokenMinutes is 60 at most under keys a binding carries/);
-  assert.deepEqual((await bindingFrom({ ...flags, 'token-minutes': '45' }, lookup, { uploaded: true })).policy, { repeats: true, tokenMinutes: 45 });
+  // Under keys uploaded with it (--jwks-file), the same limits.
+  await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup, { uploaded: true }), /from 1 to 1440/);
+  assert.deepEqual((await bindingFrom({ ...flags, 'token-minutes': '120' }, lookup, { uploaded: true })).policy, { repeats: true, tokenMinutes: 120 });
   await assert.rejects(bindingFrom({ ...flags, workload: undefined, 'token-minutes': '120' }, lookup), /is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest`, 'role-id': ROLE_ID, 'token-minutes': '120' }, lookup), /an aws binding takes .*, not --token-minutes/);
   const tokens = (tokenMinutes: number) => policyLines('custom', { repeats: true, tokenMinutes }).find((line) => line.startsWith('  tokens'));
   assert.equal(tokens(120), '  tokens   never spent: one signs in again, for any key, until its exp, 2 hours after its iat at most');
   assert.equal(tokens(90), '  tokens   never spent: one signs in again, for any key, until its exp, 90 minutes after its iat at most');
   assert.equal(tokens(1), '  tokens   never spent: one signs in again, for any key, until its exp, 1 minute after its iat at most');
-  // Moved onto uploaded keys (--replace-keys), a two-hour binding's tokens hold to the hour, and the line says so.
-  const uploaded = (tokenMinutes: number) => policyLines('custom', { repeats: true, tokenMinutes }, { uploaded: true }).find((line) => line.startsWith('  tokens'));
-  assert.equal(uploaded(120), '  tokens   never spent: one signs in again, for any key, until its exp, an hour after its iat at most, as its uploaded keys allow (its policy says 2 hours)');
-  assert.equal(uploaded(45), '  tokens   never spent: one signs in again, for any key, until its exp, 45 minutes after its iat at most');
 });
 
 test('the flags name one platform, and one of a branch or a tag', async () => {

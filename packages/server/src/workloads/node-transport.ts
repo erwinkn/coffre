@@ -3,12 +3,12 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { LookupFunction } from 'node:net';
 
-import { isPublicAddress } from './addresses.ts';
+import { isPublicAddress } from '@coffre/core/workloads';
 import { claimsJSON, FETCH_DEADLINE_MS, FetchRefused, MAX_BODY_BYTES, parsed, USER_AGENT, type WorkloadTransport } from './transport.ts';
 
 /**
  * The transport on Node, where a fetch could reach the server's own network.
- * Its resolver admits only public addresses (`addresses.ts`), and refuses a
+ * Its resolver admits only public addresses (`isPublicAddress`), and refuses a
  * name with any other among its answers. It runs when connecting, for every
  * address the connection may use, so a name that resolves elsewhere a
  * moment later gains nothing; TLS still checks the certificate against the

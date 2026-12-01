@@ -4,7 +4,7 @@ import type { Database } from '@coffre/db';
 
 import type { ResolvedConfig } from './config.ts';
 import type { Gates } from './gate.ts';
-import type { CoffrePlugin } from './plugins.ts';
+import type { CoffrePlugin, Routes } from './plugins.ts';
 import type { WorkloadTransport } from './workloads/transport.ts';
 
 /**
@@ -21,6 +21,7 @@ export type CoffreRuntime = {
   rotateAfterDays: ResolvedConfig['rotateAfterDays'];
   /** What is known of the database's schema, for as long as the configuration lives: the isolate's, or the process's. */
   schema: { migrated: boolean };
+  routes: Routes;
   /**
    * The key a sign-in's pending state is sealed under, in its cookie while
    * the browser is at the provider: derived from the app key, 0.14's to the
@@ -55,7 +56,7 @@ export type CoffreRuntime = {
  * What a configuration knows of its database, for as long as it lives.
  * Settled values, never a pending read (AGENTS.md, "What an isolate keeps").
  */
-const known = new WeakMap<ResolvedConfig, Pick<CoffreRuntime, 'schema' | 'signinKey' | 'access'>>();
+const known = new WeakMap<ResolvedConfig, Pick<CoffreRuntime, 'schema' | 'routes' | 'signinKey' | 'access'>>();
 
 /**
  * The app around a database: once per invocation on Workers, whose
@@ -67,7 +68,7 @@ export function createRuntime(config: ResolvedConfig, db: Database, vault: Vault
     const { auth } = config;
     // The keys come through the app's transport: the same limits as an issuer's, and on Node, public addresses only.
     const access = auth.mode === 'cloudflare' ? { verifier: new AccessIdentityVerifier(auth.access, { json: (url) => platform.transport.json(url) }), key: deriveKey(config.auditChainKey, 'access-session/v1') } : null;
-    known.set(config, (kept = { schema: { migrated: false }, signinKey: deriveKey(config.auditChainKey, 'signin-state/v1'), access }));
+    known.set(config, (kept = { schema: { migrated: false }, routes: { rows: new Map(), bindings: new Map(), reading: new Map(), downUntil: -Infinity }, signinKey: deriveKey(config.auditChainKey, 'signin-state/v1'), access }));
   }
   return { db, vault, auth: config.auth, publicUrl: config.publicUrl, rotateAfterDays: config.rotateAfterDays, transport: platform.transport, gates: platform.gates, plugins: config.plugins, ...kept };
 }

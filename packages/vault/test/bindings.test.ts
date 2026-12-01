@@ -441,7 +441,7 @@ test('malformed asks throw before anything is read', () => {
     { binding: asked({ policy: { repeats: true, keyAudience: true } }) },
     // A token lifetime where tokens are spent, past a day, or past the hour under keys the binding carries.
     { binding: asked({ policy: { tokenMinutes: 120 } }) }, { binding: asked({ policy: { repeats: true, tokenMinutes: 1441 } }) },
-    { binding: asked({ keys: { jwks: jwksOf('k1') }, policy: { repeats: true, tokenMinutes: 61 } }) },
+    { binding: asked({ keys: { jwks: jwksOf('k1') }, policy: { repeats: true, tokenMinutes: 1441 } }) },
   ];
   for (const more of wrong) assert.throws(() => OPERATIONS['token.bind']({ ...ok, ...more } as never, deciding), TypeError, JSON.stringify(more).slice(0, 80));
   assert.throws(() => OPERATIONS['token.bind']({ ...shown('root-cli'), op: 'token.bind', member: ci, keys: { issuer: 7, jwks: {} } } as never, deciding), TypeError);
