@@ -373,11 +373,14 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   if (mode === 'verify') options.push('--no-acl');
   // pg_restore connects nowhere: it only writes the SQL, which psql runs.
   const writer = pgTool('pg_restore', [...options, dump], null, { stdout: 'pipe' });
+  const { head, rest } = await restricted(writer);
   const runner = pgTool('psql', ['--no-psqlrc', '--quiet', '--set=ON_ERROR_STOP=1', '--file=-'], libpq, { stdin: 'pipe' });
   const into = runner.child.stdin!;
   // psql gone, as when the database is not empty, closes its stdin under the SQL still coming: what it said says why.
   into.on('error', () => {});
+  into.write(head);
   into.write(`BEGIN;\n${EMPTY}`);
+  into.write(rest);
   writer.child.stdout!.pipe(into, { end: false });
   let stopped = false;
   const [written, ran] = await Promise.all([
@@ -407,7 +410,7 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   }
   if (/invalid command \\restrict/.test(failed)) {
     throw new BackupError(
-      `${failed}\nThis psql is older than the pg_restore that wrote the SQL it runs: pg_restore 16.10, 17.6 and later write \\restrict, which psql before them does not know. ` +
+      `${failed}\nThis psql is older than the pg_restore that wrote the SQL it runs: pg_restore 13.22, 14.19, 15.14, 16.10, 17.6 and later write \\restrict, which psql before them does not know. ` +
         "Nothing was restored: run pg_restore and psql of one PostgreSQL release, the server's major version",
     );
   }
@@ -428,6 +431,56 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
       '`coffre migrate` once against another, empty database on this server makes the group roles, and the logins are made as in docs/restore.md. ' +
       '`coffre verify backup` checks a dump with no role at all',
   );
+}
+
+/**
+ * pg_restore's SQL up to and including its `\restrict <key>`, and what came
+ * with it, before psql starts. pg_restore 13.22, 14.19, 15.14, 16.10, 17.6
+ * and later write that line after their header's comments (CVE-2025-8714):
+ * psql then refuses every backslash command until `\unrestrict` and the
+ * same random key, which no dump knows. Earlier ones copy a dump's
+ * definitions as they are, so a tampered dump's `\! <command>` would run on
+ * this machine, as its user, the vault's keys in reach: their SQL never
+ * reaches psql.
+ */
+async function restricted(writer: { child: ChildProcess; done: Promise<Outcome> }): Promise<{ head: Buffer; rest: Buffer }> {
+  const out = writer.child.stdout!;
+  const read = await new Promise<{ head: Buffer; rest: Buffer } | null>((resolve, reject) => {
+    let sql = Buffer.alloc(0);
+    const settle = (value: { head: Buffer; rest: Buffer } | null) => {
+      out.off('data', more).off('end', none).off('close', none).off('error', reject);
+      out.pause();
+      resolve(value);
+    };
+    const more = (chunk: Buffer) => {
+      sql = Buffer.concat([sql, chunk]);
+      const end = restrictEnd(sql);
+      if (end === null || (end === undefined && sql.length > 64 * 1024)) settle(null);
+      else if (end !== undefined) settle({ head: sql.subarray(0, end), rest: sql.subarray(end) });
+    };
+    const none = () => settle(null);
+    out.on('data', more).once('end', none).once('close', none).once('error', reject);
+  });
+  if (read !== null) return read;
+  // Its output unread would hold its close, which `done` waits on.
+  out.destroy();
+  stopTool(writer.child);
+  const outcome = await writer.done;
+  if (!ok(outcome) && outcome.signal !== 'SIGKILL') throw new BackupError(`${failure('pg_restore', outcome)}\nNothing was restored`);
+  throw new BackupError(
+    'this pg_restore writes no \\restrict, which keeps psql from running commands a tampered dump would hold, so nothing was restored: ' +
+      "run PostgreSQL's client tools 13.22, 14.19, 15.14, 16.10, 17.6 or later, pg_restore and psql of one release",
+  );
+}
+
+/** Where the first line of `sql` that is no comment ends, if it is `\restrict <key>`; null if another; undefined before one. */
+function restrictEnd(sql: Buffer): number | null | undefined {
+  for (let start = 0, end = sql.indexOf(10); end !== -1; start = end + 1, end = sql.indexOf(10, start)) {
+    const line = sql.subarray(start, end).toString('utf8');
+    if (line === '' || line.startsWith('--')) continue;
+    return /^\\restrict [A-Za-z0-9]+$/.test(line) ? end + 1 : null;
+  }
+  return undefined;
 }
 
 /**

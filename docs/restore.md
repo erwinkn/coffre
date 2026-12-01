@@ -178,16 +178,22 @@ restoring; `coffre migrate` reasserts the database privileges afterwards.
 This is what the drill runs.
 
 Use PostgreSQL's `pg_dump` of the server's major version or newer, and
-`pg_restore` and `psql` of the server's own, both from one release: a
-newer `pg_restore` writes settings an older server lacks, and `pg_restore`
-16.10, 17.6 and later write `\restrict`, which an earlier `psql` does not
-know. Either way the restore stops at once, restoring nothing, and says
-which. The tools check the server's certificate against the same CAs as
+`pg_restore` and `psql` of the server's own, both from one release, and
+that release 13.22, 14.19, 15.14, 16.10, 17.6 or later: a newer
+`pg_restore` writes settings an older server lacks, and from those
+releases on `pg_restore` writes `\restrict` first, which an earlier `psql`
+does not know. Either way the restore stops at once, restoring nothing,
+and says which. A `pg_restore` that writes no `\restrict` is refused
+before `psql` starts: without it, `psql` runs any backslash command a
+tampered dump's definitions hold, `\!` a shell command among them, on
+the machine that holds the vault's keys (CVE-2025-8714). The tools check the server's certificate against the same CAs as
 coffre's own connections: the URL's `sslrootcert` file, or else the ones
 Node trusts for it, which the CLI hands them in a file of its own. They
-read nothing of the user's `~/.postgresql` or `~/.pgpass`: with
-`sslmode=require` they check nothing, as coffre's own connections do,
-whatever `root.crt` is there, a client certificate is the URL's `sslcert`,
+read nothing of the user's `~/.postgresql` or `~/.pgpass`: they check
+the certificate in the modes coffre's own connections do, so
+`sslmode=require` verifies the chain and the host, and only
+`sslmode=no-verify`, or `uselibpqcompat=true&sslmode=require` without an
+`sslrootcert`, checks nothing, whatever `root.crt` is there, a client certificate is the URL's `sslcert`,
 or none, and a password the URL's. A revocation list is the URL's
 `sslcrl`, a file of PEM CRLs, which coffre's own connections check too and
 the CLI hands the tools as it read it; a list in it that cannot be read is
