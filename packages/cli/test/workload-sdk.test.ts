@@ -452,6 +452,8 @@ test('with several environments, URLs name the one chosen, and read takes a key 
 });
 
 test("read keeps the reasons coffre names, a proof's clock or a vault still adopting, and never their words", async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary_cut_5b1a';
   // The plan's gate refuses the proof for its iat, as coffre's sessions do (`ProofReason`): the reason is the fix, a clock.
   const { session } = await signedIn(t, { planStatus: () => 401, plan: { error: 'unauthenticated', reason: 'iat', message: `the proof's iat is off, says ${CUT}` } });
@@ -464,7 +466,7 @@ test("read keeps the reasons coffre names, a proof's clock or a vault still adop
   // A sign-in while the vault has not taken the database over: 503 `adopting`, which says to wait, kept.
   const adopting = { status: 503, body: { error: 'adopting', reason: 'adopting', message: `not yet, says ${CUT}` } };
   const { session: early } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : adopting) });
-  await sleep(600);
+  t.mock.timers.tick(600);
   await assert.rejects(early.read('TWILIO_SID'), (error) => {
     assert.ok(error instanceof CoffreError);
     assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'adopting', 'adopting', 'api-prod could not sign in to read in market/prod (adopting): status 503']);
@@ -473,11 +475,13 @@ test("read keeps the reasons coffre names, a proof's clock or a vault still adop
 });
 
 test("read's refusal of a sign-in it could not renew is in its own words: its status and coffre's codes, never the exchange's message", async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary_cut_8e3f';
   const refused = { status: 403, body: { error: 'forbidden', reason: 'frozen', message: `frozen, says ${CUT}` } };
   // The session's expiry is near at once, so the read proves it again first, and that exchange is refused.
   const { session } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
-  await sleep(600);
+  t.mock.timers.tick(600);
   await assert.rejects(session.read('TWILIO_SID'), (error) => {
     assert.ok(error instanceof CoffreError);
     assert.deepEqual([error.status, error.code, error.reason, error.message], [403, 'forbidden', 'frozen', 'api-prod could not sign in to read in market/prod (frozen): status 403']);
@@ -486,7 +490,7 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
   // An issuer out of reach, as coffre's sign-in says it: its reason kept, which no binding's failure shares.
   const outage = { status: 503, body: { error: 'unavailable', reason: 'issuer_unavailable', message: `keys out of reach, says ${CUT}` } };
   const { session: out } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : outage) });
-  await sleep(600);
+  t.mock.timers.tick(600);
   await assert.rejects(out.read('TWILIO_SID'), (error) => {
     assert.ok(error instanceof CoffreError);
     assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'unavailable', 'issuer_unavailable', 'api-prod could not sign in to read in market/prod (issuer_unavailable): status 503']);
@@ -494,23 +498,25 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
   });
   refused.body = { error: CUT, reason: CUT, message: CUT };
   const { session: other } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
-  await sleep(600);
+  t.mock.timers.tick(600);
   await assert.rejects(other.read('TWILIO_SID'), (error) => error instanceof CoffreError && error.code === 'refused' && error.reason === undefined && !error.message.includes(CUT));
   // A 200 with no session is no refusal, whose status an app could take for a success: no plan, in read's words.
   refused.status = 200;
   refused.body = { error: 'forbidden', reason: 'frozen', message: CUT };
   const { session: third } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
-  await sleep(600);
+  t.mock.timers.tick(600);
   await assert.rejects(third.read('TWILIO_SID'), (error) => !(error instanceof CoffreError) && (error as Error).message === 'coffre answered no plan for market/prod');
 });
 
 test('a session keeps the places coffre names that are paths: a string that is none, at sign-in or again, is no place, nor in any error', async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary place 51ab';
   const plan = { environment: 'market/prod', values: { TWILIO_SID: 'AC_1' }, credentials: [], tunnels: {} };
   const { coffre, session } = await signedIn(t, { lifetimeMs: 5_500, places: ['market/prod', CUT], plan: () => plan });
   assert.deepEqual(session.places, ['market/prod']);
   // Near its expiry at once: the read proves it again, with the same places.
-  await sleep(600);
+  t.mock.timers.tick(600);
   assert.equal(await session.read('TWILIO_SID'), 'AC_1');
   assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 2, coffre.log.join('\n'));
   assert.deepEqual(session.places, ['market/prod']);
