@@ -166,7 +166,8 @@ not called `last_used_at` because the row codec leaves that name out of the
 MAC (`LAST_SEEN`, `packages/vault/src/rows.ts`). Rows are never deleted: the
 vault's login gets `SELECT, INSERT, UPDATE`, so a log entry can always name
 a passkey and the Passkeys tab can say "Ada reset your passkeys on 31 Oct".
-A member removed and added back starts with none: their generation moved on.
+A member removed and added back starts with none: their generation moved on,
+and the write that moves it clears `principals.passkeys`.
 One index, on (principal, generation) where `removed_at IS NULL`.
 
 Left out: a user handle (coffre always knows whose passkey it asks for), the
@@ -177,7 +178,7 @@ AAGUID and backup flags (display only).
 
 | Column | What | Written by |
 |---|---|---|
-| `principals.passkeys` | 1 to 10, null for none: live passkeys in this generation | every change that adds or removes one |
+| `principals.passkeys` | 1 to 10, null for none: live passkeys in this generation | every change that adds or removes one; set to null by the write that moves `generation` on (a member's removal), which keeps `epoch` |
 | `principals.epoch` | null for 0; only grows | a first passkey, a removal, a reset: each adds one |
 | `credentials.confirmed_at` | on a browser session only: when the challenge of the touch that confirmed it was drawn | `signin` with a touch, `passkey.confirm`, `passkey.remove` |
 | `credentials.epoch` | on a browser session, CLI session or personal token: the person's epoch when issued | every operation that issues one |
@@ -354,8 +355,10 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
 1. `/login` → GitHub → `GET /auth/callback/github`. The app asks `signin`
    as today. The vault resolves Ada, reads her count (2), and refuses
    `touch_required`, writing nothing. The refusal carries what it resolved,
-   `standing: { principal, generation, epoch }`, a typed field the engine
-   keeps through to the app.
+   `standing: { principal, generation, epoch, replacing }`, a typed field
+   the engine keeps through to the app. `replacing` says whether the session
+   the browser showed is a live browser session; a cookie whose session
+   ended elsewhere is `false`, as is no cookie.
 2. The app sets the passkey cookie, sealed with its sign-in key for five
    minutes: the GitHub account, where to land, the session the browser
    showed (if any), and a challenge whose act binds the account and that
@@ -367,7 +370,11 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    origin, opens the cookie and clears it whatever comes next, and requires
    the browser's session to be the one the cookie recorded (or still none);
    otherwise `signin_changed`. It asks `signin` again with `passkey: {
-   touch }` and `replaces` that session. The vault decides from the start,
+   touch }` and `replaces` that session. The touch's `challenge` is the
+   cookie's, never the request's, so the vault requires the answer to be for
+   this round trip's challenge: two pending sign-ins of Ada's, in two
+   browsers, have the same act, and an answer to one does nothing for the
+   other. The vault decides from the start,
    verifies the touch, and in one write issues Ada's session (confirmed at
    the challenge's drawing time, at her epoch), ends the replaced one,
    stamps the YubiKey's `last_touched_at` and spends the challenge.
@@ -378,9 +385,10 @@ What this guarantees:
   was removed and readmitted, or her passkeys were reset, between steps 1
   and 4, the act's digest differs and the vault refuses `signin_changed`.
   The page says to sign in again.
-- **It never overwrites another tab's session.** With a session to replace,
-  the vault requires it, at the checked write, to be a live browser session
-  of the browser's: not ended, not expired. Say a second tab signs Ada in
+- **It never overwrites another tab's session.** If the session the browser
+  showed was live at step 1 (`replacing`, bound into the act), the vault
+  requires it, at the checked write, to be live still: not ended, not
+  expired. Say a second tab signs Ada in
   as Cy while the prompt is open, ending the session step 1 saw. Either the
   app sees the new cookie and refuses, or, if the two race inside the
   vault, the lock makes step 4 reread the replaced session, find it ended,
@@ -389,7 +397,10 @@ What this guarantees:
   session to replace, there is nothing to compare: the later sign-in's
   cookie wins, as two sign-ins in two tabs do today, and every page
   rendered for the other person refuses its next change (`caller_changed`,
-  [below](#a-fresh-touch)).
+  [below](#a-fresh-touch)). A cookie whose session was already over at step
+  1, say one Ada ended from her phone, is pinned (the browser must still
+  show it) but not required live: it is ended already, and her sign-in goes
+  through.
 - **Nothing is written until the touch.** Someone who passed GitHub and not
   the passkey leaves no row, the configured-Owner row included.
 - **Once.** The challenge is spent at step 4 and the cookie cleared, so one
@@ -567,11 +578,11 @@ working under `required`.
 | `access.grant` that only removes from an active member | never | removing access must be quick |
 | `policy.change`, `settings.change` | always | what every role holder may do; where service accounts may be set up |
 | `token.create` for a service, `token.bind` | always | a service's credential; what CI or a workload signs in with |
-| `device.decide` approving | holder | a 30-day CLI session |
+| `device.decide` approving | a browser session, then holder | a 30-day CLI session: a CLI session approving another would renew itself without the browser; denying is never |
 | `account.link` | touch, else add | another account that signs in as you |
 | `passkey.add`, `passkey.remove` of one's own | touch | another factor; everything else signed out |
 | `passkey.remove`, a reset | always | someone else's factor |
-| `environment.unprotect`, `workload.unfreeze`, `upstream.thaw`, `project.delete`, `environment.delete`, a `secret.write` loosening a sensitive key | always, if Erwin agrees ([question 4](#open-questions-for-erwin)) | each widens reads or cannot be undone |
+| `environment.unprotect`, `workload.unfreeze`, `upstream.thaw`, `project.restore`, `environment.restore`, `project.delete`, `environment.delete`, a `secret.write` loosening a sensitive key | always, if Erwin agrees ([question 4](#open-questions-for-erwin)) | each widens reads or cannot be undone |
 | `token.create`, a personal token from a browser session | holder, if Erwin agrees | it outlives the browser session |
 | everything else: revoking, freezing, every use | never | an incident must be quick |
 
@@ -610,7 +621,10 @@ adds two rules, from values it already reads:
 
 So it reads nothing more, on any request, `/use` included. A handle stands
 on the session or token it was made on, so these rules on its maker decide
-it. A refused credential is `unauthenticated`, as any credential that does
+it. A handle an earlier release made names no maker and stands on its own
+row (`callerOf`); it is held to these rules as a browser session at epoch 0
+that no touch confirmed. So it stands under `off` and, for someone with no
+passkey, under `optional`, until the person's epoch first moves. A refused credential is `unauthenticated`, as any credential that does
 not stand: the browser goes to sign in, which asks the touch.
 
 What each rule ends:
@@ -655,7 +669,7 @@ export type NewPasskey = { origin: string; challenge: string; credential: string
 
 type Signin = { op: 'signin'; account; session; replaces; passkey: { touch: Touch } | { add: NewPasskey } | null; addPasskey?: true };
 // `touch_required` and `passkey_needed` carry `standing`; the engine keeps it through `refuse` and `refused` (change.ts).
-type Standing = { principal: string; generation: number | null; epoch: number };
+type Standing = { principal: string; generation: number | null; epoch: number; replacing: boolean };
 type PasskeyConfirm = { op: 'passkey.confirm'; touch: Touch; session: NewCredential };
 type PasskeyAdd = { op: 'passkey.add'; touch: Touch; passkey: NewPasskey };
 type PasskeyRename = { op: 'passkey.rename'; passkey: string; name: string };
@@ -763,9 +777,15 @@ UI's `TEMPLATES` in the pull request that adds it.
   row of `FRESH`, refused then let through, and refused for a CLI session
   and a personal token; a service with `grant.manage` let through under
   `required`; the count held to the rows (`tampered`); the second step
-  after a reset or readmission (`signin_changed`); **the second step whose
-  replaced session another sign-in ended between the read and the write,
-  `signin_changed` with no session issued**; `confirmed_at` equal to the
+  after a reset or readmission (`signin_changed`); the second step whose
+  replaced session, live at step 1, another sign-in ended between the read
+  and the write, `signin_changed` with no session issued; a sign-in whose
+  cookie's session was ended from another browser before step 1, issued;
+  answers swapped between two pending sign-ins of the same person, both
+  refused; a member with passkeys removed and readmitted, asked to add one,
+  not to touch one; a `device.decide` approval from a CLI session refused
+  under `optional` and `required`, its denial let through; a maker-less
+  handle on `/use` refused after a first passkey and under `required`; `confirmed_at` equal to the
   challenge's drawing time; `expect` held on a first try and a retry; a
   removal racing an issue; a code approved before a reset and redeemed
   after, `denied`; `standing` read through the public `vault.change`.
@@ -832,7 +852,8 @@ no lock, but they add conditions an issue must see again under the lock.
   that is not the row at its commit; no credential at an old epoch stands;
   no approval from an old epoch is collected; no second step completes
   across a reset, a readmission or the end of the session it replaces;
-  under `required`, no unconfirmed browser session stands.
+  under `required`, no unconfirmed browser session stands; a second step
+  whose predecessor was over at its first step completes.
 - **It must fail**, each with one protection off: an issue that does not
   compare the person's row; a collection that ignores the approval's
   epoch; an epoch a reset sets back; a second step not bound to its first;
@@ -913,7 +934,8 @@ PRs 2 and 3 carry the security and want their own review rounds.
    a way for a stolen cookie to enroll a passkey) and approving a terminal.
    0.15 also guarded unprotecting an environment, lifting a freeze,
    deleting a project or an environment, loosening a sensitive key, and a
-   personal token made in the browser. *Recommendation: guard them all; it
+   personal token made in the browser; restoring an archived project or
+   environment reopens its values to existing grants the same way. *Recommendation: guard them all; it
    costs a touch at most every five minutes, and from the CLI it means
    using the web app for them.*
 5. **No WebAuthn library.** About 150 lines of coffre's own over
