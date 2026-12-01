@@ -9,6 +9,8 @@ import type { CoffreRuntime } from './runtime.ts';
 import { dpopToken } from './sessions.ts';
 import { describeUserAgent } from './signin.ts';
 
+const reportedPasskeys = new WeakSet<object>();
+
 /**
  * Signing in behind Cloudflare Access. Access authenticates a person before any request
  * reaches coffre, and sends its signed assertion with each one. The vault
@@ -143,6 +145,13 @@ export async function admit(request: Request, runtime: CoffreRuntime, sourceIp: 
     const code = signedIn.refused;
     // Removed, or never added: either way not a member, which their pages say.
     if (code === 'not_registered' || code === 'deactivated') return admission(null, 'you are signed in to Cloudflare Access, but not a member of this coffre', session === null ? [] : [...CLEARED], principal.email);
+    if (code === 'touch_required' || code === 'passkey_needed') {
+      if (!reportedPasskeys.has(auth)) {
+        reportedPasskeys.add(auth);
+        console.error('Cloudflare Access sign-in requires the vault passkey policy to be off');
+      }
+      throw new ApiError('internal_error', 'Cloudflare Access is incompatible with the vault passkey policy');
+    }
     if (code === 'account_mismatch') {
       return admission(null, 'your Cloudflare Access account is not the one your membership is bound to: ask an admin to remove you and add you again', session === null ? [] : [...CLEARED]);
     }
@@ -164,6 +173,7 @@ export function unregisteredMe(email: string): Me {
   const none = { only: [] };
   return {
     principal: { type: 'user', id: email },
+    passkeys: null,
     registered: false,
     tampered: false,
     instanceRole: 'member',

@@ -28,6 +28,7 @@ export type CoffreRuntime = {
    * byte, so a sign-in started before an upgrade finishes after it.
    */
   signinKey: Buffer;
+  challengeKey: Buffer;
   /**
    * Behind Cloudflare Access: the verifier of its assertions, which keeps
    * the team's keys it fetched, and the key the cookie that ties a session
@@ -56,7 +57,7 @@ export type CoffreRuntime = {
  * What a configuration knows of its database, for as long as it lives.
  * Settled values, never a pending read (AGENTS.md, "What an isolate keeps").
  */
-const known = new WeakMap<ResolvedConfig, Pick<CoffreRuntime, 'schema' | 'routes' | 'signinKey' | 'access'>>();
+const known = new WeakMap<ResolvedConfig, Pick<CoffreRuntime, 'schema' | 'routes' | 'signinKey' | 'challengeKey' | 'access'>>();
 
 /**
  * The app around a database: once per invocation on Workers, whose
@@ -68,7 +69,7 @@ export function createRuntime(config: ResolvedConfig, db: Database, vault: Vault
     const { auth } = config;
     // The keys come through the app's transport: the same limits as an issuer's, and on Node, public addresses only.
     const access = auth.mode === 'cloudflare' ? { verifier: new AccessIdentityVerifier(auth.access, { json: (url) => platform.transport.json(url) }), key: deriveKey(config.auditChainKey, 'access-session/v1') } : null;
-    known.set(config, (kept = { schema: { migrated: false }, routes: { rows: new Map(), bindings: new Map(), reading: new Map(), downUntil: -Infinity }, signinKey: deriveKey(config.auditChainKey, 'signin-state/v1'), access }));
+    known.set(config, (kept = { schema: { migrated: false }, routes: { rows: new Map(), bindings: new Map(), reading: new Map(), downUntil: -Infinity }, challengeKey: deriveKey(config.auditChainKey, 'passkey-challenge/v1'), signinKey: deriveKey(config.auditChainKey, 'signin-state/v1'), access }));
   }
   return { db, vault, auth: config.auth, publicUrl: config.publicUrl, rotateAfterDays: config.rotateAfterDays, transport: platform.transport, gates: platform.gates, plugins: config.plugins, ...kept };
 }

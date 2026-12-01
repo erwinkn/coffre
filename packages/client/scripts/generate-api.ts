@@ -29,6 +29,7 @@ const NAMED = {
   ApprovalView: 'mcp/approvals.ts',
   AuditEntryView: 'api/audit.ts',
   AuthInfo: 'signin.ts',
+  PendingPasskeyInfo: 'signin.ts',
   AuthorizationView: 'mcp/oauth.ts',
   BindingPlan: 'api/routes/bindings.ts',
   BindingView: 'api/routes/bindings.ts',

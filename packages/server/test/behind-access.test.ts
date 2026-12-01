@@ -110,6 +110,19 @@ const who = async (response: Response) => {
   return status === 200 ? answer.principal!.id : `${status} ${answer.error}`;
 };
 
+test('a vault requiring a passkey behind Access reports the configuration error once', async t => {
+  const logged = t.mock.method(console, 'error', () => {});
+  const ada1 = await assertion('ada@acme.example');
+  let reason = 'passkey_needed';
+  t.mock.method(app.vault, 'change', async () => ({ refused: reason }));
+  for (reason of ['passkey_needed', 'touch_required']) {
+    const response = await browser('/api/me', ada1);
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).error, 'internal_error');
+  }
+  assert.equal(logged.mock.callCount(), 1);
+});
+
 test("a browser's first request through Access signs its person in: one `signin`, both cookies set; the next asks nothing more", async () => {
   const ada1 = await assertion('ada@acme.example');
   const [first, calls] = await cost(async () => browser('/api/me', ada1));

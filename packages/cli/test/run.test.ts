@@ -41,6 +41,7 @@ type Environment = {
   values: Record<string, string>;
   listed?: Listed[];
   refused?: number;
+  reason?: string;
   /** The reasons its reads answer 409 `conflict` with, one apiece, before it reads as asked. */
   conflicts?: string[];
   /** Its lists' and reads' 503 answers, one apiece, before any other: `unavailable` with its reason or none, or a whole body (`{ error: 'migrating' }`, or `'<html>'`, as Cloudflare's page). */
@@ -72,7 +73,7 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
     requests.push(`${missing !== null ? 'missing' : listing === null ? 'reveal' : 'list'} ${path}${asked.keys === undefined ? '' : `: ${asked.keys.join(' ')}`}`);
     const environment = path === undefined ? undefined : environments[path.split('/').slice(0, 2).join('/')];
     if (environment === undefined) return send(404, { error: 'not_found', message: 'unknown project or environment' });
-    if (environment.refused !== undefined) return send(environment.refused, { error: 'forbidden', message: 'you do not have permission to do that' });
+    if (environment.refused !== undefined) return send(environment.refused, { error: 'forbidden', reason: environment.reason, message: 'you do not have permission to do that' });
     if (environment.dropped) {
       environment.dropped -= 1;
       return req.socket.resetAndDestroy();
@@ -111,6 +112,7 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
   };
 
   return {
+    origin: `http://127.0.0.1:${address.port}`,
     requests,
     environment,
     /** `extra` is set over the caller's environment; a key given as undefined is unset in it. `timeout`, after which the CLI is stopped. */
@@ -214,6 +216,15 @@ test('archived keys and keys without a value clash with nothing, as run reads ne
   const run = await coffre.coffre(['run', 'deploy/prod', 'auth/prod', '--', ...printing('TOKEN', 'OLD', 'EMPTY')]);
   assert.equal(run.code, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { TOKEN: 'deploy', OLD: 'auth', EMPTY: 'auth' });
+});
+
+test('a change requiring a passkey directs the CLI user to the instance', async t => {
+  for (const reason of ['fresh_check_required', 'add_passkey']) {
+    const coffre = await instance(t, { 'auth/prod': { values: {}, refused: 403, reason } });
+    const result = await coffre.coffre(['get', 'auth/prod/KEY']);
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.includes('Make it in the web app: ' + coffre.origin), result.stderr);
+  }
 });
 
 test('an environment refused, unknown or holding a reference that cannot be read stops run before any value is read', async (t) => {

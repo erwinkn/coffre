@@ -62,7 +62,7 @@ const PATHS: Record<string, { method: 'GET' | 'POST'; handler: Handler; browserF
 };
 
 /** What answers with no session, behind Access too: health, and how this instance signs people in, which tells whether Access sent an assertion. */
-const UNCHECKED = new Set(['/livez', '/readyz', '/api/auth']);
+const UNCHECKED = new Set(['/livez', '/readyz', '/api/auth', '/api/auth/passkey']);
 
 /** Behind Access, whether a request to this path is checked against its assertion first (`admit`). */
 export function checked(runtime: CoffreRuntime, pathname: string): boolean {

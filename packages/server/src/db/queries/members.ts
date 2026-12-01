@@ -28,6 +28,7 @@ export type MemberRow = {
   /** The slug of each project the scope's text names, by id: the scope is parsed by the route, which reads only those it names. */
   scopeSlugs: Record<string, string>;
   statusChangedAt: string;
+  passkeyCount: number;
   statusChangedBy: string;
   grants: GrantRow[];
   /** A grant path resolved in the same snapshot as the grants, or null when no project matches. */
@@ -68,6 +69,7 @@ type Raw = {
   role_protected: string[] | null;
   scope_slugs: Record<string, string> | null;
   status_changed_at: Date | string;
+  passkeys: number | null;
   status_changed_by: string;
   to_rotate: number | string | null;
   account: RawGrant[] | null;
@@ -133,7 +135,7 @@ export async function members(
   const rows = await rowsOf<Raw>(
     db,
     sql`
-      SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by,
+      SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by, m.passkeys,
         cardinality(ir.permissions) > 0 AS role_holds, ir.name AS role_name, ir.permissions AS role_permissions, ir.protected AS role_protected, scoped.slugs AS scope_slugs, held.grants,
         ${query.removed ? sql`CASE WHEN m.status = 'removed' THEN coalesce(rotating.keys, 0) END` : sql`NULL`} AS to_rotate,
         ${account} AS account, ${setting} AS setting, ${queried} AS queried_place
@@ -179,6 +181,7 @@ export async function members(
     roleDefinition: row.role_name === null ? null : { name: row.role_name, permissions: row.role_permissions ?? [], protected: row.role_protected ?? [] },
     scopeSlugs: row.scope_slugs ?? {},
     statusChangedAt: iso(row.status_changed_at),
+    passkeyCount: row.passkeys ?? 0,
     statusChangedBy: row.status_changed_by,
     toRotate: row.to_rotate === null ? null : Number(row.to_rotate),
     account: row.account === null ? null : row.account.map(grantRow),
@@ -355,7 +358,7 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
   const at = now.toISOString();
   const [row] = await rowsOf<{
     id: string; status: 'active' | 'removed'; role: string; scope: string | null; scope_slugs: Record<string, string> | null;
-    status_changed_at: Date | string; status_changed_by: string;
+    status_changed_at: Date | string; passkeys: number | null; status_changed_by: string;
     grants: number | string; sessions: number | string; tokens: number | string; apps: number | string; identities: number | string;
     keys: (SeenKey & { principal: string })[] | null;
     personal: { project: string; of: string; slug: string }[] | null;
@@ -368,7 +371,7 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
   }>(
     db,
     sql`
-      SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by, scoped.slugs AS scope_slugs,
+      SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by, m.passkeys, scoped.slugs AS scope_slugs,
         (SELECT count(*) FROM grants g
           LEFT JOIN environments e ON e.id = g.environment_id
           JOIN projects gp ON gp.id = COALESCE(g.project_id, e.project_id)
@@ -463,6 +466,7 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
     scope: row.scope,
     scopeSlugs: row.scope_slugs ?? {},
     statusChangedAt: iso(row.status_changed_at),
+    passkeyCount: row.passkeys ?? 0,
     statusChangedBy: row.status_changed_by,
     live: { grants: Number(row.grants), sessions: Number(row.sessions), tokens: Number(row.tokens), identities: Number(row.identities), apps: Number(row.apps) },
     keys: (row.keys ?? []).map(({ principal: _, ...key }) => ({ ...key, at: key.at === null ? null : iso(key.at) })),

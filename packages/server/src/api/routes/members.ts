@@ -67,6 +67,7 @@ export type MemberGrant = {
 };
 
 export type Member = {
+  passkeyCount?: number;
   member: string;
   principalType: 'user' | 'service';
   principalId: string;
@@ -166,6 +167,7 @@ export type WaysIn = { grants: number; sessions: number; tokens: number; identit
 
 /** Someone's report, for offboarding them (`GET /members/:member`). */
 export type OffboardingReport = {
+  passkeyCount?: number;
   principalType: 'user' | 'service';
   principalId: string;
   status: MemberStatus;
@@ -460,6 +462,7 @@ export const memberRoutes = {
         const reachesByRole = managesPath && row.roleHolds && roleOf(row) !== 'member' && asked.some((place) => inScope(scope, place));
         if (!everyone && visible.length === 0 && !reachesByRole && !(managed && path === undefined)) continue;
         listed.push({
+          ...(typeOf(row.id) === 'user' ? { passkeyCount: row.passkeyCount } : {}),
           member: row.id,
           principalType: typeOf(row.id),
           principalId: idOf(row.id),
@@ -651,6 +654,7 @@ function reportView(principal: string, row: ReportRow): OffboardingReport {
     declared: false,
     removedAt: removed ? row.statusChangedAt : null,
     removedBy: removed ? idOf(row.statusChangedBy) : null,
+    ...(typeOf(principal) === 'user' ? { passkeyCount: row.passkeyCount } : {}),
     live: row.live,
     exposed,
     rotated: row.keys.length - exposed.length,

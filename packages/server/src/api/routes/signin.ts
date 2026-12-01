@@ -14,7 +14,7 @@ import { signsIn } from './tokens.ts';
 const onOwnSession = (who: Called) => who.principal.startsWith('user:') && who.holds.credentialScope == null;
 
 /** Only a person, on a session of theirs, lists their sessions and accounts: a personal token reached neither in 0.14.7, nor a workload. */
-async function ownSession(ctx: ApiContext): Promise<Called> {
+export async function ownSession(ctx: ApiContext): Promise<Called> {
   signsIn(ctx);
   const who = await ctx.caller();
   if (!onOwnSession(who)) throw forbidden('only a person, signed in as themselves, lists their sessions and accounts');
@@ -35,7 +35,7 @@ export const signinRoutes = {
   ...route('GET /sessions', {
     run: async (ctx): Promise<{ sessions: SessionRow[]; more: boolean }> => {
       const who = await ownSession(ctx);
-      const { sessions, more } = await liveSessions(ctx.db, who.principal, new Date());
+      const { sessions, more } = await liveSessions(ctx.db, who.principal, new Date(), who.passkeys?.policy ?? 'off');
       return { sessions: sessions.map((session) => ({ ...session, current: session.id === who.credential.id })), more };
     },
   }),
