@@ -46,6 +46,33 @@
   one with a `--claim-prefix`, as Capy's, fails its sign-ins as a fault
   (0.16.11's notes).
 
+- **The sidecar answers the values its session reads.** `coffre serve`
+  answers `GET /read/<project>/<env>/<KEY>`, and `/read/<KEY>` in
+  `--place` or its one environment, with the value as the body and
+  `Cache-Control: no-store`: what the SDK's `read` returns, a plain value
+  or one the binding lists in `reads`, and for any other key a 403
+  `use_only` with no value. An app in any language can then keep its
+  database password or encryption key in memory, read at boot, rather than
+  in its environment, where every child process inherits it. The listener
+  stays its only gate, since `GET /use/_place/<project>/<env>` through it
+  answers the same values (docs/workloads.md, "Values in memory").
+  `read`'s refusals keep coffre's status and the codes its API names, in
+  words of their own, a failed renewal's included, and an answer that is
+  no plan for the place asked about, a redirect's included, is an error,
+  never a value or `use_only`, nor a status below 400. A session that
+  waits for a person to approve it says so in words of its own, without
+  the answer's link.
+  `Workload.read` takes `<project>/<environment>/KEY` as `write` does.
+
+- **A place has a path no credential takes.** `/use/_place/<project>/<env>`
+  answers what `/use/<project>/<env>` does, the plan (`GET`) and `sign`,
+  `verify`, `encrypt`, `decrypt` and `presign` (`POST`), even where a credential shares
+  the project's name, which answers `/use/<project>/<env>` with its
+  upstream's `/<env>`: no credential's name, nor a project's, starts with
+  `_`. The SDK's `read` and computations and a key-bound `coffre run`'s
+  plan ask there, so they need a coffre of this release;
+  `/use/<project>/<env>` answers as before.
+
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's
   `{role, until}`: `null`, made only where the member holds nothing, or

@@ -234,15 +234,23 @@ function target(): Target {
  * Access's answer, to whichever request got it, ends the command with what
  * 0.16.0 does there (`accessAnswered`, `browsersOnly`): one place, so no
  * command needs a check of its own. Not for a request the credential proxy
- * relays (`relayed`), whose answer is another service's.
+ * relays (`relayed`), whose answer is another service's. Nor, once
+ * `serving` says so, for a sidecar's: Access in front of coffre after it
+ * signed in fails the request it answered, which the sidecar says once,
+ * and not every other its listeners carry.
  */
-function fetching(instance?: string): typeof fetch {
+function fetching(instance?: string, serving?: () => boolean): typeof fetch {
   const sent = sessionFlags.verbose ? timed(fetch, stderr, instance) : fetch;
+  let warned = false;
   return async (input, init) => {
     const asked = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
     const response = await sent(input, { ...init, redirect: 'manual' });
     const url = new URL(input instanceof Request ? input.url : input);
-    if (!relayed(url) && (await accessAnswered(response))) fail(browsersOnly(url.origin));
+    if (!relayed(url) && (await accessAnswered(response))) {
+      if (serving?.() !== true) fail(browsersOnly(url.origin));
+      if (!warned) stderr(browsersOnly(url.origin));
+      warned = true;
+    }
     if (asked === 'error' && response.status >= 300 && response.status < 400) throw new TypeError(`fetch failed: ${url.href} redirects, and redirect is "error"`);
     return response;
   };
@@ -252,12 +260,13 @@ function fetching(instance?: string): typeof fetch {
  * Whether `url` is one the credential proxy relays to another service, a
  * credential's path under it: `/use/<project>/<env>/<name>/…`, or the stable
  * `/use/<name>/<a>/…`, three segments or more. Not `/use`, nor the plan,
- * `/use/<project>/<env>`, which are coffre's own. A stable URL's one-segment
- * path, `/use/<name>/<a>`, reads as coffre's: an Access login page that
- * service answers there ends the command as coffre's would.
+ * `/use/<project>/<env>` or `/use/_place/<project>/<env>`, which are coffre's
+ * own. A stable URL's one-segment path, `/use/<name>/<a>`, reads as coffre's:
+ * an Access login page that service answers there ends the command as
+ * coffre's would.
  */
 function relayed(url: URL): boolean {
-  return /^\/use\/[^/]+\/[^/]+\/./.test(url.pathname);
+  return !url.pathname.startsWith('/use/_place/') && /^\/use\/[^/]+\/[^/]+\/./.test(url.pathname);
 }
 
 /** A request to the instance. */

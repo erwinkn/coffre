@@ -10,6 +10,9 @@
 //   OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai
 //   DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 //
+// and the values the app keeps in memory, read at boot: `GET
+// http://127.0.0.1:7300/read/market/prod/ROOT_ENCRYPTION_KEY`.
+//
 // Anything that can reach the listener uses the session, as anything in a
 // process can use the SDK's key: its boundary is the pod's network
 // namespace, or, on a shared machine, a Unix socket only its owner opens.
@@ -24,14 +27,15 @@ import { addressOf, forwarder, proofOf, PROOFS } from './workload.ts';
 /**
  * `coffre serve --url <url> --service <name> --proof <proof> [--place <project>/<env>] [--listen <address>] [--tunnel <name>=<address>]…`;
  * `url`, the session flag's, if given before the command; `fetching`, the
- * fetch for the instance at an origin, timed under `--verbose`;
+ * fetch for the instance at an origin, timed under `--verbose`, which ends
+ * the process on Cloudflare Access's answer until `serving` says it serves;
  * `refuseKnown`, what stops it before the proof is read, behind Cloudflare
  * Access as a session saved here knows.
  */
 export async function serve(
   args: string[],
   sessionUrl: string | undefined,
-  fetching: (instance: string) => typeof fetch,
+  fetching: (instance: string, serving: () => boolean) => typeof fetch,
   refuseKnown: (origin: string) => void,
 ): Promise<void> {
   const { values } = parse(
@@ -56,7 +60,10 @@ export async function serve(
   const proof = await proofOf(values.proof, process.env);
   const say = (line: string) => process.stderr.write(`${line}\n`);
 
-  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin) });
+  // Signed in, it serves: Access in front of coffre from then on fails the request it answers, never the sidecar.
+  let serving = false;
+  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin, () => serving) });
+  serving = true;
   const opened: { url: string; close: () => void }[] = [];
   const stop = async (code: number) => {
     for (const each of opened) each.close();
@@ -67,9 +74,9 @@ export async function serve(
   // A sidecar stops with its pod: it logs out first, so the session ends with it.
   for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => void stop(0));
   try {
-    const local = await forwarder(coffre, origin, address);
+    const local = await forwarder(coffre, origin, address, values.place);
     opened.push(local);
-    const lines = [`coffre: ${values.service} in ${coffre.places.join(', ')}, key-bound: ${local.url}/use/<credential>/… forwards to ${origin}, signed`];
+    const lines = [`coffre: ${values.service} in ${coffre.places.join(', ')}, key-bound: ${local.url}/use/<credential>/… forwards to ${origin}, signed; ${local.url}/read/<key> answers a value it reads`];
     for (const { name, where } of tunnels) {
       // Coffre's end of a tunnel, as the plan names it: a database by name, under the session's environment.
       const listener = await listen({ key: name, url: tunnelUrl(coffre, name) }, coffre, { address: where });

@@ -35,8 +35,10 @@ export type FakeOptions = {
   upstream?: (forwarded: Forwarded) => Answer;
   /** Credentials injected by SigV4, whose body line is the declared digest. */
   sigv4?: string[];
-  /** The plan's answer, at `GET /use/<project>/<env>`, or each place's; and how long it takes. */
+  /** The plan's answer, at `GET /use/_place/<project>/<env>`, or each place's; and how long it takes. */
   plan?: Record<string, unknown> | ((place: string) => Record<string, unknown>);
+  /** The plan's status, 200 unless this says otherwise: a refusal's, its body the plan's answer. */
+  planStatus?: () => number;
   planDelayMs?: number;
   /** Whether the tunnel paces by credit, as a coffre on Workers does, or not, as one on Node. */
   paced?: boolean;
@@ -194,7 +196,9 @@ export async function fakeCoffre(options: FakeOptions = {}) {
     }
     if (url.pathname.startsWith('/use/')) {
       const segments = url.pathname.split('/').slice(2).map(decodeURIComponent);
-      const credential = places.includes(segments.slice(0, 2).join('/')) ? segments[2] : segments[0];
+      // As coffre routes it: `/use/_place/<project>/<env>` is the place's own URL, which no credential takes.
+      const place = segments[0] === '_place' && segments.length === 3 ? segments.slice(1).join('/') : null;
+      const credential = place !== null ? undefined : places.includes(segments.slice(0, 2).join('/')) ? segments[2] : segments[0];
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
       // As the server reads it (`bodyLine`): a SigV4 credential's request with a body is bound by the digest it declares; any
@@ -218,20 +222,24 @@ export async function fakeCoffre(options: FakeOptions = {}) {
         length: req.headers['content-length'],
         sha256: await bodyDigest(body),
       };
-      record('200');
       // The environment's own URL: the plan, or what coffre makes with its values.
-      const place = segments.join('/');
-      if (places.includes(place)) {
+      if (place !== null && places.includes(place)) {
         if (req.method === 'GET') {
+          const status = options.planStatus?.() ?? 200;
+          record(String(status));
           if (options.planDelayMs !== undefined) {
             log.push(`GET ${url.pathname} waiting`);
             await new Promise((resolve) => setTimeout(resolve, options.planDelayMs));
           }
-          return answer(res, { status: 200, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
+          // A redirect's points back at the plan, as one on the way could: following it is the client's choice.
+          const headers = status >= 300 && status < 400 ? { location: url.pathname } : undefined;
+          return answer(res, { status, headers, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
         }
+        record('200');
         forwarded.push(sent);
         return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: JSON.parse(sent.body) } });
       }
+      record('200');
       forwarded.push(sent);
       return answer(res, options.upstream?.(sent) ?? { status: 200, body: sent });
     }

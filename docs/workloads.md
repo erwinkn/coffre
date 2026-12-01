@@ -181,7 +181,8 @@ goes out ([credential-proxy.md, section 5](design/credential-proxy.md#5-the-othe
 ### `read`: the escape hatch
 
 ```ts
-const sid = await coffre.read('TWILIO_SID');
+const sid = await coffre.read('TWILIO_SID');                  // in the session's place
+const name = await coffre.read('market/staging/APP_NAME');    // in another it reaches
 ```
 
 A workload reads plain values, and the secrets its binding lists in `reads`.
@@ -197,7 +198,9 @@ binding that gives `viewer` on `market/prod`:
 
 `reads` belongs to a binding, so the same service can read nothing on
 Cloudflare and hold one webhook secret on Railway. Most reads have a
-use-only replacement: `verify`, `sign`, or the tunnel.
+use-only replacement: `verify`, `sign`, or the tunnel. Outside the SDK,
+the sidecar answers the same reads over HTTP
+([`/read/`](#values-in-memory-read)).
 
 ### `write`: a key the workload keeps
 
@@ -758,9 +761,10 @@ coffre serve --url https://secrets.acme.example --service api-prod \
 
 It signs in once, holds the session and its key in memory, and forwards each
 request under `/use/` to coffre, signed, with its method, path, query,
-headers and body as the app sent them. Anything else answers 404. It holds
-no value, and writes no URL into the app's environment: the app's own
-config names the listener.
+headers and body as the app sent them. `GET /read/…` answers a value the
+session reads ([below](#values-in-memory-read)), and anything else
+answers 404. It keeps no value, and writes no URL into the app's
+environment: the app's own config names the listener.
 
 **Bodies, and the sidecar's memory.** The proof signs the body's SHA-256
 and goes out in the headers, so the sidecar reads a body whole before it
@@ -791,7 +795,11 @@ DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
 `POST /use/<project>/<env>` goes through the same way, which carries
-`sign`, `verify`, `presign` and `mint`. A tunnel opens only for each
+`sign`, `verify`, `presign`, `encrypt` and `decrypt`. So does `/use/_place/<project>/<env>`,
+where the SDK sends them, and its read: the place's plan or computation
+even where a credential shares the project's name (`market`, whose
+`/use/market/prod` is its upstream's `/prod`), since no credential's name,
+nor a project's, starts with `_`. A tunnel opens only for each
 `--tunnel` named. Its password is empty: each WebSocket upgrade is signed by
 the session instead.
 
@@ -805,6 +813,80 @@ session ends with the pod.
 `coffre --url <url> --service <name> run [--proof <proof>] [<project>/<env>…] -- <command>`
 does the same for one command's life, on a port of its own, and the child
 can use `credential(name)` from `@coffre/client/credential`.
+
+### Values in memory: `/read/`
+
+A value the app must hold, a database password or an encryption key, can
+come from the sidecar at boot and live in the app's config object, never
+in its environment:
+
+```sh
+curl -fsS http://127.0.0.1:7300/read/market/prod/ROOT_ENCRYPTION_KEY
+curl -fsS http://127.0.0.1:7300/read/TWILIO_SID   # in --place, or the session's one environment
+```
+
+```python
+from urllib.request import urlopen
+
+def coffre(key: str) -> str:
+    return urlopen(f'http://127.0.0.1:7300/read/market/prod/{key}').read().decode()
+
+config = {'db_password': coffre('DB_PASSWORD'), 'root_key': coffre('ROOT_ENCRYPTION_KEY')}
+```
+
+`GET /read/<project>/<env>/<KEY>` answers 200 with the value as the whole
+body, byte for byte (no JSON, no newline added), `Content-Type:
+text/plain; charset=utf-8` and `Cache-Control: no-store`. `GET
+/read/<KEY>` reads in `--place`, or in the session's one environment; a
+session of several with no `--place` gets a 400 that names them. It is the
+SDK's `read` ([above](#read-the-escape-hatch)) under the same rules: a
+plain value, or a secret the binding lists in `reads`. Any other key gets
+a 403 and no value:
+
+```json
+{ "error": "forbidden", "reason": "use_only", "message": "api-prod reads no STRIPE_SECRET_KEY in market/prod: it reads plain values and those its binding lists in reads, and uses every other through coffre" }
+```
+
+An environment the session does not reach gets a 404. A refusal of
+coffre's, or a sign-in the session could not renew, keeps its status and
+those of its codes (`error`, `reason`) coffre's API names, in the SDK's
+own words, never the answer's. An answer that is no plan for the place
+asked about (cut short, or a redirect) gets a 502 in the sidecar's own
+words, never `use_only`. A coffre older than this release has no
+`/use/_place/`, and refuses the read. Each request reads the
+environment's plan once, as the service: one request to coffre, sent
+again if coffre asks for a fresh DPoP nonce, and after a sign-in when the
+session is near its end. coffre's log records that read, of every value
+the plan holds, the asked one or not. The vault skips an entry for a value it logged in the last
+minute for the same session, in its own memory: replicas, each with its
+own session, and calls another vault isolate answers log it again. Each
+answer is the value as it stands. The sidecar keeps no value, and writes none in
+its output, an error's included.
+
+**Who may ask.** Anything that reaches the listener, at any time, as for
+`/use/`: there is no token and no boot window. That gives nothing away,
+because the same listener already forwards `GET /use/_place/<project>/<env>`,
+the session's plan, which carries every value it reads, and already uses
+every credential and database the binding gives. A gate on `/read/` alone
+would close nothing. Against env vars, the values reach fewer places:
+
+| | Env vars | `/read/`, kept in memory |
+|---|---|---|
+| Who can read them later | Any process of the same user, from `/proc/<pid>/environ`, at any time | Any process in the pod that asks the listener, which already reaches them through `/use/`; in the app's memory, only a process allowed to trace it |
+| Child processes | Inherit them all | Get none |
+| Dumps of the environment (`env`, Node's diagnostic report, debug pages) | Carry them | Do not |
+| A trace | None | The plan's reads in coffre's log, as the service |
+
+Two gates were weighed and left out. A token the sidecar writes to a
+shared volume of mode `0600` keeps out only processes of other users, the
+pod's other containers, which reach the same values through `/use/`; to
+mean anything it would have to gate `/use/` and the tunnels too, and every
+SDK's base URL and database driver would then have to send it. Serving
+each key only in a window after start breaks an app container that
+restarts: a native sidecar outlives it, and the app would find its config
+closed. To keep the listener to one user, `--listen unix:<path>` on a
+volume both containers mount makes a socket only the sidecar's user opens,
+for `/read/` and `/use/` alike; the app then runs as that user.
 
 ### The image
 

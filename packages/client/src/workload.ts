@@ -80,7 +80,12 @@ export interface Workload {
   /** A credential's URL on coffre's proxy, an SDK's base URL: `<url>/use/<name>`, or `<url>/use/<project>/<env>/<name>` with several places. */
   url(name: string): string;
   credential(name: string): UsedCredential;
-  /** The escape hatch: a plain value, or one the binding lists in `reads`. Anything else rejects with `use_only`. */
+  /**
+   * The escape hatch: a plain value, or one the binding lists in `reads`, of
+   * a key in the session's place, `read('TWILIO_SID')`, or in another it
+   * reaches, `read('market/staging/TWILIO_SID')`. Anything else rejects with
+   * `use_only`; a place it does not reach, with 404.
+   */
   read(key: string): Promise<string>;
   /**
    * Writes a key's value as this session, where its grant lets it write:
@@ -234,12 +239,14 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       const [expiresAt, notAfter] = [Date.parse(String(body?.expiresAt)), Date.parse(String(body?.notAfter))];
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
-        const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string') : [];
+        // A place is a path, `<project>/<environment>`, both slugs: one that is none is no place, and no error ever quotes it.
+        const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string' && PLACE.test(place)) : [];
         return { token: body.token, expiresAt, notAfter, places, issuedAt: Date.now() };
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
       if (response.status === 202 && Date.now() - start < PENDING_MS) {
-        say(`coffre: ${options.service}'s session waits for a person to approve it${typeof body?.approve === 'string' ? `, at ${body.approve}` : ''}`);
+        // In words of its own: the answer's (an approval link, say) would reach a log through any request that signs in again.
+        say(`coffre: ${options.service}'s session waits for a person to approve it in coffre`);
         await sleep(5000, lifetime.signal);
         continue;
       }
@@ -531,13 +538,15 @@ function surface(core: Core): Workload {
     if (place === undefined) throw new Error(`${core.service} reaches ${places.join(', ') || 'no environment'}: name the one to use, workload({ place })`);
     return place;
   };
-  const placeUrl = () => `${origin}/use/${placeOf().split('/').map(encodeURIComponent).join('/')}`;
-  const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${placeUrl()}/${encodeURIComponent(name)}`);
+  const encoded = (place: string) => place.split('/').map(encodeURIComponent).join('/');
+  const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${origin}/use/${encoded(placeOf())}/${encodeURIComponent(name)}`);
+  /** The place's own URL, its plan and computations: `/use/_place/<project>/<env>`, which no credential sharing the project's name takes. */
+  const placeUrl = (place = placeOf()) => `${origin}/use/_place/${encoded(place)}`;
 
-  /** What coffre makes with the environment's values, at the environment's URL: a signature, a verdict, a presigned URL, a minted child. */
-  const compute = (asked: Record<string, unknown>, what: string) => computed(placeUrl(), { 'content-type': 'application/json' }, JSON.stringify(asked), what);
-  const computed = async (at: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
-    const response = await signed(at, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
+  /** What coffre makes with the environment's values, at the place's URL: a signature, a verdict, a presigned URL, a minted child. */
+  const compute = (asked: Record<string, unknown>, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
+  const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
+    const response = await signed(`${placeUrl()}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok || body === null) throw refusal(response.status, body, `coffre ${what} nothing`);
     return body;
@@ -552,6 +561,8 @@ function surface(core: Core): Workload {
     url,
     credential: (name) => ({
       fetch: async (path, init) => {
+        // `_place` is the place's own URL, no credential's: no credential's name starts with `_`.
+        if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
         // A path stays under its credential: `/../stripe/…`, from an object key or a file name, would otherwise spend another.
         const base = url(name);
         const target = new URL(`${base}${path.startsWith('/') ? '' : '/'}${path}`);
@@ -563,7 +574,7 @@ function surface(core: Core): Workload {
         const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
         // Past what JSON takes, raw: its bytes as the body, which the proof binds by the Content-Digest `signed` declares.
         const body = await (bytes.length > JSON_MESSAGE_BYTES
-          ? computed(`${placeUrl()}?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
+          ? computed(`?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
           : compute({ sign: { credential: name, message: bytesOf(bytes) } }, 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
         return body.signature;
@@ -590,13 +601,33 @@ function surface(core: Core): Workload {
       },
       mint: async <T>() => (await compute({ mint: { credential: name } }, 'minted')) as T & { expiresAt: string },
     }),
-    read: async (name) => {
-      const response = await signed(placeUrl(), { headers: { accept: 'application/json' } });
-      const body = (await response.json().catch(() => null)) as { values?: Record<string, unknown> } | null;
-      if (!response.ok) throw refusal(response.status, body as Record<string, unknown> | null, `coffre answered no plan for ${placeOf()}`);
-      const value = body?.values?.[name];
-      if (typeof value === 'string') return value;
-      throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${placeOf()}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
+    read: async (path) => {
+      const parts = path.split('/');
+      if ((parts.length !== 1 && parts.length !== 3) || parts.includes('')) throw new TypeError(`read a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);
+      const name = parts.at(-1)!;
+      const place = parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf();
+      if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
+      // Every answer but a value is in read's own words, never in the answer's nor a renewal's, which could quote one: a
+      // refusal keeps its status and those of its codes coffre's API names. A redirect is no plan: it throws, as does
+      // anything else that is none (cut short, not coffre's, or an older coffre's, which has no /use/_place/).
+      const unanswered = new Error(`coffre answered no plan for ${place}`);
+      let response: Response;
+      let body: Record<string, unknown> | null;
+      try {
+        response = await signed(placeUrl(place), { headers: { accept: 'application/json' }, redirect: 'error' });
+        body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      } catch (error) {
+        // A refusal below 400, a sign-in's 200 with no session say, is no refusal: an app would take a success's body for the value.
+        if (!(error instanceof CoffreError) || error.status < 400) throw unanswered;
+        throw refused(error.status, error.code, error.reason, `${core.service} could not sign in to read in ${place}`);
+      }
+      // A plan is a 200's whole body: a 206's is part of one, and no other success is a plan.
+      if (response.status < 400 && response.status !== 200) throw unanswered;
+      if (!response.ok) throw refused(response.status, body?.error, body?.reason, `coffre refused ${core.service} its plan for ${place}`);
+      const values = body?.values;
+      if (body?.environment !== place || typeof values !== 'object' || values === null || Array.isArray(values) || Object.values(values).some((value) => typeof value !== 'string')) throw unanswered;
+      if (Object.hasOwn(values, name)) return (values as Record<string, string>)[name]!;
+      throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${place}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
     },
     write: async (path, value) => {
       const parts = path.split('/');
@@ -765,6 +796,44 @@ function refusal(status: number, body: Record<string, unknown> | null, what: str
   const reason = typeof body?.reason === 'string' ? body.reason : undefined;
   const message = typeof body?.message === 'string' ? body.message : `status ${status}`;
   return new CoffreError(status, typeof body?.error === 'string' ? body.error : 'refused', `${what}${reason === undefined ? '' : ` (${reason})`}: ${message}`, reason);
+}
+
+/**
+ * The codes coffre's API answers with (`ERROR_STATUS` in @coffre/server), and the proxy's own: what a read's refusal keeps
+ * as its `code`. @coffre/server's tests hold this list to every code it can answer (`test/refusal-codes.test.ts`).
+ */
+export const REFUSAL_ERRORS = [
+  'bad_request', 'unauthenticated', 'forbidden', 'registration_required', 'cross_origin', 'vault_refused', 'bulk_limit', 'insufficient_scope', 'not_found',
+  'method_not_allowed', 'conflict', 'too_many_requests', 'not_implemented', 'unavailable', 'migrating', 'adopting', 'tampered', 'internal_error', 'credential_proxy',
+] as const;
+/**
+ * Why, as coffre names it: the vault's refusals (`RefusalCode` in @coffre/core/vault, and those @coffre/server words
+ * itself), a DPoP proof's (`ProofReason`), a session's and its gate's, a sign-in's (`WorkloadRefusal` in @coffre/core,
+ * and the exchange's own), Cloudflare Access's and the proxy's: what a read's refusal keeps as its `reason`.
+ * @coffre/server's tests hold this list to every reason it can answer (`test/refusal-codes.test.ts`).
+ */
+export const REFUSAL_REASONS = [
+  ...REFUSAL_ERRORS,
+  'removed', 'not_a_member', 'no_grant', 'expired', 'bad_claim', 'sensitive', 'not_owner_issued', 'use_only', 'deleted', 'ended', 'personal', 'not_allowed', 'last_owner', 'invalid', 'policy_changed', 'access_changed', 'wrong_kek',
+  'no_access', 'parent_unreadable', 'no_value', 'unknown_version', 'unreadable', 'archived', 'broken_chain', 'exists', 'referenced', 'reference_to_itself',
+  'reference_to_reference', 'no_reference', 'stale', 'duplicate_key', 'duplicate_key_below', 'no_folder', 'not_inherited', 'inherited', 'not_archived', 'held_here',
+  'no_config', 'too_many_dismissals', 'is_reference', 'inherited_key', 'looser', 'not_owner', 'too_much_to_copy', 'too_many_keys', 'too_large', 'parent_archived',
+  'too_deep', 'personal_token', 'workload_cannot_issue', 'not_a_person', 'configured_owner', 'role_granted', 'unknown_principal', 'no_grants', 'unknown_binding',
+  'keys_differ', 'same_keys', 'too_many_bindings', 'unknown_identity', 'unknown_code', 'unknown_credential', 'unknown_approval', 'disconnected',
+  'malformed', 'key', 'jkt', 'signature', 'htm', 'htu', 'ath', 'req', 'iat',
+  'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
+  'bound', 'narrowed', 'rule', 'late', 'no_upstream', 'unsigned_upload', 'handle', 'workload',
+  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
+] as const;
+const ERRORS = new Set<string>(REFUSAL_ERRORS);
+const REASONS = new Set<string>(REFUSAL_REASONS);
+/** A place's path, `<project>/<environment>`: two slugs (`slug` in @coffre/core's schemas). */
+const PLACE = /^[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62}$/;
+
+/** A refusal in read's words: its status, and its codes where coffre names them, never another string, which could be a value. */
+function refused(status: number, error: unknown, reason: unknown, what: string): CoffreError {
+  const [code, why] = [typeof error === 'string' && ERRORS.has(error) ? error : 'refused', typeof reason === 'string' && REASONS.has(reason) ? reason : undefined];
+  return new CoffreError(status, code, `${what}${why === undefined ? '' : ` (${why})`}: status ${status}`, why);
 }
 
 /** `Retry-After`, in milliseconds, or `fallback`. */

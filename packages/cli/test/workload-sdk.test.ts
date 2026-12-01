@@ -217,13 +217,14 @@ test('a full enrollment code is waited out, by its Retry-After', async (t) => {
 
 test('a session awaiting approval is asked for again every 5 seconds, with the same key', async (t) => {
   const jkts: string[] = [];
-  const coffre = await fakeCoffre({ exchange: (_proof, jkt, attempt) => (jkts.push(jkt), attempt < 2 ? { status: 202, body: { pending: 's1', approve: 'https://coffre/approve/s1' } } : null) });
+  const coffre = await fakeCoffre({ exchange: (_proof, jkt, attempt) => (jkts.push(jkt), attempt < 2 ? { status: 202, body: { pending: 's1', approve: 'https://coffre/approve/canary_9a1b' } } : null) });
   t.after(() => coffre.close());
   const said: string[] = [];
   const session = await workload({ url: coffre.url, service: 'api-prod', proof: enrollment(`coffre_enr_${'p'.repeat(43)}`), log: (line) => said.push(line) });
   t.after(() => session.close().catch(() => undefined));
   assert.equal(new Set(jkts).size, 1);
-  assert.match(said[0]!, /waits for a person to approve it, at https:\/\/coffre\/approve\/s1/);
+  // In its own words: the answer's link stays out of the log.
+  assert.deepEqual(said, ["coffre: api-prod's session waits for a person to approve it in coffre"]);
 });
 
 test('a restarted process finds its projected token spent (replayed) and waits for the kubelet to write the next', async (t) => {
@@ -394,21 +395,25 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   assert.equal((await provider()).accessKeyId, 'ASIA1');
   await provider();
   assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, JSON.parse(sent.body)]), [
-    ['/use/market/prod', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
-    ['/use/market/prod', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
-    ['/use/market/prod', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
+    ['/use/_place/market/prod', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
+    ['/use/_place/market/prod', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
+    ['/use/_place/market/prod', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
     // A minted child is kept until a minute before it expires.
-    ['/use/market/prod', { mint: { credential: 'aws' } }],
+    ['/use/_place/market/prod', { mint: { credential: 'aws' } }],
   ]);
   assert.equal(await session.read('TWILIO_SID'), 'AC012');
   await assert.rejects(session.read('STRIPE_SECRET_KEY'), (error) => error instanceof CoffreError && error.reason === 'use_only');
+  // The place's own URL is no credential's: `_place`, which no credential's name is, reaches nothing through credential().
+  const before = coffre.log.length;
+  await assert.rejects(session.credential('_place').fetch('/market/prod'), TypeError);
+  assert.equal(coffre.log.length, before);
   // Past 1 MiB, a message goes raw: its bytes as the body, its digest declared and signed by the proof.
   const message = new Uint8Array(1024 * 1024 + 1).fill(7);
   const asked = coffre.forwarded.length;
   await session.credential('sumsub-key').sign(message);
   const raw = coffre.forwarded[asked]!;
   const sha256 = createHash('sha256').update(message).digest();
-  assert.deepEqual([raw.path, raw.query, raw.headers['content-type'], raw.headers['content-digest'], raw.length, raw.sha256], ['/use/market/prod', 'sign=sumsub-key', 'application/octet-stream', `sha-256=:${sha256.toString('base64')}:`, String(message.length), sha256.toString('hex')]);
+  assert.deepEqual([raw.path, raw.query, raw.headers['content-type'], raw.headers['content-digest'], raw.length, raw.sha256], ['/use/_place/market/prod', 'sign=sumsub-key', 'application/octet-stream', `sha-256=:${sha256.toString('base64')}:`, String(message.length), sha256.toString('hex')]);
 });
 
 test("write sets a key as the session, in its place or one it names; null archives it; its proof signs method and URL, as coffre's API holds it", async (t) => {
@@ -427,8 +432,8 @@ test("write sets a key as the session, in its place or one it names; null archiv
   assert.equal(coffre.written.length, 3);
 });
 
-test('with several environments, URLs name the one chosen', async (t) => {
-  const coffre = await fakeCoffre({ places: ['market/prod', 'market/staging'] });
+test('with several environments, URLs name the one chosen, and read takes a key of either by its path', async (t) => {
+  const coffre = await fakeCoffre({ places: ['market/prod', 'market/staging'], plan: (place) => ({ environment: place, values: { APP_NAME: place }, credentials: [], tunnels: {} }) });
   t.after(() => coffre.close());
   const unnamed = await workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), log: quiet });
   t.after(() => unnamed.close().catch(() => undefined));
@@ -436,7 +441,86 @@ test('with several environments, URLs name the one chosen', async (t) => {
   const named = await workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/staging', log: quiet });
   t.after(() => named.close().catch(() => undefined));
   assert.equal(named.url('openai'), `${coffre.url}/use/market/staging/openai`);
+  assert.deepEqual([await named.read('APP_NAME'), await named.read('market/prod/APP_NAME'), await unnamed.read('market/staging/APP_NAME')], ['market/staging', 'market/prod', 'market/staging']);
+  await assert.rejects(unnamed.read('APP_NAME'), /name the one to use/);
+  // A place the session does not reach is refused here, before coffre is asked.
+  const asked = coffre.log.length;
+  await assert.rejects(named.read('market/dev/APP_NAME'), (error) => error instanceof CoffreError && error.status === 404 && /reaches market\/prod, market\/staging, not market\/dev/.test(error.message));
+  for (const path of ['market/APP_NAME', 'a/b/c/KEY', 'market/prod/', '']) await assert.rejects(named.read(path), TypeError);
+  assert.equal(coffre.log.length, asked);
   await assert.rejects(workload({ url: coffre.url, service: 'api-prod', proof: oidc('t'), place: 'market/dev', log: quiet }), /not market\/dev/);
+});
+
+test("read keeps the reasons coffre names, a proof's clock or a vault still adopting, and never their words", async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const CUT = 'canary_cut_5b1a';
+  // The plan's gate refuses the proof for its iat, as coffre's sessions do (`ProofReason`): the reason is the fix, a clock.
+  const { session } = await signedIn(t, { planStatus: () => 401, plan: { error: 'unauthenticated', reason: 'iat', message: `the proof's iat is off, says ${CUT}` } });
+  await assert.rejects(session.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason], [401, 'unauthenticated', 'iat']);
+    assert.ok(!error.message.includes(CUT) && error.message.includes('(iat)'), error.message);
+    return true;
+  });
+  // A sign-in while the vault has not taken the database over: 503 `adopting`, which says to wait, kept.
+  const adopting = { status: 503, body: { error: 'adopting', reason: 'adopting', message: `not yet, says ${CUT}` } };
+  const { session: early } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : adopting) });
+  t.mock.timers.tick(600);
+  await assert.rejects(early.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'adopting', 'adopting', 'api-prod could not sign in to read in market/prod (adopting): status 503']);
+    return true;
+  });
+});
+
+test("read's refusal of a sign-in it could not renew is in its own words: its status and coffre's codes, never the exchange's message", async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const CUT = 'canary_cut_8e3f';
+  const refused = { status: 403, body: { error: 'forbidden', reason: 'frozen', message: `frozen, says ${CUT}` } };
+  // The session's expiry is near at once, so the read proves it again first, and that exchange is refused.
+  const { session } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
+  t.mock.timers.tick(600);
+  await assert.rejects(session.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason, error.message], [403, 'forbidden', 'frozen', 'api-prod could not sign in to read in market/prod (frozen): status 403']);
+    return true;
+  });
+  // An issuer out of reach, as coffre's sign-in says it: its reason kept, which no binding's failure shares.
+  const outage = { status: 503, body: { error: 'unavailable', reason: 'issuer_unavailable', message: `keys out of reach, says ${CUT}` } };
+  const { session: out } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : outage) });
+  t.mock.timers.tick(600);
+  await assert.rejects(out.read('TWILIO_SID'), (error) => {
+    assert.ok(error instanceof CoffreError);
+    assert.deepEqual([error.status, error.code, error.reason, error.message], [503, 'unavailable', 'issuer_unavailable', 'api-prod could not sign in to read in market/prod (issuer_unavailable): status 503']);
+    return true;
+  });
+  refused.body = { error: CUT, reason: CUT, message: CUT };
+  const { session: other } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
+  t.mock.timers.tick(600);
+  await assert.rejects(other.read('TWILIO_SID'), (error) => error instanceof CoffreError && error.code === 'refused' && error.reason === undefined && !error.message.includes(CUT));
+  // A 200 with no session is no refusal, whose status an app could take for a success: no plan, in read's words.
+  refused.status = 200;
+  refused.body = { error: 'forbidden', reason: 'frozen', message: CUT };
+  const { session: third } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
+  t.mock.timers.tick(600);
+  await assert.rejects(third.read('TWILIO_SID'), (error) => !(error instanceof CoffreError) && (error as Error).message === 'coffre answered no plan for market/prod');
+});
+
+test('a session keeps the places coffre names that are paths: a string that is none, at sign-in or again, is no place, nor in any error', async (t) => {
+  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const CUT = 'canary place 51ab';
+  const plan = { environment: 'market/prod', values: { TWILIO_SID: 'AC_1' }, credentials: [], tunnels: {} };
+  const { coffre, session } = await signedIn(t, { lifetimeMs: 5_500, places: ['market/prod', CUT], plan: () => plan });
+  assert.deepEqual(session.places, ['market/prod']);
+  // Near its expiry at once: the read proves it again, with the same places.
+  t.mock.timers.tick(600);
+  assert.equal(await session.read('TWILIO_SID'), 'AC_1');
+  assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 2, coffre.log.join('\n'));
+  assert.deepEqual(session.places, ['market/prod']);
+  await assert.rejects(session.read('acme/dev/TWILIO_SID'), (error) => error instanceof CoffreError && error.status === 404 && error.message === 'api-prod reaches market/prod, not acme/dev');
 });
 
 test('a narrowed session signs with its own key, and ends with its parent', async (t) => {

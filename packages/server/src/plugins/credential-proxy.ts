@@ -23,6 +23,7 @@
  *   ANY /use/schumann/<path>                the request, sent to https://api.schumann.example/v1/<path> with market/dev's key
  *   ANY /use/market/dev/schumann/<path>     the same, naming the environment
  *   POST /use/market/dev                    a presigned URL, a signature by a signer's key, or whether a webhook's signature is a verifier's, made with the values and never them
+ *   GET, POST /use/_place/market/dev        the same two, at a path no credential named `market` takes, as a workload's SDK and `coffre run` ask
  *
  * The first is the stable URL, the same for every environment, which the
  * app's own config names: its environment is the one the handle was made
@@ -450,6 +451,8 @@ export type CredentialProxyOptions = {
 };
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
+/** The segment after `/use` that names a place, `/use/_place/market/prod`: never a credential's name (`NAME`), nor a project's. */
+const PLACED = '_place';
 const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** A key a rule's template names, `{SCHUMANN_API_KEY}`. */
 const TEMPLATE_KEY = /\{([A-Za-z_][A-Za-z0-9_]{0,127})\}/g;
@@ -590,7 +593,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
         try {
           return await serve(request, coffre, proxy);
         } catch (error) {
-          if (error instanceof CoffreError) return failure(error.status, error.message, error.reason ?? error.code);
+          if (error instanceof CoffreError) return relayed(error);
           throw error;
         }
       },
@@ -598,7 +601,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
         try {
           return await open(request, coffre, proxy);
         } catch (error) {
-          if (error instanceof CoffreError) return failure(error.status, error.message, error.reason ?? error.code);
+          if (error instanceof CoffreError) return relayed(error);
           throw error;
         }
       },
@@ -647,6 +650,15 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
   }
   // A bound Worker's RPC method (`operation`): its path names a place, whatever credential shares the project's name.
   if (isOperation(request)) return raw.length === 2 ? compute(request, coffre, proxy, `${place[0]}/${place[1]}`) : failure(404, 'an operation names its place as /use/<project>/<environment>');
+  // `/use/_place/<project>/<environment>`, as the SDK's read and computations and `coffre run`'s plan ask: the place's plan
+  // or computation, by a path no credential takes, since none's name, nor a project's, starts with `_`. Its proof signs
+  // the path, as every request's under /use.
+  if (place[0] === PLACED) {
+    if (raw.length !== 3) return failure(404, 'a place is /use/_place/<project>/<environment>');
+    const path = `${place[1]}/${place[2]}`;
+    if (request.method === 'POST') return compute(request, coffre, proxy, path);
+    return request.method === 'GET' ? plan(request, coffre, proxy, path) : failure(405, 'GET for the plan, POST to presign or sign');
+  }
   const stable = proxy.credentials.get(place[0]!);
   // A raw sign, `POST /use/<a>/<b>` whose body is the message (octet-stream): no handle is ever looked for in that body,
   // and `signRaw` refuses before a byte of it is read.
@@ -1383,7 +1395,7 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
     return nonced(await work(), caller);
   } catch (error) {
     if (!(error instanceof CoffreError)) throw error;
-    return nonced(failure(error.status, error.message, error.reason ?? error.code), caller);
+    return nonced(relayed(error), caller);
   }
 }
 
@@ -2566,7 +2578,7 @@ async function workloadTunnel(request: Request, coffre: PluginContext, proxy: Pr
     used = await coffre.use(caller, { path, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
   } catch (error) {
     if (!(error instanceof CoffreError)) throw error;
-    return nonced(failure(error.status, error.message, error.reason ?? error.code), caller);
+    return nonced(relayed(error), caller);
   }
   if (!constraintsAllow(used.workload?.constraints ?? null, { place: path, credential: name })) return nonced(failure(403, `this narrowed session may not open ${name}`, 'narrowed'), caller);
   const db = dialled(proxy, path, name, tunnel, used.values[tunnel.key]!);
@@ -2798,8 +2810,20 @@ function answer(body: unknown): Response {
   return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
+/** Why the proxy refuses in its own words, beside those it relays: a workload's reads keep each (`REFUSAL_REASONS` in @coffre/client, test/refusal-codes.test.ts). */
+export type ProxyReason = 'bound' | 'late' | 'narrowed' | 'no_upstream' | 'rule' | 'unsigned_upload';
+
 /** coffre's own refusal, told apart from the upstream's by its header. */
-function failure(status: number, message: string, reason?: string): Response {
+function failure(status: number, message: string, reason?: ProxyReason): Response {
+  return proxyRefusal(status, message, reason);
+}
+
+/** A refusal coffre's API or vault answered, by its reason, or its code. */
+function relayed(error: CoffreError): Response {
+  return proxyRefusal(error.status, error.message, error.reason ?? error.code);
+}
+
+function proxyRefusal(status: number, message: string, reason?: string): Response {
   return new Response(JSON.stringify({ error: 'credential_proxy', message, ...(reason === undefined ? {} : { reason }) }), {
     status,
     headers: {

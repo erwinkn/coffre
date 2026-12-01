@@ -79,7 +79,7 @@ export const conflict = (message: string) => new ApiError('conflict', message);
  * is 403 `vault_refused`, the vault's word as its `reason`: an area's
  * operations add theirs here as they are served.
  */
-const REFUSALS: Record<string, [ErrorCode, string]> = {
+export const REFUSALS: Record<string, [ErrorCode, string]> = {
   unauthenticated: ['unauthenticated', 'that credential is unknown, expired or revoked'],
   // One answer for a place that is not there and one the caller holds nothing in: the vault says neither which.
   no_access: ['vault_refused', 'no such place, or nothing you may do this in'],
