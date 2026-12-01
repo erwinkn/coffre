@@ -14,8 +14,11 @@ import type { Person } from './people.ts';
 
 const MEMBER = 'passkeys@conformance.example';
 
-/** Long enough for a click's ceremony, its call, and the page it leaves for to load. */
-const SETTLE_MS = 6_000;
+/** For a page to hydrate before the click; each click then waits for the page it leads to (`until`). */
+const SETTLE_MS = 1_000;
+
+/** The page a finished sign-in lands on, loaded. */
+const AT_PROJECTS = `location.pathname === '/projects' && document.querySelector('h1')?.textContent.trim() === 'Projects'`;
 
 /** Wait in the page for `found`, then return it; null after ten seconds. */
 const UNTIL = `const until = async (found) => {
@@ -68,14 +71,15 @@ function passkeyCount(deployment: Deployment, member: string): Promise<number> {
 export async function passkeysInBrowser(deployment: Deployment, admin: Person, browser: string | null): Promise<string> {
   const executable = chromeOrSkip(browser);
   await admin.api.members.add(`user:${MEMBER}`);
-  const origin = await deployment.passkeys('optional');
-  const chrome = await Chrome.open(executable);
+  let chrome: Chrome | null = null;
   try {
+    const origin = await deployment.passkeys('optional');
+    chrome = await Chrome.open(executable);
     // An Owner, with none yet, adds a passkey to finish signing in.
     const owner = new Browser(origin);
     const step = await startSignIn(deployment, origin, owner, deployment.owner);
     expect(step === '/auth/passkey', `with passkeys optional, the Owner's sign-in went to ${step}, not /auth/passkey`);
-    const enrolled = await chrome.load(`${origin}/auth/passkey`, owner.cookies(), SETTLE_MS, press('Add passkey'), []);
+    const enrolled = await chrome.load(`${origin}/auth/passkey`, owner.cookies(), SETTLE_MS, press('Add passkey'), { passkeys: [], until: AT_PROJECTS });
     clean(enrolled, '/auth/passkey, adding a passkey,');
     expect(enrolled.answer === 'clicked', `/auth/passkey offers no Add passkey: ${String(enrolled.answer)}`, enrolled.text);
     expect(new URL(enrolled.href).pathname === '/projects', `adding a passkey at /auth/passkey ended at ${enrolled.href}, not /projects`, enrolled.text);
@@ -86,7 +90,10 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
     const again = new Browser(origin);
     const asked = await startSignIn(deployment, origin, again, deployment.owner);
     expect(asked === '/auth/passkey', `the Owner's second sign-in went to ${asked}, not /auth/passkey`);
-    const touched = await chrome.load(`${origin}/auth/passkey`, again.cookies(), SETTLE_MS, press('Use passkey'), enrolled.passkeys as VirtualCredential[]);
+    const touched = await chrome.load(`${origin}/auth/passkey`, again.cookies(), SETTLE_MS, press('Use passkey'), {
+      passkeys: enrolled.passkeys as VirtualCredential[],
+      until: AT_PROJECTS,
+    });
     clean(touched, '/auth/passkey, touching a passkey,');
     expect(new URL(touched.href).pathname === '/projects' && touched.heading === 'Projects', `touching the passkey ended at ${touched.href}, not Projects`, touched.text);
 
@@ -106,7 +113,7 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
       if (add === null) return 'no Add passkey: ' + said;
       add.click();
       return said;
-    })()`, []);
+    })()`, { passkeys: [], until: `location.origin === ${JSON.stringify(deployment.idp.origin)} && document.readyState === 'complete'` });
     clean(linking, '/account, linking an account,');
     expect(typeof linking.answer === 'string' && linking.answer.includes('Add a passkey to continue'), 'linking an account without a passkey did not prompt for one', linking.answer);
     expect(linking.passkeys.length === 1 && (await passkeyCount(deployment, `user:${MEMBER}`)) === 1, 'the prompt added no passkey', linking.text);
@@ -114,7 +121,8 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
 
     return `with passkeys optional, at ${origin}, in Chrome's virtual authenticator: the Owner adds a passkey at /auth/passkey to finish signing in, and touches it at the next; a member without one, linking an account, is prompted, adds one there, and goes on to GitHub`;
   } finally {
-    await chrome.close();
+    // Passkeys go back off whatever happened here, for the checks that follow.
+    await chrome?.close().catch(() => {});
     await deployment.passkeys('off');
   }
 }

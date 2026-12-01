@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 
 import { failureMessage } from '../lib/coffre';
 import { addPasskey, confirmSession, useWebAuthnSupported } from '../lib/passkeys';
-import { affects, keys, refresh } from '../lib/queries';
+import { affects, refresh } from '../lib/queries';
 import { stepUp, type StepUpReason } from '../lib/step-up';
 import { Passkey } from './icons';
 import { ErrorLine, Modal, Spinner } from './ui';
@@ -48,7 +48,8 @@ export function PasskeyStepUp() {
     try {
       if (shown.current === 'add_passkey') await addPasskey(client);
       else await confirmSession(client);
-      await refresh(queryClient, shown.current === 'add_passkey' ? affects.passkeys() : [keys.me]).catch(() => {});
+      // A touch dates this session's confirmation and the passkey's last use, as an added one does its list.
+      await refresh(queryClient, affects.passkeys()).catch(() => {});
       stepUp.settle(true);
     } catch (failure) {
       setError(failureMessage(failure));
@@ -59,6 +60,7 @@ export function PasskeyStepUp() {
 
   return (
     <Modal
+      prompt
       open={reason !== null}
       onOpenChange={(open) => {
         if (!open && !pending) stepUp.settle(false);

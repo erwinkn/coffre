@@ -334,7 +334,7 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
           member={memberRef(principalType, principalId)}
           email={principalId}
           count={found.passkeyCount}
-          resets={shell.capabilities.ownsInstance && shell.principal?.id !== principalId}
+          resets={shell.capabilities.ownsInstance && shell.principal?.id !== found.principalId}
         />
       )}
       {found !== null && <PrincipalReportCards report={found} />}

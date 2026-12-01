@@ -35,21 +35,34 @@ function useAddPasskey(count: number) {
   const client = useCoffre();
   const queryClient = useQueryClient();
   const action = useAction();
+  // Busy from the click: the check before the ceremony, then the ceremony and its call, so a second click starts no second one.
+  const [checking, setChecking] = useState(false);
   async function add() {
-    const me = await queryClient.fetchQuery({ ...queries.me(client), staleTime: 0 }).catch(() => null);
-    const passkeys = me?.registered ? me.passkeys : null;
-    if (passkeys?.enrolled && !(await freshBeforehand(passkeys))) return;
-    await action.run(() => addPasskey(client, { index: count + 1 }), {
-      affects: affects.passkeys(),
-      onSuccess: ({ name }) => toast.success(`${name} added`),
-    });
+    if (checking || action.pending) return;
+    setChecking(true);
+    try {
+      const me = await queryClient.fetchQuery({ ...queries.me(client), staleTime: 0 }).catch(() => null);
+      const passkeys = me?.registered ? me.passkeys : null;
+      if (passkeys?.enrolled && !(await freshBeforehand(passkeys))) return;
+      await action.run(() => addPasskey(client, { index: count + 1 }), {
+        affects: affects.passkeys(),
+        onSuccess: ({ name }) => toast.success(`${name} added`),
+      });
+    } finally {
+      setChecking(false);
+    }
   }
-  return { ...action, add };
+  return { ...action, pending: checking || action.pending, add };
 }
 
 /** Account › Passkeys: yours, to add, rename and remove; and who reset them, when someone did. */
 export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed: Listed }) {
+  const client = useCoffre();
   const { add, pending, error } = useAddPasskey(listed.passkeys.length);
+  // A removal's refusal shows above the list, not in the row's narrow actions.
+  const removal = useAction();
+  const remove = ({ id, name }: { id: string; name: string }) =>
+    void removal.run(() => client.passkeys.remove(id), { affects: affects.passkeys(), onSuccess: () => toast.success(`${name} removed`) });
   const full = listed.passkeys.length >= MAX_PASSKEYS;
   const last = passkeys.policy === 'required' && listed.passkeys.length === 1;
   const supported = useWebAuthnSupported();
@@ -74,7 +87,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
         )
       }
     >
-      {(listed.resetNotice !== null || error !== null) && (
+      {(listed.resetNotice !== null || error !== null || removal.error !== null) && (
         <div className="card-body">
           {listed.resetNotice !== null && (
             <Notice tone="warn">
@@ -82,7 +95,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
               <Timestamp iso={listed.resetNotice.at} />.{passkeys.policy === 'off' ? '' : ' Add one to use passkeys again.'}
             </Notice>
           )}
-          <ErrorLine error={error} />
+          <ErrorLine error={error ?? removal.error} />
         </div>
       )}
       {listed.passkeys.length === 0 ? (
@@ -124,7 +137,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
                   </td>
                   <td className="col-actions">
                     <RenamePasskey id={key.id} name={key.name} />
-                    <RemovePasskey id={key.id} name={key.name} last={last} />
+                    <RemovePasskey name={key.name} last={last} pending={removal.pending} onRemove={() => remove(key)} />
                   </td>
                 </tr>
               ))}
@@ -184,26 +197,21 @@ function RenamePasskey({ id, name }: { id: string; name: string }) {
   );
 }
 
-function RemovePasskey({ id, name, last }: { id: string; name: string; last: boolean }) {
-  const client = useCoffre();
-  const { run, pending, error } = useAction();
+function RemovePasskey({ name, last, pending, onRemove }: { name: string; last: boolean; pending: boolean; onRemove: () => void }) {
   return (
-    <>
-      <ConfirmButton
-        trigger={
-          <button type="button" className="act" disabled={pending || last} title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}>
-            {pending ? <Spinner size={13} /> : <X size={13} />}
-            Remove
-          </button>
-        }
-        disabled={pending || last}
-        title={`Remove ${name}?`}
-        body="It stops signing you in and confirming changes here. Your other browsers are signed out; this one stays signed in."
-        confirmLabel="Remove passkey"
-        onConfirm={() => void run(() => client.passkeys.remove(id), { affects: affects.passkeys(), onSuccess: () => toast.success(`${name} removed`) })}
-      />
-      {error !== null && <ErrorLine error={error} />}
-    </>
+    <ConfirmButton
+      trigger={
+        <button type="button" className="act" disabled={pending || last} title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}>
+          {pending ? <Spinner size={13} /> : <X size={13} />}
+          Remove
+        </button>
+      }
+      disabled={pending || last}
+      title={`Remove ${name}?`}
+      body="It stops signing you in and confirming changes here. Your other browsers are signed out; this one stays signed in."
+      confirmLabel="Remove passkey"
+      onConfirm={onRemove}
+    />
   );
 }
 

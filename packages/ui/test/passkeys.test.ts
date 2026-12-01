@@ -82,6 +82,15 @@ test('any other refusal passes through untouched', async () => {
   assert.equal(sent.length, 1);
 });
 
+test('a read is never guarded: it goes once, and opens no prompt', async () => {
+  const prompt = new StepUp();
+  const { client, sent } = stepped(prompt, () => refused('fresh_check_required'));
+  await assert.rejects(client.passkeys.list(), (error: unknown) => error instanceof CoffreError && error.reason === 'fresh_check_required');
+  assert.equal(prompt.current(), null);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /^GET /);
+});
+
 test('before a change that leaves the page, the touch is asked only when the session is stale', async () => {
   const prompt = new StepUp();
   const now = Date.parse('2026-12-01T12:00:00Z');

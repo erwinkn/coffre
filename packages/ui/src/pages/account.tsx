@@ -2,7 +2,7 @@ import type { IdentityRow, SessionRow } from '@coffre/client';
 import { Link, Outlet } from '@tanstack/react-router';
 import { useSuspenseQuery } from '@tanstack/react-query';
 
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isFresh } from '@coffre/core/passkey-policy';
 import { useShell } from '../lib/use-shell';
@@ -483,12 +483,14 @@ function Sessions({
  * makes sensitive changes without asking again.
  */
 function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
-  const [now] = useState(() => Date.now());
+  // The browser's clock, read again with each confirmation; the server's may say otherwise across the 30 minutes, so the word opts out of the hydration check, as `Timestamp`'s does.
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => setNow(Date.now()), [confirmedAt]);
   if (confirmedAt === null) return <>{' · no passkey yet'}</>;
   return (
     <>
       {' · '}
-      {isFresh(Date.parse(confirmedAt), now) ? 'passkey confirmed ' : 'passkey last confirmed '}
+      <span suppressHydrationWarning>{isFresh(Date.parse(confirmedAt), now ?? Date.now()) ? 'passkey confirmed ' : 'passkey last confirmed '}</span>
       <Timestamp iso={confirmedAt} display="relative" />
     </>
   );

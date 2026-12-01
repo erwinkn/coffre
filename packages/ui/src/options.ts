@@ -415,9 +415,11 @@ export const deviceLogin = {
  * sealed in a cookie only the server opens, and lives five minutes.
  */
 export const passkeySignin = {
-  loader: ({ context }: Loader) => {
-    const { coffre } = coffreOf(context);
-    return uiResult(() => coffre.passkeys.pending());
+  loader: async ({ context }: Loader) => {
+    const { coffre, queryClient } = coffreOf(context);
+    // The providers, to name the one the person chose: what the page reads of the instance, signed out as they still are.
+    const [loaded] = await Promise.all([uiResult(() => coffre.passkeys.pending()), queryClient.prefetchQuery(queries.auth(coffre))]);
+    return loaded;
   },
 };
 

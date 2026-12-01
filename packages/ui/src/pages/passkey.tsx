@@ -1,4 +1,5 @@
 import { CoffreError, type PendingPasskeyInfo } from '@coffre/client';
+import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 
@@ -7,7 +8,7 @@ import { Clock, Passkey } from '../components/icons';
 import { ErrorLine, Spinner } from '../components/ui';
 import { failureMessage, statusOf, useCoffre } from '../lib/coffre';
 import { pageRoute } from '../lib/page-route';
-import { useShell } from '../lib/use-shell';
+import { queries } from '../lib/queries';
 import { assertPasskey, createPasskey } from '../lib/webauthn';
 import type { passkeySignin } from '../options';
 
@@ -48,9 +49,15 @@ function StartAgain() {
   );
 }
 
+/** Where the sign-in resumes, as a path on this origin: the server's `next`, which it has checked, checked again before the browser leaves. */
+function sameOrigin(next: string): string {
+  const url = new URL(next, window.location.origin);
+  return next.startsWith('/') && url.origin === window.location.origin ? `${url.pathname}${url.search}${url.hash}` : '/projects';
+}
+
 function PasskeyStep({ pending }: { pending: Pending }) {
   const client = useCoffre();
-  const provider = useShell().auth.signin?.providers.find((entry) => entry.id === pending.provider)?.label ?? pending.provider;
+  const provider = useSuspenseQuery(queries.auth(client)).data.signin?.providers.find((entry) => entry.id === pending.provider)?.label ?? pending.provider;
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ message: string; final: boolean } | null>(null);
@@ -64,10 +71,10 @@ function PasskeyStep({ pending }: { pending: Pending }) {
         ? await client.passkeys.signin({ passkey: await createPasskey({ ...pending, name }) })
         : await client.passkeys.signin({ touch: await assertPasskey(pending) });
       // A full load: the new session's pages, from the server, with nothing cached of the signed-out ones.
-      window.location.assign(next.startsWith('/') && !next.startsWith('//') ? next : '/projects');
+      window.location.assign(sameOrigin(next));
     } catch (failure) {
-      // The server keeps the sign-in for a passkey it could not verify, so that one is retried here; anything else starts over.
-      const kept = failure instanceof CoffreError ? failure.reason === 'touch_failed' : true;
+      // The server keeps the sign-in for a passkey it could not verify, or when it could not answer, so those are retried here; anything else starts over.
+      const kept = failure instanceof CoffreError ? failure.reason === 'touch_failed' || failure.status === 503 : true;
       setError({ message: statusOf(failure) === 400 ? 'This sign-in expired. Start again from the sign-in page.' : failureMessage(failure), final: !kept });
       setBusy(false);
     }
