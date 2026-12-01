@@ -44,6 +44,8 @@ export interface Proof {
   readonly name: string;
   /** An enrollment session's expiry is its liveness: it renews every 30 seconds, and can never re-prove past its code's end. */
   readonly kind: 'oidc' | 'aws' | 'enrollment';
+  /** Set true when the proof always supplies the same token. Otherwise re-proof retries after replay so the provider can supply a fresh token. */
+  readonly singleUse?: boolean;
   /** A fresh proof, for this key at this instance. */
   prove(context: ProofContext): Promise<PlatformProof>;
   /**
@@ -105,8 +107,7 @@ export function kubernetes(path: string = KUBERNETES_TOKEN): Proof {
   const next = async ({ log, signal }: ProofContext): Promise<string | null> => {
     log(`coffre: the token at ${path} is already used; waiting for the next one (up to 10 minutes)`);
     for (const end = Date.now() + 10 * 60_000; Date.now() < end; ) {
-      await sleep(1000);
-      signal?.throwIfAborted();
+      await sleep(1000, signal);
       const now = await read().catch(() => last);
       if (now !== last && now !== '') return now;
     }
@@ -157,7 +158,7 @@ export function aws(options: { credentials?: AwsCredentials | (() => Promise<Aws
       const given = options.credentials;
       const credentials = given === undefined ? await awsCredentials(context.fetch) : typeof given === 'function' ? await given() : given;
       const region = options.region ?? env().AWS_REGION ?? env().AWS_DEFAULT_REGION;
-      if (region !== undefined && (!REGION.test(region) || region.includes('-gov-'))) throw new Error(`aws(): ${region} is no commercial AWS region`);
+      if (region !== undefined && (!REGION.test(region) || /^cn-|-gov-|-iso/.test(region))) throw new Error(`aws(): ${region} is no commercial AWS region`);
       const url = region === undefined ? 'https://sts.amazonaws.com/' : `https://sts.${region}.amazonaws.com/`;
       const body = 'Action=GetCallerIdentity&Version=2011-06-15';
       const headers: Record<string, string> = {
@@ -368,7 +369,7 @@ export function github(): Proof {
  * fresh sends the next token at a re-proof.
  */
 export function oidc(token: string | (() => string | Promise<string>), name = 'oidc'): Proof {
-  return { name, kind: 'oidc', prove: async () => ({ oidc: typeof token === 'function' ? await token() : token }) };
+  return { name, kind: 'oidc', singleUse: typeof token === 'string', prove: async () => ({ oidc: typeof token === 'function' ? await token() : token }) };
 }
 
 /**
@@ -384,4 +385,11 @@ export function enrollment(code: string | undefined): Proof {
   return { name: 'enrollment', kind: 'enrollment', prove: async () => ({ enrollment: code }) };
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A wait that `signal` ends early, rejecting. */
+export const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => (signal?.removeEventListener('abort', stop), resolve()), ms);
+    const stop = () => (clearTimeout(timer), reject(signal?.reason as Error));
+    signal?.addEventListener('abort', stop, { once: true });
+  });

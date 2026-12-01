@@ -27,12 +27,12 @@
  *     once if the gate asks for a fresh one;
  *   - logout on `close()`, and on SIGTERM.
  */
-import type { Sealed } from './credential.ts';
+import { credentialPath, type Sealed } from './credential.ts';
 
 export type { Sealed };
 import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError } from './index.ts';
-import type { Proof, ProofContext } from './workload-proofs.ts';
+import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 
 export { aws, azure, enrollment, fly, gcp, github, keyAudience, kubernetes, KUBERNETES_TOKEN, oidc, vercel } from './workload-proofs.ts';
 export type { AwsCredentials, PlatformProof, Proof, ProofContext } from './workload-proofs.ts';
@@ -263,6 +263,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
 
   let session: Session | null = await exchange();
   if (options.place !== undefined && !session.places.includes(options.place)) {
+    await logout(api, session.token).catch(() => undefined);
     throw new Error(`${options.service} reaches ${session.places.join(', ') || 'no environment'}, not ${options.place}`);
   }
   /** The environments of the newest session, kept while a lost one is proved again. */
@@ -322,7 +323,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       .catch((error: unknown) => {
         failure = error;
         // A proof spent, from a platform that gives no fresh one (a token given once), is as final as a superseded code.
-        const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.spent === undefined;
+        const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.singleUse === true;
         if (spent) log(`coffre: ${options.service}'s ${options.proof.name} proof was spent, and it gives no fresh one: the session ends at its expiry`);
         if (spent || (error instanceof CoffreError && FINAL.has(error.reason ?? ''))) final = error;
         // At least what coffre said, spread past it as the backoff is, so that a fleet refused together does not come back together.
@@ -563,31 +564,26 @@ function surface(core: Core): Workload {
       fetch: async (path, init) => {
         // `_place` is the place's own URL, no credential's: no credential's name starts with `_`.
         if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
-        // A path stays under its credential: `/../stripe/…`, from an object key or a file name, would otherwise spend another.
-        const base = url(name);
-        const target = new URL(`${base}${path.startsWith('/') ? '' : '/'}${path}`);
-        const under = new URL(base).pathname;
-        if (target.pathname !== under && !target.pathname.startsWith(`${under}/`)) throw new TypeError(`${JSON.stringify(path)} leaves ${name}'s URL: a credential's fetch reaches its own upstream only`);
-        return signed(target.href, init);
+        return signed(credentialPath(url(name), path, name), init);
       },
       sign: async (message) => {
         const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
         // Past what JSON takes, raw: its bytes as the body, which the proof binds by the Content-Digest `signed` declares.
         const body = await (bytes.length > JSON_MESSAGE_BYTES
           ? computed(`?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
-          : compute({ sign: { credential: name, message: bytesOf(bytes) } }, 'signed'));
+          : compute({ sign: { credential: name, message: base64url(bytes) } }, 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
         return body.signature;
       },
-      verify: async (message, signature) => (await compute({ verify: { credential: name, message: bytesOf(message), signature } }, 'verified')).valid === true,
+      verify: async (message, signature) => (await compute({ verify: { credential: name, message: base64url(message), signature } }, 'verified')).valid === true,
       encrypt: async (plaintext, aad) => {
-        const body = await compute({ encrypt: { credential: name, plaintext: bytesOf(plaintext), ...(aad === undefined ? {} : { aad: bytesOf(aad) }) } }, 'encrypted');
+        const body = await compute({ encrypt: { credential: name, plaintext: base64url(plaintext), ...(aad === undefined ? {} : { aad: base64url(aad) }) } }, 'encrypted');
         const [iv, ciphertext, tag] = [body.iv, body.ciphertext, body.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
         if (!iv || !ciphertext || !tag) throw new Error('coffre encrypted nothing');
         return { iv, ciphertext, tag };
       },
       decrypt: async ({ iv, ciphertext, tag }, aad) => {
-        const body = await compute({ decrypt: { credential: name, iv: bytesOf(iv), ciphertext: bytesOf(ciphertext), tag: bytesOf(tag), ...(aad === undefined ? {} : { aad: bytesOf(aad) }) } }, 'decrypted');
+        const body = await compute({ decrypt: { credential: name, iv: base64url(iv), ciphertext: base64url(ciphertext), tag: base64url(tag), ...(aad === undefined ? {} : { aad: base64url(aad) }) } }, 'decrypted');
         if (body.plaintext !== null && typeof body.plaintext !== 'string') throw new Error('coffre decrypted nothing');
         if (body.plaintext === null) return null;
         const plaintext = fromBase64url(body.plaintext);
@@ -847,9 +843,6 @@ function backoff(tries: number): number {
   return Math.min(60_000, 1000 * 2 ** tries) * (0.75 + Math.random() / 2);
 }
 
-/** A message as coffre's `sign` and `verify` take it: a string's UTF-8, base64url. */
-const bytesOf = (message: string | Uint8Array) => base64url(typeof message === 'string' ? new TextEncoder().encode(message) : message);
-
 /** A signal that aborts with the first of `signals`: `AbortSignal.any`, where the runtime has it (Node 20.3 and later). */
 function anySignal(signals: AbortSignal[]): AbortSignal {
   if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals);
@@ -860,11 +853,3 @@ function anySignal(signals: AbortSignal[]): AbortSignal {
   }
   return controller.signal;
 }
-
-/** A wait that `signal` ends early, rejecting. */
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => (signal.removeEventListener('abort', stop), resolve()), ms);
-    const stop = () => (clearTimeout(timer), reject(signal.reason as Error));
-    signal.addEventListener('abort', stop, { once: true });
-  });

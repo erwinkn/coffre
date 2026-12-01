@@ -1,12 +1,12 @@
 import test from 'node:test';
 import { createHook } from 'node:async_hooks';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { workload } from '../src/workload.ts';
-import { aws, azure, enrollment, gcp, github, keyAudience, kubernetes, sigv4, vercel, type ProofContext } from '../src/workload-proofs.ts';
+import { aws, azure, enrollment, gcp, github, keyAudience, kubernetes, oidc, sigv4, vercel, type ProofContext } from '../src/workload-proofs.ts';
 
 /** The real one, for the tests that mock time: their I/O (a token's file, WebCrypto) runs on it. */
 const realSetTimeout = globalThis.setTimeout;
@@ -51,7 +51,9 @@ test('aws() signs a GetCallerIdentity naming the instance and the key, and sends
   assert.equal(proof.aws.headers['x-coffre-audience'], given.audience);
   assert.match(proof.aws.headers.authorization!, /SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-coffre-audience;x-coffre-key, /);
   assert.ok(!JSON.stringify(proof).includes('secret"'));
-  await assert.rejects(aws({ credentials: { accessKeyId: 'a', secretAccessKey: 'b' }, region: 'us-gov-west-1' }).prove(given), /no commercial AWS region/);
+  for (const region of ['us-gov-west-1', 'cn-north-1', 'us-iso-east-1', 'us-isob-east-1']) {
+    await assert.rejects(aws({ credentials: { accessKeyId: 'a', secretAccessKey: 'b' }, region }).prove(given), /no commercial AWS region/);
+  }
 });
 
 test('aws() finds role credentials at the ECS container endpoint', async () => {
@@ -150,8 +152,9 @@ test('kubernetes() stops waiting when the session closes', async (t) => {
   const proof = kubernetes(file);
   await proof.prove(given);
   proof.accepted!();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  given.log = () => queueMicrotask(() => closing.abort());
   const waiting = proof.prove(given);
-  setTimeout(() => closing.abort(), 200);
   await assert.rejects(waiting, (error: Error) => error.name === 'AbortError');
 });
 
@@ -212,7 +215,7 @@ function settled(t: test.TestContext) {
  * sign-ins `answer` decides (200, for 100 seconds, unless it gives one).
  * The session proves again at 90% of that, 90 seconds on.
  */
-async function sidecar(t: test.TestContext, answer: (token: string) => Response | undefined = () => undefined) {
+async function sidecar(t: test.TestContext, answer: (token: string) => Response | undefined = () => undefined, proofOf: (path: string) => ReturnType<typeof kubernetes> = kubernetes) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const file = tokenFile(t, 'token-1');
   const sent: string[] = [];
@@ -225,7 +228,7 @@ async function sidecar(t: test.TestContext, answer: (token: string) => Response 
     end = new Date(Date.now() + 100_000).toISOString();
     return answer(token) ?? Response.json({ token: `coffre_wl_${sent.length}`, tokenType: 'DPoP', expiresAt: end, notAfter: end, places: [] });
   };
-  const session = await workload({ url: 'https://secrets.acme.example', service: 'api-prod', proof: kubernetes(file), fetch: fetch as typeof globalThis.fetch, log: (line) => said.push(line), sigterm: false });
+  const session = await workload({ url: 'https://secrets.acme.example', service: 'api-prod', proof: proofOf(file), fetch: fetch as typeof globalThis.fetch, log: (line) => said.push(line), sigterm: false });
   t.after(() => session.close().catch(() => undefined));
   const idle = settled(t);
   /** Mocked time moved on a second at a time, each once the file's reads and the requests' signatures it started are done. */
@@ -241,6 +244,16 @@ async function sidecar(t: test.TestContext, answer: (token: string) => Response 
 const unavailable = () => Response.json({ error: 'unavailable', reason: 'migrating', message: 'coffre is migrating' }, { status: 503 });
 const replayed = () => Response.json({ error: 'unauthenticated', reason: 'replayed', message: 'this token was exchanged already' }, { status: 401 });
 const WAITING = /is already used; waiting for the next one/;
+
+test('a rotating OIDC file can still hold the spent token at re-proof and supply a fresh one on retry', async (t) => {
+  const answers = [undefined, replayed()];
+  const { file, sent, advance } = await sidecar(t, () => answers.shift(), (path) => oidc(() => readFileSync(path, 'utf8').trim()));
+  await advance(90_000);
+  assert.deepEqual(sent, ['token-1', 'token-1']);
+  writeFileSync(file, 'token-2');
+  await advance(2000);
+  assert.deepEqual(sent, ['token-1', 'token-1', 'token-2']);
+});
 
 test('a token coffre answered 503 to is sent again at the retry: the sidecar signs in again with no new token from the kubelet', async (t) => {
   const answers = [unavailable()];
