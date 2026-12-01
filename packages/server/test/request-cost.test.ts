@@ -3,7 +3,7 @@
 // the app's statements is a round trip through Hyperdrive, and each call to
 // the vault an invocation of its own. So each route the API serves has a
 // budget it meets exactly: the vault's calls, by name, and the app's
-// statements (docs/design/0.16.md, "The server"). The app keeps no answer of
+// statements. The app keeps no answer of
 // the vault's between requests and writes nothing: a use or a change is one
 // call and no statement, a page's read one `caller` and its own statements.
 // And each runs the same statements, the same rows for a caller's own

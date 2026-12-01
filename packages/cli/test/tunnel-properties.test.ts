@@ -1,6 +1,6 @@
 // `coffre run`'s end of the Postgres tunnel (`carry`, src/tunnels.ts), driven
 // with a fake app socket and WebSocket against coffre's end written from the
-// protocol (docs/design/credential-proxy.md, "Postgres through a tunnel"):
+// protocol:
 // a Workers coffre, which says it paces with a first `0` and counts back what
 // it took, or a coffre on Node, which sends a byte first and counts nothing.
 // Hegel draws the schedule: who writes, how much, when each frame arrives (in

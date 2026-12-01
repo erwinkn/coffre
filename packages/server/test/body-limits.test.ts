@@ -2,7 +2,7 @@
 // oversize or endless body never buffers and never reaches JSON.parse: the
 // device login's two endpoints, which anyone may call (W155's red team sent
 // one 20 MB), and the whole API, which reads the body before the vault is
-// asked who is calling (docs/design/0.16.md: the size limit is public). A
+// asked who is calling. A
 // parsed body is then walked once, under a cap on its values, refusing
 // `__proto__` at any depth.
 import { after, test } from 'node:test';

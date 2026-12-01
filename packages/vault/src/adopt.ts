@@ -15,8 +15,7 @@ import { ADOPTION, HEAD_SIGNED, MIRRORED, type Signer } from './signer.ts';
 import { natureOf } from './value.ts';
 
 /**
- * The vault's adoption of a database (docs/design/0.16.md, "Upgrade from
- * 0.14"): what the upgrade needs the vault's keys for, which `coffre
+ * The vault's adoption of a database: what the upgrade needs the vault's keys for, which `coffre
  * migrate` does not hold, in one transaction. The migration left 0.14's rows
  * reshaped, every starred one with an empty MAC; a fresh install's are
  * empty. The adoption
@@ -242,8 +241,7 @@ const FIELDS = ['seq', 'author', 'keyId', 'occurredAt', 'actor', 'action', 'deci
  * each field, its length first (-1 for null), numbers in decimal. One in
  * the vault's name it did not write stops the adoption: a tripwire for a
  * vault given another signing key than 0.14's, not a defence, since a
- * writer can delete the entry instead (docs/design/0.16.md, "What it
- * trusts").
+ * writer can delete the entry instead.
  */
 async function newest(archive: { keys: { id: string; key: Buffer }[]; tx: Transaction }, action: string): Promise<Record<string, unknown> | null> {
   const [entry] = await archive.tx.select().from(auditArchive).where(and(eq(auditArchive.author, 'vault'), eq(auditArchive.action, action), eq(auditArchive.decision, 'allow'))).orderBy(desc(auditArchive.seq)).limit(1);

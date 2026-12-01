@@ -1,4 +1,4 @@
-// Signing through the handle (docs/design/credential-proxy.md, section 5):
+// Signing through the handle:
 // a private key the app signs with stays in coffre, and the app asks coffre
 // for each signature, `credential(name).sign(message)`, one use of the vault
 // each. Here DFNS's own SDK signs a user action's challenge with a signer
@@ -6,7 +6,7 @@
 // that checks the signature with `node:crypto.verify`, as DFNS does; and a
 // signature from each kind of key verifies as Node's own `crypto.sign` would.
 //
-// 0.14.7's assertions, on 0.16 (docs/design/0.16.md, "The proxy"): each
+// 0.14.7's assertions, on 0.16: each
 // signature is one `use`, naming the signer as its upstream, and the vault
 // logs a credential's use of a key once a minute, never the message's hash.
 import assert from 'node:assert/strict';

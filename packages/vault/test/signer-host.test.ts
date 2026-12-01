@@ -975,7 +975,7 @@ test("a log emptied, the policy and roles with it, before a signer whose storage
   assert.equal(await host.adopt(), true);
   await member(ada, 'member');
   await minute();
-  // The limit (docs/design/0.16.md, "Losing the signer's storage"): nothing but the signer's storage says the log was begun.
+  // The limit: nothing but the signer's storage says the log was begun.
   await vault.owner.execute(sql`TRUNCATE log, log_index, log_tiles, log_head, log_pending, policy, roles`);
   await vault.owner.insert(principals).values({ ...principal(user('mallory'), { role: 'owner' }), mac: Buffer.alloc(0) });
   storage = objectStorage();

@@ -1,9 +1,7 @@
 # Models of the protocols
 
 coffre's app and vault share one database. The vault decides every access,
-and the audit log's head row serialises appends and decisions
-([single-database.md](design/single-database.md), "Transactions, locks and
-serialised decisions"). The tests and the property tests run operations one
+and the audit log's head row serialises appends and decisions. The tests and the property tests run operations one
 after another. The races are in how operations interleave, and two of them
 reached #134's review, found only by reasoning. So the protocol is also
 written as a TLA+ specification, and TLC checks it over every interleaving
@@ -155,8 +153,7 @@ Traces are shortened here; the script prints every step.
   statement that takes a lock and reads other tables in the same go, as a
   vault decision takes the head with all it decides on, reads them as of
   the lock only because it never waits for it (`SKIP LOCKED`; held, it
-  waits in a statement of its own and reads again:
-  [single-database.md](design/single-database.md), rule 4). So the model
+  waits in a statement of its own and reads again). So the model
   takes the lock and the reads in one step, or the lock and then the reads.
 - **Locks.** Two kinds, each held to the end of its transaction:
   - a member's row, taken one row at a time, in principal order: alone,
@@ -489,7 +486,7 @@ window of fifteen minutes. #292's review.
     unrevoked that a use still finds live, which the binding check at use
     refuses. The fence reads `revoked_at` and the generation alone.
   - The credential proxy's cache, which serves a handle's values for up to
-    `cacheSeconds` with no check at all (docs/design/credential-proxy.md).
+    `cacheSeconds` with no check at all.
     The model is a use that asks the vault.
 - **Issuing.tla:**
   - Who counts as an Owner of the project, a pure function
@@ -514,17 +511,9 @@ window of fifteen minutes. #292's review.
   answer, an equality or a plain value.
 - **The credential proxy's caches and tunnels.** A revoked handle keeps
   working for `cacheSeconds` from the cache, and a tunnel until its next
-  check, as docs/design/credential-proxy.md says: by design, and not
-  modelled.
+  check. The model omits this interval.
 
 ## Workload access
-
-[docs/design/workload-access.md](design/workload-access.md) is a design that
-is not built yet. Its section 12.1 asks for its protocol as a model before the
-code exists, so that each PR that builds a part has the invariant it must keep
-and the protection that keeps it. These four models are of the design, not of
-code. Each protection is named by the design's section, and should name its
-code once that lands.
 
 - [`formal/Workload.tla`](../formal/Workload.tla): a workload's requests.
   Each one carries a DPoP proof signed by the session's key. It is single use
@@ -1002,7 +991,7 @@ the code.
 | `owner_issued_only` | A request reads a project's sensitive values only as a service, on a credential with a grant in that project whose own issuer owned the project when they issued it (R32). One from before 0.11 reads them if its own issuer owns the project when it is sealed (`sealCredentials`), which the model leaves out. |
 | `encodeAad_injective` | No two contexts encode to the same AAD. |
 | `open_only_as_sealed` | A row that opens as a context holds a key the vault wrapped as exactly that context (project, environment, key, owner, sensitivity, plainness, version), and opens to the value the app encrypted under that key for those ids: nothing swaps across them. A rewrap, one key wrapped again as another version, is part of the history it covers. |
-| `versions_bound` | A row whose key the vault never wrapped as the version asked for does not open: an older version's row put back over the newer, or a wrap of before envelope format 2, which names no version. A database write can still make the older version the current one, which opens as itself: the rollback coffre accepts (`docs/design/oidc.md`). |
+| `versions_bound` | A row whose key the vault never wrapped as the version asked for does not open: an older version's row put back over the newer, or a wrap of before envelope format 2, which names no version. A database write can still make the older version the current one, which opens as itself: the rollback coffre accepts. |
 | `verify_append`, `resume_sound` | Verifying a log in batches, or going on from where a walk stopped, decides over the entries it read exactly as one walk from genesis (R25). A row edited behind where it resumes is the vault's scrub's to find. |
 | `head_determines_chain` | Two runs that verify from genesis to the same head are the same entries. |
 | `checkpoint_pins_prefix` | A valid checkpoint pins the log up to it, every field and MAC, as its authors wrote it (the true log). |

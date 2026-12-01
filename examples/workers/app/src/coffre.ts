@@ -45,10 +45,9 @@ export const coffre = createCoffre((env: Env) => {
     auth: signin({
       providers: [app ? github({ app }) : github(client)],
       // CI runs and apps may sign in as services with their platform's proof,
-      // through the trust bindings owners make (docs/design/oidc.md), into
+      // through the trust bindings owners make, into
       // key-bound sessions or, for now, bearer credentials; `useOnly: true`
-      // leaves them key-bound sessions only (docs/design/workload-access.md,
-      // section 6.3).
+      // leaves them key-bound sessions only.
       workloads: {
         limits: { perSource: env.WORKLOADS_PER_SOURCE, total: env.WORKLOADS_TOTAL },
         allowLoopbackIssuersForDevelopment: env.ALLOW_LOOPBACK_ISSUERS_FOR_DEVELOPMENT === 'true',
@@ -62,7 +61,7 @@ export const coffre = createCoffre((env: Env) => {
     }),
     auditChainKey: env.APP_KEY,
     // Where plugins' WebSockets run, one object per `coffre run` and database: the
-    // credential proxy's tunnel, once you add it (docs/design/credential-proxy.md).
+    // credential proxy's tunnel, once you add it.
     sockets: env.SOCKETS,
     // Each workload's gate: its sessions' proofs taken once, and its limits.
     gates: env.GATES,

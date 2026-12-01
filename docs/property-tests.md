@@ -79,7 +79,7 @@ Each file names its model and its sources in its header.
   runner parses them; a parse problem never carries a value; the key-name
   patterns all agree; `coffre.json` and instance resolution.
 - **Workload tokens** (`workload-token-properties.test.ts`): a token is
-  accepted exactly when an oracle written from docs/oidc.md and the JOSE RFCs
+  accepted exactly when an oracle written from the token requirements and the JOSE RFCs
   accepts it, through alg confusion, kid games, embedded keys, respelled
   signatures and every time bound; uploaded key sets; binding claims; the
   Cloudflare Access verifier on a local JWKS.
@@ -99,7 +99,6 @@ Each file names its model and its sources in its header.
   that cheats. Two files, as a server test may not import the CLI.
 - **The workload gate** (`packages/server/test/gate-properties.test.ts`):
   a workload's gate
-  ([workload-access.md](design/workload-access.md#52-the-gate-replay-nonces-live-counters))
   against a reference written from the design: random requests with and
   without a proof or counts, clock steps both ways, restarts, and for a
   Durable Object's gate its writes and evictions; every answer must be the

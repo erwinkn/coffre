@@ -1,5 +1,5 @@
 /**
- * The credential proxy (docs/design/credential-proxy.md): a person's app,
+ * The credential proxy: a person's app,
  * an agent's included, uses secrets without ever holding them. `coffre run`
  * gives it a placeholder for each, a handle (`coffre_use_…`) that reaches
  * nothing but this proxy, and the app's own config points its client here;
@@ -40,10 +40,9 @@
  * redacted from its answer, unless it is plain. A handle opens values for
  * its person as a read does, by their grants and its scope, never handed
  * back. The app holds as they are the values its person may read, plain
- * and secret ones, never a sensitive one (docs/design/credential-proxy.md,
- * section 2).
+ * and secret ones, never a sensitive one.
  *
- * On 0.16 (docs/design/0.16.md, "The proxy"), each request is one `use` of
+ * On 0.16, each request is one `use` of
  * the vault, which decides on its own rows and logs it once a minute per
  * key and credential; the proxy keeps no value. `/use/<credential>` reads
  * the handle's or session's row first, unchecked, for the place it was made
@@ -296,8 +295,7 @@ export type Credential = {
    */
   egress?: Egress;
   /**
-   * How often a workload may use it (docs/design/workload-access.md, section
-   * 8.1): `{ perMinute: 120, perDay: 20_000 }`, counted per workload by its
+   * How often a workload may use it: `{ perMinute: 120, perDay: 20_000 }`, counted per workload by its
    * gate, in fixed windows on the clock; or, for a limit per workload, a
    * function of the service, `token:<name>`. Past one, 429 with
    * `Retry-After`, nothing sent, and one `workload.alert` per workload,
@@ -442,8 +440,7 @@ export type CredentialProxyOptions = {
   /** Upstreams over plain HTTP, and at private, loopback or link-local addresses: for local fakes in development, never in production. */
   insecureUpstreams?: boolean;
   /**
-   * @deprecated Read and ignored through 0.16 (docs/design/0.16.md, "The
-   * proxy"): the proxy keeps no value, and each request asks the vault,
+   * @deprecated Read and ignored through 0.16: the proxy keeps no value, and each request asks the vault,
    * whose memory (`memorySeconds`) is the only one. What a deployment set it
    * to for outages is the vault's `outageSeconds` now.
    */
@@ -475,8 +472,7 @@ const HANDLE_LENGTH = 'coffre_use_'.length + 43;
 /**
  * The longest message `sign` and `verify` take, raw, unless an `hmac()`
  * says `maxBytes`: an inbound webhook's body. Equisafe's largest in 90 days
- * of production was DFNS's, 5,234 bytes, and this is twelve times that
- * (docs/design/credential-proxy.md, section 5). What asks carries the
+ * of production was DFNS's, 5,234 bytes, and this is twelve times that. What asks carries the
  * message as base64url, in JSON beside the rest.
  */
 const MESSAGE_BYTES = 64 * 1024;
@@ -579,7 +575,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
   const ciphers = new Map(Object.entries(options.ciphers ?? {}).map(([name, cipher]) => [name, checkSigner(name, cipher, credentials, tunnels, signers, 'cipher', verifiers) as Cipher]));
   const recheckMs = (options.recheckSeconds ?? 60) * 1000;
   if (!(recheckMs > 0 && recheckMs <= 3_600_000)) throw new Error('credentialProxy: recheckSeconds is above 0, an hour at most');
-  // Read and ignored through 0.16 (docs/design/0.16.md, "The proxy"): the vault's memory is the only one.
+  // Read and ignored through 0.16: the vault's memory is the only one.
   const cacheMs = (options.cacheSeconds ?? 60) * 1000;
   if (!Number.isFinite(cacheMs) || cacheMs < 0 || cacheMs > 3_600_000) throw new Error('credentialProxy: cacheSeconds is between 0 and 3600');
   // What a message as JSON takes, read whole: 1 MiB at most, whatever a signer's longer `maxBytes`, which it signs raw.
@@ -721,8 +717,7 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
 const WHOLE_HANDLE = new RegExp(`^${HANDLE.source}$`);
 
 /**
- * What `coffre run` gives the app for an environment (docs/design/credential-proxy.md,
- * section 2): each credential whose keys the environment holds, its keys as
+ * What `coffre run` gives the app for an environment: each credential whose keys the environment holds, its keys as
  * the handle, or the placeholder its client checks; the values its person
  * reads, plain ones and secrets as they are, never a sensitive one, and
  * never one a credential covers but a plain one its rule leaves no slot of
@@ -732,8 +727,7 @@ const WHOLE_HANDLE = new RegExp(`^${HANDLE.source}$`);
  * environment holds that none of these covers, a sensitive one, or one its
  * person only uses, in `left`, for `coffre run` to say.
  *
- * Two calls to the vault and no statement (docs/design/0.16.md, "The
- * proxy"): `held`, a peek, which says each key the handle may use and its
+ * Two calls to the vault and no statement: `held`, a peek, which says each key the handle may use and its
  * nature and opens nothing; then one `expose` of the keys the app is
  * handed, which opens and logs them alone, so a covered secret is never
  * opened. Each value is placed by the nature the use opened it under, not
@@ -850,8 +844,7 @@ function makesOne(recipe: string): boolean {
 }
 
 /**
- * What a workload's environment holds for it (docs/design/workload-access.md,
- * section 6.2): the values it reads, plain ones and those its binding lists
+ * What a workload's environment holds for it: the values it reads, plain ones and those its binding lists
  * in `reads`, as the vault hands them; the names of the credentials and
  * signers it uses through coffre, and its tunnels, each with the key whose
  * URL the local listener stands in for, as a handle's plan has them; and
@@ -1292,8 +1285,7 @@ async function refused<T>(asking: Promise<T>): Promise<T | Response> {
 }
 
 /**
- * One request through a credential, a workload's session's
- * (docs/design/workload-access.md, section 7.1), or null when it carries no
+ * One request through a credential, a workload's session's, or null when it carries no
  * session, which a handle's path then takes, its body unread. The session
  * comes as `Authorization: DPoP` with a proof, which signs the request
  * whole (`req`): its path and query, the headers it names (`hdr`), which
@@ -1408,7 +1400,7 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
  * workload's proof signs the body, so nobody on the way can change what is
  * signed or checked. Each is one `use` of the vault, purpose `use`, naming
  * the signer, verifier, cipher or credential as its upstream, and nothing
- * is kept past the request (docs/design/0.16.md, "The proxy").
+ * is kept past the request.
  */
 async function compute(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
   // A message sent raw, the body itself, which is never read whole: an hmac() signer's (`signRaw`).
@@ -1946,8 +1938,7 @@ function swappedBack(path: string, { sent, app }: { sent: string; app: string })
  * echo or an error message: as it is; URL-encoded both ways; HTML's and
  * XML's entities; and as a JSON string, as JavaScript writes one, as Go's
  * does (escaping <, > and &), as PHP's does (escaping /), and as Python's
- * does (every non-ASCII character as \uXXXX). This is the whole list
- * (docs/design/credential-proxy.md, section 4): a hostile upstream holds
+ * does (every non-ASCII character as \uXXXX). This is the whole list: a hostile upstream holds
  * the key anyway, and could encode it in any way at all.
  */
 function echoed(value: string): string[] {
@@ -2560,7 +2551,7 @@ async function open(request: Request, coffre: PluginContext, proxy: Proxy): Prom
 }
 
 /**
- * A workload's tunnel (docs/design/workload-access.md, section 7.1): its
+ * A workload's tunnel: its
  * Durable Object named by its session (`forwardSocket`), the database's URL
  * opened for the session as a credential's values are, and the app's login
  * asked for no password: the signed upgrade authenticated it (section 9.3).

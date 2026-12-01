@@ -1,8 +1,7 @@
 /**
  * A signature with a private key, as Node's `crypto.sign(undefined, message,
  * key)` makes one, in WebCrypto alone, so the same on Workers: what a
- * signer of the credential proxy answers (docs/design/credential-proxy.md,
- * section 5). The key is a PKCS#8 PEM, and says what it is itself:
+ * signer of the credential proxy answers. The key is a PKCS#8 PEM, and says what it is itself:
  *
  *   Ed25519          the 64 bytes of the signature
  *   ECDSA, P-256     SHA-256, DER-encoded, as OpenSSL writes it

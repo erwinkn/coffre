@@ -11,7 +11,7 @@ import { headText } from './signer.ts';
 import type { Memory } from './use.ts';
 
 /**
- * Who is asking (docs/design/0.16.md, "A use"): from a credential's rows,
+ * Who is asking: from a credential's rows,
  * each under the vault's MAC, to what its holder may do now. One function
  * of the rows, what the request showed and the time, for a use and for a
  * change alike.
@@ -46,7 +46,7 @@ export type Shown = {
   ip: string | null;
 };
 
-/** What the deployment says of workloads (docs/design/workload-access.md, section 6.3): null, it takes none. */
+/** What the deployment says of workloads: null, it takes none. */
 export type Workloads = {
   /** No binding may list values its sessions are handed back. */
   noReads: boolean;
@@ -94,7 +94,7 @@ export type Caller = {
 
 /** What a trust binding issued says so in `created_by`: `binding:<id>`, under the row's MAC. */
 const ISSUED = 'binding:';
-/** `narrow` goes four deep (docs/design/workload-access.md, section 8.4). */
+/** `narrow` goes four deep. */
 const MAX_ANCESTORS = 4;
 
 /**
@@ -285,8 +285,7 @@ export function callerOf(rows: CallerRows, shown: Shown, workloads: Workloads, a
 }
 
 /**
- * A call another Worker made over a Cloudflare service binding
- * (docs/design/workload-access.md, section 9.2): no credential, the service
+ * A call another Worker made over a Cloudflare service binding: no credential, the service
  * its `props` name, on the app's word, and the bindings it stands on. Only a
  * use, purpose `use`, takes one (use.ts).
  */
@@ -305,8 +304,7 @@ export type BoundCaller = Omit<Caller, 'credential' | 'mcp' | 'workload'> & {
  * live binding of profile `cloudflare` in its generation. It reaches what
  * those bindings' scopes reach, all of them, within its grants: a binding
  * hidden behind the vault takes its scope with it, and none adds to
- * another's, so fewer rows reach less (docs/design/0.16.md, "What it
- * promises"). Null for none; a stop for one whose every such binding is
+ * another's, so fewer rows reach less. Null for none; a stop for one whose every such binding is
  * stopped, frozen first, as a session's is, so that lifting it restores
  * service.
  */
@@ -402,8 +400,7 @@ export type Asking = Caller & { may(permission: Permission, environment: Row<typ
  * environments, listed by project too, as a decision about a whole project
  * weighs them. A handle is the proxy's, for uses: it changes nothing,
  * whatever its scope says. Nor does an MCP connection: every change it
- * asks for waits for its person, who makes it on their own session
- * (docs/design/0.16.md, "MCP connections"), so the vault decides none on
+ * asks for waits for its person, who makes it on their own session, so the vault decides none on
  * its word, and weighs none.
  */
 export function callerFrom(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, workloads: Workloads, at: number): Asking | null {
@@ -524,7 +521,7 @@ function headOf(keys: readonly Key[], wire: Wire | undefined): SignedHead | null
 export type CallerRead = { at: number; seen: Seen<ReturnType<typeof callerParts>> };
 
 /**
- * `caller` (docs/design/0.16.md, "Who a request is"): who a request's
+ * `caller`: who a request's
  * credential is and all it holds, for the app to scope a page's queries
  * with. One read, of every project, remembered as a use's rows are and
  * decided on again at each call. It opens and changes nothing, and logs

@@ -1,6 +1,5 @@
 /**
- * Postgres from a workload, through coffre's tunnel (docs/design/workload-access.md,
- * section 9.1): a stream node-postgres takes as its socket, carried over the
+ * Postgres from a workload, through coffre's tunnel: a stream node-postgres takes as its socket, carried over the
  * tunnel's WebSocket and signed by the session. No listener, no password,
  * and no database URL in the app: coffre logs in to the database.
  *

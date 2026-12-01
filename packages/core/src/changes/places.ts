@@ -56,7 +56,7 @@ export type EnvironmentCreate = { op: 'environment.create'; project: string; env
 );
 
 /**
- * A fork that copies (docs/design/forking.md, "Forks"): with `copy`, the
+ * A fork that copies: with `copy`, the
  * new environment inherits from nothing (`parent` null) and holds, made in
  * the same change, each key `from` reads now, as a use of it finds them:
  * its own and those it inherits, each from the nearest environment that
@@ -91,8 +91,7 @@ export type EnvironmentCreate = { op: 'environment.create'; project: string; env
  * copies; one by references, by every value it may copy (each sensitive
  * value its chain holds, and each a reference reads that is not), so past
  * the bound it is refused even where the forker uses most of them, and is
- * made inheriting instead (docs/design/0.16.md, the paragraph on
- * `MOST_COPIED`).
+ * made inheriting instead.
  */
 export type EnvironmentCopy = { from: string; references: boolean };
 
@@ -134,7 +133,7 @@ export type ProjectEdit = { project: string } & (
  *   environment it inherits from is archived or deleted (`parent_archived`),
  *   or one is not there to say (`broken_chain`).
  * - `environment.protect`: each role holds there what its protected column
- *   says, for people (docs/design/roles.md). Never by a workload's session
+ *   says, for people. Never by a workload's session
  *   (`workload_cannot_issue`), which changes no one's access.
  * - `environment.unprotect`: as protecting, and by an Owner of its project
  *   alone, by a grant on it or an instance role whose scope takes in all
@@ -142,7 +141,7 @@ export type ProjectEdit = { project: string } & (
  * - `upstream.freeze`: the deployment's upstream credential of that name,
  *   `stripe`, used by nobody in this live environment, by whoever writes
  *   there (`secret.write`); `upstream.thaw` lifts it, by an Owner of the
- *   project (docs/design/workload-access.md, section 8.2).
+ *   project.
  */
 export type EnvironmentEdit = { project: string; environment: string } & (
   | { op: 'environment.update'; slug: string }

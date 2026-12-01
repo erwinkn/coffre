@@ -1,5 +1,4 @@
-// The tools that issue and end a service account's ways in (docs/design/mcp.md,
-// section 6): its tokens, and the CI workloads it trusts. Each waits for its
+// The tools that issue and end a service account's ways in: its tokens, and the CI workloads it trusts. Each waits for its
 // person's approval (changes.ts). Issuing a token or trusting a workload
 // binds the approval to what it would reach, weighed by the vault when the
 // page opens (`?dryRun=1`): Approve weighs it again and is refused if it

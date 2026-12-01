@@ -70,7 +70,7 @@ values into Cloudflare, Vercel and other deploy pipelines.
 [Read coffre from tools that speak Vault](docs/vault.md) covers External
 Secrets Operator, the `vault` CLI, vals and Terraform, through an optional,
 read-only Vault KV v2 API.
-[Workload access](docs/design/workload-access.md) is the design for apps
+[Workload access](docs/workloads.md) covers apps
 in production that hold no secret at all: platform identity, key-bound
 sessions, and use through coffre.
 
@@ -143,7 +143,7 @@ coffre sessions                             # where you are signed in; sessions 
 coffre identities                           # the accounts you sign in with
 coffre tokens issue --label cursor-agent --scope market/dev=developer --expires-in 4h
                                             # a personal token: acts as you, for a script or an agent, within
-                                            # its scope and never past what you hold (docs/design/personal-tokens.md)
+                                            # its scope and never past what you hold
 coffre tokens                               # your personal tokens; tokens revoke <id> ends one
 
 coffre list     market/dev                  # keys, who wrote each value and how long ago; --stale, those due for rotation
@@ -161,7 +161,7 @@ coffre run      market/dev -- printenv
 coffre run      market/prod auth/prod -- ./deploy   # several: their keys together; a key in two of them stops it
 coffre run --keep-existing market/dev -- ./app      # a variable already set in your shell (empty too) wins over coffre's
                                             # a person, where the deployment has the credential proxy: placeholders, not values;
-                                            # the app's own config points at <coffre>/use/<credential> (docs/design/credential-proxy.md)
+                                            # the app's own config points at <coffre>/use/<credential>
 coffre export   market/dev --format dotenv  # or json, shell, github; several environments, as run
 coffre export   market/prod --output-file .env --watch --on-change 'systemctl reload app'   # kept current, read only once it changed
 coffre version  market/prod                 # what a read would open, as a version that changes when it would; reads no value
@@ -216,7 +216,7 @@ coffre tokens issue api-deploy --output-file token   # a new 0600 file, reaching
                                             # (or less: --scope market/prod=viewer); or trust it, and no token at all:
 coffre trust api-deploy --github acme/api --workflow deploy.yml --branch main
                                             # the CI runs trusted to sign in as service:api-deploy, by OIDC;
-                                            # previews the claims, --apply saves (docs/design/oidc.md)
+                                            # previews the claims, --apply saves
 coffre trust api-deploy --issuer <iss> --jwks-file jwks.json --claim sub=…
                                             # an issuer coffre cannot reach, by its keys: a Kubernetes cluster (docs/kubernetes.md)
 coffre untrust api-deploy <binding-id>      # the CI runs it would cut off; --apply removes it
@@ -413,8 +413,7 @@ them; environments by name, so `dev` is the `dev` of every project:
 
 `secret.read` hands values back: a reveal, `coffre get`, the values of
 `coffre run`. `secret.use` only uses them: a person's app gets
-placeholders, which the credential proxy fills in
-([design](docs/design/credential-proxy.md)). A Contributor adds and
+placeholders, which the credential proxy fills in. A Contributor adds and
 changes values without ever reading one. What a person gets is the
 narrower of their role and the key: a sensitive key is only ever used,
 whatever the role.
@@ -451,8 +450,7 @@ every `dev` adds `ci-web`, gives it `developer` on `market/dev`, issues its
 token or trusts its workflow by OIDC, with no Admin: at most what they hold
 themselves, and only on an account whose every grant they hold. The
 setting **Who sets up service accounts** (Settings, or `coffre settings
-service-accounts --except-environments prod`) keeps the rest to Admins
-([docs/design/instance-roles.md](docs/design/instance-roles.md)). It names
+service-accounts --except-environments prod`) keeps the rest to Admins. It names
 environments by slug, so a Maintainer who renames `prod` takes it out of
 `all except prod`, and one who renames `staging` away, then `prod` to
 `staging`, takes it into `only dev, staging`: both lists follow the

@@ -1,4 +1,4 @@
-// `/mcp` itself on the 0.16 contract (docs/design/0.16.md, "`/mcp`"): the
+// `/mcp` itself on the 0.16 contract: the
 // official client connects in both eras and calls the Read tools, which run
 // the API's handlers as the connection and no further; the access token as
 // the vault answers it; the wire's checks; the scope gate, and the vault's

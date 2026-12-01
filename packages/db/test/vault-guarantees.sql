@@ -1,7 +1,7 @@
 -- Adversarial checks through the vault's login, coffre_vault_runtime, a
 -- member of coffre_vault.
 --
--- In 0.16 the vault writes every row (docs/design/0.16.md, "Four rules"):
+-- In 0.16 the vault writes every row:
 -- 0022_smaller_vault.sql grants coffre_vault SELECT, INSERT, UPDATE and
 -- DELETE on each of 0.16's tables, SELECT alone on audit_archive, 0.14's log,
 -- never written again, and the use of log_pending's sequence. Every block
@@ -133,7 +133,7 @@ END
 $$;
 
 -- 5. A grant names exactly one place, and a role by its id: which roles a
--- place takes is the vault's to decide (docs/design/roles.md), the table
+-- place takes is the vault's to decide, the table
 -- holds a grant to a role named by an id and nothing else.
 DO $$
 DECLARE

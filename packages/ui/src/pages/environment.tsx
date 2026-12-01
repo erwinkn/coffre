@@ -176,7 +176,7 @@ function EnvironmentLedger({
   environment: string;
   permissions: Permission[];
   keys: SecretKey[];
-  /** The environments it inherits from, nearest first: a fork's (docs/design/forking.md). */
+  /** The environments it inherits from, nearest first: a fork's. */
   parents: string[];
   /** Your personal config, `dev@me`: its values yours alone. */
   personal: boolean;
@@ -964,7 +964,7 @@ function AddButton({
 
 /**
  * A new folder, and the secrets filed in it. A folder is a name on what it
- * holds (docs/design/environments.md), so it is made with its first
+ * holds, so it is made with its first
  * secrets: one with nothing in it would not be there to see.
  */
 function AddFolder({
@@ -1322,7 +1322,7 @@ function SecretRow({
   // Made a secret from the menu, by an Owner, once confirmed: its readers see its value after.
   const [showing, setShowing] = useState(false);
   const { reference, parent } = entry;
-  // In a fork (docs/design/forking.md): a key it inherits has no row of its
+  // In a fork: a key it inherits has no row of its
   // own, one it overrides has, and one it removed is not served.
   const inherited = parent?.state === 'inherited';
   const removed = parent?.state === 'removed';
@@ -2079,7 +2079,7 @@ function NoPersonalConfig({ project, of }: { project: string; of: string }) {
 }
 
 /**
- * Where a fork's key stands to its parent's (docs/design/forking.md):
+ * Where a fork's key stands to its parent's:
  * inherited from it, overriding it, perhaps since it changed, or removed.
  * The parent links to its own row of the key.
  */

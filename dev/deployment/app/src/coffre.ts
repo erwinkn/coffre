@@ -92,7 +92,7 @@ export const coffre = createCoffre((env: Env) => {
     }),
     auditChainKey: env.COFFRE_APP_KEY,
     // coffre as a Vault KV v2 mount, read only, at /v1 (routes/v1.$.ts): `VAULT_ADDR=http://127.0.0.1:3000
-    // VAULT_TOKEN=<a service token> vault kv get secret/market/prod` (docs/design/plugins.md).
+    // VAULT_TOKEN=<a service token> vault kv get secret/market/prod`.
     // The credential proxy's database tunnel at /use (routes/use.$.ts), its WebSockets in the SOCKETS Durable Object:
     // `coffre run market/dev -- psql "$DATABASE_URL"`. Local databases are plain TCP on loopback, which only
     // insecureUpstreams reaches.

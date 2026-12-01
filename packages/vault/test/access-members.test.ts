@@ -56,7 +56,7 @@ const put = (label: string, who: string, role: string | null = null, scope: unkn
 /** A put's answer: the standing it leaves, and whether it admitted or brought back the member (`created`), or set their role. */
 const as = (created: boolean, role: string, scope: unknown = null) => ({ answer: { role, scope, created } });
 const remove = (label: string, who: string) => asked(label, { op: 'member.remove', principal: who } as never);
-/** R1's refusal (`instance-roles.md`, "Only Owners make Owners"). */
+/** The refusal when only Owners can make Owners. */
 const OWNERS_ONLY = { refused: 'not_allowed' };
 /** A removal's answer: the grants it revoked, and the ways in it ended, none unless said. */
 const removed = (revoked: number, ended: Partial<Record<'sessions' | 'tokens' | 'apps' | 'identities', number>> = {}) => ({ answer: { revoked, sessions: 0, tokens: 0, apps: 0, identities: 0, runs: true, ...ended } });
@@ -375,7 +375,7 @@ test('grants of two memberships before, kept and put back after the second retur
 });
 
 test('a removed member whose rows are deleted around the vault is admitted anew in generation 0, their old session put back stands for it, and the signer finds the entry false history', async () => {
-  // The design's adversary deletes rows (docs/design/0.16.md, "What it promises"): the decision cannot tell
+  // The design's adversary deletes rows: the decision cannot tell
   // such a member from a newcomer, but its entry says the row it made replaced none, and the signer's
   // mirror holds Bo's removed row. Its credential would have to be put back too, a row put back.
   const signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: 90 });

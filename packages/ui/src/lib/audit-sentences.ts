@@ -433,7 +433,7 @@ const TEMPLATES: Record<LogAction, Template> = {
     what: ({ entry }) => ['where people set up service accounts', ...setting(entry.metadata.serviceAccounts).map((words) => `: ${words}`)],
     then: ({ entry }) => setting(entry.metadata.was).map((words) => `, was ${words}`),
   },
-  // The roles an Owner edits (docs/design/roles.md), the vault's to change.
+  // The roles an Owner edits, the vault's to change.
   'policy.change': {
     did: ({ entry }) => policyOf(entry).verb,
     what: ({ entry }) => policyOf(entry).what,

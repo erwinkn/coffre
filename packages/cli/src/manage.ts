@@ -160,7 +160,7 @@ export async function environmentsCreate(connect: () => CoffreClient, args: stri
  * logged as one, and all of it in the one change that makes it: one that
  * is there already is refused (0.14 filled it). With --inherit, nothing is copied or read: the fork reads its
  * parent's keys live, but for those it sets or removes, and its readers
- * need read on the parent for those (docs/design/forking.md).
+ * need read on the parent for those.
  */
 export async function fork(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, {
@@ -705,7 +705,7 @@ function column(permissions: readonly string[]): string {
 /**
  * `coffre roles`: every role, as the instance defines it, in its two
  * columns: what it holds where nothing is protected, and in a protected
- * environment, where a person holds the second (docs/design/roles.md).
+ * environment, where a person holds the second.
  * `coffre roles developer` says one, permission by permission.
  */
 export async function roles(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
@@ -836,7 +836,7 @@ export async function rolesRemove(connect: () => CoffreClient, args: string[], i
 
 /**
  * `coffre environments protect market/prod`: a person holds their role's
- * protected column there (docs/design/roles.md); whoever manages the
+ * protected column there; whoever manages the
  * project's environments protects one, and only an Owner of the project,
  * or of the whole instance, unprotects it.
  */

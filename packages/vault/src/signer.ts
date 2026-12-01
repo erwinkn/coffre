@@ -11,8 +11,7 @@ import { checked, macOf, shapeOf, type Key, type Sealed } from './rows.ts';
 import { expire, pruned, recheck, type Walk } from './upkeep.ts';
 
 /**
- * The signer (docs/design/0.16.md, "The log" and "The signer's mirror";
- * formal/quint/log.qnt is its model, step for step). It stands outside the
+ * The signer (formal/quint/log.qnt models it step for step). It stands outside the
  * database, with storage of its own, against someone who writes the
  * database and holds no key.
  *
@@ -481,8 +480,7 @@ export class Signer {
 
   /**
    * A signer whose storage is empty, over a log begun (a database restored,
-   * or the storage lost): it goes on from the head the database holds
-   * (docs/design/0.16.md, "Losing the signer's storage"). The head carries
+   * or the storage lost): it goes on from the head the database holds. The head carries
    * the vault's MAC, and each tree, rebuilt from the log, reaches the head's
    * root: then it is this signer's trees, the next entry numbered after
    * the head's last, and its mirror the rows as they stand, before what

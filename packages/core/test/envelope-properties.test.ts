@@ -318,7 +318,7 @@ test(`the KMS encryption context names the secret's ids, owner, nature and versi
   const [a, b] = tc.draw(contextPair);
   const dek = tc.draw(key);
   const wrapped = await kek.wrap(dek, a);
-  // docs/keys.md and docs/design/credential-proxy.md, section 2.
+  // docs/keys.md.
   assert.deepEqual(kms.contexts[0], {
     'coffre:project': a.projectId,
     'coffre:environment': a.environmentId,

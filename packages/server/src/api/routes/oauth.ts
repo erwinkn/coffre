@@ -36,8 +36,7 @@ function mcpFor(ctx: ApiContext) {
 }
 
 /**
- * MCP clients a person connects, on coffre's own pages (docs/design/0.16.md,
- * "MCP connections"): the consent page, which reads an authorization
+ * MCP clients a person connects, on coffre's own pages: the consent page, which reads an authorization
  * request and sends the person's answer, and Connected apps, which lists
  * the connections and ends one. The OAuth endpoints a client calls itself
  * are paths outside the API (`mcp/http.ts`).

@@ -1,5 +1,4 @@
-// The audit page on the 0.16 log (docs/design/0.16.md, "The log's head, when
-// asked", and "Pages"): entries the vault wrote, signed by the real signer,
+// The audit page on the 0.16 log: entries the vault wrote, signed by the real signer,
 // each proven from the tiles against the head the vault vouched for in the
 // page's own call; one past that head not proven, one edited failed, and a
 // deleted one a hole on a page of the whole log, which a filtered page cannot

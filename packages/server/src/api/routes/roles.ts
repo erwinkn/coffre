@@ -32,8 +32,7 @@ import { route } from '../route.ts';
 import { roleOf, standingOf, typeOf } from './members.ts';
 
 /**
- * The instance's roles (docs/design/roles.md, docs/design/0.16.md, "The
- * server"), in 0.14.7's shapes: every role as the instance defines it, for
+ * The instance's roles, in 0.14.7's shapes: every role as the instance defines it, for
  * any member; a change of one, weighed first (`?dryRun=1`), then made as
  * weighed (`?revision=`), by an Owner of the whole instance. The list is
  * one call to the vault, `caller`, and one statement; a change is one

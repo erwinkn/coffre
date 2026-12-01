@@ -8,7 +8,7 @@ usable without the other:
 - **Repositories.** Where an owner trusts a CI run, "Trust a workload"
   lists the repositories the app is installed on, private ones too, and
   picking one fills in its IDs. A binding names a repository by its IDs,
-  not its name ([design](design/oidc.md)): `acme/api` is `repository_id
+  not its name: `acme/api` is `repository_id
   41532`, `repository_owner_id 9919`. Without the app, coffre looks up a
   public repository's IDs itself, and a private one's are typed. A name
   typed by hand, or given to `coffre trust`, resolves through the app too.

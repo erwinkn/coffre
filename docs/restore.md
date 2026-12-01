@@ -65,7 +65,7 @@ the backup, and would report each one as tampered with, for good.
 ## The signer after a restore
 
 The signer keeps, in its own storage, the head it signed last and what each
-sealed row should be ([design](design/0.16.md#operations), "The signer"). A restored
+sealed row should be. A restored
 database is behind it. So a restore names a new signer object, in the vault
 Worker's configuration:
 
@@ -88,7 +88,7 @@ every older entry, as any signer's does), takes the rows as they stand, and numb
 the next entry after the head's last. The vault's log says so once:
 
 ```
-coffre: the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head (docs/design/0.16.md, "Losing the signer's storage")
+coffre: the signer's storage was empty: it took the database as it stands, a log begun that it did not sign, from its head
 ```
 
 If the head is not the vault's (the keys are not the ones the database was
@@ -340,8 +340,7 @@ What loses it:
 A new signer over a database whose log was begun goes on from its head, as
 after a restore, holding the head to the vault's keys and the log to the
 head. What it cannot tell is a database a writer emptied or rolled back
-behind it: an emptied log is adopted again, with whatever rows were planted
-([design](design/0.16.md#still-to-design), "Losing the signer's storage").
+behind it: an emptied log is adopted again, with whatever rows were planted.
 
 How you know: the vault's log and the signer's `status` (`took`) say
 `the signer's storage was empty: it took the database as it stands`, with
@@ -363,7 +362,7 @@ when you must keep them.
 
 ## Going back after the upgrade from 0.14
 
-The upgrade ([design](design/0.16.md#upgrade-from-014)) takes coffre offline
+The upgrade takes coffre offline
 and backs up the 0.14 database before it migrates. That backup is the way
 back, and 0.14.7's own CLI takes it, checks it and restores it: 0.16's
 CLI cannot.

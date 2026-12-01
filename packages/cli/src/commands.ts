@@ -559,7 +559,7 @@ export const PARITY: { [K in RouteKey]: Reach } = {
   'POST /members/:member/bindings/keys': { commands: ['trust'] },
   'DELETE /members/:member/bindings/:id': { commands: ['untrust'] },
   'GET /workloads/lookup': { commands: ['trust'] },
-  'GET /members/:member/bindings/:id/enrollments': { unbuilt: "a deploy's enrollment codes (docs/design/workload-access.md, PR 3): 501 in every release, so no `coffre enroll`" },
+  'GET /members/:member/bindings/:id/enrollments': { unbuilt: "a deploy's enrollment codes: 501 in every release, so no `coffre enroll`" },
   'POST /members/:member/bindings/:id/enrollments': { unbuilt: 'minting an enrollment code, as above' },
   'POST /members/:member/bindings/:id/enrollments/:enrollment/promote': { unbuilt: 'promoting an enrollment code, as above' },
   'POST /members/:member/tokens/:id/approve': { unbuilt: "approving a session a binding holds for a person (PR 3): 501 in every release, so no `coffre approve`" },

@@ -2669,7 +2669,7 @@ table.claims-table .claim-match {
   text-decoration-thickness: 1.5px;
 }
 
-/* In a fork (docs/design/forking.md): a key it inherits reads as its
+/* In a fork: a key it inherits reads as its
    parent's, muted; one it removed is struck through, not served. */
 .secret-row.is-inherited .cell-key > .key-cell > span:first-child,
 .secret-row.is-inherited .mask {

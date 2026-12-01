@@ -14,7 +14,7 @@ import { fromWire, sealedBy, type Row, type Sealed, type Wire } from './rows.ts'
 import { contextOf, natureOf } from './value.ts';
 
 /**
- * A use: anything that opens a value (docs/design/0.16.md, "A use"). A
+ * A use: anything that opens a value. A
  * reveal, `coffre run`, an export, a proxied request, a signature.
  *
  * 1. One read: the caller's rows, the environment and its parents, the keys
@@ -312,7 +312,7 @@ export function decide(seen: Seen, ask: Ask, workloads: Workloads, at: number): 
    * Whether the caller reads, or uses, the keys an environment holds: by
    * what they hold there; or, in a personal config, as its owner alone,
    * while they read or use the environment it is a config of, within their
-   * credential's scope (docs/design/forking.md, section 4).
+   * credential's scope.
    */
   const may = (row: Row<typeof environments>, permissions = admits): boolean => {
     if (row.owner === null) return permissions.some((permission) => allows(caller.holds, permission, place(row)));
@@ -510,8 +510,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
 
 /**
  * What a use would be given, as of now, without it: each key's secret,
- * version and nature, or why it is refused, as `answer` would say (docs/design/0.16.md,
- * "Pages"). It opens nothing and writes nothing: no log entry, no exposure,
+ * version and nature, or why it is refused, as `answer` would say. It opens nothing and writes nothing: no log entry, no exposure,
  * no credential's last use. Its rows are remembered as a use's are, so a
  * reveal just after reads nothing again. A value whose row says it is
  * there but does not open is the one thing it cannot tell: the use refuses

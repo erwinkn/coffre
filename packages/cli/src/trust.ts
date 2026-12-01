@@ -1,7 +1,6 @@
 /**
  * `coffre trust` and `coffre untrust`: which CI runs may sign in as a
- * service account by OIDC, the ID token their platform signs
- * (docs/design/oidc.md).
+ * service account by OIDC, the ID token their platform signs.
  *
  *   coffre trust api-deploy --github acme/api --workflow deploy.yml --branch main
  *
@@ -9,7 +8,7 @@
  * not given, and shows what the server would save: the claims in full, the
  * issuer and the keys it names. `--apply` saves it.
  *
- * A workload's binding (docs/design/workload-access.md, section 4) is made
+ * A workload's binding is made
  * the same way, by its platform's flag, and carries a policy: what its
  * key-bound sessions may read, where from, and for how long.
  *
@@ -68,7 +67,7 @@ export type TrustFlags = {
   'owner-id'?: string;
   'project-id'?: string;
   'namespace-id'?: string;
-  // A workload's platform, one of these (docs/design/workload-access.md, section 4.2).
+  // A workload's platform, one of these.
   aws?: string;
   'role-id'?: string;
   kubernetes?: string;
@@ -926,7 +925,7 @@ export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims
     }
     case 'custom':
       return `runs whose ID token, from ${binding.issuer}, says ${Object.entries(binding.claims).map(([name, value]) => (typeof value === 'string' ? `${name}=${value}` : `${name} ${shownClaim(value)}`)).join(', ')}`;
-    // A workload's (docs/design/workload-access.md, section 4), by what its proof names.
+    // A workload's, by what its proof names.
     case 'aws':
       return `AWS workloads running as role ${claims.role_id} of account ${claims.account}`;
     case 'kubernetes': {

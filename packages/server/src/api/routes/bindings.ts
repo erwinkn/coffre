@@ -30,8 +30,7 @@ import { ApiError, badRequest, notFound, refusal } from '../errors.ts';
 import { route } from '../route.ts';
 
 /**
- * A service account's trust bindings (docs/design/0.16.md, "A workload
- * signing in"): which CI runs and workloads sign in as it, by their
+ * A service account's trust bindings: which CI runs and workloads sign in as it, by their
  * platform's proof. The list is one call to the vault, `caller`, and one
  * statement; making, re-keying and removing one is one `change` each,
  * `token.bind` or `token.unbind`, which decides who may and what the

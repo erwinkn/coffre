@@ -6,7 +6,7 @@ import type { LogAction } from '@coffre/core/vault';
 import { checked, macOf, type Key } from './rows.ts';
 
 /**
- * A log entry (docs/design/0.16.md, "The log"). A request appends one to
+ * A log entry. A request appends one to
  * `log_pending`, and the signer moves it under one of the log's two trees.
  * Its body is JSON, stored as written: the stored bytes are what its hash
  * and its MAC cover, so nothing ever has to write the same JSON twice.

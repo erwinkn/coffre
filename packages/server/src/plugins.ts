@@ -1,10 +1,9 @@
-// Plugins (docs/design/plugins.md): what a deployment adds to coffre in its
+// Plugins: what a deployment adds to coffre in its
 // configuration, `plugins: [credentialProxy({ … })]`. A plugin holds no
 // authority of its own. It answers paths of its own, and reaches values only
 // as whoever a request's credential is, through the vault's `use`: the app
 // reads the credential's row to find the place it uses and, for a workload's
-// session, its gate (docs/design/0.16.md, "What the app reads of a workload,
-// and decides nothing on"), and the vault decides on its own rows.
+// session, its gate, and the vault decides on its own rows.
 import { CoffreError, type CoffreClient } from '@coffre/client';
 import { hashToken, type BindingPolicy, type Constraints, type GateCount } from '@coffre/core/identity';
 import type { Bound, Peeked, Presented, Upstream, Used as VaultUsed } from '@coffre/core/vault';
@@ -353,8 +352,7 @@ export function operation(request: Request): Request {
 export const isOperation = (request: Request): boolean => operations.has(request);
 
 /**
- * A call another Worker made over a Cloudflare service binding
- * (docs/design/workload-access.md, section 9.2), routed to the plugin whose
+ * A call another Worker made over a Cloudflare service binding, routed to the plugin whose
  * prefix takes its path as `principal`, the service its binding's `props`
  * name: coffre's own entrypoint calls it (cloudflare-workload.ts), and no
  * plugin can. Its context's `workload` answers for that service, from its

@@ -45,7 +45,7 @@ function scopeOf(stored: string | null): string {
 
 /**
  * A CI run trades its platform's ID token for a service token of five
- * minutes (docs/design/0.16.md, "A workload signing in"): nobody asks it,
+ * minutes: nobody asks it,
  * and the vault takes the token's signature on the app's word, under the
  * keys the app names, but for keys a binding carries, which it verifies
  * itself (`check`). Everything else is held to its own rows: the service,
@@ -190,8 +190,7 @@ function reachedBy(scope: CredentialScope, found: { places: readonly Row<typeof 
 }
 
 /**
- * A workload trades a proof for a session bound to a key it holds
- * (docs/design/0.16.md, "A workload signing in"): nobody asks it. The proof
+ * A workload trades a proof for a session bound to a key it holds: nobody asks it. The proof
  * is a platform's ID token, whose signature the vault takes on the app's
  * word but where a binding carries its keys, or STS's answer to the request
  * the workload signed, on the app's word too. One read: the service, its
@@ -353,5 +352,5 @@ function workloadRenew(input: Presented & WorkloadRenew, vault: Deciding): Opera
   };
 }
 
-/** The changes of workloads signing in (docs/design/0.16.md, "A workload signing in"). */
+/** The changes of workloads signing in. */
 export const workloadOperations: Operations<Exclude<WorkloadChanges, { op: 'token.bind' | 'token.unbind' }>> = { 'token.exchange': tokenExchange, 'workload.signin': workloadSignin, 'workload.renew': workloadRenew };

@@ -1,5 +1,4 @@
-// `POST /mcp`: the MCP endpoint (docs/design/mcp.md, section 2; docs/design/0.16.md,
-// "`/mcp`"). One JSON answer per request, never a stream, and no session: the
+// `POST /mcp`: the MCP endpoint. One JSON answer per request, never a stream, and no session: the
 // 2026-07-28 revision, whose requests each carry their version and the
 // client's capabilities in `_meta`, and the 2025 era's `initialize` beside
 // it, which coffre answers without minting a session either. Both serve the
@@ -251,8 +250,7 @@ function unauthorized(runtime: CoffreRuntime, presented: boolean): Response {
  * request from another site's page is refused before anything, and one
  * whose bearer is no access token's shape asks the vault nothing. Else the
  * vault's `caller` decides, on the token's hash: its connection must stand,
- * of the same person and generation (docs/design/0.16.md, "An MCP
- * connection"). It remembers its answer two seconds, as for any credential.
+ * of the same person and generation. It remembers its answer two seconds, as for any credential.
  */
 async function connectionOf(request: Request, runtime: CoffreRuntime, sourceIp: string | null): Promise<Connection | Response> {
   if (mcpOf(runtime.auth) === null) return errorResponse(new ApiError('not_found', "this instance serves no MCP: the deployment's signin({ mcp }) turns it on"));
@@ -354,7 +352,7 @@ async function call(runtime: CoffreRuntime, connection: Connection, message: Mes
 }
 
 /**
- * A change's call (docs/design/mcp.md, section 7). Nothing changes here: a
+ * A change's call. Nothing changes here: a
  * call that names no approval asks the vault for one (`mcp.ask`), or joins
  * the one the same call waits on, and the person decides it on coffre's
  * page, which makes the change. A client that can open a URL is asked to,
@@ -461,8 +459,7 @@ function toolError(text: string): Record<string, unknown> {
  * client that steps up, as Claude Code does; a client asks for exactly what
  * the challenge says. Not every one does, Claude Desktop among them: the
  * body is the tool's result, an error that tells the model, in plain
- * words, what its person does to grant the scope (docs/design/mcp.md,
- * section 5).
+ * words, what its person does to grant the scope.
  */
 function insufficientScope(runtime: CoffreRuntime, connection: Connection, tool: Tool, id: JsonRpcId, needed: McpScope): Response {
   const scope = scopeString(connection.scopes.includes(needed) ? connection.scopes : [...connection.scopes, needed]);

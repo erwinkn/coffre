@@ -1,7 +1,7 @@
 -- Adversarial checks through the app's login, coffre_runtime, a member of
 -- coffre_app.
 --
--- In 0.16 the app's login only reads (docs/design/0.16.md, "Four rules"):
+-- In 0.16 the app's login only reads:
 -- the vault writes every row, and 0022_smaller_vault.sql grants coffre_app
 -- SELECT and nothing else. Every block below asserts that something the app
 -- must NOT be able to do fails. A passing run prints only 'PASS' lines.

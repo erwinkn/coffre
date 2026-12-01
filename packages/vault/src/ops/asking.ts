@@ -29,7 +29,7 @@ export const ownsAllAsking = (caller: Asking) => caller.holds.credentialScope ==
 /** Who asks, or why they are refused (`asking`), and any workload's session, which changes no one's access. */
 export function managing(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: Deciding, at: number): Asking | Refusal {
   const caller = asking(seen, shown, vault, at);
-  // A workload's session changes no one's access, whatever its scope holds, as 0.14's router refused it (docs/design/workload-access.md, D15).
+  // A workload's session changes no one's access, whatever its scope holds, as 0.14's router refused it.
   if (!('refused' in caller) && caller.workload !== null) return { refused: 'workload_cannot_issue' };
   return caller;
 }

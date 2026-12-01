@@ -1,6 +1,6 @@
 -------------------------- MODULE WorkloadEnrollment --------------------------
 (***************************************************************************)
-(* Enrollment codes (docs/design/workload-access.md, section 4.4): minting *)
+(* Enrollment codes: minting                                               *)
 (* a code with its scope, exchanging it for sessions up to the capacity,   *)
 (* renewing them on the database's clock, and promoting another code,      *)
 (* which supersedes it. docs/formal.md says what this covers, what it      *)

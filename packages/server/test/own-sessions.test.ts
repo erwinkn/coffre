@@ -1,5 +1,5 @@
 // A person's own sessions and accounts, listed (`GET /sessions`,
-// `GET /identities`; docs/design/0.16.md, "Signing in from the server"):
+// `GET /identities`):
 // one `caller` and one statement each, the caller's own rows only, live as
 // the vault takes them, in 0.14.7's shapes. What each costs as the
 // instance grows, request-cost.test.ts holds.

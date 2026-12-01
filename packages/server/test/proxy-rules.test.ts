@@ -1,5 +1,4 @@
-// The credential proxy's rules that carry a key elsewhere than a header
-// (docs/design/credential-proxy.md, section 5): `query()`, a parameter;
+// The credential proxy's rules that carry a key elsewhere than a header: `query()`, a parameter;
 // `form()` and `json()`, a field of the body; `path()`, a segment of the
 // path. 0.14.7's assertions (credential-proxy-body, -path, and the query
 // cases of credential-proxy.test.ts), ported to the 0.16 fixture: a handle's

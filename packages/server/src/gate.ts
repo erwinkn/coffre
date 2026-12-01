@@ -1,4 +1,4 @@
-// A workload's gate (docs/design/workload-access.md, section 5.2): what
+// A workload's gate: what
 // must be both shared by every request of one service and fast. Its nonces
 // make each proof single-use, and its counts hold the limits. On Node it is
 // an object in the process (`processGates`); on Workers, a Durable Object

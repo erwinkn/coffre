@@ -1,5 +1,5 @@
 // A CI run signing in as a service with the ID token its platform signs
-// for it, through a trust binding an owner made (docs/design/oidc.md). The
+// for it, through a trust binding an owner made. The
 // dev IdP plays GitHub Actions under /workloads: discovery, keys over
 // HTTP, a runner's token endpoint, and a token for whatever run a check
 // describes. What the exchange must never do: take a token twice, in
@@ -220,7 +220,7 @@ export async function keysUploaded(deployment: Deployment, admin: Person, canari
   expect(values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
   const other = await exchange(deployment, await pod('RS256', 'another-uid'), POD);
   expect(other.status === 401 && other.reason === 'no_match', 'a token of another service account under the same name was taken', shown(other));
-  // 0.16 says `too_old` where 0.14.7 said `too_long`: a token past its time, either way (docs/design/0.16.md, "Operations").
+  // 0.16 says `too_old` where 0.14.7 said `too_long`: a token past its time, either way.
   const long = await exchange(deployment, await pod('RS256', POD_ACCOUNT.uid, { iat: now, nbf: now, exp: now + 3601 }), POD);
   expect(long.status === 401 && long.reason === 'too_old', 'a token that lives past the hour was taken', shown(long));
 
@@ -234,7 +234,7 @@ export async function keysUploaded(deployment: Deployment, admin: Person, canari
 
 /**
  * Removing the binding ends the credentials it issued within the vault's
- * memory of who they are, 2 seconds (docs/design/0.16.md, D218), and the
+ * memory of who they are, 2 seconds, and the
  * next run gets none at once.
  */
 export async function runUnbound(deployment: Deployment, admin: Person, bindingId: string, credential: string): Promise<string> {

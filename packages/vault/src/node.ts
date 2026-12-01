@@ -14,7 +14,7 @@
  * with the arguments as a JSON array, and refusals come back as values, as
  * from any vault; only a failure is an error.
  *
- * The signer on Node is not built (docs/design/0.16.md, "Still to design"):
+ * The signer on Node is not built:
  * until it is, whoever opens a vault here says where its wake-ups go
  * (`VaultOptions`).
  */

@@ -1,5 +1,4 @@
-// The tools MCP clients call (docs/design/mcp.md, section 6; docs/design/0.16.md,
-// "`/mcp`"): each runs the API's own handlers in process, as its connection,
+// The tools MCP clients call: each runs the API's own handlers in process, as its connection,
 // with the vault's answer about it, so a tool can do no more than its person
 // could with the CLI, and the vault holds each use to the connection's own
 // rules: a value only with `reveal`, no change at all. Read, here: what is

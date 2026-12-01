@@ -1,5 +1,4 @@
-// Package provider is the coffre provider for Terraform and OpenTofu
-// (docs/design/terraform-provider.md): its configuration, how it signs in,
+// Package provider is the coffre provider for Terraform and OpenTofu: its configuration, how it signs in,
 // and its resources, one file each.
 package provider
 

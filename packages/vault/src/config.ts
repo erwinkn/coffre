@@ -92,8 +92,7 @@ export type VaultConfig = {
   /**
    * How long an instance remembers the rows a use read, and the values it
    * opened from them, in seconds: 2 unless set, 0 for never, ten minutes
-   * at most. A revocation takes effect within it (docs/design/0.16.md, "The
-   * vault's short memory").
+   * at most. A revocation takes effect within it.
    */
   memorySeconds?: number;
   /**
@@ -103,8 +102,7 @@ export type VaultConfig = {
    * answers, `memorySeconds` alone says how long a revocation waits. In an
    * outage, a revocation made since those rows were read, or through an
    * instance that still reaches the database, is not seen for as long.
-   * The values opened for a proxied use stay in memory that long too
-   * (docs/design/0.16.md, "Through an outage of the database"). 0.14's
+   * The values opened for a proxied use stay in memory that long too. 0.14's
    * `cacheSeconds`, for outages alone.
    */
   outageSeconds?: number;
@@ -120,14 +118,13 @@ export type VaultConfig = {
   workloads: { noReads?: boolean; useOnly?: boolean } | null;
   /**
    * How long the log keeps a use, in days: 90 unless set, and `null` keeps
-   * every one (docs/design/0.16.md, "How long the log is kept"). Changes are
+   * every one. Changes are
    * kept for good.
    */
   log?: { keepUsesDays?: number | null };
   /**
    * Where the signer's alerts go: what it found in the database that the
-   * vault did not write, or that it has stopped checking (docs/design/0.16.md,
-   * "The signer"). `text` is ready to post:
+   * vault did not write, or that it has stopped checking. `text` is ready to post:
    *
    *   alert: ({ text }) => fetch(env.SLACK_WEBHOOK, { method: 'POST', body: JSON.stringify({ text }) }).then(() => undefined)
    *
@@ -206,7 +203,7 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
   if ('people' in config && config.people !== undefined) {
     throw new Error(
       `people is gone in 0.10 (it was ${JSON.stringify(config.people)}): each key says who sees it now. Remove people, mark the keys no person may read sensitive ` +
-        '(coffre mark <env> sensitive, or coffre set <env>/<KEY> --sensitive), and let roles say who reads the rest (docs/design/credential-proxy.md)',
+        '(coffre mark <env> sensitive, or coffre set <env>/<KEY> --sensitive), and let roles say who reads the rest',
     );
   }
   const keks = [config.kek, ...(config.previousKeks ?? [])].map(kek);

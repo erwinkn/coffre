@@ -2,8 +2,7 @@ import { hashToken, tokenKind, type AuthConfig } from '@coffre/core/identity';
 import type { Presented } from '@coffre/core/vault';
 
 /**
- * A request's credential, and what it showed (docs/design/0.16.md, "The
- * server"). The app reads the token and hashes it. It looks nothing up and
+ * A request's credential, and what it showed. The app reads the token and hashes it. It looks nothing up and
  * verifies nothing: the vault finds the credential by the hash, and decides.
  */
 

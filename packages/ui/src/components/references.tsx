@@ -12,7 +12,7 @@ import { Card } from './page';
 import { ConfirmDialog, ErrorLine, Modal, Notice, Timestamp } from './ui';
 
 /**
- * References: a secret read live through another (docs/design/environments.md).
+ * References: a secret read live through another.
  * The vault makes and checks each one; these only show them.
  */
 

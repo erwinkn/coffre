@@ -28,8 +28,7 @@ import type { CoffreRuntime } from './runtime.ts';
 import { dpopToken, provenSession, SessionRefused, withNonce } from './sessions.ts';
 
 /**
- * Sign-in's paths outside the API (docs/design/0.16.md, "Signing in from
- * the server"): the browser's round trip through a provider under `/auth`,
+ * Sign-in's paths outside the API: the browser's round trip through a provider under `/auth`,
  * signing out, the device login's two calls under `/api/auth`, and what
  * the sign-in page reads first. The app does what only it can: run the
  * provider's flow, draw tokens and codes, set cookies, and count the device

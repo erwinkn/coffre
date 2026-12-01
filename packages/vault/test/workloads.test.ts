@@ -1,6 +1,5 @@
 // A CI run trades its platform's ID token for a five-minute token of its
-// service (src/ops/workloads.ts, docs/design/0.16.md, "A workload signing
-// in"): a change nobody asks, held to the service's own rows. Through the
+// service (src/ops/workloads.ts): a change nobody asks, held to the service's own rows. Through the
 // contract as the app calls it, with the signer reading what it wrote.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';

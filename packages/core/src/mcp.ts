@@ -1,7 +1,6 @@
 /**
  * What MCP clients may be, and do: the scopes a person grants one, and the
- * rules its identity and redirects must pass (docs/design/mcp.md, sections
- * 4 and 5). Plain functions over strings, for the server and the consent
+ * rules its identity and redirects must pass. Plain functions over strings, for the server and the consent
  * page alike.
  */
 
@@ -74,7 +73,7 @@ export function scopeString(scopes: Iterable<McpScope>): string {
  * A person's choice at consent: what they ticked, whatever the client asked
  * for, and never without `read`. What a client asks for only decides what
  * starts ticked: clients ask for what the resource metadata names, `read`,
- * and not every one asks for more later (docs/design/mcp.md, section 5).
+ * and not every one asks for more later.
  */
 export function grantedScopes(chosen: readonly string[]): McpScope[] {
   const picked = new Set(chosen);

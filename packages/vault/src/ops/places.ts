@@ -64,7 +64,7 @@ const NO_ACCESS: Refusal = { refused: 'no_access' };
 const by = (caller: Asking, shown: ReturnType<typeof presented>) => ({ kept: true, actor: caller.principal, credential: caller.credential.id, request: shown.request, ip: shown.ip });
 
 /**
- * A project (docs/design/0.16.md, "A change"): made by an Admin or Owner of
+ * A project: made by an Admin or Owner of
  * the instance whose scope takes in new projects, who holds it by that
  * role, so it gives them nothing more, as 0.14 gave nothing.
  */
@@ -102,7 +102,7 @@ function projectCreate(input: Presented & ProjectCreate, vault: Deciding): Opera
 
 /**
  * An environment in a project, a fork that inherits from one or copies
- * one, or the caller's personal config of one (docs/design/forking.md):
+ * one, or the caller's personal config of one:
  * what `EnvironmentCreate` says. A fork that copies is made in this one
  * change, with its keys: each value copied is opened and sealed again by
  * the engine (`Value`'s `copy`), as a restore's is, and the decision never
@@ -696,8 +696,7 @@ function ancestry(environment: Row<typeof environments>, rows: readonly Row<type
 }
 
 /**
- * An environment protected, or its protection taken off, as 0.14 did
- * (docs/design/roles.md, section 2): by whoever manages its project's
+ * An environment protected, or its protection taken off, as 0.14 did: by whoever manages its project's
  * environments, never by a workload's session; taken off by an Owner of the
  * project alone.
  */
@@ -706,7 +705,7 @@ function protection(on: boolean) {
     onEnvironment(input, vault, {
       decide({ caller, place, environment, entry }) {
         if (!managesEnvironments(caller, place)) return NO_ACCESS;
-        // A workload's session changes no one's access (docs/design/workload-access.md, D15).
+        // A workload's session changes no one's access.
         if (caller.workload !== null) return { refused: 'workload_cannot_issue' };
         // Taking it off widens what people hold there (R30).
         if (!on && !owns(caller, place.id)) return NO_ACCESS;
@@ -716,8 +715,7 @@ function protection(on: boolean) {
 }
 
 /**
- * An upstream credential frozen in a live environment, or the freeze lifted
- * (docs/design/workload-access.md, section 8.2): frozen by whoever writes
+ * An upstream credential frozen in a live environment, or the freeze lifted: frozen by whoever writes
  * there, lifted by an Owner of the project.
  */
 function freezing(on: boolean) {
@@ -741,7 +739,7 @@ function freezing(on: boolean) {
  * The most versions holding a value that one deletion erases. Its write is
  * one statement, which the change lock and `WRITE_MS` bound; emptying a
  * version is a row rewritten in place, and this many take well under a
- * second of it (docs/design/0.16.md, "Deleting a place"). Past it, nothing
+ * second of it. Past it, nothing
  * is erased: a project's environments are deleted one at a time first.
  */
 export const MOST_ERASED = 20_000;
@@ -940,7 +938,7 @@ function placeDelete(input: Presented & PlaceDelete, vault: Deciding): Operation
   };
 }
 
-/** The changes of projects and environments (docs/design/0.16.md, "A change"). */
+/** The changes of projects and environments. */
 export const placeOperations: Operations<PlacesChanges> = {
   'project.create': projectCreate,
   'environment.create': environmentCreate,

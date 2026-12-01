@@ -11,7 +11,7 @@ import {
 } from '@coffre/core/access';
 
 /**
- * The instance's roles as the pages offer and name them (docs/design/roles.md):
+ * The instance's roles as the pages offer and name them:
  * each in two columns, what it holds in an environment and what a person
  * holds of it in a protected one. The policy is the vault's, read from
  * `GET /api/roles`; until it is, the roles as they ship stand in.

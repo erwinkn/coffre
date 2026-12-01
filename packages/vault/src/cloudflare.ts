@@ -93,7 +93,7 @@ const ADOPTING: Refused = { refused: 'adopting' };
 export class VaultEntrypoint extends WorkerEntrypoint implements Vault {
   /**
    * Nothing is served before the database is adopted, its first entry
-   * signed (docs/design/0.16.md, "Upgrade from 0.14", step 4): until the
+   * signed: until the
    * signer has said it is, each call asks it, which adopts it if not, and
    * is answered `adopting` unless it hears yes in time. Once it has, no
    * call of the isolate asks again.
@@ -102,7 +102,7 @@ export class VaultEntrypoint extends WorkerEntrypoint implements Vault {
     const entry = this.#ready();
     const { prepared, database, ping } = entry;
     const { SIGNER: namespace } = this.env as { SIGNER?: SignerNamespace };
-    if (namespace === undefined) throw new Error('the vault Worker binds its signer: a durable_objects binding SIGNER to CoffreSigner, which it exports (docs/design/0.16.md, "The signer")');
+    if (namespace === undefined) throw new Error('the vault Worker binds its signer: a durable_objects binding SIGNER to CoffreSigner, which it exports');
     if (!entry.adopted) {
       // A call that hears no in time leaves alone the yes another heard meanwhile.
       if (!(await this.#adopted(signerOf(namespace, entry.signer)))) return ADOPTING;

@@ -1,5 +1,4 @@
-// A workload's alerts the app raises (docs/design/0.16.md, "What the app
-// reads of a workload, and decides nothing on"), handed to the function the
+// A workload's alerts the app raises, handed to the function the
 // deployment's configuration names, never logged as entries:
 //
 //   auth: signin({ workloads: { limits, alert: (alert) => fetch(env.SLACK_WEBHOOK, { method: 'POST', body: JSON.stringify({ text: alert.text }) }) } })

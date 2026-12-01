@@ -73,8 +73,7 @@ export function pollDevice(deployment: Deployment, code: string): Promise<Respon
  * An authentic pending row, changed to approved around the vault, grants
  * nothing: its MAC is the pending row's. Edited under the MAC it had, it is
  * refused, not named in the signer's alert, whose minute's check compares
- * MACs (docs/design/0.16.md, "What it promises" and "How long the log
- * is kept").
+ * MACs.
  */
 export async function forgedApproval(deployment: Deployment, people: People): Promise<string> {
   const person = await member(deployment, people, 'forged-approval');

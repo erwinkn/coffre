@@ -1,5 +1,4 @@
-// The tools that change coffre, or show the person a value (docs/design/mcp.md,
-// sections 6 and 7; docs/design/0.16.md, "An MCP client's changes"). None does
+// The tools that change coffre, or show the person a value. None does
 // anything when it is called: it asks for an approval, which its person reads
 // and decides on coffre's own page, and Approve makes the change there and
 // then, on the person's browser session, the connection named (`via`). So each

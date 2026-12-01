@@ -11,7 +11,7 @@ import { manages, managesAny } from './bindings.ts';
 import { wellFormed } from './members.ts';
 
 /**
- * Freezes (docs/design/workload-access.md, section 8.2): every workload's
+ * Freezes: every workload's
  * use under a target stopped at its next request, and let go again, its
  * sessions, codes and bindings kept, so lifting it restores service with no
  * new sign-in. Each is one change of the vault's (`workload.freeze`,

@@ -20,8 +20,7 @@ import { presented, text } from './input.ts';
 import { definitionsOf, managesSealed, onSession, projectsOf, runs, serviceOf, serviceParts, settingOf } from './services.ts';
 
 /**
- * The changes of members, grants, roles and the instance's policy
- * (docs/design/0.16.md, "A change"). Who runs the instance, an Admin or an
+ * The changes of members, grants, roles and the instance's policy. Who runs the instance, an Admin or an
  * Owner whose scope narrows nothing, adds and removes members and sets their
  * roles; only an Owner
  * of the whole instance makes an Owner, or changes or removes one; nobody
@@ -149,7 +148,7 @@ const owners = () => part(principals, sql`${principals.status} = 'active' AND ${
 /** Whether an Owner of the whole instance stays once `principal` is not one. */
 const anotherOwner = (seen: readonly Row<typeof principals>[], principal: string) => seen.some((row) => row.id !== principal && ownsAll(row));
 
-/** R1's refusal (`instance-roles.md`, "Only Owners make Owners"), which the app words as 0.14.7 did. */
+/** The refusal when only Owners can make Owners, which the app words as 0.14.7 did. */
 const OWNERS_ONLY = { refused: 'not_allowed' };
 
 /**
@@ -246,7 +245,7 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
       // Asked as it is, it changes nothing, so whoever runs the instance may ask it, of anyone, themselves included, as 0.14 did. Its entry says so, as `secret.write`'s with no key does.
       if (was.role === next.role && was.scope === next.scope) return { writes: [], entry: said('member.role', caller, shown, objects, { member: principal, role: next.role, scope: answer.scope, unchanged: true }), answer };
       if ((was.role === 'owner' || next.role === 'owner') && !ownsAllAsking(caller)) return OWNERS_ONLY;
-      // Nor their own, but an Owner of all of it, who holds all there is: `no_access`, where 0.14.7's app answered 409 (0.16.md).
+      // Nor their own, but an Owner of all of it, who holds all there is: `no_access`, where 0.14.7's app answered 409.
       if (principal === caller.principal && !ownsAllAsking(caller)) return { refused: 'no_access' };
       const ownsAfter = next.role === 'owner' && next.scope === null;
       if (named(vault, principal) && !ownsAfter) return { refused: 'configured_owner' };
@@ -589,7 +588,7 @@ function says(row: Row<typeof roles> | undefined, definition: RoleDefinition | n
  * names the role, so defining it again refuses no honest caller; a grant
  * put back around the vault refuses it, and one kept hidden from the
  * deletion through the definition is the accepted "row taken away for one
- * decision" (docs/design/0.16.md). One on an environment put back after a
+ * decision". One on an environment put back after a
  * widening gives nothing (`grantDefinition`).
  */
 function roleEdit(input: Presented & RoleEdit, vault: Deciding): Operation<Parts, AccessAnswers['policy.change']> {

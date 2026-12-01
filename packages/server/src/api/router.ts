@@ -88,7 +88,7 @@ export function routeParts(pathname: string): string[] {
 }
 
 /**
- * Serve one API request (docs/design/0.16.md, "The server"):
+ * Serve one API request:
  *
  *   1. match `METHOD /route`; no route is 404, a route without this method 405
  *   2. check the path's segments and parse the input (a GET's query, or the

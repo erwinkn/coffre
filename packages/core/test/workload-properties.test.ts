@@ -10,7 +10,7 @@ import { canonicalHtu, parseProof, thumbprint, verifyProof } from '../src/identi
 import { checkPolicy, policyText, POLICY_FIELDS, type WorkloadProfile } from '../src/identity/workloads.ts';
 import { propertySettings } from './properties.ts';
 
-// Properties of docs/design/workload-access.md's PR 0 (section 12): what a
+// Properties of workload access: what a
 // proof signs, and the canonical forms both sides compute. Each is checked
 // against what it must be, not against how the code gets there.
 

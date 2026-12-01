@@ -211,8 +211,7 @@ export function createClient(options: ClientOptions) {
       update: (path: string, patch: RouteInput<'PATCH /projects/:project/:environment'>) =>
         call('PATCH /projects/:project/:environment', place(path), patch),
       /**
-       * Protected, a person holds their role's protected column there
-       * (docs/design/roles.md); whoever manages the project's environments
+       * Protected, a person holds their role's protected column there; whoever manages the project's environments
        * protects one, and only an Owner of its project, or of the whole instance, unprotects it.
        */
       protect: (path: string, on = true) => call('PATCH /projects/:project/:environment', place(path), { protected: on }),
@@ -272,7 +271,7 @@ export function createClient(options: ClientOptions) {
     },
 
     /**
-     * References: secrets read through others (docs/design/environments.md).
+     * References: secrets read through others.
      * A key becomes one with `secrets.set(path, { KEY: { ref: 'market/prod/KEY' } })`.
      */
     references: {
@@ -432,7 +431,7 @@ export function createClient(options: ClientOptions) {
 
     /**
      * The instance's roles, in two columns, an environment's that is not
-     * protected and one's that is (docs/design/roles.md). Any member lists
+     * protected and one's that is. Any member lists
      * them; an Owner of the whole instance edits them. `instance` is about
      * instance roles, a person's across every project in their scope.
      */

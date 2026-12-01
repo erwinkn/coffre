@@ -60,7 +60,7 @@ invocation's database client, closed once coffre's work for the request is
 done.
 
 0.16.0 runs on Workers only: a Node deployment stays on 0.14 until Node
-comes back in a later release ([Node in 0.16.0](design/0.16.md#node-in-0160)). For tests,
+comes back in a later release. For tests,
 `localVault(config, options)`, from `@coffre/vault/node`, runs the vault in
 the server's process, on the same Postgres database.
 
@@ -101,7 +101,7 @@ one package is seen by the others without a build. Builds leave it off.
 | `@coffre/server/cloudflare` | `createCoffre(env => ({ database, …config }))` → `{ request(env, ctx), scheduled }`; `postgres(env.HYPERDRIVE)` |
 | `@coffre/server/start` | `coffreMiddleware`, for the app's `createStart(() => ({ requestMiddleware: [coffreMiddleware, …] }))` |
 | `@coffre/server/routes` | `api`, `auth`, `livez`, `readyz`, `plugin`, route options for file routes |
-| `@coffre/server/plugins/vault-kv` | `vaultKv()`, a plugin for `plugins: […]`: a read-only Vault KV v2 API at `/v1` ([vault.md](vault.md), [design/plugins.md](design/plugins.md)) |
+| `@coffre/server/plugins/vault-kv` | `vaultKv()`, a plugin for `plugins: […]`: a read-only Vault KV v2 API at `/v1` ([vault.md](vault.md)) |
 | `@coffre/server` (both) | `signin`, `github`, `google`, `microsoft`, `oidc`, `cloudflareAccess`, `SigninError`; `githubActions`, `vercel`, `railway`, `cloudflareWorkers`, `SyncConfigError`, `SyncProviderError`; and the config types, `SigninProvider` and `SyncProvider` among them |
 | `@coffre/vault/cloudflare` | `vault(env => config)`, the RPC Worker's default export; `postgres(env.VAULT_HYPERDRIVE)`; `CoffreSigner`, the signer's Durable Object, which the vault Worker exports |
 | `@coffre/vault` (both) | `awsKms`, `KekUnavailableError`, `KekRefusedError`, `KekBadClaimError`, and the config types, `KekProvider` among them |
@@ -115,7 +115,7 @@ one package is seen by the others without a build. Builds leave it off.
 Where `config` is, for the server, `{ publicUrl, vault, auth, auditChainKey,
 rotateAfterDays? }` (`auditChainKey` is the app key: 0.16's app signs no
 entry and derives from it only the keys of its sign-in state and Access
-sessions, [The server](design/0.16.md#the-server); the days a value may go unchanged before the UI and
+sessions; the days a value may go unchanged before the UI and
 `coffre list` flag it for rotation: 365 if left out, `null` for none)
 and, for the vault, `{ database, kek, previousKeks?, owners,
 signingKey?, bulkLimit?, memorySeconds?, outageSeconds?, workloads, log?, alert? }`, a vault key being a local key or `awsKms(…)`
@@ -285,7 +285,7 @@ and `apiMember`). The URL names the thing and the HTTP method is the verb:
 | what a member holds and has seen, before offboarding | `GET /api/members/user:ada@acme.example` |
 | a member's instance role and scope, and the grants you manage, in one query | `GET /api/members/user:ada@acme.example/access` |
 | list, issue (`?dryRun=1` to preview what it reaches) or revoke a token's credentials | `GET` / `POST /api/members/token:ci-deploy/tokens`, `DELETE …/tokens/:id` |
-| list, make or revoke your personal tokens, which act as you within their scope ([design](design/personal-tokens.md)); whoever runs the instance lists and revokes anyone's | `GET` / `POST /api/members/user:ada@acme.example/tokens {"label": "cursor-agent", "expiresInMinutes": 240, "scope": {"market/dev": "viewer"}}`, `DELETE …/tokens/:id` |
+| list, make or revoke your personal tokens, which act as you within their scope; whoever runs the instance lists and revokes anyone's | `GET` / `POST /api/members/user:ada@acme.example/tokens {"label": "cursor-agent", "expiresInMinutes": 240, "scope": {"market/dev": "viewer"}}`, `DELETE …/tokens/:id` |
 | list, make (`?dryRun=1` to preview) or remove a token's trust bindings | `GET` / `POST /api/members/token:ci-deploy/bindings`, `DELETE …/bindings/:id` |
 | a GitHub repository's or GitLab project's IDs, for a binding: a public one, or one the deployment's GitHub App is installed on | `GET /api/workloads/lookup?github=acme/api` |
 | the repositories the deployment's GitHub App is installed on, private ones too ([github-app.md](github-app.md)) | `GET /api/workloads/repositories` |
@@ -319,7 +319,7 @@ Sign-in itself (OAuth redirects and callbacks, the device-code exchange for
 something done to the data. What a signed-in person does with their own
 sessions, and a device-code approval, are ordinary routes in the table.
 
-MCP clients ([mcp.md](mcp.md), [design/mcp.md](design/mcp.md)) have coffre as
+MCP clients ([mcp.md](mcp.md)) have coffre as
 their OAuth authorization server, on routes of its own beside the table: the
 metadata at `/.well-known/oauth-protected-resource[/mcp]` and
 `/.well-known/oauth-authorization-server`, and `POST /api/oauth/token`,
@@ -335,8 +335,7 @@ entry it writes names, as `via` in its detail. A tool that
 changes something makes no change when called: it opens a row in
 `mcp_approvals`, its tool and arguments, and the person decides it on
 `/approvals/<id>`, whose Approve, an ordinary row of the table, makes the
-change there, in process, as the person with the connection attached
-(design/mcp.md, section 7).
+change there, in process, as the person with the connection attached.
 
 The server is one table keyed by method and route, each entry giving its input
 schema and its handler. `@coffre/client`'s types are generated from the same
@@ -351,8 +350,7 @@ that take the request's method.
 Behind it, the app decides nothing. A page read asks the vault once who
 the caller is and what they hold (`caller`), shared by every call of one
 render, and scopes its queries by the answer; a reveal or a change is one
-vault call, which decides on rows whose MAC it checked. [The
-server](design/0.16.md#the-server) gives a request's path and what each costs.
+vault call, which decides on rows whose MAC it checked.
 
 ### Generated values
 
@@ -420,12 +418,11 @@ The interface is `Vault` in `@coffre/core/vault`, six calls:
 
 Every argument and result is plain data, and a refusal is a value, not a
 thrown error, so the same interface works across a process boundary. The
-app words a refusal as [The server](design/0.16.md#the-server) tabulates: 403
-`vault_refused` carrying the vault's word in most cases. [What became of
-0.14's calls](design/0.16.md#operations) maps the old interface to this one.
+app usually answers 403
+`vault_refused` carrying the vault's word.
 
 The vault writes every row, and puts a MAC on each one that turns into
-access; the app's login only reads ([Four rules](design/0.16.md#four-rules)). So the
+access; the app's login only reads. So the
 Users page, a project's Access tab and a member's page read the rows
 directly, scoped by the caller's answer: a list is a display, not a
 decision. The app cannot check a row's MAC, so a row changed around the
@@ -433,7 +430,7 @@ vault lists as stored. The vault refuses it at its first use if its MAC
 no longer covers it. The signer compares only MACs, against its own copy
 of each: within about a minute it finds a row added, deleted or put back
 from an older copy, but not one edited under its old MAC, which only the
-vault's refusal catches ([What it promises](design/0.16.md#what-it-promises)).
+vault's refusal catches.
 
 ### Transports
 
@@ -465,15 +462,14 @@ Both connections reach the same database. Each Worker gets only its own
 configuration secrets. Neither stores the vault key or the app key in the
 database. The owner can bypass the logins' grants, but cannot forge a row's
 MAC without the vault's key, and what the vault sealed and a writer put
-back is held to the signer's copy ([What it promises](design/0.16.md#what-it-promises)).
+back is held to the signer's copy.
 
 ### Transactions
 
 No app transaction stays open across a vault call, and the app writes
 nothing. A change is one vault call: it reads the rows it decides on,
 checks their MACs, and writes the rows and their entry in one statement; a
-row that moved since the read starts it over. A use takes no lock
-([Operations](design/0.16.md#operations)).
+row that moved since the read starts it over. A use takes no lock.
 
 ### The bulk limit
 
@@ -485,8 +481,7 @@ often it is read, so a 50-key run is 50, and the same run again adds nothing.
 A refusal answers 403 `bulk_limit`; the principal reads new keys again as the
 window rolls on. The vault counts from `exposures`, one row per principal and
 key with when they last saw it, and the requests in flight when the cap is
-reached may overshoot it ([What it promises](design/0.16.md#what-it-promises),
-relaxation 3).
+reached may overshoot it.
 
 ### The log
 
@@ -494,12 +489,10 @@ Every entry is the vault's, each under its MAC: a change's, in the
 statement that writes its rows, and a use's, into `log_pending`. About a
 second later the signer, outside the database, numbers them into `log` and
 signs the heads of two Merkle trees (RFC 9162), one of changes, kept for
-good, one of uses, which age out ([How long the log is
-kept](design/0.16.md#how-long-the-log-is-kept)); each minute it holds every access row
+good, one of uses, which age out; each minute it holds every access row
 to its own copy of the row's MAC and alerts on what differs. `GET
 /api/audit` proves each entry it shows to the head the vault vouches for.
-0.14's history is kept as `audit_archive`, which the pages do not show
-([The log](design/0.16.md#data-structures)).
+0.14's history is kept as `audit_archive`, which the pages do not show.
 
 ### What the vault stops
 
@@ -511,7 +504,7 @@ to its own copy of the row's MAC and alerts on what differs. `GET
   never handed back to anyone signed in as a person, Owners included:
   its data key is wrapped as sensitive, so a page, a CLI read or a plugin
   that asks for it is refused, and a row flipped back around coffre opens
-  for nobody ([design](design/credential-proxy.md#2-the-model)).
+  for nobody.
 - **Someone removed getting back in.** An offboarding bug leaves a session
   alive; the vault refuses the principal, which only it can restore.
 - **A copy of the database.** It holds no vault key.
@@ -522,14 +515,14 @@ to its own copy of the row's MAC and alerts on what differs. `GET
   it, and the vault refuses to decide on it (`tampered`). A genuine old row
   put back is honoured: the signer, holding its own copy of every such MAC,
   alerts within about a minute, but the alert revokes nothing, so the row
-  stays in force until an operator acts on it ([What it promises](design/0.16.md#what-it-promises)).
+  stays in force until an operator acts on it.
 
 What it does not stop: an app fully taken over can act as anyone who already
 has access. The vault makes that loud rather than impossible: the key never
 leaves it, every read lands in a log the app cannot edit, and bulk reads trip
 its limit. A plain value is the exception, by its writer's choice: marked no
 secret, its version keeps it in the clear too, and it is read without the
-vault ([design](design/credential-proxy.md#2-the-model)). Closing it would take requests signed by keys the principals hold
+vault. Closing it would take requests signed by keys the principals hold
 themselves, which fits this interface later without the vault learning about
 sign-in. The rest of what coffre does not stop is under [Limits](#limits).
 
@@ -537,7 +530,7 @@ sign-in. The rest of what coffre does not stop is under [Limits](#limits).
 
 Sign-in's rows (`identities`, `credentials`, `bindings`, `device_logins`,
 `enrollment_codes`, `oauth_clients`) are the vault's, each under its MAC
-like every row that turns into access ([Tables](design/0.16.md#tables)). The app key
+like every row that turns into access. The app key
 signs none of them: the app derives from it only the keys that seal its
 sign-in state and its Access sessions, so a lost app key costs a sign-in.
 
@@ -545,7 +538,7 @@ sign-in state and its Access sessions, so a lost app key costs a sign-in.
 
 A service can be trusted to sign in with the ID token its CI platform signs
 for a run. A trust binding names an issuer and the claims a token must
-carry; the [design](design/oidc.md) has the reasons. A deployment turns
+carry. A deployment turns
 workloads on with `signin({ …, workloads: { limits } })` ([deploy.md](deploy.md#ci-runs-without-a-stored-token)).
 Owners make and remove bindings on a service's page, under "Trusted
 workloads", with `coffre trust` and `coffre untrust`, or through
@@ -579,8 +572,7 @@ minutes (below).
 
 **The exchange.** `POST /api/auth/oidc {"service": "token:api-deploy",
 "token": "<JWT>"}` answers `{"token": "coffre_svc_…", "expiresAt": "…"}`
-(`packages/server/src/exchange.ts`; [Operations](design/0.16.md#operations), "A
-workload signing in"). The app admits the request through the deployment's
+(`packages/server/src/exchange.ts`). The app admits the request through the deployment's
 two limiters, reads the service's live bindings on the token's issuer in
 one statement, so that a token no binding can take costs that read and no
 vault call, and checks the signature under the binding's keys; the vault's
@@ -631,8 +623,7 @@ keys' and its versions' stay, names and dates only, since the log names
 them, and the place takes a tombstone's slug, `market~deleted-2026-11-14`,
 which no use, change, grant or reference reaches, its old slug free.
 Backups taken before still hold the encrypted values, and restoring one
-brings them back with the vault key ([restore.md](restore.md)). [A place
-deleted for good](design/0.16.md#operations) has the rest, and its bound.
+brings them back with the vault key ([restore.md](restore.md)).
 
 ## Databases
 
@@ -746,15 +737,13 @@ boot it, with the database migrated by the change's migrations instead of
 the release's. A synthetic destructive migration on top must then fail it,
 so that the check is known to be able to. CI runs it on every change; it
 was off for 0.4.0, which had no earlier release on its schema, and is off
-again for 0.16.0, which upgrades 0.14 in place and offline ([Upgrade from
-0.14](design/0.16.md#upgrade-from-014)).
+again for 0.16.0, which upgrades 0.14 in place and offline.
 
 ## Limits
 
 Each limit is stated here once; the other documents link to it.
 
-- **What a writer of the database can do, and how soon it is found,** is
-  [What it promises](design/0.16.md#what-it-promises): a forged row is never honoured;
+- **What a writer of the database can do, and how soon it is found**. A forged row is never honoured;
   a genuine old row put back, or an entry not yet signed edited, is found
   within about a minute, and coffre keeps serving; a signed entry edited is
   found by the signer's re-check of a slice of the log each minute, or by a
@@ -777,7 +766,7 @@ Each limit is stated here once; the other documents link to it.
   copied database alone cannot. With a local vault key, the signing key
   comes from the vault key: whoever holds it, and can write the database,
   can forge members and grants, besides reading every value.
-- **The app key cannot be rotated yet** ([still to design](design/0.16.md#still-to-design)).
+- **The app key cannot be rotated yet**.
 - **A MAC proves a row is genuine, not current.** Putting back a genuine old
   sign-in row can undo one sign-out. The signer alerts within about a
   minute, but the credential works until it expires or an operator acts;

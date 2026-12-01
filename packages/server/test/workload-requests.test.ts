@@ -1,5 +1,4 @@
-// A workload's session on the API, on the 0.16 contract (docs/design/0.16.md,
-// "What the app reads of a workload, and decides nothing on"): its token
+// A workload's session on the API, on the 0.16 contract: its token
 // sent as `Authorization: DPoP`, with a proof its key signed for the
 // request. The app reads the session's row to find its service's gate and
 // its key, holds the proof to the request, has the gate take it once, and

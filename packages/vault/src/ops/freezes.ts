@@ -20,7 +20,7 @@ const reasonAsked = (value: unknown, most: number): value is string =>
 
 /**
  * A workload's use frozen, or the freeze lifted (`workload.freeze`,
- * `workload.unfreeze`; docs/design/workload-access.md, 8.2): a field of the
+ * `workload.unfreeze`): a field of the
  * row it stops, which keeps every session, code and binding under it, so
  * that lifting it restores service with no new sign-in. The instance's is
  * the policy row's, which an Owner of the whole instance sets on a

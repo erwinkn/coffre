@@ -1,4 +1,4 @@
-// Trusting a workload as a service, and no longer (src/ops/bindings.ts, docs/design/0.16.md, "A workload signing in"):
+// Trusting a workload as a service, and no longer (src/ops/bindings.ts):
 // a binding made, replacing others, its keys replaced, one removed. Through the contract as the app calls it, with the
 // signer reading what it wrote.
 import assert from 'node:assert/strict';

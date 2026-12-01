@@ -75,7 +75,7 @@ test(
       );
       assert.equal(ownership.object_count, 0);
 
-      // In 0.16 the app writes nothing: every change is the vault's (docs/design/0.16.md, "Tables"). Its
+      // In 0.16 the app writes nothing: every change is the vault's. Its
       // group holds SELECT and nothing else, on no table and no column of one.
       const writes = await owner.unsafe<{ privilege: string }[]>(
         `SELECT format('%s.%s', table_name, privilege_type) AS privilege

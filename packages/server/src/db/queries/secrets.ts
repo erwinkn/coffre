@@ -3,7 +3,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
 /**
- * The secrets area's page reads (docs/design/0.16.md, "Pages"): keys, their
+ * The secrets area's page reads: keys, their
  * versions and references, never a value but a plain one's copy for the
  * pages. Each is one statement, whatever
  * the instance holds; the rows it reads are those of the place it names.

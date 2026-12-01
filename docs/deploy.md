@@ -128,8 +128,7 @@ deployed afresh ([From a release before 0.4.0](#from-a-release-before-040)).
 0.14 to 0.16.0 is the other exception: it converts 0.14's tables in place,
 with coffre offline, and 0.14 cannot serve on what it leaves. Its migration
 refuses to run while a runtime login can still log in or has a session open.
-Follow [Upgrade from 0.14](design/0.16.md#upgrade-from-014) instead of the
-steps below. From 0.4.0 on, every other release:
+Follow the [0.16.0 release notes](../CHANGELOG.md#0160-2026-11-15) for that upgrade. From 0.4.0 on, every other release:
 
 The database migrates before the deploy, in the deployment's own pipeline:
 its deploy workflow, Workers Builds, other CI, or a script before a restart. The new version never
@@ -792,8 +791,7 @@ ProjectsPage })`; coffre has no helper of its own for it.
 ## CI runs without a stored token
 
 A service can be trusted to sign in with the ID token a CI platform signs
-for each run, instead of a token kept in the CI's secrets
-([design](design/oidc.md)). A deployment `coffre init` writes has it on,
+for each run, instead of a token kept in the CI's secrets. A deployment `coffre init` writes has it on,
 and trusts no run until an owner makes a binding for it. An exchange always
 passes two limits first, per source address and in total, which the
 deployment provides. An older deployment adds them as below;
@@ -847,12 +845,10 @@ same app can sign people in ([github-app.md](github-app.md)).
 
 ### Key-bound sessions and their gate
 
-A workload's key-bound session sends a fresh proof with each request
-([design](design/workload-access.md#52-the-gate-replay-nonces-live-counters)),
+A workload's key-bound session sends a fresh proof with each request,
 and each workload's gate takes each proof once and counts its limits. A
 deployment `coffre init` writes has it. `workloads: { useOnly: true }`
-leaves services nothing but those sessions
-([section 6.3](design/workload-access.md#63-the-strict-instance-and-the-path-from-today));
+leaves services nothing but those sessions;
 `coffre init` writes it again once conformance and the Action sign
 services in with a key.
 
@@ -894,7 +890,7 @@ included.
 ## MCP clients
 
 Claude and other MCP clients connect at `<PUBLIC_URL>/mcp` as the people
-who approve them ([mcp.md](mcp.md), [design](design/mcp.md)). A deployment
+who approve them ([mcp.md](mcp.md)). A deployment
 `coffre init` writes has it on; leaving `mcp` out turns it off, and `/mcp`
 and its metadata then answer 404. It needs coffre's own sign-in, and three
 limits: OAuth's token and registration requests pass one per source address
@@ -931,8 +927,7 @@ reach the instance; Claude Code connects from the person's machine.
 
 `coffre run` gives a person's app a database URL of its own, a listener on
 127.0.0.1, and coffre logs in to the real database for it, with the real
-password, which the app never holds
-([design](design/credential-proxy.md#5-the-other-shapes)). The deployment
+password, which the app never holds. The deployment
 adds the proxy, `credentialProxy({ … tunnels: { db: postgres('DATABASE_URL',
 { hosts: ['db.acme.example'] }) } })` in its `plugins`, and its route,
 `app/src/routes/use.$.ts` (without `hosts`, the URL must name its host by

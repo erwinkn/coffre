@@ -4,8 +4,7 @@
 // which also forgets every Worker's local storage, the signer's included: the
 // signer keeps the log's head beside the database, so the two start over
 // together or not at all: a signer that
-// has signed an entry refuses to adopt a new database (docs/design/0.16.md,
-// "Going back").
+// has signed an entry refuses to adopt a new database.
 import { postgresSession } from '@coffre/db/connect';
 import { loadLocalSeedConfig } from './seed-config.mjs';
 

@@ -1,5 +1,4 @@
-// The tools that make places and change who holds what (docs/design/mcp.md,
-// section 6): Write's projects and environments, then Manage access. Each
+// The tools that make places and change who holds what: Write's projects and environments, then Manage access. Each
 // waits for its person's approval, as every change does (changes.ts), and
 // runs the API's own route on Approve, as the person, with the connection
 // and the approval named.
@@ -102,7 +101,7 @@ async function needsAt({ ctx }: ToolContext, places: readonly string[], permissi
   }
 }
 
-/** An instance role as the instance defines it now, an Owner's edits included (docs/design/roles.md). */
+/** An instance role as the instance defines it now, an Owner's edits included. */
 async function instanceRoleOf(ctx: ApiContext, role: InstanceRole): Promise<{ name: string; description: string; permissions: readonly string[]; protected: readonly string[] }> {
   const defined = (await runRoute('GET /roles', {}, undefined, ctx)).instanceRoles.find((each) => each.id === role) ?? INSTANCE_ROLES[role];
   return { name: defined.name, description: defined.description, permissions: defined.permissions, protected: defined.protected };

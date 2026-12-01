@@ -1,5 +1,4 @@
-// A personal token's limits over HTTP on the 0.16 contract
-// (docs/design/personal-tokens.md): it makes nothing that outlives it, no
+// A personal token's limits over HTTP on the 0.16 contract: it makes nothing that outlives it, no
 // service's token and no trust binding, whoever its person is; it signs
 // itself out, and the log names it by its label; and a handle made on it
 // takes its person as they are now. Cases from 0.14.7's personal-tokens

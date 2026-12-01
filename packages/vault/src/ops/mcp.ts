@@ -17,8 +17,7 @@ import { adopted, by, instancePart, VAULT } from './signin.ts';
 import { heldUntil, liveConnection, waiting } from './via.ts';
 
 /**
- * MCP connections and the OAuth clients that make them
- * (docs/design/0.16.md, "MCP connections"). A connection is a credential
+ * MCP connections and the OAuth clients that make them. A connection is a credential
  * of kind `mcp` with no ancestors: its token is its code until the client
  * redeems it, then its refresh token. The refresh token it replaced is kept
  * beside it (`previous_token_hash`), and its code for as long as it lasts
@@ -56,8 +55,7 @@ const HOST = /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/;
  * What an entry says of a client: how it is known, the registration's id,
  * which the vault drew, and its host if it reads as one. Never its name, a
  * metadata document's URL nor a redirect: whoever made the client chose
- * them, and the log takes no free text from a caller (docs/design/0.16.md,
- * "A refused change is logged"). The connection's row keeps the rest.
+ * them, and the log takes no free text from a caller. The connection's row keeps the rest.
  */
 const logged = (client: Pick<McpClient, 'id' | 'host' | 'registration'>) =>
   ({ registration: client.registration, client: client.registration === 'dcr' && UUID.test(client.id) ? client.id : null, host: client.host !== null && HOST.test(client.host) ? client.host : null });
@@ -517,7 +515,7 @@ function mcpDecide(input: Presented & McpDecide, vault: Deciding): Operation<Par
   };
 }
 
-/** The changes of MCP connections and OAuth clients (docs/design/0.16.md, "MCP connections"). */
+/** The changes of MCP connections and OAuth clients. */
 export const mcpOperations: Operations<McpChanges> = {
   'mcp.connect': mcpConnect,
   'mcp.token': mcpToken,

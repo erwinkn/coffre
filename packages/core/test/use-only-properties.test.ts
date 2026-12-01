@@ -18,7 +18,7 @@ import {
 } from '../src/access.ts';
 import { propertySettings } from './properties.ts';
 
-// A workload's reads (docs/design/workload-access.md, section 6.1), against
+// A workload's reads, against
 // an independent statement of the rule: a workload is handed back key `k` of
 // environment `e` only if its binding lists `k`, or `"*"`, at `e` itself, and
 // its scope reaches `e` at all. Materializing the list onto the scope changes

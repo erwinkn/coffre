@@ -5,8 +5,7 @@ import { createLocalJWKSet, errors, importJWK, jwtVerify, type JSONWebKeySet, ty
 export type { JSONWebKeySet };
 
 /**
- * An ID token a CI platform signed for a run, as the exchange checks it
- * (docs/design/oidc.md, section 3). The checks run in this order; each
+ * An ID token a CI platform signed for a run, as the exchange checks it. The checks run in this order; each
  * refusal says which, as a reason a CI user can act on.
  */
 
@@ -106,8 +105,7 @@ export function decodeWorkloadToken(token: string): DecodedToken {
  * from its `iat` is refused too. With `maxAge`, in seconds, its `iat` may
  * be that old (`loosestAge`, for a binding whose tokens repeat); with
  * `maxAge: null`, any age, and its own `exp` alone ends it: a token its
- * platform hands out again for hours, a managed identity's
- * (docs/design/workload-access.md, section 4.2). Returns the verified claims.
+ * platform hands out again for hours, a managed identity's. Returns the verified claims.
  */
 export async function verifyWorkloadToken(
   token: string,

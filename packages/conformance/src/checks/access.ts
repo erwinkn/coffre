@@ -107,7 +107,7 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   const expected = Object.keys(valuesIn(canaries, DEV)).map((key) => `${DEV}/${key}`).sort();
   expect(same(exposed, expected), 'the offboarding report does not name what they read', report.exposed);
 
-  // Within the vault's memory of who they are, 2 seconds (docs/design/0.16.md, D218): no change clears it.
+  // Within the vault's memory of who they are, 2 seconds: no change clears it.
   await until("the refusal of a removed member's browser session", async () => (await leaver.browser.fetch('/api/me')).status === 401, 5);
   await until("the refusal of a removed member's CLI session", () => leaver.cli.secrets.list(DEV).then(() => false, () => true), 5);
   await refused("a removed member's CLI session read secrets", leaver.cli.secrets.list(DEV));

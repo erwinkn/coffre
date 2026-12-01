@@ -10,7 +10,7 @@ import { expect, until } from '../report.ts';
 /**
  * A fresh deployment is not ready until its vault has adopted the database
  * and the signer has signed its first entry, what the app learns from the
- * vault's `about` (docs/design/0.16.md, "Readiness"). 0.14 asked the same of
+ * vault's `about`. 0.14 asked the same of
  * its heartbeat and checkpoint, which 0.16 drops. Run first, while the
  * deployment is still fresh.
  */

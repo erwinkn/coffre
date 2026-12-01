@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 
 /**
  * The changes MCP clients ask for, waiting for their person
- * (`mcp_approvals`, docs/design/0.16.md, "An MCP client's changes"), as the
+ * (`mcp_approvals`), as the
  * app reads them: the vault writes them (`mcp.ask`, `mcp.decide`, and the
  * change an Approve makes). The rows carry no MAC: one changes nothing by
  * itself, and the vault reads it again on every decision.

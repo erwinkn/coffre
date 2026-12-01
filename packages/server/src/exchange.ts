@@ -37,7 +37,7 @@ import { IssuerUnavailable, verifyWithKeys } from './workloads/keys.ts';
 
 /**
  * POST /api/auth/oidc: a CI run's ID token, for a five-minute token of the
- * service it names (docs/design/0.16.md, "A workload signing in"). `{
+ * service it names. `{
  * service, token }` answers `{ token, expiresAt }`.
  *
  * The app does what only it can, and decides nothing:
@@ -236,7 +236,7 @@ const SESSION_WORDS: Record<string, string> = {
 /**
  * POST /api/auth/workload: a workload's proof, a platform's ID token or a
  * signed `GetCallerIdentity`, for a session bound to the key its DPoP proof
- * names (docs/design/0.16.md, "A workload signing in"). `{ service, proof:
+ * names. `{ service, proof:
  * { oidc: "<token>" } }` or `{ …, proof: { aws: { url, headers, body } } }`
  * answers `{ token, tokenType: 'DPoP', expiresAt, notAfter, places }`, the
  * places by path, with the gate's nonce (`DPoP-Nonce`) for its first

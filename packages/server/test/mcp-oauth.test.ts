@@ -1,5 +1,4 @@
-// coffre as MCP clients' OAuth authorization server on the 0.16 contract
-// (docs/design/0.16.md, "MCP connections"): its metadata, the consent page's
+// coffre as MCP clients' OAuth authorization server on the 0.16 contract: its metadata, the consent page's
 // two routes, codes, tokens, refresh, revocation, registration and
 // Connected apps, each over HTTP as a client and the consent page send
 // them, with the real vault. What each costs, request-cost.test.ts holds.

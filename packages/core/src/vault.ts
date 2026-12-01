@@ -16,7 +16,7 @@ export type { CallerKind } from './access.ts';
 export { describeAccessFault, type AccessFault, type FaultGrant, type FaultNames } from './access-fault.ts';
 
 /**
- * The vault as the app sees it (docs/design/0.16.md, "The contract"): the
+ * The vault as the app sees it: the
  * contract between `@coffre/server` and `@coffre/vault`, kept in core so
  * that neither side owns it. Every argument and answer is plain JSON:
  * strings, numbers, booleans, arrays and objects, never a Buffer, a Date, a
@@ -106,8 +106,7 @@ export type Presented = Trace & {
 export type Asked<O extends Change['op']> = O extends Change['op'] ? (O extends Unasked | WorkloadsUnasked | McpUnasked ? Trace : Presented & ForConnection) & Extract<Change, { op: O }> : never;
 
 /**
- * The approval a person makes a change for, on coffre's page
- * (docs/design/0.16.md, "An MCP client's changes"): the change is theirs,
+ * The approval a person makes a change for, on coffre's page: the change is theirs,
  * made on their browser session, and its entry names the app that asked.
  * The vault reads the connection and the approval with the change's other
  * rows. The connection must stand, be of the caller's own member and
@@ -124,8 +123,7 @@ export type ForConnection = {
 };
 
 /**
- * A call another Worker made over a Cloudflare service binding
- * (docs/design/workload-access.md, section 9.2), which carries no token:
+ * A call another Worker made over a Cloudflare service binding, which carries no token:
  * `bound` is the service its binding's `props` name, `token:<name>`. The
  * platform sets `props` from the calling Worker's deploy configuration,
  * and only coffre's own entrypoint passes it on, so the vault takes it on
@@ -452,7 +450,7 @@ type Correlation = {
   /**
    * The credential the request came in on, when a trust binding issued it
    * for a CI run: the vault copies it into the entries it writes, and never
-   * decides on it, so that a read leads back to its run (docs/design/oidc.md).
+   * decides on it, so that a read leads back to its run.
    */
   credentialId?: string | null;
 };
@@ -469,7 +467,7 @@ type Correlation = {
  * a `user:` principal; a bearer's or a workload's, on a `token:` one. A
  * workload's comes with its scope, or the vault refuses the call outright,
  * and is handed back only the values the scope lists where each is held
- * (`useOnly`, docs/design/workload-access.md, section 6.1): any other is
+ * (`useOnly`): any other is
  * refused `use_only`. An app older than 0.11 says none, and has no
  * workloads: the vault, deployed first, decides for it as before.
  */
@@ -689,8 +687,7 @@ export type PolicyChange =
  * A policy's revision, as a decision made from it names it: its newest
  * `policy.change` (null for none), and the slug of each environment it
  * protects, by id, which a scoped instance role's filters match, and
- * which a rename or a deletion changes with no `policy.change` of its own
- * (docs/design/roles.md, "What changes the policy"). Equal revisions decide
+ * which a rename or a deletion changes with no `policy.change` of its own. Equal revisions decide
  * alike.
  *
  *   57.3f9a0c2e81b4d7a6   change 57, prod protected as `prod`

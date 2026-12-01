@@ -1,5 +1,4 @@
-// A service account's trust bindings over HTTP on the 0.16 contract
-// (docs/design/0.16.md, "A workload signing in"): the list, and making,
+// A service account's trust bindings over HTTP on the 0.16 contract: the list, and making,
 // re-keying and removing one, each one `change`, a making weighed first. The
 // app asks an issuer where its keys are, and words a binding's mistakes,
 // before the vault is asked to change anything. What each costs,

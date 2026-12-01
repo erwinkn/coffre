@@ -14,8 +14,7 @@ import { createHash } from 'node:crypto';
  *
  * A personal config's values are bound to their owner too, `owner`, and a
  * sensitive value to being one, `sensitive`, which only the vault's wrap of
- * the data key carries (docs/design/forking.md, section 4;
- * docs/design/credential-proxy.md, section 2): a forged owner or sensitivity
+ * the data key carries: a forged owner or sensitivity
  * column fails to open, rather than granting. The value's own ciphertext
  * binds the ids alone, so a version made sensitive keeps its ciphertext.
  *

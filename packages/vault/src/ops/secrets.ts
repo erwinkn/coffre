@@ -146,7 +146,7 @@ function valid(item: KeyWrite): boolean {
 }
 
 /**
- * Keys written in one environment (docs/design/0.16.md, "A change"), all
+ * Keys written in one environment, all
  * of them or none, one line each in one entry: a key's next version, the
  * key made where the environment has none by that name; its archiving, or
  * its return; the folder it is listed in. A value or a folder takes
@@ -537,7 +537,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
           // comes back no looser than that, as 0.14.7 found it by its ciphertext. A value made sensitive in place is sensitive
           // in its older versions too. Of the versions of that date read, the strictest, the newest of those: the copy the
           // read picked, or the newest of the key, which is that copy when of that date. Each one's encryption is held to it.
-          // Its first date has no MAC: one moved or deleted behind the vault hides the copy (docs/design/0.16.md, "A version is restored").
+          // Its first date has no MAC: one moved or deleted behind the vault hides the copy.
           const dated = from === undefined ? [] : seen.version.filter((row) => row.secretId === kept.id && row.firstWrittenAt.getTime() === from.firstWrittenAt.getTime());
           const copy = from && dated.reduce((pick, row) => {
             const [a, b] = [natureOf(row), natureOf(pick)];
@@ -668,8 +668,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
  * holds a row of the old name of its own, whose readers of the new one
  * would read that row instead, refuses it, `duplicate_key_below`.
  *
- * The name carries down (docs/design/forking.md, "A key is renamed in the
- * parent"): a fork's override and dismissal are kept by name, so left
+ * The name carries down: a fork's override and dismissal are kept by name, so left
  * alone, a fork would export its old override beside the renamed key. So
  * every environment below, forks of forks, archived ones and personal
  * configs included, has its own row of the key renamed, and its dismissal

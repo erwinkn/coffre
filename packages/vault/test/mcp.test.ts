@@ -1,5 +1,4 @@
-// MCP connections and OAuth clients (src/ops/mcp.ts, docs/design/0.16.md,
-// "MCP connections"): a person approves a client, the client redeems its
+// MCP connections and OAuth clients (src/ops/mcp.ts): a person approves a client, the client redeems its
 // code, then refreshes; each access token is a row under its connection,
 // and stands while the connection does. Through the contract as the app
 // calls it, with the signer reading what it wrote.

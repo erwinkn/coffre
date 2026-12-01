@@ -141,8 +141,7 @@ export type NodeConfig = CoffreConfig & {
   /**
    * The client's address, for a deployment behind a load balancer, whose
    * own address is all the socket shows: from its `X-Forwarded-For`, say,
-   * which only it can set. A binding with `sources` needs it
-   * (docs/design/workload-access.md, section 4.4). Not read yet.
+   * which only it can set. A binding with `sources` needs it. Not read yet.
    */
   clientAddress?: (request: Request) => string | null;
 };

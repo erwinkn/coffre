@@ -9,7 +9,7 @@ import { route } from '../route.ts';
 import { scopeView } from './members.ts';
 
 /**
- * The instance's settings (docs/design/0.16.md, "The server"), in 0.14.7's
+ * The instance's settings, in 0.14.7's
  * shapes: where people set up service accounts themselves
  * (`ServiceSetting`), projects by slug. For whoever runs the instance: a
  * scope names projects others may not see. Reading them is `caller` and

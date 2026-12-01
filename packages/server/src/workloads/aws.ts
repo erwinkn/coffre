@@ -5,7 +5,7 @@ import type { CallerIdentity } from '@coffre/core/identity';
 import { capped, FETCH_DEADLINE_MS, FetchRefused, USER_AGENT } from './transport.ts';
 
 /**
- * The `aws` proof (docs/design/workload-access.md, section 4.3): a
+ * The `aws` proof: a
  * `GetCallerIdentity` the workload signs with its role's own credentials,
  * and sends coffre unsent, as URL, headers and body. Coffre sends it to
  * STS, which says whose credentials signed it:

@@ -1,5 +1,4 @@
-// Changes through MCP on the 0.16 contract (docs/design/0.16.md, "An MCP
-// client's changes"): nothing changes until the person approves on coffre's
+// Changes through MCP on the 0.16 contract: nothing changes until the person approves on coffre's
 // page, and Approve makes the change, once, on their browser session with the
 // connection and the approval named, which the vault holds to them and marks
 // approved in the change's own write. A client that opens URLs is asked by

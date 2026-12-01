@@ -3,8 +3,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
 /**
- * A workload's session as the app routes its request (docs/design/0.16.md,
- * "What the app reads of a workload, and decides nothing on"): its id, its
+ * A workload's session as the app routes its request: its id, its
  * service, whose gate takes its proofs, and the thumbprint of the key it is
  * bound to, which must have signed the proof. The row as stored, its MAC
  * unchecked: it finds a gate and turns away another key's proof before the

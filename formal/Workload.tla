@@ -1,6 +1,6 @@
 ------------------------------- MODULE Workload -------------------------------
 (***************************************************************************)
-(* Workload sessions (docs/design/workload-access.md, sections 5 and 8):   *)
+(* Workload sessions:                                                      *)
 (* every request signed by the session's key with a DPoP proof, single use *)
 (* through the workload's gate, checked live by one statement, and the     *)
 (* children `narrow` makes. docs/formal.md says what this covers, what it  *)

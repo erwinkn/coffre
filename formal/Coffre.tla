@@ -6,7 +6,7 @@
 (*                                                                         *)
 (* One step is one SQL statement, or a run of statements nothing else can  *)
 (* interleave with because the step holds the lock they need. Isolation is *)
-(* READ COMMITTED, Postgres's default (single-database.md, question 2): a  *)
+(* READ COMMITTED, Postgres's default: a                                   *)
 (* statement reads what was committed when it ran, and a transaction's     *)
 (* writes become visible at its commit, which is one step with its last    *)
 (* statement. Locks are row locks, held to the end of the transaction:     *)

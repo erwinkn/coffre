@@ -7,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
  * the credential proxy (`@coffre/server/plugins/credential-proxy`): the
  * placeholder a person's app holds in place of a secret's value. And a
  * workload's sessions, which are bound to its key and useless without a
- * proof it signs (docs/design/workload-access.md, section 5), and the
+ * proof it signs, and the
  * enrollment codes CI mints for platforms that sign nothing, which are no
  * credential at all: they buy a session at `/api/auth/workload`, and every
  * other route refuses one.
@@ -24,8 +24,7 @@ export type CredentialKind = 'browser' | 'cli' | 'service' | 'personal' | 'handl
 /**
  * What a token's prefix says it is: a credential, an enrollment code, or
  * an MCP client's tokens: an access token, good at `/mcp` alone, and the
- * refresh token it gets the next one with, good at the token endpoint alone
- * (docs/design/0.16.md, "MCP connections").
+ * refresh token it gets the next one with, good at the token endpoint alone.
  */
 export type TokenKind = CredentialKind | 'enrollment' | 'mcp' | 'mcp-refresh';
 

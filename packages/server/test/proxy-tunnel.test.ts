@@ -1,5 +1,4 @@
-// Postgres through the credential proxy's tunnel on 0.16 (docs/design/credential-proxy.md,
-// "Postgres through a tunnel"; docs/design/0.16.md, "The proxy"): each connection is
+// Postgres through the credential proxy's tunnel on 0.16: each connection is
 // admitted as the Sockets Durable Object admits a WebSocket on Workers (`admitSocket`),
 // with one `use` of the vault, which opens the database's URL and logs it; the session
 // then logs in to the real database with it and pipes bytes. Its group is asked again on

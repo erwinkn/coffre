@@ -1,6 +1,5 @@
 /**
- * A workload's session with coffre (docs/design/workload-access.md, section
- * 9.1): it proves who it is once, gets a session bound to a key that never
+ * A workload's session with coffre: it proves who it is once, gets a session bound to a key that never
  * leaves this process, and from then on uses its credentials through coffre,
  * every request signed. The app holds no secret that works anywhere else.
  *

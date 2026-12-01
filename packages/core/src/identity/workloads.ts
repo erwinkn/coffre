@@ -1,6 +1,6 @@
 /**
  * Trust bindings: which CI runs may sign in as a service, by the ID token
- * their platform signs for them (docs/design/oidc.md).
+ * their platform signs for them.
  *
  * A binding names a profile, an issuer, and claims a token must carry, each
  * a string matched exactly, at the top of the token or nested in it
@@ -39,7 +39,7 @@ export const GITLAB_ISSUER = 'https://gitlab.com';
  * - `gitlab`: a project's pipelines, outside merge requests.
  * - `custom`: any other issuer, by its subject, which the owner vouches for.
  *
- * Then the platforms of docs/design/workload-access.md, section 4, which
+ * Then the platforms that
  * sign in at `/api/auth/workload` alone, for a key-bound session:
  *
  * - `kubernetes`, `gcp`, `azure`, `fly`, `vercel`: the platform's ID token.
@@ -693,8 +693,7 @@ export function gitlabProject(input: {
 
 // --- policy --------------------------------------------------------------------
 //
-// What a binding says beyond its claims (docs/design/workload-access.md,
-// section 11): stored beside them, under the binding's MAC, as canonical
+// What a binding says beyond its claims: stored beside them, under the binding's MAC, as canonical
 // JSON, and as immutable as the rest of it. Each profile takes a fixed
 // subset of the fields.
 

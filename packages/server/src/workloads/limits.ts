@@ -6,7 +6,7 @@ import type { McpLimits, RateLimiter } from '@coffre/core/identity';
  * windows, per key: `perSource` keys by the caller's address, `total` by
  * one key for everyone, `perConnection` an MCP connection's tool calls by
  * its ID. A deployment with several processes allows each its own; size
- * them to that (docs/design/oidc.md, section 2). Workloads take the first
+ * them to that. Workloads take the first
  * two, MCP all three.
  */
 export function processLimits(options: { perSource?: number; perConnection?: number; total?: number } = {}): McpLimits {

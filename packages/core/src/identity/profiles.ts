@@ -2,7 +2,7 @@ import { BindingInvalid, claimAt, KEY_NAMING_PROFILES, type BindingClaims, type 
 
 /**
  * What each platform's binding and tokens must say beyond the claims a
- * binding names (docs/design/workload-access.md, section 4.2). Core holds
+ * binding names. Core holds
  * the rules every profile shares: the required claims, the issuers that
  * force a profile, the policy's fields. These are each platform's own:
  * the shape of the IDs it issues, which issuer goes with which, and what a

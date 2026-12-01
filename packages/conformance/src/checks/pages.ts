@@ -328,7 +328,7 @@ export async function signinErrorOnce(deployment: Deployment, admin: Person, bro
   const refused = await signIn(deployment, visitor, email);
   expect(!refused.ok && refused.error === 'account_mismatch', 'another GitHub account with a member\'s address was not refused as account_mismatch', refused);
   const back = new URL(refused.location, deployment.origin);
-  // 0.16's refusal is bare: it names no provider (docs/design/0.16.md, "Operations", signing in), where 0.14.7 added `with` and `via`.
+  // 0.16's refusal is bare: it names no provider, where 0.14.7 added `with` and `via`.
   expect(back.pathname === '/login' && back.search === '?error=account_mismatch', `the refusal is not sent back to /login?error=account_mismatch: ${refused.location}`);
 
   const said = 'already signs in with a different account';

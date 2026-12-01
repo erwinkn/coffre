@@ -1,5 +1,5 @@
 /**
- * A `narrow` child's limits (docs/design/workload-access.md, section 8.4):
+ * A `narrow` child's limits:
  * the places, credentials, methods and path prefixes it may reach, each
  * left out for no limit of its own. A child holds the intersection of what
  * it asked and what its parent holds, computed when it is made and stored

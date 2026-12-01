@@ -3,12 +3,11 @@ import { route } from '../route.ts';
 
 /**
  * Routes 0.14 served that 0.16 declares and does not serve yet, each
- * answered 501 `not_implemented` (docs/design/0.16.md, "The server"):
+ * answered 501 `not_implemented`:
  * listed first in `routes.ts`, so the area that serves one replaces it by
  * listing its own, and deletes its line here. With them the table is
  * 0.14.7's whole API, but for `GET /audit/verification` and
- * `POST /audit/loss`, which 0.16 drops (docs/design/0.16.md, "What plugs
- * into it").
+ * `POST /audit/loss`, which 0.16 drops.
  */
 const unserved = <const Key extends string>(key: Key, what: string) =>
   route(key, {

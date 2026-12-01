@@ -5,7 +5,7 @@ import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 
 /**
  * A row as the vault reads and writes it, and the MAC it puts on each row
- * that turns into access (docs/design/0.16.md, "Row MAC"). Everything here
+ * that turns into access. Everything here
  * is derived from a table's definition in `@coffre/db/schema`: which columns
  * it has, which are its key, which are times or bytes. No table is spelled
  * out twice.

@@ -108,8 +108,7 @@
   passed down by a parent, and refused 409 `stale` otherwise, with nothing
   written. A dry run refuses it the same way. Until now `replaces` named a
   version only, and `null` was a 400. It is what the Terraform provider's
-  create sends, so that it never writes over a key someone made meanwhile
-  ([docs/design/terraform-provider.md](docs/design/terraform-provider.md)).
+  create sends, so that it never writes over a key someone made meanwhile.
 
 - **A custom binding takes a claim by its prefix, and tokens its issuer
   hands out again: Capy's sandboxes sign in.** Capy signs a token per
@@ -290,8 +289,7 @@
   which Rails, Laravel and Spring honour, goes on unchecked, as does an
   override under a name the upstream chose, or one only ASP.NET's `%uXXXX`
   decoding names. Against such an upstream, hold the credential to
-  `paths` instead ([credential-proxy.md](docs/design/credential-proxy.md),
-  section 4).
+  `paths` instead.
 - **A presigned URL's path is held as a request's is.** Its segments go
   through the same check as a request's through the credential: one a
   server reads as a dot segment (`..;x`, `..%20`, `..%00`), or one encoded
@@ -403,14 +401,12 @@
 ## 0.16.0 (2026-11-15)
 
 0.16.0 is a new core under 0.14.7's features: a smaller vault on new
-tables, whose signer signs and checks the audit log
-([design](docs/design/0.16.md)). It upgrades from 0.14.7 alone, and these
+tables, whose signer signs and checks the audit log. It upgrades from 0.14.7 alone, and these
 notes are written for a deployment on it. 0.15.0 is not a path.
 
 ### Before you upgrade
 
-- **The upgrade is offline and one way.** Follow
-  [Upgrade from 0.14](docs/design/0.16.md#upgrade-from-014): `coffre
+- **The upgrade is offline and one way.** In order: `coffre
   verify log` on 0.14.7, both runtime logins `NOLOGIN`, a backup checked
   with `coffre@0.14.7 verify backup --keys`, `coffre migrate` and the
   deploy, then the logins `LOGIN`. The vault adopts the database at its
@@ -642,8 +638,8 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   resets past 30 seconds: 5 seconds for 10,000 versions on a local key. On
   a key service, past 4,900 versions raise the vault Worker's
   `limits.subrequests` to twice the versions plus 100, and past about
-  3,700 it may not fit ([step 4](docs/design/0.16.md#the-steps)).
-- [Still to design](docs/design/0.16.md#still-to-design): the minute's
+  3,700 it may not fit.
+- Still to design: the minute's
   check past 100,000 rows, rotating the app key, a signer that lost its
   storage and finds the log emptied or an old entry put back, and a bound
   on a use's read when the database stops answering.
@@ -688,8 +684,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   value once decoded is a 502; and the value is redacted from answers, its
   encoded form and the segment included. aiogram, which checks the token's
   shape, takes `placeholder: prefix('<bot id>:')`. A port of main's #483
-  and #523 (docs/design/credential-proxy.md, section 5, "A segment of the
-  path").
+  and #523.
 - **Fix: a workload's relative redirect through a `query()` rule no longer
   hands back the key.** An upstream behind `query('api_key', '{KEY}')` that
   answered `302` with `Location: #top` or an empty `Location` gave a
@@ -918,8 +913,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   - a handle anywhere else in the body, however it is encoded.
 
   SigV4 credentials take no body rule. Nothing to migrate, and no new
-  query ([credential-proxy.md](docs/design/credential-proxy.md), section 5,
-  "A field of the body").
+  query.
 
 ## 0.14.3 (2026-10-26)
 
@@ -1096,8 +1090,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   signed. No migration. For every caller of `POST /use/<project>/<env>`, a
   request past its bound is now 413, not 400, and a private key signs a
   message of up to 64 KiB, where the whole request was 64 KiB before
-  ([credential-proxy.md](docs/design/credential-proxy.md),
-  section 5, "Verifying, and HMAC"; [workloads.md](docs/workloads.md)).
+  ([workloads.md](docs/workloads.md)).
 
 - **A busy caller of the credential proxy no longer turns a lapse into a
   vault call per request.** The proxy keeps a credential's opened values
@@ -1561,8 +1554,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
     hand, as `coffre init` writes them (below); until it does, neither
     key-bound sessions nor the tunnel run, and nothing else changes.
 
-- **The credential proxy takes a workload** ([workload-access.md](docs/design/workload-access.md),
-  its PR 1d). A key-bound session uses credentials, signers and tunnels
+- **The credential proxy takes a workload**. A key-bound session uses credentials, signers and tunnels
   through `/use` as a handle does, with its proof in place of a
   placeholder. The proof signs the request whole. Only the headers it
   signs go upstream, and a query, header or body changed on the way is
@@ -1578,8 +1570,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   workload, credential and window, which also goes to the deployment's
   `workloads.alert`. A tunnel's group now stops once its last good check
   is a bound old, even if no check ran since. No database migration.
-- **Workloads sign in with a key** ([workload-access.md](docs/design/workload-access.md),
-  its PR 1a). `POST /api/auth/workload` takes a platform's ID token, with a
+- **Workloads sign in with a key**. `POST /api/auth/workload` takes a platform's ID token, with a
   DPoP proof of a key the workload made in memory, and answers a session
   bound to that key: `coffre_wl_…`, sent as `Authorization: DPoP` with a
   fresh proof on every request, worthless without the key. A token whose
@@ -1674,9 +1665,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
     `__proto__` claim is refused, rather than stored without it; an
     envelope claiming another version of its vault key, and a sealed
     sign-in value spelled another way, no longer open.
-- **A workload uses what its binding does not list, and moves none of it**
-  ([workload-access.md](docs/design/workload-access.md#61-the-rule), its
-  PR 1c). Every vault call now says what kind of credential it came in on,
+- **A workload uses what its binding does not list, and moves none of it**. Every vault call now says what kind of credential it came in on,
   a person's, a bearer's or a workload's key-bound session, and the vault
   refuses a workload's call that comes with no scope. A workload is handed
   back a secret or a sensitive value only where its scope's `reads` list
@@ -1717,9 +1706,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   service account sensitive values, and the vault's bulk limit, each
   failing as it must without each of the code's protections
   ([formal.md](docs/formal.md#credentials-issuing-and-the-bulk-limit)).
-- **Each workload's gate**
-  ([workload-access.md](docs/design/workload-access.md#52-the-gate-replay-nonces-live-counters),
-  its PR 1b): what holds a key-bound session's proofs to one use and
+- **Each workload's gate**: what holds a key-bound session's proofs to one use and
   counts its limits. Its nonces are epochs of 2 minutes, a proof is taken
   under the current or the previous one and only once, and a gate that
   restarts starts a new epoch, so no proof it took passes again. Past
@@ -1733,8 +1720,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   ([deploy.md](docs/deploy.md#key-bound-sessions-and-their-gate)). Nothing
   asks a gate yet: the sessions that do come with that design's PR 1a. No
   database migration.
-- **Workload access's foundation**
-  ([workload-access.md](docs/design/workload-access.md), its PR 0). A
+- **Workload access's foundation**. A
   database migration, `0015_workload_access`, which only adds: a
   workload's key-bound sessions' columns on `credentials` and their kind,
   a `policy` on trust bindings, and an `enrollments` table, so the release
@@ -1942,8 +1928,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   `wrangler.jsonc`, `undefined` in `env`, fails the configuration, and
   the request never leaves through the global `fetch` in its place. The
   log's `credential.use` entry says `egress: true`. Redirects and streamed
-  uploads through a real VPC Service are untested
-  ([design](docs/design/credential-proxy.md), section 5, "Egress").
+  uploads through a real VPC Service are untested.
 
 - **A reveal runs 11 statements, not 30.** Each is a round trip through
   Hyperdrive. A vault decision locks its member's row, then takes the
@@ -1960,7 +1945,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   The locks and their order are unchanged. The head is taken `SKIP
   LOCKED`, so the statement never waits and reads as of the lock; when
   another holds it, the vault waits in a statement of its own and reads
-  again ([single-database.md](docs/design/single-database.md), rule 4).
+  again.
   `request-cost.test.ts` now holds each of these requests to its exact
   number of statements and vault calls.
 
@@ -2095,8 +2080,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   The API: `GET /api/roles`, `PUT` and `DELETE /api/roles/<role>`
   and `/api/instance-roles/<role>` (`?dryRun=1` for the impact), and
   `PATCH /api/projects/<p>/<e>` with `{ "protected": true }`. Migration
-  `0014_custom_roles` widens the grants' role check. See
-  docs/design/roles.md.
+  `0014_custom_roles` widens the grants' role check.
 - **Breaking: each key says who sees its value, and `people` and
   `expose` are gone.** One setting per key, three levels:
   - `plain`: anyone who lists the environment, as 0.9's plain values.
@@ -2156,7 +2140,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   deploy: an Owner the deployment names reads everything, and no grant
   narrows them. Let only the pipeline's service account through (its
   token, or its runner's address), deploy, mark, check, and open it
-  again. See docs/design/credential-proxy.md, section 2.
+  again.
 - **`secret.use`, and the Contributor role.** Reading a value hands it
   back; using it does not: a person's app holds a placeholder, which the
   credential proxy fills in. Every role that reads now uses too, so
@@ -2220,8 +2204,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   the stable URL refuses with a 409 naming each. Handles now keep the
   environments they were made for (migration `0010_handle_places`, a
   nullable column); one made by 0.8 works on its environments' URLs, and
-  on the stable URL once `coffre run` makes a new one. See
-  docs/design/credential-proxy.md, section 4.
+  on the stable URL once `coffre run` makes a new one.
 - **Signing through the handle.** `credentialProxy({ signers: { 'dfns-key':
   privateKey('DFNS_PRIVATE_KEY') } })` keeps a private key in coffre, and
   the app asks for each signature with `credential('dfns-key').sign(message)`
@@ -2229,8 +2212,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   message, key)` gives, base64url, for an Ed25519, P-256 or RSA key in
   PKCS#8. Each signature is one use in the log. `DFNS_PRIVATE_KEY` no
   longer needs `expose`: DFNS's `AsymmetricKeySigner` gives way to a
-  15-line signer that calls coffre (docs/design/credential-proxy.md,
-  section 5).
+  15-line signer that calls coffre.
 - **Shaped stand-ins.** A credential's `standIn` gives its client a
   stand-in in the shape it checks: `jwt({ claims })`, a JWT of the real
   token's named claims whose last part is the handle, or `prefix('sk_test_')`.
@@ -2238,8 +2220,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   `DFNS_AUTH_TOKEN` no longer needs `expose`: `dfns: { upstream:
   'https://api.dfns.io', inject: header('authorization', 'Bearer
   {DFNS_AUTH_TOKEN}'), standIn: jwt({ claims: ['https://custom/app_metadata'] }) }`.
-  For a header or query rule that carries one key (docs/design/credential-proxy.md,
-  section 5).
+  For a header or query rule that carries one key.
 - **Plain values.** A key can be marked not secret: an account's id, a
   region. `coffre set market/dev/TWILIO_SID AC0123… --plain` (a plain value
   may be an argument), `{ "value": "…", "plain": true }` in the API, or the
@@ -2285,7 +2266,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   cancel requests. A revoked handle or a lost grant ends open sessions
   within a minute. The deployment's HTTP server hands its upgrades to
   `coffre.upgrade(…)`. The database must take the role only from coffre's
-  address (docs/design/credential-proxy.md, section 6).
+  address.
 - **S3 through the proxy, further.** Uploads the SDK signs with their hash
   and length stream through, up to 5 GiB, past the 16 MiB a proxied body
   was held to. `credential('s3').presign(path)` gets a presigned GET that
@@ -2320,8 +2301,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
     the handle, at the proxy's endpoint (`AWS_ENDPOINT_URL_S3`,
     `forcePathStyle`), and coffre signs again with the real key pair.
     aws-chunked uploads and presigned URLs are refused, for now.
-  - The design, its decisions and what comes next (the Postgres tunnel)
-    are in docs/design/credential-proxy.md. Migration
+  - Migration
     `0009_handles` widens a check, and nothing else.
 
 ## 0.7.0 (2026-10-17)
@@ -2352,8 +2332,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
 - **Plugins.** `createCoffre({ plugins: […] })` takes optional
   integrations. A plugin answers paths of its own and reaches coffre only
   through the API, as whoever a request's token names, so it can do no
-  more than that token's holder could with the CLI
-  (docs/design/plugins.md).
+  more than that token's holder could with the CLI.
 - **`GET /api/me` says when its credential ends**, as `credentialExpiresAt`.
   That covers a session, a service or personal token, or one a trust
   binding issued, and is null behind Cloudflare Access.
@@ -2451,8 +2430,7 @@ notes are written for a deployment on it. 0.15.0 is not a path.
   pages and in `coffre audit`. `coffre tokens` lists yours and `coffre
   tokens revoke <id>` ends one; so does `coffre logout` signed in with it.
   Your account's Sessions tab lists them, with Revoke; a person's page lists
-  theirs for whoever runs the instance, and their removal revokes them
-  ([docs/design/personal-tokens.md](docs/design/personal-tokens.md)).
+  theirs for whoever runs the instance, and their removal revokes them.
 - **A credential with a scope holds nothing of the instance's.** A request
   on one runs no instance, reads no whole log, makes no project and sets up
   no service account under the instance's setting. Service accounts' tokens
@@ -3045,8 +3023,7 @@ an Admin set on reading. Grants are on a
 project or an environment, and only add to the role. Service accounts hold
 grants only. `*` and `*/<env>` are gone from the API, the CLI, the MCP
 tools and the pages: the vault replaces the ones there are when this
-version first runs, never giving more than they did, and logs each
-(`docs/design/instance-roles.md` has the rule). It takes away nothing it
+version first runs, never giving more than they did, and logs each. It takes away nothing it
 can keep in the projects there are now: viewer on `*` beside auditor on
 billing becomes viewer on each of billing's environments, beside the
 auditor grant. Where no grant can hold both, as maintainer on `*` beside
@@ -3620,7 +3597,7 @@ log. A reference the vault sealed for a write that then stored nothing is
 ended at once, `abandoned`, so no row written later can revive it. `coffre fork
 --reference` makes each key a reference to its parent's. Migration
 `0008_references` adds one app table and indexes on the log; until it runs,
-making a reference answers 503 (docs/design/environments.md). It builds
+making a reference answers 503. It builds
 four indexes on `audit_log` in the migration's transaction: on a large log,
 appends wait while they build, so migrate a busy instance when it is quiet.
 
@@ -3631,7 +3608,7 @@ history. Copying is reading: it needs read on prod, and the vault logs one
 UI's "Add environment" offers "Start from: a copy of prod". If a fork stops
 half way, the environment stays, and forking into it again, as long as it
 has no live secret, fills it. `PUT /api/projects/market/staging {"name":
-"Staging", "from": "prod"}` (docs/design/environments.md).
+"Staging", "from": "prod"}`.
 
 **Folders.** Projects, and the secrets of an environment, can be filed in
 folders, one level deep: `Clients / acme`, `database/`, `stripe/`. A folder
@@ -3642,7 +3619,7 @@ Clients`, `--none` to take one out; `coffre list` and `coffre projects`
 group by folder; `PATCH` takes `{"folder": …}`. Migration `0007_folders`
 adds two tables, so this release runs on the schema before it, listing
 everything in no folder and refusing to move until an owner runs
-`coffre migrate` (docs/design/environments.md).
+`coffre migrate`.
 
 **An archived project, or environment, can be deleted for good.** Archiving
 hides a place and keeps every value; deleting frees the space and hides it

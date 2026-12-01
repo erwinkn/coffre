@@ -19,8 +19,7 @@ import { emptyDatabase, memoryStore, objectStorage, openTestVault } from './data
 import { amend, ask, credential, environment, grant, principal, project, rows, secret, user, value, write } from './world.ts';
 
 /**
- * The vault's adoption of a database (docs/design/0.16.md, "Upgrade from
- * 0.14"): one as the migration from 0.14 leaves it, its rows with empty
+ * The vault's adoption of a database: one as the migration from 0.14 leaves it, its rows with empty
  * MACs, its values in 0.14's envelope and its policy in the archive; and a
  * fresh one. Each check the adoption makes has a case it fails.
  */
@@ -340,7 +339,7 @@ test("an adoption cut off by a reset of the signer's object is said by the next 
   vault.tick(1000);
   const next = host(kept);
   assert.equal(await next.adopt(), false);
-  const said = `the adoption started at ${started} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call (docs/design/0.16.md, "The adoption")`;
+  const said = `the adoption started at ${started} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call`;
   assert.deepEqual((await next.status()).adoption, { at: Date.parse(started), error: said });
   const lines = () => logged.mock.calls.filter((call) => String(call.arguments[0]).includes('never returned'));
   assert.deepEqual(lines().map((call) => call.arguments[0]), [`coffre: ${said}`]);
@@ -370,7 +369,7 @@ test("an adoption cut off after its entry was signed is said once, by whichever 
   await next.alarm();
   assert.deepEqual(
     lines().map((call) => call.arguments[0]),
-    [`coffre: the adoption started at ${new Date(started).toISOString()} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call (docs/design/0.16.md, "The adoption")`],
+    [`coffre: the adoption started at ${new Date(started).toISOString()} never returned: Cloudflare resets the signer's call past 30 s, and 0.16.0 adopts what fits in one call`],
   );
   assert.equal(storage.kept.has('adopting since'), false);
   // Adopted all the same: the vault serves, and the line is not said again.

@@ -34,10 +34,9 @@ export const coffre = createCoffre({
   auth: signin({
     providers: [app ? github({ app }) : github(client)],
     // CI runs and apps may sign in as services with their platform's proof,
-    // through the trust bindings owners make (docs/design/oidc.md), into
+    // through the trust bindings owners make, into
     // key-bound sessions or, for now, bearer credentials; `useOnly: true`
-    // leaves them key-bound sessions only (docs/design/workload-access.md,
-    // section 6.3). Each exchange passes
+    // leaves them key-bound sessions only. Each exchange passes
     // these limits first, and each session's requests its gate; both are
     // this process's, so run one.
     workloads: {

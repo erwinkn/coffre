@@ -1,4 +1,4 @@
-// The coffre provider for Terraform and OpenTofu (docs/design/terraform-provider.md).
+// The coffre provider for Terraform and OpenTofu.
 package main
 
 import (

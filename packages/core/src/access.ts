@@ -11,7 +11,7 @@
 /**
  * `secret.read` hands a value back: a reveal, `coffre get`, `coffre run`'s
  * values. `secret.use` uses it without handing it back: a placeholder in a
- * person's app, the credential proxy filling it in (docs/design/credential-proxy.md).
+ * person's app, the credential proxy filling it in.
  * Every role that reads uses too. What a person gets is the narrower of the
  * two and the key's sensitivity: a sensitive key is only ever used.
  */
@@ -42,7 +42,7 @@ export const PROJECT_ONLY_PERMISSIONS: readonly Permission[] = [
 /**
  * What a role holds: `permissions` in an environment that is not
  * protected, and on its project; `protected`, what a person holds of it in
- * a protected environment (docs/design/roles.md). Project-wide permissions
+ * a protected environment. Project-wide permissions
  * are in `permissions` alone: a project is never protected. A service
  * account holds `permissions` everywhere.
  */
@@ -210,7 +210,7 @@ export function instanceRoleGrants(role: InstanceRole, permission: Permission, p
 }
 
 /**
- * The instance's access policy, which the vault keeps (docs/design/roles.md):
+ * The instance's access policy, which the vault keeps:
  * its project roles, the built-ins as an Owner edited them and the ones an
  * Owner made, its instance roles as edited, and which environments are
  * protected, by id. The vault decides on it, and tells the app it with
@@ -465,8 +465,7 @@ export function grantKind(grant: GrantPlace): 'project' | 'environment' | null {
  *
  * Each grant keeps what its role held when the credential was issued, both
  * columns (`permissions`), and no more than its issuer held, so neither a
- * role an Owner widens later nor its issuer widens the credential
- * (docs/design/roles.md, section 8, rule 3). A service's grant keeps too
+ * role an Owner widens later nor its issuer widens the credential. A service's grant keeps too
  * whether its issuer was an Owner of the place, who alone hands a service
  * its sensitive values (`readsSensitive`).
  */
@@ -484,7 +483,7 @@ export type Columns = { normal: readonly Permission[]; protected: readonly Permi
  * there: true only when an Owner of its project issued it
  * (`readsSensitive`); left out on a person's, who reads none. A
  * workload's, the keys there it may read rather than use, by ID, or `'*'`
- * for every one (docs/design/workload-access.md, section 6.1): its
+ * for every one: its
  * binding's `reads` at that place, and left out for any other credential.
  */
 export type ScopeGrant = GrantPlace & { role: Role; permissions?: Columns; sensitive?: boolean; reads?: readonly string[] | '*' };
@@ -686,8 +685,7 @@ export type Holdings = {
  * What kind of credential a request comes in on: a person's (a session or
  * a personal token), a bearer's (a service token, or one a trust binding
  * exchanged), or a workload's key-bound session, which reads only plain
- * values and those its binding lists (docs/design/workload-access.md,
- * section 6.1). The vault is told it with every call (`Through`).
+ * values and those its binding lists. The vault is told it with every call (`Through`).
  */
 export type CallerKind = 'person' | 'bearer' | 'workload';
 
@@ -730,8 +728,7 @@ export function allows(holder: Holdings, permission: Permission, place: Place): 
 /**
  * Whether the credential a request came in on, a scoped token or binding,
  * leaves `permission` at `place` to its holder: always, for a session. A
- * personal config's owner holds its every permission by reading its parent
- * (docs/design/forking.md), and a token of theirs is still held to the
+ * personal config's owner holds its every permission by reading its parent, and a token of theirs is still held to the
  * role its scope names there: a viewer's token reads it, and writes nothing.
  */
 export function withinCredential(holder: Holdings, permission: Permission, place: Place): boolean {
@@ -769,8 +766,7 @@ export function readsSensitive(holder: Holdings, projectId: string): boolean {
 export type HeldKey = { projectId: string; environmentId: string; secretId: string };
 
 /**
- * Whether a value is use-only to `holder` (docs/design/workload-access.md,
- * section 6.1): a workload is handed back no secret or sensitive value but
+ * Whether a value is use-only to `holder`: a workload is handed back no secret or sensitive value but
  * one its credential's scope lists, by the key's id, on a grant that covers
  * the place where the value is held, never the place a request names. A
  * rename therefore moves no listing, and no reference, fork or copy moves a
@@ -791,7 +787,7 @@ export function useOnly(holder: Holdings, key: HeldKey): boolean {
 
 /**
  * A workload's credential scope with its binding's `reads` on it, by
- * environment ID (docs/design/workload-access.md, section 6.1): each
+ * environment ID: each
  * environment's list on a grant at that environment, the scope's own there,
  * or, where only a grant on its project reaches it, a grant made at the
  * environment holding no more than that one does there. What the scope
@@ -896,7 +892,7 @@ export function givesService(holder: Holdings, setting: ServiceSetting | null, r
   if (!definition.permissions.every((permission) => allows(holder, permission, place))) return false;
   // A grant on a whole project reaches its protected environments too, where the service holds the role's normal column:
   // the person giving it holds that there as well, or gives none. Those the decision's rows protect, as 0.14.7 weighed
-  // them: an environment's row a database writer hides from it goes unweighed (D241, docs/design/0.16.md).
+  // them: an environment's row a database writer hides from it goes unweighed (D241).
   const inEnvironments = definition.permissions.filter((permission) => !PROJECT_ONLY_PERMISSIONS.includes(permission));
   return protectedWithin(policy, place).every((there) => inEnvironments.every((permission) => allows(holder, permission, there)));
 }

@@ -8,8 +8,7 @@ import {
 } from './workloads.ts';
 
 /**
- * A platform's proof held to a service's bindings (docs/design/0.16.md, "A
- * workload signing in"). The app verifies a token's signature, or asks AWS,
+ * A platform's proof held to a service's bindings. The app verifies a token's signature, or asks AWS,
  * since only it reaches the platform; everything else read the binding's
  * row, which only the vault can trust. So the vault decides it, on its own
  * rows and its own clock, with these functions: rows and claims in, a

@@ -10,8 +10,7 @@ import type { Entry } from './entry.ts';
 import type { Finding, Signing, Tree } from './signer.ts';
 
 /**
- * What the signer's minute does after its check (docs/design/0.16.md, "How
- * long the log is kept"): it finds how far the oldest uses can be pruned,
+ * What the signer's minute does after its check: it finds how far the oldest uses can be pruned,
  * and holds a slice of the log to what it signed. Functions of the database
  * and the signer's trees: the signer keeps what they decide, and prunes as
  * it moves entries, by one statement it can run again.

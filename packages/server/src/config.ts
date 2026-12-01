@@ -28,7 +28,7 @@ export type CoffreConfig = {
   rotateAfterDays?: number | null;
   /**
    * What the deployment adds, each answering paths of its own:
-   * `plugins: [credentialProxy({ … })]` (docs/design/plugins.md). None if
+   * `plugins: [credentialProxy({ … })]`. None if
    * left out.
    */
   plugins?: readonly CoffrePlugin[];

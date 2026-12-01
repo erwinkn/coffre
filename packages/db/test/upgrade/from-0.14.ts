@@ -26,7 +26,7 @@ async function session(url: string) {
 }
 
 /**
- * The upgrade from 0.14 (docs/design/0.16.md, "Upgrade from 0.14"): a 0.14
+ * The upgrade from 0.14: a 0.14
  * database with a row of every kind converts in place, only with coffre
  * offline, and each row becomes what the design's table says. Run by
  * scripts/test-upgrade.sh on a cluster of its own, since it sets the runtime

@@ -1,5 +1,4 @@
-// Members and their access over HTTP on the 0.16 contract (docs/design/0.16.md,
-// "The server"): the directory and one member's access, scoped by the vault's
+// Members and their access over HTTP on the 0.16 contract: the directory and one member's access, scoped by the vault's
 // answer about its caller, in 0.14.7's shapes; and the changes of members and
 // grants, each one of the vault's. What each costs, request-cost.test.ts
 // holds. Cases from 0.14.7's admin-api, owner-powers and one-access tests
@@ -332,7 +331,7 @@ test("the Owner the deployment names stays one: removing or demoting them is 409
   // Nor do they step down themselves; and Boss, an Admin of the whole instance, may not touch an Owner at all, named or not.
   assert.deepEqual(refused(await call('root-cli', 'PUT', `/members/${root}`, { role: 'admin' })), [409, 'conflict', 'configured_owner']);
   assert.deepEqual(refused(await call('root-cli', 'DELETE', `/members/${root}`)), [409, 'conflict', 'configured_owner']);
-  // R1 (instance-roles.md, "Only Owners make Owners"), in 0.14.7's words, which the UI shows as they are.
+  // Only Owners make Owners, in 0.14.7's words, which the UI shows as they are.
   const said = ([status, body]: [number, Body]) => [status, body.error, body.reason, body.message];
   const OWNERS_ONLY = [403, 'vault_refused', 'not_allowed', `${root}: only an Owner of the whole instance makes someone an Owner, or changes or removes one`];
   assert.deepEqual(said(await call('boss-cli', 'PUT', `/members/${root}`, { role: 'admin' })), OWNERS_ONLY);

@@ -1,5 +1,4 @@
-// The workload gate on Workers (docs/design/workload-access.md, section
-// 5.2): a Durable Object per workload, `gate:<principal>`, around the same
+// The workload gate on Workers: a Durable Object per workload, `gate:<principal>`, around the same
 // `GateState` a Node process holds (gate.ts). The deployment binds it as
 // `GATES`, hands it to coffre as `gates: env.GATES`, and exports it,
 // `export const CoffreGates = coffre.Gates`.

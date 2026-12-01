@@ -1,5 +1,4 @@
-// A call over a Cloudflare service binding (docs/design/workload-access.md,
-// section 9.2): no token, the service its `props` name on the app's word,
+// A call over a Cloudflare service binding: no token, the service its `props` name on the app's word,
 // held to that service's live `cloudflare` bindings and grants. It uses
 // values, purpose `use`, and is handed none.
 import assert from 'node:assert/strict';

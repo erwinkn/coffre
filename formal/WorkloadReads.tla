@@ -1,6 +1,6 @@
 ---------------------------- MODULE WorkloadReads ----------------------------
 (***************************************************************************)
-(* What a workload session reads (docs/design/workload-access.md, 6.1): a  *)
+(* What a workload session reads: a                                        *)
 (* value only if its binding's `reads` lists the key, by ID, at the place  *)
 (* where the value is held, whatever the workload or anyone renames,       *)
 (* references or copies. docs/formal.md says what this covers, what it     *)

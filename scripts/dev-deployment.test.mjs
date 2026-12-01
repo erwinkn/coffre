@@ -23,10 +23,10 @@ export const INTENDED = {
   'vite.config.ts': 'differs',
   // The dev stack's names, ports and bindings.
   'wrangler.jsonc': 'differs',
-  // The Vault KV adapter, an optional plugin the example leaves out (docs/design/plugins.md), and its route.
+  // The Vault KV adapter, an optional plugin the example leaves out, and its route.
   'src/routes/v1.$.ts': 'dev only',
   // The credential proxy, which the example leaves out too, and its route: its tunnel's WebSockets go to the
-  // Durable Object both bind (docs/design/credential-proxy.md, "Workers: one Durable Object per run").
+  // Durable Object both bind.
   'src/routes/use.$.ts': 'dev only',
   'src/routeTree.gen.ts': 'differs',
 };

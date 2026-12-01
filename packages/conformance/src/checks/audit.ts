@@ -3,8 +3,7 @@
 // without its entry; and each entry the audit page lists proven against the
 // head the vault signed. 0.14's checks that a log changed behind coffre's
 // back is caught asked `GET /audit/verification`, which 0.16 drops: the
-// page's proofs and `coffre verify --full` read the log now
-// (docs/design/0.16.md, "The server").
+// page's proofs and `coffre verify --full` read the log now.
 import { judgeProofs, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
 
 import { using } from '../database.ts';
@@ -20,8 +19,7 @@ import { canary, DEV, PROJECT, replaced, valuesIn, type Canaries, type People } 
  */
 export async function revealAudited(deployment: Deployment, { admin, reader }: People, canaries: Canaries, purpose: 'reveal' | 'run'): Promise<string> {
   const path = purpose === 'reveal' ? `${DEV}/API_KEY` : DEV;
-  // 0.16 logs the first use of a version in a minute, by credential and purpose (docs/design/0.16.md, "What it
-  // promises"): a version the reader read a moment ago gets no new entry. Each value read is written afresh first.
+  // 0.16 logs the first use of a version in a minute, by credential and purpose: a version the reader read a moment ago gets no new entry. Each value read is written afresh first.
   const fresh = Object.fromEntries(Object.keys(purpose === 'reveal' ? { API_KEY: '' } : valuesIn(canaries, DEV)).map((key) => [key, canary()]));
   await admin.api.secrets.set(DEV, fresh);
   for (const [key, value] of Object.entries(fresh)) replaced(canaries, `${DEV}/${key}`, value);
@@ -66,8 +64,7 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
 
 /**
  * Each entry the audit page lists is held to the head the vault vouched for
- * in the page's own call (docs/design/0.16.md, "The log's head, when
- * asked"): every entry the head numbers proves against it, only those
+ * in the page's own call: every entry the head numbers proves against it, only those
  * past it are not proven, and the page's stretch lacks none of either tree.
  * What 0.14 asked of `GET /audit/verification`, which 0.16 drops; judged as
  * `coffre verify instance` judges it (`judgeProofs`). The signer signs on
@@ -129,7 +126,7 @@ type LogRow = { seq: string; kept: boolean; leaf: string; body: string };
 
 /**
  * The newest signed entry of a tree cut out of the log, by the database's
- * owner (docs/design/0.16.md, "What the minute's run checks of the log"):
+ * owner:
  * the deployed signer's next check, within its minute, says `cut` of that
  * tree in its alert, in the processes' output, and the audit page proves
  * the entry nowhere, the gap a hole in its stretch. Put back, the page
@@ -198,7 +195,7 @@ export async function logCut(deployment: Deployment, { admin }: People): Promise
  * that copied it, naming who wrote it and the request. 0.14's app and vault each logged their
  * half of a write, the app's naming the vault's seal of its key; in 0.16
  * the vault writes the version and its one entry together, and the app
- * writes nothing (docs/design/0.16.md, "Four rules").
+ * writes nothing.
  */
 const WRITES = new Set(['secret.write', 'secret.loosen', 'environment.create']);
 
@@ -207,7 +204,7 @@ export async function writesAgree(deployment: Deployment): Promise<string> {
     const written = new Map<string, number>();
     for (const body of await logBodies(sql)) {
       if (!WRITES.has(body.action) || body.detail.refused !== undefined) continue;
-      // Each is someone's, through one request the server passed the vault (docs/design/0.16.md, "The server").
+      // Each is someone's, through one request the server passed the vault.
       const named = (field: unknown) => typeof field === 'string' && field !== '';
       expect(named(body.actor) && named(body.request), `a committed ${body.action} names no actor or no request`, body);
       for (const line of (body.detail.keys ?? []) as { secret?: string; version?: number }[]) {
@@ -232,8 +229,7 @@ export async function writesAgree(deployment: Deployment): Promise<string> {
  * No value leaves without its entry: with the audit log refusing writes (a
  * trigger, as a full disk or a lost connection would), the vault cannot log
  * the read, so a reveal fails and carries nothing. The vault logs a
- * credential's read of a version once a minute (docs/design/0.16.md, "What
- * it promises"), so the reveal asks for a key written just before, which no
+ * credential's read of a version once a minute, so the reveal asks for a key written just before, which no
  * entry has said yet; it is archived after.
  */
 const UNLOGGED = 'NO_AUDIT_NO_VALUE';

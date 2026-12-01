@@ -1,6 +1,5 @@
 // The object's end of the Postgres tunnel on Workers (`fromWebSocket`,
-// cloudflare-sockets.ts), driven against a client written from the protocol
-// (docs/design/credential-proxy.md, "Postgres through a tunnel"), through a
+// cloudflare-sockets.ts), driven against a client written from the protocol, through a
 // simulated WebSocket whose schedule Hegel draws: who writes, how much, when
 // each frame arrives (in order, each way), when the database reads, and when
 // either side closes or the network goes. Text frames are counts of bytes
