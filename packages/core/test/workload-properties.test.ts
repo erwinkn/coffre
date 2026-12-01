@@ -201,7 +201,6 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, u
       case 'keyAudience': policy.keyAudience = KEY_NAMING_PROFILES.includes(profile) ? true : tc.draw(gs.booleans()); break;
       case 'reads': policy.reads = Object.fromEntries(some(ENVIRONMENTS).filter((id, i, all) => all.indexOf(id) === i).map((id) => [caseOf(id), {
         ...(tc.draw(gs.booleans()) ? { keys: tc.draw(gs.booleans()) ? '*' : some(KEYS).map(caseOf) } : {}),
-        ...(tc.draw(gs.booleans()) ? { mints: some(['aws', 'github', 'r2']) } : {}),
       }])); break;
       case 'sources': policy.sources = some(['10.0.0.0/8', '2001:DB8::/32', '2001:db8:0:0::/32', '162.220.232.0/24']); break;
       case 'sessionHours': policy.sessionHours = tc.draw(gs.integers({ minValue: 1, maxValue: 168 })); break;
@@ -219,10 +218,9 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, u
 
 /** What a policy means, from any spelling of it: the model `checkPolicy` must agree with. */
 function meaning(profile: WorkloadProfile, policy: Record<string, unknown>) {
-  const reads = policy.reads === undefined ? {} : Object.fromEntries(Object.entries(policy.reads as Record<string, { keys?: string[] | '*'; mints?: string[] }>).map(([id, read]) => [id.toLowerCase(), {
+  const reads = policy.reads === undefined ? {} : Object.fromEntries(Object.entries(policy.reads as Record<string, { keys?: string[] | '*' }>).map(([id, read]) => [id.toLowerCase(), {
     keys: read.keys === '*' ? '*' : [...new Set((read.keys ?? []).map((key) => key.toLowerCase()))].sort(),
-    mints: [...new Set(read.mints ?? [])].sort(),
-  }]).filter(([, read]) => (read as { keys: unknown }).keys === '*' || ((read as { keys: string[] }).keys.length > 0) || (read as { mints: string[] }).mints.length > 0)
+  }]).filter(([, read]) => (read as { keys: unknown }).keys === '*' || ((read as { keys: string[] }).keys.length > 0))
     // By environment, whatever order the policy names them in: a map's meaning has no order.
     .sort(([x], [y]) => ((x as string) < (y as string) ? -1 : (x as string) > (y as string) ? 1 : 0)));
   return {

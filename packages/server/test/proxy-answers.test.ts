@@ -314,7 +314,7 @@ test('the configuration is checked: HTTPS, no private address however written, r
   for (const host of ['10.0.0.8', '169.254.169.254', '[::1]', 'localhost', 'localhost.', 'LOCALHOST', 'api.localhost.', '127.0.0.1.', '[::ffff:10.0.0.8]', '[::7f00:1]', '[fe80::1]', '[fec0::1]', '[64:ff9b::a00:8]', '198.18.0.1', '[2002:a00:8::1]', '[2002:7f00:1::]', '[2002::]']) {
     assert.throws(at(`https://${host}/v1`), /private address/, host);
   }
-  assert.doesNotThrow(at('https://[2002:808:808::1]/v1'), 'a 6to4 address of a public IPv4 is public');
+  assert.throws(at('https://[2002:808:808::1]/v1'), /private address/, 'all 6to4 addresses are special-use');
   assert.doesNotThrow(make({ a: { upstream: 'http://127.0.0.1:9000', inject: header('x', '{K}') } }, { insecureUpstreams: true }));
   assert.throws(make({ a: { upstream: 'https://api.example.com', inject: header('x', 'static') } }), /names no key/);
   assert.throws(make({ A: { upstream: 'https://api.example.com', inject: header('x', '{K}') } }), /lowercase/);

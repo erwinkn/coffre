@@ -420,7 +420,7 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
           projectOf.set(environmentId, there.place.projectId);
         }
         try {
-          rules = checkPolicy(binding.profile, { ...rules, reads: byId }, { service: member });
+          rules = checkPolicy(binding.profile, { ...rules, reads: byId }, { service: member, uploaded: uploaded !== null });
         } catch (error) {
           if (error instanceof BindingInvalid) return INVALID;
           throw error;

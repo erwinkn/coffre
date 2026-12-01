@@ -132,7 +132,9 @@ async function admission(workloads: WorkloadsConfig, sourceIp: string | null): P
 const WORDS: Record<string, string> = {
   audience: 'the token is not for this instance: its audience is not one a binding of the service takes',
   expired: 'the token has expired: ask your CI for a fresh one',
-  too_old: 'the token is out of its time: issued longer ago than the binding allows (an hour, unless it repeats and says another), not valid yet, or valid for longer than it allows: ask your CI for a fresh one',
+  too_old: 'the token was issued outside the time its binding allows',
+  too_long: 'the token lives longer than its binding allows',
+  not_yet_valid: 'the token is not valid yet',
   malformed: "the token breaks its platform's rules, or its signature does not hold",
   replayed: 'this token was exchanged already: ask your CI for a fresh one',
   unknown_signer: "the token is signed by a key the binding's keys lack: if its issuer rotated them, upload them again",

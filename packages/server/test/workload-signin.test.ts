@@ -319,7 +319,7 @@ test('a custom binding takes a sub by its prefix, segment by segment, beside an 
   // Past its exp, for another audience, or longer-lived than an hour: refused, whoever presents it.
   assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 3600, exp: now() - 60 }) })), [401, 'expired']);
   assert.deepEqual(reason(await signIn({ oidc: capyToken({ aud: 'https://other.acme.example' }) })), [401, 'audience']);
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 10, exp: now() + 2 * 3600 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: now() - 10, exp: now() + 2 * 3600 }) })), [401, 'too_long']);
   // Another organization's issuer, which no binding names, even with the same keys and sub.
   const elsewhere = await signIn({ oidc: capyToken({ iss: 'https://api.capy.ai/oidc/orgs/org_8R' }) });
   assert.deepEqual(reason(elsewhere), [401, 'no_match']);
@@ -339,7 +339,7 @@ test("a repeating binding's tokenMinutes lets its tokens live, and be taken, pas
     assert.equal(signed.status, 200, JSON.stringify(signed.body));
     assert.equal(Date.parse(signed.body.notAfter!), exp * 1000);
   }
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 7191 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 7191 }) })), [401, 'too_long']);
   assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 7300, exp: t + 60 }) })), [401, 'too_old']);
 });
 
@@ -348,7 +348,7 @@ test('a repeating binding that says no tokenMinutes takes an hour-long token and
   await write(world, ...rows('bindings', binding(DEPLOY, { profile: 'custom', issuer: CAPY, jwksUri: CAPY_KEYS, claims: canonicalClaims(PROJECT), scope: VIEWER, policy: '{"repeats":true}' })));
   const t = now();
   assert.equal((await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 3590 }) })).status, 200);
-  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 3591 }) })), [401, 'too_old']);
+  assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 10, exp: t + 3591 }) })), [401, 'too_long']);
   assert.deepEqual(reason(await signIn({ oidc: capyToken({ iat: t - 3700, exp: t + 60 }) })), [401, 'too_old']);
 });
 

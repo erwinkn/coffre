@@ -220,9 +220,8 @@ export async function keysUploaded(deployment: Deployment, admin: Person, canari
   expect(values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
   const other = await exchange(deployment, await pod('RS256', 'another-uid'), POD);
   expect(other.status === 401 && other.reason === 'no_match', 'a token of another service account under the same name was taken', shown(other));
-  // 0.16 says `too_old` where 0.14.7 said `too_long`: a token past its time, either way.
   const long = await exchange(deployment, await pod('RS256', POD_ACCOUNT.uid, { iat: now, nbf: now, exp: now + 3601 }), POD);
-  expect(long.status === 401 && long.reason === 'too_old', 'a token that lives past the hour was taken', shown(long));
+  expect(long.status === 401 && long.reason === 'too_long', 'a token that lives past the hour was taken', shown(long));
 
   await admin.api.bindings.replaceKeys(POD, { issuer: CLUSTER, jwks: { keys: keys.filter((key) => key.alg === 'ES256') } });
   const dropped = await exchange(deployment, await pod('RS256'), POD);

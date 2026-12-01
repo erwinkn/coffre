@@ -25,7 +25,7 @@
 // what the operation makes, never a value. A refusal is thrown as a
 // `CoffreError` with the status, code and reason the HTTP form answers.
 import { CoffreError } from '@coffre/client';
-import { slug } from '@coffre/core/schemas';
+import { isServiceMember, slug } from '@coffre/core/schemas';
 import { JSON_MESSAGE_BYTES } from '@coffre/client/dpop';
 import type { CoffreBinding, PresignOptions } from '@coffre/client/workload';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -38,16 +38,13 @@ import type { CoffreRuntime } from './runtime.ts';
 /** The part of a call's `ExecutionContext` the entrypoint reads: its binding's `props`, and the work the call leaves to finish. */
 export type BoundContext = { readonly props?: unknown; waitUntil(promise: Promise<unknown>): void };
 
-/** A service's name as a member names it, without `token:`: no space, no control character. */
-const SERVICE = /^[^\s\p{Cc}]{1,249}$/u;
-
 /** The service `props` name, `token:<name>`, as `{ "service": "edge-api" }` or `{ "service": "token:edge-api" }` says it; null for anything else. */
 export function boundService(props: unknown): string | null {
   if (typeof props !== 'object' || props === null || Array.isArray(props)) return null;
   const { service } = props as { service?: unknown };
   if (typeof service !== 'string') return null;
-  const name = service.startsWith('token:') ? service.slice('token:'.length) : service;
-  return SERVICE.test(name) ? `token:${name}` : null;
+  const member = service.startsWith('token:') ? service : `token:${service}`;
+  return isServiceMember(member) ? member : null;
 }
 
 const refusal = (status: number, message: string, reason: string) =>

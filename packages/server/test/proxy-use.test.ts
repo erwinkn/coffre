@@ -16,8 +16,9 @@ import { sql } from 'drizzle-orm';
 import { processGates, type Gates } from '../src/gate.ts';
 import { basic, credentialProxy, header, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
 import { routedCredential } from '../src/db/queries/sessions.ts';
-import { checkPlugins, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
-import type { CoffreRuntime } from '../src/runtime.ts';
+import { bindingRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
+import { createRuntime, type CoffreRuntime } from '../src/runtime.ts';
+import { resolveConfig } from '../src/config.ts';
 import { processLimits } from '../src/workloads/limits.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
@@ -309,6 +310,16 @@ test("the root says the credentials; a POST that asks for nothing to be made is 
   assert.deepEqual([(await failed(refused))[0], calls], [400, []]);
 });
 
+function routingConfig(plugins: readonly CoffrePlugin[] = []) {
+  return resolveConfig({ publicUrl: PUBLIC_URL, vault: app.vault, auth, auditChainKey: Buffer.alloc(32, 3).toString('base64'), plugins });
+}
+
+function routingRuntime(db: { execute(): Promise<unknown[]> }, config = routingConfig()) {
+  return createRuntime(config, db as unknown as CoffreRuntime['db'], app.vault, {
+    transport: { json: async () => { throw new Error('unexpected fetch'); } }, gates: null,
+  });
+}
+
 test('through an outage of the database, a credential is routed by the row read last for it, and only then; a failure is remembered two seconds', async () => {
   const row = { id: 'c1', kind: 'handle', principal: ADA, jkt: null, expires_at: new Date(Date.now() + 60_000).toISOString(), places: [{ path: 'market/prod', personal: false }] };
   let down = false;
@@ -321,7 +332,7 @@ test('through an outage of the database, a credential is routed by the row read 
       return [{ ...row, expiresAt: row.expires_at }];
     },
   };
-  const runtime = { db, plugins: checkPlugins([credentialProxy({ credentials: {} })]) } as unknown as CoffreRuntime;
+  const runtime = routingRuntime(db);
   const hash = Buffer.alloc(32, 1);
   assert.deepEqual((await routed(runtime, hash))?.places, row.places);
   down = true;
@@ -347,4 +358,55 @@ test('through an outage of the database, a credential is routed by the row read 
   };
   await assert.rejects(routed(runtime, hash), (error) => error === full);
   await assert.rejects(routed(runtime, hash), (error) => error === full);
+});
+
+test("a bound Worker's cached place belongs to its deployment; conflicting reads leave no fallback", async () => {
+  const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: '08006' });
+  const outage = async (): Promise<{ path: string }[]> => { throw unreachable; };
+  const db = { execute: async (): Promise<{ path: string }[]> => [{ path: 'market/prod' }] };
+  const plugins: CoffrePlugin[] = [{ name: 'routing', routes: { prefix: '/use', fetch: async (request, coffre) =>
+    Response.json((await coffre.workload(request, { place: null }))?.path) } }];
+  const config = routingConfig(plugins);
+  const ask = (service: string, runtime = routingRuntime(db, config)) =>
+    bindingRoute(new Request('https://coffre.example/use/test'), runtime, service)!;
+
+  assert.equal(await (await ask(DEPLOY)).json(), 'market/prod');
+  db.execute = outage;
+  assert.equal(await (await ask(DEPLOY)).json(), 'market/prod');
+  const other = routingRuntime({ execute: async () => [{ path: 'other/dev' }] }, routingConfig(plugins));
+  assert.equal(await (await ask(DEPLOY, other)).json(), 'other/dev');
+
+  for (const [service, early, late] of [
+    ['token:changed', 'market/dev', 'market/prod'],
+    ['token:recreated', 'market/prod', 'market/dev'],
+    ['token:removed', null, 'market/prod'],
+    ['token:created', 'market/dev', null],
+  ] as const) {
+    const runtime = routingRuntime(db, routingConfig(plugins));
+    const request = () => ask(service, runtime);
+    // All four start with a cached route. Each pair of reads then returns different snapshots.
+    db.execute = async () => [{ path: 'market/old' }];
+    await request();
+
+    let finish!: (rows: { path: string }[]) => void;
+    let reading!: () => void;
+    const started = new Promise<void>((resolve) => { reading = resolve; });
+    db.execute = () => new Promise((resolve) => { finish = resolve; reading(); });
+    const slow = request();
+    await started;
+    db.execute = async () => early === null ? [] : [{ path: early }];
+    if (early === null) await assert.rejects(request(), WorkloadRefused);
+    else assert.equal(await (await request()).json(), early);
+    finish(late === null ? [] : [{ path: late }]);
+    if (late === null) await assert.rejects(slow, WorkloadRefused);
+    else assert.equal(await (await slow).json(), late);
+    db.execute = outage;
+    await assert.rejects(request(), (error) => error === unreachable);
+    // No warm entry means a healthy read can repopulate it even during the outage window.
+    db.execute = async () => [{ path: 'market/current' }];
+    await request();
+    db.execute = outage;
+    assert.equal(await (await request()).json(), 'market/current');
+  }
+  await assert.rejects(ask('token:other'), (error) => error === unreachable);
 });

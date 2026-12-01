@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { isPublicAddress } from '../src/workloads/addresses.ts';
+import { isPublicAddress } from '@coffre/core/workloads';
 import { discoverKeys, DiscoveryFailed } from '../src/workloads/discovery.ts';
 import { nodeTransport, publicLookup } from '../src/workloads/node-transport.ts';
 import { fetchTransport, FetchRefused, MAX_BODY_BYTES, type WorkloadTransport } from '../src/workloads/transport.ts';

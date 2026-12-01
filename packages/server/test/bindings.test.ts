@@ -195,15 +195,15 @@ test('a binding is checked before anything is asked: its profile\'s rules, its k
 
 test('a binding matches a sub by its prefix only at a segment\'s end, said before anything is asked; one that does is kept and listed as made, its tokens repeating where its policy says', async () => {
   const loose = [
-    ['a prefix that stops mid-segment', { claims: { sub: { prefix: 'org/acme/project/ci' } } }, /ends at a "\/": "org\/acme\/project\/ci" would also take/],
-    ['an empty segment', { claims: { sub: { prefix: 'org//project/' } } }, /whole segments/],
+    ['a prefix that stops mid-segment', { claims: { sub: { prefix: 'org/acme/project/ci' } } }, /delimiter its issuer uses/],
+    ['a control in a prefix', { claims: { sub: { prefix: 'org/\nproject/' } } }, /no control characters/],
     ['a prefix and something else', { claims: { sub: { prefix: 'org/', exact: 'x' } } }, /a string, or a prefix/],
     ['a prefix on a platform\'s profile', { profile: 'gcp', issuer: null, claims: { sub: { prefix: 'org/' } } }, /only a custom binding/],
     ['repeats beside a key-naming audience', { claims: POD, policy: { repeats: true, keyAudience: true } }, /never spent already/],
     ['a token lifetime on tokens that are spent', { claims: POD, policy: { tokenMinutes: 120 } }, /tokenMinutes is for a binding whose tokens repeat/],
     ['a token lifetime past a day', { claims: POD, policy: { repeats: true, tokenMinutes: 1441 } }, /tokenMinutes is a whole number from 1 to 1440/],
     ['a token lifetime of none', { claims: POD, policy: { repeats: true, tokenMinutes: 0 } }, /tokenMinutes is a whole number from 1 to 1440/],
-    ['a token lifetime past the hour under keys the binding carries', { claims: POD, jwks: CARRIED_KEYS, policy: { repeats: true, tokenMinutes: 61 } }, /60 at most under keys a binding carries/],
+    ['a token lifetime past a day under keys the binding carries', { claims: POD, jwks: CARRIED_KEYS, policy: { repeats: true, tokenMinutes: 1441 } }, /from 1 to 1440/],
   ] as const;
   for (const [what, body, said] of loose) {
     const [[status, answer], calls, statements] = await bind('ada-cli', body);

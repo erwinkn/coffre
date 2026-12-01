@@ -5,8 +5,7 @@
 - **The web UI trusts a workload by a claim's prefix, and its repeated
   tokens.** "Trust a workload"'s Other issuer takes its claims as rows,
   `sub` first, each matched exactly or by what it starts with
-  (`org/<org>/project/<project>/`, whole segments, a loose one told the
-  spelling that works), and a checkbox for an issuer that hands out the
+  (`org/<org>/project/<project>/`, ending with a delimiter its issuer uses), and a checkbox for an issuer that hands out the
   same token again until it expires, which makes the binding a key-bound
   session's: what `coffre trust --issuer … --workload --claim-prefix
   sub=… --repeats` makes, so an issuer whose `sub` names each run, such as
@@ -30,9 +29,7 @@
   copy of such a token signs in until its `exp`, so this is the longest a
   copy stays useful: set it to the issuer's lifetime with a little room
   (docs/workloads.md recommends 70 for Capy). `coffre trust`, the API and
-  the vault refuse it without `repeats`, past 1440, below 1, or above 60
-  under keys the binding carries (`--jwks-file`), whose tokens live an hour
-  at most. A binding that says none takes what it took, and a spent token
+  the vault refuse it without `repeats`, past 1440 or below 1, with fetched or uploaded keys. A binding that says none takes what it took, and a spent token
   keeps its hour. No migration: the field is in the binding's sealed
   policy. Rolled back to 0.16.11, nothing needs removing: 0.16.11 refuses
   to make such a binding (400), lists it with the field, and signs in with

@@ -24,7 +24,7 @@
  * no GitHub binding matches `sub`: `ref` and `workflow_ref` stay as they were.
  */
 
-import { shownMember } from '../schemas.ts';
+import { isServiceMember, shownMember } from '../schemas.ts';
 import type { Constraints } from './constraints.ts';
 
 export const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -211,15 +211,14 @@ export type ClaimValue = string | string[] | ClaimPrefix;
 /**
  * A claim matched by its start, for an issuer that puts each run's own ID
  * in it: Capy's `sub`, `org/<org>/project/<project>/thread/<thread>`, by
- * `{ prefix: 'org/<org>/project/<project>/' }`. The prefix is whole
- * segments, each ended by `/` (`CLAIM_PREFIX`), so it cannot stop in the
- * middle of an ID: `org/1/project/2` would take `org/1/project/23/…` too,
+ * `{ prefix: 'org/<org>/project/<project>/' }`. The prefix ends
+ * in a delimiter from the issuer’s format (`CLAIM_PREFIX`): `org/1/project/2` would take `org/1/project/23/…` too,
  * and is refused.
  */
 export type ClaimPrefix = { readonly prefix: string };
 
-/** One or more segments, none empty and none with a control character, each ended by `/`. */
-const CLAIM_PREFIX = /^(?:[^/\p{Cc}]+\/)+$/u;
+/** An OIDC namespace ends at a delimiter and contains a name and no control characters. */
+const CLAIM_PREFIX = /^(?=[^\p{Cc}]*[^/:|.\p{Cc}])[^\p{Cc}]*[/:|.]$/u;
 
 /** Whether a claim's value is a prefix: an object with a string `prefix`, as `checkBinding` stores one. */
 export function isClaimPrefix(value: unknown): value is ClaimPrefix {
@@ -365,8 +364,7 @@ function checkIssuerName(issuer: string): void {
 
 /**
  * A claim's prefix as a binding stores it, `{ prefix }`, checked: a `custom`
- * binding's alone, whole segments each ended by `/`. A prefix that stops in
- * the middle of a segment is told the spelling that works.
+ * binding's alone, ending at a delimiter from the issuer's format.
  */
 function checkedPrefix(profile: WorkloadProfile, name: string, value: object): ClaimPrefix {
   const { prefix, ...rest } = value as { prefix?: unknown };
@@ -376,18 +374,12 @@ function checkedPrefix(profile: WorkloadProfile, name: string, value: object): C
 }
 
 /**
- * A prefix for claim `name`, as `checkBinding` takes one: whole segments,
- * each ended by `/`, none empty. One that stops in the middle of a segment
- * is told the spelling that works; the CLI checks its flags with it.
+ * A prefix for claim `name`, as `checkBinding` takes one. The CLI checks its flags with the same rule.
  */
 export function claimPrefix(name: string, prefix: string): ClaimPrefix {
   if (new TextEncoder().encode(prefix).length > MAX_CLAIM_BYTES) throw new BindingInvalid(`claim ${name}'s prefix is longer than ${MAX_CLAIM_BYTES} bytes`);
   if (CLAIM_PREFIX.test(prefix)) return { prefix };
-  const ended = `${prefix}/`;
-  if (CLAIM_PREFIX.test(ended) && new TextEncoder().encode(ended).length <= MAX_CLAIM_BYTES) {
-    throw new BindingInvalid(`claim ${name}'s prefix ends at a "/": "${prefix}" would also take ${prefix}0/…; "${ended}" takes only what is under it`);
-  }
-  throw new BindingInvalid(`claim ${name}'s prefix is whole segments, each ended by "/", none empty: "org/1/project/2/", not "${prefix}"`);
+  throw new BindingInvalid(`claim ${name}'s prefix must contain a name, have no control characters, and end with the delimiter its issuer uses: "/", ":", "|" or "."`);
 }
 
 /** A claim's exact values, one or several; none for a prefix, which only `differingClaims` matches. */
@@ -537,8 +529,7 @@ export function canonicalClaims(claims: BindingClaims): string {
  * discovery names. `https` on port 443, a host name rather than an address,
  * and nothing that names this machine or its network. Loopback over plain
  * HTTP only where the deployment allows it, for the dev IdP. Where the name
- * resolves is checked again when connecting, on Node (`addresses.ts` in the
- * server).
+ * resolves is checked again when connecting, on Node (`publicLookup`).
  */
 export function checkFetchUrl(
   value: string,
@@ -561,10 +552,8 @@ export function checkFetchUrl(
   if (options.allowLoopback === true && loopback) return url;
   if (url.protocol !== 'https:') throw new BindingInvalid(`${what} must use https`);
   if (url.port !== '' && url.port !== '443') throw new BindingInvalid(`${what} must use port 443`);
-  if (/^[0-9.]+$/.test(host) || host.startsWith('[')) throw new BindingInvalid(`${what} names a host, not an IP address`);
-  if (!host.includes('.') || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) {
-    throw new BindingInvalid(`${what} must be a public host name`);
-  }
+  if (addressLiteral(host)) throw new BindingInvalid(`${what} names a host, not an IP address`);
+  if (!isPublicHost(host)) throw new BindingInvalid(`${what} must be a public host name`);
   return url;
 }
 
@@ -700,9 +689,9 @@ export function gitlabProject(input: {
 /**
  * What a binding's sessions may read, by environment ID and key ID, so a
  * rename moves nothing: `keys` lists keys, or `'*'` every key of the
- * environment; `mints`, the minters whose children it is handed.
+ * environment.
  */
-export type BindingReads = Readonly<Record<string, { readonly keys?: readonly string[] | '*'; readonly mints?: readonly string[] }>>;
+export type BindingReads = Readonly<Record<string, { readonly keys?: readonly string[] | '*' }>>;
 
 /**
  * A binding's policy, as `checkPolicy` returns it: a field left out holds
@@ -730,8 +719,7 @@ export type BindingReads = Readonly<Record<string, { readonly keys?: readonly st
  *   are never spent already.
  * - `tokenMinutes`: how long a repeating binding's token may live, `iat` to
  *   `exp`: 60 unless said, at most `MAX_TOKEN_MINUTES`, and only beside
- *   `repeats`, since a spent token is taken once, within the hour. Under
- *   keys the binding carries, an hour still bounds every token.
+ *   `repeats`, since a spent token is taken once, within the hour.
  */
 export type BindingPolicy = {
   readonly audience?: string;
@@ -811,7 +799,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A credential's name in the proxy's config: a minter's, a signer's, an upstream's. */
 export const CREDENTIAL_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 /** A service's name after `token:`, as a member names it. */
-const SERVICE_NAME = /^[^\s\p{Cc}]{1,320}$/u;
 
 function integer(value: unknown, name: string, min: number, max: number): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) {
@@ -832,32 +819,23 @@ function uuidList(value: unknown, what: string, max: number): string[] {
 }
 
 function checkReads(value: unknown): BindingReads | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new BindingInvalid('reads maps environment IDs to { keys, mints }');
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new BindingInvalid('reads maps environment IDs to { keys }');
   const entries = Object.entries(value as Record<string, unknown>);
   if (entries.length > MAX_READ_PLACES) throw new BindingInvalid(`reads names at most ${MAX_READ_PLACES} environments`);
-  const reads: Record<string, { keys?: readonly string[] | '*'; mints?: readonly string[] }> = {};
+  const reads: Record<string, { keys?: readonly string[] | '*' }> = {};
   const seen = new Set<string>();
   for (const [environment, entry] of entries) {
     const id = environment.toLowerCase();
     if (!UUID.test(id)) throw new BindingInvalid(`reads names environments by ID: ${environment} is none`);
     if (seen.has(id)) throw new BindingInvalid(`reads names ${id} twice`);
     seen.add(id);
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw new BindingInvalid('each environment of reads is { keys, mints }');
-    const { keys, mints, ...rest } = entry as Record<string, unknown>;
-    if (Object.keys(rest).length > 0) throw new BindingInvalid(`each environment of reads holds keys and mints, not ${Object.keys(rest).join(', ')}`);
-    const read: { keys?: readonly string[] | '*'; mints?: readonly string[] } = {};
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw new BindingInvalid('each environment of reads is { keys }');
+    const { keys, ...rest } = entry as Record<string, unknown>;
+    if (Object.keys(rest).length > 0) throw new BindingInvalid(`each environment of reads holds keys, not ${Object.keys(rest).join(', ')}`);
     if (keys !== undefined) {
       const listed = keys === '*' ? '*' : uuidList(keys, 'reads.keys', MAX_READ_KEYS);
-      if (listed === '*' || listed.length > 0) read.keys = listed;
+      if (listed === '*' || listed.length > 0) reads[id] = { keys: listed };
     }
-    if (mints !== undefined) {
-      if (!Array.isArray(mints) || mints.length > MAX_READ_KEYS || mints.some((name) => typeof name !== 'string' || !CREDENTIAL_NAME.test(name))) {
-        throw new BindingInvalid('reads.mints lists minters by name');
-      }
-      if (mints.length > 0) read.mints = sortedUnique(mints as string[]);
-    }
-    // A place that lists nothing reads nothing: one spelling, left out.
-    if (read.keys !== undefined || read.mints !== undefined) reads[id] = read;
   }
   return Object.keys(reads).length === 0 ? undefined : reads;
 }
@@ -923,7 +901,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   }
   if (given.mintedBy !== undefined) {
     const named = typeof given.mintedBy === 'string' ? (given.mintedBy.startsWith('token:') ? given.mintedBy : `token:${given.mintedBy}`) : '';
-    if (!SERVICE_NAME.test(named.slice('token:'.length))) throw new BindingInvalid('mintedBy names a service account');
+    if (!isServiceMember(named)) throw new BindingInvalid('mintedBy names a service account');
     if (named === options.service) throw new BindingInvalid(`mintedBy names another service than ${shownMember(options.service)}: a session of its own would mint codes for itself`);
     policy.mintedBy = named;
   }
@@ -937,10 +915,6 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   }
   if (given.tokenMinutes !== undefined && policy.repeats !== true) {
     throw new BindingInvalid('tokenMinutes is for a binding whose tokens repeat: one that spends its tokens takes each once, within the hour');
-  }
-  // Under keys the binding carries, no issuer says whether a token still stands, so none lives past the hour (`matchIdToken`).
-  if (options.uploaded === true && (policy.tokenMinutes ?? POLICY_DEFAULTS.tokenMinutes) > 60) {
-    throw new BindingInvalid('tokenMinutes is 60 at most under keys a binding carries, whose tokens live an hour at most: no issuer says whether one still stands');
   }
   if (given.onContention !== undefined) {
     if (given.onContention !== 'freeze' && given.onContention !== 'alert') throw new BindingInvalid('onContention is freeze or alert');
@@ -1046,13 +1020,48 @@ export function addressWithin(address: string, sources: readonly string[]): bool
   if (parsed === null) return false;
   return sources.some((source) => {
     const block = parseCidr(source);
-    if (block === null || block.version !== parsed.version) return false;
-    for (let bit = 0; bit < block.bits; bit++) {
-      const mask = 1 << (7 - (bit & 7));
-      if ((block.bytes[bit >> 3]! & mask) !== (parsed.bytes[bit >> 3]! & mask)) return false;
-    }
-    return true;
+    return block !== null && containsAddress(block, parsed);
   });
+}
+
+function containsAddress(block: Cidr, parsed: { version: 4 | 6; bytes: Uint8Array }): boolean {
+  if (block.version !== parsed.version) return false;
+  for (let bit = 0; bit < block.bits; bit++) {
+    const mask = 1 << (7 - (bit & 7));
+    if ((block.bytes[bit >> 3]! & mask) !== (parsed.bytes[bit >> 3]! & mask)) return false;
+  }
+  return true;
+}
+
+/** Globally routable unicast, excluding IANA's special-use networks. */
+const SPECIAL = [
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+  '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16',
+  '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
+  '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20',
+].map((cidr) => parseCidr(cidr)!);
+
+export function isPublicAddress(address: string): boolean {
+  const parsed = parseAddress(address);
+  if (parsed === null) return false;
+  if (address.includes(':') && (parsed.version !== 6 || (parsed.bytes[0]! >> 5) !== 1)) return false;
+  return !SPECIAL.some((block) => containsAddress(block, parsed));
+}
+
+export function canonicalHost(host: string): string {
+  return host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+}
+
+/** URL parsing canonicalizes every IP literal to dotted IPv4 or bracketed IPv6. */
+function addressLiteral(host: string): boolean {
+  return host.includes(':') || /^[0-9.]+$/.test(host);
+}
+
+/** A URL-parsed hostname or address suitable for a public upstream. */
+export function isPublicHost(host: string): boolean {
+  const name = canonicalHost(host);
+  if (addressLiteral(name)) return isPublicAddress(name);
+  return name.includes('.') && !/(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(name);
 }
 
 // --- freezes -------------------------------------------------------------------
@@ -1075,7 +1084,7 @@ export function freezeTarget(text: string): string | null {
     // `service:<name>` is how the CLI and the pages name one: `token:<name>` is its one spelling.
     case 'token':
     case 'service':
-      return SERVICE_NAME.test(rest) ? `token:${rest}` : null;
+      return isServiceMember(`token:${rest}`) ? `token:${rest}` : null;
     case 'binding':
     case 'session':
       return UUID.test(rest.toLowerCase()) ? `${kind}:${rest.toLowerCase()}` : null;

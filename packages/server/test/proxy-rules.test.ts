@@ -191,6 +191,9 @@ test("a JSON rule (Turnstile's siteverify) fills its field and keeps every other
   assert.deepEqual(sent[2]!.body, Buffer.from(`﻿{"secret":"${TURNSTILE}"}`));
   assert.equal((await post('/use/turnstile-form/siteverify', FORM, `secret=${handle}&response=XXXX`)).status, 200);
   assert.equal(sent[3]!.body.toString(), `secret=${TURNSTILE}&response=XXXX`);
+  const many = { secret: handle, items: Array<string>(600).fill('a') };
+  assert.equal((await post('/use/turnstile/siteverify', JSON_TYPE, JSON.stringify(many))).status, 200);
+  assert.deepEqual(JSON.parse(sent[4]!.body.toString()), { ...many, secret: TURNSTILE });
 });
 
 test('an upstream that echoes the body gives the app none of the value, JSON or form', async () => {
@@ -217,6 +220,8 @@ test('a handle anywhere but its field, a body of another type, too large, malfor
     ['gather', 'past 64 KiB', FORM, `refresh_token=${handle}&pad=${'x'.repeat(64 * 1024)}`, 413],
     ['gather', 'no body', FORM, undefined, 400],
     ['gather', 'more than 256 fields', FORM, `refresh_token=${handle}${'&'.repeat(300)}`, 400],
+    ['turnstile', 'too many top-level keys', JSON_TYPE, JSON.stringify({ secret: handle, ...Object.fromEntries(Array.from({ length: 256 }, (_, i) => [i, null])) }), 400],
+    ['turnstile', 'conflicting charsets', { 'content-type': 'application/json; charset=utf-8; charset = "latin1"' }, JSON.stringify({ secret: handle }), 415],
     ['turnstile', 'malformed', JSON_TYPE, `{"secret":"${handle}",}`, 400],
     ['turnstile', 'no object', JSON_TYPE, JSON.stringify([{ secret: handle }]), 400],
     ['turnstile', 'not UTF-8', JSON_TYPE, new Uint8Array([...Buffer.from(`{"secret":"${handle}","x":"`), 0xff, ...Buffer.from('"}')]), 400],

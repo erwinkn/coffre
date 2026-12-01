@@ -39,7 +39,7 @@ const replicaUrl = (query: string) => `postgres://coffre_runtime:local-runtime-o
 const URLS: Record<string, string> = {
   NAMED_URL: 'postgres://u:p@db.acme.example:5432/d',
   FQDN_URL: 'postgres://u:p@DB.Acme.Example.:5432/d',
-  ADDRESS_URL: 'postgres://u:p@203.0.113.7:5432/d',
+  ADDRESS_URL: 'postgres://u:p@1.1.1.1:5432/d',
   REPLICA_URL: replicaUrl('?sslmode=disable'),
   REPLICA_TLS_URL: replicaUrl(''),
   OTHER_PRIVATE_URL: replicaUrl('?sslmode=disable').replace(REPLICA, '10.9.8.8'),

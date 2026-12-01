@@ -74,6 +74,7 @@ export async function routedBinding(db: Queryable, principal: string): Promise<s
   const found = await rowsOf<{ path: string | null }>(db, sql`
     SELECT DISTINCT CASE WHEN p.id IS NULL THEN NULL ELSE p.slug || '/' || e.slug END AS path
     FROM bindings b
+    JOIN principals member ON member.id = b.principal AND member.generation = b.generation AND member.status = 'active'
     LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN b.scope IS JSON ARRAY THEN b.scope::jsonb ELSE '[]'::jsonb END) AS g(grant_) ON true
     LEFT JOIN environments e ON e.id = CASE WHEN jsonb_typeof(g.grant_) = 'object' AND g.grant_ ->> 'environmentId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (g.grant_ ->> 'environmentId')::uuid END
       AND e.slug NOT LIKE '%~%'

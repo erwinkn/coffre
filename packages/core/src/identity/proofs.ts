@@ -29,7 +29,7 @@ import {
  * its profile's rule. `unknown_signer`: a binding carries its keys, and they
  * lack the one the token names.
  */
-export type ExchangeRefusal = 'no_match' | 'audience' | 'expired' | 'too_old' | 'malformed' | 'unknown_signer';
+export type ExchangeRefusal = 'no_match' | 'audience' | 'expired' | 'too_old' | 'not_yet_valid' | 'too_long' | 'malformed' | 'unknown_signer';
 export type ExchangeRefused = { refused: ExchangeRefusal };
 
 /** A trust binding as a decision reads it: the columns of its row that say what it takes. */
@@ -131,11 +131,10 @@ export function audienceTried<B extends ProofBinding>(aud: unknown, bindings: re
  */
 export function timesRefusal(claims: DecodedToken['claims'], now: number, { maxAge = MAX_TOKEN_AGE_SECONDS, maxLifetime = null }: { maxAge?: number | null; maxLifetime?: number | null } = {}): ExchangeRefusal | null {
   const seconds = Math.floor(now / 1000);
-  // 0.14's `not_yet_valid` and `too_long` are `too_old` here, as a token issued in the future already was: past its time.
-  if (typeof claims.nbf === 'number' && claims.nbf > seconds + CLOCK_TOLERANCE_SECONDS) return 'too_old';
+  if (typeof claims.nbf === 'number' && claims.nbf > seconds + CLOCK_TOLERANCE_SECONDS) return 'not_yet_valid';
   if (claims.exp <= now / 1000 - CLOCK_TOLERANCE_SECONDS) return 'expired';
   if (issuedRefusal(claims.iat, now / 1000, maxAge ?? Infinity) !== null) return 'too_old';
-  if (maxLifetime !== null && claims.exp - claims.iat > maxLifetime) return 'too_old';
+  if (maxLifetime !== null && claims.exp - claims.iat > maxLifetime) return 'too_long';
   return null;
 }
 
@@ -185,7 +184,8 @@ export function maxAgeOf(binding: Pick<ProofBinding, 'profile' | 'policy'>): num
 
 /** The oldest a token may be for any of `bindings`, before one is picked: the one that matches holds it to its own (`maxAgeOf`) after. */
 export function loosestAge(bindings: readonly Pick<ProofBinding, 'profile' | 'policy'>[]): number | null {
-  let oldest = MAX_TOKEN_AGE_SECONDS;
+  if (bindings.length === 0) return MAX_TOKEN_AGE_SECONDS;
+  let oldest = 0;
   for (const binding of bindings) {
     const age = maxAgeOf(binding);
     if (age === null) return null;
@@ -246,13 +246,13 @@ export type IdTokenMatch<B extends ProofBinding> = { binding: B; policy: Binding
  * 2. the audience tried, and the bindings that take it (`audienceTried`);
  * 3. its times (`timesRefusal`): the oldest any binding that takes it
  *    allows (`loosestAge`), any age where one is of a platform that hands
- *    out tokens again, and an hour's lifetime at most under keys a binding
- *    carries;
+ *    out tokens again;
  * 4. that audience, the token's own, alone;
  * 5. the oldest whose claims match (`oldestMatching`);
  * 6. the age the binding that matched allows (`maxAgeOf`); and, if its
  *    policy says its tokens repeat, since none is spent, its lifetime, `iat`
- *    to `exp`, its `tokenMinutes` at most (`tokenLifetime`);
+ *    to `exp`, its `tokenMinutes` at most (`tokenLifetime`). Other tokens
+ *    under uploaded keys live at most an hour;
  * 7. its profile's own rule (`profileRefusal`).
  *
  * `bindings` are the sealed rows the read found: a decision that picks the
@@ -264,18 +264,17 @@ export function matchIdToken<B extends ProofBinding>(token: DecodedToken, bindin
   const candidates = bindings.filter((binding) => issues(binding, wanted.kind) && binding.issuer === under.issuer && binding.jwksUri === under.jwksUri && claims.iss === under.issuer);
   if (candidates.length === 0) return { refused: 'no_match' };
   const { audience, taking } = audienceTried(claims.aud, candidates, publicUrl, wanted);
-  // Keys a binding carries: no issuer to ask whether a token still stands, so none lives past the hour.
-  const times = timesRefusal(claims, now, { maxAge: loosestAge(taking), maxLifetime: under.jwksUri.startsWith(CARRIED) ? MAX_TOKEN_AGE_SECONDS : null });
+  const times = timesRefusal(claims, now, { maxAge: loosestAge(taking) });
   if (times !== null) return { refused: times };
   if (soleAudience(claims.aud) !== audience || taking.length === 0) return { refused: 'audience' };
   const binding = oldestMatching(taking, claims);
   if (binding === null) return { refused: 'no_match' };
   const policy = policyOf(binding)!;
   // The binding that matched holds the token to its own age: a looser one beside it lends it none.
-  const age = maxAgeOf(binding);
-  if (age !== null && issuedRefusal(claims.iat, now / 1000, age) !== null) return { refused: 'too_old' };
   // A token no one spends is a bearer until its `exp`: its binding's `tokenMinutes` after its issuer signed it, at most.
-  if (policy?.repeats === true && claims.exp - claims.iat > tokenLifetime(policy)) return { refused: 'too_old' };
+  const lifetime = policy?.repeats === true ? tokenLifetime(policy) : under.jwksUri.startsWith(CARRIED) ? MAX_TOKEN_AGE_SECONDS : null;
+  const bindingTimes = timesRefusal(claims, now, { maxAge: maxAgeOf(binding), maxLifetime: lifetime });
+  if (bindingTimes !== null) return { refused: bindingTimes };
   if (policy !== null && profileRefusal(binding, policy, claims) !== null) return { refused: 'malformed' };
   return { binding, policy, claims, spends: spends(binding, policy, wanted.kind) ? token.signingInputHash : null };
 }

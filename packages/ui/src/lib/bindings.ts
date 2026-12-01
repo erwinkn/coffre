@@ -340,7 +340,6 @@ export function bindingOf(
     const what = name === 'sub' ? 'The subject' : `The claim ${name}`;
     if (claim.value === '') throw new Error(`${what} is needed`);
     // A value goes as typed, spaces and all, as `--claim` and `--claim-prefix` send it: trimmed, it would match another.
-    // A prefix is held to core's rule, which the server holds it to, and core's sentence says the spelling that works.
     entries.set(name, claim.match === 'prefix' ? claimPrefix(name, claim.value) : claim.value);
   }
   const claims: BindingClaims = Object.fromEntries(entries);

@@ -183,13 +183,13 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   const other = bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'agent'], ['repo', 'acme/', 'prefix']) }));
   assert.deepEqual(other.claims, { sub: 'agent', repo: { prefix: 'acme/' } });
   checkBinding(other);
-  // Without its last "/", it would take prj_423's threads too: the field says the spelling that works.
+  // Without its last delimiter the prefix would also take prj_423's threads.
   assert.throws(
     () => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/project/prj_42', 'prefix']) })),
-    (error: Error) => error.message === 'claim sub\'s prefix ends at a "/": "org/org_7Q/project/prj_42" would also take org/org_7Q/project/prj_420/…; "org/org_7Q/project/prj_42/" takes only what is under it',
+    /claim sub's prefix .*delimiter its issuer uses/,
   );
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org//project/', 'prefix']) })), /^BindingInvalid: claim sub's prefix is whole segments/);
-  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['repo', 'acme', 'prefix']) })), /^BindingInvalid: claim repo's prefix ends at a "\/"/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', '///', 'prefix']) })), /^BindingInvalid: claim sub's prefix must contain a name/);
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['repo', 'acme', 'prefix']) })), /^BindingInvalid: claim repo's prefix .*delimiter its issuer uses/);
   // A prefix goes as typed, as `--claim-prefix sub=" team/jobs/"` sends it: trimmed, it would take other subjects.
   assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', ' team/jobs/', 'prefix']) })).claims, { sub: claimPrefix('sub', ' team/jobs/') });
   // Exact, the same text is the sub itself.
