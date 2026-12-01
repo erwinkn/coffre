@@ -364,8 +364,9 @@ export function ConfirmButton({
  * in the prompt to every dialog open. That one stays, its form as it was.
  */
 function underPrompt(next: boolean, details: { cancel: () => void }): boolean {
-  // The dialog under it hears the prompt's Escape and clicks before the prompt closes: its document listeners run before React's, which the prompt's are.
-  // Once the prompt has closed for an Escape, `Modal` stops that one going on to the dialogs under it.
+  // Two orders, one guard each. A click, or an Escape the prompt's own React handler does not take first (focus outside it),
+  // reaches this dialog while the prompt is still open: cancelled here. An Escape React hands the prompt first closes it
+  // before this dialog hears it: `Modal` stops that one at the prompt.
   if (next || stepUp.current() === null) return false;
   details.cancel();
   return true;
