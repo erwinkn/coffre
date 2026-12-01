@@ -3,7 +3,8 @@
 Written on 2026-11-30 (W450), before any of its code, after Erwin's answer
 to D281: UI routes and code routes are two ways of defining the same thing,
 and they run the same path. Revised on 2026-12-01 after review r4 and his
-answer to D284 (streamed SigV4 uploads, section 4). It replaces this note's
+answer to D284 (streamed SigV4 uploads, section 4), and again after review
+r5 and the answer to A967: one freshness rule (section 3). It replaces this note's
 first draft (PR #859 up to `d1e40b410`), which stored UI definitions per
 environment, gave them URL rules and checks of their own in the vault, and
 kept finding gaps where the two paths differed.
@@ -25,7 +26,8 @@ definitions in the browser.
    and runs today's `serve()` over the merged set, unchanged. A URL reaches
    the definition it would reach if the same definitions were all in code.
 3. **One path.** The app holds the merged set as a settled value per
-   isolate. The one difference after dispatch: a UI definition's `use`
+   isolate, and refreshes it by one rule: in the background, at most every
+   5 seconds. The one difference after dispatch: a UI definition's `use`
    names its digest, the vault checks it against the sealed row in the read
    it already makes, and the app sends only on an answer that confirms it.
 4. **One set of trust rules.** SigV4 uploads stream for both sources, as
@@ -33,8 +35,9 @@ definitions in the browser.
 5. **An Owner of the whole instance edits,** who can already read every
    value.
 6. **Costs.** Every flow costs what it costs today, for both sources. On
-   top: one app statement to load the rows, once per isolate and then at
-   most once per `memorySeconds` after an edit or a miss (section 6).
+   top: one app statement to load the rows, before an isolate's first
+   request, then at most once per 5 seconds after an answer, which no
+   request waits for (section 6).
 7. **One release, one table** (`proxy_routes`, already counted by D227), no
    format levels.
 
@@ -58,18 +61,22 @@ verifier or cipher takes. A request under `/use` then goes:
    candidate's rules), and the handle's environments say which URL it is.
    Compute (sign, verify, encrypt, decrypt, presign) names its definition in
    its JSON body, or a raw HMAC signature in `?sign=`; a tunnel in its
-   WebSocket URL. In every case each candidate is a definition the app holds
-   before it reads a byte of the body.
+   WebSocket URL. Each candidate is a definition the app holds; a forwarded
+   request's is known before a byte of its body is read, a JSON compute's
+   once its envelope is, up to `messageBytes`, the set's largest.
 2. **Aim** (`aim`, before the body). The path may not climb out of the
    upstream. `methods`, `paths` and `rules` hold. A SigV4 definition refuses
    a presigned query and an aws-chunked upload. A method override is refused
    where methods are limited.
-3. **Body** (`carried`), as the definition says. Read whole, up to 16 MiB;
-   64 KiB when a form or JSON field is filled or a body rule checks it.
-   Streamed when it declares its length and a digest: a `Content-Digest` up
-   to 95 MiB, which coffre checks as the bytes pass (`scanned`); through a
-   `sigv4` definition, an `x-amz-content-sha256` up to 5 GiB, which coffre
-   leaves to the upstream (section 4).
+3. **Body** (`carried`) of a forwarded request, as the definition says.
+   Read whole, up to 16 MiB; 64 KiB when a form or JSON field is filled or
+   a body rule checks it. Streamed when it declares its length and a
+   digest: a `Content-Digest` up to 95 MiB, which coffre checks as the
+   bytes pass (`scanned`). Through a `sigv4` definition an
+   `x-amz-content-sha256` wins over a `Content-Digest` the request also
+   sends: coffre checks it against a body read whole, and leaves it to the
+   upstream on one that streams, up to 5 GiB (section 4). A raw HMAC call
+   asks the vault before it reads its message.
 4. **Who asks.** A person's handle; a workload's session, whose DPoP proof
    signs the body's line (`bodyLine`) and whose gate counts the definition's
    `limit`; or a Worker over a service binding. On the stable URL, the
@@ -170,31 +177,44 @@ tunnel's session, a plan's choice. `serve()` runs over it unchanged, so a
 URL reaches the definition it would reach with the same definitions all in
 code, and `GET /use` lists the merged set's credentials.
 
-**Loading.** One statement, `SELECT name, definition, digest FROM
-proxy_routes`, 128 rows at most. The isolate keeps the result as a settled
-value, never a pending load (AGENTS.md, "What an isolate keeps"). Two
-requests that start a load together each make their own; the isolate keeps
-the one read last. An isolate loads:
+**One freshness rule.** An isolate keeps two settled values, never a
+pending load (AGENTS.md, "What an isolate keeps"): its set, `{ rows,
+routes, loadedAt }` with `routes` the rows' digest (below), and
+`refreshStartedAt`, a time. `S` is 5 seconds,
+fixed, whatever the vault's `memorySeconds`.
 
-1. **cold:** before its first request under `/use`;
-2. **after an answer:** every vault answer (`use`, `peek`, `expose`) carries
-   `routes`, a digest of the table (below). When it differs from the
-   isolate's, the next request loads first;
-3. **after a miss:** a request that dispatch cannot place (404), or that a
-   definition refuses before its `use` (a method, a path, a rule, a limit),
-   loads before it answers. Its refusal stands; the caller's retry runs on
-   the new rows.
+- **Cold** (no set yet): the request loads, then serves. If the load fails,
+  it serves code's definitions alone, and answers 503 `routes_unavailable`
+  to a plan and to a name code does not define, which may be a UI one. The
+  next request tries again, at most once per `S`.
+- **Warm:** a request serves on the set the isolate holds, with no wait.
+  When the set is `S` old and no load started in the last `S`, the request
+  sets `refreshStartedAt` and, once its own answer is ready, loads in the
+  background, as work it hands the platform (`track`; on Workers the
+  invocation and its Hyperdrive client stay open until that work settles,
+  `cloudflare-handler.ts`). The new set replaces the old when it lands. A
+  load that fails leaves the old set; the next starts `S` later.
+- A `route_changed` refusal (the vault's below, or a plan's) starts the
+  background load at once, under the same `refreshStartedAt` check.
 
-Loads 2 and 3 happen at most once per `memorySeconds` (2 seconds) per
-isolate. So a save reaches each isolate within `memorySeconds` of its first
-request after it, at the cost of at most one refused request there. Without
-load 3, a warm isolate would answer a new name 404 forever, since a 404
-never reaches the vault to learn of the save.
+So an isolate loads at most once per `S`, whatever its traffic, and a warm
+request never waits for a load.
 
-`routes` is `md5(string_agg(name || encode(digest, 'hex'), ',' ORDER BY
-name))` over the table, one more part of the read the vault already makes.
-An answer from the vault's memory carries the digest of the read it
-remembers.
+The load is one statement. It returns the table's digest alone when that
+equals the isolate's, else every row, 128 at most. `routes` is a SHA-256
+over each row's name and digest, in name order: the app computes it over
+the rows it loaded, the vault in its read.
+
+**What freshness bounds, and what it does not.** No safety property rests
+on it: a UI use sends only on the vault's confirmation of its row (below),
+a plan chooses only from a set its answer confirms (Plans, below). Freshness
+bounds when an isolate sees a save: on its first load that starts after it,
+at most `S` after its previous one, on its next request. Until that load
+lands, the isolate answers as just before the save: a new name 404, `GET
+/use` the old list, a compute 413 above the old `messageBytes`, and a use
+of an edited or deleted definition `route_changed`. An isolate idle for an
+hour serves its first request on an hour-old set, under the same
+guarantees, and loads after it.
 
 **The vault confirms.** The app reads `proxy_routes` through its own login,
 and a database writer can forge a row there. So a UI definition's `use`
@@ -223,48 +243,59 @@ use is answered from the remembered rows only when their row has the asked
 digest; else it fails with the database. An edit made during an outage is
 not seen until it ends, as a revoked grant is not.
 
-The body was read under the request's definition, before the `use`, and the
-same value sends. So what goes out (its upstream, injection, rules, body
-handling) is the definition the vault confirmed.
+Whatever a flow reads before or after its `use` (a forwarded body, a
+compute's message), it reads under the request's one set, and what goes out
+(its upstream, injection, rules, body handling) is the definition the vault
+confirmed.
 
 **Edits.** An Owner saves at time T. For up to `memorySeconds` the vault may
 answer from its memory of an earlier read, as it does after a revocation
 (D218), so a request may still go under the old definition. Then:
 
-- An isolate that loaded before T dispatches with the old definition. Once
-  the vault reads the new row, it refuses `route_changed`; its answer
-  carries the new `routes`, and the isolate loads before its next request.
-  Only requests on the edited definition, in flight in that window, are
-  refused.
+- An isolate holding the old set dispatches with the old definition. Once
+  the vault reads the new row, it refuses `route_changed`, which starts the
+  isolate's load. Only requests on the edited definition, until that load
+  lands, are refused.
 - An isolate that loaded after T asks with the new digest while the vault
   may remember the old row: it reads again, as above.
 - A request already sent goes where its answer said. An open tunnel keeps
   the definition it opened under until it closes or its caller stops
-  standing. Tunnel groups (`groupKey`) are keyed by the definition's digest
-  too, so each group's periodic check asks for the keys its own connections
-  use, and a connection under the new definition never joins a group
-  checking the old one.
+  standing. Its periodic check (`watch`, kept in `proxy.groups`) is keyed
+  by the row's digest too, so each check asks for the keys its own
+  connections use, and a connection under the new definition never joins a
+  check of the old one. The session's `group` (`groupKey`: caller,
+  environment, name), which a PostgreSQL `CancelRequest` must match
+  (`postgres-tunnel.ts`), stays as today, so a cancel still reaches a
+  connection opened before the edit.
 
 A retry inside the app would hide the refusal, but the body may have
 streamed, and the retry would be a second `use` in a path that has one. A
 refused request, rare and retriable, is simpler.
 
-**Plans.** A plan chooses which keys stay placeholders from the merged set.
-A stale set could hand a person the value of a readable secret that a new
-definition covers, and a later refusal cannot take it back. So a plan
-checks `routes` in the answer it chooses from (a person's `held`, which
-reads now, or a workload's one `expose`). When it differs, the plan loads
-first, whatever the last load's age, and chooses on the new set: a person's
-plan before its `expose`, a workload's from the same answer. One app
-statement, on the first plan after an edit. A save that commits between
-`held` and `expose` is a plan made just before it, as a deploy's is. What a
-person is handed stays the vault's decision on their read rights. A `jwt`
-placeholder's own `use` carries its definition's `route`.
+**Plans.** A plan chooses which keys stay placeholders. A choice from a
+stale set, or from two snapshots mixed, could hand a person the value of a
+readable secret that a definition covers, and a later refusal cannot take
+it back. So `held` and `expose` answers carry `routes`, read in the same
+snapshot, and a plan chooses only from a set whose `routes` equals the
+answer's: a person's `held`, which reads now, or a workload's one
+`expose`. On a mismatch it refuses `route_changed` (503, `Retry-After: 1`)
+and starts the load; the caller's retry runs on the new set. A save that
+commits between `held` and `expose` leaves a plan wholly of the earlier
+snapshot, as a plan made just before it.
+
+The keys a plan keeps as placeholders are code's definitions' and every
+row's `keys` column (section 5), whether the isolate serves the row or not.
+A row it leaves out (a field from a newer release, a conflict, a shadow)
+names its keys outside its JSON, so a plan never needs to parse a row to
+know what it covers, and the matching digest says the isolate saw every
+row. What a person is handed stays the vault's decision on their read
+rights. A `jwt` placeholder's own `use` carries its definition's `route`.
 
 **The log.** A use's entry names the definition and the host, for both
 sources, as today; it does not say which revision of a definition ran, as
-it does not for code. The save entries hold each revision whole and when it
-was saved; a use within `memorySeconds` of a save may have run under either.
+it does not for code. The save entries hold each revision's digest and
+projection (section 8) and when it was saved; a use within `memorySeconds`
+of a save may have run under either.
 
 ## 4. Trust rules belong to the definition
 
@@ -275,7 +306,9 @@ them. So no rule assumes one writer is more trusted than the other. Each
 holds by what the definition says.
 
 **A body's digest.** With a `Content-Digest`, coffre checks the bytes,
-whole or as they stream, 95 MiB at most. Both sources.
+whole or as they stream, 95 MiB at most, except where a `sigv4`
+definition's `x-amz-content-sha256` wins (section 1, step 3). Both
+sources.
 
 **A streamed SigV4 upload (D284).** Through a `sigv4` definition, a body
 that declares a literal `x-amz-content-sha256` streams up to 5 GiB. Coffre
@@ -311,36 +344,42 @@ connection and refuses private addresses.
 | Column | |
 |---|---|
 | `name` | Primary key, `^[a-z][a-z0-9-]{0,31}$` |
+| `keys` | The keys the definition reads, as `definitionOf` finds them; outside the JSON, so every release reads them (section 3, Plans) |
 | `definition` | Canonical JSON text, 8 KiB at most |
-| `digest` | SHA-256 of `definition` |
+| `digest` | SHA-256 of `keys` and `definition` |
 | `saved_by`, `saved_at` | The editor's principal, the vault's clock |
 | `mac` | The vault's, over every column; the signer mirrors it |
 
 `coffre_app` and `coffre_backup` read it, and only `coffre_vault` writes it.
 
-A save is one change, `proxy.save { name, definition, replaces }`, with
-`definition: null` to delete. For a definition, the app first runs
-`definitionOf` on it and `proxyOf` on its current set with it, refuses a
-name its code defines or a set that conflicts (409), and sends the canonical
-text. A delete needs neither, so a shadowed or left-out row can always be
-deleted. Then the vault, in its two round trips:
+A save is one change, `proxy.save { name, keys, definition, routes }`,
+with `definition: null` to delete. The app first reads the table afresh
+(the load's statement, whole), never its isolate's set. For a definition,
+it runs `definitionOf` on it and `proxyOf` on code's definitions, every
+stored row that parses and is not shadowed (served or left out), and the
+new one; refuses a name its code defines or a set that conflicts (409);
+and sends the canonical text, its keys and the `routes` of what it read. A
+delete needs no check, so a shadowed or left-out row can always be deleted.
+Then the vault, in its two round trips:
 
-1. reads the caller, the row of that name, the table's count, and any
-   project of that slug;
+1. reads the caller, the table's `routes` and count, and any project of
+   that slug;
 2. decides: the caller owns the instance (`ownsInstance`), on a person's own
-   session, at their current generation; `replaces` is the current row's
-   digest, or null for a new name, so two Owners saving at once never
-   overwrite each other; no project has the name; 128 rows at most; the
-   text is JSON of 8 KiB at most;
+   session, at their current generation; `routes` is the table's now, so a
+   save checked against an older table, whatever name changed, is refused
+   409 `stale` and the app checks it again; no project has the name; 128
+   rows at most; the text is JSON of 8 KiB at most;
 3. writes the row under its MAC, or deletes it, and logs one `proxy.save`
-   entry with the definition whole.
+   entry: the name, the digest and the definition's projection (section
+   8). The definition whole stays in the sealed row.
+
+So saves take turns, and every save is checked against every row stored
+before it: two saves never conflict unseen, in sequence or at once.
 
 The vault does not parse the definition: it seals bytes and confirms them.
 What they mean is the app's, at the save and at each load. A row that fails
 `definitionOf` at load (a field from a newer release, say) is left out, and
-the page shows it invalid. Two saves of different names at once each pass
-`proxyOf` without the other, and may conflict together; the load then leaves
-both out, and the page says so.
+the page shows it invalid; its `keys` still count for plans.
 
 A later deploy that adds a code definition of a row's name shadows the row,
 or one that conflicts with it leaves the row out; the page shows either and
@@ -352,22 +391,23 @@ code has today: the stable URL takes `/use/<name>/…`.
 Every flow costs what `request-cost.test.ts` and the proxy suites hold it
 to today, for a code definition and a UI one alike: dispatch, the gate, the
 handle's or the session's row, `use`, `held`, `expose`, the tunnels'
-checks. A UI definition adds no statement on a warm isolate, and the
-vault's read gains two parts (the route's row by its primary key, the
-table's digest over at most 128 rows) but no statement and no lock. What
-this design adds:
+checks. A UI definition adds no statement to a warm request, and the
+vault's read gains a part but no statement and no lock: a UI use's route
+row by its primary key; a plan's `held` or `expose`, the table's `routes`
+over at most 128 rows. What this design adds:
 
 | When | App statements | Vault statements |
 |---|---|---|
-| An isolate's first request under `/use`, any definition's | +1, the load | |
-| After an answer names another `routes`, or a miss or an early refusal | +1, at most once per `memorySeconds` per isolate | |
-| A plan whose answer names another `routes` | +1, on the first plan after an edit | |
-| A UI use whose vault memory holds another digest of its row | | +1, a fresh read, once per edit |
-| A save | | 1 change, its 2 round trips |
+| An isolate's first request under `/use`, any definition's | +1, the load, before it serves | |
+| A warm isolate | +1 at most once per `S` (5 s), after an answer, in the background; one row when nothing changed | |
+| A UI use whose vault memory holds another digest of its row | | +1, a fresh read, once per remembered ask (caller, place, keys, route) after an edit; the memory keeps an ask `memorySeconds` |
+| A save | +1, the table read afresh | 1 change, its 2 round trips |
 | The Proxy page | 1, beside the shell's `GET /me` | |
 
-`request-cost.test.ts` gets the UI rows of each flow, warm, cold and after
-an edit, and holds the warm ones equal to code's.
+A refused plan or use costs what its flow costs, and the load it starts is
+the warm row's. `request-cost.test.ts` gets the UI rows of each flow, warm,
+cold and with a background load due, and holds the warm ones equal to
+code's.
 
 ## 7. Rollout
 
@@ -376,18 +416,21 @@ One release:
 - **The migration** creates `proxy_routes` and its grants. It only adds;
   the previous release's code never reads it.
 - **The vault and its signer** (one Worker): the change, the read's two
-  parts, `route` and `routes` in the answers, `route` in `UseInput`, the
-  route in the memory's key. The signer mirrors the table from this release
-  on: `MIRRORED` is every sealed table of the schema.
-- **The app**: `definitionOf`, `proxyOf`, the loads, `route` in each UI
-  use, tunnel groups by digest, the page.
+  parts, `route` in a use's answer and `routes` in `held`'s and
+  `expose`'s, `route` in `UseInput`, the route in the memory's key. The
+  signer mirrors the table from this release on: `MIRRORED` is every sealed
+  table of the schema.
+- **The app**: `definitionOf`, `proxyOf`, the freshness rule, `route` in
+  each UI use, plans' check, tunnel checks by digest, the projection, the
+  page.
 
 While the versions differ during a deploy:
 
 - **New app, old vault:** the old vault ignores `route`, a field it does not
   read, and answers without it. The app sends nothing on such an answer:
   503 `vault_outdated`. The old vault has opened and logged the values,
-  which never leave the app. Code definitions run as before.
+  which never leave the app. A plan whose answer has no `routes` is
+  refused the same way. Code definitions run as before.
 - **Old app, new vault:** the app knows no UI definition, and ignores the
   answers' new fields.
 - **Old and new isolates of the app** (a gradual deployment): the old ones
@@ -398,7 +441,7 @@ While the versions differ during a deploy:
 No format level is needed. When a later release adds a field to
 `Definition`, an older isolate refuses the field it does not know and
 leaves the definition out: an isolate that cannot read a restriction never
-drops it.
+drops it, and the row's `keys` keep its keys placeholders in plans.
 
 **Going back** to the previous release, the rows stay, and nothing older
 reads or serves them, so no mixed pair can send under them: an older app
@@ -412,12 +455,20 @@ silent, at the cost of a second release (Q2).
 
 ## 8. The page, tests, PR split
 
-**The page** sits in Settings, beside the roles, and is read as Settings is.
-It lists every definition by name: its kind, upstreams, injection, rules and
-limits, and its source: code (read-only), UI (an instance Owner edits it),
-shadowed, conflicting, or invalid. One form per kind. A save sends
-`replaces`; a 409 `stale` reloads the form. The edit form says that requests
-may use the old definition for 2 seconds. The API is `GET /api/proxy`,
+**The page** sits in Settings, beside the roles, and is read as Settings is
+(`runsInstance`: Owners and unscoped Admins). It lists every definition by
+name, as its projection: its kind, upstreams, rules and limits whole, and
+each template (an injection's, a placeholder's) as its key references, its
+literal text masked: `header('authorization', '…{OPENAI_API_KEY}')`. A
+literal may be a credential, `basic('{TWILIO_SID}', 'hunter2')`, so no page
+and no log entry shows one, from code or from a row. Beside it, its source:
+code (read-only), UI (an instance Owner edits it), shadowed, conflicting, or
+invalid. The edit form, for an instance Owner and a UI definition only,
+holds the text whole, as its editor saved it; it says that a literal sits
+in clear in the row, which the app and backup logins read, so a secret
+belongs in a key. One form per kind. A 409 `stale` reloads the form. The
+edit form says that requests may use the old definition for a few seconds.
+The API is `GET /api/proxy`,
 `PUT /api/proxy/:name` and `DELETE /api/proxy/:name`, which the UI's parity
 check maps to the page. The page exists when the deployment configures
 `credentialProxy` (Q3).
@@ -440,16 +491,25 @@ check maps to the page. The page exists when the deployment configures
   vault, a digest the row no longer has, an older vault's answer without
   `route`: each refused, nothing sent. A code use and a UI use of the same
   key and caller: neither answers the other from memory.
-- *Races,* each with a clock the test moves: a new name on a warm isolate
-  (one 404, a load, then served); a relaxed method rule (one refusal, then
-  served); an edit in flight (refused once, served after one load); loads
-  limited to one per `memorySeconds`; two loads at once, the later read
-  kept; a plan after an edit (it loads before its `expose`); a tunnel edited
-  with a connection open (two groups, each checking its own key); an outage
-  with a digest the remembered row lacks (fails with the database).
+- *Freshness,* with a clock the test moves: a warm request never waits for
+  a load; many requests and plans at once start one load per `S`; a new
+  name answers 404 until the background load lands, then is served; a
+  failed load keeps the old set, and UI uses on it still confirm; a cold
+  load that fails serves code and answers 503 to the rest.
+- *Races:* an edit in flight (refused `route_changed`, served after the
+  load it starts); a plan whose set and `held` differ, either way round
+  (refused, nothing exposed, served after the load); a plan with a row its
+  isolate cannot parse, or a conflicting one (its keys stay placeholders);
+  a tunnel edited with a connection open (two checks, each of its own key;
+  a cancel from a new connection reaches the old one); an outage with a
+  digest the remembered row lacks (fails with the database).
 - *Saves.* A project's Owner, a token and a service are refused; a stale
-  `replaces`, the cap, a project's slug and a conflicting set too; a
-  shadowed row's delete is not; the entry holds the definition.
+  `routes`, the cap, a project's slug and a conflicting set too; two Owners
+  saving two names that conflict, at once or one after the other on an
+  isolate that has not loaded the first (the second refused); a shadowed
+  row's delete is not refused.
+- *Masking.* An unscoped Admin's page and the save entry show a code
+  `basic()` literal and a row's masked; the entry holds the digest.
 - *Schema.* `pnpm test:schema` (the grants, the backup login reads it) and
   `pnpm test:upgrade` (the schema from migrations is `schema.ts`'s).
 - *Going back.* An older signer over the table with rows in it reports
@@ -458,8 +518,8 @@ check maps to the page. The page exists when the deployment configures
 **Models.** None changes. A save is an ordinary change of one row that no
 other flow writes, under the change lock as every change. A use takes no
 lock and reads the row in its one snapshot, as it reads a grant. The
-freshness bounds of this note (`memorySeconds`, the isolate's loads) are
-held by the race tests above. The Lean proofs are about
+freshness rule (`S`, one load at a time per isolate) is held by the
+tests above; no safety property rests on it. The Lean proofs are about
 `@coffre/core/access`, which does not change.
 
 **PR split,** all three in one release:
@@ -468,11 +528,12 @@ held by the race tests above. The Lean proofs are about
   `definitionOf`, `proxyOf`, `credentialProxy` building its set through
   them, and the suites run per source against an in-memory row source. This
   shows the path is one before any row exists.
-- **B. The table and the vault.** Schema, migration, grants, `proxy.save`,
-  the read's two parts, `route` in `UseInput` and the memory's key, `route`
-  and `routes` in the answers.
-- **C. The app.** The loads, `route` in each UI use, plans' check, tunnel
-  groups by digest, the API and the page, and the docs:
+- **B. The table and the vault.** Schema (with `keys`), migration, grants,
+  `proxy.save` and its `routes` check, the read's two parts, `route` in
+  `UseInput` and the memory's key, `route` and `routes` in the answers.
+- **C. The app.** The freshness rule, `route` in each UI use, plans' check,
+  tunnel checks by digest, the projection (Settings and the save entry,
+  code's definitions included), the API and the page, and the docs:
   `docs/design/0.16.md`'s Pages row, the proxy's docs and the `sigv4`
   limit (D284).
 
