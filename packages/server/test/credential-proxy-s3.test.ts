@@ -2,8 +2,7 @@
 // proxy's endpoint, and the proxy discards that signature and signs again
 // with the real keys, for the upstream. The fake S3 here checks each request
 // with the SDK's own signer (`@smithy/signature-v4`) under the real secret,
-// as S3 would, and keeps objects in memory; MinIO in Docker did the same by
-// hand (the design's section 5).
+// as S3 would, and keeps objects in memory.
 //
 // 0.14.7's assertions, on 0.16: each
 // request through the proxy, and each presign, is one `use` of the vault,

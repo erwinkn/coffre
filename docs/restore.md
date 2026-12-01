@@ -367,7 +367,19 @@ and backs up the 0.14 database before it migrates. That backup is the way
 back, and 0.14.7's own CLI takes it, checks it and restores it: 0.16's
 CLI cannot.
 
-**At the upgrade, step 2**, once the two runtime logins are `NOLOGIN`:
+### Before the upgrade backup
+
+1. While 0.14.7 is online, run `coffre verify log`. Check the members page for
+   standing tamper reports. Remove each affected member, then add them again
+   if they should retain access.
+2. Check `vault_grants` for old global grants (both `project_id` and
+   `environment_id` are null). Have each holder sign in on 0.14.7 to convert
+   the grant, or remove that member.
+3. Set every runtime login that belongs to `coffre_app` or `coffre_vault`,
+   directly or through another role, to `NOLOGIN`. End all their existing
+   sessions on the coffre database. The migration excludes its own login,
+   superusers and roles with `CREATEROLE`.
+4. With coffre offline, take and verify the backup:
 
 ```sh
 printf '%s' "$BACKUP_URL" | npx coffre@0.14.7 backup coffre-0.14.7-$(date -u +%Y%m%dT%H%MZ).dump
@@ -380,9 +392,9 @@ opens every value (0.14.7's `docs/restore.md`, "Checking a backup").
 Run it on your own machine, never in a pipeline: it holds both keys. Upgrade
 only once it passes.
 
-**Going back**, once 0.16.0 has been deployed:
+### Going back once 0.16.0 has been deployed
 
-1. Take coffre offline: set the two runtime logins `NOLOGIN` and end their
+1. Take coffre offline again: set the same runtime logins to `NOLOGIN` and end their
    sessions. What 0.16 wrote since the upgrade is lost.
 2. Restore into an empty database, as the owner, with 0.14.7's CLI:
 

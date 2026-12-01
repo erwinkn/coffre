@@ -729,7 +729,7 @@ laundered, and so is any copy of that copy.
 | `WorkloadCopy` | A thief enrolls beside one replica, which may go down and come back, and may leave | 3 thousand |
 | `WorkloadReads` | The workload reads, copies and references, while Omar renames, deletes and remakes, and copies | 10 thousand |
 
-### What the design said, and what the code must follow
+### What the workload models found
 
 - **Found: `NoFalseContention`, as originally stated, does not
   hold.** It said a deployment's crashes and restarts, plus up to two
@@ -745,18 +745,16 @@ laundered, and so is any copy of that copy.
   after reading the clock, as it checks liveness. Checked in a statement
   before the update, a renewal can commit after the supersede. Checked
   before the clock read, it also extends a session past the 90-second
-  drain. This is for PR 3's `PROOFS` `renew.check`.
+  drain.
 - **A mint is fenced on the minter's access, as issuing is.** It is weighed
   on the vault's answer read after the newest entry about the minter, and
   commits only while that entry is still the newest (`Issuing.tla`'s
-  `issuerNow` and `issuerStill`). The design says only that the scope is
-  "fixed at minting, as a token's is"; this is what it means, for PR 3.
+  `issuerNow` and `issuerStill`).
 - **The renewal statement leaves out the freeze clause.** Renewal is not a
   use, and a freeze keeps the sessions, so that a lift
   restores service without a redeploy. If renewal checked freezes, every
   enrollment session would die 90 seconds into a freeze, and a lift would
-  restore nothing. PR 1a implements renewal this
-  way, and PR 5's SDK can count on it.
+  restore nothing.
 - **Found: the tripwire's freeze must be fenced on the lift.** The rule runs
   after an exchange or a renewal, outside their transactions. Two runs can
   each count the code contended before either freezes it. The first
@@ -766,10 +764,10 @@ laundered, and so is any copy of that copy.
   the rows, from that lift, and its freeze commits under the head only
   while that entry is still the newest (the shape of `MinterFence`). Read
   after the rows, a lift between the two reads passes the fence. A run on
-  a frozen binding does nothing. This is for PR 3.
+  a frozen binding does nothing.
 - **A tunnel stops when its last good check is older than its recheck
   interval**, even if no recheck ran, so a late recheck cannot keep bytes
-  flowing. This is for PR 1d.
+  flowing.
 
 ### What they abstract
 
@@ -820,7 +818,7 @@ lifts, and only there do the rule's runs commit after they count.
 - **That the code will be the model.** None of it is built. Each PR that
   builds a part should name its functions in the switch's comment, and
   change the model when it changes a check.
-- **Column G2.** A taken-over app authenticates whomever it likes, and the
+- **A compromised app.** A taken-over app authenticates whomever it likes, and the
   vault trusts its scope. The models start from Coffre's own
   code.
 - **Liveness.** They do not prove that the SDK renews in time, that the gate
