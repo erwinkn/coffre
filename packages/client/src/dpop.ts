@@ -40,13 +40,6 @@ export type ProofClaims = {
 };
 
 /**
- * The header that says a request's path, `/use/<project>/<environment>`,
- * names that place, its value: the plan or a computation, never the
- * upstream of a credential that shares the project's name, at `/<environment>`.
- */
-export const PLACE_HEADER = 'x-coffre-place';
-
-/**
  * Headers a proof never signs, so neither forwards: those the transport
  * owns and an intermediary may rewrite, the credentials of the request to
  * coffre itself, and cookies. Coffre sets the transport's own on the way out.

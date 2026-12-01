@@ -766,11 +766,11 @@ DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
 `POST /use/<project>/<env>` goes through the same way, which carries
-`sign`, `verify`, `presign` and `mint`; a request there that sends
-`x-coffre-place: <project>/<env>`, as the SDK does, reaches the place even
-where a credential shares the project's name. A session's proof must sign
-that header (`hdr`), as the SDK's does, or coffre refuses the request with
-a 400: nobody on the way turns a credential's request into a plan. A tunnel opens only for each
+`sign`, `verify`, `presign` and `mint`. So does `/use/_place/<project>/<env>`,
+where the SDK sends them, and its read: the place's plan or computation
+even where a credential shares the project's name (`market`, whose
+`/use/market/prod` is its upstream's `/prod`), since no credential's name,
+nor a project's, starts with `_`. A tunnel opens only for each
 `--tunnel` named. Its password is empty: each WebSocket upgrade is signed by
 the session instead.
 
@@ -819,10 +819,12 @@ a 403 and no value:
 ```
 
 An environment the session does not reach gets a 404. A refusal of
-coffre's keeps its status and its codes (`error`, `reason`), in the SDK's
+coffre's, or a sign-in the session could not renew, keeps its status and
+those of its codes (`error`, `reason`) coffre's API names, in the SDK's
 own words, never the answer's. An answer that is no plan for the place
-asked about (cut short, or an older coffre's credential at that path)
-gets a 502 in the sidecar's own words, never `use_only`. Each request is
+asked about (cut short, or a redirect) gets a 502 in the sidecar's own
+words, never `use_only`. A coffre older than this release has no
+`/use/_place/`, and refuses the read. Each request is
 one call to coffre, which reads the environment's plan as the service:
 coffre's log records that read, of every value the plan holds, the asked
 one or not. The vault skips an entry for a value it logged in the last
@@ -833,12 +835,10 @@ its output, an error's included.
 
 **Who may ask.** Anything that reaches the listener, at any time, as for
 `/use/`: there is no token and no boot window. That gives nothing away,
-because the same listener already forwards `GET /use/<project>/<env>`
-with `x-coffre-place`, the session's plan, which carries every value it
-reads, and already uses every credential and database the binding gives.
-A gate on `/read/` alone would close nothing. (Before this release a
-credential that shared the project's name answered that path instead of
-the plan; the header now reaches the plan whatever credential is there.) Against env vars, the values reach fewer places:
+because the same listener already forwards `GET /use/_place/<project>/<env>`,
+the session's plan, which carries every value it reads, and already uses
+every credential and database the binding gives. A gate on `/read/` alone
+would close nothing. Against env vars, the values reach fewer places:
 
 | | Env vars | `/read/`, kept in memory |
 |---|---|---|

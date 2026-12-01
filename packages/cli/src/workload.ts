@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-import { contentDigest, declaredDigest, MAX_DIGESTED_BODY, PLACE_HEADER, UNSIGNED_HEADERS } from '@coffre/client/dpop';
+import { contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_HEADERS } from '@coffre/client/dpop';
 import { askedNonce, aws, azure, CoffreError, enrollment, fly, gcp, github, kubernetes, oidc, vercel, workload, type Proof, type Workload } from '@coffre/client/workload';
 
 import { clash, environmentPaths, listOf } from './environments.ts';
@@ -379,7 +379,8 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
     opened.push(local);
     const plans: [string, Planned][] = [];
     for (const place of places) {
-      const response = await coffre.fetch(`${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json', [PLACE_HEADER]: place } });
+      // At the place's own path, which no credential sharing the project's name takes; a redirect is no plan.
+      const response = await coffre.fetch(`${origin}/use/_place/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' }, redirect: 'error' });
       const plan = (await response.json().catch(() => null)) as (Planned & { message?: unknown }) | null;
       if (!response.ok || plan === null) throw new Error(`${origin} gave ${service} no plan for ${place} (${response.status})${typeof plan?.message === 'string' ? `: ${plan.message}` : ''}`);
       plans.push([place, plan]);

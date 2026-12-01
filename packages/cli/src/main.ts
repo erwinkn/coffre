@@ -252,12 +252,13 @@ function fetching(instance?: string): typeof fetch {
  * Whether `url` is one the credential proxy relays to another service, a
  * credential's path under it: `/use/<project>/<env>/<name>/…`, or the stable
  * `/use/<name>/<a>/…`, three segments or more. Not `/use`, nor the plan,
- * `/use/<project>/<env>`, which are coffre's own. A stable URL's one-segment
- * path, `/use/<name>/<a>`, reads as coffre's: an Access login page that
- * service answers there ends the command as coffre's would.
+ * `/use/<project>/<env>` or `/use/_place/<project>/<env>`, which are coffre's
+ * own. A stable URL's one-segment path, `/use/<name>/<a>`, reads as coffre's:
+ * an Access login page that service answers there ends the command as
+ * coffre's would.
  */
 function relayed(url: URL): boolean {
-  return /^\/use\/[^/]+\/[^/]+\/./.test(url.pathname);
+  return !url.pathname.startsWith('/use/_place/') && /^\/use\/[^/]+\/[^/]+\/./.test(url.pathname);
 }
 
 /** A request to the instance. */
