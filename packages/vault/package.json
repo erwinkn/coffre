@@ -32,6 +32,11 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
+    "./offline": {
+      "coffre:source": "./src/offline.ts",
+      "types": "./dist/offline.d.ts",
+      "default": "./dist/offline.js"
+    },
     "./testing": {
       "coffre:source": "./test/testing.ts"
     },

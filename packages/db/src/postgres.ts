@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { checkServerIdentity, type ConnectionOptions } from 'node:tls';
+import * as tls from 'node:tls';
+import { checkServerIdentity, createSecureContext, type ConnectionOptions } from 'node:tls';
 
 import postgres, { type Options, type Sql } from './postgres-js/index.ts';
 
@@ -266,7 +267,10 @@ export function textTypes(client: PostgresClient): PostgresClient {
  *   uselibpqcompat=true                       libpq's modes: prefer and require verify nothing
  *                                             (require with a sslrootcert, the chain), verify-ca
  *                                             the chain, verify-full the chain and the host
- *   sslrootcert=system                        Node's trusted CAs; only with verify-full or no sslmode
+ *   sslrootcert=system                        the system's trusted CAs, as libpq's (Node's own on Node 20,
+ *                                             which cannot read them); only with verify-full or no sslmode
+ *   sslcrl (a file of PEM CRLs)               the certificates they revoke refused, a list that
+ *                                             cannot be read refused at once; sslcrldir refused
  *   sslrootcert, sslcert, sslkey (files)      read from disk, as pg does
  *
  * The host is verified against the URL's own, an IP address included.
@@ -334,21 +338,27 @@ export function postgresOptions(url: string): Partial<Options> & { connection: R
 }
 
 function tlsFor(query: Map<string, string>, host: string, direct: boolean): false | ConnectionOptions {
+  // A directory of revocation lists, libpq's alone, is refused rather than ignored, TLS or not.
+  if (query.has('sslcrldir')) throw new Error("a Postgres URL's sslcrldir is not supported: name the revocation list's file in sslcrl");
   const mode = query.get('sslmode');
   let rootcert = query.get('sslrootcert');
   if (rootcert === 'system') {
     if (mode !== undefined && mode !== 'verify-full') throw new Error('sslrootcert=system requires sslmode=verify-full');
     if (!host || host.startsWith('/')) throw new Error('sslrootcert=system requires a Postgres hostname');
-    // Node's default trusted roots: no CA of our own.
     rootcert = undefined;
   }
   const files = { cert: query.get('sslcert'), key: query.get('sslkey'), ca: rootcert };
+  // The operating system's trusted CAs, as libpq takes `system`, and not Node's own, which may differ: Node 22.15 and later read them.
+  const system = query.get('sslrootcert') === 'system' ? systemRoots() : undefined;
   const flag = query.get('ssl');
   const wanted = mode !== undefined || Object.values(files).some((file) => file !== undefined) || query.get('sslrootcert') === 'system'
     || flag === 'true' || flag === '1' || direct;
   if (!wanted || mode === 'disable') return false;
 
-  const tls: ConnectionOptions = {};
+  const tls: ConnectionOptions = system === undefined ? {} : { ca: system };
+  // A revocation list libpq would check the server's chain against: Node checks it too.
+  const crl = query.get('sslcrl');
+  if (crl !== undefined) tls.crl = revocationLists(readFileSync(crl).toString());
   for (const [name, file] of Object.entries(files)) {
     if (file !== undefined) tls[name as keyof typeof files] = readFileSync(file).toString();
   }
@@ -370,6 +380,37 @@ function tlsFor(query: Map<string, string>, host: string, direct: boolean): fals
     checkServerIdentity: verify === 'chain' ? () => undefined : (_hostname, certificate) => checkServerIdentity(host, certificate),
     ...(isIP(host) === 0 ? { servername: host } : {}),
   };
+}
+
+/**
+ * A file's revocation lists, each PEM, all of which libpq loads, and each
+ * one parsed now: libpq skips a list it cannot read and checks nothing
+ * against it, where Node would refuse the connection only as it opens.
+ */
+function revocationLists(text: string): string[] {
+  const lists = text.match(/-----BEGIN X509 CRL-----[\s\S]*?-----END X509 CRL-----/g) ?? [];
+  if (lists.length === 0) throw new Error("a Postgres URL's sslcrl holds no revocation list: name a file of PEM X509 CRLs");
+  for (const list of lists) {
+    try {
+      createSecureContext({ crl: list });
+    } catch {
+      throw new Error("a Postgres URL's sslcrl holds a revocation list that cannot be read");
+    }
+  }
+  return lists;
+}
+
+/**
+ * The CAs the operating system trusts, and those NODE_EXTRA_CA_CERTS adds,
+ * as PEM. On a runtime that cannot read the system's, Node 20's, which the
+ * published CLI runs on: nothing, so Node's own trusted CAs, as before.
+ */
+function systemRoots(): string[] | undefined {
+  // Looked up, not imported: a runtime without it would refuse to load the module.
+  const read = (tls as { getCACertificates?: typeof tls.getCACertificates }).getCACertificates;
+  if (typeof read !== 'function') return undefined;
+  // A private CA a deployment adds to Node is trusted here too, as it is by Node's own default.
+  return [...read('system'), ...read('extra')];
 }
 
 /** `name` as a Postgres identifier, quoted, as node-postgres's `escapeIdentifier` writes one. */

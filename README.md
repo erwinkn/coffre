@@ -118,9 +118,9 @@ pnpm check:contrast    # every colour pair in the UI meets WCAG AA
 pnpm check:docs        # every path and script the docs name exists
 ```
 
-`scripts/restore-drill.sh` restores a backup end to end on this machine
-([docs/restore.md](docs/restore.md)); not in 0.16.0, whose CLI has no
-`coffre backup` or `coffre restore` yet. [AGENTS.md](AGENTS.md) has the rest:
+`scripts/restore-drill.sh` backs up, checks and restores an instance end to
+end on this machine, with `coffre backup`, `coffre verify backup` and
+`coffre restore` ([docs/restore.md](docs/restore.md)). [AGENTS.md](AGENTS.md) has the rest:
 ports, a second stack beside the first, and how the packages find each
 other's sources.
 
@@ -133,9 +133,9 @@ needs only its address:
 ```sh
 coffre setup                                # a new deployment's logins, migrations and keys; on Workers, Cloudflare and deploys on push (docs/deploy.md)
 pnpm exec coffre migrate --yes              # in a deployment, before its deploy: its pinned version's migrations
-coffre backup                               # the database, with pg_dump, as coffre_backup_login, and a manifest of it (docs/restore.md); not in 0.16 yet
-coffre verify backup coffre-….dump          # restored into an empty scratch database and checked as restore does; not in 0.16 yet
-coffre restore coffre-….dump --keys         # into an empty database, then checked, every value opened; says what is left to do; not in 0.16 yet
+coffre backup                               # the database, with pg_dump, as coffre_backup_login, and a manifest of it (docs/restore.md)
+coffre verify backup coffre-….dump --keys   # restored into an empty scratch database and checked as restore does: with the vault key, as the vault would
+coffre restore coffre-….dump --keys         # into an empty database, then checked; says what is left to do, a new signerName among it
 coffre login https://secrets.acme.example   # a device login: approve it in the browser; pins this directory to it
 coffre whoami                               # who you are, where, and why there
 coffre use                                  # the instances you are signed in to, and the directories pinned to each

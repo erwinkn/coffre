@@ -31,10 +31,17 @@ export async function openConfiguredVault(config: VaultConfig): Promise<{ world:
  * vault, with its storage in memory and nothing pruned: `sign` tells it
  * what the vault committed since, and runs it until nothing waits. Rows a
  * test wrote with `write` are no change it signed, and what it finds of
- * them is left untaken: it signs the entries all the same.
+ * them is left untaken: it signs the entries all the same. `resume`: over
+ * a log another signer began, it goes on from the database's head first,
+ * as a deployment's does under a new `signerName`. `keepUsesDays` and
+ * `now`, to prune by a clock of the test's own.
  */
-export async function signerOf(world: TestVault): Promise<{ sign(full?: boolean): Promise<void> }> {
-  const signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: null });
+export async function signerOf(
+  world: TestVault,
+  { resume = false, keepUsesDays = null, now = world.now }: { resume?: boolean; keepUsesDays?: number | null; now?: () => number } = {},
+): Promise<{ sign(full?: boolean): Promise<void> }> {
+  const signer = await Signer.open({ db: world.db, keys: world.keys, now, store: memoryStore(), keepUsesDays });
+  if (resume && !(await signer.resume())) throw new Error('the database has no head to go on from');
   return {
     /** Sign what waits; `full`, then read the whole log again and do the upkeep, as each minute's run does. */
     async sign(full = false) {

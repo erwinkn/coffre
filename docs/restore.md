@@ -9,11 +9,13 @@ a restore deploys the vault with a new signer, which goes on from the
 restored log's head.
 
 This page says what to keep, how to back up and restore on PlanetScale
-Postgres or plain Postgres, how to check the result, how to go back after
-the upgrade from 0.14, and what the local drill (`scripts/restore-drill.sh`)
-shows. In 0.16.0, `coffre backup`, `coffre restore` and `coffre verify
-backup` refuse: they read 0.14's log and envelopes, and come back in 0.16.x.
-PostgreSQL's own `pg_dump` and `pg_restore` do the work meanwhile.
+Postgres or plain Postgres, how to check a backup and the result, how to go
+back after the upgrade from 0.14, and what the local drill
+(`scripts/restore-drill.sh`) shows. `coffre backup`, `coffre restore` and
+`coffre verify backup` run PostgreSQL's own `pg_dump`, `pg_restore` and
+`psql`, and check what they made; what each check proves is
+[below](#what-a-backup-holds-and-what-the-checks-prove). They run on Linux
+and macOS, and refuse to run on Windows: run them under WSL there.
 
 ## What to keep, and where
 
@@ -176,8 +178,42 @@ restoring; `coffre migrate` reasserts the database privileges afterwards.
 This is what the drill runs.
 
 Use PostgreSQL's `pg_dump` of the server's major version or newer, and
-`pg_restore` of the server's own: a newer one sends settings an older
-server lacks, and the restore stops at once, restoring nothing.
+`pg_restore` and `psql` of the server's own, both from one release: a
+newer `pg_restore` writes settings an older server lacks, and `pg_restore`
+16.10, 17.6 and later write `\restrict`, which an earlier `psql` does not
+know. Either way the restore stops at once, restoring nothing, and says
+which. The tools check the server's certificate against the same CAs as
+coffre's own connections: the URL's `sslrootcert` file, or else the ones
+Node trusts for it, which the CLI hands them in a file of its own. They
+read nothing of the user's `~/.postgresql` or `~/.pgpass`: with
+`sslmode=require` they check nothing, as coffre's own connections do,
+whatever `root.crt` is there, a client certificate is the URL's `sslcert`,
+or none, and a password the URL's. A revocation list is the URL's
+`sslcrl`, a file of PEM CRLs, which coffre's own connections check too and
+the CLI hands the tools as it read it; a list in it that cannot be read is
+refused before anything runs, since libpq would skip it and check nothing;
+`sslcrldir` is refused, since Node cannot read one. A host that begins with `@`, an
+abstract socket to libpq, is refused too.
+
+Two differences between libpq and Node remain, and are accepted rather
+than met with a restriction on URLs that managed Postgres hands out, which
+use `sslmode=require` and, as Scaleway's, an IP address with a CA file:
+
+- Which CAs Node trusts by default, when the URL names no `sslrootcert`:
+  Node 20, which runs no `getCACertificates`, hands libpq its bundled
+  Mozilla roots, even under `--use-openssl-ca`, which has Node itself trust
+  OpenSSL's store instead. Name the CA file in the URL to have both trust
+  exactly it.
+- Under `verify-full`, for a host that is an IP address, libpq takes a
+  certificate whose common name or DNS name is that address, where Node
+  wants it among the certificate's IP addresses. A certificate libpq
+  takes and Node refuses restores, then fails the checks after.
+
+`coffre restore` and `verify backup` restore from a copy of the dump, read
+once, hashed and listed as it is restored, in a directory of the user's
+alone under `TMPDIR`, removed as the command ends: a dump the path names
+anew while it runs, as a nightly job's `latest.dump`, is never restored in
+place of the one checked. That directory needs room for the dump.
 
 ### Backing up
 
@@ -212,26 +248,65 @@ SELECT grantor::regrole FROM pg_auth_members
 REVOKE coffre_backup FROM coffre_backup_login GRANTED BY <grantor>;
 ```
 
-The backup itself, with the login's password in `PGPASSWORD`, never on the
-command line:
+The backup itself, with the login's connection string on stdin, never on
+the command line:
 
 ```sh
-pg_dump --format=custom --enable-row-security -h <host> -U coffre_backup_login -d coffre \
-  -f coffre-$(date -u +%Y%m%dT%H%MZ).dump
+printf '%s' "$BACKUP_URL" | pnpm exec coffre backup
 ```
 
-`pg_dump` reads every table in one snapshot, so the dump is of one moment.
-`--enable-row-security` dumps a table with row-level security as the
-login's policies show it, which for `coffre_backup` is every row; without
-the flag, a login that cannot bypass row-level security stops at such a
-table. The dump holds no key, but plain values are in the clear: keep it
-for its owner alone. A table in the database that coffre's migrations did
-not make, `coffre_backup` cannot read, and the dump stops at it: grant it
-`SELECT`, or move it to another database.
+It writes `coffre-<UTC time>.dump`, PostgreSQL's custom format, and beside
+it `coffre-<UTC time>.manifest.json`: each table's rows, counted and hashed,
+the newest migration and the log's signed head, all read in the snapshot
+`pg_dump` dumps, so the dump and its manifest are of one moment, and the
+dump's SHA-256. Both files are new and readable by you alone: the dump
+holds no key, but plain values are in the clear. A table in the database
+that coffre's migrations did not make, `coffre_backup` cannot read, and the
+backup stops at it: grant it `SELECT`, or move it to another database. A
+table with row-level security, which none of coffre's has, stops it too,
+rather than dump only the rows the login sees.
 
-Check a backup by restoring it, as the drill does: into a scratch database
-and a stack of its own, with the keys, on your own machine, never in the
-job that backs up every night.
+Plain `pg_dump` makes the same dump, without the manifest:
+
+```sh
+PGPASSWORD=… pg_dump --format=custom -h <host> -U coffre_backup_login -d coffre -f coffre-$(date -u +%Y%m%dT%H%MZ).dump
+```
+
+### Checking a backup
+
+`coffre verify backup` restores a dump into an empty scratch database,
+without owners or grants, so it needs none of coffre's roles there, and
+checks it; the copy stays for you to drop:
+
+```sh
+createdb coffre_check
+printf '%s\n%s\n' "$SCRATCH_OWNER_URL" "$VAULT_KEY_ID=$VAULT_KEY" | pnpm exec coffre verify backup coffre-….dump --keys
+```
+
+Without `--keys`, it checks what anyone may: the dump is the one its
+manifest describes, every table has its rows, and the log reaches its head
+(each of its two trees, rebuilt from its entries, ends at the head's root).
+A nightly job can run that much. With `--keys`, the vault's keys on one
+line, each in the role its configuration gives it (`<ID>=<key>` for its
+`kek` and each in `previousKeks`, and `signingKey:<key>` if it has one),
+it checks what a vault deployed with them would:
+the head carries the vault's MAC, and with it every entry of the log; so
+does every sealed row, and every entry waiting to be signed; and every
+version of every value opens. Run that on your own machine, never in the
+job that backs up: it holds the vault key.
+
+Under a wrong vault key, it fails the head ("its MAC is not the vault's
+under any key given: a vault deployed with them takes nothing from this
+database, and answers every call 503 adopting") and the values. A key
+under another's ID fails the values, as a vault configured so would. So a
+backup checked with the escrowed keys, as the configuration names them,
+is one a restore with them will serve. Before the vault has adopted the
+database, there is no head to check: its values in 0.14's envelope are
+opened as the adoption opens them, which it must to adopt.
+
+`--no-manifest` checks a dump `coffre backup` did not take, a `pg_dump` of
+your own: what the database proves of itself, not that it is the one
+taken, so the dump's hash and the rows' counts are not checked.
 
 ### Restoring
 
@@ -256,14 +331,26 @@ job that backs up every night.
 
    ```sh
    createdb --owner=coffre_owner coffre_restored
-   pg_restore --no-owner --exit-on-error --single-transaction -U coffre_owner -d coffre_restored coffre-….dump
+   printf '%s\n%s\n' "$OWNER_URL_OF_COFFRE_RESTORED" "$VAULT_KEY_ID=$VAULT_KEY" | pnpm exec coffre restore coffre-….dump --keys
    ```
 
+   It checks the restored database as `verify backup` does, and lists what
+   is left to do, with a new `signerName` to give the vault. By hand, the
+   restore is `pg_restore --no-owner --exit-on-error --single-transaction
+   -U coffre_owner -d coffre_restored coffre-….dump`, which commits only
+   once the whole dump is restored. `coffre restore` runs the same through
+   `psql`, in one transaction on the connection that found the database
+   empty, and writes `COMMIT` only once `pg_restore` has written the whole
+   dump: stopped before, by a failure or a signal, it leaves the database
+   empty. A signal stops the tools whole, each with whatever it started, a
+   wrapper's child too; and a `coffre backup` stopped by one leaves neither
+   its dump nor its manifest, so it can run again under the same name.
+
    Every object belongs to the login that restores, the one the deployment
-   migrates as, whoever owned it before; the grants and row policies come
-   back as they were. The database's default privileges name the role that
-   owned it (`ALTER DEFAULT PRIVILEGES FOR ROLE coffre_owner`), so restore
-   as that role, or as a member of it, on a server that has it.
+   migrates as, whoever owned it before; the grants come back as they were.
+   The database's default privileges name the role that owned it (`ALTER
+   DEFAULT PRIVILEGES FOR ROLE coffre_owner`), so restore as that role, or
+   as a member of it, on a server that has it.
 4. In the deployment's directory, run `coffre migrate` with the owner's
    URL for the restored database, or `coffre setup --reset-passwords` if
    the runtime logins' passwords changed:
@@ -309,6 +396,118 @@ The signer holds the restored log to its head, and the head to the vault's
 keys. It cannot show what was written after the backup: a complete older
 database, put back, is taken as well as a recent one.
 
+## What a backup holds, and what the checks prove
+
+`coffre backup` opens one read-only, repeatable-read transaction, exports
+its snapshot, and runs `pg_dump` in it, as the backup login. In the same
+snapshot it reads what the manifest says, so the dump and the manifest
+describe one moment. The manifest, `coffre.backup.v2`, holds:
+
+| Field | What it holds |
+|---|---|
+| `tables` | every table in `public` and `drizzle`: its rows, counted, and a digest of them in any order (the sum of the first 64 bits of each row's SHA-256) |
+| `migrations` | how many ran, and the newest's hash |
+| `log` | the `log_head` row whole: its size, both trees' sizes and roots, `agingFrom`, `signedAt` and its MAC; null before the vault has signed its first entry |
+| `dump` | its file name, size and SHA-256 |
+| `coffre`, `takenAt`, `database`, `login` | which CLI took it, when, from where, as whom (no password) |
+
+A manifest of 0.14's, `coffre.backup.v1`, is refused, naming the release
+that reads it, `@coffre/cli@0.14.7`; one of a schema newer than this CLI knows
+is refused too, naming the CLI that took it.
+
+`coffre verify backup` and `coffre restore` run the same checks. Before the
+restore:
+
+1. **dump**: its size and SHA-256 are the manifest's (on the private copy
+   the CLI restores from).
+
+After it, without a key:
+
+2. **rows**: every table has the rows backed up, counted and digested.
+3. **migrations**: the ledger is the one backed up, and every row of it is
+   the migration this CLI ships at its place, made when it was and of its
+   text: an empty ledger, or 0.14's, fails. At this CLI's newest migration,
+   every table its schema has is there, with every column, constraint and
+   index, by name and of its kind: an index named as `log_head`'s primary
+   key is no key the signer's upsert can name, and a unique constraint
+   named as an index is no index a migration can drop. pg_dump writes keys,
+   constraints and indexes after the data, so a dump cut short there
+   restores tables the vault cannot write.
+4. **log**: the head is the manifest's, and the log reaches it. Each of the
+   two trees, rebuilt from its entries (the kept tree from its first, the
+   aging tree from its first use kept, on the tiles pruning left above it),
+   ends at the head's size and root, and every tile the rebuild makes is
+   stored as made, since the new signer goes on from the last ones. No use
+   is left below the first one kept. The walk reads a batch of entries at a
+   time, so its memory does not grow with the log.
+
+With the vault's keys (`--keys`):
+
+5. **head**: its MAC is the vault's, under one of the keys given. With 4,
+   every entry of the log is one the vault signed.
+6. **sealed rows**: every row that turns into access carries the vault's
+   MAC.
+7. **waiting entries**: each in `log_pending` carries the vault's MAC, so
+   the new signer signs them rather than refusing them as forged.
+8. **values**: every version of every value opens, each under the vault key
+   its row names, and each plain one reads as its text; every secret's
+   current version is there. An erased version, or one in a key service,
+   is counted, not opened.
+
+The keys are taken as the vault's configuration takes them (`kek` and
+`signingKeys` in `packages/vault/src/config.ts`), each only in the role it
+is given: a vault key typed as the `signingKey`, or two keys under each
+other's IDs, fail as a vault configured so would. The rules are the
+vault's own, not copies: the CLI bundles `@coffre/vault/offline`.
+
+A database backed up after the upgrade from 0.14 and before the vault's
+first deploy has no head and nothing sealed. It passes as one awaiting
+adoption only if it holds nothing the adoption writes (no role, no policy,
+no sealed row): one that does was adopted and lost its log, and fails 4.
+Awaiting adoption, 5 and 6 are skipped; 8 opens each value in 0.14's
+envelope as the adoption opens it, and **0.14's policy** holds 0.14's
+newest `policy.change` and `settings.change` to its vault's MAC under the
+signing keys given, as the adoption does. The output then says what was
+proven: the values and the policy, not a head. One whose first entry
+waiting is the adoption's own, `vault.adopt`, was adopted: 6 and 7 are
+checked.
+
+What the checks do not prove:
+
+- That the backup is the newest state: a complete older database, put
+  back, proves itself as well.
+- The rows of tables under no MAC beyond the manifest's digest:
+  `secret_versions` (bound by their encryption instead), `exposures`,
+  `log_index`, sessions' last use. Someone who could write the source
+  database could have changed them before the backup, as they could have
+  changed them live.
+- That the signer's own storage agreed with the rows when the backup ran:
+  no backup holds it, and the new signer takes the rows as they stand.
+- Values in a key service: they open only in the vault.
+
+What 0.14's versions checked that these do not: the app key, which signs
+nothing that lasts in 0.16, so it is not asked for; the chain walk, which
+the trees and the head's one MAC replace; and row-level security, which no
+0.16 table has: `pg_dump` runs without `--enable-row-security`, and stops
+at a table that has some rather than dump what the login sees.
+
+## What the checks assume
+
+Each command connects to the server its URL names more than once, in
+turn: `backup` with the session that exports its snapshot and reads the
+manifest's facts, then `pg_dump`; `restore` and `verify backup` with
+`psql`, which checks the database is empty and restores in one
+transaction, then with the session that checks what was restored. They
+assume every connection of one command reaches the same server, as a
+direct URL to one Postgres does. Infrastructure that splits one command's
+connections across servers, a pooler or a proxy that balances them, a
+failover between two, a name that resolves elsewhere the second time, is
+out of scope: `pg_dump` could import another server's snapshot of the same
+name, or the checks read another database than the one restored. With a
+manifest, every table's rows, counted and hashed, tell a database other
+than the one backed up; with `--no-manifest`, nothing does. Give the
+commands the server's own direct address, never a pooler's.
+
 ## If the vault key is wrong
 
 With a local vault key, the vault's own keys come from it
@@ -321,6 +520,9 @@ signs in, and nothing is read or written.
 With a key service and a `signingKey`, the signing key is what the head is
 held to. The right `signingKey` beside another KMS key serves, and each
 value whose data key that KMS key did not wrap is refused, `unreadable`.
+
+`coffre verify backup --keys` tells it before any deploy: under a wrong
+local vault key, its head check fails.
 
 Either way, deploy the escrowed keys, `coffre verify keys` first if the old
 instance still answers, under the same `signerName`: the signer that
@@ -365,7 +567,7 @@ when you must keep them.
 The upgrade takes coffre offline
 and backs up the 0.14 database before it migrates. That backup is the way
 back, and 0.14.7's own CLI takes it, checks it and restores it: 0.16's
-CLI cannot.
+CLI reads 0.16's tables, and refuses 0.14's manifest, `coffre.backup.v1`.
 
 ### Before the upgrade backup
 
@@ -443,20 +645,26 @@ Cloudflare account, before the upgrade.
 
 ## The local drill
 
-`scripts/restore-drill.sh` runs the plain-Postgres restore end to end on
-this machine, against the compose Postgres and its own `pg_dump` and
-`pg_restore`, after `pnpm build`:
+`scripts/restore-drill.sh` runs the plain-Postgres backup, check and
+restore end to end on this machine, against the compose Postgres, with the
+CLI of this checkout and the compose server's own `pg_dump`, `pg_restore`
+and `psql`, after `pnpm build`, over four databases of its own, which it
+creates and alone drops, named by a random suffix:
 
 1. It builds the Workers example (as `coffre init` writes it) and starts it
-   under `wrangler dev`, over a new database, `coffre_drill`, with the dev IdP for
+   under `wrangler dev`, over a new database, `coffre_drill_<random>`, with the dev IdP for
    sign-in and `.env.dev`'s keys. It seeds it, writes a canary, grants a
    member access, removes another whose browser session it keeps, and issues
    a service token.
-2. It backs the database up with `pg_dump`, as `coffre_backup_login`,
+2. It backs the database up with `coffre backup`, as `coffre_backup_login`,
    which migrate granted `coffre_backup` (`--backup-login`).
-3. It restores into `coffre_drill_restored` with `pg_restore`, runs migrate
-   to reassert database privileges, and checks the app login's privileges.
-4. It starts the example over the restored database with the same keys and
+3. It checks the backup with `coffre verify backup --keys` and the vault
+   key, into `coffre_drill_<random>_check`: every check passes. Then with a random
+   vault key, into `coffre_drill_<random>_wrong`: the head and the values fail.
+4. It restores into `coffre_drill_<random>_restored` with `coffre restore --keys`,
+   runs migrate to reassert database privileges, and checks the app login's
+   privileges.
+5. It starts the example over the restored database with the same keys and
    a signer whose storage is new, as a new `signerName` gives, and checks:
    - members, owners, grants and the removed are exactly as backed up;
    - the canary reveals;
@@ -465,11 +673,12 @@ this machine, against the compose Postgres and its own `pg_dump` and
    - the signer said it went on from the backup's head, its first check a
      minute on reports nothing, and the log has no hole: one entry per
      number, all of them counted by the head.
-5. It restarts the example with a random vault key under the same id, and
+6. It restarts the example with a random vault key under the same id, and
    checks that its Owner cannot sign in, and that reading the canary and a
    new write, with the restored token, both answer 503.
 
-It drops its databases and stops what it started, however it ends. It
+It drops its databases and stops what it started, the tools' containers
+included, each named for the run, however it ends. It
 does not drill a PlanetScale branch: there, the steps that differ are the
 restore itself and the login names, and a physical restore brings back the
 roles and database privileges. Nor does it drill the way back from the

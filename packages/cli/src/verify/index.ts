@@ -17,8 +17,8 @@ export type Check = (typeof CHECKS)[number][0];
 export const VERIFY_USAGE = `usage: coffre verify instance | keys | backup <dump>
 
 ${CHECKS.map(([name, what]) => `  ${name.padEnd(10)}${what}`).join('\n')}
-  backup    a dump coffre backup made, restored into an empty database;
-            not in 0.16 yet
+  backup    a dump coffre backup made, restored into an empty database
+            and checked
 
 The whole audit log is no check of coffre verify in 0.16.0: the vault signs
 it and checks it every minute, and the audit page proves each entry it shows.

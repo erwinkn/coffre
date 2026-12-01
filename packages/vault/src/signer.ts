@@ -99,7 +99,8 @@ export const ADOPTION = 'vault.adopt' satisfies LogAction;
 export const MIRRORED = (Object.values(schema) as unknown[]).filter((table): table is Sealed => is(table, PgTable) && 'mac' in table && table !== schema.logPending && table !== schema.logHead && table !== schema.auditArchive);
 
 /** An entry's hash as the database works it out: RFC 9162's leaf hash of its body. */
-const leafOf = (body: string) => sql.raw(`sha256('\\x00'::bytea || convert_to(${body}, 'UTF8'))`);
+export const leafSql = (body: string) => `sha256('\\x00'::bytea || convert_to(${body}, 'UTF8'))`;
+const leafOf = (body: string) => sql.raw(leafSql(body));
 
 // By id, which for changes is the order they committed in: each takes its id under the change lock, held until its
 // commit shows (`commit` in change.ts), and the sequence hands ids out one at a time. Uses commit in any order, and write no row.
@@ -119,8 +120,9 @@ const ENDS = sql`SELECT 'end', encode(${leafOf('last.body')}, 'hex'), to_jsonb(c
 // The head as the database holds it, every column (`headRow`): no entry writes it, so the mirror has no row for it.
 // A date with no number, `infinity`, reads as null: not the one signed, like any other, and never a read that fails.
 /** What the head's MAC covers (`headText`), as the database holds it. */
-export const HEAD_SIGNED = sql`jsonb_build_array(size, kept_size, encode(kept_root, 'hex'), aging_size, encode(aging_root, 'hex'), aging_from,
+export const HEAD_SIGNED_SQL = `jsonb_build_array(size, kept_size, encode(kept_root, 'hex'), aging_size, encode(aging_root, 'hex'), aging_from,
   CASE WHEN isfinite(signed_at) THEN round(extract(epoch FROM signed_at) * 1000)::bigint END)`;
+export const HEAD_SIGNED = sql.raw(HEAD_SIGNED_SQL);
 const HEAD = sql`SELECT 'head', NULL, ${HEAD_SIGNED}, NULL, NULL, mac FROM log_head`;
 /** What a finding names when the head is not the one last signed, as it names a row. */
 export const HEAD_ROW = JSON.stringify(['log_head']);

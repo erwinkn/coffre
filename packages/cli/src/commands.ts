@@ -64,12 +64,12 @@ export const SECTIONS = [
       {
         command: 'backup',
         usage: ['backup [<file>]'],
-        about: ['the database, with pg_dump, as the backup login, and a', 'manifest of what it holds beside it;', 'not in 0.16 yet'],
+        about: ['the database, with pg_dump, as the backup login, and a', 'manifest of what it holds beside it'],
       },
       {
         command: 'restore',
-        usage: ['restore <dump> [--keys]'],
-        about: ['into an empty database, then checked against its', 'manifest; with --keys, every value opened too;', 'not in 0.16 yet'],
+        usage: ['restore <dump> [--keys] [--no-manifest]'],
+        about: ['into an empty database, then checked against its', 'manifest and its log; with --keys, as the vault would'],
       },
     ],
   },
@@ -436,8 +436,8 @@ export const SECTIONS = [
       { command: 'verify log', usage: ['verify log'], about: ['not in 0.16.0: the vault checks the audit log itself, and the', 'audit page proves each entry it shows'] },
       {
         command: 'verify backup',
-        usage: ['verify backup <dump> [--keys]'],
-        about: ['a backup, restored into an empty scratch database and', 'checked as restore does; needs no coffre role;', 'not in 0.16 yet'],
+        usage: ['verify backup <dump> [--keys] [--no-manifest]'],
+        about: ['a backup, restored into an empty scratch database and', 'checked as restore does; needs no coffre role'],
       },
     ],
   },

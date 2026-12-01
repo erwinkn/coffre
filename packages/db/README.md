@@ -12,7 +12,8 @@ grant each its own rights; only the owner runs migrations. The owner needs
 Superuser is not required.
 
 Node connections accept `sslrootcert=system` with `sslmode=verify-full`
-and use Node's default trusted CAs. They check both the certificate chain
+and use the operating system's trusted CAs, as libpq does, with those
+`NODE_EXTRA_CA_CERTS` adds (Node 22.15 and later). They check both the certificate chain
 and the database hostname.
 
 Part of [coffre](https://github.com/erwinkn/coffre), a secrets manager you

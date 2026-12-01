@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createServer, isIP } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ConnectionOptions } from 'node:tls';
+import { type ConnectionOptions, getCACertificates } from 'node:tls';
 import { sql } from 'drizzle-orm';
 
 import { checkDatabaseUrl, openDatabase, postgresClient, postgresOptions } from '../src/connect.ts';
@@ -131,9 +132,37 @@ test('connection URLs map to TLS as node-postgres reads them', () => {
     const { ssl: files } = postgresOptions(`postgresql://u:p@db.example.com/coffre?sslmode=verify-full&sslrootcert=${ca}&sslcert=${join(dir, 'cert.pem')}&sslkey=${join(dir, 'key.pem')}`) as { ssl: ConnectionOptions };
     assert.deepEqual([files.ca, files.cert, files.key], ['the CA', 'the cert', 'the key']);
     const { ssl: system } = postgresOptions('postgresql://u:p@db.example.com/coffre?sslrootcert=system') as { ssl: ConnectionOptions };
-    assert.equal(system.ca, undefined, "Node's trusted roots");
+    assert.deepEqual(system.ca, [...getCACertificates('system'), ...getCACertificates('extra')], "the system's trusted CAs, as libpq's, and Node's extra ones");
+    // A revocation list, which libpq checks the chain against, Node checks too, each list of the file.
+    const crlUrl = `postgresql://u:p@db.example.com/coffre?sslmode=verify-full&sslcrl=${join(dir, 'crl.pem')}`;
+    writeFileSync(join(dir, 'crl.pem'), `${CRL}\n${CRL}\n`);
+    assert.deepEqual((postgresOptions(crlUrl) as { ssl: ConnectionOptions }).ssl.crl, [CRL, CRL]);
+    // One libpq would skip, checking nothing against it, is refused at once, before any connection opens.
+    writeFileSync(join(dir, 'crl.pem'), 'the CRL');
+    assert.throws(() => postgresOptions(crlUrl), /sslcrl holds no revocation list/);
+    writeFileSync(join(dir, 'crl.pem'), `${CRL}\n${CRL.replace('MIGv', 'MIGw')}\n`);
+    assert.throws(() => postgresOptions(crlUrl), /sslcrl holds a revocation list that cannot be read/);
+    // A directory of them, libpq's alone, is refused, TLS asked for or not.
+    for (const query of ['sslmode=verify-full&sslcrldir=/etc/crls', 'sslcrldir=/etc/crls']) {
+      assert.throws(() => postgresOptions(`postgresql://u:p@db.example.com/coffre?${query}`), /sslcrldir is not supported/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("on Node 20, which cannot read the system's CAs, sslrootcert=system trusts Node's own, as it did", () => {
+  const nodeTls = createRequire(import.meta.url)('node:tls') as { getCACertificates?: unknown };
+  const read = nodeTls.getCACertificates;
+  nodeTls.getCACertificates = undefined;
+  syncBuiltinESMExports();
+  try {
+    const { ssl } = postgresOptions('postgresql://u:p@db.example.com/coffre?sslrootcert=system') as { ssl: ConnectionOptions };
+    assert.equal(ssl.ca, undefined);
+    assert.equal(ssl.rejectUnauthorized, true);
+  } finally {
+    nodeTls.getCACertificates = read;
+    syncBuiltinESMExports();
   }
 });
 
@@ -182,3 +211,13 @@ test("a URL's other parts are read as node-postgres reads them, and no query par
     assert.throws(() => postgresOptions(url), (error: Error) => error.message === 'invalid Postgres URL');
   }
 });
+
+/** A revocation list of a test CA's, PEM, which revokes nothing. */
+const CRL = [
+  '-----BEGIN X509 CRL-----',
+  'MIGvMFcCAQEwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLY3JsLXRlc3QtY2EXDTI2',
+  'MTIwMTExNDYwOVoYDzIxMjYxMTA3MTE0NjA5WqAOMAwwCgYDVR0UBAMCAQEwCgYI',
+  'KoZIzj0EAwIDSAAwRQIhALNhJu6PJ9qGTzdUlfxfAudhJXZUy5+CGuYXBQthzUyk',
+  'AiAH4XiRermBhEeQpqbxxvIxXXCpajIJ025tMSBjkxLqxQ==',
+  '-----END X509 CRL-----',
+].join('\n');
