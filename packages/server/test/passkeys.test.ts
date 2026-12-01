@@ -179,8 +179,12 @@ test('older vault callers can still read /me and a missing passkey operation ans
   const path = '/passkeys/' + randomUUID();
   const rename = () => api('PATCH', path, session, { name: 'Laptop' });
   assert.equal((await api('POST', '/auth/challenge', session, { act: 'add' })).status, 404);
-  t.mock.method(app.vault, 'change', () => { throw new TypeError('a change names an operation the contract has'); });
-  const missing = await rename();
-  assert.equal(missing.status, 404);
-  assert.equal((await missing.json()).reason, 'passkeys_unsupported');
+  const unknownOp = 'a change names an operation the contract has';
+  for (const error of [new TypeError(unknownOp), new Error('vault change: ' + unknownOp)]) {
+    const change = t.mock.method(app.vault, 'change', () => { throw error; });
+    const missing = await rename();
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).reason, 'passkeys_unsupported');
+    change.mock.restore();
+  }
 });
