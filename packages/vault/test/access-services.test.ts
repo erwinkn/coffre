@@ -67,7 +67,7 @@ const shown = (label: string): Presented => ({ token: tokenOf(label).toString('h
 const asked = <O extends Change['op']>(label: string, change: Extract<Change, { op: O }>) => vault.change<O>({ ...shown(label), ...change } as never);
 const put = (label: string, who: string, role: string | null = null) => asked(label, { op: 'member.put', principal: who, role, scope: null } as never);
 const remove = (label: string, who: string) => asked(label, { op: 'member.remove', principal: who } as never);
-const granting = (label: string, who: string, places: Place[], admit?: boolean) =>
+const granting = (label: string, who: string, places: Place[], admit?: boolean | 'create') =>
   ({ ...shown(label), op: 'access.grant', principal: who, changes: places.map((place) => ({ environment: null, expiresAt: null, ...place })), ...(admit === undefined ? {} : { admit }) }) as never;
 const set = (label: string, who: string, ...places: Place[]) => vault.change<'access.grant'>(granting(label, who, places));
 const admit = (label: string, who: string, ...places: Place[]) => vault.change<'access.grant'>(granting(label, who, places, true));
@@ -90,6 +90,20 @@ async function nothingWritten(run: () => Promise<void>) {
   await run();
   assert.deepEqual([await kept(), await allGrants(), JSON.stringify(await members())], before);
 }
+
+test('two create-only admissions leave only the winning grants and its entry', async () => {
+  const who = 'token:racing';
+  const create = (role: string) => vault.change<'access.grant'>(granting('ada-cli', who, [onDev(role)], 'create'));
+  const allEntries = () => rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM log_pending`);
+  const [before] = await allEntries();
+  const roles = ['developer', 'viewer'];
+  const results = await Promise.all(roles.map(create));
+  const winner = results.findIndex((result) => 'answer' in result);
+  assert.notEqual(winner, -1);
+  assert.deepEqual(results[1 - winner], { refused: 'exists' });
+  assert.deepEqual((await held(who)).map((grant) => grant.role), [roles[winner]]);
+  assert.deepEqual(await allEntries(), [{ n: before!.n + 1 }]);
+});
 
 test('a person who does not run the instance sets up a service account where they could give it something, as member, and it is theirs to give', async () => {
   const fresh = 'token:fresh';

@@ -1,3 +1,4 @@
+import type { Place } from '@coffre/core/access';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql, type SQL } from 'drizzle-orm';
@@ -29,6 +30,8 @@ export type MemberRow = {
   statusChangedAt: string;
   statusChangedBy: string;
   grants: GrantRow[];
+  /** A grant path resolved in the same snapshot as the grants, or null when no project matches. */
+  queriedPlace: Place | null;
   /** A removed member's keys to rotate, counted when the read asked (`removed`); null for anyone active. */
   toRotate: number | null;
   /**
@@ -54,6 +57,7 @@ export type GrantRow = {
 export type Definition = { name: string; permissions: string[]; protected: string[] };
 
 type Raw = {
+  queried_place: Place | null;
   id: string;
   status: 'active' | 'removed';
   role: string;
@@ -103,7 +107,7 @@ const iso = (value: Date | string): string => new Date(value).toISOString();
  */
 export async function members(
   db: Queryable,
-  query: { member?: string; within: readonly string[] | null; project?: string; listed: 'all' | 'held'; roles?: boolean; removed: boolean; scopes: boolean; reaching?: { instance: boolean; role: string }; most?: number; accounts?: { actor: string }; now: Date },
+  query: { path?: { project: string; environment?: string }; member?: string; within: readonly string[] | null; project?: string; listed: 'all' | 'held'; roles?: boolean; removed: boolean; scopes: boolean; reaching?: { instance: boolean; role: string }; most?: number; accounts?: { actor: string }; now: Date },
 ): Promise<MemberRow[]> {
   const now = sql`${query.now.toISOString()}::timestamptz`;
   const reaching = query.reaching === undefined ? sql`true` : query.reaching.instance ? sql`m.role = ${query.reaching.role}`
@@ -119,13 +123,20 @@ export async function members(
   const listed = query.listed === 'all' ? sql`true` : query.roles === true ? sql`(held.grants IS NOT NULL OR m.role <> 'member'${admitted})` : sql`(held.grants IS NOT NULL${admitted})`;
   const account = query.accounts === undefined ? sql`NULL` : sql`CASE WHEN m.id LIKE 'token:%' AND m.status = 'active' THEN ${liveGrants(query.now)} END`;
   const setting = query.accounts === undefined ? sql`NULL` : sql`(SELECT service_accounts FROM policy WHERE only_row)`;
+  // A grant names a shared environment. When it is gone, check the project.
+  const path = query.path;
+  const queried = path === undefined ? sql`NULL` : sql`(
+    SELECT CASE WHEN e.id IS NULL THEN json_build_object('projectId', p.id)
+      ELSE json_build_object('projectId', p.id, 'environmentId', e.id, 'environmentSlug', e.slug) END
+    FROM projects p LEFT JOIN environments e ON e.project_id = p.id AND e.owner IS NULL AND e.slug = ${path.environment ?? null}
+    WHERE p.slug = ${path.project})`;
   const rows = await rowsOf<Raw>(
     db,
     sql`
       SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by,
         cardinality(ir.permissions) > 0 AS role_holds, ir.name AS role_name, ir.permissions AS role_permissions, ir.protected AS role_protected, scoped.slugs AS scope_slugs, held.grants,
         ${query.removed ? sql`CASE WHEN m.status = 'removed' THEN coalesce(rotating.keys, 0) END` : sql`NULL`} AS to_rotate,
-        ${account} AS account, ${setting} AS setting
+        ${account} AS account, ${setting} AS setting, ${queried} AS queried_place
       FROM principals m
       LEFT JOIN roles ir ON ir.instance AND ir.id = m.role
       LEFT JOIN LATERAL (
@@ -163,6 +174,7 @@ export async function members(
     status: row.status,
     role: row.role,
     scope: row.scope,
+    queriedPlace: row.queried_place,
     roleHolds: row.role_holds === true,
     roleDefinition: row.role_name === null ? null : { name: row.role_name, permissions: row.role_permissions ?? [], protected: row.role_protected ?? [] },
     scopeSlugs: row.scope_slugs ?? {},
@@ -285,7 +297,7 @@ export function seenBy(who: SQL): SQL {
 export type SeenKey = { project: string; environment: string; key: string; version: number; wrote: boolean; rotate: boolean; at: string | null };
 
 /** One member's report, as its one statement reads it. */
-export type ReportRow = Omit<MemberRow, 'grants' | 'roleHolds' | 'roleDefinition' | 'toRotate' | 'account' | 'setting'> & {
+export type ReportRow = Omit<MemberRow, 'grants' | 'queriedPlace' | 'roleHolds' | 'roleDefinition' | 'toRotate' | 'account' | 'setting'> & {
   /** What still lets them in, at their generation: live grants, sign-in accounts, and credentials by kind. */
   live: { grants: number; sessions: number; tokens: number; identities: number; apps: number };
   keys: SeenKey[];

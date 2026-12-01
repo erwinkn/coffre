@@ -31,8 +31,8 @@ type Client struct {
 	http      *http.Client
 	signer    Signer
 	userAgent string
-	listed    listings
-	projects  projects
+	listed    cache[map[string]Listed]
+	projects  cache[map[string]Project]
 	// Sleep waits between attempts; tests replace it.
 	Sleep func(context.Context, time.Duration) error
 }

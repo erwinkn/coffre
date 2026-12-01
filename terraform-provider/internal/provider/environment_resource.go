@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,10 +15,6 @@ import (
 
 	"github.com/erwinkn/coffre/terraform-provider/internal/coffre"
 )
-
-// listedKey is the private state's key for what the last refresh read of an environment beyond its
-// attributes: whether this caller may take its protection off, `{"unprotectable": true}`.
-const listedKey = "listed"
 
 type environmentResource struct {
 	data *configured
@@ -78,10 +73,6 @@ func (r *environmentResource) Configure(_ context.Context, req resource.Configur
 	}
 }
 
-type environmentListed struct {
-	Unprotectable bool `json:"unprotectable,omitempty"`
-}
-
 // fixed says why each attribute an environment keeps once made cannot change.
 var fixed = map[string]string{
 	"project": "An environment stays in its project: make one in the other project, and remove this one from the configuration.",
@@ -133,20 +124,9 @@ func (r *environmentResource) ModifyPlan(ctx context.Context, req resource.Modif
 		// Left out: as coffre has it.
 		plan.Protected = state.Protected
 	}
-	if state.Protected.ValueBool() && !plan.Protected.IsUnknown() && !plan.Protected.ValueBool() {
-		raw, diags := req.Private.GetKey(ctx, listedKey)
-		resp.Diagnostics.Append(diags...)
-		var listed environmentListed
-		_ = json.Unmarshal(raw, &listed)
-		switch {
-		case r.data != nil && r.data.by != "session":
-			resp.Diagnostics.AddAttributeError(path.Root("protected"), state.at()+" stays protected",
-				"Only an Owner of the project, signed in as themselves, takes an environment's protection off, and this provider signs in as "+r.data.signedIn()+". Take it off in coffre, or set protected = true.")
-		case r.data != nil && len(raw) > 0 && !listed.Unprotectable:
-			// Only once a refresh saw coffre say so: with none (-refresh=false after a create), coffre decides at apply.
-			resp.Diagnostics.AddAttributeError(path.Root("protected"), state.at()+" stays protected",
-				"Only an Owner of the project takes an environment's protection off, and "+r.data.whom()+" is none there. Ask one, or set protected = true.")
-		}
+	if state.Protected.ValueBool() && !plan.Protected.IsUnknown() && !plan.Protected.ValueBool() && r.data != nil && r.data.by != "session" {
+		resp.Diagnostics.AddAttributeError(path.Root("protected"), state.at()+" stays protected",
+			"Only an Owner of the project, signed in as themselves, takes an environment's protection off, and this provider signs in as "+r.data.signedIn()+". Take it off in coffre, or set protected = true.")
 	}
 }
 
@@ -242,8 +222,8 @@ func (r *environmentResource) Read(ctx context.Context, req resource.ReadRequest
 	state.ID = types.StringValue(state.at())
 	state.Parent = types.StringPointerValue(listed.Parent)
 	state.Protected = types.BoolValue(listed.Protected)
-	raw, _ := json.Marshal(environmentListed{Unprotectable: listed.Unprotectable})
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, listedKey, raw)...)
+	// Discard caller permissions saved by older provider versions.
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, "listed", nil)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 

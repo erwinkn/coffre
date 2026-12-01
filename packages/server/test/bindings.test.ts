@@ -356,7 +356,7 @@ test('removing a binding is one change; one not live is not found, and whoever d
   assert.deepEqual(refused((await remove('bo-cli'))[0]), [403, 'vault_refused', 'no_access']);
   assert.deepEqual((await remove('ada-cli'))[0], [200, { unbound: true }]);
   assert.deepEqual(refused((await remove('ada-cli'))[0]), [404, 'not_found', 'unknown_binding']);
-  assert.deepEqual((await list('ada-cli'))[0][1], { bindings: [] });
+  assert.deepEqual((await list('ada-cli'))[0][1], { bindings: [], useOnly: false });
 });
 
 test('a service named as the vault takes none, or a binding by an id in capitals: the first a 400 with nothing asked, the second the same binding', async () => {
@@ -397,6 +397,18 @@ test('an instance that lets no binding list reads refuses one that does: 400, it
     const answer = (await got.json()) as Body;
     assert.deepEqual([got.status, answer.error, answer.reason], [400, 'bad_request', 'no_reads']);
     assert.match(String(answer.message), /its services read plain values only/);
+  } finally {
+    await strict.close();
+  }
+});
+
+test('a use-only deployment identifies its implicit workload policies on the binding list', async () => {
+  const auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })], workloads: { limits: processLimits(), useOnly: true } });
+  const strict = await openApp({ auth, transport, workloads: { useOnly: true } });
+  try {
+    const response = await strict.request(`/api/members/${ci}/bindings`, { headers: { authorization: 'Bearer ada-cli' } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json() as Body).useOnly, true);
   } finally {
     await strict.close();
   }

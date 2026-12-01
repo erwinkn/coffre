@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -16,8 +18,8 @@ import (
 // A role's id, as coffre names one (@coffre/core's ROLE_ID).
 var rolePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
-// A service account's name: no space, no control character, and no `:` to start (@coffre/core's SERVICE_MEMBER).
-var serviceName = regexp.MustCompile(`^[^\s:\x00-\x1f\x7f][^\s\x00-\x1f\x7f]{0,249}$`)
+// The name after a member ID's prefix: no space, no control character, and no `:` to start (@coffre/core's SERVICE_MEMBER).
+var memberName = regexp.MustCompile(`^[^\s\v\p{Z}\x{FEFF}:\x00-\x1f\x7f][^\s\v\p{Z}\x{FEFF}\x00-\x1f\x7f]*$`)
 
 // configuredOf is the provider's data a resource is handed, or nil before the provider is configured.
 func configuredOf(req resource.ConfigureRequest) *configured {
@@ -59,9 +61,15 @@ func validPlace(at string) bool {
 }
 
 // member holds a member to `user:<email>`, in lowercase as coffre keeps it, or `token:<name>`.
-type member struct{ servicesOnly bool }
+type member struct {
+	servicesOnly bool
+	bareName     bool
+}
 
 func (m member) Description(context.Context) string {
+	if m.bareName {
+		return "a service account name"
+	}
 	if m.servicesOnly {
 		return "a service account: token:<name>"
 	}
@@ -72,14 +80,21 @@ func (m member) ValidateString(_ context.Context, req validator.StringRequest, r
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
-	if why := memberProblem(req.ConfigValue.ValueString(), m.servicesOnly); why != "" {
+	named := req.ConfigValue.ValueString()
+	if m.bareName {
+		named = "token:" + named
+	}
+	if why := memberProblem(named, m.servicesOnly); why != "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Not a member", why)
 	}
 }
 
 func memberProblem(named string, servicesOnly bool) string {
+	if !utf8.ValidString(named) || len(utf16.Encode([]rune(named))) > 256 {
+		return "A member ID must fit in 256 UTF-16 code units."
+	}
 	if name, ok := strings.CutPrefix(named, "token:"); ok {
-		if !serviceName.MatchString(name) {
+		if !memberName.MatchString(name) {
 			return fmt.Sprintf("%q is not a service account's name: token:<name>, with no space in it.", named)
 		}
 		return ""
@@ -88,7 +103,7 @@ func memberProblem(named string, servicesOnly bool) string {
 		return fmt.Sprintf("%q is not a service account: name it token:<name>.", named)
 	}
 	email, ok := strings.CutPrefix(named, "user:")
-	if !ok || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\n") || len(named) > 256 {
+	if !ok || !strings.Contains(email, "@") || !memberName.MatchString(email) {
 		return fmt.Sprintf("%q is not a member: user:<email> or token:<name>.", named)
 	}
 	if strings.ToLower(email) != email {

@@ -3,10 +3,12 @@ package acceptance_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -163,6 +165,9 @@ resource "coffre_environment" "late" {
 		w.write(provider, config(false, "coffre_environment.base.slug"))
 		said = w.fails("plan")
 		expect(t, strings.Contains(said, "stays protected") && strings.Contains(said, "Only an Owner of the project"), "unprotected by a service account, the plan says:\n%s", said)
+		// The prior apply saved state as a service. The Owner can plan from that state.
+		w.write(w.as(deployment.Sessions.Owner), config(false, "coffre_environment.base.slug"))
+		w.must("plan", "-refresh=false")
 		w.write(provider, config(true, `"prod"`))
 		said = w.fails("plan")
 		expect(t, strings.Contains(said, "its parent is fixed once made"), "another parent, the plan says:\n%s", said)
@@ -232,6 +237,16 @@ func TestGrant(t *testing.T) {
 		_, back := grants[at]
 		expect(t, !back, "the saved plan gave the grant back: %+v", grants)
 		// Planned again, the revocation shows, and the apply makes the grant again.
+		// Dana manages access only in this environment via her scoped instance role.
+		dana := deployment.Sessions.Dana
+		owner(t, http.MethodPut, "/members/"+url.PathEscape(dana.Member), map[string]any{"role": "admin", "scope": map[string]any{"projects": map[string]any{"only": []string{"cfg"}}, "environments": map[string]any{"only": []string{env}}}})
+		func() {
+			defer owner(t, http.MethodPut, "/members/"+url.PathEscape(dana.Member), map[string]any{"role": "member"})
+			w.write(w.as(dana), grant("eli", env, "contributor"))
+			changes, out := w.planned()
+			expect(t, changes, "externally revoked, Dana's plan says:\n%s", out)
+		}()
+		w.write(w.signedIn(deployment.Grants.Token), grant("eli", env, "contributor"))
 		w.must("apply", "-auto-approve")
 		_, grants = accessOf(t, deployment.Member)
 		expect(t, grants[at].Role == "contributor", "made again, %s holds %+v", deployment.Member, grants)
@@ -441,5 +456,51 @@ resource "coffre_trust" "later" {
 		w.must("destroy", "-auto-approve")
 		status, _ = accessOf(t, service)
 		expect(t, status == "removed", "destroyed, %s is %q", service, status)
+	})
+}
+
+// Import a binding from a use-only listing, then apply both spellings of its default policy.
+// Any attempt to replace the binding reaches a write the server will refuse.
+func TestUseOnlyPolicySpelling(t *testing.T) {
+	var useOnly atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/members/token:job/bindings" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprintf(w, `{"useOnly":%t,"bindings":[{"id":"live","profile":"custom","issuer":"https://issuer.example","scope":{"cfg":"viewer"},"claims":{"sub":"job"},"policy":{}}]}`, useOnly.Load())
+	}))
+	defer server.Close()
+	each(t, func(t *testing.T, w *work, _ string) {
+		useOnly.Store(true)
+		provider := w.asAt(session{Member: "user:test@example.org", Token: "test-session"}, server.URL)
+		config := func(policy string) string {
+			return fmt.Sprintf(`resource "coffre_trust" "job" {
+  service = "token:job"
+  profile = "custom"
+  issuer = "https://issuer.example"
+  claims = { sub = "job" }
+  %s
+}
+`, policy)
+		}
+		w.write(provider, config("policy = {}"))
+		w.must("import", "coffre_trust.job", "token:job/live")
+		for _, step := range []struct {
+			useOnly bool
+			policy  string
+		}{{true, "policy = {}"}, {true, ""}, {false, "policy = {}"}} {
+			useOnly.Store(step.useOnly)
+			policy := step.policy
+			w.write(provider, config(policy))
+			w.must("apply", "-auto-approve")
+			expect(t, w.state("coffre_trust.job")["id"] == "live", "policy %q replaced the binding", policy)
+			changes, out := w.planned()
+			expect(t, !changes, "policy %q still plans changes:\n%s", policy, out)
+		}
+		// With useOnly off, omitting policy really does ask for a bearer binding.
+		w.write(provider, config(""))
+		changes, out := w.planned()
+		expect(t, changes && strings.Contains(out, "known after apply"), "expected a new binding ID:\n%s", out)
 	})
 }

@@ -3,6 +3,10 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,7 +131,7 @@ func TestBindingShapes(t *testing.T) {
 	}
 	// Read back into the model, it is the lifetime configured; at coffre's default, 60, it is left out, as coffre lists it.
 	var read trustModel
-	listedShape(listedCapy).model(&read)
+	listedShape(listedCapy).model(&read, false)
 	if read.Policy == nil || read.Policy.TokenMinutes.ValueInt64() != 120 {
 		t.Errorf("read back %+v", read.Policy)
 	}
@@ -147,7 +151,7 @@ func TestBindingShapes(t *testing.T) {
 		t.Fatal("a bearer binding read as the workload's")
 	}
 	var model trustModel
-	changed.model(&model)
+	changed.model(&model, false)
 	if model.Policy != nil || model.ClaimPrefixes.Elements()["sub"].(types.String).ValueString() != "org/1/project/2/" || model.Label.ValueString() != "capy" {
 		t.Errorf("modelled %+v", model)
 	}
@@ -264,7 +268,7 @@ func TestImportedPolicy(t *testing.T) {
 			policy["keyAudience"] = raw(t, true)
 		}
 		var m trustModel
-		listedShape(coffre.Binding{ID: "b", Profile: profile, Issuer: "https://issuer.acme.example", Claims: map[string]json.RawMessage{"sub": raw(t, "x")}, Policy: policy}).model(&m)
+		listedShape(coffre.Binding{ID: "b", Profile: profile, Issuer: "https://issuer.acme.example", Claims: map[string]json.RawMessage{"sub": raw(t, "x")}, Policy: policy}).model(&m, false)
 		if (m.Policy == nil) != none {
 			t.Errorf("%s with coffre's default policy imports policy %+v", profile, m.Policy)
 		}
@@ -451,5 +455,145 @@ func TestUnsaid(t *testing.T) {
 		if unsaid(b) == "" {
 			t.Errorf("%s is imported", name)
 		}
+	}
+}
+
+func TestMemberLength(t *testing.T) {
+	for name, valid := range map[string]bool{
+		"user:" + strings.Repeat("é", 125) + "\u00a0@example.org": false,
+		"user::name@example.org":                                  false,
+		"user:null\x00@example.org":                               false,
+		"token:" + strings.Repeat("😀", 125):                       true,
+		"token:" + strings.Repeat("😀", 125) + "a":                 false,
+		"user:@" + strings.Repeat("é", 250):                       true,
+		"user:@" + strings.Repeat("é", 251):                       false,
+	} {
+		if (memberProblem(name, false) == "") != valid {
+			t.Errorf("wrong length verdict for %q", name)
+		}
+	}
+}
+
+func TestReadMissingEnvironmentGrant(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/api/members/user:eli@example.org/access" {
+			http.NotFound(w, req)
+			return
+		}
+		fmt.Fprintf(w, `{"status":"active","grants":[],"pathVisible":%t}`, req.URL.Query().Get("path") == "market/dev")
+	}))
+	defer server.Close()
+	r := &grantResource{data: &configured{client: coffre.New(server.URL, coffre.Token("token"), "test")}}
+	var schema resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
+	for _, env := range []string{"dev", "prod"} {
+		state := tfsdk.State{Schema: schema.Schema}
+		m := grantModel{Member: types.StringValue("user:eli@example.org"), Project: types.StringValue("market"), Environment: types.StringValue(env), Role: types.StringValue("viewer")}
+		if d := state.Set(t.Context(), &m); d.HasError() {
+			t.Fatal(d)
+		}
+		resp := resource.ReadResponse{State: state}
+		r.Read(t.Context(), resource.ReadRequest{State: state}, &resp)
+		if resp.Diagnostics.HasError() != (env == "prod") || resp.State.Raw.IsNull() != (env == "dev") {
+			t.Fatalf("%s: %v, %v", env, resp.Diagnostics, resp.State.Raw)
+		}
+	}
+}
+
+func TestModeIndependentPolicyComparisonStaysLocal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		t.Errorf("unexpected request during policy comparison: %s %s", req.Method, req.URL)
+		http.NotFound(w, req)
+	}))
+	defer server.Close()
+	r := &trustResource{data: &configured{client: coffre.New(server.URL, coffre.Token("token"), "test")}}
+	for _, tc := range []struct {
+		profile        string
+		prior, planned *policyShape
+		same           bool
+	}{
+		{"kubernetes", nil, &policyShape{SessionHours: 24}, true},
+		{"kubernetes", nil, &policyShape{SessionHours: 4}, false},
+		{"custom", &policyShape{}, &policyShape{SessionHours: 24}, true},
+		{"custom", &policyShape{}, &policyShape{SessionHours: 4}, false},
+	} {
+		prior := &shape{Profile: tc.profile, Policy: tc.prior}
+		planned := &shape{Profile: tc.profile, Policy: tc.planned}
+		prior.normal()
+		planned.normal()
+		var diags diag.Diagnostics
+		if got := r.sameBinding(t.Context(), trustModel{}, planned, prior, &diags); got != tc.same || diags.HasError() {
+			t.Errorf("%s: same = %v, want %v, diagnostics %v", tc.profile, got, tc.same, diags)
+		}
+	}
+}
+
+func TestUseOnlyBindingRefresh(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, `{"useOnly":true,"bindings":[{"id":"id","issuer":"https://issuer.example","profile":"custom","claims":{"sub":"job"},"scope":{},"policy":{"reads":null}}]}`)
+	}))
+	defer server.Close()
+	r := &trustResource{data: &configured{by: "session", client: coffre.New(server.URL, coffre.Token("token"), "test")}}
+	var schema resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
+	for _, imported := range []bool{true, false} {
+		state := tfsdk.State{Schema: schema.Schema}
+		initial := trustModel{Service: types.StringValue("token:job"), ID: types.StringValue("id"), Claims: strmap(map[string]string{"sub": "job"}), Scope: strmap(map[string]string{"market": "viewer"}), Events: types.SetNull(types.StringType), ClaimPrefixes: types.MapNull(types.StringType)}
+		if !imported {
+			initial.Profile = types.StringValue("custom")
+		}
+		if d := state.Set(t.Context(), &initial); d.HasError() {
+			t.Fatal(d)
+		}
+		resp := resource.ReadResponse{State: state}
+		r.Read(t.Context(), resource.ReadRequest{State: state}, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Fatal(resp.Diagnostics)
+		}
+		var refreshed trustModel
+		if d := resp.State.Get(t.Context(), &refreshed); d.HasError() {
+			t.Fatal(d)
+		}
+		if refreshed.Policy != nil || refreshed.Scope.IsNull() || len(refreshed.Scope.Elements()) != 0 {
+			t.Errorf("imported %v: policy %v, scope %v", imported, refreshed.Policy, refreshed.Scope)
+		}
+	}
+}
+
+func TestOnlyEventClaimListsBecomeEvents(t *testing.T) {
+	b := coffre.Binding{Profile: "github", Claims: map[string]json.RawMessage{
+		"event_name": raw(t, []string{"push"}),
+		"other":      raw(t, []string{"tag"}),
+	}}
+	if got := listedShape(b).Events; !reflect.DeepEqual(got, []string{"push"}) || unsaid(b) == "" {
+		t.Errorf("events %v, import diagnostic %q", got, unsaid(b))
+	}
+}
+
+func TestServiceCreateAsksOnlyForAtomicAdmission(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests = append(requests, req.Method+" "+req.URL.Path)
+		var input struct {
+			CreateOnly bool `json:"createOnly"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || !input.CreateOnly {
+			t.Error("missing create-only precondition")
+		}
+		w.WriteHeader(http.StatusConflict)
+		io.WriteString(w, `{"error":"conflict","reason":"exists"}`)
+	}))
+	defer server.Close()
+	r := &serviceAccountResource{data: &configured{by: "session", client: coffre.New(server.URL, coffre.Token("token"), "test")}}
+	var schema resource.SchemaResponse
+	r.Schema(t.Context(), resource.SchemaRequest{}, &schema)
+	plan := tfsdk.Plan{Schema: schema.Schema}
+	if d := plan.Set(t.Context(), &serviceAccountModel{Name: types.StringValue("deploy"), Grants: strmap(map[string]string{"market": "viewer"}), Ends: types.MapUnknown(types.StringType)}); d.HasError() {
+		t.Fatal(d)
+	}
+	var resp resource.CreateResponse
+	r.Create(t.Context(), resource.CreateRequest{Plan: plan}, &resp)
+	if !resp.Diagnostics.HasError() || !strings.Contains(resp.Diagnostics.Errors()[0].Detail(), "terraform import") || !reflect.DeepEqual(requests, []string{"PUT /api/members/token:deploy"}) {
+		t.Fatalf("requests %v, diagnostics %v", requests, resp.Diagnostics)
 	}
 }

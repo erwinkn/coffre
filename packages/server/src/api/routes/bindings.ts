@@ -354,14 +354,14 @@ export const bindingRoutes = {
    * to whoever manages it. One `caller` and one statement.
    */
   ...route('GET /members/:member/bindings', {
-    run: async (ctx, { params }): Promise<{ bindings: BindingView[] }> => {
-      workloadsOf(ctx);
+    run: async (ctx, { params }): Promise<{ bindings: BindingView[]; useOnly: boolean }> => {
+      const { useOnly } = workloadsOf(ctx);
       const member = serviceIn(params.member);
       const who = await ctx.caller();
       const found = await serviceBindings(ctx.db, member, new Date());
       if (!lists(who, member, found)) throw refusal('no_access', shownMember(member));
       if (found === null || found.status !== 'active') throw refusal('unknown_principal', shownMember(member));
-      return { bindings: found.bindings.map((row) => view(row, found.paths, found.keys)) };
+      return { useOnly, bindings: found.bindings.map((row) => view(row, found.paths, found.keys)) };
     },
   }),
 

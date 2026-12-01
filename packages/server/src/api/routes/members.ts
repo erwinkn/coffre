@@ -110,6 +110,8 @@ export type MemberAccess = {
   instanceRole: InstanceRole;
   /** As in `Member`: null unless the caller runs the instance. */
   scope: Scope | null;
+  /** With ?path, whether the grant there is visible, including when it is absent. */
+  pathVisible?: boolean;
   managed: boolean;
   grants: MemberGrant[];
 };
@@ -372,10 +374,11 @@ function heldUntil(until: string): string {
  * them or not. A place whose grant is not the one its `was` says is told as
  * a grant, not as the value the vault's word first meant.
  */
-async function granted(ctx: ApiContext, principal: string, wanted: Wanted[], admit: boolean) {
+async function granted(ctx: ApiContext, principal: string, wanted: Wanted[], admit: boolean | 'create') {
   try {
     return await changed(ctx, { op: 'access.grant', principal, changes: wanted.map(({ path: _, ...change }) => change), ...(admit ? { admit } : {}) }, principal);
   } catch (error) {
+    if (error instanceof ApiError && error.reason === 'exists') throw new ApiError('conflict', `${principal}: this service account is already active`, 'exists');
     if (error instanceof ApiError && error.reason === 'stale') throw new ApiError('conflict', `${principal}: a grant asked over what it replaces (\`was\`) is not the one held there now. Nothing was changed`, 'stale');
     throw error;
   }
@@ -506,18 +509,22 @@ export const memberRoutes = {
    * statement.
    */
   ...route('GET /members/:member/access', {
-    run: async (ctx, { params }): Promise<MemberAccess> => {
+    input: z.object({ path: z.string().max(200).optional() }).optional(),
+    run: async (ctx, { params, input }): Promise<MemberAccess> => {
+      const path = input?.path === undefined ? undefined : parsePath(input.path, [1, 2]);
+      if (path && (!slug.safeParse(path.project).success || (path.environment !== undefined && !slug.safeParse(path.environment).success))) throw badRequest('a grant path names a project or environment by slug');
       const principal = memberOf(params.member);
       const who = await ctx.caller();
       const service = typeOf(principal) === 'service';
       const lists = administrator(who) || canAnywhere(who, 'grant.manage');
       if (!lists && !(service && managesAny(who))) throw refusal('no_access');
       const runs = runsInstance(who.holds);
-      const [row] = await members(ctx.db, { member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
+      const [row] = await members(ctx.db, { path, member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
       const managed = row !== undefined && managing(who, row);
       // Whoever lists no members sees a service account they manage, and no other: one that is not there, the same.
       if (!lists && !managed) throw refusal('no_access');
       if (row === undefined) throw new ApiError('not_found', 'no such member');
+      const visible = (place: Place) => runs || managed || can(who, 'grant.manage', place);
       return {
         member: principal,
         principalType: typeOf(principal),
@@ -526,7 +533,8 @@ export const memberRoutes = {
         instanceRole: roleOf(row),
         scope: runs ? scopeView(standingOf(row), row.scopeSlugs) : null,
         managed,
-        grants: row.grants.filter((grant) => runs || managed || can(who, 'grant.manage', placeOfGrant(grant))).sort(byPlace).map((grant) => grantView(principal, grant)),
+        ...(path === undefined ? {} : { pathVisible: row.queriedPlace === null ? runs || managed : visible(row.queriedPlace) }),
+        grants: row.grants.filter((grant) => visible(placeOfGrant(grant))).sort(byPlace).map((grant) => grantView(principal, grant)),
       };
     },
   }),
@@ -541,6 +549,7 @@ export const memberRoutes = {
    * with its grants (`access`, as `PATCH /access` takes them), admitted or
    * brought back in the same change (`access.grant` with `admit`), by
    * whoever may set it up there; it answers what became of each place.
+   * With createOnly, an active account returns 409 and keeps all its grants.
    *
    *   { "role": "admin", "scope": { "projects": { "only": ["market"] } } }
    *   { "access": { "market/dev": "developer" } }
@@ -549,7 +558,7 @@ export const memberRoutes = {
    * that names projects the body did not: their slugs.
    */
   ...route('PUT /members/:member', {
-    input: z.object({ role: instanceRole.optional(), scope: scopeInput.optional(), access: accessPatch.refine((access) => Object.keys(access).length > 0, 'name a place to grant').optional() }).strict(),
+    input: z.object({ role: instanceRole.optional(), scope: scopeInput.optional(), createOnly: z.literal(true).optional(), access: accessPatch.refine((access) => Object.keys(access).length > 0, 'name a place to grant').optional() }).strict(),
     run: async (ctx, { params, input }): Promise<MemberStanding> => {
       const principal = memberOf(params.member);
       const service = typeOf(principal) === 'service';
@@ -557,9 +566,10 @@ export const memberRoutes = {
         if (!service || input.role !== undefined || input.scope !== undefined) throw badRequest('access comes with a service account, and no role: a person is given grants once a member');
         // Admitted, or brought back, with its grants, in one change of the vault's: all of it or none.
         const wanted = grantsAsked(input.access);
-        const { changes, created } = await granted(ctx, principal, wanted, true);
+        const { changes, created } = await granted(ctx, principal, wanted, input.createOnly ? 'create' : true);
         return { member: principal, instanceRole: 'member', scope: EVERYWHERE, created: created ?? false, changes: byPath(wanted, changes) };
       }
+      if (input.createOnly) throw badRequest('createOnly requires service account access');
       if (input.scope !== undefined && input.role === undefined) throw badRequest('a scope goes with a role: name the role too');
       if (input.scope !== undefined && input.role === 'member') throw badRequest('a member holds nothing by their role: it takes no scope');
       const asked = input.scope === undefined ? null : normalScope({ projects: input.scope.projects ?? 'all', environments: input.scope.environments ?? 'all' });

@@ -55,7 +55,7 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"id": schema.StringAttribute{Computed: true, Description: "`token:<name>`, which `terraform import` takes too."},
 			"name": schema.StringAttribute{
 				Required: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-				Validators:  []validator.String{stringvalidator.RegexMatches(serviceName, "a name with no space, not starting with :")},
+				Validators:  []validator.String{member{servicesOnly: true, bareName: true}},
 				Description: "Its name, such as `deploy`: the account is `token:deploy`. coffre has no rename, so a change replaces it.",
 			},
 			"member": schema.StringAttribute{Computed: true, Description: "`token:<name>`, as grants and trust bindings name it."},
@@ -104,7 +104,7 @@ func (r *serviceAccountResource) ModifyPlan(ctx context.Context, req resource.Mo
 // read is the account's grants, and their ends, by place; nil when it is gone. A caller that does not
 // see all of them fails, rather than plan to undo what it cannot see.
 func (r *serviceAccountResource) read(ctx context.Context, member string) (grants, ends map[string]string, found bool, err error) {
-	access, err := r.data.client.Access(ctx, member)
+	access, err := r.data.client.Access(ctx, member, "")
 	switch {
 	case coffre.Is(err, http.StatusForbidden, ""):
 		return nil, nil, false, fmt.Errorf("%s does not manage %s: coffre shows a service account's grants to whoever runs the instance, and to a person who could give it every grant it holds (or who admitted it, while it holds nothing). The state is kept: refresh as one of them. (%w)", r.data.whom(), member, err)
@@ -135,21 +135,6 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 		return
 	}
 	member := plan.member()
-	there := func() {
-		resp.Diagnostics.AddError(member+" is in coffre already",
-			fmt.Sprintf("Terraform makes service accounts that are not there yet. To manage this one, import it:\n\n  terraform import <address> %s", member))
-	}
-	// coffre hides a member from whoever manages access nowhere (403): admitting then says what it is.
-	access, err := r.data.client.Access(ctx, member)
-	switch {
-	case err != nil && !coffre.Is(err, http.StatusForbidden, ""):
-		resp.Diagnostics.AddError("Could not read "+member, err.Error()+"\n\nNothing was changed.")
-		return
-	case access != nil && access.Status == "active":
-		there()
-		return
-	}
-	removed := access != nil && access.Status == "removed"
 	grants := stringMap(ctx, plan.Grants, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
@@ -158,21 +143,14 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	for at, role := range grants {
 		wanted[at] = coffre.Wanted{Role: role}
 	}
-	created, err := r.data.client.AdmitService(ctx, member, wanted)
-	switch {
-	case removed && coffre.Is(err, http.StatusForbidden, "no_access"):
-		resp.Diagnostics.AddError(member+" was removed", "coffre brings a removed service account back only for the person who removed it, or whoever runs the instance. Ask one of them, or give this resource another name. Nothing was changed. ("+err.Error()+")")
+	err := r.data.client.AdmitService(ctx, member, wanted)
+	if coffre.Is(err, http.StatusConflict, "exists") {
+		resp.Diagnostics.AddError(member+" is in coffre already",
+			fmt.Sprintf("Terraform makes service accounts that are not there yet. To manage this one, import it:\n\n  terraform import <address> %s", member))
 		return
-	case coffre.Is(err, http.StatusConflict, "stale"):
-		resp.Diagnostics.AddError(member+" holds grants already", "It was set up while this apply ran. Import it. Nothing was changed.")
-		return
-	case err != nil:
+	}
+	if err != nil {
 		resp.Diagnostics.AddError("Could not set up "+member, err.Error())
-		return
-	case !created:
-		// Set up by someone else between the read and the admission: coffre gave the grants asked to the account it had.
-		resp.Diagnostics.AddError(member+" was set up while this apply ran",
-			fmt.Sprintf("coffre added the grants asked, at %s, to the ones it held. Import it, then plan: the plan shows what Terraform would change.\n\n  terraform import <address> %s", strings.Join(sortedKeys(wanted), ", "), member))
 		return
 	}
 	plan.ID, plan.Member = types.StringValue(member), types.StringValue(member)
@@ -279,7 +257,7 @@ func (r *serviceAccountResource) ImportState(ctx context.Context, req resource.I
 		return
 	}
 	name, ok := strings.CutPrefix(req.ID, "token:")
-	if !ok || !serviceName.MatchString(name) {
+	if !ok || memberProblem(req.ID, true) != "" {
 		resp.Diagnostics.AddError("Not a service account's ID", fmt.Sprintf("%q is not token:<name>, such as token:deploy.", req.ID))
 		return
 	}

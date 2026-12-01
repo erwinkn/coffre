@@ -361,6 +361,7 @@ export type Api = {
         createdBy: string;
         lastUsedAt: string | null;
       }[];
+      useOnly: boolean;
     };
   };
   "POST /members/:member/bindings": {
@@ -693,7 +694,9 @@ export type Api = {
     };
   };
   "GET /members/:member/access": {
-    input: undefined;
+    input: undefined | {
+      path?: string;
+    };
     output: {
       member: string;
       principalType: "service" | "user";
@@ -712,6 +715,7 @@ export type Api = {
           except: string[];
         };
       };
+      pathVisible?: boolean;
       managed: boolean;
       grants: {
         id: string;
@@ -739,6 +743,7 @@ export type Api = {
           except: string[];
         };
       };
+      createOnly?: true;
       access?: {
         [key: string]: string | null | {
           role: string;
@@ -2122,6 +2127,7 @@ export type MemberAccess = {
       except: string[];
     };
   };
+  pathVisible?: boolean;
   managed: boolean;
   grants: {
     id: string;

@@ -228,6 +228,23 @@ test("one member's access: the grants the caller manages, their role, and their 
   }
 });
 
+test("the member's grant and path visibility change together when the caller's scope narrows", async () => {
+  const grantPath = `/members/${ada}/access?path=market/dev`;
+  const inspect = async () => {
+    const [[status, body], calls, statements] = await cost(() => call('al-cli', 'GET', grantPath));
+    assert.deepEqual([status, calls, statements], [200, ['caller'], 1]);
+    return [body.pathVisible, (body.grants as Grant[]).some((g) => g.id === `${ada}/market/dev`)];
+  };
+  assert.deepEqual(await inspect(), [true, false]);
+  assert.equal((await call('cy-cli', 'PATCH', `/access/${ada}`, { 'market/dev': 'viewer' }))[0], 200);
+  assert.deepEqual(await inspect(), [true, true]);
+  assert.equal((await call('cy-cli', 'PUT', `/members/${al}`, { role: 'admin', scope: { projects: { only: ['market'] }, environments: { only: ['prod'] } } }))[0], 200);
+  world.memory.callers.clear(); // The next request sees the new standing, as after memorySeconds.
+  assert.deepEqual(await inspect(), [false, false]);
+  assert.equal((await call('al-cli', 'GET', `/members/${ada}/access?path=market/prod`))[1].pathVisible, true);
+  assert.equal((await call('al-cli', 'GET', `/members/${ada}/access?path=market`))[1].pathVisible, false);
+});
+
 test('removing a member: their grants go, and their sessions end', async () => {
   // What went, as the vault's one change counted it: her two grants and her CLI session; and her report, as the removal
   // leaves her, the one `GET /members/:member` gives, in one statement after the change.
@@ -510,6 +527,9 @@ test("a service account made with its grants, and given more, each in one change
   assert.deepEqual((await put('cy-cli', deploy, { access: { 'market/dev': 'viewer', billing: { role: 'viewer', until: '2030-12-31' } } }))[0],
     [200, { member: deploy, instanceRole: 'member', scope: everywhere, created: true, changes: { 'market/dev': 'created', billing: 'created' } }]);
   assert.deepEqual((await put('cy-cli', deploy, { access: { 'market/dev': 'viewer' } }))[0][1], { member: deploy, instanceRole: 'member', scope: everywhere, created: false, changes: { 'market/dev': 'unchanged' } });
+  const duplicate = await call('cy-cli', 'PUT', `/members/${deploy}`, { createOnly: true, access: { market: 'viewer' } });
+  assert.deepEqual(refused(duplicate), [409, 'conflict', 'exists']);
+  assert.equal(duplicate[1].message, `${deploy}: this service account is already active`);
   assert.deepEqual(((await call('cy-cli', 'GET', `/members/${deploy}/access`))[1].grants as Grant[]).map((held) => [held.id, held.expiresAt]), [[`${deploy}/billing`, '2030-12-31T23:59:59.999Z'], [`${deploy}/market/dev`, null]]);
 
   // Bo manages market's access: he gives ci, which holds grants on market alone, more there, and takes them away; Ada, who views it, does not.

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
 )
 
 // Listed is one key of an environment's listing (GET /api/secrets/:project/:environment),
@@ -47,20 +46,6 @@ func (l Listed) Empty() bool {
 	return l.Archived || (l.Parent != nil && l.Parent.State == "removed") || (l.Own() && l.VersionID == nil)
 }
 
-// listings remembers each environment's listing for as long as the client
-// lives, which is one Terraform operation: a refresh of a hundred keys of one
-// environment lists it once. A write there forgets it.
-type listings struct {
-	mu    sync.Mutex
-	known map[string]*listing
-}
-
-type listing struct {
-	done chan struct{}
-	keys map[string]Listed
-	err  error
-}
-
 func place(project, environment string) string {
 	return "/" + url.PathEscape(project) + "/" + url.PathEscape(environment)
 }
@@ -80,47 +65,19 @@ func (c *Client) Key(ctx context.Context, project, environment, key string, fres
 
 func (c *Client) listing(ctx context.Context, project, environment string, fresh bool) (map[string]Listed, error) {
 	at := place(project, environment)
-	c.listed.mu.Lock()
-	if c.listed.known == nil {
-		c.listed.known = map[string]*listing{}
-	}
-	entry, ok := c.listed.known[at]
-	if !ok || fresh {
-		entry = &listing{done: make(chan struct{})}
-		c.listed.known[at] = entry
-		c.listed.mu.Unlock()
+	return c.listed.get(ctx, at, fresh, func(ctx context.Context) (map[string]Listed, error) {
 		var answer struct {
 			Keys []Listed `json:"keys"`
 		}
-		entry.err = c.call(ctx, http.MethodGet, "/secrets"+at, nil, &answer)
-		if entry.err == nil {
-			entry.keys = make(map[string]Listed, len(answer.Keys))
-			for _, listed := range answer.Keys {
-				entry.keys[listed.Key] = listed
-			}
+		if err := c.call(ctx, http.MethodGet, "/secrets"+at, nil, &answer); err != nil {
+			return nil, err
 		}
-		close(entry.done)
-		if entry.err != nil {
-			c.forget(at, entry)
+		keys := make(map[string]Listed, len(answer.Keys))
+		for _, listed := range answer.Keys {
+			keys[listed.Key] = listed
 		}
-		return entry.keys, entry.err
-	}
-	c.listed.mu.Unlock()
-	select {
-	case <-entry.done:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return entry.keys, entry.err
-}
-
-// forget drops an environment's listing, if it is still `entry` (any, if nil).
-func (c *Client) forget(at string, entry *listing) {
-	c.listed.mu.Lock()
-	defer c.listed.mu.Unlock()
-	if current, ok := c.listed.known[at]; ok && (entry == nil || current == entry) {
-		delete(c.listed.known, at)
-	}
+		return keys, nil
+	})
 }
 
 // Replaces is what a write says the key reads now: a version, by its id, or
@@ -144,7 +101,7 @@ type Written struct {
 // 409 `stale`, when the key reads anything else now.
 func (c *Client) Write(ctx context.Context, project, environment, key, value, sensitivity string, replaces Replaces) (Written, error) {
 	at := place(project, environment)
-	defer c.forget(at, nil)
+	defer c.listed.forget(at)
 	written := map[string]any{"value": value, "sensitivity": sensitivity, "replaces": nil}
 	if replaces.VersionID != nil {
 		written["replaces"] = *replaces.VersionID
@@ -166,7 +123,7 @@ func (c *Client) Write(ctx context.Context, project, environment, key, value, se
 // keeps its history, and it can be brought back. One that is not there is archived already.
 func (c *Client) Archive(ctx context.Context, project, environment, key string) error {
 	at := place(project, environment)
-	defer c.forget(at, nil)
+	defer c.listed.forget(at)
 	err := c.call(ctx, http.MethodPatch, "/secrets"+at+"/"+url.PathEscape(key), map[string]any{"archived": true}, nil)
 	if Is(err, http.StatusNotFound, "") {
 		return nil

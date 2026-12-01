@@ -402,7 +402,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
   const changes = Array.isArray(input.changes) ? [...input.changes] : [];
   const path = (change: Asked) => (change.environment === null ? change.project : `${change.project}/${change.environment}`);
   if (!isMember(principal) || changes.length === 0 || changes.length > MOST_PLACES || !changes.every(asked) || new Set(changes.map(path)).size !== changes.length
-    || typeof admit !== 'boolean' || (admit && !principal.startsWith('token:'))) {
+    || (typeof admit !== 'boolean' && admit !== 'create') || (admit && !principal.startsWith('token:'))) {
     throw new TypeError('a change of grants names a member, and 1 to 1,000 places by slug, each once, with a project role or null and an ISO 8601 end or null; admit, of a service account alone');
   }
   const service = principal.startsWith('token:');
@@ -443,14 +443,16 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       const environment = change.environment === null ? null : seen.environment.find((row) => row.projectId === project?.id && row.slug === change.environment);
       return { project, environment };
     });
+  const denied = refusedTo(action, shown, vault.workloads, {
+    objects: (seen: Seen<typeof read>) => [
+      ...seen.member.map((row) => `principal:${row.id}`),
+      ...placed(seen).flatMap(({ project, environment }) => (environment == null ? (project === undefined ? [] : [`project:${project.id}`]) : [`environment:${environment.id}`])),
+    ],
+  });
   return {
     read,
-    denied: refusedTo(action, shown, vault.workloads, {
-      objects: (seen: Seen<typeof read>) => [
-        ...seen.member.map((row) => `principal:${row.id}`),
-        ...placed(seen).flatMap(({ project, environment }) => (environment == null ? (project === undefined ? [] : [`project:${project.id}`]) : [`environment:${environment.id}`])),
-      ],
-    }),
+    // An unmet create precondition writes nothing, including a refusal entry.
+    denied: (seen: Seen<typeof read>, at, refusal) => refusal.refused === 'exists' ? null : denied(seen, at, refusal),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = managing(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -497,6 +499,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       if (!admitting) {
         if (member === undefined) return { refused: 'not_a_member' };
         if (member.status !== 'active') return { refused: 'removed' };
+        if (admit === 'create') return { refused: 'exists' };
       }
       // Asked of a place they manage, what 0.14 called invalid.
       for (const [i, { role, expiresAt }] of changes.entries()) {
