@@ -702,7 +702,7 @@ async function walkLog(client: PostgresClient, manifest: Manifest | null, facts:
   if (head === null || head.keptSize === 0) {
     const [{ n }] = await client.unsafe<[{ n: number }]>('SELECT count(*)::int AS n FROM log');
     if (n > 0) throw new Failure(`${counted(n)} entries and ${head === null ? 'no head' : 'a head of no entry kept'}: the signer writes the two in one statement`);
-    return awaitingAdoption(client);
+    return awaitingAdoption(client, facts.tables);
   }
   const sizes: Record<Tree, { first: number; size: number; root: string }> = {
     kept: { first: 0, size: head.keptSize, root: head.keptRoot },
@@ -730,7 +730,7 @@ async function walkLog(client: PostgresClient, manifest: Manifest | null, facts:
  * row sealed. One that holds some was adopted, and lost its log: the vault
  * would adopt it again, and fail on the roles and the policy it finds there.
  */
-async function awaitingAdoption(client: PostgresClient): Promise<{ detail: string; value: Log }> {
+async function awaitingAdoption(client: PostgresClient, tables: Facts['tables']): Promise<{ detail: string; value: Log }> {
   const [{ waiting }] = await client.unsafe<[{ waiting: number }]>('SELECT count(*)::int AS waiting FROM log_pending');
   if (waiting > 0) {
     const [first] = await client.unsafe<[{ kept: boolean; body: string }]>('SELECT kept, body FROM log_pending ORDER BY id LIMIT 1');
@@ -747,7 +747,7 @@ async function awaitingAdoption(client: PostgresClient): Promise<{ detail: strin
     }
     return { detail: `none yet: the vault adopted the database, and ${counted(waiting)} ${waiting === 1 ? 'entry waits' : 'entries wait'}, its first, to be signed`, value: 'adopted' };
   }
-  const sealed = [...SEALED.keys()].map((name) => `(SELECT count(*) FROM public."${name}" WHERE octet_length(mac) > 0)`).join(' + ');
+  const sealed = [...SEALED.keys()].filter((name) => tables[`public.${name}`] !== undefined).map((name) => `(SELECT count(*) FROM public."${name}" WHERE octet_length(mac) > 0)`).join(' + ');
   const [found] = await client.unsafe<[{ roles: number; policy: number; sealed: number }]>(
     `SELECT (SELECT count(*)::int FROM roles) AS roles, (SELECT count(*)::int FROM policy) AS policy, (${sealed})::int AS sealed`,
   );
@@ -759,6 +759,7 @@ async function awaitingAdoption(client: PostgresClient): Promise<{ detail: strin
   if (adopted.length > 0) {
     throw new Failure(`no entry signed or waiting, and ${listed(adopted, 'and')}, which the vault writes as it adopts the database: it was adopted, and its log is gone. A vault deployed on it would adopt it again, and fail`);
   }
+  if ((tables['public.proxy_routes']?.rows ?? 0) > 0) throw new Failure('a database awaiting adoption already contains proxy routes');
   return { detail: 'none yet: the vault has signed no entry, and adopts the database once deployed on it', value: 'none' };
 }
 

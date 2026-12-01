@@ -1300,6 +1300,7 @@ test('plan digests cover every verified route and a bad MAC prevents opening any
   assert.ok('routes' in result && result.routes === proxyRoutesDigest([route]));
   await vault.owner.execute(sql`UPDATE proxy_routes SET saved_by = 'forged'`);
   const proxy = { ...plan, upstream: { credential: route.name }, route: route.digest };
+  assert.deepEqual(await use(vault, { ...proxy, token: tokenOf('absent') }), { refused: 'unauthenticated' });
   const found = await read(vault, proxy);
   assert.deepEqual(await answer(vault, proxy, found), { refused: 'route_changed' });
   assert.equal(found.opened.size, 0);

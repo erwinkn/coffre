@@ -561,8 +561,10 @@ function projectArchive(input: Op<ProjectEdit, 'project.archive'>, vault: Decidi
 /** A project brought back. */
 function projectRestore(input: Op<ProjectEdit, 'project.restore'>, vault: Deciding): Operation<Parts, Answers['project.restore']> {
   return onProject(input, vault, {
-    decide({ caller, place, entry }) {
+    read: () => ({ route: part(proxyRoutes, sql`${proxyRoutes.name} = ${input.project}`) }),
+    decide({ caller, place, seen, unsealed, entry }) {
       if (!manages(caller, place)) return NO_ACCESS;
+      if (place.archivedAt !== null && (unsealed.route || seen.route.length)) return { refused: 'exists' };
       return projectEdit(place, place.archivedAt === null ? null : { archivedAt: null }, entry({ slug: place.slug }));
     },
   });

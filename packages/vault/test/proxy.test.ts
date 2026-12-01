@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { logPending, proxyRoutes } from '@coffre/db/schema';
-import { desc } from 'drizzle-orm';
+import { desc, sql } from 'drizzle-orm';
 
 import { entryOf } from '../src/entry.ts';
 import { openLocalVault } from '../src/local.ts';
@@ -89,4 +89,19 @@ test('concurrent saves starting from the same table can commit only one', async 
   const results = await Promise.all([save('first', '{}'), save('second', '{}')]);
   assert.equal(results.filter((result) => 'answer' in result).length, 1);
   assert.deepEqual(results.find((result) => 'refused' in result), { refused: 'stale' });
+});
+
+test('restoring an archived project waits for a route using its slug to be removed', async () => {
+  const restore = () => vault.change({ ...shown(), op: 'project.restore', project: 'market' });
+  assert.ok('answer' in await vault.change({ ...shown(), op: 'project.archive', project: 'market' }));
+  assert.ok('answer' in await save('market', '{}'));
+  assert.deepEqual(await restore(), { refused: 'exists' });
+  assert.ok('answer' in await save('market', null, await digest()));
+  assert.ok('answer' in await restore());
+});
+
+test('a save refuses a table containing an unsealed row', async () => {
+  assert.ok('answer' in await save('payments', '{}'));
+  await world.owner.execute(sql`UPDATE proxy_routes SET saved_by = 'forged'`);
+  assert.deepEqual(await save('payments', '[]', await digest()), { refused: 'tampered' });
 });

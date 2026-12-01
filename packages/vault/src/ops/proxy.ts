@@ -30,7 +30,7 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
       if (!caller.principal.startsWith('user:') || !['cli', 'browser'].includes(caller.credential.kind) || !ownsAllAsking(caller)) return { refused: 'no_access' };
-      if (unsealed.routes) return { refused: 'route_changed' };
+      if (unsealed.routes) return { refused: 'tampered' };
       if (routes !== proxyRoutesDigest(seen.routes)) return { refused: 'stale' };
       const was = seen.routes.find((row) => row.name === name);
       const savedAt = new Date(at);

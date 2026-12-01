@@ -308,7 +308,6 @@ const NO_ACCESS: Refusal = { refused: 'no_access' };
  * a `coffre run` is told which keys it is not given, and why.
  */
 function decide(found: Read, ask: Ask, workloads: Workloads, at: number): Decided | Refusal {
-  if (!matchesRoute(ask, found) || found.routes === null) return { refused: 'route_changed' };
   const { seen } = found;
   const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
   const caller = ask.bound === null ? callerOf(rows, ask, workloads, at) : boundCallerOf(rows, ask.bound, workloads, at);
@@ -326,6 +325,7 @@ function decide(found: Read, ask: Ask, workloads: Workloads, at: number): Decide
   // A narrowed session uses values, within the places and credentials it was narrowed to, and is handed none.
   const within = (list: readonly string[] | undefined, name: string | null) => list === undefined || (name !== null && list.includes(name));
   if (workload?.narrowed === true && (handed || !within(workload.constraints?.places, `${ask.project}/${ask.environment}${ask.mine ? '@me' : ''}`) || !within(workload.constraints?.credentials, ask.upstream?.credential ?? null))) return { refused: 'narrowed' };
+  if (!matchesRoute(ask, found) || found.routes === null) return { refused: 'route_changed' };
   // A use needs `secret.use`, and a value handed back `secret.read`. But `expose`, values for the caller's own app, whoever
   // uses the place may ask: a key they do not read where it lives is refused it (`given`), so all it adds is a plain value.
   const admits: readonly Permission[] = !handed ? ['secret.use'] : ask.purpose === 'expose' ? ['secret.use', 'secret.read'] : ['secret.read'];

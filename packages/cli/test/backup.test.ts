@@ -1,7 +1,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,6 +137,7 @@ async function seed(): Promise<{ versions: number; entries: number }> {
         value(world, secret(prod, 'DATABASE_URL'), 'postgresql://app:hunter2@db/app'),
         value(world, secret(prod, 'STRIPE_KEY'), 'sk_live_123', { sensitive: true }),
         value(world, secret(mine, 'DATABASE_URL'), 'postgresql://ada@localhost/app')),
+      ...rows('proxyRoutes', { name: 'payments', definition: '{}', digest: createHash('sha256').update('{}').digest('hex'), savedBy: user('admin'), savedAt: new Date() }),
       ...rows('principals', principal(user('ada'))),
       ...rows('grants', grant(user('ada'), 'developer', { project: market })),
     );
@@ -224,6 +225,7 @@ test('backup dumps as the backup login, and its manifest says what the snapshot 
   assert.equal(statSync(dump).mode & 0o777, 0o600);
   assert.equal(statSync(manifestPath(dump)).mode & 0o777, 0o600);
   assert.equal(manifest.tables['public.secret_versions']!.rows, seeded.versions);
+  assert.equal(manifest.tables['public.proxy_routes']!.rows, 1);
   assert.equal(manifest.tables['public.log']!.rows, seeded.entries - 256);
   assert.equal(manifest.log!.size, seeded.entries);
   assert.equal(manifest.log!.agingFrom, 256);
@@ -338,6 +340,11 @@ test('with the keys, a row or an entry waiting that the vault did not write is n
   assert.equal(changed.code, 1);
   assert.match(changed.stderr, /✓ head {16}/);
   assert.match(changed.stderr, /✗ sealed rows {9}1 of \d+ sealed rows are not the vault's: \["grants","[0-9a-f-]{36}"\]; no decision sees such a row/);
+
+  const route = await tampered('route.dump', "UPDATE proxy_routes SET definition = '[]'");
+  const checked = await coffre(['verify', 'backup', route, '--keys'], withKeys(await database(), both()));
+  assert.equal(checked.code, 1);
+  assert.match(checked.stderr, /sealed rows +1 of \d+ sealed rows are not the vault's: \["proxy_routes","payments"\]/);
 
   const forged = await tampered('forged.dump', `INSERT INTO log_pending (kept, body, mac) VALUES (true, '{"action":"member.role"}', '\\x${randomBytes(36).toString('hex')}')`);
   const waiting = await coffre(['verify', 'backup', forged, '--keys'], withKeys(await database(), both()));
@@ -483,11 +490,21 @@ function policy014(signing: Buffer): string {
 
 /** A database as the vault finds it before adopting it: no log, and none of what the adoption writes, roles, policy and MACs. */
 const UNADOPTED = [
-  'TRUNCATE log, log_pending, log_head, log_tiles, log_index, roles, policy',
+  'TRUNCATE log, log_pending, log_head, log_tiles, log_index, roles, policy, proxy_routes',
   ...[...SEALED.keys()].map((name) => `UPDATE public."${name}" SET mac = ''`),
 ].join(';\n');
 
 test('a database the vault adopted, its log gone, is not one awaiting adoption; one whose first entry waits is adopted', postgres, async () => {
+  const strayRoute = await tampered('unadopted-route.dump', `${UNADOPTED}; INSERT INTO proxy_routes(name, definition, digest, saved_by, saved_at) VALUES ('stray', '{}', repeat('a',64), 'user:admin', now())`);
+  const invalid = await coffre(['verify', 'backup', strayRoute], owner(await database()));
+  assert.equal(invalid.code, 1);
+  assert.match(invalid.stderr, /a database awaiting adoption already contains proxy routes/);
+
+  const older = await tampered('older-unadopted.dump', `${UNADOPTED}; DROP TABLE proxy_routes; DELETE FROM drizzle.__drizzle_migrations WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)`);
+  const valid = await coffre(['verify', 'backup', older], owner(await database()));
+  assert.equal(valid.code, 0, valid.stderr);
+  assert.match(valid.stderr, /the vault has signed no entry/);
+
   const lost = await tampered('lost.dump', 'TRUNCATE log, log_pending, log_head, log_tiles, log_index');
   const refused = await coffre(['verify', 'backup', lost], owner(await database()));
   assert.equal(refused.code, 1);
@@ -523,12 +540,12 @@ test('a dump that leaves out a table its migrations make does not restore whole,
   assert.equal(code, 0, stderr);
   const checked = await coffre(['verify', 'backup', partial, '--no-manifest'], owner(await database()));
   assert.equal(checked.code, 1);
-  assert.match(checked.stderr, /✗ migrations {10}23 applied, and public\.grants and public\.secrets's folder and check secrets_folder_check are not there, which they make/);
+  assert.match(checked.stderr, /✗ migrations {10}\d+ applied, and public\.grants and public\.secrets's folder and check secrets_folder_check are not there, which they make/);
 
   // A ledger left empty, or not the migrations this CLI ships, says no schema to hold the dump to: refused, not taken as an older one.
   for (const [file, edit, said] of [
     ['no-ledger.dump', 'DROP TABLE grants; DELETE FROM drizzle.__drizzle_migrations', /✗ migrations {10}none applied: the ledger is empty/],
-    ['other-ledger.dump', "UPDATE drizzle.__drizzle_migrations SET hash = repeat('0', 64) WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)", /✗ migrations {10}its ledger is not of the migrations this CLI ships: migration history diverged at 0022_smaller_vault/],
+    ['other-ledger.dump', "UPDATE drizzle.__drizzle_migrations SET hash = repeat('0', 64) WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)", new RegExp(`✗ migrations {10}its ledger is not of the migrations this CLI ships: migration history diverged at ${KNOWN_MIGRATIONS.at(-1)}`)],
   ] as const) {
     const changed = await tampered(file, edit);
     const verdict = await coffre(['verify', 'backup', changed, '--no-manifest'], owner(await database()));
@@ -702,18 +719,18 @@ test('a dump without its constraints and indexes, which pg_dump writes after the
   assert.equal(dumped.status, 0, dumped.stderr);
   const checked = await coffre(['verify', 'backup', file, '--no-manifest', '--keys'], withKeys(await database(), both()));
   assert.equal(checked.code, 1);
-  assert.match(checked.stderr, /✗ migrations {10}23 applied, and public\.\w+'s .* \d+ more are not there, which they make: the dump did not bring the schema back/);
+  assert.match(checked.stderr, /✗ migrations {10}\d+ applied, and public\.\w+'s .* \d+ more are not there, which they make: the dump did not bring the schema back/);
   // One the signer's upsert names, alone: log_head's key, an index of its name in its place, which ON CONFLICT cannot name.
   const keyless = await tampered('keyless.dump', 'DO $$ BEGIN ALTER TABLE log_head DROP CONSTRAINT log_head_pkey; CREATE INDEX log_head_pkey ON log_head (only_row); END $$');
   const verdict = await coffre(['verify', 'backup', keyless], owner(await database()));
   assert.equal(verdict.code, 1);
-  assert.match(verdict.stderr, /✗ migrations {10}23 applied, and public\.log_head's primary key log_head_pkey is not there, which they make/);
+  assert.match(verdict.stderr, /✗ migrations {10}\d+ applied, and public\.log_head's primary key log_head_pkey is not there, which they make/);
   // Nor is a unique constraint an index: the one Postgres makes for it, of its name, is the constraint's, which a
   // migration's DROP INDEX cannot drop.
   const constrained = await tampered('constrained.dump', 'DO $$ BEGIN DROP INDEX identities_active_subject; ALTER TABLE identities ADD CONSTRAINT identities_active_subject UNIQUE (provider, issuer_hash, active_subject); END $$');
   const indexless = await coffre(['verify', 'backup', constrained], owner(await database()));
   assert.equal(indexless.code, 1);
-  assert.match(indexless.stderr, /✗ migrations {10}23 applied, and public\.identities's unique index identities_active_subject is not there, which they make/);
+  assert.match(indexless.stderr, /✗ migrations {10}\d+ applied, and public\.identities's unique index identities_active_subject is not there, which they make/);
 });
 
 test('a backup stopped by a signal leaves neither file, nor its pg_dump running, and a retry under its name goes on', postgres, async () => {
