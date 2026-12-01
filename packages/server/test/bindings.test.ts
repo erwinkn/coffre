@@ -356,7 +356,7 @@ test('removing a binding is one change; one not live is not found, and whoever d
   assert.deepEqual(refused((await remove('bo-cli'))[0]), [403, 'vault_refused', 'no_access']);
   assert.deepEqual((await remove('ada-cli'))[0], [200, { unbound: true }]);
   assert.deepEqual(refused((await remove('ada-cli'))[0]), [404, 'not_found', 'unknown_binding']);
-  assert.deepEqual((await list('ada-cli'))[0][1], { bindings: [] });
+  assert.deepEqual((await list('ada-cli'))[0][1], { bindings: [], useOnly: false });
 });
 
 test('a service named as the vault takes none, or a binding by an id in capitals: the first a 400 with nothing asked, the second the same binding', async () => {

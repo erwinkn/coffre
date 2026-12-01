@@ -518,33 +518,37 @@ func (s *shape) binding(replaces ...string) coffre.NewBinding {
 	return made
 }
 
-// A use-only deployment makes a workload binding even when a bearer profile omits policy.
-// Ask only when that default could account for the entire difference. The binding itself
-// must hold a workload policy: an older bearer binding can predate the deployment setting.
-func (r *trustResource) sameBinding(ctx context.Context, service, id string, planned, was *shape, diags *diag.Diagnostics) bool {
-	if reflect.DeepEqual(planned, was) {
-		return true
-	}
-	if (planned.Policy == nil) == (was.Policy == nil) {
-		return false
-	}
-	implicit := planned
-	if was.Policy == nil {
-		implicit = was
-	}
-	implicit.Policy = &policyShape{}
-	implicit.normal()
+// Compare immutable configuration with the state. Resolve omitted policy under
+// today's deployment setting and compare it with the policy stored on this ID.
+func (r *trustResource) sameBinding(ctx context.Context, state trustModel, planned, was *shape, diags *diag.Diagnostics) bool {
+	priorPolicy := was.Policy
+	was.Policy = planned.Policy
 	if !reflect.DeepEqual(planned, was) || r.data == nil {
 		return false
 	}
-	list, err := r.data.client.Bindings(ctx, service)
+	list, err := r.data.client.Bindings(ctx, state.Service.ValueString())
 	if err != nil {
-		diags.AddError("Could not compare "+service+"'s trust policies", err.Error())
+		diags.AddError("Could not compare "+state.Service.ValueString()+"'s trust policy", err.Error())
 		return false
 	}
-	return list != nil && list.UseOnly && slices.ContainsFunc(list.Bindings, func(b coffre.Binding) bool {
-		return b.ID == id && b.Policy != nil
-	})
+	if list == nil {
+		return false
+	}
+	if planned.Policy == nil && list.UseOnly != nil && *list.UseOnly {
+		planned.Policy = &policyShape{}
+		planned.normal()
+	}
+	for _, binding := range list.Bindings {
+		if binding.ID == state.ID.ValueString() {
+			// Older servers omit the deployment mode. Preserve the previous spelling
+			// when an omitted policy could mean either bearer or default workload.
+			if list.UseOnly == nil && planned.Policy == nil && binding.Policy != nil {
+				return priorPolicy == nil
+			}
+			return reflect.DeepEqual(planned.Policy, listedShape(binding).Policy)
+		}
+	}
+	return false
 }
 
 func (r *trustResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -576,7 +580,7 @@ func (r *trustResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		was, _ := shapeOf(ctx, state, &diag.Diagnostics{})
 		// The same binding: it stays, with the scope coffre sealed on it. Any change makes a new one in
 		// its place, whose id coffre draws, and whose scope, left out, coffre seals again.
-		if ok && was != nil && plan.Service.Equal(state.Service) && r.sameBinding(ctx, state.Service.ValueString(), state.ID.ValueString(), planned, was, &resp.Diagnostics) {
+		if ok && was != nil && plan.Service.Equal(state.Service) && r.sameBinding(ctx, state, planned, was, &resp.Diagnostics) {
 			plan = kept
 			plan.ID = state.ID
 		}
@@ -683,7 +687,7 @@ func (r *trustResource) Read(ctx context.Context, req resource.ReadRequest, resp
 				"Its "+why+", which coffre_trust does not manage: a change to it would make it again without. Keep it out of Terraform, or remake it as coffre_trust says it.")
 			return
 		}
-		listedShape(listed).model(&state, list.UseOnly)
+		listedShape(listed).model(&state, list.UseOnly != nil && *list.UseOnly)
 	}
 	if listed := list.Bindings[index].Scope; listed != nil {
 		state.Scope = types.MapValueMust(types.StringType, stringValues(listed))

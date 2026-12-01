@@ -161,7 +161,7 @@ func (r *grantResource) Read(ctx context.Context, req resource.ReadRequest, resp
 		return
 	}
 	who := state.Member.ValueString()
-	access, err := r.data.client.Access(ctx, who)
+	access, err := r.data.client.Access(ctx, who, state.place())
 	switch {
 	case coffre.Is(err, http.StatusForbidden, ""):
 		resp.Diagnostics.AddError("Cannot see "+who+"'s grants",
@@ -178,22 +178,10 @@ func (r *grantResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	held := access.At(state.place())
 	if held == nil {
 		// coffre shows the grants at the places the caller manages access in: absent elsewhere is unseen, not revoked.
-		if !access.SeesAll() {
-			project, err := r.data.client.Project(ctx, state.Project.ValueString(), false)
-			if err != nil {
-				resp.Diagnostics.AddError("Could not list the projects", err.Error())
-				return
-			}
-			visible := project != nil && project.May("grant.manage")
-			if !visible && project != nil && !state.Environment.IsNull() {
-				env := project.Environment(state.Environment.ValueString())
-				visible = env != nil && env.ManagesGrants
-			}
-			if !visible {
-				resp.Diagnostics.AddError("Cannot see the grants at "+state.place(),
-					fmt.Sprintf("coffre shows %s only the grants at places where it manages access (grant.manage), and %s is not one. The state is kept: refresh as someone who manages access there.", r.data.whom(), state.place()))
-				return
-			}
+		if !access.PathVisible && !access.SeesAll() {
+			resp.Diagnostics.AddError("Cannot see the grants at "+state.place(),
+				fmt.Sprintf("coffre shows %s only the grants at places where it manages access (grant.manage), and %s is not one. The state is kept: refresh as someone who manages access there.", r.data.whom(), state.place()))
+			return
 		}
 		resp.State.RemoveResource(ctx)
 		return

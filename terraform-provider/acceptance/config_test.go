@@ -2,13 +2,13 @@ package acceptance_test
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -462,15 +462,17 @@ resource "coffre_trust" "later" {
 // Import a binding from a use-only listing, then apply both spellings of its default policy.
 // Any attempt to replace the binding reaches a write the server will refuse.
 func TestUseOnlyPolicySpelling(t *testing.T) {
+	var useOnly atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/members/token:job/bindings" {
 			http.NotFound(w, req)
 			return
 		}
-		io.WriteString(w, `{"useOnly":true,"bindings":[{"id":"live","profile":"custom","issuer":"https://issuer.example","scope":{"cfg":"viewer"},"claims":{"sub":"job"},"policy":{}}]}`)
+		fmt.Fprintf(w, `{"useOnly":%t,"bindings":[{"id":"live","profile":"custom","issuer":"https://issuer.example","scope":{"cfg":"viewer"},"claims":{"sub":"job"},"policy":{}}]}`, useOnly.Load())
 	}))
 	defer server.Close()
 	each(t, func(t *testing.T, w *work, _ string) {
+		useOnly.Store(true)
 		provider := w.asAt(session{Member: "user:test@example.org", Token: "test-session"}, server.URL)
 		config := func(policy string) string {
 			return fmt.Sprintf(`resource "coffre_trust" "job" {
@@ -484,12 +486,21 @@ func TestUseOnlyPolicySpelling(t *testing.T) {
 		}
 		w.write(provider, config("policy = {}"))
 		w.must("import", "coffre_trust.job", "token:job/live")
-		for _, policy := range []string{"policy = {}", ""} {
+		for _, step := range []struct {
+			useOnly bool
+			policy  string
+		}{{true, "policy = {}"}, {true, ""}, {false, "policy = {}"}} {
+			useOnly.Store(step.useOnly)
+			policy := step.policy
 			w.write(provider, config(policy))
 			w.must("apply", "-auto-approve")
 			expect(t, w.state("coffre_trust.job")["id"] == "live", "policy %q replaced the binding", policy)
 			changes, out := w.planned()
 			expect(t, !changes, "policy %q still plans changes:\n%s", policy, out)
 		}
+		// With useOnly off, omitting policy really does ask for a bearer binding.
+		w.write(provider, config(""))
+		changes, out := w.planned()
+		expect(t, changes && strings.Contains(out, "known after apply"), "expected a new binding ID:\n%s", out)
 	})
 }

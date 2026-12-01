@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -475,14 +476,11 @@ func TestMemberLength(t *testing.T) {
 
 func TestReadMissingEnvironmentGrant(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		switch req.URL.Path {
-		case "/api/projects":
-			io.WriteString(w, `{"projects":[{"slug":"market","permissions":[],"environments":[{"slug":"dev","managesGrants":true},{"slug":"prod","managesGrants":false}]}]}`)
-		case "/api/members/user:eli@example.org/access":
-			io.WriteString(w, `{"status":"active","grants":[]}`)
-		default:
+		if req.URL.Path != "/api/members/user:eli@example.org/access" {
 			http.NotFound(w, req)
+			return
 		}
+		fmt.Fprintf(w, `{"status":"active","grants":[],"pathVisible":%t}`, req.URL.Query().Get("path") == "market/dev")
 	}))
 	defer server.Close()
 	r := &grantResource{data: &configured{client: coffre.New(server.URL, coffre.Token("token"), "test")}}

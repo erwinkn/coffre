@@ -87,8 +87,6 @@ type Listed = {
   protected: boolean;
   /** Whether the caller may take its protection off: an Owner of the project, on no credential's scope (R30). False for a personal config. */
   unprotectable: boolean;
-  /** Whether the caller sees grants at this environment. */
-  managesGrants: boolean;
   personal: boolean;
   /** Null when the caller may only know it by name; `secretCount`, the keys it resolves to, its own and those it inherits, when they may open it. */
   details: { archivedAt: string | null; secretCount: number | null } | null;
@@ -155,7 +153,6 @@ export const placeRoutes = {
             accessible,
             parent: environment.parent?.slug ?? null,
             protected: guarded(personal ? environment.parent : environment),
-            managesGrants: can(who, 'grant.manage', placeOf(project, environment)),
             unprotectable: !personal && ownsProject(who.holds, project.id),
             personal,
             details: !manages && !accessible ? null : { archivedAt: environment.archivedAt, secretCount: accessible ? (counts.environments.get(environment.id) ?? 0) : null },

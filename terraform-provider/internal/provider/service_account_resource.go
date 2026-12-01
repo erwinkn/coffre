@@ -104,7 +104,7 @@ func (r *serviceAccountResource) ModifyPlan(ctx context.Context, req resource.Mo
 // read is the account's grants, and their ends, by place; nil when it is gone. A caller that does not
 // see all of them fails, rather than plan to undo what it cannot see.
 func (r *serviceAccountResource) read(ctx context.Context, member string) (grants, ends map[string]string, found bool, err error) {
-	access, err := r.data.client.Access(ctx, member)
+	access, err := r.data.client.Access(ctx, member, "")
 	switch {
 	case coffre.Is(err, http.StatusForbidden, ""):
 		return nil, nil, false, fmt.Errorf("%s does not manage %s: coffre shows a service account's grants to whoever runs the instance, and to a person who could give it every grant it holds (or who admitted it, while it holds nothing). The state is kept: refresh as one of them. (%w)", r.data.whom(), member, err)

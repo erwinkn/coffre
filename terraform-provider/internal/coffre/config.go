@@ -11,17 +11,15 @@ import (
 // Project is one project as GET /api/projects lists it, with only what the provider reads.
 type Project struct {
 	Slug         string        `json:"slug"`
-	Permissions  []string      `json:"permissions"`
 	Environments []Environment `json:"environments"`
 }
 
 // Environment is one of a project's environments, as the listing shows it.
 type Environment struct {
-	Slug          string  `json:"slug"`
-	Parent        *string `json:"parent"`
-	Protected     bool    `json:"protected"`
-	ManagesGrants bool    `json:"managesGrants"`
-	Personal      bool    `json:"personal"`
+	Slug      string  `json:"slug"`
+	Parent    *string `json:"parent"`
+	Protected bool    `json:"protected"`
+	Personal  bool    `json:"personal"`
 	// Details is null for one the caller may only know by name.
 	Details *struct {
 		ArchivedAt *string `json:"archivedAt"`
@@ -30,16 +28,6 @@ type Environment struct {
 
 // Archived says whether the listing shows it archived; one known by name only reads as not.
 func (e Environment) Archived() bool { return e.Details != nil && e.Details.ArchivedAt != nil }
-
-// May says whether the caller holds `permission` on the whole project.
-func (p Project) May(permission string) bool {
-	for _, held := range p.Permissions {
-		if held == permission {
-			return true
-		}
-	}
-	return false
-}
 
 // Environment is one of its environments by slug, or nil.
 func (p Project) Environment(slug string) *Environment {
@@ -113,10 +101,11 @@ func (g Grant) Place() string {
 // grants the caller may see. All of them when it runs the instance (`Scope` is then given) or
 // manages the service account (`Managed`); else those at places where it manages access.
 type Access struct {
-	Status  string          `json:"status"`
-	Managed bool            `json:"managed"`
-	Scope   json.RawMessage `json:"scope"`
-	Grants  []Grant         `json:"grants"`
+	PathVisible bool            `json:"pathVisible"`
+	Status      string          `json:"status"`
+	Managed     bool            `json:"managed"`
+	Scope       json.RawMessage `json:"scope"`
+	Grants      []Grant         `json:"grants"`
 }
 
 // SeesAll says whether the answer holds every grant the member has.
@@ -137,9 +126,13 @@ func (a Access) At(at string) *Grant {
 func memberPath(member string) string { return "/" + url.PathEscape(member) }
 
 // Access reads one member's access; nil when coffre has no such member.
-func (c *Client) Access(ctx context.Context, member string) (*Access, error) {
+func (c *Client) Access(ctx context.Context, member, place string) (*Access, error) {
 	var answer Access
-	err := c.call(ctx, http.MethodGet, "/members"+memberPath(member)+"/access", nil, &answer)
+	path := "/members" + memberPath(member) + "/access"
+	if place != "" {
+		path += "?path=" + url.QueryEscape(place)
+	}
+	err := c.call(ctx, http.MethodGet, path, nil, &answer)
 	if Is(err, http.StatusNotFound, "") {
 		return nil, nil
 	}
@@ -216,7 +209,7 @@ type Binding struct {
 
 type BindingList struct {
 	Bindings []Binding `json:"bindings"`
-	UseOnly  bool      `json:"useOnly"`
+	UseOnly  *bool     `json:"useOnly"`
 }
 
 // Bindings lists a service's live bindings, or returns nil when the account is gone.

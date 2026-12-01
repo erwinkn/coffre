@@ -287,7 +287,7 @@ export function createClient(options: ClientOptions) {
       /** What they hold, and what to rotate if they leave. */
       get: (member: string) => call('GET /members/:member', { member }),
       /** Their instance role and scope, and the grants you manage, in one read. */
-      access: (member: string) => call('GET /members/:member/access', { member }),
+      access: (member: string, path?: string) => call('GET /members/:member/access', { member }, { path }),
       add: (member: string, input: RouteInput<'PUT /members/:member'> = {}) =>
         call('PUT /members/:member', { member }, input),
       /** Offboards; returns what to rotate. */

@@ -110,6 +110,8 @@ export type MemberAccess = {
   instanceRole: InstanceRole;
   /** As in `Member`: null unless the caller runs the instance. */
   scope: Scope | null;
+  /** With ?path, whether the grant there is visible, including when it is absent. */
+  pathVisible?: boolean;
   managed: boolean;
   grants: MemberGrant[];
 };
@@ -506,18 +508,22 @@ export const memberRoutes = {
    * statement.
    */
   ...route('GET /members/:member/access', {
-    run: async (ctx, { params }): Promise<MemberAccess> => {
+    input: z.object({ path: z.string().max(200).optional() }).optional(),
+    run: async (ctx, { params, input }): Promise<MemberAccess> => {
+      const path = input?.path === undefined ? undefined : parsePath(input.path, [1, 2]);
+      if (path && (!slug.safeParse(path.project).success || (path.environment !== undefined && !slug.safeParse(path.environment).success))) throw badRequest('a grant path names a project or environment by slug');
       const principal = memberOf(params.member);
       const who = await ctx.caller();
       const service = typeOf(principal) === 'service';
       const lists = administrator(who) || canAnywhere(who, 'grant.manage');
       if (!lists && !(service && managesAny(who))) throw refusal('no_access');
       const runs = runsInstance(who.holds);
-      const [row] = await members(ctx.db, { member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
+      const [row] = await members(ctx.db, { path, member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
       const managed = row !== undefined && managing(who, row);
       // Whoever lists no members sees a service account they manage, and no other: one that is not there, the same.
       if (!lists && !managed) throw refusal('no_access');
       if (row === undefined) throw new ApiError('not_found', 'no such member');
+      const visible = (place: Place) => runs || managed || can(who, 'grant.manage', place);
       return {
         member: principal,
         principalType: typeOf(principal),
@@ -526,7 +532,8 @@ export const memberRoutes = {
         instanceRole: roleOf(row),
         scope: runs ? scopeView(standingOf(row), row.scopeSlugs) : null,
         managed,
-        grants: row.grants.filter((grant) => runs || managed || can(who, 'grant.manage', placeOfGrant(grant))).sort(byPlace).map((grant) => grantView(principal, grant)),
+        ...(path === undefined ? {} : { pathVisible: row.queriedPlace === null ? runs || managed : visible(row.queriedPlace) }),
+        grants: row.grants.filter((grant) => visible(placeOfGrant(grant))).sort(byPlace).map((grant) => grantView(principal, grant)),
       };
     },
   }),
