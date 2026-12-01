@@ -125,8 +125,9 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
     async change(input) {
       const result = await change(serving, operation(input));
       if ('answer' in result) {
-        // A reset invalidates other sessions too. Other changes need only forget the request's caller.
-        if (input.op === 'passkey.remove') serving.memory.callers.clear();
+        // Enrollment and removal can change whether other sessions stand, too.
+        if (input.op === 'passkey.add' || input.op === 'passkey.remove' || (input.op === 'signin' && input.passkey && 'add' in input.passkey)) serving.memory.callers.clear();
+        else if (input.op === 'signin' && input.replaces) serving.memory.callers.delete(input.replaces);
         else if ('token' in input && typeof input.token === 'string') serving.memory.callers.delete(input.token);
       }
       return result;

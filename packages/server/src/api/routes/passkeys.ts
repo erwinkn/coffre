@@ -5,7 +5,8 @@ import { z } from 'zod';
 
 import { sessionCookieName } from '../../auth.ts';
 import { listPasskeys } from '../../db/queries/signin.ts';
-import { browserCredential, challengeOptions, cookieHeader, registrationBody, touchBody } from '../../signin.ts';
+import { challengeOptions, registrationBody, touchBody } from '../../passkeys.ts';
+import { browserCredential, cookieHeader } from '../../signin.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, forbidden, refusal } from '../errors.ts';

@@ -35,7 +35,7 @@ export const signinRoutes = {
   ...route('GET /sessions', {
     run: async (ctx): Promise<{ sessions: SessionRow[]; more: boolean }> => {
       const who = await ownSession(ctx);
-      const { sessions, more } = await liveSessions(ctx.db, who.principal, new Date());
+      const { sessions, more } = await liveSessions(ctx.db, who.principal, new Date(), who.passkeys?.policy ?? 'off');
       return { sessions: sessions.map((session) => ({ ...session, current: session.id === who.credential.id })), more };
     },
   }),

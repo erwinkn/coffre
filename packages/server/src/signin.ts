@@ -24,6 +24,7 @@ import { unadmitted, type Admission } from './behind-access.ts';
 import { waitingDeviceLogins } from './db/queries/signin.ts';
 import { apiCredential, isSameOrigin } from './fetch-api.ts';
 import { errorResponse, jsonResponse, readJson } from './http.ts';
+import { challengeOptions, registrationBody, touchBody } from './passkeys.ts';
 import { logged } from '@coffre/db/dialect';
 import type { CoffreRuntime } from './runtime.ts';
 import { dpopToken, provenSession, SessionRefused, withNonce } from './sessions.ts';
@@ -308,19 +309,6 @@ export async function finishSignin(request: Request, runtime: CoffreRuntime, sou
   }
 }
 
-const ceremony = z.object({
-  origin: z.string(), challenge: z.string(), credential: z.string(), clientData: z.string(), authenticatorData: z.string(),
-});
-export const touchBody = z.object({ touch: ceremony.extend({ signature: z.string() }) }).strict();
-export const registrationBody = z.object({ passkey: ceremony.extend({
-  publicKey: z.string(), algorithm: z.union([z.literal(-8), z.literal(-7), z.literal(-257)]), name: z.string(),
-}) }).strict();
-
-export function challengeOptions(publicUrl: string, userName: string) {
-  const { hostname: rpId, origin } = new URL(publicUrl);
-  return { rpId, origin, userName };
-}
-
 type PendingPasskey = { step: 'assert' | 'enroll'; account: Account; challenge: string; next: string; replaces: string | null };
 export type PendingPasskeyInfo = { pending: (Pick<PendingPasskey, 'step' | 'challenge' | 'next'> & ReturnType<typeof challengeOptions> & { provider: string }) | null };
 const passkeyCookie = (auth: AuthConfig) => secure(auth) ? '__Host-coffre_passkey' : 'coffre_passkey';
@@ -354,13 +342,19 @@ export async function pendingPasskey(request: Request, runtime: CoffreRuntime, s
       session: browserCredential(token, auth.signin.browserSessionHours, describeUserAgent(request.headers.get('user-agent'))),
       passkey: 'touch' in proof ? { origin, touch: proof.touch } : { origin, add: proof.passkey },
     });
-    if ('refused' in signed) return refused('POST /api/auth/passkey', trace.request, signed.refused, signed.refused === 'touch_failed' ? [] : [clear]);
+    if ('refused' in signed) {
+      const response = refused('POST /api/auth/passkey', trace.request, signed.refused);
+      if (response.status !== 503 && signed.refused !== 'touch_failed') response.headers.append('set-cookie', clear);
+      return response;
+    }
     const response = jsonResponse({ next: pending.next });
     response.headers.append('set-cookie', clear);
     response.headers.append('set-cookie', cookieHeader(auth, sessionCookieName(auth), token, (Date.parse(signed.answer.expiresAt) - Date.now()) / 1000));
     return response;
   } catch (error) {
-    return errorResponse(error, { 'set-cookie': clear });
+    const response = errorResponse(error);
+    if (response.status !== 503) response.headers.append('set-cookie', clear);
+    return response;
   }
 }
 

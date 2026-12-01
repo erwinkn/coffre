@@ -48,7 +48,7 @@ async function challenge(session: string, act: 'add' | 'confirm') {
   return (await (await checked('POST /auth/challenge', session, { act })).json()).challenge as string;
 }
 
-test('OAuth enrollment and assertion, guarded writes, key replacement and Owner reset', async () => {
+test('OAuth enrollment and assertion, guarded writes, key replacement and Owner reset', async t => {
   assert.deepEqual(await (await checked('GET /auth/passkey', '')).json(), { pending: null });
   assert.equal((await api('POST', '/auth/passkey', '', {})).status, 400);
   const key = softwareAuthenticator();
@@ -86,6 +86,11 @@ test('OAuth enrollment and assertion, guarded writes, key replacement and Owner 
   const wrong = await api('POST', '/auth/passkey', retry, { touch: softwareAuthenticator().assertion(PUBLIC_URL, assertion.challenge) });
   assert.equal((await wrong.json()).reason, 'touch_failed');
   assert.deepEqual(wrong.headers.getSetCookie(), []);
+  const unavailable = t.mock.method(app.vault, 'change', async () => ({ refused: 'adopting' }));
+  const again = await api('POST', '/auth/passkey', retry, { touch });
+  assert.equal(again.status, 503);
+  assert.deepEqual(again.headers.getSetCookie(), []);
+  unavailable.mock.restore();
   const signed = await checked('POST /auth/passkey', retry, { touch });
   const owner = cookie(signed, SESSION);
   const replay = await api('POST', '/auth/passkey', retry, { touch });
@@ -102,8 +107,12 @@ test('OAuth enrollment and assertion, guarded writes, key replacement and Owner 
   assert.equal((await api('PUT', '/members/user:bo@acme.example', staleOwner, {})).status, 200);
   const ada = cookie(await callback('ada'), SESSION);
   assert.equal((await callback('other', ada, true)).headers.get('location'), '/account?error=add_passkey');
+  const previous = cookie(await callback('ada'), SESSION);
+  assert.equal((await api('GET', '/me', previous)).status, 200);
   const adasKey = softwareAuthenticator();
   const { id } = await (await checked('POST /passkeys', ada, { passkey: adasKey.registration(PUBLIC_URL, await challenge(ada, 'add')) })).json();
+  assert.equal((await api('GET', '/me', previous)).status, 401);
+  assert.equal((await (await api('GET', '/sessions', ada)).json()).sessions.length, 1);
   assert.equal((await callback('other', ada, true)).headers.get('location'), '/account?linked=test');
   const otherPending = cookie(await callback('ada'), pendingName);
   const otherChallenge = (await (await checked('GET /auth/passkey', otherPending)).json()).pending.challenge;

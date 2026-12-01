@@ -1,3 +1,4 @@
+import type { PasskeyPolicy } from '@coffre/core/passkeys';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
@@ -83,7 +84,7 @@ const iso = (value: Date | string | null) => (value === null ? null : new Date(v
  * one is the vault's (`credential.end`). The `SESSIONS_LISTED` last used,
  * and whether there are more: the statement reads one past them.
  */
-export async function liveSessions(db: Queryable, principal: string, at: Date): Promise<{ sessions: Omit<SessionRow, 'current'>[]; more: boolean }> {
+export async function liveSessions(db: Queryable, principal: string, at: Date, policy: PasskeyPolicy): Promise<{ sessions: Omit<SessionRow, 'current'>[]; more: boolean }> {
   const rows = await rowsOf<{
     id: string; kind: 'browser' | 'cli'; label: string | null; confirmed_at: Date | string | null; token_hint: string | null; provider: string | null;
     created_at: Date | string; expires_at: Date | string; last_used_at: Date | string | null; last_used_ip: string | null;
@@ -98,6 +99,7 @@ export async function liveSessions(db: Queryable, principal: string, at: Date): 
         AND c.revoked_at IS NULL AND c.expires_at > ${at.toISOString()}::timestamptz AND c.frozen_at IS NULL
         AND c.kind IN ('browser', 'cli') AND c.created_by NOT LIKE 'binding:%'
         AND (c.kind <> 'browser' OR m.passkeys_reset_at IS NULL OR c.created_at >= m.passkeys_reset_at)
+        AND (c.kind <> 'browser' OR ${policy === 'off'} OR c.confirmed_at IS NOT NULL OR (${policy === 'optional'} AND m.passkeys IS NULL))
         AND (CASE WHEN c.identity_id IS NULL THEN c.kind = 'cli' ELSE i.id IS NOT NULL AND i.revoked_at IS NULL END)
       ORDER BY coalesce(c.last_used_at, c.created_at) DESC, c.id
       LIMIT ${SESSIONS_LISTED + 1}`,
