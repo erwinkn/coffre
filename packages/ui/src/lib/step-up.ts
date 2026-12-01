@@ -76,11 +76,16 @@ export function stepUpTransport(origin: string, prompt: StepUp = stepUp, send: t
     }
   };
   return async (request) => {
+    // A read is never guarded; a change keeps a copy of its body, to send again.
+    if (request.method === 'GET' || request.method === 'HEAD') return sent(request);
     const again = request.clone();
     const response = await sent(request);
-    if (response.status !== 403) return response;
-    const reason = stepUpReason(await response.clone().json().catch(() => null));
-    if (reason === null || !(await prompt.ask(reason))) return response;
+    const reason = response.status === 403 ? stepUpReason(await response.clone().json().catch(() => null)) : null;
+    if (reason === null || !(await prompt.ask(reason))) {
+      void again.body?.cancel();
+      return response;
+    }
+    void response.body?.cancel();
     return sent(again);
   };
 }

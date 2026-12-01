@@ -70,7 +70,7 @@ export async function createPasskey({
     }),
   );
   const response = credential.response as AuthenticatorAttestationResponse;
-  if (typeof response.getPublicKey !== 'function' || typeof response.getAuthenticatorData !== 'function') {
+  if (typeof response.getPublicKey !== 'function' || typeof response.getPublicKeyAlgorithm !== 'function' || typeof response.getAuthenticatorData !== 'function') {
     throw new PasskeyFailure('This browser cannot add a passkey to coffre: it does not share the passkey’s public key. Update it, or use another browser.');
   }
   const publicKey = response.getPublicKey();

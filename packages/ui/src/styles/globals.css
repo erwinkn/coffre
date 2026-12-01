@@ -4034,6 +4034,15 @@ a.env-card-name:hover {
   transition: opacity 160ms ease-out;
 }
 
+/* The passkey prompt, over the dialog whose change it guards. */
+.overlay.overlay-prompt {
+  z-index: 52;
+}
+
+.dialog.dialog-prompt {
+  z-index: 53;
+}
+
 .overlay[data-starting-style],
 .overlay[data-ending-style] {
   opacity: 0;

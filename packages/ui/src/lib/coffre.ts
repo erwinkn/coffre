@@ -33,6 +33,11 @@ const PASSKEY_REFUSALS: Record<string, string> = {
   last_passkey: 'This instance requires a passkey, so your last one stays. Add another before you remove it.',
   no_passkeys: 'There is no passkey to remove.',
   too_many_passkeys: 'coffre keeps at most ten passkeys a person. Remove one before you add another.',
+  // At sign-in's passkey step.
+  touch_required: 'You already have a passkey here: sign in again, and use it.',
+  passkey_needed: 'This coffre needs a passkey to sign you in. Sign in again to add one.',
+  unknown_credential: 'This passkey is not one of yours on this coffre. Use another, or sign in again.',
+  replayed: 'This passkey answer was already used. Sign in again.',
 };
 
 /** What to tell the person when a call fails. */

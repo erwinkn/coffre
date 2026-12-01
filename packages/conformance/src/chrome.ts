@@ -150,9 +150,18 @@ export class Chrome {
    * the page settles, does what a person would next, such as open a dialog,
    * whose text is read with the rest, and may answer what it saw. With
    * `passkeys`, the tab has a platform authenticator that verifies its user
-   * at once, holding those: WebAuthn's ceremonies run as on a device.
+   * at once, holding those: WebAuthn's ceremonies run as on a device. With
+   * `until`, an expression, the page is read once it holds, after `then`,
+   * however long the pages it leaves for take, up to 30 seconds, rather
+   * than after `settle`.
    */
-  async load(url: string, cookies: [string, string][], settle = 2_000, then?: string, passkeys?: VirtualCredential[]): Promise<Loaded> {
+  async load(
+    url: string,
+    cookies: [string, string][],
+    settle = 2_000,
+    then?: string,
+    { passkeys, until }: { passkeys?: VirtualCredential[]; until?: string } = {},
+  ): Promise<Loaded> {
     const { targetId } = (await this.#send('Target.createTarget', { url: 'about:blank' })) as { targetId: string };
     const { sessionId } = (await this.#send('Target.attachToTarget', { targetId, flatten: true })) as { sessionId: string };
     const errors: string[] = [];
@@ -195,8 +204,9 @@ export class Chrome {
           result: { value?: unknown };
         };
         answer = result.value ?? null;
-        // What it asked of the server has its time to come back.
-        await new Promise((resolve) => setTimeout(resolve, settle));
+        // What it asked of the server has its time to come back: until the page shows it, or for `settle`.
+        if (until === undefined) await new Promise((resolve) => setTimeout(resolve, settle));
+        else await this.#until(until, sessionId);
       }
       // The heading, the tab shown, the cards' titles in order, all the text a person reads, and where the page ended.
       const expression = `({
@@ -215,6 +225,20 @@ export class Chrome {
     } finally {
       this.#listeners.delete(listener);
       await this.#send('Target.closeTarget', { targetId }).catch(() => {});
+    }
+  }
+
+  /** Until `expression` holds in the tab, through the navigations between, for at most 30 seconds. */
+  async #until(expression: string, sessionId: string): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      // A page on its way out answers with its context gone: the next one is asked again.
+      const held = await this.#send('Runtime.evaluate', { expression: `Boolean(${expression})`, returnByValue: true }, sessionId).then(
+        (answer) => (answer as { result: { value?: unknown } }).result.value === true,
+        () => false,
+      );
+      if (held) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
     }
   }
 
