@@ -20,8 +20,9 @@ import { generateToken, github, signin } from '@coffre/core/identity';
 import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 
 import { processGates } from '../src/gate.ts';
-import { credentialProxy, form, header, json, path as pathRule, query, sigv4 } from '../src/plugins/credential-proxy.ts';
+import { form, header, json, path as pathRule, query, sigv4 } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -57,7 +58,7 @@ upstream.listen(0, '127.0.0.1');
 await once(upstream, 'listening');
 const at = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: {
     stripe: { upstream: `${at}/stripe`, inject: header('authorization', 'Bearer {STRIPE_KEY}') },
     // The same key, counted: three a minute.

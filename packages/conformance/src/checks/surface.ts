@@ -29,7 +29,11 @@ export async function health(deployment: Deployment): Promise<string> {
   const live = await fetch(`${origin}/livez`);
   expect(live.ok, `/livez answered ${live.status}`);
   await until('/readyz', async () => (await fetch(`${origin}/readyz`)).ok, 20);
-  return '/livez and /readyz';
+  const use = await fetch(`${origin}/use`);
+  expect(use.ok && (await use.json() as { proxy?: string }).proxy === 'coffre', '/use must answer the proxy discovery request');
+  const compute = await fetch(`${origin}/compute`);
+  expect(compute.status === 405, `GET /compute answered ${compute.status}, expected POST only`);
+  return '/livez, /readyz and the built-in proxy routes';
 }
 
 /** The headers coffre sets on everything it answers, but the policy, whose nonce is each response's own. */

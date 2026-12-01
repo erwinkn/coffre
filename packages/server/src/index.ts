@@ -24,4 +24,5 @@ export {
   type SigninProvider,
 } from '@coffre/core/identity';
 export type { Vault } from '@coffre/core/vault';
+export type { ProxyOptions } from './proxy.ts';
 export type { CoffreConfig } from './config.ts';

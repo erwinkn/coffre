@@ -3,7 +3,7 @@
 // shaped like a database provider's, whose key reaches every instance of a project, the live one included: its rules
 // let a holder snapshot the live instance and do anything to the others, and nothing else to the live one.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { after, mock, beforeEach, test } from 'node:test';
 
 import { bodyDigest, createProof, generateProofKey, thumbprint, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, signin } from '@coffre/core/identity';
@@ -13,6 +13,7 @@ import { sql } from 'drizzle-orm';
 import { processGates } from '../src/gate.ts';
 import { allow, credentialProxy, decide, deny, header, json, sigv4, type Egress, type Place, type Rule } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -30,6 +31,8 @@ const egress: Egress = {
     return Response.json({ ok: true });
   },
 };
+const upstreamFetch = mock.method(globalThis, 'fetch', egress.fetch);
+after(() => upstreamFetch.mock.restore());
 
 /** The addresses a copy's endpoint may take, by environment: a body that names another, the live instance's or another environment's, never goes. */
 const POOLS: Record<string, string[]> = { prod: ['192.168.255.240', '192.168.255.241'], dev: ['192.168.255.224'] };
@@ -62,15 +65,15 @@ const rules: Rule[] = [
   allow('*', '/instances/{uuid}/**'),
 ];
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: {
-    rdb: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules, egress },
+    rdb: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules },
     // Rules beside methods and paths: each holds, and the rules decide what the other two let through.
-    narrow: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), methods: ['GET', 'POST'], paths: ['/instances'], rules: [deny('POST', '/instances'), allow('*', '/**')], egress },
+    narrow: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), methods: ['GET', 'POST'], paths: ['/instances'], rules: [deny('POST', '/instances'), allow('*', '/**')] },
     // A body rule: a copy's endpoint only at a pool address, and the rules after it never reached for that path.
-    endpoints: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/instances/{uuid}/endpoints', { body: onPool }), allow('*', '/**')], egress },
+    endpoints: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/instances/{uuid}/endpoints', { body: onPool }), allow('*', '/**')] },
     // A body rule that keeps what it was given, to show which value and place it checks.
-    limited: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/limit', { body: counted })], egress },
+    limited: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/limit', { body: counted })] },
     s3: {
       upstream: 'https://s3.example',
       inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: 'eu-west-3', service: 's3' }),
@@ -197,7 +200,7 @@ test('another spelling of a denied id matches no allow: case, braces, urn, bare 
 });
 
 test('a method is read in capitals: a lowercase patch is held to the rules for PATCH', async () => {
-  const lowercase = credentialProxy({ credentials: { x: { upstream: UPSTREAM, inject: header('x', '{K}'), rules: [deny('PATCH', '/a'), allow('*', '/**')] } } });
+  const lowercase = testProxy({ credentials: { x: { upstream: UPSTREAM, inject: header('x', '{K}'), rules: [deny('PATCH', '/a'), allow('*', '/**')] } } });
   assert.ok(lowercase);
   assert.deepEqual(decide([deny('PATCH', '/a'), allow('*', '/**')], 'patch', '/a'), { allowed: false, rule: 'deny(PATCH, /a)' });
   // Through the proxy, as fetch sends it: `patch` as written.
@@ -247,8 +250,8 @@ test('decide answers as the proxy does, naming the rule that decided', () => {
 test('rules are a list of allow and deny, each methods and a pattern of segments as sent, *, {uuid} or a last **', () => {
   const made = (rules: unknown) => () => credentialProxy({ credentials: { a: { upstream: UPSTREAM, inject: header('x', '{K}'), rules: rules as Rule[] } } });
   assert.throws(made([]), /a's rules are a list of allow\(…\) and deny\(…\), at least one/);
-  assert.throws(made('allow GET /'), /a's rules are a list/);
-  assert.throws(made([{ verdict: 'maybe', methods: '*', path: '/' }]), /each allow\(methods, pattern\) or deny\(methods, pattern\)/);
+  assert.throws(made('allow GET /'), /a rules: .*array/);
+  assert.throws(made([{ verdict: 'maybe', methods: '*', path: '/' }]), /rules\.0\.verdict.*allow.*deny/);
   assert.throws(made([allow([], '/')]), /methods 'GET', \['PATCH', 'DELETE'\] or '\*'/);
   assert.throws(made([allow('GET POST', '/')]), /methods 'GET'/);
   assert.throws(made([allow('GET', 'instances')]), /a's allow\(GET, instances\) is for a path under the upstream: it starts with \//);

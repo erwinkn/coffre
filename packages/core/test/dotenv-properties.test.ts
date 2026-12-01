@@ -163,7 +163,7 @@ const validators: [string, (text: string) => boolean][] = [
       return false;
     }
   }],
-  ...([['ui/src/lib/validation.ts', 'SECRET_KEY'], ['server/src/plugins/credential-proxy.ts', 'KEY'], ['cli/src/generate.ts', 'KEY_NAME']] as const).map(([path, name]): [string, (text: string) => boolean] => {
+  ...([['ui/src/lib/validation.ts', 'SECRET_KEY'], ['server/src/proxy.ts', 'KEY'], ['cli/src/generate.ts', 'KEY_NAME']] as const).map(([path, name]): [string, (text: string) => boolean] => {
     const pattern = patternIn(path, name);
     return [`${path} (${name})`, (text) => pattern.test(text)];
   }),

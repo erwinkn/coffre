@@ -25,6 +25,7 @@ import { credentialProxy, postgres, type CredentialProxyOptions, type Network } 
 import { database, saslprep } from '../src/plugins/postgres-tunnel.ts';
 import type { WorkersSocket } from '../src/workers-socket.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 import { appClient, type AppClient } from './tunnel-listener.ts';
 
@@ -73,25 +74,23 @@ const network: Network = {
 /** The proxy this test runs, which a test may change; whether its checks hang, as a vault that never answers, and how to answer them late; and when a check said no. */
 const current: { proxy: CoffrePlugin; stall: boolean; noes: number[]; stalled: Array<(stands: boolean) => void> } = { proxy: proxyOf(), stall: false, noes: [], stalled: [] };
 function proxyOf(options: Partial<CredentialProxyOptions> = {}): CoffrePlugin {
-  return credentialProxy({ credentials: {}, tunnels: { db: postgres('DATABASE_URL') }, insecureUpstreams: true, recheckSeconds: 0.2, ...options });
+  return testProxy({ credentials: {}, tunnels: { db: postgres('DATABASE_URL') }, insecureUpstreams: true, recheckSeconds: 0.2, ...options });
 }
-const switched: CoffrePlugin = {
-  name: 'credential-proxy',
-  routes: {
-    prefix: '/use',
-    fetch: (request, coffre) => current.proxy.routes!.fetch(request, coffre),
-    // Its checks asked through the vault, each no noted, until the test stalls them: then each hangs, as a vault that never answers.
-    socket: (request, coffre) =>
-      current.proxy.routes!.socket!(request, {
-        ...coffre,
-        stands: async (caller, asked) => {
-          if (current.stall) return new Promise<boolean>((resolve) => current.stalled.push(resolve));
-          const stands = await coffre.stands(caller, asked);
-          if (!stands) current.noes.push(Date.now());
-          return stands;
-        },
-      } satisfies PluginContext),
-  },
+const switched = proxyOf();
+switched.routes = {
+  prefix: '/use',
+  fetch: (request, coffre) => current.proxy.routes!.fetch(request, coffre),
+  // Its checks asked through the vault, each no noted, until the test stalls them: then each hangs, as a vault that never answers.
+  socket: (request, coffre) =>
+    current.proxy.routes!.socket!(request, {
+      ...coffre,
+      stands: async (caller, asked) => {
+        if (current.stall) return new Promise<boolean>((resolve) => current.stalled.push(resolve));
+        const stands = await coffre.stands(caller, asked);
+        if (!stands) current.noes.push(Date.now());
+        return stands;
+      },
+    } satisfies PluginContext),
 };
 
 let held = processGates();

@@ -3,7 +3,7 @@
 // to its own environment's host with its own environment's key. So a prod key never reaches a sandbox host: and an
 // environment the map does not name, a copy of prod holding prod's key, is refused before the vault opens anything.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { after, mock, beforeEach, test } from 'node:test';
 
 import { bodyDigest, createProof, generateProofKey, thumbprint, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, signin } from '@coffre/core/identity';
@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm';
 import { processGates } from '../src/gate.ts';
 import { credentialProxy, header, jwt, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -25,7 +26,7 @@ const DFNS_TOKEN = `e30.${Buffer.from(JSON.stringify({ org: 'or-prod' })).toStri
 const PROD = 'api.yousign.example';
 const SANDBOX = 'api-sandbox.yousign.example';
 
-/** The upstreams, through the credential's egress: where each request went, and with what. */
+/** The upstreams, where each request went, and with what. */
 const sent: { url: URL; headers: Headers }[] = [];
 const egress: Egress = {
   async fetch(input, init) {
@@ -33,10 +34,12 @@ const egress: Egress = {
     return Response.json({ ok: true });
   },
 };
+const upstreamFetch = mock.method(globalThis, 'fetch', egress.fetch);
+after(() => upstreamFetch.mock.restore());
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: {
-    yousign: { upstream: { prod: `https://${PROD}/v3`, staging: `https://${SANDBOX}/sandbox/v2` }, inject: header('authorization', 'Bearer {YOUSIGN_API_KEY}'), egress },
+    yousign: { upstream: { prod: `https://${PROD}/v3`, staging: `https://${SANDBOX}/sandbox/v2` }, inject: header('authorization', 'Bearer {YOUSIGN_API_KEY}') },
     // Two more credentials of dfns's key with an upstream for staging alone, one declared before it and one after: in prod, neither takes its placeholder.
     'sandbox-dfns': { upstream: { staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
     dfns: { upstream: { prod: 'https://api.dfns.example', staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
@@ -213,6 +216,6 @@ test('upstreams by environment are each a public HTTPS URL, for an environment b
   refused({ prod: 'https://10.0.0.1' }, /a's prod upstream 10\.0\.0\.1 is a private address/);
   for (const suffix of ['?', '#']) refused(`https://api.example/v1${suffix}`, /with no query, fragment or user/);
   refused({ prod: 'https://api.example?key=1' }, /a's prod upstream is an origin and a path/);
-  refused({ prod: 42 }, /a's prod upstream is a URL/);
+  refused({ prod: 42 }, /a upstream: Invalid input/);
   assert.doesNotThrow(() => credentialProxy({ credentials: { a: { upstream: { prod: 'https://api.example/v3', dev: 'https://sandbox.example/v3' }, inject: header('x', '{K}') } } }));
 });

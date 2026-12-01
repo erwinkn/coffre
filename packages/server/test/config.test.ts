@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import { cloudflareAccess, github, signin } from '@coffre/core/identity';
 
+import { credentialProxy, header } from '../src/plugins/credential-proxy.ts';
+import type { PluginContext } from '../src/plugins.ts';
 import { resolveConfig, type CoffreConfig } from '../src/config.ts';
 
 const vault = {} as CoffreConfig['vault'];
@@ -63,4 +65,16 @@ test('auth constructors refuse what cannot be right', () => {
     auth: signin({ providers: [github({ clientId: 'id', clientSecret: 'secret' })] }),
   });
   assert.equal(local.auth.mode, 'signin');
+});
+
+test('the proxy is built in, and accepts definitions from either deployment option', async () => {
+  const options = { credentials: { example: { upstream: 'https://api.example', inject: header('x-key', '{KEY}') } } };
+  const legacy = credentialProxy(options);
+  for (const [config, names] of [[{}, []], [{ proxy: options }, ['example']], [{ plugins: [legacy] }, ['example']]] as const) {
+    const [proxy] = resolveConfig({ ...base, ...config }).plugins;
+    const fetch = (path: string) => proxy!.routes!.fetch(new Request(base.publicUrl + path), {} as PluginContext);
+    assert.deepEqual(await (await fetch('/use')).json(), { proxy: 'coffre', credentials: names });
+    assert.equal((await fetch('/compute')).status, 405);
+  }
+  assert.throws(() => resolveConfig({ ...base, proxy: {}, plugins: [legacy] }), /configure proxy or plugins/);
 });

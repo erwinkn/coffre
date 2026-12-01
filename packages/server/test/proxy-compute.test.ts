@@ -13,8 +13,9 @@ import { amend, binding, credential, emptyDatabase, environment, grant, instance
 import { sql } from 'drizzle-orm';
 
 import { processGates, type Gates } from '../src/gate.ts';
-import { aesGcm, credentialProxy, hmac, privateKey, sigv4 } from '../src/plugins/credential-proxy.ts';
+import { aesGcm, hmac, privateKey, sigv4 } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -25,7 +26,7 @@ const WEBHOOK_SECRET = 'whsec-0123456789abcdef';
 const CIPHER_KEY = Buffer.alloc(32, 9);
 const AWS_ID = 'AKIAREAL0123456789AB';
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: { s3: { upstream: 'https://s3.eu-west-3.example', inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: 'eu-west-3', service: 's3' }) } },
   signers: { 'dfns-key': privateKey('SIGNING_KEY'), 'sumsub-key': hmac('WEBHOOK_SECRET', { encoding: 'hex' }) },
   verifiers: { webhook: hmac('WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' }) },

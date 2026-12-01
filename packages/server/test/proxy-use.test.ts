@@ -6,7 +6,7 @@
 // request costs, that nothing is kept, that an edited row opens nothing, and
 // what an upstream's answer gives back.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { after, mock, beforeEach, test } from 'node:test';
 
 import { bodyDigest, createProof, generateProofKey, thumbprint, UNSIGNED_BODY, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, hashToken, signin, type WorkloadAlert } from '@coffre/core/identity';
@@ -14,12 +14,13 @@ import { amend, binding, credential, emptyDatabase, environment, grant, instance
 import { sql } from 'drizzle-orm';
 
 import { processGates, type Gates } from '../src/gate.ts';
-import { basic, credentialProxy, header, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
+import { basic, header, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
 import { routedCredential } from '../src/db/queries/sessions.ts';
 import { bindingRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
 import { createRuntime, type CoffreRuntime } from '../src/runtime.ts';
 import { resolveConfig } from '../src/config.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -28,7 +29,7 @@ const SID = 'AC0123456789abcdef';
 const TOKEN = 'twilio-auth-token-0123';
 const STRIPE = 'sk_live_0123456789';
 
-/** The upstream, through each credential's egress: what it was sent, and what it answers. */
+/** The upstream, what it was sent, and what it answers. */
 const sent: { url: URL; headers: Headers }[] = [];
 let answer: (url: URL, headers: Headers) => Response = () => Response.json({ ok: true });
 const egress: Egress = {
@@ -38,12 +39,14 @@ const egress: Egress = {
     return answer(input, headers);
   },
 };
+const upstreamFetch = mock.method(globalThis, 'fetch', egress.fetch);
+after(() => upstreamFetch.mock.restore());
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: {
-    twilio: { upstream: 'https://api.twilio.example/2010-04-01', inject: basic('{TWILIO_SID}', '{TWILIO_TOKEN}'), egress },
-    stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}'), egress, limit: { perMinute: 3 } },
-    s3: { upstream: 'https://s3.eu-west-3.example', inject: sigv4({ accessKeyId: '{TWILIO_SID}', secretAccessKey: '{TWILIO_TOKEN}', region: 'eu-west-3', service: 's3' }), egress },
+    twilio: { upstream: 'https://api.twilio.example/2010-04-01', inject: basic('{TWILIO_SID}', '{TWILIO_TOKEN}') },
+    stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}'), limit: { perMinute: 3 } },
+    s3: { upstream: 'https://s3.eu-west-3.example', inject: sigv4({ accessKeyId: '{TWILIO_SID}', secretAccessKey: '{TWILIO_TOKEN}', region: 'eu-west-3', service: 's3' }) },
   },
 });
 
@@ -364,11 +367,11 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
   const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: '08006' });
   const outage = async (): Promise<{ path: string }[]> => { throw unreachable; };
   const db = { execute: async (): Promise<{ path: string }[]> => [{ path: 'market/prod' }] };
-  const plugins: CoffrePlugin[] = [{ name: 'routing', routes: { prefix: '/use', fetch: async (request, coffre) =>
+  const plugins: CoffrePlugin[] = [{ name: 'routing', routes: { prefix: '/routing', fetch: async (request, coffre) =>
     Response.json((await coffre.workload(request, { place: null }))?.path) } }];
   const config = routingConfig(plugins);
   const ask = (service: string, runtime = routingRuntime(db, config)) =>
-    bindingRoute(new Request('https://coffre.example/use/test'), runtime, service)!;
+    bindingRoute(new Request('https://coffre.example/routing/test'), runtime, service)!;
 
   assert.equal(await (await ask(DEPLOY)).json(), 'market/prod');
   db.execute = outage;

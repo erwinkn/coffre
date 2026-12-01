@@ -24,6 +24,7 @@ import { sql } from 'drizzle-orm';
 
 import { credentialProxy, header, jwt, privateKey } from '../src/plugins/credential-proxy.ts';
 import { signWith, SigningKeyError } from '../src/plugins/sign.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const DEV = 'user:dev@acme.example';
@@ -73,7 +74,7 @@ await new Promise<void>((resolve) => dfns.listen(0, '127.0.0.1', resolve));
 const dfnsUrl = `http://127.0.0.1:${(dfns.address() as AddressInfo).port}`;
 
 const app = await openApp({
-  plugins: [credentialProxy({
+  plugins: [testProxy({
     credentials: { dfns: { upstream: dfnsUrl, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['https://custom/app_metadata'] }) } },
     signers: { 'dfns-key': privateKey('DFNS_PRIVATE_KEY'), 'ed-key': privateKey('ED_KEY'), 'rsa-key': privateKey('RSA_KEY'), absent: privateKey('NOT_HELD') },
     // An environment the deployment generates for: a person's use of it reads their personal config.

@@ -6,7 +6,7 @@
 // refused before anything goes, the redirects that come back, and the
 // value in no answer, log line or log entry.
 import assert from 'node:assert/strict';
-import { after, beforeEach, test } from 'node:test';
+import { after, mock, beforeEach, test } from 'node:test';
 
 import { bodyDigest, contentDigest } from '@coffre/client/dpop';
 import { generateToken } from '@coffre/core/identity';
@@ -15,6 +15,7 @@ import { credential, emptyDatabase, environment, grant, instance, principal, pro
 import { sql } from 'drizzle-orm';
 
 import { credentialProxy, form, json, path, prefix, query, type Credential, type Egress } from '../src/plugins/credential-proxy.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -28,7 +29,7 @@ const AIOGRAM = '987654321:AAFzzBP0av28dGcj4Xqp-5Yv_LxQz0654321';
 const ANGLED = 'foo<bar>baz';
 const ACCENTED = 'fooébaz';
 
-/** The upstream, through each credential's egress: what it was sent, the body as its bytes, and what it answers. */
+/** The upstream, what it was sent, the body as its bytes, and what it answers. */
 const sent: { method: string; url: URL; headers: Headers; body: Buffer }[] = [];
 let answer: (url: URL, body: Buffer) => Response = () => Response.json({ ok: true });
 const egress: Egress = {
@@ -38,9 +39,11 @@ const egress: Egress = {
     return answer(input, body);
   },
 };
+const upstreamFetch = mock.method(globalThis, 'fetch', egress.fetch);
+after(() => upstreamFetch.mock.restore());
 
-const through = (upstream: string, inject: Credential['inject'], more: Partial<Credential> = {}): Credential => ({ upstream, inject, egress, ...more });
-const proxy = credentialProxy({
+const through = (upstream: string, inject: Credential['inject'], more: Partial<Credential> = {}): Credential => ({ upstream, inject, ...more });
+const proxy = testProxy({
   credentials: {
     maps: through('https://maps.example/v1', query('key', '{MAPS_KEY}'), { methods: ['GET'], paths: ['/geocode'] }),
     gather: through('https://securetoken.example/v1', form('refresh_token', '{GATHER_REFRESH}')),
@@ -299,12 +302,12 @@ test('a path rule reads methods before the value is in, and a path with no such 
   const other = await handleFor(dev);
   assert.equal((await app.request(`/use/telegram/bot${handle}/getMe`, { method: 'DELETE' })).status, 405);
   const none = await app.request('/use/telegram/getMe/x', { headers: { 'x-coffre-handle': handle } });
-  assert.deepEqual([none.status, await message(none)], [400, 'telegram takes its key in a segment of the path, bot{TELEGRAM}, and this path has none']);
+  assert.deepEqual([none.status, await message(none)], [400, 'telegram takes its key in a segment of the path, and this path has none']);
   assert.deepEqual(app.calls, [], 'nothing opened');
   // The first segment `bot…` frames holds no handle: none where telegram takes it, or, with x-coffre-handle, not there.
   assert.equal((await app.request(`/use/telegram/botx/bot${handle}`)).status, 401);
   const elsewhere = await app.request(`/use/telegram/botx/bot${handle}`, { headers: { 'x-coffre-handle': handle } });
-  assert.deepEqual([elsewhere.status, await message(elsewhere)], [400, 'the handle is not in the segment of the path where telegram takes its key, bot{TELEGRAM}']);
+  assert.deepEqual([elsewhere.status, await message(elsewhere)], [400, 'the handle is not in the segment of the path where telegram takes its key']);
   for (const url of [`/use/telegram/bot${handle}/bot${handle}`, `/use/telegram/bot${handle}/getMe?token=${handle}`, `/use/telegram/bot${handle}/${handle}`]) {
     const leaked = await app.request(url);
     assert.deepEqual([leaked.status, await message(leaked)], [400, 'the handle is somewhere telegram does not take its key: the URL'], url);

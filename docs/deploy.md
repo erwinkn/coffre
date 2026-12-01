@@ -927,20 +927,15 @@ reach the instance; Claude Code connects from the person's machine.
 
 `coffre run` gives a person's app a database URL of its own, a listener on
 127.0.0.1, and coffre logs in to the real database for it, with the real
-password, which the app never holds. The deployment
-adds the proxy, `credentialProxy({ … tunnels: { db: postgres('DATABASE_URL',
-{ hosts: ['db.acme.example'] }) } })` in its `plugins`, and its route,
-`app/src/routes/use.$.ts` and `app/src/routes/compute.$.ts` (without `hosts`, the URL must name its host by
-address: a name, which whoever writes the value picks, may resolve to a
-private address):
+password, which the app never holds. Configure the tunnel in `createCoffre` with
+`proxy: { tunnels: { db: postgres('DATABASE_URL', { hosts: ['db.acme.example'] }) } }`.
+Without `hosts`, the URL must name its host by address. A person who can write
+the URL could otherwise choose a name that resolves to a private address.
 
-```ts
-import { createFileRoute } from '@tanstack/react-router';
-import { plugin } from '@coffre/server/routes';
-
-// In compute.$.ts use '/compute/$' here.
-export const Route = createFileRoute('/use/$')({ ...plugin });
-```
+Coffre serves `/use` and `/compute` by default. Both route files ship with
+`coffre init`, and `coffre update` adds them to earlier deployments.
+Deployments using `plugins: [credentialProxy(…)]` can keep it or move the
+options to `proxy`. Configuring both fails at startup.
 
 On Workers, each `coffre run`'s connections to a database run in a
 Durable Object of their own. A deployment `coffre init` writes from 0.11
