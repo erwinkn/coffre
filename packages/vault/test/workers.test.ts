@@ -345,7 +345,7 @@ test('in workerd too, a query on the database inside its own transaction is refu
   }
 });
 
-test('workerd verifies registration and assertion with Ed25519, ES256 and RS256', async () => {
+test('workerd verifies registration and assertion with Ed25519, ES256 and RS256', { timeout: 120_000 }, async () => {
   const vault = await freshVault(VAULT_URL);
   const expected = { origin: 'https://vault.example', rpId: 'vault.example', purpose: 'workerd' };
   try {

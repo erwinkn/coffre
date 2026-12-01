@@ -19,6 +19,8 @@ test('challenge wire format and the app and vault checks', () => {
   const result = { ok: true, drawnAt: at, digest: createHash('sha256').update(raw).digest() };
   assert.deepEqual(verifyChallengeTag(key, text, purpose), result);
   assert.deepEqual(parseChallenge(text, purpose), result);
+  assert.throws(() => drawChallenge(Buffer.alloc(0), purpose), /challenge key/);
+  assert.throws(() => verifyChallengeTag(Buffer.alloc(0), text, purpose), /challenge key/);
   assert.notEqual(drawChallenge(key, purpose, at), text);
   assert.equal(verifyChallengeTag(randomBytes(32), text, purpose).ok, false);
   assert.equal(parseChallenge(text, 'signin').ok, false);
@@ -36,7 +38,7 @@ test('challenge wire format and the app and vault checks', () => {
 });
 
 test('freshness windows include their endpoints', () => {
-  for (const [age, fresh, extend] of [[-1, false, false], [0, true, false], [299999, true, false], [300000, true, true],
+  for (const [age, fresh, extend] of [[-60001, false, false], [-60000, true, false], [-1, true, false], [0, true, false], [299999, true, false], [300000, true, true],
     [1800000, true, true], [1800001, false, false]] as const) {
     for (const confirmed of [0, new Date(0)]) {
       assert.equal(isFresh(confirmed, age), fresh);

@@ -27,7 +27,12 @@ export type NewPasskey = Ceremony & { publicKey: string; algorithm: PasskeyAlgor
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest();
 const tag = (key: Uint8Array, raw: Buffer) => createHmac('sha256', key).update(raw.subarray(0, 57)).digest().subarray(0, 16);
 
+function requireKey(key: Uint8Array): void {
+  if (!(key instanceof Uint8Array) || key.length === 0) throw new TypeError('expected a nonempty challenge key');
+}
+
 export function drawChallenge(key: Uint8Array, purpose: string, now = Date.now()): string {
+  requireKey(key);
   if (!Number.isSafeInteger(now) || now < 0) throw new RangeError('invalid challenge time');
   const raw = Buffer.alloc(73);
   raw[0] = 1;
@@ -56,7 +61,7 @@ export function parseChallenge(challenge: string, purpose: string): Challenge {
 }
 
 export function verifyChallengeTag(key: Uint8Array, challenge: string, purpose: string): Challenge {
-  if (!(key instanceof Uint8Array)) return { ok: false, reason: 'challenge key' };
+  requireKey(key);
   return readChallenge(challenge, purpose, key);
 }
 
@@ -67,7 +72,7 @@ export function challengeFreshAt(drawnAt: number, at: number): boolean {
 type Time = Date | number;
 export function isFresh(confirmedAt: Time | null, now: number): boolean {
   const age = now - Number(confirmedAt);
-  return confirmedAt !== null && age >= 0 && age <= PASSKEY_FRESH_MS;
+  return confirmedAt !== null && age >= -PASSKEY_MAX_CLOCK_SKEW_MS && age <= PASSKEY_FRESH_MS;
 }
 
 export function shouldExtendFreshness(confirmedAt: Time | null, now: number): boolean {
