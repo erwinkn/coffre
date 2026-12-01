@@ -5,7 +5,7 @@ import { proxyRoutesDigest } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import { storedProxyRoutes } from '../../db/queries/proxy.ts';
-import { definitionSchema, type Definition } from '../../plugins/definition.ts';
+import { definitionSchema, keyReference, type Definition } from '../../plugins/definition.ts';
 import { mergeProxyRows, proxyConfig, proxyOf } from '../../proxy.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
@@ -30,15 +30,15 @@ async function editing(ctx: ApiContext, name: string, digest: string) {
   return { config, others: rows.filter((row) => row.name !== name) };
 }
 
-// Deployment code may supply a literal Basic password. The management API only shows key references.
+// Deployment code may supply literal Basic or AWS credentials. The management API only shows key references.
 function shown(definition: Definition): Definition {
   if (definition.kind !== 'credential') return definition;
   const { inject } = definition;
-  if (inject.kind === 'basic' && !/^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/.test(inject.password)) {
+  if (inject.kind === 'basic' && !keyReference.test(inject.password)) {
     return { ...definition, inject: { ...inject, password: '[redacted]' } };
   }
   if (inject.kind === 'sigv4') {
-    const reference = (text: string) => /^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/.test(text) ? text : '[redacted]';
+    const reference = (text: string) => keyReference.test(text) ? text : '[redacted]';
     return { ...definition, inject: { ...inject, secretAccessKey: reference(inject.secretAccessKey), ...(inject.sessionToken === undefined ? {} : { sessionToken: reference(inject.sessionToken) }) } };
   }
   return definition;

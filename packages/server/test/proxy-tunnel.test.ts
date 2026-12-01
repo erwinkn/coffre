@@ -956,27 +956,53 @@ function cancelRequest({ pid, secret }: { pid: number; secret: number }): Buffer
   return packet;
 }
 
+async function editStoredTunnel(method: string, body?: object): Promise<string> {
+  const response = await app.request('/api/proxy' + (body ? '/stored-db' : ''), { method, headers: { authorization: 'Bearer editor' }, body: body && JSON.stringify(body) });
+  assert.equal(response.status, 200, await response.clone().text());
+  return (await response.json()).digest;
+}
+
+const storedTunnel = { name: 'stored-db', kind: 'tunnel', key: 'DATABASE_URL' };
+async function openStoredTunnel() {
+  const owner = 'user:tunnel-owner';
+  await write(world, ...rows('principals', principal(owner, { role: 'owner' })), ...rows('credentials', credential('editor', owner)));
+  path = '/use/market/prod/stored-db';
+  return editStoredTunnel('PUT', { definition: storedTunnel, digest: await editStoredTunnel('GET') });
+}
+
 for (const change of ['edit', 'delete']) {
   test(`a live stored tunnel closes on the next check after a route ${change}`, async () => {
-    const name = 'stored-db';
-    const owner = 'user:tunnel-owner';
-    await write(world, ...rows('principals', principal(owner, { role: 'owner' })), ...rows('credentials', credential('editor', owner)));
-    const request = async (method: string, body?: object) => {
-      const response = await app.request('/api/proxy' + (body ? '/' + name : ''), { method, headers: { authorization: 'Bearer editor' }, body: body && JSON.stringify(body) });
-      assert.equal(response.status, 200, await response.clone().text());
-      return (await response.json()).digest as string;
-    };
-    const definition = { name, kind: 'tunnel', key: 'DATABASE_URL' };
-    const digest = await request('PUT', { definition, digest: await request('GET') });
-    path = '/use/market/prod/' + name;
+    if (change === 'delete') headers = asDeploy;
+    const digest = await openStoredTunnel();
     const client = appClientOf();
     try {
       await client.unsafe('SELECT 1');
-      if (change === 'edit') await request('PUT', { definition: { ...definition, hosts: ['other.example'] }, digest });
-      else await request('DELETE', { digest });
+      if (change === 'edit') await editStoredTunnel('PUT', { definition: { ...storedTunnel, hosts: ['other.example'] }, digest });
+      else await editStoredTunnel('DELETE', { digest });
       assert.ok(await endedAfter(client, Date.now()) < 1000);
     } finally {
       await client.end();
     }
   });
 }
+
+test('an admission for a revised tunnel triggers a check of the existing group immediately', async () => {
+  current.proxy = proxyOf({ recheckSeconds: 60 });
+  const digest = await openStoredTunnel();
+  const first = appClientOf();
+  const colliding = appClientOf();
+  const retry = appClientOf();
+  try {
+    await first.unsafe('SELECT 1');
+    await editStoredTunnel('PUT', { definition: { ...storedTunnel, hosts: [new URL(REAL).hostname] }, digest });
+    // The test listener has its own cache, like a Sockets object. Its fresh plan notices the edit.
+    const plan = await app.request('/use/market/prod', { headers: { authorization: `Bearer ${handle}` } });
+    assert.equal((await plan.json()).reason, 'route_changed');
+    const changedAt = Date.now();
+    await assert.rejects(colliding.unsafe('SELECT 1'));
+    assert.ok(await endedAfter(first, changedAt) < 5000, 'the old group closed before its periodic check');
+    await retry.unsafe('SELECT 1');
+  } finally {
+    await Promise.all([first.end(), colliding.end(), retry.end()]);
+  }
+});

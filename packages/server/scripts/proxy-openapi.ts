@@ -12,13 +12,15 @@ const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 const object = (properties: Record<string, unknown>) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const json = (schema: object) => ({ 'application/json': { schema } });
 const saved = { name, savedAt: date, digest };
-function operation(operationId: string, result: object, body?: object) {
+function operation(operationId: string, result: object, body?: object, extraResponses?: object) {
   return {
     operationId, description: 'Requires an instance Owner on a browser or CLI session.',
     ...(body ? { requestBody: { required: true, content: json(body) } } : {}),
     responses: {
       '200': { description: 'Success', content: json(result) },
+      '401': { description: 'Authentication required' },
       '403': { description: 'Owner session required' },
+      ...extraResponses,
       ...(body ? { '400': { description: 'Invalid request' }, '409': { description: 'Stale digest or conflicting route' } } : {}),
     },
   };
@@ -38,7 +40,7 @@ const document = {
     '/api/proxy/{name}': {
       parameters: [{ name: 'name', in: 'path', required: true, schema: name }],
       put: operation('saveProxyRoute', object({ ...saved, routeDigest: digest }), object({ digest, definition })),
-      delete: operation('deleteProxyRoute', object(saved), object({ digest })),
+      delete: operation('deleteProxyRoute', object(saved), object({ digest }), { '404': { description: 'Unknown route' } }),
     },
   },
 };

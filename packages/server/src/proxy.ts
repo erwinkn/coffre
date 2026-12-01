@@ -53,7 +53,7 @@
  * verification or a cipher's work is one `use`, naming the signer, verifier,
  * cipher or credential as its upstream.
  */
-import { parseDefinition, type Definition } from './plugins/definition.ts';
+import { keyReference, parseDefinition, type Definition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
@@ -576,8 +576,11 @@ export function definitionOf(input: unknown, options: Pick<ProxyOptions, 'insecu
   const limit = codeOnly?.limit ? { limit: codeOnly.limit } : {};
   switch (definition.kind) {
     case 'credential': {
-      if (!codeOnly && definition.inject.kind === 'basic' && !/^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/.test(definition.inject.password)) {
-        throw new Error('a stored Basic password must be a {KEY} placeholder');
+      const { inject } = definition;
+      if (!codeOnly) {
+        if (inject.kind === 'basic' && !keyReference.test(inject.password)) throw new Error('a stored Basic password must be a {KEY} placeholder');
+        if (inject.kind === 'sigv4' && !keyReference.test(inject.secretAccessKey)) throw new Error('a stored SigV4 secretAccessKey must be a {KEY} placeholder');
+        if (inject.kind === 'sigv4' && inject.sessionToken !== undefined && !keyReference.test(inject.sessionToken)) throw new Error('a stored SigV4 sessionToken must be a {KEY} placeholder');
       }
       const credential: Credential = { ...definition, ...limit };
       if (codeOnly && 'egress' in codeOnly) credential.egress = codeOnly.egress;
@@ -2828,6 +2831,7 @@ function through(network: Network): Connect {
 
 /** A group of tunnel sessions: how to end each, its last answer (settled, never pending), and its timers: its check's, the one its bytes stop by, and its end's. */
 type Group = {
+  recheck(): Promise<void>;
   route?: string;
   ends: Set<() => void>;
   stands: boolean;
@@ -2851,12 +2855,13 @@ type Check = { every: number; run: () => Promise<boolean> };
 function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check; bound: number; until: number | null }, end: () => void): () => void {
   let group = proxy.groups.get(key);
   if (group && group.route !== tunnel.route) {
-    // The existing group checks another revision. End this admission before it can dial.
+    // Either admission may be the older one. Ask the vault about the existing group now.
+    void group.recheck();
     queueMicrotask(end);
     return () => {};
   }
   if (group === undefined) {
-    const made: Group = { route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
+    const made: Group = { recheck, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
     const close = () => {
       made.stands = false;
       for (const ending of [...made.ends]) ending();
@@ -2869,7 +2874,7 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
     // One at a time for the group, however many sessions it holds. One that has not answered by the bound has the
     // watchdog end the group: the bound is its deadline, and a late yes, after that, opens nothing again.
     let checking = false;
-    const recheck = async () => {
+    async function recheck() {
       if (checking || !made.stands) return;
       checking = true;
       const started = Date.now();
@@ -2878,7 +2883,7 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
       if (!made.stands) return;
       if (!stands) return close();
       arm(started);
-    };
+    }
     made.timer = setInterval(() => void recheck(), check.every);
     // Let in just now, on the admission's own use.
     arm(Date.now());

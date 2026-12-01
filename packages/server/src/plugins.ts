@@ -455,7 +455,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     },
     use: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, ...(asked.route === undefined ? {} : { route: asked.route, fresh: true }), upstream: asked.upstream });
+      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream });
       const word = wording(caller);
       if ('refused' in answer) throw word(refusal(answer.refused, asked.path));
       if (asked.route !== undefined && asked.route !== answer.route) throw word(refusal('route_changed'));

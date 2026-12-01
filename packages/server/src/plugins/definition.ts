@@ -2,6 +2,8 @@
 // misspelled restriction (or a field that only code can supply) fails here.
 import { z } from 'zod';
 
+export const keyReference = /^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/;
+
 const text = z.string();
 const strings = z.array(text);
 const methods = z.array(text.transform((method) => method.toUpperCase()));

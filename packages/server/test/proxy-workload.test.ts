@@ -17,6 +17,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { bodyDigest, bodyLine, contentDigest, createProof, generateProofKey, thumbprint, UNSIGNED_BODY, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, signin } from '@coffre/core/identity';
+import { proxyRoutesDigest } from '@coffre/core/vault';
 import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 
 import { processGates } from '../src/gate.ts';
@@ -435,4 +436,26 @@ test("a form or JSON rule fills its field whatever the app put there, once the p
   const encoded = await use(held, 'POST', '/use/gather/token', { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `refresh_token=x&note=${held.token.replace('_', '%5F')}` });
   assert.equal(encoded.status, 400, JSON.stringify(encoded.body));
   assert.equal(reached.length, 2);
+});
+
+test('a workload checks the table when planning and its stored route when forwarding', async () => {
+  const owner = 'user:proxy-owner';
+  await write(world, ...rows('principals', principal(owner, { role: 'owner' })), ...rows('credentials', credential('editor', owner)));
+  const plan = () => use(held, 'GET', '/use/market/prod');
+  assert.equal((await plan()).status, 200);
+  const name = 'stored-stripe';
+  const ask = { op: 'proxy.save', token: sha256('editor'), name, proof: null, ip: null } as const;
+  const definition = JSON.stringify({ kind: 'credential', name, upstream: at, inject: header('authorization', 'Bearer {STRIPE_KEY}') });
+  const saved = await app.vault.change({ ...ask, request: crypto.randomUUID(), definition, routes: proxyRoutesDigest([]) });
+  assert.ok(!('refused' in saved));
+  const stalePlan = await plan();
+  assert.deepEqual([stalePlan.status, stalePlan.body.reason], [503, 'route_changed']);
+  const forward = () => use(held, 'GET', '/use/stored-stripe/charges');
+  assert.equal((await forward()).status, 200);
+  const removed = await app.vault.change({ ...ask, request: crypto.randomUUID(), definition: null, routes: proxyRoutesDigest([{ name, digest: sha256(definition) }]) });
+  assert.ok(!('refused' in removed));
+  world.memory.reads.clear();
+  const staleUse = await forward();
+  assert.deepEqual([staleUse.status, staleUse.body.reason], [503, 'route_changed']);
+  assert.equal(reached.length, 1);
 });

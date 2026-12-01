@@ -648,6 +648,9 @@
               }
             }
           },
+          "401": {
+            "description": "Authentication required"
+          },
           "403": {
             "description": "Owner session required"
           }
@@ -732,6 +735,9 @@
           "400": {
             "description": "Invalid request"
           },
+          "401": {
+            "description": "Authentication required"
+          },
           "403": {
             "description": "Owner session required"
           },
@@ -797,8 +803,14 @@
           "400": {
             "description": "Invalid request"
           },
+          "401": {
+            "description": "Authentication required"
+          },
           "403": {
             "description": "Owner session required"
+          },
+          "404": {
+            "description": "Unknown route"
           },
           "409": {
             "description": "Stale digest or conflicting route"
