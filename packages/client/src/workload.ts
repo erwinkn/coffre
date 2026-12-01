@@ -21,7 +21,7 @@
  *     expiry is its liveness; a fresh proof, with the same key, before the
  *     session's hard end, `notAfter`; and a new session whenever the old one
  *     is lost (revoked, frozen, expired while the process slept);
- *   - each request under `<url>/use/` signed whole (method, URL, query, the
+ *   - each request under `<url>/use` or `<url>/compute` signed whole (method, URL, query, the
  *     headers it was given, the body), with the newest nonce, and sent again
  *     once if the gate asks for a fresh one;
  *   - logout on `close()`, and on SIGTERM.
@@ -72,7 +72,7 @@ export interface Workload {
   /** The environments the session reaches. */
   readonly places: readonly string[];
   /**
-   * A `fetch` that signs every request under `<url>/use/` and passes anything
+   * A `fetch` that signs every request under `<url>/use` or `<url>/compute` and passes anything
    * else through untouched: give it to any SDK that takes one.
    */
   readonly fetch: Fetch;
@@ -452,7 +452,7 @@ function surface(core: Core): Workload {
   const under = (url: string) => {
     try {
       const parsed = new URL(url);
-      return parsed.origin === origin && parsed.pathname.startsWith('/use/');
+      return parsed.origin === origin && /^\/(?:use|compute)(?:\/|$)/.test(parsed.pathname);
     } catch {
       return false;
     }
@@ -461,7 +461,7 @@ function surface(core: Core): Workload {
     if (Date.now() - nonces.at > FRESH_NONCE_MS) await core.refresh().catch(() => undefined);
   };
 
-  /** A request under `/use/`, signed; or any other, as given. Redirects come back through here, so each hop is signed for itself. */
+  /** A request under `/use` or `/compute`, signed; or any other, as given. Redirects come back through here, so each hop is signed for itself. */
   const go = async (input: RequestInfo | URL, init: RequestInit | undefined, hops: number): Promise<Response> => {
     const url = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
     if (!under(url)) return core.base(input, init);
@@ -540,13 +540,11 @@ function surface(core: Core): Workload {
   };
   const encoded = (place: string) => place.split('/').map(encodeURIComponent).join('/');
   const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${origin}/use/${encoded(placeOf())}/${encodeURIComponent(name)}`);
-  /** The place's own URL, its plan and computations: `/use/_place/<project>/<env>`, which no credential sharing the project's name takes. */
-  const placeUrl = (place = placeOf()) => `${origin}/use/_place/${encoded(place)}`;
-
   /** What coffre makes with the environment's values, at the place's URL: a signature, a verdict, a presigned URL, a minted child. */
   const compute = (asked: Record<string, unknown>, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
   const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
-    const response = await signed(`${placeUrl()}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
+    const place = core.place === undefined && core.places().length === 1 ? '' : `/${encoded(placeOf())}`;
+    const response = await signed(`${origin}/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok || body === null) throw refusal(response.status, body, `coffre ${what} nothing`);
     return body;
@@ -561,7 +559,6 @@ function surface(core: Core): Workload {
     url,
     credential: (name) => ({
       fetch: async (path, init) => {
-        // `_place` is the place's own URL, no credential's: no credential's name starts with `_`.
         if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
         return signed(credentialPath(url(name), path, name), init);
       },
@@ -604,12 +601,12 @@ function surface(core: Core): Workload {
       if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
       // Every answer but a value is in read's own words, never in the answer's nor a renewal's, which could quote one: a
       // refusal keeps its status and those of its codes coffre's API names. A redirect is no plan: it throws, as does
-      // anything else that is none (cut short, not coffre's, or an older coffre's, which has no /use/_place/).
+      // anything else that is none (cut short, not coffre's).
       const unanswered = new Error(`coffre answered no plan for ${place}`);
       let response: Response;
       let body: Record<string, unknown> | null;
       try {
-        response = await signed(placeUrl(place), { headers: { accept: 'application/json' }, redirect: 'error' });
+        response = await signed(`${origin}/use/${encoded(place)}`, { headers: { accept: 'application/json' }, redirect: 'error' });
         body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       } catch (error) {
         // A refusal below 400, a sign-in's 200 with no session say, is no refusal: an app would take a success's body for the value.

@@ -114,6 +114,11 @@ export type Api = {
       };
     };
     output: {
+      dryRun: true;
+      keys: {
+        [key: string]: "added" | "archived" | "changed" | "unchanged";
+      };
+    } | {
       operationId: string | null;
       keys: {
         [key: string]: {
@@ -124,11 +129,6 @@ export type Api = {
         } | {
           reference: string;
         };
-      };
-    } | {
-      dryRun: true;
-      keys: {
-        [key: string]: "added" | "archived" | "changed" | "unchanged";
       };
     };
   };

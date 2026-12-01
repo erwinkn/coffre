@@ -388,7 +388,7 @@ coffre's deployment exports the entrypoint,
 `export const CoffreWorkload = coffre.Workload` (`coffre init` writes it),
 and the host in the URL is ignored: the binding is the route. Only
 `/use/<credential>/<path>` and `/use/<project>/<env>/<credential>/<path>`
-answer, and `POST /use/<project>/<env>` for `sign`, `verify` and `presign`;
+answer, along with `POST /compute` and `POST /compute/<project>/<env>` for computations;
 the API, a plan and a tunnel do not.
 
 What a call reaches:
@@ -434,7 +434,7 @@ const { url, expiresAt } = await env.COFFRE.presign('s3', '/uploads/report.pdf',
 
 | Method | The operation it is | Answers |
 |---|---|---|
-| `sign(signer, message, { place? })` | `POST /use/<project>/<env>` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
+| `sign(signer, message, { place? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
 | `verify(verifier, message, signature, { place? })` | the same with `{ verify }` | a boolean |
 | `presign(credential, path, { method?, expiresIn?, query?, place? })` | the same with `{ presign }` | `{ url, expiresAt }` |
 
@@ -753,7 +753,7 @@ coffre serve --url https://secrets.acme.example --service api-prod \
 | `--place` | Which environment the tunnels are in, `market/prod`, when the session reaches several. |
 
 It signs in once, holds the session and its key in memory, and forwards each
-request under `/use/` to coffre, signed, with its method, path, query,
+request under `/use` or `/compute` to coffre, signed, with its method, path, query,
 headers and body as the app sent them. `GET /read/…` answers a value the
 session reads ([below](#values-in-memory-read)), and anything else
 answers 404. It keeps no value, and writes no URL into the app's
@@ -787,12 +787,14 @@ OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai
 DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
-`POST /use/<project>/<env>` goes through the same way, which carries
-`sign`, `verify`, `presign`, `encrypt` and `decrypt`. So does `/use/_place/<project>/<env>`,
-where the SDK sends them, and its read: the place's plan or computation
-even where a credential shares the project's name (`market`, whose
-`/use/market/prod` is its upstream's `/prod`), since no credential's name,
-nor a project's, starts with `_`. A tunnel opens only for each
+Use `POST /compute` to sign, verify, presign, encrypt or decrypt in the
+one environment a session or handle reaches. Name the environment with
+`POST /compute/<project>/<env>` when it reaches several. The sidecar
+forwards both forms. Older clients can still POST to the corresponding
+`/use` URLs. `GET /use/<project>/<env>` returns the plan. New projects
+and project renames must use a slug distinct from every configured credential.
+If an existing project shares an upstream credential's name, rename one before
+using the plain plan URL for that project. A tunnel opens only for each
 `--tunnel` named. Its password is empty: each WebSocket upgrade is signed by
 the session instead.
 
@@ -845,8 +847,7 @@ coffre's, or a sign-in the session could not renew, keeps its status and
 those of its codes (`error`, `reason`) coffre's API names, in the SDK's
 own words, never the answer's. An answer that is no plan for the place
 asked about (cut short, or a redirect) gets a 502 in the sidecar's own
-words, never `use_only`. A coffre older than this release has no
-`/use/_place/`, and refuses the read. Each request reads the
+words, never `use_only`. Each request reads the
 environment's plan once, as the service: one request to coffre, sent
 again if coffre asks for a fresh DPoP nonce, and after a sign-in when the
 session is near its end. coffre's log records that read, of every value
@@ -858,7 +859,7 @@ its output, an error's included.
 
 **Who may ask.** Anything that reaches the listener, at any time, as for
 `/use/`: there is no token and no boot window. That gives nothing away,
-because the same listener already forwards `GET /use/_place/<project>/<env>`,
+because the same listener already forwards `GET /use/<project>/<env>`,
 the session's plan, which carries every value it reads, and already uses
 every credential and database the binding gives. A gate on `/read/` alone
 would close nothing. Against env vars, the values reach fewer places:

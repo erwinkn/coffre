@@ -2,6 +2,7 @@ import type { AuthConfig } from '@coffre/core/identity';
 import type { Called, Presented, Vault } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
 
+import type { CoffrePlugin } from '../plugins.ts';
 import type { WorkloadTransport } from '../workloads/transport.ts';
 import { refusal } from './errors.ts';
 
@@ -9,6 +10,7 @@ import { refusal } from './errors.ts';
 export type ApiContext = {
   /** The app's own tables: what a page lists. Never what decides a use or a change. */
   db: Database;
+  plugins: readonly CoffrePlugin[];
   vault: Vault;
   /** What the request showed, which every call to the vault starts with. */
   shown: Presented;

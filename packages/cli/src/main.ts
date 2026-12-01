@@ -239,15 +239,17 @@ function target(): Target {
  * signed in fails the request it answered, which the sidecar says once,
  * and not every other its listeners carry.
  */
-function fetching(instance?: string, serving?: () => boolean): typeof fetch {
+function fetching(instance?: string, serving?: () => boolean, places?: () => readonly string[]): typeof fetch {
   const sent = sessionFlags.verbose ? timed(fetch, stderr, instance) : fetch;
   let warned = false;
   return async (input, init) => {
     const asked = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
     const response = await sent(input, { ...init, redirect: 'manual' });
     const url = new URL(input instanceof Request ? input.url : input);
-    // Instance-only callers include the person's plan. Workloads use _place for plans and relay every other /use/ path.
-    const own = instance === undefined || (url.origin === instance && (url.pathname === '/use/' || !url.pathname.startsWith('/use/') || url.pathname.startsWith('/use/_place/')));
+    // A workload gets its plans at its own places. A two-segment URL can also be an upstream path.
+    const relayed = url.pathname.startsWith('/use/') && url.pathname !== '/use/' &&
+      !places?.().some((place) => url.pathname === `/use/${place.split('/').map(encodeURIComponent).join('/')}`);
+    const own = instance === undefined || (url.origin === instance && !relayed);
     if (own && (await accessAnswered(response))) {
       if (serving === undefined) fail(browsersOnly(url.origin));
       if (!serving()) throw new Error(browsersOnly(url.origin));
@@ -1472,7 +1474,7 @@ async function run(args: string[]): Promise<void> {
   let bound: Awaited<ReturnType<typeof keyBound>> | null = null;
   if (to.credential.kind === 'workload') {
     const proof = await proofOf(flags.proof, process.env);
-    bound = await keyBound(to.origin, to.credential.service, proof, positionals, (line) => process.stderr.write(`${line}\n`), fetching(to.origin)).catch(
+    bound = await keyBound(to.origin, to.credential.service, proof, positionals, (line) => process.stderr.write(`${line}\n`), (places) => fetching(to.origin, undefined, places)).catch(
       (error: unknown) => fail(error instanceof Error ? error.message : String(error)),
     );
   }

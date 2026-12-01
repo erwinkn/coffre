@@ -226,7 +226,7 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       void readValue(coffre, target.pathname, req.method ?? 'GET', place).then(([status, headers, body]) => res.writeHead(status, headers).end(body));
       return;
     }
-    if (target.origin !== origin || !target.pathname.startsWith('/use/')) return answer(404, 'not_found', 'this listener forwards /use/… to coffre, and reads /read/…; nothing else');
+    if (target.origin !== origin || !/^\/(?:use|compute)(?:\/|$)/.test(target.pathname)) return answer(404, 'not_found', 'this listener forwards /use/… and /compute to coffre, and reads /read/…; nothing else');
     // An app that goes away ends the request to coffre, and its answer's body.
     const gone = new AbortController();
     res.on('close', () => gone.abort());
@@ -241,10 +241,10 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       let again = false;
       if (method !== 'GET' && method !== 'HEAD') {
         const length = req.headers['content-length'];
-        // A raw message to sign (`credential(name).sign` past 1 MiB: `POST /use/_place/<a>/<b>?sign=`, or `/use/<a>/<b>?sign=`, octet-stream) is bound by the
+        // A raw message to sign (`credential(name).sign` past 1 MiB: `POST /compute[/<a>/<b>]?sign=`, or `/use/<a>/<b>?sign=`, octet-stream) is bound by the
         // SHA-256 and the length it declares, which coffre holds its bytes to as they pass, and answers no signature
         // otherwise: it streams too, never held here. Any other request, a `?sign=` in an upstream's query say, is read whole.
-        const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/use\/(?:_place\/)?[^/]+\/[^/]+$/.test(target.pathname)
+        const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/(?:compute|use)(?:\/[^/]+\/[^/]+)?$/.test(target.pathname)
           && (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
         let raw = false;
         try {
@@ -337,7 +337,7 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
 }
 
 /** A tunnel as a workload's plan names it: the key the app reads its URL from, and coffre's end. */
-type Planned = { values?: Record<string, unknown>; credentials?: unknown; tunnels?: Record<string, { key?: unknown; url?: unknown }>; left?: unknown; useOnly?: unknown };
+type Planned = { environment: string; values?: Record<string, unknown>; credentials?: unknown; tunnels?: Record<string, { key?: unknown; url?: unknown }>; left?: unknown; useOnly?: unknown };
 
 /** What `coffre --service <name> run` gives its command, key-bound: the plan's values, the credentials' local URLs, and the tunnels'. */
 export type KeyBound = { places: string[]; env: Record<string, string>; close: () => Promise<void> };
@@ -349,13 +349,15 @@ export type KeyBound = { places: string[]; env: Record<string, string>; close: (
  * listener, and a tunnel listener for each database. Null where the
  * instance has no key-bound sessions yet, which the bearer exchange serves.
  */
-export async function keyBound(origin: string, service: string, proof: Proof, positionals: readonly string[], log: (line: string) => void, fetchImpl: typeof fetch): Promise<KeyBound | null> {
+export async function keyBound(origin: string, service: string, proof: Proof, positionals: readonly string[], log: (line: string) => void, fetching: (places: () => readonly string[]) => typeof fetch): Promise<KeyBound | null> {
   // The run ends its session when its command ends, a SIGTERM passed on to the command included.
-  const coffre = await workload({ url: origin, service, proof, log, sigterm: false, fetch: fetchImpl }).catch((error: unknown) => {
+  let session: Workload | null = null;
+  const coffre = await workload({ url: origin, service, proof, log, sigterm: false, fetch: fetching(() => session?.places ?? []) }).catch((error: unknown) => {
     if (error instanceof CoffreError && (error.status === 404 || error.status === 501)) return null;
     throw error;
   });
   if (coffre === null) return null;
+  session = coffre;
   const opened: { close: () => void }[] = [];
   const close = async () => {
     for (const each of opened) each.close();
@@ -379,10 +381,10 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
     opened.push(local);
     const plans: [string, Planned][] = [];
     for (const place of places) {
-      // At the place's own path, which no credential sharing the project's name takes; a redirect is no plan.
-      const response = await coffre.fetch(`${origin}/use/_place/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' }, redirect: 'error' });
+      // A redirect is no plan.
+      const response = await coffre.fetch(`${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' }, redirect: 'error' });
       const plan = (await response.json().catch(() => null)) as (Planned & { message?: unknown }) | null;
-      if (!response.ok || plan === null) throw new Error(`${origin} gave ${service} no plan for ${place} (${response.status})${typeof plan?.message === 'string' ? `: ${plan.message}` : ''}`);
+      if (response.status !== 200 || plan?.environment !== place) throw new Error(`${origin} gave ${service} no plan for ${place} (${response.status})${typeof plan?.message === 'string' ? `: ${plan.message}` : ''}`);
       plans.push([place, plan]);
     }
     // A tunnel's URL goes into the key the plan names for it: a plan that names none (`tunnels: ["db"]`) gives `run` nowhere to put it.

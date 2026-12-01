@@ -332,6 +332,7 @@ async function call(runtime: CoffreRuntime, connection: Connection, message: Mes
     caller: async () => connection.called,
     crossSite: false,
     auth: runtime.auth,
+    plugins: runtime.plugins,
     rotateAfterDays: runtime.rotateAfterDays,
     transport: runtime.transport,
   };

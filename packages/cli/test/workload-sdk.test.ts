@@ -395,17 +395,17 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   assert.equal((await provider()).accessKeyId, 'ASIA1');
   await provider();
   assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, JSON.parse(sent.body)]), [
-    ['/use/_place/market/prod', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
-    ['/use/_place/market/prod', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
-    ['/use/_place/market/prod', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
+    ['/compute', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
+    ['/compute', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
+    ['/compute', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
     // A minted child is kept until a minute before it expires.
-    ['/use/_place/market/prod', { mint: { credential: 'aws' } }],
+    ['/compute', { mint: { credential: 'aws' } }],
   ]);
   assert.equal(await session.read('TWILIO_SID'), 'AC012');
   await assert.rejects(session.read('STRIPE_SECRET_KEY'), (error) => error instanceof CoffreError && error.reason === 'use_only');
-  // The place's own URL is no credential's: `_place`, which no credential's name is, reaches nothing through credential().
+  // Credential names start with a letter.
   const before = coffre.log.length;
-  await assert.rejects(session.credential('_place').fetch('/market/prod'), TypeError);
+  await assert.rejects(session.credential('_invalid').fetch('/market/prod'), TypeError);
   assert.equal(coffre.log.length, before);
   // Past 1 MiB, a message goes raw: its bytes as the body, its digest declared and signed by the proof.
   const message = new Uint8Array(1024 * 1024 + 1).fill(7);
@@ -413,7 +413,7 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   await session.credential('sumsub-key').sign(message);
   const raw = coffre.forwarded[asked]!;
   const sha256 = createHash('sha256').update(message).digest();
-  assert.deepEqual([raw.path, raw.query, raw.headers['content-type'], raw.headers['content-digest'], raw.length, raw.sha256], ['/use/_place/market/prod', 'sign=sumsub-key', 'application/octet-stream', `sha-256=:${sha256.toString('base64')}:`, String(message.length), sha256.toString('hex')]);
+  assert.deepEqual([raw.path, raw.query, raw.headers['content-type'], raw.headers['content-digest'], raw.length, raw.sha256], ['/compute', 'sign=sumsub-key', 'application/octet-stream', `sha-256=:${sha256.toString('base64')}:`, String(message.length), sha256.toString('hex')]);
 });
 
 test("write sets a key as the session, in its place or one it names; null archives it; its proof signs method and URL, as coffre's API holds it", async (t) => {

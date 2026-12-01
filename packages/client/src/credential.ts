@@ -80,12 +80,11 @@ export function credential(
   if (typeof url !== 'string' || handle === undefined) {
     throw new Error(`no credential ${name} here: \`coffre run\` gives the app the credentials its environment holds, which the deployment's proxy names`);
   }
-  // The key-bound listener (empty handle) signs place requests at the reserved route, even when a credential shares the project's name.
-  const parent = url.slice(0, url.lastIndexOf('/'));
-  const place = handle === '' ? parent.replace(/\/use\/([^/]+\/[^/]+)$/, '/use/_place/$1') : parent;
+  const place = new URL(url);
+  place.pathname = place.pathname.slice(0, place.pathname.lastIndexOf('/')).replace(/^\/use(?=\/|$)/, '/compute');
   /** What the handle asks coffre to make with the environment's values, at the environment's own URL on the proxy, which the credential's is under. */
   const compute = async (asked: unknown) => {
-    const answer = await fetcher(place, {
+    const answer = await fetcher(place.href, {
       method: 'POST',
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
       body: JSON.stringify(asked),

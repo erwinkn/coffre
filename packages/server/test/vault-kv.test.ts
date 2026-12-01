@@ -354,7 +354,9 @@ test("behind Cloudflare Access, which 0.16.0 serves to browsers alone, a token i
 });
 
 test('plugins are checked at configuration: names, prefixes, and paths coffre or another plugin answers', () => {
-  const at = (name: string, prefix: string): CoffrePlugin => ({ name, routes: { prefix, fetch: async () => new Response() } });
+  const at = (name: string, prefix: string | readonly string[]): CoffrePlugin => ({ name, routes: { prefix, fetch: async () => new Response() } });
+  assert.throws(() => checkPlugins([at('a', [])]), /at least one prefix/);
+  assert.throws(() => checkPlugins([at('a', ['/use', '/compute']), at('b', '/compute/v1')]), /overlaps \/compute/);
   assert.throws(() => checkPlugins([at('a', '/api')]), /overlaps \/api, which coffre answers/);
   assert.throws(() => checkPlugins([at('a', '/api/vault')]), /overlaps \/api/);
   assert.throws(() => checkPlugins([at('a', '/v1'), at('b', '/v1/sys')]), /overlaps \/v1, which another plugin takes/);

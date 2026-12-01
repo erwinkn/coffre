@@ -122,6 +122,7 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
       caller: (wanted) => (wanted?.head === true ? callerOf(runtime.vault, { ...shown, head: true }) : (asked ??= ask(shown))),
       crossSite,
       auth: runtime.auth,
+      plugins: runtime.plugins,
       rotateAfterDays: runtime.rotateAfterDays,
       transport: runtime.transport,
     });

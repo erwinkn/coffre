@@ -19,7 +19,7 @@
 // as well deploy coffre itself.
 //
 // Its RPC methods, `env.COFFRE.sign(…)`, `verify(…)` and `presign(…)`, are
-// the same operations as `POST /use/<project>/<env>` with `{ sign: … }`:
+// the same operations as `POST /compute/<project>/<env>` with `{ sign: … }`:
 // each builds that request and sends it through `fetch`'s own route, so the
 // proxy decides, refuses and logs them as it does over HTTP, and answers
 // what the operation makes, never a value. A refusal is thrown as a
@@ -32,7 +32,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 
 import { migrating, schemaReady } from './app.ts';
 import { errorResponse } from './http.ts';
-import { bindingRoute, operation } from './plugins.ts';
+import { bindingRoute } from './plugins.ts';
 import type { CoffreRuntime } from './runtime.ts';
 
 /** The part of a call's `ExecutionContext` the entrypoint reads: its binding's `props`, and the work the call leaves to finish. */
@@ -101,13 +101,12 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
     }
 
     /**
-     * What the operation made, `POST /use[/<project>/<env>]<query>` with
+     * What the operation made, `POST /compute[/<project>/<env>]<query>` with
      * `body` through `fetch`'s route: its JSON answer, or its refusal
      * thrown as the `CoffreError` its status and body say.
      */
     async #made(place: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer>, query = ''): Promise<Record<string, unknown>> {
-      // An operation's, whose path is a place even where its project shares a credential's name (`operation`).
-      const request = operation(new Request(`https://coffre/use${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body }));
+      const request = new Request(`https://coffre/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body });
       const response = await served(request, this.env, this.ctx, open);
       const answer = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       if (response.ok && typeof answer === 'object' && answer !== null) return answer;

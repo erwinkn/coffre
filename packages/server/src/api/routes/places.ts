@@ -7,6 +7,7 @@ import { keyCounts, personalConfigs, places, type PlaceRow } from '../../db/quer
 import { can, permissionsAt, placeOf, projectsReached } from '../caller.ts';
 import { changed, weighed } from '../change.ts';
 import { ApiError, badRequest, refusal } from '../errors.ts';
+import type { ApiContext } from '../context.ts';
 import { route } from '../route.ts';
 
 /**
@@ -61,6 +62,10 @@ type Environment = PlaceRow['environments'][number];
 
 /** A project made, as 0.14 answered it: `created` always, since one that is there is refused, and never archived. */
 type ProjectMade = { project: { slug: string; name: string; archivedAt: string | null }; created: boolean };
+
+function checkProjectSlug(ctx: ApiContext, slug: string) {
+  if (ctx.plugins.some((plugin) => plugin.reservedProjectSlugs?.has(slug))) throw badRequest(`project slug "${slug}" is already a configured credential name`);
+}
 
 /**
  * An environment made, as 0.14 answered it: `created` always, since one
@@ -190,6 +195,7 @@ export const placeRoutes = {
   ...route('PUT /projects/:project', {
     input: z.object({ name: displayName.optional() }),
     run: async (ctx, { params }): Promise<ProjectMade> => {
+      checkProjectSlug(ctx, params.project);
       await changed(ctx, { op: 'project.create', project: params.project }, params.project);
       return { project: { slug: params.project, name: params.project, archivedAt: null }, created: true };
     },
@@ -203,6 +209,7 @@ export const placeRoutes = {
     input: z.object({ name: displayName, slug, archived: z.boolean(), folder: folderName.nullable() }).partial().strict(),
     run: async (ctx, { params, input }) => {
       const { project } = params;
+      if (input.slug !== undefined && input.slug !== project) checkProjectSlug(ctx, input.slug);
       const edit = oneChange<ProjectEdit>(
         [
           input.slug === undefined || input.slug === project ? null : { op: 'project.update', project, slug: input.slug },
