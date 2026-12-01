@@ -177,16 +177,15 @@ not the privileges on the database itself. Provision the roles before
 restoring; `coffre migrate` reasserts the database privileges afterwards.
 This is what the drill runs.
 
-Use PostgreSQL's `pg_dump` of the server's major version or newer, and
-`pg_restore` and `psql` of the server's own, both from one release, and
-that release 13.22, 14.19, 15.14, 16.10, 17.6 or later: a newer
-`pg_restore` writes settings an older server lacks, and from those
-releases on `pg_restore` writes `\restrict` first, which an earlier `psql`
-does not know. Either way the restore stops at once, restoring nothing,
-and says which. A `pg_restore` that writes no `\restrict` is refused
-before `psql` starts: without it, `psql` runs any backslash command a
-tampered dump's definitions hold, `\!` a shell command among them, on
-the machine that holds the vault's keys (CVE-2025-8714). The tools check the server's certificate against the same CAs as
+Use PostgreSQL's `pg_dump` of the server's major version or newer. For a
+restore, use `pg_restore` and `psql` from the same release as each other
+and the same major version as the target server. Use at least 13.22,
+14.19, 15.14, 16.10 or 17.6 on those majors, or any later major.
+Coffre passes a fresh random `--restrict-key` to `pg_restore` so that
+`psql` refuses client-side commands embedded in archive definitions
+(CVE-2025-8714). Older tools fail the restore.
+
+The tools check the server's certificate against the same CAs as
 coffre's own connections: the URL's `sslrootcert` file, or else the ones
 Node trusts for it, which the CLI hands them in a file of its own. They
 read nothing of the user's `~/.postgresql` or `~/.pgpass`: they check

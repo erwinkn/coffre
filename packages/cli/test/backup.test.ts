@@ -636,18 +636,13 @@ test('psql ended by a signal is named the cause, not pg_restore, whose pipe it c
   assert.equal(await restoredTables(target), 0);
 });
 
-test("a pg_restore that writes no \\restrict is refused before psql starts, which would run a tampered dump's \\! commands", postgres, async () => {
+test('a pg_restore without support for restricted SQL leaves the database empty', postgres, async () => {
   const target = await database();
-  // pg_restore before 16.10, 17.6 and the like: the same SQL, without the lines that restrict psql.
-  const { bin, env } = stubbed(
-    'pg_restore',
-    () => `case " $* " in *" --list "*) exec "${real('pg_restore')}" "$@";; esac\n"${real('pg_restore')}" "$@" | sed '/^\\\\restrict /d; /^\\\\unrestrict /d'`,
-  );
-  writeFileSync(join(bin, 'psql'), `#!/bin/sh\ntouch "${bin}/ran"\nexec "${real('psql')}" "$@"\n`, { mode: 0o755 });
-  const { code, stderr } = await coffre(['verify', 'backup', dump], owner(target), { env });
-  assert.equal(code, 1);
-  assert.match(stderr, /this pg_restore writes no \\restrict, .* so nothing was restored: run PostgreSQL's client tools 13\.22, 14\.19, 15\.14, 16\.10, 17\.6 or later/);
-  assert.equal(existsSync(join(bin, 'ran')), false, 'psql ran');
+  const { env } = stubbed('pg_restore', () => `case " $* " in *" --restrict-key="*) echo "unrecognized option --restrict-key" >&2; exit 1;; esac\nexec "${real('pg_restore')}" "$@"`);
+  const result = await coffre(['restore', dump], owner(target), { env });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /pg_restore lacks --restrict-key/);
+  assert.equal(await restoredTables(target), 0);
 });
 
 test('restore reads the dump once: a file the path names anew half-way is not the one restored', postgres, async () => {
