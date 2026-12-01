@@ -82,10 +82,15 @@ test('every kind of route opens in the form and saves back as it was', () => {
 test('what the server accepts and a list could split comes back as it was: a comma in a path, Basic with no username', () => {
   const commas: Definition = { ...stripe, paths: ['/v1/a,b', '/v1/a,/v2/b'] };
   const passwordOnly: Definition = { ...yousign, inject: { kind: 'basic', user: '', password: '{YOUSIGN_PASSWORD}' } };
-  for (const definition of [commas, passwordOnly]) {
+  const constructor: Definition = { ...stripe, upstream: { constructor: 'https://api.stripe.com/v1' } };
+  for (const definition of [commas, passwordOnly, constructor]) {
     assert.deepEqual(definitionOf(draftOf(definition)), { ok: true, definition }, definition.name);
   }
   assert.equal(summaryOf(passwordOnly), '2 environments: dev, prod · Basic, password only');
+  assert.deepEqual(
+    factsOf(passwordOnly).find((fact) => fact.label === 'Username'),
+    { label: 'Username', value: 'None (password only)' },
+  );
 });
 
 test('an HTTP credential is made from the form: a single upstream with every restriction', () => {

@@ -275,7 +275,7 @@ function credentialOf(draft: Draft, name: string): Credential {
     for (const row of rows) {
       const environment = required('Each upstream’s environment', row.environment);
       if (!ENVIRONMENT.test(environment)) throw new Problem(`${environment} is no environment name: lowercase letters, digits and dashes, as prod or dev.`);
-      if (environment in upstream) throw new Problem(`${environment} has two upstreams: keep one.`);
+      if (Object.hasOwn(upstream, environment)) throw new Problem(`${environment} has two upstreams: keep one.`);
       upstream[environment] = url(`${environment}’s upstream URL`, row.url);
     }
   }
@@ -499,7 +499,10 @@ export function factsOf(definition: Definition): RouteFact[] {
           facts.push({ label: 'Path segment', value: inject.template, mono: true });
           break;
         case 'basic':
-          facts.push({ label: 'Username', value: inject.user, mono: true }, { label: 'Password', value: inject.password, mono: true });
+          facts.push(
+            inject.user === '' ? { label: 'Username', value: 'None (password only)' } : { label: 'Username', value: inject.user, mono: true },
+            { label: 'Password', value: inject.password, mono: true },
+          );
           break;
         case 'sigv4':
           facts.push(
