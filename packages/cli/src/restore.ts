@@ -484,8 +484,11 @@ async function checkRestored(report: Checks, url: URL, manifest: Manifest | null
                 -- An index of its own: one a key or a unique constraint made, of the same name, is that constraint's.
                 AND NOT EXISTS (SELECT FROM pg_constraint k WHERE k.conindid = x.indexrelid AND k.conrelid = c.oid AND k.contype IN ('p', 'u', 'x'))) AS objects
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')`);
-    const ledger = await client.unsafe<AppliedMigration[]>('SELECT hash, created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at, id');
-    const schema = await report.check('migrations', {}, async () => migrationsVerdict(manifest, facts, [...ledger], new Map(found.map(({ name, ...table }) => [name, table]))));
+    const schema = await report.check('migrations', {}, async () => {
+      if (!facts.tables['drizzle.__drizzle_migrations']) throw new Failure('the dump is missing the migration ledger (drizzle.__drizzle_migrations)');
+      const ledger = await client.unsafe<AppliedMigration[]>('SELECT hash, created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at, id');
+      return migrationsVerdict(manifest, facts, ledger, new Map(found.map(({ name, ...table }) => [name, table])));
+    });
     const log = await report.check('log', { schema }, async () => walkLog(client, manifest, facts));
     if (keys !== null) await checkKeyed(report, client, keys, facts, schema === undefined ? 'schema' : log);
     await client.unsafe('COMMIT');

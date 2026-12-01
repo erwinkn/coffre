@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -65,8 +65,9 @@ test('libpq reads nothing of the user’s ~/.postgresql: TLS that checks nothing
     // The URL's revocation lists, as coffre's own connections read them, in a file of the CLI's: the URL's, changed
     // after, is not read again.
     writeFileSync(join(dir, 'crl.pem'), `${CRL}\n`);
-    const revoking = libpqOf(new URL(`postgresql://u:p@db.example.com/coffre?sslmode=verify-full&sslrootcert=${join(dir, 'c.pem')}&sslcrl=${join(dir, 'crl.pem')}`));
+    const revoking = libpqOf(new URL(`postgresql://u:p@db.example.com/coffre?sslcrl=${join(dir, 'crl.pem')}`));
     try {
+      assert.equal(revoking.env.PGSSLMODE, 'verify-full');
       writeFileSync(join(dir, 'crl.pem'), 'changed');
       assert.notEqual(revoking.env.PGSSLCRL, join(dir, 'crl.pem'));
       assert.equal(readFileSync(revoking.env.PGSSLCRL!, 'utf8'), CRL);
@@ -118,6 +119,21 @@ test('a signal that ends the command removes the passphrase’s file, and ends i
   const [code] = await new Promise<[number | null]>((resolve) => child.once('exit', (...outcome) => resolve([outcome[0]])));
   assert.equal(code, 143);
   assert.equal(existsSync(file), false);
+});
+
+test('hangup exits even if the terminal disconnected and a client tool could not spawn', () => {
+  const script = `
+    import { pgTool } from ${JSON.stringify(libpq)};
+    process.stdin.isRaw = true;
+    process.stdin.setRawMode = () => { throw new Error('terminal disconnected'); };
+    process.env.PATH = '/dev';
+    const tool = pgTool('psql', [], null);
+    tool.done.catch(() => {});
+    if (tool.child.pid !== undefined) throw new Error('unexpected psql process');
+    setInterval(() => {}, 1000);
+    process.emit('SIGHUP');`;
+  const child = spawnSync(process.execPath, ['--conditions=coffre:source', '--input-type=module', '-e', script], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.status, 129, child.error?.message ?? child.stderr);
 });
 
 /** A revocation list of a test CA's, PEM, which revokes nothing. */

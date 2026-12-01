@@ -90,12 +90,13 @@ const TABLES = `
 export async function readFacts(client: PostgresClient): Promise<Facts> {
   for (const statement of STABLE_TEXT) await client.unsafe(statement);
   const tables = await client.unsafe<{ name: string; rows: string; digest: string }[]>(TABLES);
-  const [ledger] = await client.unsafe<{ applied: number; last: string | null }[]>(
+  const hasLedger = tables.some(({ name }) => name === 'drizzle.__drizzle_migrations');
+  const [ledger] = hasLedger ? await client.unsafe<{ applied: number; last: string | null }[]>(
     "SELECT count(*)::int AS applied, (array_agg(hash ORDER BY id DESC))[1] AS last FROM drizzle.__drizzle_migrations",
-  );
+  ) : [];
   return {
     tables: Object.fromEntries(tables.map((row) => [row.name, { rows: Number(row.rows), digest: row.digest }])),
-    migrations: { ...ledger! },
+    migrations: ledger ?? { applied: 0, last: null },
     log: await readHead(client),
   };
 }
@@ -195,6 +196,7 @@ export async function backup(args: string[]): Promise<void> {
             'Grant it SELECT to coffre_backup, or move it out of this database',
         );
       });
+      if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
       // A statement a minute while pg_dump reads: the session is never idle that long, however long the dump takes.
       const awake = setInterval(() => client.unsafe('SELECT 1').catch(() => {}), 60_000);
       try {

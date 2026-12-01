@@ -537,6 +537,17 @@ test('a dump that leaves out a table its migrations make does not restore whole,
   }
 });
 
+test('restore reports a missing migration ledger and tells the operator how to retry', postgres, async () => {
+  const file = join(work, 'missing-ledger.dump');
+  const dumped = spawnSync('pg_dump', ['--format=custom', '--exclude-table=drizzle.__drizzle_migrations', `--file=${file}`, `--dbname=${owner(source)}`], { encoding: 'utf8' });
+  assert.equal(dumped.status, 0, dumped.stderr);
+  const target = await database();
+  const result = await coffre(['restore', file, '--no-manifest'], owner(target));
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /✗ migrations +the dump is missing the migration ledger/);
+  assert.match(result.stderr, /What was restored stays in .*drop it, and create it again/);
+});
+
 test('a dump that holds large objects is refused before anything is restored: pg_restore would commit them apart', postgres, async () => {
   const name = await database();
   assert.equal((await coffre(['restore', dump], owner(name))).code, 0);

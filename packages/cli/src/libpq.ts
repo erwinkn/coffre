@@ -198,10 +198,14 @@ export function guard(): void {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(signal, () => {
       // A hidden prompt's raw mode, which the terminal would keep.
-      if (process.stdin.isTTY) process.stdin.setRawMode(false);
+      try {
+        if (process.stdin.isRaw) process.stdin.setRawMode(false);
+      } catch {
+        // The terminal may already have disconnected on SIGHUP.
+      }
       const running = [...live.tools];
       for (const tool of running) stopTool(tool);
-      void Promise.all(running.map((tool) => (tool.exitCode === null && tool.signalCode === null ? new Promise((resolve) => tool.once('exit', resolve)) : null))).then(() =>
+      void Promise.all(running.map((tool) => (tool.pid !== undefined && tool.exitCode === null && tool.signalCode === null ? new Promise((resolve) => tool.once('exit', resolve)) : null))).then(() =>
         process.exit(128 + constants.signals[signal]),
       );
     });

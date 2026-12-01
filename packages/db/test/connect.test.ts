@@ -134,7 +134,7 @@ test('connection URLs map to TLS as node-postgres reads them', () => {
     const { ssl: system } = postgresOptions('postgresql://u:p@db.example.com/coffre?sslrootcert=system') as { ssl: ConnectionOptions };
     assert.deepEqual(system.ca, [...getCACertificates('system'), ...getCACertificates('extra')], "the system's trusted CAs, as libpq's, and Node's extra ones");
     // A revocation list, which libpq checks the chain against, Node checks too, each list of the file.
-    const crlUrl = `postgresql://u:p@db.example.com/coffre?sslmode=verify-full&sslcrl=${join(dir, 'crl.pem')}`;
+    const crlUrl = `postgresql://u:p@db.example.com/coffre?sslcrl=${join(dir, 'crl.pem')}`;
     writeFileSync(join(dir, 'crl.pem'), `${CRL}\n${CRL}\n`);
     assert.deepEqual((postgresOptions(crlUrl) as { ssl: ConnectionOptions }).ssl.crl, [CRL, CRL]);
     // One libpq would skip, checking nothing against it, is refused at once, before any connection opens.
@@ -142,6 +142,10 @@ test('connection URLs map to TLS as node-postgres reads them', () => {
     assert.throws(() => postgresOptions(crlUrl), /sslcrl holds no revocation list/);
     writeFileSync(join(dir, 'crl.pem'), `${CRL}\n${CRL.replace('MIGv', 'MIGw')}\n`);
     assert.throws(() => postgresOptions(crlUrl), /sslcrl holds a revocation list that cannot be read/);
+    for (const tail of [CRL.split('-----END')[0], CRL.replace('BEGIN X509', 'BEGIN BAD'), 'trailing data']) {
+      writeFileSync(join(dir, 'crl.pem'), `${CRL}\n${tail}\n`);
+      assert.throws(() => postgresOptions(crlUrl), /sslcrl holds data outside a complete PEM X509 CRL/);
+    }
     // A directory of them, libpq's alone, is refused, TLS asked for or not.
     for (const query of ['sslmode=verify-full&sslcrldir=/etc/crls', 'sslcrldir=/etc/crls']) {
       assert.throws(() => postgresOptions(`postgresql://u:p@db.example.com/coffre?${query}`), /sslcrldir is not supported/);

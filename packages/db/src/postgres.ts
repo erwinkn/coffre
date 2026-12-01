@@ -351,13 +351,13 @@ function tlsFor(query: Map<string, string>, host: string, direct: boolean): fals
   // The operating system's trusted CAs, as libpq takes `system`, and not Node's own, which may differ: Node 22.15 and later read them.
   const system = query.get('sslrootcert') === 'system' ? systemRoots() : undefined;
   const flag = query.get('ssl');
-  const wanted = mode !== undefined || Object.values(files).some((file) => file !== undefined) || query.get('sslrootcert') === 'system'
+  const crl = query.get('sslcrl');
+  const wanted = mode !== undefined || crl !== undefined || Object.values(files).some((file) => file !== undefined) || query.get('sslrootcert') === 'system'
     || flag === 'true' || flag === '1' || direct;
   if (!wanted || mode === 'disable') return false;
 
   const tls: ConnectionOptions = system === undefined ? {} : { ca: system };
   // A revocation list libpq would check the server's chain against: Node checks it too.
-  const crl = query.get('sslcrl');
   if (crl !== undefined) tls.crl = revocationLists(readFileSync(crl).toString());
   for (const [name, file] of Object.entries(files)) {
     if (file !== undefined) tls[name as keyof typeof files] = readFileSync(file).toString();
@@ -388,8 +388,10 @@ function tlsFor(query: Map<string, string>, host: string, direct: boolean): fals
  * against it, where Node would refuse the connection only as it opens.
  */
 function revocationLists(text: string): string[] {
-  const lists = text.match(/-----BEGIN X509 CRL-----[\s\S]*?-----END X509 CRL-----/g) ?? [];
+  const block = /-----BEGIN X509 CRL-----\r?\n[A-Za-z0-9+/=\s]+-----END X509 CRL-----/g;
+  const lists = text.match(block) ?? [];
   if (lists.length === 0) throw new Error("a Postgres URL's sslcrl holds no revocation list: name a file of PEM X509 CRLs");
+  if (text.replace(block, '').trim()) throw new Error("a Postgres URL's sslcrl holds data outside a complete PEM X509 CRL");
   for (const list of lists) {
     try {
       createSecureContext({ crl: list });
