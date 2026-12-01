@@ -1000,3 +1000,18 @@ export const {
   environmentsRelations,
   secretsRelations,
 } = relationsOf({ projects, environments, secrets, secretVersions });
+
+/** Instance-wide proxy definitions edited by an Owner. */
+export const proxyRoutes = pgTable('proxy_routes', {
+  name: text().primaryKey(),
+  definition: text().notNull(),
+  digest: text().notNull(),
+  savedBy: text('saved_by').notNull(),
+  savedAt: at('saved_at').notNull(),
+  mac: mac(),
+}, (t) => [
+  check('proxy_routes_name', sql`${t.name} ~ '^[a-z][a-z0-9-]{0,31}$'`),
+  check('proxy_routes_definition', sql`octet_length(${t.definition}) <= 8192`),
+  check('proxy_routes_digest', sql`${t.digest} ~ '^[0-9a-f]{64}$'`),
+  macCheck('proxy_routes_mac', t.mac),
+]);

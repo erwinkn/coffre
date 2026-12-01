@@ -4,7 +4,7 @@ import { definitionProblem, EVERYWHERE, INSTANCE_ROLES, isInstanceRole, isScope,
 import { decrypt, ownerKey } from '@coffre/core/envelope';
 import type { Database, Transaction } from '@coffre/db';
 import { rowsOf, tombstone } from '@coffre/db/dialect';
-import { auditArchive, environments, policy, principals, projects, roles, secrets, secretVersions } from '@coffre/db/schema';
+import { auditArchive, environments, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { and, desc, eq, inArray, not, notInArray, sql } from 'drizzle-orm';
 
 import type { ResolvedVaultConfig } from './config.ts';
@@ -143,6 +143,8 @@ async function sealAll(tx: Transaction, key: Running['keys'][number], table: (ty
   const written = shape.columns.filter(({ name }) => amend?.columns.includes(name) === true);
   const found = await rowsOf<{ row: Wire }>(tx, sql`SELECT to_jsonb(${table}) AS row FROM ${table}`);
   if (found.length === 0) return 0;
+  // No legacy database had proxy routes. Only an authenticated save may seal one.
+  if (table === proxyRoutes) throw new Error('a database awaiting adoption already contains proxy routes');
   const macs = found.map(({ row: wire }) => {
     const read: object = fromWire(table, wire);
     const row = amend === undefined ? read : amend.row(read as Record<string, unknown>);

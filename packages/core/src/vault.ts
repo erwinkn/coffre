@@ -145,6 +145,8 @@ export type UseInput = (Presented | Bound) & {
   keys: string[] | null;
   /** `use`: the value is used for the caller, by the credential proxy, and never handed back. Any other hands it back. */
   purpose: Purpose;
+  /** Digest of the stored proxy definition named by upstream. */
+  route?: string;
   /** What the values are used for (`Upstream`): null for none. */
   upstream: Upstream | null;
   /**
@@ -187,6 +189,8 @@ export type Purpose = (typeof PURPOSES)[number];
 export type UsedValue = { key: string; secret: string; version: number; nature: Nature; value: string } | { key: string; refused: string };
 
 export type Used = {
+  route?: string;
+  routes?: string;
   principal: string;
   /** The credential's id; for a call over a service binding (`Bound`), `binding:<id>` of the binding it stands on. */
   credential: string;
@@ -218,6 +222,7 @@ export type Used = {
  * config of the environment (`@me`), not the environment itself.
  */
 export type Peeked = {
+  routes?: string;
   principal: string;
   /** The credential's id, or `binding:<id>` (`Used.credential`). */
   credential: string;
@@ -273,8 +278,17 @@ export type Refused = { refused: string };
  * Each area's are in a file of its own (`changes/`), with what each
  * answers once it is made.
  */
-export type Change = SecretsChanges | PlacesChanges | AccessChanges | SigninChanges | WorkloadChanges | FreezeChanges | McpChanges;
-export type Answers = SecretsAnswers & PlacesAnswers & AccessAnswers & SigninAnswers & WorkloadAnswers & FreezeAnswers & McpAnswers;
+export type ProxySave = { op: 'proxy.save'; name: string; definition: string | null; routes: string };
+
+/** SHA-256 over name-ordered ASCII lines. Neither field can contain a space or newline. */
+export function proxyRoutesDigest(rows: readonly { name: string; digest: string }[]): string {
+  const hash = createHash('sha256');
+  for (const { name, digest } of [...rows].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) hash.update(`${name} ${digest}\n`);
+  return hash.digest('hex');
+}
+
+export type Change = ProxySave | SecretsChanges | PlacesChanges | AccessChanges | SigninChanges | WorkloadChanges | FreezeChanges | McpChanges;
+export type Answers = { 'proxy.save': { name: string; savedAt: string } } & SecretsAnswers & PlacesAnswers & AccessAnswers & SigninAnswers & WorkloadAnswers & FreezeAnswers & McpAnswers;
 
 /**
  * Every action the vault writes to the log, an entry's `action`: each
@@ -283,7 +297,7 @@ export type Answers = SecretsAnswers & PlacesAnswers & AccessAnswers & SigninAns
  * or a sentence left for one no writer writes, fails the typecheck.
  */
 export const LOG_ACTIONS = [
-  'secret.read', 'secret.write', 'secret.loosen', 'secret.rename', 'secret.refile', 'reference.break', 'missing.dismiss',
+  'proxy.save', 'secret.read', 'secret.write', 'secret.loosen', 'secret.rename', 'secret.refile', 'reference.break', 'missing.dismiss',
   'project.create', 'project.update', 'project.archive', 'project.restore', 'project.move', 'project.delete', 'folder.refile',
   'environment.create', 'environment.update', 'environment.archive', 'environment.restore', 'environment.delete',
   'environment.protect', 'environment.unprotect', 'upstream.freeze', 'upstream.thaw',

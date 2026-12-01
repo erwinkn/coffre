@@ -57,9 +57,9 @@ function before(dir: string): string {
   cpSync(from, folder, { recursive: true, filter: (path) => !path.includes('_snapshot.json') });
   const journal = JSON.parse(readFileSync(join(folder, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
   const at = journal.entries.findIndex((entry) => entry.tag === TAG);
-  assert.equal(at, journal.entries.length - 1, `${TAG} is the newest migration: a later one belongs to a later release's test`);
+  assert.ok(at > 0, `missing upgrade migration ${TAG}`);
   writeFileSync(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }));
-  rmSync(join(folder, `${TAG}.sql`));
+  for (const { tag } of journal.entries.slice(at)) rmSync(join(folder, `${tag}.sql`));
   assert.ok(readdirSync(folder).length > 20);
   return folder;
 }

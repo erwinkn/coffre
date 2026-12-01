@@ -391,6 +391,10 @@ const TEMPLATES: Record<LogAction, Template> = {
     },
     unchanged: ({ entry }) => list(entry.metadata.dismissed).length === 0 && list(entry.metadata.restored).length === 0,
   },
+  'proxy.save': {
+    did: ({ entry }) => entry.metadata.definition === null ? 'deleted' : 'saved',
+    what: ({ entry }) => [`proxy route ${text(entry.metadata.name) ?? ''}`],
+  },
   'project.create': created('project'),
   'project.update': updated('project'),
   'project.archive': plainly('project', 'archived'),
@@ -600,6 +604,7 @@ const TRIED: Record<LogAction, string> = {
   'secret.refile': 'move keys between folders',
   'reference.break': 'break a reference',
   'missing.dismiss': 'change which missing keys are dismissed',
+  'proxy.save': 'edit a proxy route',
   'project.create': 'create a project',
   'project.update': 'change a project',
   'project.archive': 'archive a project',

@@ -9,7 +9,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
 import { canonicalClaims, github, signin } from '@coffre/core/identity';
-import { LOG_ACTIONS, type KeyWrite } from '@coffre/core/vault';
+import { LOG_ACTIONS, proxyRoutesDigest, type KeyWrite } from '@coffre/core/vault';
 import { describe, lines, plain, runLabel, who, type AuditEntry } from '@coffre/ui/audit-sentences';
 
 import {
@@ -184,6 +184,7 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   assert.equal((await call('ada-cli', 'PUT', '/projects/nope', {}))[0], 403);
   const token = await ok('cy-cli', 'POST', '/members/token:ci/tokens', { label: 'deploy', expiresInDays: 1 });
   await ok('cy-cli', 'DELETE', `/members/token:ci/tokens/${token.id as string}`);
+  await made(app.vault.change({ ...as('cy-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.freeze', project: 'market', environment: 'prod', upstream: 'stripe' }));
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.thaw', project: 'market', environment: 'prod', upstream: 'stripe' }));
   const kube = 'https://kubernetes.acme.example';
@@ -298,6 +299,7 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
     'project.create: tried to create a project: no access',
     'token.create: issued a bearer token to service:ci, reaching viewer on 1 place',
     'token.revoke: revoked a bearer token of service:ci',
+    'proxy.save: saved proxy route payments',
     'upstream.freeze: froze the upstream credential stripe in market/prod',
     'upstream.thaw: unfroze the upstream credential stripe in market/prod',
     'token.bind: trusted tokens from https://kubernetes.acme.example to sign in as service:ci, reaching viewer on 1 place',
@@ -472,6 +474,7 @@ test('a refused change says what kind of change was refused, where and why, and 
     ['DELETE', `/identities/${randomUUID()}`],
   ] as const) assert.notEqual((await call('ed-cli', method, path, body))[0], 200, `${method} ${path}`);
   const refused = async (asked: Promise<{ answer: unknown } | { refused: string }>) => assert.ok('refused' in (await asked));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
   for (const op of ['upstream.freeze', 'upstream.thaw'] as const) await refused(app.vault.change({ ...as('ed-cli'), op, project: 'market', environment: 'prod', upstream: 'stripe' }));
   const kube = 'https://kubernetes.acme.example';
   await refused(app.vault.change({ ...as('ed-cli'), op: 'token.bind', member: 'token:ci', binding: { profile: 'custom', issuer: kube, claims: { sub: 'pods' }, keys: { uri: `${kube}/jwks` }, policy: null, scope: null, label: null, replaces: [] } }));
@@ -527,6 +530,7 @@ test('a refused change says what kind of change was refused, where and why, and 
     'token.create: tried to issue a credential: no access',
     'token.revoke: tried to end a credential: unknown credential',
     'account.unlink: tried to unlink a sign-in account: unknown identity',
+    'proxy.save: tried to edit a proxy route: no access',
     'upstream.freeze: tried to freeze an upstream credential at market/prod: no access',
     'upstream.thaw: tried to unfreeze an upstream credential at market/prod: no access',
     'token.bind: tried to change a trust binding: no access',

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { bindings, credentials, deviceLogins, dismissedKeys, environments, grants, identities, oauthClients, policy, principals, projects, roles, secrets } from '@coffre/db/schema';
+import { bindings, credentials, deviceLogins, dismissedKeys, environments, grants, identities, oauthClients, policy, principals, projects, proxyRoutes, roles, secrets } from '@coffre/db/schema';
 import { eq, sql, type SQL } from 'drizzle-orm';
 
 import { change, put, part, type Value, type Write } from '../src/change.ts';
@@ -85,7 +85,7 @@ export function oauthClient(name: string, more: Partial<Fresh<typeof oauthClient
   return { id: randomUUID(), name, redirectUris: '["http://127.0.0.1/callback"]', createdAt: at, createdIp: null, revokedAt: null, ...more };
 }
 
-export const TABLES = { projects, environments, secrets, principals, grants, roles, credentials, identities, dismissedKeys, bindings, policy, deviceLogins, oauthClients };
+export const TABLES = { proxyRoutes, projects, environments, secrets, principals, grants, roles, credentials, identities, dismissedKeys, bindings, policy, deviceLogins, oauthClients };
 
 /** Rows of one table, as writes of a change. */
 export const rows = <K extends keyof typeof TABLES>(table: K, ...of: Fresh<(typeof TABLES)[K]>[]): Write[] => of.map((row) => put(TABLES[table], row as never));

@@ -18,7 +18,7 @@ import { postgresProxy } from '../../../scripts/postgres-proxy.ts';
 import { emptyDatabase, openTestVault, VAULT_URL } from './database.ts';
 import { binding, credential } from './world.ts';
 
-const { bindings, credentials, deviceLogins, dismissedKeys, enrollmentCodes, environments, grants, identities, oauthClients, policy, principals, projects, roles, secrets } = schema;
+const { bindings, credentials, deviceLogins, dismissedKeys, enrollmentCodes, environments, grants, identities, oauthClients, policy, principals, projects, proxyRoutes, roles, secrets } = schema;
 
 const vault = await openTestVault();
 after(() => vault.close());
@@ -84,6 +84,7 @@ test('every sealed table has a row that reads back as the vault sealed it', asyn
   const service = 'token:deploy';
   // One row with every column filled, where the table's checks let it, and one of nulls, per table.
   const written: [Sealed, object][] = [
+    [proxyRoutes, { name: 'payments', definition: '{}', digest: 'a'.repeat(64), savedAt: at, savedBy: ada }],
     [projects, { id: project, slug: 'market', name: 'Market', createdAt: at, archivedAt: at, folder: 'Payments' }],
     [projects, { id: randomUUID(), slug: 'billing', name: 'Billing', createdAt: at, archivedAt: null, folder: null }],
     [dismissedKeys, { environmentId: parent, key: 'OLD_KEY', dismissedAt: at, dismissedBy: ada, restoredAt: at, restoredBy: ada }],

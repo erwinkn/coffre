@@ -815,7 +815,7 @@ export const REFUSAL_REASONS = [
   'malformed', 'key', 'jkt', 'signature', 'htm', 'htu', 'ath', 'req', 'iat',
   'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
   'bound', 'narrowed', 'rule', 'late', 'no_upstream', 'unsigned_upload', 'handle', 'workload',
-  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
+  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'route_changed', 'route_limit', 'unknown_route', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
 ] as const;
 const ERRORS = new Set<string>(REFUSAL_ERRORS);
 const REASONS = new Set<string>(REFUSAL_REASONS);
