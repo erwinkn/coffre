@@ -283,7 +283,13 @@ export function PasskeyPrompt() {
           <strong>Add a passkey.</strong> It confirms sensitive changes with a touch, and signs you in beside your account.
         </p>
         <div className="form-actions notice-actions">
-          <button type="button" className="btn btn-sm btn-primary" disabled={pending || !supported} onClick={() => void add()}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={pending || !supported}
+            title={supported ? undefined : 'This browser cannot use passkeys here'}
+            onClick={() => void add()}
+          >
             {pending ? <Spinner /> : <Passkey size={14} />}
             Add passkey
           </button>
