@@ -718,8 +718,8 @@ its environments (`--scope market/dev=viewer` under `developer` on
 `market`) is the CLI's alone, as it is for a service token. The form checks a prefix with the rule `coffre trust` uses
 (`claimPrefix` in `@coffre/core/workloads`), and the server checks every
 request again, whichever sent it. A claim's name and value in the form are
-printable ASCII on one line (`0x20` to `0x7E`), typed or pasted, and go as
-typed, spaces and all; any other value, a line break or `café`, goes with
+printable ASCII on one line (`0x20` to `0x7E`), typed or pasted; the name
+is trimmed and the value goes as typed, spaces and all; any other value, a line break or `café`, goes with
 `coffre trust --claim`. The review and the binding's Claims table say how
 each claim matches (`is …`, `starts with …`) apart from its value, which
 shows bare when it is plain ASCII, else in quotes, in escaped ASCII: a

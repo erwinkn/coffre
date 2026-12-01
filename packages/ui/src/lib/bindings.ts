@@ -325,13 +325,14 @@ export function bindingOf(
   // Entries, not assignments: a row named `__proto__` stays a claim the server refuses, not the object's prototype.
   const entries = new Map<string, ClaimValue>();
   for (const [index, claim] of form.claims.entries()) {
-    const name = claim.name.trim();
-    // A row added and left empty asks for nothing.
-    if (index > 0 && name === '' && claim.value === '') continue;
+    // Checked before the blank row is skipped: trimmed, a name of one U+00A0 would look empty and the row vanish.
     for (const [text, what] of [[claim.name, `Claim ${index + 1}'s name`], [claim.value, `Claim ${index + 1}'s value`]] as const) {
       const refused = notAscii(text);
       if (refused !== null) throw new Error(`${what}: ${refused}`);
     }
+    const name = claim.name.trim();
+    // A row added and left empty asks for nothing.
+    if (index > 0 && name === '' && claim.value === '') continue;
     if (name === '') throw new Error(`"${claim.value}" needs its claim's name`);
     if (entries.has(name)) throw new Error(`${name} is named twice: a claim matches exactly or by its prefix, once`);
     // The API's JSON parser drops a `__proto__` key before the server weighs it: the binding would match less than the form says.

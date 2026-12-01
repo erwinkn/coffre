@@ -211,6 +211,10 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   }
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/caf\u00e9/', 'prefix']) })), /^Error: Claim 1's value: .*U\+00E9 is not/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['project_\nid', 'y']) })), /^Error: Claim 2's name: .*U\+000A is not/);
+  // A row whose name is only a non-ASCII space is refused, not taken for an empty row and dropped.
+  assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['\u00a0', '']) })), /^Error: Claim 2's name: .*U\+00A0 is not/);
+  // The form trims a name, a stray space typed around it; a value goes as typed, spaces and all.
+  assert.deepEqual(bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], [' hd ', ' acme ']) })).claims, { sub: 'x', hd: ' acme ' });
   // A claim named twice, the sub among them, is refused rather than one silently replacing the other.
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'org/org_7Q/', 'prefix'], ['sub', 'x']) })), /sub is named twice/);
   assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['hd', 'a'], ['hd', 'b', 'prefix']) })), /hd is named twice/);
