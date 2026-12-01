@@ -139,8 +139,11 @@ passkeys, and nobody can add one while `off`, so the way back has an order:
 the deployer sets `off`; an Owner signs in with GitHub alone and removes
 their own old passkeys; the deployer restores the policy; that Owner signs
 in at the new host, adds a passkey, and on that fresh session resets
-everyone else's (Users → Reset passkeys…). Each person then adds one at
-their next sign-in. A browser accepts no IP address as a relying party,
+everyone else's (Users → Reset passkeys…). Under `required`, each person
+adds one at their next sign-in, and the second factor is back for all from
+there. Under `optional`, Owners do the same, but everyone else signs in with
+the provider alone until they add one from Projects: for them the second
+factor is back only once they have. A browser accepts no IP address as a relying party,
 so the dev stack and conformance serve browsers at `http://localhost:<port>`.
 
 **Behind Cloudflare Access** (D170, 6), Access owns the browser's session
@@ -175,8 +178,9 @@ and the write that moves it clears `principals.passkeys`.
 One index, on (principal, generation) where `removed_at IS NULL`.
 
 Left out: a user handle (coffre always knows whose passkey it asks for), the
-signature counter (each challenge is spent once instead), transports,
-AAGUID and backup flags (display only).
+signature counter (each challenge is spent once instead; [What the vault
+checks](#what-the-vault-checks)), transports, AAGUID and backup flags
+(display only).
 
 ### Five columns
 
@@ -259,7 +263,7 @@ SHA-256 of the presented token:
 
 | Touch for | The act |
 |---|---|
-| a sign-in, or a first passkey added in one | `{ op: 'signin', step, provider, issuer, subject, principal, generation, epoch, email, replacing }`, the account and the vault's first answer's `standing` ([below](#signing-in)) |
+| a sign-in, or a first passkey added in one | `{ op: 'signin', step, provider, issuer, subject, principal, generation, epoch, email, replacing }`: `step` is `assert` (a touch) or `enroll` (a first passkey), then the account and the vault's first answer's `standing` ([below](#signing-in)) |
 | a step-up | `{ op: 'passkey.confirm', session }` |
 | linking an account | `{ op: 'account.link', session, provider }` |
 | adding another passkey | `{ op: 'passkey.add', session }` |
@@ -298,8 +302,9 @@ The W3C's relying-party steps for [registering a
 credential](https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential)
 and [verifying an
 assertion](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion) are
-the list, less the one step below; each step kept has a line in the
-verifier and a negative test. For a touch:
+the list, less three steps (below): coffre verifies a profile of WebAuthn,
+not all of it. Each step kept has a line in the verifier and a negative
+test. For a touch:
 
 1. The passkey: found by credential ID in the change's own read, live, under
    the MAC, of the person and generation the change is for.
@@ -311,17 +316,30 @@ verifier and a negative test. For a touch:
    WebCrypto under the row's key.
 5. The challenge spent, in the write.
 
-One step is left out on purpose: checking the answer's `userHandle`.
-coffre keeps no account handle. `user.id` at enrolment is random and thrown away, and
+Three steps are left out on purpose.
+
+- **The answer's `userHandle`.** coffre keeps no account handle. `user.id` at enrolment is random and thrown away, and
 the person is known before every touch (the provider account at sign-in,
 the session otherwise). The W3C step it skips exists to tie the credential
 to that person; step 1 does it instead, by credential ID, which is unique
 (`passkeys_credential`) and whose row names the person under the MAC. The
 verifier ignores `userHandle` and says so in a comment, and a test sends
 one that names nobody and passes.
+- **The signature counter.** The W3C uses it to notice a cloned
+  authenticator. coffre stores none: a challenge is spent once, which stops
+  replay, and synced passkeys report 0 anyway. A cloned hardware key goes
+  unnoticed.
+- **The attestation object.** coffre asks for attestation `none` and never
+  reads the object: a new passkey's key and authenticator data come from
+  the browser's own accessors ([below](#what-the-vault-checks)), so nothing
+  vouches for the authenticator's make.
+
+The BE/BS check is kept: a passkey that says it is backed up must say it
+may be.
 
 **A new passkey** is taken on the browser's word: with attestation `none`
-there is no signature to check. The vault holds steps 2 and 3 (with
+there is no signature to check, and coffre processes no attestation
+object. The vault holds steps 2 and 3 (with
 `webauthn.create`, AT set, the credential ID the answer's `rawId` and no
 passkey's already, BS only with BE) and imports the SPKI key into
 WebCrypto to prove it well formed. The browser hands the key over as SPKI (`getPublicKey()`) and the
@@ -378,27 +396,26 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    revoked, expired or not; no cookie, or one whose session was revoked
    elsewhere, is `false`.
 2. The app sets the passkey cookie, sealed with its sign-in key for five
-   minutes: the GitHub account with `standing.email` as its only address,
-   where to land, the session the browser showed (if any), and the
-   challenge, whose act binds the account and the whole `standing`. One
-   address, not the provider's twenty, keeps the cookie small. Characters
-   do not bound it in bytes (the subject's 255 characters JSON-escape to
-   six bytes each), so the app counts bytes: it caps `next` at 1,024
-   characters after `safeNext`, seals, and measures the whole `Set-Cookie`
-   header in UTF-8. Over 4,096 bytes, the most a browser keeps, it seals
-   again with `next` set to `/projects`. Measured with today's `seal`: an
-   escaped 255-character subject, a 254-character address and a full
-   `next` make 4,357 bytes; the same with `/projects`, 3,004. The second
-   step's `signin` gets that one address and finds the same member by it,
-   and the act's digest holds it to that. It is `__Host-coffre_passkey` on HTTPS and `coffre_passkey`
-   on `http://localhost`, as `pendingCookieName` does today. Redirect to
+   minutes: `step`, `assert` here; the GitHub account with `standing.email`
+   as its only address; where to land; the session the browser showed (if
+   any); and the challenge, whose act binds `step`, the account and the
+   whole `standing`. One address, not the provider's twenty, keeps the
+   cookie small. The second step's `signin` gets that one address and finds
+   the same member by it, and the act's digest holds it to that. It is
+   `__Host-coffre_passkey` on HTTPS and `coffre_passkey` on
+   `http://localhost`, as `pendingCookieName` does today. Redirect to
    `/auth/passkey`.
-3. The page's button calls `navigator.credentials.get`.
+3. The page, rendered on the server from the cookie (it is `HttpOnly`),
+   gets `step` and calls `navigator.credentials.get` for `assert`, `create`
+   for `enroll`.
 4. `POST /api/auth/passkey` sends the answer. The app requires the same
    origin, opens the cookie and clears it whatever comes next, and requires
    the browser's session to be the one the cookie recorded (or still none);
-   otherwise `signin_changed`. It asks `signin` again with `passkey: {
-   touch }` and `replaces` that session. The touch's `challenge` is the
+   otherwise `signin_changed`. It requires the answer's kind to be the
+   cookie's `step` (an assertion for `assert`, a new credential for
+   `enroll`), else `touch_failed`; the vault computes `step` from the kind
+   it is given, so a mismatch fails the act's digest too. It asks `signin`
+   again with `passkey: { touch }` and `replaces` that session. The touch's `challenge` is the
    cookie's, never the request's, so the vault requires the answer to be for
    this round trip's challenge: two pending sign-ins of Ada's, in two
    browsers, have the same act, and an answer to one does nothing for the
@@ -406,6 +423,18 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    verifies the touch, and in one write issues Ada's session (confirmed at
    the challenge's drawing time, at her epoch), ends the replaced one,
    stamps the YubiKey's `last_touched_at` and spends the challenge.
+
+**Both cookies are small by construction.** The provider's start
+(`startSignin`) caps where to land right after `safeNext`: a `next` whose
+JSON form passes 512 UTF-8 bytes becomes `/projects`. Bytes of JSON, not
+characters, because `safeNext`'s URL keeps a backslash in a query or a
+fragment, which JSON doubles. Every other field has a fixed bound, so
+nothing is measured after sealing. With today's `seal` and every field at
+its largest (a 255-character subject of characters JSON escapes to six
+bytes, a 254-character address, `next` at its cap, `enroll`, a session),
+the passkey cookie's `Set-Cookie` header is 3,701 bytes and the provider
+round trip's 1,236, both under the 4,096 a browser keeps. A deep link
+longer than that lands on Projects, once.
 
 What this guarantees:
 
@@ -415,9 +444,9 @@ What this guarantees:
   So does a second step that can no longer resolve the account at all:
   Ada, bound at step 1 (so the cookie holds no address), removed before
   step 4, her identity revoked. Today's resolver would answer
-  `not_registered`; with `passkey` present, losing the standing step 1
+  `not_registered`; with a non-null `passkey`, losing the standing step 1
   recorded is `signin_changed`. The page says to sign in again.
-- **It never overwrites another tab's session.** If the session the browser
+- **It never overwrites a session another sign-in took.** If the session the browser
   showed was unrevoked at step 1 (`replacing`, bound into the act), the
   vault requires it, at the checked write, to be unrevoked still. Not
   "live": a session that merely expires while Ada touches her key was not
@@ -436,9 +465,11 @@ What this guarantees:
   [below](#a-fresh-touch)). A cookie whose session was already revoked at
   step 1, say one Ada ended from her phone, is pinned (the browser must
   still show it) but not required unrevoked: it is ended already, and her
-  sign-in goes through. Two completions that both carry such a cookie move
-  no shared row, so both issue and the last response's cookie wins: the
-  case with no session, above.
+  sign-in goes through. Such a predecessor does not serialize two
+  completions that both carry it: if both succeed, the last response's
+  cookie wins, the case with no session above. They can still meet on
+  another row: the first to bind the account or add the first passkey
+  moves the other's standing, and that one is `signin_changed`.
 - **Nothing is written until the touch.** Someone who passed GitHub and not
   the passkey leaves no row, the configured-Owner row included.
 - **Once.** The challenge is spent at step 4 and the cookie cleared, so one
@@ -447,7 +478,8 @@ What this guarantees:
   them."
 
 **The first passkey.** Under `required` with no passkey, or `optional` for
-an Owner, the vault refuses step 1 `passkey_needed` instead. The page says
+an Owner, the vault refuses step 1 `passkey_needed` instead, and the
+cookie's `step` is `enroll`. The page says
 "Add a passkey to finish signing in" and calls `navigator.credentials.create`
 (Ed25519, ES256, RS256; `residentKey` and `userVerification` required;
 attestation `none`; a fresh random `user.id`). Step 4 asks `signin` with
@@ -528,9 +560,10 @@ that left) covers a switch during the round trip.
 
 A touch is good for five minutes from its drawing; a slower round trip, or
 a touch that fails, ends at the callback with "Linking took too long: start
-again", having linked nothing. A sealed touch whose `Set-Cookie` header
-would pass 4,096 bytes, measured as above, is refused `touch_too_long` before
-leaving: possible with a 1,023-byte credential ID and an RSA-4096 signature,
+again", having linked nothing. A touch's fields vary too much to bound
+by construction, so here the app does measure: a sealed touch whose
+`Set-Cookie` header would pass 4,096 bytes is refused `touch_too_long`
+before leaving: possible with a 1,023-byte credential ID and an RSA-4096 signature,
 never with a platform passkey (about 600 bytes).
 
 **The old start goes.** `GET /auth/signin/:provider?link=1`, which an
@@ -563,6 +596,15 @@ Account → Passkeys lists one's own: name, added, last touched.
 - **Names** come from the AAGUID and a list the UI ships, else "Passkey
   <n>".
 
+The lists and counts follow [the check at every
+request](#the-check-at-every-request). Today `liveSessions`
+(`packages/server/src/db/queries/signin.ts`) keeps a session of the
+person's generation, unrevoked and unexpired, but an epoch move changes
+neither column. So it, the personal tokens' list and the removal's counts
+add `coalesce(c.epoch, 0) = coalesce(m.epoch, 0)` and the factor rule on
+`confirmed_at`, the count and the policy `GET /me` answered: a session a
+reset ended is neither listed nor counted again by the next removal.
+
 Whoever holds two of Ada's factors can race her: a thief with her YubiKey
 and her GitHub can remove her iCloud Keychain as she can remove the
 YubiKey. An Owner's reset ends that.
@@ -575,7 +617,8 @@ YubiKey. An Owner's reset ends that.
   `passkey.remove` with no passkey named). It removes all of Bob's
   passkeys, sets his count to none and moves his epoch on. Only someone
   else's, and only by an Owner who holds a passkey. Bob's next sign-in asks
-  for a new one under `required`.
+  for a new one under `required`; under `optional`, he signs in with
+  GitHub alone until he adds one from Projects.
 - **The last Owner, every passkey lost** (D170, 3): keep two Owners. Failing
   that, the deployer sets `PASSKEYS` to `off` and deploys; Ada signs in
   with GitHub alone, removes the lost passkeys, and the deployer sets it
@@ -834,23 +877,28 @@ UI's `TEMPLATES` in the pull request that adds it.
   handle on `/use` refused after a first passkey and under `required`; `confirmed_at` equal to the
   challenge's drawing time; `expect` held on a first try and a retry; a
   removal racing an issue; a code approved before a reset and redeemed
-  after, `denied`; `standing` read through the public `vault.change`.
+  after, `denied`; `standing` read through the public `vault.change`; a
+  second step whose answer's kind is not the first's `step` (`touch_failed`
+  from the digest).
 - **The server** (`packages/server/test/`): a challenge with a bad tag, or
   one drawn by hand a minute ahead, refused before the vault is asked; the
   second step `signin_changed` when the browser's session changed; two
   pending sign-ins of the same person, each answer posted to
   `POST /api/auth/passkey` with the other's cookie, neither setting a
   session cookie (the app sends the cookie's challenge, not the
-  request's); the passkey cookie at its largest (a 255-character subject
-  of characters JSON escapes, or of multibyte ones, a 254-character
-  address, a `next` of escaped and multibyte characters at its cap) over
-  4,096 bytes and resealed with `/projects`, its header then under 4,096,
-  and one byte under the budget keeping its `next`; a userHandle naming
-  nobody,
-  ignored; the link
-  start sealing touch and caller without a policy lookup; `account.link`
-  `caller_changed` for a stale tab; `?link=1` answering the reload page and
-  never signing in; the 4,096-byte cookie edge.
+  request's); an assertion posted to an `enroll` cookie and a new
+  credential to an `assert` one, `touch_failed` with no vault call; the
+  cap's boundary, through the whole provider round trip: a `next` whose
+  JSON is 512 bytes kept, 513 (a backslash more) landing on `/projects`,
+  and at the cap, with a 255-character subject of characters JSON escapes
+  (and again of multibyte ones), a 254-character address and `enroll`,
+  both cookies' headers under 4,096 bytes and the callback past
+  `state_mismatch`; a userHandle naming nobody, ignored; the link start
+  sealing touch and caller without a policy lookup; a sealed touch over
+  4,096 bytes, `touch_too_long`; `account.link` `caller_changed` for a
+  stale tab; `?link=1` answering the reload page and never signing in;
+  Account → Sessions and a removal's counts after a reset, leaving out the
+  sessions it ended.
 - **Mixed versions**: the new app against a double of the previous vault
   (no `passkeys`, no `generation`): no `coffre-caller`, the vault-backed
   passkey routes `404`, linking and sign-in as today; the new vault fed the
@@ -911,8 +959,9 @@ no lock, but they add conditions an issue must see again under the lock.
   across a reset, a readmission or the revocation of the session it
   replaces;
   under `required`, no unconfirmed browser session stands; a second step
-  whose predecessor was revoked at its first step, or expires after it,
-  completes.
+  whose predecessor was revoked at its first step, or expires after it, is
+  not refused for that predecessor (it may still be for a standing another
+  completion moved).
 - **It must fail**, each with one protection off: an issue that does not
   compare the person's row; a collection that ignores the approval's
   epoch; an epoch a reset sets back; a second step not bound to its first;
@@ -955,6 +1004,10 @@ Each merges alone with its tests and changes nothing anyone sees: the
 last one.
 
 1. **Storage and the verifier.** `0023_passkeys`, `schema.ts`, the grants;
+   every full-row write of `principals`, `credentials` and `device_logins`
+   setting the new columns to `null` (`Fresh<T>` in
+   `packages/vault/src/rows.ts` names every nullable column), so the PR
+   builds alone; PR 2 writes their values;
    `packages/vault/src/passkeys.ts`; `@coffre/core/passkeys` (challenge,
    act, `stands`); the software authenticator; the verifier's tests and its
    CPU in workerd.
