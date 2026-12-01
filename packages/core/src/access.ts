@@ -878,7 +878,7 @@ export type ServiceSetting = Scope;
  * A grant on a whole project reaches the environments it protects, so it
  * takes holding the role in each of them too, as 0.14.7 did: a Developer
  * of `market` gives developer on `market` while nothing there is
- * protected, and only environment by environment once prod is (D241).
+ * protected, and only environment by environment once prod is.
  */
 export function givesService(holder: Holdings, setting: ServiceSetting | null, role: Role, place: Place, kept?: RoleDefinition): boolean {
   if (mayManageAccess(holder, place)) return true;
@@ -892,7 +892,7 @@ export function givesService(holder: Holdings, setting: ServiceSetting | null, r
   if (!definition.permissions.every((permission) => allows(holder, permission, place))) return false;
   // A grant on a whole project reaches its protected environments too, where the service holds the role's normal column:
   // the person giving it holds that there as well, or gives none. Those the decision's rows protect, as 0.14.7 weighed
-  // them: an environment's row a database writer hides from it goes unweighed (D241).
+  // them: an environment's row a database writer hides from it goes unweighed.
   const inEnvironments = definition.permissions.filter((permission) => !PROJECT_ONLY_PERMISSIONS.includes(permission));
   return protectedWithin(policy, place).every((there) => inEnvironments.every((permission) => allows(holder, permission, there)));
 }

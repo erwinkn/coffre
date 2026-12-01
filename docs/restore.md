@@ -392,6 +392,10 @@ opens every value (0.14.7's `docs/restore.md`, "Checking a backup").
 Run it on your own machine, never in a pipeline: it holds both keys. Upgrade
 only once it passes.
 
+If the upgrade stops before the migration commits, re-enable the runtime logins
+and resume 0.14.7 on its unchanged schema. If the migration has committed,
+restore the verified backup before running 0.14.7 again.
+
 ### Going back once 0.16.0 has been deployed
 
 1. Take coffre offline again: set the same runtime logins to `NOLOGIN` and end their

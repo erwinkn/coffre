@@ -468,7 +468,7 @@ export function sealedScope(issued: readonly Issued[]): ScopeGrant[] {
  * row: a service's token on its project takes holding the role in each
  * environment the read finds protected, as 0.14.7 did (`givesService`), so
  * one made without the row is made as if it were not protected, which
- * 0.16 accepts (D241); a personal token made without
+ * 0.16 accepts; a personal token made without
  * it, which would have been refused, keeps what its person holds in that column on
  * the whole project (`heldColumns`), and so uses, and never reads, where
  * they only use. A service's grant is
