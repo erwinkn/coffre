@@ -105,7 +105,10 @@ test('OAuth enrollment and assertion, guarded writes, key replacement and Owner 
   const confirmed = await checked('POST /auth/confirm', staleOwner, { touch: key.assertion(PUBLIC_URL, await challenge(staleOwner, 'confirm')) });
   assert.deepEqual(confirmed.headers.getSetCookie(), []);
   assert.equal((await api('PUT', '/members/user:bo@acme.example', staleOwner, {})).status, 200);
-  const ada = cookie(await callback('ada'), SESSION);
+  const replaced = cookie(await callback('ada'), SESSION);
+  assert.equal((await api('GET', '/me', replaced)).status, 200);
+  const ada = cookie(await callback('ada', replaced), SESSION);
+  assert.equal((await api('GET', '/me', replaced)).status, 401);
   assert.equal((await callback('other', ada, true)).headers.get('location'), '/account?error=add_passkey');
   const previous = cookie(await callback('ada'), SESSION);
   assert.equal((await api('GET', '/me', previous)).status, 200);

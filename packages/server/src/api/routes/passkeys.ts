@@ -34,7 +34,8 @@ async function change<O extends PasskeyChanges['op']>(ctx: ApiContext, input: Ex
   try {
     return await changed<O>(ctx, input, 'passkey');
   } catch (error) {
-    if (error instanceof TypeError && error.message === 'a change names an operation the contract has') throw unsupported();
+    const unknownOp = 'a change names an operation the contract has';
+    if ((error instanceof TypeError && error.message === unknownOp) || (error instanceof Error && error.message === 'vault change: ' + unknownOp)) throw unsupported();
     throw error;
   }
 }

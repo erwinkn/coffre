@@ -151,7 +151,7 @@ export async function listPasskeys(db: Queryable, principal: string) {
       FROM passkeys WHERE principal = m.id AND generation = m.generation AND removed_at IS NULL
     ), '[]') AS passkeys, (
       SELECT jsonb_build_object('by', removed_by, 'at', removed_at)
-      FROM passkeys WHERE principal = m.id AND generation = m.generation AND removed_by <> m.id
+      FROM passkeys WHERE m.passkeys_reset_at IS NOT NULL AND principal = m.id AND generation = m.generation AND removed_by <> m.id
       ORDER BY removed_at DESC LIMIT 1
     ) AS "resetNotice" FROM principals m WHERE m.id = ${principal}`);
   return {
