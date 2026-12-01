@@ -140,15 +140,20 @@ export async function linkedIdentities(db: Queryable, principal: string): Promis
 }
 
 export async function listPasskeys(db: Queryable, principal: string) {
-  const generation = sql`(SELECT generation FROM principals WHERE id = ${principal})`;
-  const live = await rowsOf<{ id: string; name: string; algorithm: number; created_at: Date; last_touched_at: Date | null }>(db, sql`
-    SELECT id, name, algorithm, created_at, last_touched_at FROM passkeys
-    WHERE principal = ${principal} AND generation = ${generation} AND removed_at IS NULL ORDER BY created_at, id`);
-  const [reset] = await rowsOf<{ removed_by: string; removed_at: Date }>(db, sql`
-    SELECT removed_by, removed_at FROM passkeys WHERE principal = ${principal} AND generation = ${generation}
-    AND removed_by <> ${principal} ORDER BY removed_at DESC LIMIT 1`);
+  type Key = { id: string; name: string; algorithm: number; createdAt: string; lastTouchedAt: string | null };
+  type Notice = { by: string; at: string };
+  const [row] = await rowsOf<{ passkeys: Key[]; resetNotice: Notice | null }>(db, sql`
+    SELECT coalesce((
+      SELECT jsonb_agg(jsonb_build_object('id', id, 'name', name, 'algorithm', algorithm,
+        'createdAt', created_at, 'lastTouchedAt', last_touched_at) ORDER BY created_at, id)
+      FROM passkeys WHERE principal = m.id AND generation = m.generation AND removed_at IS NULL
+    ), '[]') AS passkeys, (
+      SELECT jsonb_build_object('by', removed_by, 'at', removed_at)
+      FROM passkeys WHERE principal = m.id AND generation = m.generation AND removed_by <> m.id
+      ORDER BY removed_at DESC LIMIT 1
+    ) AS "resetNotice" FROM principals m WHERE m.id = ${principal}`);
   return {
-    passkeys: live.map((key) => ({ id: key.id, name: key.name, algorithm: key.algorithm, createdAt: iso(key.created_at)!, lastTouchedAt: iso(key.last_touched_at) })),
-    resetNotice: reset ? { by: reset.removed_by, at: iso(reset.removed_at)! } : null,
+    passkeys: (row?.passkeys ?? []).map(key => ({ ...key, createdAt: iso(key.createdAt)!, lastTouchedAt: iso(key.lastTouchedAt) })),
+    resetNotice: row?.resetNotice ? { by: row.resetNotice.by, at: iso(row.resetNotice.at)! } : null,
   };
 }

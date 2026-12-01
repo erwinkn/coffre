@@ -151,7 +151,7 @@ test('browser reads slide once after five minutes and leave stale sessions stale
 
 test('older vault callers can still read /me and a missing passkey operation answers 404', async t => {
   const who = app.vault.caller.bind(app.vault);
-  const old = t.mock.method(app.vault, 'caller', async (input: Parameters<typeof who>[0]) => {
+  t.mock.method(app.vault, 'caller', async (input: Parameters<typeof who>[0]) => {
     const result = await who(input);
     if ('refused' in result) return result;
     const { passkeys: _, ...legacy } = result;
@@ -166,8 +166,7 @@ test('older vault callers can still read /me and a missing passkey operation ans
   assert.equal((await me.json()).passkeys, null);
   const path = '/passkeys/' + randomUUID();
   const rename = () => api('PATCH', path, session, { name: 'Laptop' });
-  assert.equal((await rename()).status, 404);
-  old.mock.restore();
+  assert.equal((await api('POST', '/auth/challenge', session, { act: 'add' })).status, 404);
   t.mock.method(app.vault, 'change', () => { throw new TypeError('a change names an operation the contract has'); });
   const missing = await rename();
   assert.equal(missing.status, 404);

@@ -11,7 +11,8 @@ import { refusal } from './errors.ts';
 export type ApiContext = {
   /** The app's own tables: what a page lists. Never what decides a use or a change. */
   db: Database;
-  browser?: { origin: string; challengeKey: Buffer; sameOrigin: boolean; headers: Headers };
+  /** Supplied only for an HTTP request that passed the same-origin check. */
+  browser?: { challengeKey: Buffer; headers: Headers };
   plugins: readonly CoffrePlugin[];
   vault: Vault;
   /** What the request showed, which every call to the vault starts with. */

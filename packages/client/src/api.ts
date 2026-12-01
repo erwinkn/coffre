@@ -1946,11 +1946,11 @@ export type Api = {
     input: undefined;
     output: {
       passkeys: {
+        createdAt: string;
+        lastTouchedAt: string | null;
         id: string;
         name: string;
         algorithm: number;
-        createdAt: string;
-        lastTouchedAt: string | null;
       }[];
       resetNotice: null | {
         by: string;

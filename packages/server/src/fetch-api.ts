@@ -71,12 +71,13 @@ type AskCaller = (shown: Presented, activity: boolean) => Promise<Called>;
  */
 export async function fetchApi(request: Request, runtime: CoffreRuntime, options: { sourceIp: string | null; caller?: AskCaller; page?: Request; access?: Admission }): Promise<Response> {
   const { access } = options;
+  const { pathname } = new URL(request.url);
   // How this instance signs people in: anyone's to read, the sign-in page's before there is anyone to be, so it asks
   // for no credential and nothing of the vault. Of the page's own request in its render: whether Access sent an assertion.
-  if (new URL(request.url).pathname === '/api/auth') {
+  if (pathname === '/api/auth') {
     return request.method === 'GET' || request.method === 'HEAD' ? describeSignin(options.page ?? request, runtime, options.sourceIp) : methodNotAllowed(['GET']);
   }
-  if (new URL(request.url).pathname === '/api/auth/passkey') {
+  if (pathname === '/api/auth/passkey') {
     if (request.method !== 'GET' && request.method !== 'POST') return methodNotAllowed(['GET', 'POST']);
     return pendingPasskey(request, runtime, options.sourceIp, options.page);
   }
@@ -95,7 +96,7 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
       const credential = apiCredential(request, runtime.auth, access);
       if (credential === null) {
         if (access?.unregistered == null) throw unadmitted(access);
-        if (request.method === 'GET' && new URL(request.url).pathname === '/api/me') return jsonResponse(unregisteredMe(access.unregistered));
+        if (request.method === 'GET' && pathname === '/api/me') return jsonResponse(unregisteredMe(access.unregistered));
         throw new ApiError('registration_required', access.why);
       }
       if (credential.ambient && !SAFE_METHODS.has(request.method) && !isSameOrigin(request, runtime.publicUrl)) {
@@ -119,14 +120,15 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
     const initiator = options.page ?? request;
     const site = initiator.headers.get('sec-fetch-site');
     const origin = initiator.headers.get('origin');
-    const activity = (site === null || site === 'none' || site === 'same-origin') &&
+    const activity = (SAFE_METHODS.has(request.method) || pathname === '/api/auth/challenge') &&
+      (site === null || site === 'none' || site === 'same-origin') &&
       (origin === null || origin === runtime.publicUrl) && (options.page === undefined || topLevel(initiator));
     const ask: AskCaller = options.caller ?? ((from, active) => callerOf(runtime.vault, from, active));
     // Asked once a request, by the handler that needs it. The promise is this request's alone.
     let asked: Promise<Called> | undefined;
     const headers = new Headers();
     response = await serveApi(request, {
-      browser: { origin: runtime.publicUrl, challengeKey: runtime.challengeKey, sameOrigin: isSameOrigin(request, runtime.publicUrl), headers },
+      browser: isSameOrigin(request, runtime.publicUrl) ? { challengeKey: runtime.challengeKey, headers } : undefined,
       db: runtime.db,
       vault: runtime.vault,
       shown,

@@ -5,8 +5,7 @@ import { z } from 'zod';
 
 import { sessionCookieName } from '../../auth.ts';
 import { listPasskeys } from '../../db/queries/signin.ts';
-import { challengeOptions, registrationBody, touchBody, unsupported } from '../../passkeys.ts';
-import { browserCredential, cookieHeader } from '../../signin.ts';
+import { browserCredential, challengeOptions, cookieHeader, registrationBody, touchBody, unsupported } from '../../signin.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, forbidden, refusal } from '../errors.ts';
@@ -14,25 +13,26 @@ import { route } from '../route.ts';
 import { memberOf } from './members.ts';
 import { ownSession } from './signin.ts';
 
-async function session(ctx: ApiContext) {
-  const who = await ownSession(ctx);
-  if (!who.passkeys) throw unsupported();
-  if (who.credential.kind !== 'browser' && who.credential.kind !== 'cli') throw forbidden();
-  return who;
+function browserRequest(ctx: ApiContext) {
+  if (!ctx.browser) throw new ApiError('cross_origin', 'manage passkeys from coffre itself');
+  if (ctx.auth.mode !== 'signin') throw forbidden();
+  return { ...ctx.browser, origin: ctx.auth.signin.publicUrl, hours: ctx.auth.signin.browserSessionHours };
 }
 
 async function browserSession(ctx: ApiContext) {
-  if (!ctx.browser?.sameOrigin) throw new ApiError('cross_origin', 'manage passkeys from coffre itself');
-  const who = await session(ctx);
-  if (who.credential.kind !== 'browser' || ctx.auth.mode !== 'signin') throw forbidden();
-  return { who, browser: ctx.browser, hours: ctx.auth.signin.browserSessionHours };
+  const browser = browserRequest(ctx);
+  const who = await ctx.caller();
+  if (!who.passkeys) throw unsupported();
+  if (who.credential.kind !== 'browser') throw forbidden();
+  return { who, browser };
 }
 
 async function change<O extends PasskeyChanges['op']>(ctx: ApiContext, input: Extract<PasskeyChanges, { op: O }>) {
   try {
     return await changed<O>(ctx, input, 'passkey');
   } catch (error) {
-    throw error instanceof TypeError ? unsupported() : error;
+    if (error instanceof TypeError && error.message === 'a change names an operation the contract has') throw unsupported();
+    throw error;
   }
 }
 
@@ -52,7 +52,7 @@ export const passkeyRoutes = {
       return change<'passkey.confirm'>(ctx, { op: 'passkey.confirm', origin: browser.origin, touch: input.touch });
     },
   }),
-  ...route('GET /passkeys', { run: async (ctx) => listPasskeys(ctx.db, (await session(ctx)).principal) }),
+  ...route('GET /passkeys', { run: async (ctx) => listPasskeys(ctx.db, (await ownSession(ctx)).principal) }),
   ...route('POST /passkeys', {
     input: registrationBody,
     run: async (ctx, { input }) => {
@@ -64,25 +64,24 @@ export const passkeyRoutes = {
   ...route('PATCH /passkeys/:id', {
     input: z.object({ name: z.string().trim().min(1).refine(name => [...name].length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(name), 'invalid passkey name') }),
     run: async (ctx, { params, input }) => {
-      await session(ctx);
       return change<'passkey.rename'>(ctx, { op: 'passkey.rename', passkey: params.id, name: input.name });
     },
   }),
   ...route('DELETE /passkeys/:id', {
     run: async (ctx, { params }) => {
-      const { who, browser, hours } = await browserSession(ctx);
+      const { who, browser } = await browserSession(ctx);
       const token = generateToken('browser');
       const result = await change<'passkey.remove'>(ctx, { op: 'passkey.remove', member: who.principal, passkey: params.id,
-        session: browserCredential(token, hours, who.credential.label),
+        session: browserCredential(token, browser.hours, who.credential.label),
       });
-      const seconds = who.credential.expiresAt ? (Date.parse(who.credential.expiresAt) - Date.now()) / 1000 : hours * 3600;
+      const seconds = who.credential.expiresAt ? (Date.parse(who.credential.expiresAt) - Date.now()) / 1000 : browser.hours * 3600;
       browser.headers.append('set-cookie', cookieHeader(ctx.auth, sessionCookieName(ctx.auth), token, seconds));
       return result;
     },
   }),
   ...route('DELETE /members/:member/passkeys', {
     run: async (ctx, { params }) => {
-      await browserSession(ctx);
+      browserRequest(ctx);
       const member = memberOf(params.member);
       if (!member.startsWith('user:')) throw forbidden('only a person has passkeys');
       return change<'passkey.remove'>(ctx, { op: 'passkey.remove', member, passkey: null });

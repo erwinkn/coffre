@@ -14,7 +14,6 @@ import {
   type SigninProvider,
 } from '@coffre/core/identity';
 import { PASSKEY_CHALLENGE_TTL_MS, drawChallenge, verifyChallengeTag } from '@coffre/core/passkeys';
-import { challengeOptions, registrationBody, touchBody, unsupported } from './passkeys.ts';
 import { emailAddress } from '@coffre/core/schemas';
 import type { Account, Answers, Asked, Change, Refused } from '@coffre/core/vault';
 import { z } from 'zod';
@@ -309,6 +308,21 @@ export async function finishSignin(request: Request, runtime: CoffreRuntime, sou
   }
 }
 
+const ceremony = z.object({
+  origin: z.string(), challenge: z.string(), credential: z.string(), clientData: z.string(), authenticatorData: z.string(),
+});
+export const touchBody = z.object({ touch: ceremony.extend({ signature: z.string() }) }).strict();
+export const registrationBody = z.object({ passkey: ceremony.extend({
+  publicKey: z.string(), algorithm: z.union([z.literal(-8), z.literal(-7), z.literal(-257)]), name: z.string(),
+}) }).strict();
+
+export const unsupported = () => new ApiError('not_found', 'this vault does not support passkeys', 'passkeys_unsupported');
+
+export function challengeOptions(publicUrl: string, userName: string) {
+  const { hostname: rpId, origin } = new URL(publicUrl);
+  return { rpId, origin, userName };
+}
+
 type PendingPasskey = { step: 'assert' | 'enroll'; account: Account; challenge: string; next: string; replaces: string | null };
 export type PendingPasskeyInfo = { pending: (Pick<PendingPasskey, 'step' | 'challenge' | 'next'> & ReturnType<typeof challengeOptions> & { provider: string }) | null };
 const passkeyCookie = (auth: AuthConfig) => secure(auth) ? '__Host-coffre_passkey' : 'coffre_passkey';
@@ -341,7 +355,7 @@ export async function pendingPasskey(request: Request, runtime: CoffreRuntime, s
     const signed = await ask<'signin'>(runtime, { ...trace, op: 'signin', account, replaces,
       session: browserCredential(token, auth.signin.browserSessionHours, describeUserAgent(request.headers.get('user-agent'))),
       passkey: 'touch' in proof ? { origin, touch: proof.touch } : { origin, add: proof.passkey },
-    }).catch((error: unknown) => { throw error instanceof TypeError ? unsupported() : error; });
+    });
     if ('refused' in signed) return refused('POST /api/auth/passkey', trace.request, signed.refused, signed.refused === 'touch_failed' ? [] : [clear]);
     const response = jsonResponse({ next: pending.next });
     response.headers.append('set-cookie', clear);

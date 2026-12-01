@@ -97,7 +97,7 @@ test("a person's live sessions, the one last used first, the request's own marke
   assert.deepEqual(sessions.map((session) => session.id), [ids.cli2, ids.browser, ids.cli]);
   assert.equal(body.more, false);
   assert.deepEqual(sessions[1], {
-    id: ids.browser, kind: 'browser', label: 'bo-browser', hint: 'coffre_brw_…b001', provider: 'github',
+    id: ids.browser, kind: 'browser', label: 'bo-browser', confirmedAt: null, hint: 'coffre_brw_…b001', provider: 'github',
     createdAt: day(5).toISOString(), expiresAt: '2027-01-01T00:00:00.000Z', lastUsedAt: day(9).toISOString(), lastUsedIp: '192.0.2.7', current: false,
   });
   // A CLI session approved from a device login names no account; one opened through an account names its provider.
