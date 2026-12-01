@@ -10,6 +10,7 @@ import { useAction } from '../lib/use-action';
 import { useShell } from '../lib/use-shell';
 import { Card, Fact, PageHeader } from '../components/page';
 import { ScopeField } from '../components/role-field';
+import { ProxyRoutes } from '../components/proxy-routes';
 import { RolesSettings } from '../components/role-editor';
 import { ErrorLine, Modal, Spinner, Toggletip } from '../components/ui';
 import { Info, Pencil } from '../components/icons';
@@ -22,6 +23,7 @@ export function SettingsPage() {
   const { data: directory } = useSuspenseQuery(queries.directory(client, capabilities.canManageGrants));
   const { data: keys } = useSuspenseQuery(queries.auditKeys(client, capabilities.runsInstance));
   const { data: settings } = useSuspenseQuery(queries.settings(client, capabilities.runsInstance));
+  const { data: proxy } = useSuspenseQuery(queries.proxy(client, capabilities.ownsInstance));
   const providers = auth?.signin?.providers.map((provider) => provider.label) ?? [];
 
   const principals = directory?.ok === true ? directory.principals : null;
@@ -74,6 +76,7 @@ export function SettingsPage() {
 
       <RolesSettings />
       {settings?.ok === true && <ServiceSetup scope={settings.serviceAccounts} />}
+      {proxy?.ok === true && <ProxyRoutes listing={proxy} />}
       {keys?.ok === true && <Keys keys={keys} />}
     </>
   );

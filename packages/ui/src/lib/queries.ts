@@ -66,6 +66,7 @@ export const keys = {
   audit: ['audit'],
   auditKeys: ['audit', 'keys'],
   settings: ['settings'],
+  proxy: ['proxy'],
   roles: ['roles'],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
@@ -314,6 +315,17 @@ export const queries = {
     }),
 
   /**
+   * The proxy's routes, those the deployment's code configures and those an
+   * Owner saved, with the digest a change is made against: null for anyone
+   * but an Owner of the whole instance, who alone may ask.
+   */
+  proxy: (client: CoffreClient, allowed: boolean) =>
+    queryOptions({
+      queryKey: [...keys.proxy, { allowed }],
+      queryFn: () => (allowed ? uiResult(() => client.proxy.list()) : Promise.resolve(null)),
+    }),
+
+  /**
    * The instance's roles and instance roles, as an Owner edited and made
    * them, and whether the caller edits them. Any
    * member reads them: they are what every grant picker offers.
@@ -482,13 +494,14 @@ export async function loadDirectory(queryClient: QueryClient, client: CoffreClie
   return queryClient.fetchQuery(queries.directory(client, shell.capabilities.canManageGrants));
 }
 
-/** The instance's settings: the directory's counts, where people set up service accounts, and what its keys are checked against. */
+/** The instance's settings: the directory's counts, where people set up service accounts, what its keys are checked against, and, for an Owner, the proxy's routes. */
 export async function loadSettings(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   await Promise.all([
     loadDirectory(queryClient, client),
     queryClient.fetchQuery(queries.settings(client, shell.capabilities.runsInstance)),
     queryClient.fetchQuery(queries.auditKeys(client, shell.capabilities.runsInstance)),
+    queryClient.fetchQuery(queries.proxy(client, shell.capabilities.ownsInstance)),
     queryClient.fetchQuery(queries.roles(client)),
   ]);
 }
@@ -683,6 +696,8 @@ export const affects = {
   identities: (): QueryKey[] => [keys.identities, keys.sessions],
   sessions: (): QueryKey[] => [keys.sessions],
   apps: (): QueryKey[] => [keys.apps],
+  /** A proxy route saved or deleted: the list, and its digest, which the next change is made against. */
+  proxy: (): QueryKey[] => [keys.proxy],
 };
 
 /**
