@@ -500,6 +500,34 @@ func TestReadMissingEnvironmentGrant(t *testing.T) {
 	}
 }
 
+func TestModeIndependentPolicyComparisonStaysLocal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		t.Errorf("unexpected request during policy comparison: %s %s", req.Method, req.URL)
+		http.NotFound(w, req)
+	}))
+	defer server.Close()
+	r := &trustResource{data: &configured{client: coffre.New(server.URL, coffre.Token("token"), "test")}}
+	for _, tc := range []struct {
+		profile        string
+		prior, planned *policyShape
+		same           bool
+	}{
+		{"kubernetes", nil, &policyShape{SessionHours: 24}, true},
+		{"kubernetes", nil, &policyShape{SessionHours: 4}, false},
+		{"custom", &policyShape{}, &policyShape{SessionHours: 24}, true},
+		{"custom", &policyShape{}, &policyShape{SessionHours: 4}, false},
+	} {
+		prior := &shape{Profile: tc.profile, Policy: tc.prior}
+		planned := &shape{Profile: tc.profile, Policy: tc.planned}
+		prior.normal()
+		planned.normal()
+		var diags diag.Diagnostics
+		if got := r.sameBinding(t.Context(), trustModel{}, planned, prior, &diags); got != tc.same || diags.HasError() {
+			t.Errorf("%s: same = %v, want %v, diagnostics %v", tc.profile, got, tc.same, diags)
+		}
+	}
+}
+
 func TestUseOnlyBindingRefresh(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		io.WriteString(w, `{"useOnly":true,"bindings":[{"id":"id","issuer":"https://issuer.example","profile":"custom","claims":{"sub":"job"},"scope":{},"policy":{"reads":null}}]}`)

@@ -378,6 +378,7 @@ async function granted(ctx: ApiContext, principal: string, wanted: Wanted[], adm
   try {
     return await changed(ctx, { op: 'access.grant', principal, changes: wanted.map(({ path: _, ...change }) => change), ...(admit ? { admit } : {}) }, principal);
   } catch (error) {
+    if (error instanceof ApiError && error.reason === 'exists') throw new ApiError('conflict', `${principal}: this service account is already active`, 'exists');
     if (error instanceof ApiError && error.reason === 'stale') throw new ApiError('conflict', `${principal}: a grant asked over what it replaces (\`was\`) is not the one held there now. Nothing was changed`, 'stale');
     throw error;
   }

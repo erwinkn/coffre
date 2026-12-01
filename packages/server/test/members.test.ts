@@ -527,7 +527,9 @@ test("a service account made with its grants, and given more, each in one change
   assert.deepEqual((await put('cy-cli', deploy, { access: { 'market/dev': 'viewer', billing: { role: 'viewer', until: '2030-12-31' } } }))[0],
     [200, { member: deploy, instanceRole: 'member', scope: everywhere, created: true, changes: { 'market/dev': 'created', billing: 'created' } }]);
   assert.deepEqual((await put('cy-cli', deploy, { access: { 'market/dev': 'viewer' } }))[0][1], { member: deploy, instanceRole: 'member', scope: everywhere, created: false, changes: { 'market/dev': 'unchanged' } });
-  assert.deepEqual(refused(await call('cy-cli', 'PUT', `/members/${deploy}`, { createOnly: true, access: { market: 'viewer' } })), [409, 'conflict', 'exists']);
+  const duplicate = await call('cy-cli', 'PUT', `/members/${deploy}`, { createOnly: true, access: { market: 'viewer' } });
+  assert.deepEqual(refused(duplicate), [409, 'conflict', 'exists']);
+  assert.equal(duplicate[1].message, `${deploy}: this service account is already active`);
   assert.deepEqual(((await call('cy-cli', 'GET', `/members/${deploy}/access`))[1].grants as Grant[]).map((held) => [held.id, held.expiresAt]), [[`${deploy}/billing`, '2030-12-31T23:59:59.999Z'], [`${deploy}/market/dev`, null]]);
 
   // Bo manages market's access: he gives ci, which holds grants on market alone, more there, and takes them away; Ada, who views it, does not.

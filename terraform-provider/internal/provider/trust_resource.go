@@ -526,6 +526,11 @@ func (r *trustResource) sameBinding(ctx context.Context, state trustModel, plann
 	if !reflect.DeepEqual(planned, was) || r.data == nil {
 		return false
 	}
+	// Normalization fills in the default for workload-only profiles. Two
+	// explicit policies also have the same meaning in either deployment mode.
+	if planned.Policy != nil && priorPolicy != nil {
+		return reflect.DeepEqual(planned.Policy, priorPolicy)
+	}
 	list, err := r.data.client.Bindings(ctx, state.Service.ValueString())
 	if err != nil {
 		diags.AddError("Could not compare "+state.Service.ValueString()+"'s trust policy", err.Error())
