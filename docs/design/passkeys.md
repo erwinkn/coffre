@@ -280,13 +280,17 @@ challenge dated a minute ahead and stretch a window.
 **The vault** then requires:
 
 - `clientDataJSON.challenge` to be these bytes;
-- the drawing time within the last five minutes and at most a minute ahead;
+- the drawing time within the last five minutes and at most a minute ahead,
+  judged against the decision's `at`, on every try (below);
 - the act's digest to be the one it computes from the change asked and the
   token presented, so a touch drawn for one act on one session does
   nothing else;
 - the challenge never spent: the change's write spends `SHA-256(challenge)`
-  in `spent_id_tokens`, as an exchange spends an ID token (`Plan.once`); of
-  two answers to one challenge, one commits and the other is `replayed`.
+  in `spent_id_tokens`, as an exchange spends an ID token (`Plan.once`). Of
+  two answers to one challenge, at most one succeeds. The other is
+  `replayed` when it reaches the spend; a sign-in whose first completion
+  has already moved what it stood on (revoked its predecessor, moved the
+  epoch) stops earlier, at `signin_changed`.
 
 A session's `confirmed_at` is the drawing time, never the time of the
 write. A touch answered at 4:59 into its challenge's life opens a window
@@ -351,9 +355,13 @@ authenticator data 2 KiB, the SPKI 600 bytes, the signature 512, a body 16
 KiB.
 
 Steps 2 to 4 run in the operation's `check`, between the read and the
-decision, with no transaction open: the slot 0.16 made for a signature. A
-refusal names the failed check in the server's log; the caller hears
-`touch_failed`.
+decision, with no transaction open: the slot 0.16 made for a signature.
+`check` proves the challenge's drawing time; it does not judge its age,
+since the engine takes the decision's `at` only after `check` returns.
+`decide` compares that drawing time with `at`, on the first try and on
+every retry, so a challenge that expires while its signature is being
+verified is refused, not accepted a moment late. A refusal names the
+failed check in the server's log; the caller hears `touch_failed`.
 
 **User verification is required** (D170, 5; [question
 2](#open-questions-for-erwin)): a PIN, a fingerprint or a face. With it, a
@@ -414,7 +422,10 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    otherwise `signin_changed`. It requires the answer's kind to be the
    cookie's `step` (an assertion for `assert`, a new credential for
    `enroll`), else `touch_failed`; the vault computes `step` from the kind
-   it is given, so a mismatch fails the act's digest too. It asks `signin`
+   it is given, so a mismatch fails the act's digest too. When the digest
+   fails, the vault tries it once more with the other `step` and the
+   standing it read now: a match means the wrong kind of answer,
+   `touch_failed`; no match means the standing moved, `signin_changed`. It asks `signin`
    again with `passkey: { touch }` and `replaces` that session. The touch's `challenge` is the
    cookie's, never the request's, so the vault requires the answer to be for
    this round trip's challenge: two pending sign-ins of Ada's, in two
@@ -424,17 +435,25 @@ Ada has two passkeys, "YubiKey 5C" and "iCloud Keychain".
    the challenge's drawing time, at her epoch), ends the replaced one,
    stamps the YubiKey's `last_touched_at` and spends the challenge.
 
-**Both cookies are small by construction.** The provider's start
-(`startSignin`) caps where to land right after `safeNext`: a `next` whose
-JSON form passes 512 UTF-8 bytes becomes `/projects`. Bytes of JSON, not
-characters, because `safeNext`'s URL keeps a backslash in a query or a
-fragment, which JSON doubles. Every other field has a fixed bound, so
-nothing is measured after sealing. With today's `seal` and every field at
-its largest (a 255-character subject of characters JSON escapes to six
-bytes, a 254-character address, `next` at its cap, `enroll`, a session),
-the passkey cookie's `Set-Cookie` header is 3,701 bytes and the provider
-round trip's 1,236, both under the 4,096 a browser keeps. A deep link
-longer than that lands on Projects, once.
+**Every sealed cookie fits.** One guard, in the helper that seals a
+cookie and writes its `Set-Cookie` header: a header that would pass 4,096
+UTF-8 bytes, the most a browser keeps, is never sent. The route asking
+refuses instead (`cookie_too_long` at the provider's start or the
+callback, `touch_too_long` at the link's start), so a cookie is never
+silently dropped and the round trip never fails later at
+`state_mismatch`. A custom provider whose `start()` returns a long
+`state`, `codeVerifier` or `nonce` meets the guard too.
+
+Sign-in keeps well inside it. The provider's start (`startSignin`) caps
+where to land right after `safeNext`: a `next` whose JSON form passes 512
+UTF-8 bytes becomes `/projects`. Bytes of JSON, not characters, because
+`safeNext`'s URL keeps a backslash in a query or a fragment, which JSON
+doubles. With today's `seal` and every other field at its largest (a
+255-character subject of characters JSON escapes to six bytes, a
+256-character address, the most the vault accepts, `next` at its cap,
+`enroll`, a session), the passkey cookie's header is 3,704 bytes and the
+built-in providers' round trip 1,236. A deep link longer than the cap
+lands on Projects, once.
 
 What this guarantees:
 
@@ -473,7 +492,9 @@ What this guarantees:
 - **Nothing is written until the touch.** Someone who passed GitHub and not
   the passkey leaves no row, the configured-Owner row included.
 - **Once.** The challenge is spent at step 4 and the cookie cleared, so one
-  provider round trip makes at most one sign-in.
+  provider round trip makes at most one sign-in. A second post of the same
+  answer is `replayed`, or `signin_changed` if the first moved its
+  standing before the spend was reached.
 - There is no way past the passkey: "Lost your passkeys? An Owner can reset
   them."
 
@@ -561,9 +582,9 @@ that left) covers a switch during the round trip.
 A touch is good for five minutes from its drawing; a slower round trip, or
 a touch that fails, ends at the callback with "Linking took too long: start
 again", having linked nothing. A touch's fields vary too much to bound
-by construction, so here the app does measure: a sealed touch whose
-`Set-Cookie` header would pass 4,096 bytes is refused `touch_too_long`
-before leaving: possible with a 1,023-byte credential ID and an RSA-4096 signature,
+by construction, so here the sealing guard above does the work: a sealed
+touch whose `Set-Cookie` header would pass 4,096 bytes is refused
+`touch_too_long` before leaving: possible with a 1,023-byte credential ID and an RSA-4096 signature,
 never with a platform passkey (about 600 bytes).
 
 **The old start goes.** `GET /auth/signin/:provider?link=1`, which an
@@ -603,7 +624,11 @@ person's generation, unrevoked and unexpired, but an epoch move changes
 neither column. So it, the personal tokens' list and the removal's counts
 add `coalesce(c.epoch, 0) = coalesce(m.epoch, 0)` and the factor rule on
 `confirmed_at`, the count and the policy `GET /me` answered: a session a
-reset ended is neither listed nor counted again by the next removal.
+reset ended is neither listed nor counted again by the next removal. The
+predicates apply to the credential that carries them. A handle has no
+epoch or `confirmed_at` of its own: `memberTokens` keeps it while its
+maker passes them, and a maker-less handle from an earlier release is
+judged as an unconfirmed browser session at epoch 0.
 
 Whoever holds two of Ada's factors can race her: a thief with her YubiKey
 and her GitHub can remove her iCloud Keychain as she can remove the
@@ -816,8 +841,8 @@ change on one does today. `GET /me` answers `generation` and `passkeys: {
 policy, enrolled, confirmedAt }` (or `null` from an old vault). Refusals:
 `fresh_check_required`, `add_passkey`, `touch_required`, `touch_failed`
 403; `caller_changed`, `signin_changed`, `last_passkey`, `no_passkeys`,
-`too_many_passkeys`, `replayed` 409; `passkeys_unsupported` 404 on the
-routes that ask the vault.
+`too_many_passkeys`, `replayed` 409; `cookie_too_long`, `touch_too_long`
+400; `passkeys_unsupported` 404 on the routes that ask the vault.
 
 Pages (`packages/ui`), as the 0.15 mock drew them (`git show
 origin/0.15-archive:docs/design/passkeys-mock/index.html`):
@@ -879,7 +904,11 @@ UI's `TEMPLATES` in the pull request that adds it.
   removal racing an issue; a code approved before a reset and redeemed
   after, `denied`; `standing` read through the public `vault.change`; a
   second step whose answer's kind is not the first's `step` (`touch_failed`
-  from the digest).
+  from the digest's other-step retry), tested apart from a reset or another
+  tab binding the account between the steps (`signin_changed`); a
+  challenge that passes `check` and expires before `decide`, refused, on a
+  first try and on a retry; a duplicate completion after the first moved
+  the epoch, `signin_changed`, and one that reaches the spend, `replayed`.
 - **The server** (`packages/server/test/`): a challenge with a bad tag, or
   one drawn by hand a minute ahead, refused before the vault is asked; the
   second step `signin_changed` when the browser's session changed; two
@@ -891,14 +920,16 @@ UI's `TEMPLATES` in the pull request that adds it.
   cap's boundary, through the whole provider round trip: a `next` whose
   JSON is 512 bytes kept, 513 (a backslash more) landing on `/projects`,
   and at the cap, with a 255-character subject of characters JSON escapes
-  (and again of multibyte ones), a 254-character address and `enroll`,
+  (and again of multibyte ones), a 256-character address and `enroll`,
   both cookies' headers under 4,096 bytes and the callback past
-  `state_mismatch`; a userHandle naming nobody, ignored; the link start
+  `state_mismatch`; a custom provider whose `state` pushes the header to
+  4,097 bytes, `cookie_too_long` at the start with no redirect; a userHandle naming nobody, ignored; the link start
   sealing touch and caller without a policy lookup; a sealed touch over
   4,096 bytes, `touch_too_long`; `account.link` `caller_changed` for a
   stale tab; `?link=1` answering the reload page and never signing in;
   Account → Sessions and a removal's counts after a reset, leaving out the
-  sessions it ended.
+  sessions it ended; a handle made after enrollment listed while its maker
+  stands and dropped once its maker is ended.
 - **Mixed versions**: the new app against a double of the previous vault
   (no `passkeys`, no `generation`): no `coffre-caller`, the vault-backed
   passkey routes `404`, linking and sign-in as today; the new vault fed the
