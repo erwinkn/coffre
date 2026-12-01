@@ -20,6 +20,8 @@ const vault = await serveVault({
   // previousKeks: [{ id: 'vault-2026-04-01-k7q2xm', key: env('OLD_VAULT_KEY') }],
   // The Owners of the whole instance, whatever its database says: nobody demotes them while listed.
   owners: env('OWNERS').split(',').map((email) => email.trim()),
+  // Passkeys, as vault.env sets them: off, optional or required.
+  passkeys: env('PASSKEYS') as 'off' | 'optional' | 'required',
   // CI runs and apps signing in as services, which app/src/coffre.ts's
   // signin({ workloads }) lets in: the vault decides on them, and with null
   // here it refuses every one. Say useOnly or noReads here as the app does.

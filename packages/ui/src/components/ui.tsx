@@ -7,6 +7,7 @@ import { Tooltip } from '@base-ui/react/tooltip';
 import { AlertCircle, AlertTriangle, Check, Copy, Info, Loader, X } from './icons';
 import { createCopier, type Copier } from '../lib/copy-attempts';
 import { usePreferences } from '../lib/preferences';
+import { stepUp } from '../lib/step-up';
 
 /* -------------------------------------------------------------------------- */
 /* Tooltip                                                                     */
@@ -349,11 +350,26 @@ export function ConfirmButton({
   ...confirm
 }: ConfirmProps & { trigger: ReactElement; disabled?: boolean }) {
   return (
-    <AlertDialog.Root>
+    <AlertDialog.Root onOpenChange={underPrompt}>
       <AlertDialog.Trigger render={trigger} disabled={disabled} />
       <ConfirmContent {...confirm} />
     </AlertDialog.Root>
   );
+}
+
+/**
+ * Whether a dialog's close is for the passkey prompt above it, and so not
+ * its own: the prompt (`<PasskeyStepUp>`) opens over a dialog whose change
+ * it guards, as a dialog of its own, and Base UI hands an Escape or a click
+ * in the prompt to every dialog open. That one stays, its form as it was.
+ */
+function underPrompt(next: boolean, details: { cancel: () => void }): boolean {
+  // Two orders, one guard each. A click, or an Escape the prompt's own React handler does not take first (focus outside it),
+  // reaches this dialog while the prompt is still open: cancelled here. An Escape React hands the prompt first closes it
+  // before this dialog hears it: `Modal` stops that one at the prompt.
+  if (next || stepUp.current() === null) return false;
+  details.cancel();
+  return true;
 }
 
 const hydrated = () => true;
@@ -386,7 +402,7 @@ export function ConfirmDialog({
 }: ConfirmProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
   if (!useHydrated(open)) return null;
   return (
-    <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
+    <AlertDialog.Root open={open} onOpenChange={(next, details) => underPrompt(next, details) || onOpenChange(next)}>
       <ConfirmContent {...confirm} />
     </AlertDialog.Root>
   );
@@ -404,6 +420,7 @@ export function Modal({
   title,
   description,
   wide = false,
+  prompt = false,
   children,
 }: {
   open: boolean;
@@ -411,15 +428,25 @@ export function Modal({
   title: ReactNode;
   description?: ReactNode;
   wide?: boolean;
+  /** The passkey prompt: above every other dialog, which stays open under it. */
+  prompt?: boolean;
   children: ReactNode;
 }) {
   const { portal } = usePreferences();
   if (!useHydrated(open)) return null;
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next, details) => {
+        if (!prompt) return underPrompt(next, details) || onOpenChange(next);
+        // The prompt's own Escape, which React hands it first, goes no further: the dialog under it, listening on the document after React, keeps it open.
+        if (!next) details.event?.stopImmediatePropagation();
+        onOpenChange(next);
+      }}
+    >
       <Dialog.Portal container={portal}>
-        <Dialog.Backdrop className="overlay" />
-        <Dialog.Popup className={`dialog${wide ? ' dialog-wide' : ''}`}>
+        <Dialog.Backdrop className={`overlay${prompt ? ' overlay-prompt' : ''}`} />
+        <Dialog.Popup className={`dialog${wide ? ' dialog-wide' : ''}${prompt ? ' dialog-prompt' : ''}`}>
           <div className="dialog-head">
             <Dialog.Title className="dialog-title">{title}</Dialog.Title>
             <Dialog.Close className="btn btn-quiet btn-sm btn-icon" aria-label="Close">

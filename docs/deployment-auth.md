@@ -283,6 +283,45 @@ everything and were in no member row; during 0.6's development it was
 makes the root admins they name Owners ("Upgrading from 0.5" in the
 [release notes](../CHANGELOG.md)).
 
+## Passkeys
+
+With `signin(…)`, a passkey can stand beside the provider: a key a device
+or password manager keeps, unlocked by a fingerprint, face or PIN. The
+vault's `passkeys` says how much it asks of one (`vault/src/worker.ts`,
+from the `PASSKEYS` var of `vault/wrangler.jsonc`; `vault.env` on Node):
+
+- `off`, what a vault configured without it takes: no passkey is asked
+  for or added; one already added can still be removed.
+- `optional`, what `coffre init` writes: each person may add one, from
+  Account › Passkeys, and Owners add theirs at sign-in. Someone with one
+  touches it at every sign-in, after the provider.
+- `required`: everyone adds one at their first sign-in and touches it at
+  each after. Their last passkey cannot be removed, only reset by an Owner.
+
+Sensitive changes need a recent touch from a browser: giving access or a
+role, adding members and removing an Owner, editing roles and the
+instance's settings, service accounts' tokens and trust, linking an
+account, and adding a second passkey or removing one. One touch covers 30 minutes, and the
+time restarts while the session stays active. Past it, the page asks
+"Confirm it's you", or, where passkeys are optional and the person has
+none, offers to add one, then makes the change. The CLI makes none of
+these changes while passkeys are on: it says to make them in the web app.
+
+A passkey belongs to the host in `PUBLIC_URL`: moving coffre to another
+hostname leaves every passkey behind. Browsers offer passkeys only over
+HTTPS or at `localhost`, never at an IP address.
+
+**Getting back in.** Someone who lost their passkey asks an Owner, who
+opens their page under Users and chooses Reset passkeys…: every one is
+removed, and their browsers are signed out. When no Owner can touch a
+passkey any more, set `PASSKEYS` to `off` and deploy: everyone signs in
+with their provider alone. Remove the lost passkeys from Account ›
+Passkeys, set it back, deploy, and add new ones.
+
+Locally, `pnpm dev` runs with passkeys off, as it serves `127.0.0.1`.
+`COFFRE_DEV_PASSKEYS=optional` (or `required`) turns them on; open the
+stack at `localhost` then, as `dev/start.sh` shows.
+
 ## Local development
 
 `pnpm dev` signs in as a deployment does, with `signin(…)`

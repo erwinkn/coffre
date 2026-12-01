@@ -85,7 +85,21 @@ for (const [environment, secrets] of Object.entries(values)) {
 const ci = await post(admin, '/api/members/token:ci-deploy/tokens', { label: 'local', expiresInDays: 30 });
 console.log('==> issued ci-deploy a token, for 30 days');
 
+// With passkeys on, the seed signed in with one of its own (dev/browser.mjs): removed while they are
+// optional, so that your first sign-in as the admin adds yours. Where they are required, it must stay.
+let last = admin;
+if (process.env.COFFRE_DEV_PASSKEYS === 'optional') {
+    for (const { id } of (await call(last, 'GET', '/api/passkeys')).passkeys) {
+        const removed = await send(last, 'DELETE', `/api/passkeys/${id}`);
+        if (!removed.ok) throw new Error(`removing the seed's passkey: ${removed.status} ${await removed.text()}`);
+        // Removing one replaces this browser's session, as it signs out the others.
+        last = removed.headers.getSetCookie().find((cookie) => !/=;|max-age=0/i.test(cookie))?.split(';')[0] ?? last;
+    }
+} else if (process.env.COFFRE_DEV_PASSKEYS === 'required') {
+    console.log(`==> passkeys are required: ${ADMIN} keeps the seed's own, so sign in as another persona, or run with COFFRE_DEV_PASSKEYS=optional`);
+}
+
 // The seed's own session ends here, rather than lingering in the admin's list.
-await send(admin, 'POST', '/auth/signout');
+await send(last, 'POST', '/auth/signout');
 
 console.log(`\nSeeded. ci-deploy, which reads market/prod, holds this token, for \`coffre login ${API} --token\`\n(from a home of its own: it replaces the session saved there):\n  ${ci.token}`);

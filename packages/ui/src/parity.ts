@@ -180,13 +180,23 @@ export const UI_PARITY: { [K in RouteKey]: Reach } = {
       { does: "a user's or service account's page › Edit access", in: 'components/principal-page.tsx', call: 'access.set' },
     ],
   },
-  'GET /passkeys': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'POST /auth/challenge': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'POST /auth/confirm': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'POST /passkeys': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'PATCH /passkeys/:id': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'DELETE /passkeys/:id': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
-  'DELETE /members/:member/passkeys': { inFlight: 'Passkeys UI (PR 3), tracked in thr_6isq3qric4' },
+  'GET /passkeys': { ui: [{ does: 'Account › Passkeys: yours, and who last reset them', in: 'lib/queries.ts', call: 'passkeys.list' }] },
+  'POST /auth/challenge': {
+    ui: [
+      { does: 'Confirm it’s you, the prompt a guarded change opens, and Add passkey: the ceremony’s challenge', in: 'lib/passkeys.ts', call: 'passkeys.challenge' },
+    ],
+  },
+  'POST /auth/confirm': { ui: [{ does: 'Confirm it’s you › Confirm with passkey', in: 'lib/passkeys.ts', call: 'passkeys.confirm' }] },
+  'POST /passkeys': {
+    ui: [
+      { does: 'Account › Passkeys › Add passkey; Projects › Add passkey; the prompt a guarded change opens without one › Add passkey', in: 'lib/passkeys.ts', call: 'passkeys.add' },
+    ],
+  },
+  'PATCH /passkeys/:id': { ui: [{ does: 'Account › Passkeys › a passkey › Rename', in: 'components/passkeys.tsx', call: 'passkeys.rename' }] },
+  'DELETE /passkeys/:id': { ui: [{ does: 'Account › Passkeys › a passkey › Remove', in: 'components/passkeys.tsx', call: 'passkeys.remove' }] },
+  'DELETE /members/:member/passkeys': {
+    ui: [{ does: "a user's page, for an Owner › Passkeys › Reset passkeys…", in: 'components/passkeys.tsx', call: 'passkeys.reset' }],
+  },
   'GET /sessions': { ui: [{ does: 'Account › Sessions', in: 'pages/account.tsx', call: 'sessions.list' }] },
   'DELETE /sessions/:id': { ui: [{ does: 'Account › Sessions › a session › End', in: 'pages/account.tsx', call: 'sessions.revoke' }] },
   'GET /identities': { ui: [{ does: 'Account › Profile › Sign-in accounts', in: 'pages/account.tsx', call: 'identities.list' }] },

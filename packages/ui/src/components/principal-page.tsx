@@ -36,6 +36,7 @@ import { ExpiryField } from './expiry-field';
 import { InstanceRole, KIND, PrincipalActions } from './directory';
 import { PrincipalReportCards, RemovedNotice } from './offboarding';
 import { PersonalTokensCard } from './personal-tokens';
+import { MemberPasskeys } from './passkeys';
 import { PrincipalAvatar } from './principal';
 import { Tile } from './tile';
 import { Activity, Archive, Clock, Folder, Key, Link as LinkIcon, Pencil, Users, X } from './icons';
@@ -247,6 +248,7 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
  * its offboarding did instead.
  */
 export function PrincipalAccess({ principalType, principalId }: { principalType: PrincipalType; principalId: string }) {
+  const shell = useShell();
   const report = useReport(principalType, principalId);
   const { access: held, error, projects: access, offers } = useMemberAccess(principalType, principalId);
   const kind = KIND[principalType];
@@ -327,6 +329,14 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
         </>
       )}
 
+      {people && found !== null && !removed && shell.passkeys !== null && found.passkeyCount !== undefined && (
+        <MemberPasskeys
+          member={memberRef(principalType, principalId)}
+          email={principalId}
+          count={found.passkeyCount}
+          resets={shell.capabilities.ownsInstance && shell.principal?.id !== found.principalId}
+        />
+      )}
       {found !== null && <PrincipalReportCards report={found} />}
       {/* A report from an instance before 0.7, mid-deploy or rolled back, lists none, nor does 0.16's yet (null). */}
       {found !== null && !removed && (found.personalTokens ?? []).length > 0 && (

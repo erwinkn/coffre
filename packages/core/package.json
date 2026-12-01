@@ -57,6 +57,11 @@
       "types": "./dist/mcp.d.ts",
       "default": "./dist/mcp.js"
     },
+    "./passkey-policy": {
+      "coffre:source": "./src/passkey-policy.ts",
+      "types": "./dist/passkey-policy.d.ts",
+      "default": "./dist/passkey-policy.js"
+    },
     "./passkeys": {
       "coffre:source": "./src/passkeys.ts",
       "types": "./dist/passkeys.d.ts",

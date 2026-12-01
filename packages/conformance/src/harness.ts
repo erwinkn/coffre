@@ -48,6 +48,13 @@ export type Deployment = {
   scheduled(options?: { allowFailure?: boolean }): Promise<void>;
   /** Stop what serves the deployment and start it again on the same data: new isolates on Workers, new processes on Node. */
   restart(): Promise<void>;
+  /**
+   * Restart it with its vault's passkeys as `policy` (`PASSKEYS`), off
+   * until then. A browser offers passkeys at localhost but at no IP address,
+   * so while they are on, the deployment names itself by `localhost`: the
+   * origin returned, which browsers then use. `off` puts both back.
+   */
+  passkeys(policy: 'off' | 'optional' | 'required'): Promise<string>;
   /** The process group of each process serving it, by name, for whoever measures them: `wrangler` on Workers; `vault` and `server` on Node. */
   serving(): Record<string, number>;
   /** The app's database, as its owner. */
@@ -97,6 +104,8 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
   const { port } = options;
   const dir = resolve(at);
   const origin = `http://127.0.0.1:${port}`;
+  // What the deployment is started with: its passkeys, off but for the checks of them, and so the origin it names itself by.
+  const settings = { passkeys: 'off', publicUrl: origin };
   for (const taken of [port, port + 1, port + 2]) {
     const busy = await fetch(`http://127.0.0.1:${taken}/`).then(
       () => true,
@@ -212,6 +221,14 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     throw error;
   }
 
+  /** Restart with passkeys as `policy`, at localhost while they are on: the origin a browser then uses. */
+  async function withPasskeys(policy: 'off' | 'optional' | 'required', restart: () => Promise<void>): Promise<string> {
+    settings.passkeys = policy;
+    settings.publicUrl = policy === 'off' ? origin : `http://localhost:${port}`;
+    await restart();
+    return settings.publicUrl;
+  }
+
   /**
    * The run's own database, made and migrated, as each login reaches it: migrated as the deployment's pipeline does
    * before it deploys, by its own CLI's `coffre migrate`, in its folder, the owner's URL piped in.
@@ -245,7 +262,8 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     ], {
       // Wrangler hands each Worker the vars and secrets its own
       // wrangler.jsonc declares, from here: the app never sees the vault key.
-      PUBLIC_URL: origin,
+      PUBLIC_URL: settings.publicUrl,
+      PASSKEYS: settings.passkeys,
       GITHUB_CLIENT_ID: github.GITHUB_CLIENT_ID,
       GITHUB_CLIENT_SECRET: github.GITHUB_CLIENT_SECRET,
       APP_KEY: KEYS.APP_KEY,
@@ -257,6 +275,11 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
       WRANGLER_SEND_METRICS: 'false',
     });
     let wrangler = startWrangler();
+    async function restart() {
+      await halt(wrangler);
+      wrangler = startWrangler();
+      await until(`${origin}/livez`, async () => (await fetch(`${origin}/livez`)).ok, 120, alive);
+    }
     return {
       kind,
       origin,
@@ -267,11 +290,8 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         const response = await fetch(`${origin}/cdn-cgi/local/scheduled?cron=*/5+*+*+*+*`);
         if (!response.ok && !options.allowFailure) throw new Failure(`the scheduled handler answered ${response.status}`, `${await response.text()}\n${logs()}`);
       },
-      async restart() {
-        await halt(wrangler);
-        wrangler = startWrangler();
-        await until(`${origin}/livez`, async () => (await fetch(`${origin}/livez`)).ok, 120, alive);
-      },
+      restart,
+      passkeys: (policy) => withPasskeys(policy, restart),
       serving: () => ({ wrangler: wrangler.child.pid! }),
       database: () => postgres(owner),
       runtime: () => postgres(runtime),
@@ -292,6 +312,7 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         DATABASE_URL: vaultRuntime,
         VAULT_KEY_ID: KEYS.VAULT_KEY_ID,
         VAULT_KEY: KEYS.VAULT_KEY,
+        PASSKEYS: settings.passkeys,
         ...OWNER_VARS,
       });
       await until('the vault socket', async () => existsSync(socket), 30, alive);
@@ -304,7 +325,7 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     const startServer = () =>
       start('server', bin('srvx'), ['--prod', '--host=127.0.0.1', 'app/dist/server/server.js'], {
         PORT: String(port),
-        PUBLIC_URL: origin,
+        PUBLIC_URL: settings.publicUrl,
         DATABASE_URL: runtime,
         VAULT_SOCKET: socket,
         APP_KEY: KEYS.APP_KEY,
@@ -312,6 +333,13 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         ...github,
       });
     let server = startServer();
+    async function restart() {
+      await halt(server);
+      await halt(vault);
+      vault = await startVault();
+      server = startServer();
+      await until('the restarted server', async () => (await fetch(`${origin}/livez`)).ok, 30, alive);
+    }
     return {
       kind,
       origin,
@@ -326,13 +354,8 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         server = startServer();
         await until('the restarted server', async () => (await fetch(`${origin}/livez`)).ok, 30, alive);
       },
-      async restart() {
-        await halt(server);
-        await halt(vault);
-        vault = await startVault();
-        server = startServer();
-        await until('the restarted server', async () => (await fetch(`${origin}/livez`)).ok, 30, alive);
-      },
+      restart,
+      passkeys: (policy) => withPasskeys(policy, restart),
       serving: () => ({ vault: vault.child.pid!, server: server.child.pid! }),
       database: () => postgres(owner),
       runtime: () => postgres(runtime),

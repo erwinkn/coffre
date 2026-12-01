@@ -20,6 +20,7 @@ import { useAction } from '../lib/use-action';
 import { ClosedDoor, PageHeader } from '../components/page';
 import { Tile } from '../components/tile';
 import { AlertTriangle, Folder, Hash, Layers, Lock, Plus } from '../components/icons';
+import { PasskeyPrompt } from '../components/passkeys';
 import {
   ProjectEmptyStateCopy,
   MakesProjectsOnly,
@@ -27,7 +28,7 @@ import {
 
 export function ProjectsPage() {
   const { data: result, refetch } = useSuspenseQuery(queries.projects(useCoffre()));
-  const { capabilities } = useShell();
+  const { capabilities, passkeys } = useShell();
   const { failedAdds } = useChangeStatus(projectsList.queryKey);
   const refusedProjects = result.ok ? failedAdds(result.projects.map((project) => project.slug)) : [];
 
@@ -60,6 +61,7 @@ export function ProjectsPage() {
   return (
     <>
       <PageHeader title="Projects" />
+      {passkeys?.policy === 'optional' && !passkeys.enrolled && <PasskeyPrompt />}
 
       {active.length === 0 && refusedProjects.length === 0 ? (
         <div className="card">

@@ -13,6 +13,6 @@
   "durable_objects": { "bindings": [{ "name": "SIGNER", "class_name": "CoffreSigner" }] },
   "migrations": [{ "tag": "signer", "new_sqlite_classes": ["CoffreSigner"] }],
   "secrets": {
-    "required": ["COFFRE_VAULT_KEY_ID", "COFFRE_VAULT_KEY", "COFFRE_OWNERS"]
+    "required": ["COFFRE_VAULT_KEY_ID", "COFFRE_VAULT_KEY", "COFFRE_OWNERS", "COFFRE_DEV_PASSKEYS"]
   }
 }

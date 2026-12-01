@@ -17,7 +17,12 @@
     // Comma-separated emails, each an Owner of the whole instance at every
     // deploy: add yours and deploy to get back in. Taking one off keeps them
     // an Owner, whom another Owner may then demote.
-    "OWNERS": "you@example.com"
+    "OWNERS": "you@example.com",
+    // Passkeys, beside the sign-in provider: "optional" lets each person add
+    // one, and asks Owners at sign-in; "required" asks everyone; "off" turns
+    // them off, which is also how you get back in after losing every one
+    // (docs/deployment-auth.md, "Passkeys").
+    "PASSKEYS": "optional"
   },
   "secrets": {
     // The vault key, from `coffre setup`: wrangler secret put VAULT_KEY. The
