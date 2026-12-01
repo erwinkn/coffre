@@ -6,7 +6,7 @@
 (* children `narrow` makes. docs/formal.md says what this covers, what it  *)
 (* abstracts and what it does not prove.                                   *)
 (*                                                                         *)
-(* Coffre decides a request in one step: the statement of 5.3 (the row,    *)
+(* Coffre decides a request in one step: the statement (the row,           *)
 (* its member's generation, its binding, its ancestors and the freezes),   *)
 (* the proof and the gate's admit, which is one call to one object.        *)
 (* Nothing that ends a session waits for a request, so a request decided   *)
@@ -39,40 +39,40 @@ CONSTANTS
     \* The proof's key is the row's: thumbprint(jwk) = row.jkt (verifyProof,
     \* step 5). Off, any valid signature over the token passes.
     KeyCheckedAgainstRow,
-    \* `req` is recomputed from what arrived (5.1): method, path, query,
+    \* `req` is recomputed from what arrived: method, path, query,
     \* the headers `hdr` names and the body.
     RequestDigestChecked,
     \* Only the headers `hdr` names are forwarded upstream; one added on the
     \* way is dropped.
     OnlySignedHeadersForwarded,
-    \* The gate's nonces are epochs (5.2): a proof must carry the current or
+    \* The gate's nonces are epochs: a proof must carry the current or
     \* the previous one, and its `jti` is remembered under it. Off, the gate
     \* remembers `jti`s alone, in memory a restart loses.
     NonceEpochs,
     \* Every request runs the statement before the proxy's value cache is
-    \* consulted (5.3). Off, a session with a warm cache is not asked again.
+    \* consulted. Off, a session with a warm cache is not asked again.
     LiveCheckBeforeCache,
-    \* A tunnel's recheck runs the same statement, freezes included (8.2).
+    \* A tunnel's recheck runs the same statement, freezes included.
     TunnelRecheckSeesFreezes,
     \* The statement compares the row's generation with its member's in
     \* vault_members, so a removal counts before the app's sweep revokes.
     GenerationInStatement,
-    \* The statement checks each ancestor as it checks the row (8.4)...
+    \* The statement checks each ancestor as it checks the row...
     AncestorsChecked,
     \* ...its expiry included: a parent whose process died ends its children.
     AncestorExpiryChecked,
     \* A child's paths are matched on the resolved upstream URL, after dot
-    \* segments, never the path as received (`constraintsAllow`, 8.4).
+    \* segments, never the path as received (`constraintsAllow`).
     TargetResolvedBeforeConstraints,
     \* A child's request is refused if its path holds an encoded `.`, `/` or
     \* `\`, a `%25` or a `;`, so the upstream cannot read a segment
-    \* otherwise (8.4). With the resolved match, each covers for the other
+    \* otherwise. With the resolved match, each covers for the other
     \* on an encoded dot segment; only this one on `..;`.
     EncodedSegmentsRefused,
     \* A child reaches only `/use`, narrow and logout: no read, no renewal
-    \* (WORKLOAD_ROUTES, 6.1).
+    \* (WORKLOAD_ROUTES).
     ChildOpsRefused,
-    \* A renewal never moves `expires_at` past `not_after` (5.4).
+    \* A renewal never moves `expires_at` past `not_after`.
     RenewCappedAtNotAfter
 
 None == "none"
@@ -133,7 +133,7 @@ FreezeTargets(s, kind) ==
       \cup (IF kind = "use" THEN {"credential"} ELSE {})
 
 \* A target is frozen when its newest `workload.freeze` or
-\* `workload.unfreeze` entry is a freeze (8.2): that entry's index, or 0.
+\* `workload.unfreeze` entry is a freeze: that entry's index, or 0.
 Newest(t) == LET is == {i \in 1..Len(log) : log[i].kind \in {"workload.freeze", "workload.unfreeze"} /\ log[i].target = t}
              IN IF is = {} THEN 0 ELSE CHOOSE i \in is : \A j \in is : j <= i
 Frozen(targets) == \E t \in targets : Newest(t) > 0 /\ log[Newest(t)].kind = "workload.freeze"
@@ -150,7 +150,7 @@ EndedBy(s, by) == \E i \in 1..Len(log) : Ends(log[i], s) /\ log[i].time + by <= 
 FrozenBy(targets, by) ==
     \E t \in targets : Newest(t) > 0 /\ log[Newest(t)].kind = "workload.freeze" /\ log[Newest(t)].time + by <= now
 
-\* What the statement finds of one row, freezes aside (5.3), its expiry
+\* What the statement finds of one row, freezes aside, its expiry
 \* if `expiry`.
 RowStands(s, expiry) ==
     LET r == sessions[s] IN
@@ -229,7 +229,7 @@ ReqSign(p) ==
     /\ Goto(p, "req.serve")
     /\ UNCHANGED <<now, rows, log, gate, epochs, cache, tunnel, op, left, accepted>>
 
-\* Coffre decides request m (5.1, 5.3, 5.2): the statement, unless the
+\* Coffre decides request m: the statement, unless the
 \* cache answers first; the proof's token, key and digest; a child's
 \* constraints; then the gate. Accepted, a renewal moves the row's expiry.
 Serve(m) ==
@@ -303,7 +303,7 @@ EveHold(p) ==
 
 -----------------------------------------------------------------------------
 (***************************************************************************)
-(* The gate (5.2): a restart, or an eviction, draws a new epoch and        *)
+(* The gate: a restart, or an eviction, draws a new epoch and              *)
 (* forgets every `jti`; a rotation keeps the previous epoch's.             *)
 (***************************************************************************)
 
@@ -326,7 +326,7 @@ GateRotate(p) ==
 
 -----------------------------------------------------------------------------
 (***************************************************************************)
-(* narrow (8.4): under the parent's own statement, a child row bound to    *)
+(* narrow: under the parent's own statement, a child row bound to          *)
 (* the recipient's key, its constraints the intersection with the          *)
 (* parent's, its `not_after` at most the parent's.                         *)
 (***************************************************************************)
@@ -346,7 +346,7 @@ Narrow(p) ==
 
 -----------------------------------------------------------------------------
 (***************************************************************************)
-(* The Postgres tunnel (7.1): opened under the statement, it carries bytes *)
+(* The Postgres tunnel: opened under the statement, it carries bytes       *)
 (* while its last good check is under `Recheck` old (a recheck that has    *)
 (* not answered by its deadline counts as no), and rechecks run the        *)
 (* statement without the proof.                                            *)
@@ -390,7 +390,7 @@ TunnelRecheck(p) ==
 
 Entry(kind, p) == [kind |-> kind, id |-> l[p].id, target |-> None, s |-> None, w |-> None, gen |-> 0, time |-> now]
 
-\* A freeze (8.2): the `workload.freeze` entry is the state.
+\* A freeze: the `workload.freeze` entry is the state.
 Freeze(p) ==
     /\ pc[p] = "freeze"
     /\ log' = Append(log, [Entry("workload.freeze", p) EXCEPT !.target = op[p].target])
@@ -489,7 +489,7 @@ Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
 (***************************************************************************)
-(* What must hold in every state (section 12.1).                           *)
+(* What must hold in every state.                                          *)
 (***************************************************************************)
 
 TypeOK ==

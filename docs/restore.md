@@ -369,7 +369,7 @@ CLI cannot.
 
 ### Before the upgrade backup
 
-1. While 0.14.7 is online, run `coffre verify log`. Check the members page for
+1. While 0.14.7 is online, run `npx @coffre/cli@0.14.7 verify log`. Check the members page for
    standing tamper reports. Remove each affected member, then add them again
    if they should retain access.
 2. Check `vault_grants` for old global grants (both `project_id` and
@@ -382,8 +382,8 @@ CLI cannot.
 4. With coffre offline, take and verify the backup:
 
 ```sh
-printf '%s' "$BACKUP_URL" | npx coffre@0.14.7 backup coffre-0.14.7-$(date -u +%Y%m%dT%H%MZ).dump
-printf '%s\n%s\n%s\n' "$SCRATCH_OWNER_URL" "$VAULT_KEY" "$APP_KEY" | npx coffre@0.14.7 verify backup coffre-0.14.7-….dump --keys
+printf '%s' "$BACKUP_URL" | npx @coffre/cli@0.14.7 backup coffre-0.14.7-$(date -u +%Y%m%dT%H%MZ).dump
+printf '%s\n%s\n%s\n' "$SCRATCH_OWNER_URL" "$VAULT_KEY" "$APP_KEY" | npx @coffre/cli@0.14.7 verify backup coffre-0.14.7-….dump --keys
 ```
 
 `verify backup --keys` restores the dump into an empty scratch database and
@@ -399,7 +399,7 @@ only once it passes.
 2. Restore into an empty database, as the owner, with 0.14.7's CLI:
 
    ```sh
-   printf '%s\n%s\n%s\n' "$OWNER_URL_OF_COFFRE_RESTORED" "$VAULT_KEY" "$APP_KEY" | npx coffre@0.14.7 restore coffre-0.14.7-….dump --keys
+   printf '%s\n%s\n%s\n' "$OWNER_URL_OF_COFFRE_RESTORED" "$VAULT_KEY" "$APP_KEY" | npx @coffre/cli@0.14.7 restore coffre-0.14.7-….dump --keys
    ```
 
    It checks what `verify backup` checks, and lists what is left to do.
@@ -425,8 +425,8 @@ only once it passes.
    be made again under its name: keeping the class needs neither.
 4. Point both Hyperdrive configs at the restored database, and deploy
    0.14.7: the vault, then the app.
-5. Set the two runtime logins `LOGIN`.
-6. Check the result as 0.14.7's `docs/restore.md` says: `coffre@0.14.7 verify log`,
+5. Set the runtime logins you disabled back to `LOGIN`.
+6. Check the result as 0.14.7's `docs/restore.md` says: `npx @coffre/cli@0.14.7 verify log`,
    a canary, `/readyz` checkpointed.
 
 **Upgrading again** later is the upgrade from the start, with one change:

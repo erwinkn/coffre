@@ -269,8 +269,7 @@ export async function connectedApp(deployment: Deployment, person: Person): Prom
 }
 
 /**
- * The Read tools, as a client calls them (design section 14, checks 1, 4
- * and 5): on 2026-07-28 and through a 2025-11-25 `initialize`, as the
+ * The Read tools, as a client calls them: on 2026-07-28 and through a 2025-11-25 `initialize`, as the
  * reader, who sees dev and not prod. No value appears in any answer, the
  * headers must agree with the body, and every call is in the log under the
  * client, the API's own entries naming the connection.
@@ -360,7 +359,7 @@ type ToolAnswer = {
 };
 
 /**
- * Changes, as a client asks for them (design section 14, checks 2 and 3):
+ * Changes, as a client asks for them:
  * Read cannot ask at all, and with Write nothing changes until the person
  * approves on coffre's page. A client without URL elicitation gets the link
  * and calls again; one with it is asked to open the page, and retries with
@@ -507,7 +506,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
 }
 
 /**
- * Values (design section 14, checks 2 and 4): Read cannot get one, Reveal
+ * Values: Read cannot get one, Reveal
  * values gets what the person may, a value shown on coffre's page goes to
  * the person and not the client, and one a client asks coffre to make
  * reaches no one.
