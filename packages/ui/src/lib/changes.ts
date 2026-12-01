@@ -395,6 +395,7 @@ export function createEnvironment(client: CoffreClient, project: string): Change
         protected: vars.from !== undefined && environments.some((environment) => environment.slug === vars.from && environment.protected),
         // Who unprotects it is who unprotects any of the project's, as its siblings say, until the server answers.
         unprotectable: environments.some((environment) => environment.unprotectable),
+        managesGrants: false, // The server checks grant visibility at this specific environment.
         personal: false,
         details: { archivedAt: null, secretCount: 0 },
       },

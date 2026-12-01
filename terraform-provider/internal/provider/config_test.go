@@ -459,10 +459,13 @@ func TestUnsaid(t *testing.T) {
 
 func TestMemberLength(t *testing.T) {
 	for name, valid := range map[string]bool{
-		"token:" + strings.Repeat("😀", 125):       true,
-		"token:" + strings.Repeat("😀", 125) + "a": false,
-		"user:@" + strings.Repeat("é", 250):       true,
-		"user:@" + strings.Repeat("é", 251):       false,
+		"user:" + strings.Repeat("é", 125) + "\u00a0@example.org": false,
+		"user::name@example.org":                                  false,
+		"user:null\x00@example.org":                               false,
+		"token:" + strings.Repeat("😀", 125):                       true,
+		"token:" + strings.Repeat("😀", 125) + "a":                 false,
+		"user:@" + strings.Repeat("é", 250):                       true,
+		"user:@" + strings.Repeat("é", 251):                       false,
 	} {
 		if (memberProblem(name, false) == "") != valid {
 			t.Errorf("wrong length verdict for %q", name)

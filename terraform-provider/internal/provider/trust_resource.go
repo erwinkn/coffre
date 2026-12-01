@@ -518,6 +518,35 @@ func (s *shape) binding(replaces ...string) coffre.NewBinding {
 	return made
 }
 
+// A use-only deployment makes a workload binding even when a bearer profile omits policy.
+// Ask only when that default could account for the entire difference. The binding itself
+// must hold a workload policy: an older bearer binding can predate the deployment setting.
+func (r *trustResource) sameBinding(ctx context.Context, service, id string, planned, was *shape, diags *diag.Diagnostics) bool {
+	if reflect.DeepEqual(planned, was) {
+		return true
+	}
+	if (planned.Policy == nil) == (was.Policy == nil) {
+		return false
+	}
+	implicit := planned
+	if was.Policy == nil {
+		implicit = was
+	}
+	implicit.Policy = &policyShape{}
+	implicit.normal()
+	if !reflect.DeepEqual(planned, was) || r.data == nil {
+		return false
+	}
+	list, err := r.data.client.Bindings(ctx, service)
+	if err != nil {
+		diags.AddError("Could not compare "+service+"'s trust policies", err.Error())
+		return false
+	}
+	return list != nil && list.UseOnly && slices.ContainsFunc(list.Bindings, func(b coffre.Binding) bool {
+		return b.ID == id && b.Policy != nil
+	})
+}
+
 func (r *trustResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if !personOnly(r.data, trustType, &resp.Diagnostics) || req.Plan.Raw.IsNull() {
 		return
@@ -547,7 +576,7 @@ func (r *trustResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanR
 		was, _ := shapeOf(ctx, state, &diag.Diagnostics{})
 		// The same binding: it stays, with the scope coffre sealed on it. Any change makes a new one in
 		// its place, whose id coffre draws, and whose scope, left out, coffre seals again.
-		if ok && was != nil && reflect.DeepEqual(planned, was) && plan.Service.Equal(state.Service) {
+		if ok && was != nil && plan.Service.Equal(state.Service) && r.sameBinding(ctx, state.Service.ValueString(), state.ID.ValueString(), planned, was, &resp.Diagnostics) {
 			plan = kept
 			plan.ID = state.ID
 		}

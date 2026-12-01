@@ -301,9 +301,13 @@ func (w *work) signedIn(token string) string {
 // as is a provider block signing in as a person, by the session `coffre login` saved: in a home
 // directory of the run's own, outside the working directory, never the developer's.
 func (w *work) as(who session) string {
+	return w.asAt(who, deployment.URL)
+}
+
+func (w *work) asAt(who session, origin string) string {
 	home := w.t.TempDir()
-	saved := map[string]any{"version": 2, "current": deployment.URL, "instances": map[string]any{
-		deployment.URL: map[string]any{"mode": "signin", "token": who.Token, "principal": map[string]string{"type": "user", "id": strings.TrimPrefix(who.Member, "user:")}, "obtainedAt": time.Now().UTC().Format(time.RFC3339)},
+	saved := map[string]any{"version": 2, "current": origin, "instances": map[string]any{
+		origin: map[string]any{"mode": "signin", "token": who.Token, "principal": map[string]string{"type": "user", "id": strings.TrimPrefix(who.Member, "user:")}, "obtainedAt": time.Now().UTC().Format(time.RFC3339)},
 	}}
 	raw, _ := json.Marshal(saved)
 	if err := os.MkdirAll(filepath.Join(home, ".coffre"), 0o700); err != nil {
@@ -313,7 +317,7 @@ func (w *work) as(who session) string {
 		w.t.Fatal(err)
 	}
 	w.env["HOME"] = home
-	return fmt.Sprintf("provider \"coffre\" {\n  url     = %q\n  session = true\n}\n", deployment.URL)
+	return fmt.Sprintf("provider \"coffre\" {\n  url     = %q\n  session = true\n}\n", origin)
 }
 
 // value sets var.values[name], which resources read as their value_wo.

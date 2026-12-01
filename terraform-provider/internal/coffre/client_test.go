@@ -481,3 +481,38 @@ func TestSharedListingCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestLastListingWaiterCancelsFetch(t *testing.T) {
+	started, stopped, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f := newFake(t, func(n int, req *http.Request, _ []byte) (int, http.Header, string) {
+		if n == 1 {
+			close(started)
+			select {
+			case <-req.Context().Done():
+				close(stopped)
+			case <-release:
+			}
+		}
+		return 200, nil, `{"projects":[{"slug":"market"}]}`
+	})
+	defer close(release)
+	c, _ := client(f, Token(token))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := c.Project(ctx, "market", false); result <- err }()
+	<-started
+	cancel()
+	if err := <-result; err != context.Canceled {
+		t.Fatalf("canceled read: %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("abandoned HTTP request still running")
+	}
+	project, err := c.Project(t.Context(), "market", false)
+	if project == nil || err != nil || len(f.calls()) != 2 {
+		t.Fatalf("retry: %v, %v, %d requests", project, err, len(f.calls()))
+	}
+}

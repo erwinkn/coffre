@@ -18,8 +18,8 @@ import (
 // A role's id, as coffre names one (@coffre/core's ROLE_ID).
 var rolePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
-// A service account's name: no space, no control character, and no `:` to start (@coffre/core's SERVICE_MEMBER).
-var serviceName = regexp.MustCompile(`^[^\s\v\p{Z}\x{FEFF}:\x00-\x1f\x7f][^\s\v\p{Z}\x{FEFF}\x00-\x1f\x7f]*$`)
+// The name after a member ID's prefix: no space, no control character, and no `:` to start (@coffre/core's SERVICE_MEMBER).
+var memberName = regexp.MustCompile(`^[^\s\v\p{Z}\x{FEFF}:\x00-\x1f\x7f][^\s\v\p{Z}\x{FEFF}\x00-\x1f\x7f]*$`)
 
 // configuredOf is the provider's data a resource is handed, or nil before the provider is configured.
 func configuredOf(req resource.ConfigureRequest) *configured {
@@ -94,7 +94,7 @@ func memberProblem(named string, servicesOnly bool) string {
 		return "A member ID must fit in 256 UTF-16 code units."
 	}
 	if name, ok := strings.CutPrefix(named, "token:"); ok {
-		if !serviceName.MatchString(name) {
+		if !memberName.MatchString(name) {
 			return fmt.Sprintf("%q is not a service account's name: token:<name>, with no space in it.", named)
 		}
 		return ""
@@ -103,7 +103,7 @@ func memberProblem(named string, servicesOnly bool) string {
 		return fmt.Sprintf("%q is not a service account: name it token:<name>.", named)
 	}
 	email, ok := strings.CutPrefix(named, "user:")
-	if !ok || !strings.Contains(email, "@") || strings.ContainsAny(email, " \t\n") {
+	if !ok || !strings.Contains(email, "@") || !memberName.MatchString(email) {
 		return fmt.Sprintf("%q is not a member: user:<email> or token:<name>.", named)
 	}
 	if strings.ToLower(email) != email {

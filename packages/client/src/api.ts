@@ -361,6 +361,7 @@ export type Api = {
         createdBy: string;
         lastUsedAt: string | null;
       }[];
+      useOnly?: true;
     };
   };
   "POST /members/:member/bindings": {
@@ -739,6 +740,7 @@ export type Api = {
           except: string[];
         };
       };
+      createOnly?: true;
       access?: {
         [key: string]: string | null | {
           role: string;
@@ -996,6 +998,7 @@ export type Api = {
           parent: string | null;
           protected: boolean;
           unprotectable: boolean;
+          managesGrants: boolean;
           personal: boolean;
           details: null | {
             archivedAt: string | null;
@@ -2259,6 +2262,7 @@ export type ProjectSummary = {
     parent: string | null;
     protected: boolean;
     unprotectable: boolean;
+    managesGrants: boolean;
     personal: boolean;
     details: null | {
       archivedAt: string | null;

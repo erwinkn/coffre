@@ -2,7 +2,9 @@ package acceptance_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -454,5 +456,40 @@ resource "coffre_trust" "later" {
 		w.must("destroy", "-auto-approve")
 		status, _ = accessOf(t, service)
 		expect(t, status == "removed", "destroyed, %s is %q", service, status)
+	})
+}
+
+// Import a binding from a use-only listing, then apply both spellings of its default policy.
+// Any attempt to replace the binding reaches a write the server will refuse.
+func TestUseOnlyPolicySpelling(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/members/token:job/bindings" {
+			http.NotFound(w, req)
+			return
+		}
+		io.WriteString(w, `{"useOnly":true,"bindings":[{"id":"live","profile":"custom","issuer":"https://issuer.example","scope":{"cfg":"viewer"},"claims":{"sub":"job"},"policy":{}}]}`)
+	}))
+	defer server.Close()
+	each(t, func(t *testing.T, w *work, _ string) {
+		provider := w.asAt(session{Member: "user:test@example.org", Token: "test-session"}, server.URL)
+		config := func(policy string) string {
+			return fmt.Sprintf(`resource "coffre_trust" "job" {
+  service = "token:job"
+  profile = "custom"
+  issuer = "https://issuer.example"
+  claims = { sub = "job" }
+  %s
+}
+`, policy)
+		}
+		w.write(provider, config("policy = {}"))
+		w.must("import", "coffre_trust.job", "token:job/live")
+		for _, policy := range []string{"policy = {}", ""} {
+			w.write(provider, config(policy))
+			w.must("apply", "-auto-approve")
+			expect(t, w.state("coffre_trust.job")["id"] == "live", "policy %q replaced the binding", policy)
+			changes, out := w.planned()
+			expect(t, !changes, "policy %q still plans changes:\n%s", policy, out)
+		}
 	})
 }
