@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 # The restore drill of docs/restore.md, on this machine: run the Workers
-# example over a seeded database, back it up with pg_dump as the backup
-# login, restore it with pg_restore into a new database, and run the example
-# over that with the same keys and a signer whose storage is new, as a
-# restore deploys: everything comes back, and the signer goes on from the
-# backup's head with nothing to report. Then the example once more with the
-# wrong KEK, which serves nothing.
+# example over a seeded database, back it up with `coffre backup` as the
+# backup login, check the backup with `coffre verify backup --keys`, and with
+# a wrong vault key, which it must refuse, restore it with `coffre restore
+# --keys` into a new database, and run the example over that with the same
+# keys and a signer whose storage is new, as a restore deploys: everything
+# comes back, and the signer goes on from the backup's head with nothing to
+# report. Then the example once more with the wrong KEK, which serves
+# nothing.
 #
 #   pnpm build && ./scripts/restore-drill.sh
 #
-# It uses the compose Postgres and its own pg_dump and pg_restore, the dev
-# IdP for sign-in and .env.dev's keys, on ports 3400 to 3402 and 8481
-# (COFFRE_DEV_PORT, COFFRE_DEV_IDP_PORT), over coffre_drill and
-# coffre_drill_restored (COFFRE_DRILL_DATABASE names the first). It waits a
-# minute and more for the signer's first check. The databases, the
-# processes and the dump go when it ends, however it ends.
+# It uses the compose Postgres, the CLI from this checkout with pg_dump,
+# pg_restore and psql of the compose server's major version, at a release
+# the CLI accepts (an image's, run on this machine's network), the dev IdP for sign-in and .env.dev's keys, on ports
+# 3400 to 3402 and 8481 (COFFRE_DEV_PORT, COFFRE_DEV_IDP_PORT), over four
+# databases of its own, coffre_drill_<random> and the same with _check,
+# _wrong and _restored after it (COFFRE_DRILL_DATABASE names the prefix,
+# coffre_drill). It waits a minute and more for the signer's first check.
+# The databases it made, the processes and the dump go when it ends,
+# however it ends; a database it did not make, it never drops.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -27,13 +32,25 @@ set +a
 
 port="${COFFRE_DEV_PORT:-3400}"
 idp_port="${COFFRE_DEV_IDP_PORT:-8481}"
-source_db="${COFFRE_DRILL_DATABASE:-coffre_drill}"
+source_db="${COFFRE_DRILL_DATABASE:-coffre_drill}_$(openssl rand -hex 4)"
 restored_db="${source_db}_restored"
+check_db="${source_db}_check"
+wrong_db="${source_db}_wrong"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/coffre-drill.XXXXXX")"
 export COFFRE_DEV_URL="http://127.0.0.1:$port" COFFRE_DEV_IDP_URL="http://127.0.0.1:$idp_port" COFFRE_DEV_IDP_PORT="$idp_port"
 # The drill's stack is never behind a tunnel, whatever the shell exports.
 export COFFRE_DEV_PUBLIC_URL="$COFFRE_DEV_URL" COFFRE_DEV_IDP_PUBLIC_URL="$COFFRE_DEV_IDP_URL"
 owner_url() { echo "postgresql://coffre_owner:local-dev-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}/$1"; }
+backup_url() { echo "postgresql://coffre_backup_login:local-backup-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}/$1"; }
+# The CLI, its PID kept for the cleanup, which stops it before it sweeps the containers it may still start.
+coffre_cli() {
+    node --conditions=coffre:source packages/cli/src/main.ts "$@" <&0 &
+    echo "$!" >"$scratch/cli.pid"
+    local status=0
+    wait "$!" || status=$?
+    rm -f "$scratch/cli.pid"
+    return "$status"
+}
 psql_as_owner() { docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -qU coffre_owner "$@"; }
 log() { printf '\n==> %s\n' "$1"; }
 
@@ -43,10 +60,26 @@ stop_coffre() {
     if [ -n "$coffre" ]; then kill "$coffre" 2>/dev/null || true; wait "$coffre" 2>/dev/null || true; fi
     coffre=''
 }
+# The databases this run made, which alone it drops: CREATE DATABASE fails on a name another run took.
+made=()
+make_database() {
+    psql_as_owner -d postgres -c "CREATE DATABASE $1"
+    made+=("$1")
+    # The logins the app, the vault and backups take: the database is there, so this makes those alone.
+    node --conditions=coffre:source scripts/ensure-database.mjs "$1"
+}
+# The containers of the tools below, which a signal to their docker client leaves running: named for this run alone.
+containers="coffre-drill-${scratch##*.}"
 cleanup() {
     stop_coffre
     if [ -n "$idp" ]; then kill "$idp" 2>/dev/null || true; fi
-    for db in "$source_db" "$restored_db"; do
+    if [ -s "$scratch/cli.pid" ]; then
+        cli="$(cat "$scratch/cli.pid")"
+        kill "$cli" 2>/dev/null || true
+        for _ in $(seq 100); do kill -0 "$cli" 2>/dev/null || break; sleep 0.1; done
+    fi
+    docker ps -aq --filter "name=^$containers-" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    for db in ${made[@]+"${made[@]}"}; do
         psql_as_owner -d postgres -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" || true
     done
     rm -rf "$scratch"
@@ -89,21 +122,48 @@ log 'building the app'
 app_config="$(node packages/conformance/src/draining.ts examples/workers/app/dist/server)"
 
 log "a seeded instance over $source_db"
-node --conditions=coffre:source scripts/ensure-database.mjs "$source_db"
+make_database "$source_db"
 DATABASE_URL="$(owner_url "$source_db")" pnpm --dir packages/db run db:migrate --backup-login coffre_backup_login >/dev/null
 start_coffre "$source_db" "$COFFRE_VAULT_KEY"
 DATABASE_URL="$(owner_url "$source_db")" node --conditions=coffre:source dev/seed.mjs >/dev/null
 node scripts/restore-drill.mjs prepare >"$scratch/state.json"
 stop_coffre
 
-log "backing up $source_db with pg_dump, as coffre_backup_login"
-# The compose server's own tools, of its version: the dump on this machine's disk.
-docker compose exec -T -e PGPASSWORD=local-backup-only postgres \
-    pg_dump -h 127.0.0.1 -U coffre_backup_login --format=custom --enable-row-security -d "$source_db" >"$scratch/backup.dump"
+# pg_dump, pg_restore and psql of the compose server's major version, which `coffre` finds first on PATH, at a release
+# whose psql runs no dump's commands (CVE-2026-18408), which the CLI requires: postgres:16.16's, on this machine's network, writing and reading the scratch folder as this user, with the libpq settings
+# coffre gives them (packages/cli/src/libpq.ts). Each container is named for this run, for the cleanup above. The CLI's
+# private files, a restore's copy of the dump among them, go in the scratch folder too, where the containers see them.
+image=postgres:16.16-alpine
+server="$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q postgres)")"
+[[ "$server" == postgres:16.* ]] || { echo "restore-drill: the compose server is $server, and the tools are $image: one major" >&2; exit 1; }
+mkdir "$scratch/bin" "$scratch/tmp"
+for tool in pg_dump pg_restore psql; do
+    printf '#!/usr/bin/env bash\nexec docker run --rm -i --name "%s-%s-$$-$RANDOM" --network host -u "$(id -u):$(id -g)" -e PGHOST -e PGPORT -e PGUSER -e PGPASSWORD -e PGDATABASE -e PGSSLMODE -e PGSSLROOTCERT -e PGSSLCRL -e PGSSLCERT -e PGSSLKEY -e PGSSLNEGOTIATION -e PGSERVICEFILE -e PGSERVICE -e PGGSSENCMODE -e PGCONNECT_TIMEOUT -e PGOPTIONS -e PGAPPNAME -v %q:%q -w %q %q %s "$@"\n' \
+        "$containers" "$tool" "$scratch" "$scratch" "$scratch" "$image" "$tool" >"$scratch/bin/$tool"
+    chmod +x "$scratch/bin/$tool"
+done
+export PATH="$scratch/bin:$PATH" TMPDIR="$scratch/tmp"
 
-log "restoring into $restored_db with pg_restore"
-node --conditions=coffre:source scripts/ensure-database.mjs "$restored_db"
-docker compose exec -T postgres pg_restore -U coffre_owner --no-owner --exit-on-error --single-transaction -d "$restored_db" <"$scratch/backup.dump"
+log "backing up $source_db with coffre backup, as coffre_backup_login"
+backup_url "$source_db" | coffre_cli backup "$scratch/backup.dump"
+
+log "checking the backup with coffre verify backup, under the vault key"
+make_database "$check_db"
+printf '%s\n%s\n' "$(owner_url "$check_db")" "$COFFRE_VAULT_KEY_ID=$COFFRE_VAULT_KEY" | coffre_cli verify backup "$scratch/backup.dump" --keys
+
+log 'and under a wrong vault key, which it must refuse'
+make_database "$wrong_db"
+if printf '%s\n%s\n' "$(owner_url "$wrong_db")" "$COFFRE_VAULT_KEY_ID=$(openssl rand -base64 32)" | coffre_cli verify backup "$scratch/backup.dump" --keys 2>"$scratch/wrong.log"; then
+    cat "$scratch/wrong.log" >&2; echo 'verify backup took a wrong vault key' >&2; exit 1
+fi
+for said in "✗ head                its MAC is not the vault's under any key given" "the keys given are not the ones their IDs name"; do
+    grep -F "$said" "$scratch/wrong.log" >/dev/null || { cat "$scratch/wrong.log" >&2; echo "verify backup did not say: $said" >&2; exit 1; }
+done
+echo "    refused: the head is not the vault's under it, and no value opens"
+
+log "restoring into $restored_db with coffre restore, under the vault key"
+make_database "$restored_db"
+printf '%s\n%s\n' "$(owner_url "$restored_db")" "$COFFRE_VAULT_KEY_ID=$COFFRE_VAULT_KEY" | coffre_cli restore "$scratch/backup.dump" --keys
 # Migrate reasserts database privileges, which a dump of one database leaves out.
 DATABASE_URL="$(owner_url "$restored_db")" pnpm --dir packages/db run db:migrate --backup-login coffre_backup_login >/dev/null
 COFFRE_RUNTIME_ROLE=coffre_runtime DATABASE_URL="postgresql://coffre_runtime:local-runtime-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}/$restored_db" \

@@ -91,7 +91,9 @@ the deploy ([Upgrading](#upgrading)). The running components never migrate
 it themselves.
 
 PlanetScale URLs include `sslrootcert=system`. The Node connections and
-migrator use Node's default trusted CAs for that value. They require
+migrator use the operating system's trusted CAs for that value, as libpq
+does, with those `NODE_EXTRA_CA_CERTS` adds (Node 22.15 and later; on Node 20,
+which cannot read them, Node's own trusted CAs). They require
 `sslmode=verify-full`, or default to it when no mode is given. The connection
 refuses an untrusted certificate or a hostname mismatch. Other
 `sslrootcert` values remain certificate file paths.

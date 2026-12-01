@@ -164,7 +164,7 @@ type Owners =
       bootstrapOwners?: never;
     };
 
-function key32(value: string, what: string): Buffer {
+export function key32(value: string, what: string): Buffer {
   const raw = Buffer.from(value, 'base64');
   if (raw.length !== 32) throw new Error(`${what} must be 32 bytes, base64; got ${raw.length} bytes`);
   return raw;
@@ -178,12 +178,17 @@ const KEK_NAME = /^[\x21-\x7e]{1,255}$/;
 export { derivedSigningKey };
 
 /** A KEK as the registry takes it, and the signing key it stands for when it is one the vault holds. */
-function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | null } {
+export function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | null } {
   if (!('wrap' in entry)) {
     const { id, key } = entry;
     if (!KEK_ID.test(id)) throw new Error(`the vault key's ID "${id}" (kek.id) must be 1-64 letters, digits, dots, dashes or underscores`);
     const raw = key32(key, `the vault key ${id}`);
-    return { provider: new LocalKekProvider(raw, id), signingKey: derivedSigningKey(raw) };
+    try {
+      return { provider: new LocalKekProvider(raw, id), signingKey: derivedSigningKey(raw) };
+    } finally {
+      // Each made its own copy: the provider's KeyObject, the signing key derived.
+      raw.fill(0);
+    }
   }
   const { provider, keyId, keyVersion } = entry;
   if (typeof provider !== 'string' || !KEK_PROVIDER.test(provider)) {
@@ -232,7 +237,7 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
  * verify, for as long as the old KEK stays configured. So does anything it
  * signs after: there is no cutoff until rotation is built (docs/keys.md).
  */
-function signingKeys(given: string | undefined, keks: { provider: KekProvider; signingKey: Buffer | null }[]): Buffer[] {
+export function signingKeys(given: string | undefined, keks: { provider: KekProvider; signingKey: Buffer | null }[]): Buffer[] {
   const derived = keks.flatMap((entry) => (entry.signingKey === null ? [] : [entry.signingKey]));
   let signing: Buffer;
   if (given !== undefined) signing = key32(given, 'the signing key');

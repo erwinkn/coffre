@@ -31,6 +31,7 @@
     "@coffre/client": "workspace:*",
     "@coffre/core": "workspace:*",
     "@coffre/db": "workspace:*",
+    "@coffre/vault": "workspace:*",
     "@hegeldev/hegel": "0.4.7",
     "@types/node": "26.1.1",
     "@types/ws": "8.18.1",

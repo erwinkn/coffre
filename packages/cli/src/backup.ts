@@ -1,28 +1,31 @@
 // `coffre backup`: a deployment's database, dumped with PostgreSQL's own
 // pg_dump as a backup login, a member of coffre_backup, and a manifest
 // beside the dump that says what it holds: each table's rows, counted and
-// hashed, the newest migration and the audit log's head, all read in the
+// hashed, the newest migration and the log's signed head, all read in the
 // one snapshot pg_dump reads, and the dump's own size and SHA-256. `coffre
 // restore` and `coffre verify backup` hold a restored copy to it
-// (restore.ts).
+// (restore.ts; docs/restore.md).
 //
 // It asks for the backup login's connection string, at a hidden prompt or
-// on stdin, never the command line, and hands pg_dump its password in
-// PGPASSWORD, never an argument.
+// on stdin, never the command line. pg_dump connects as libpq reads the
+// URL (libpq.ts), its password in PGPASSWORD, never an argument.
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { chmodSync, closeSync, createReadStream, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { postgresSession, type PostgresClient } from '@coffre/db/connect';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
+import { HEAD_SIGNED_SQL, headOf, type Head } from '@coffre/vault/offline';
 
 import { readDatabaseUrl } from './database-url.ts';
-import { Cancelled, listed, type Output, style } from './tty.ts';
+import { failure, libpqOf, pgTool, unfinished, unixOnly } from './libpq.ts';
+import { Cancelled, type Output, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 
-export const MANIFEST_FORMAT = 'coffre.backup.v1';
+/** 0.16's manifest. 0.14's, `coffre.backup.v1`, held its audit chain's head, which 0.16 has no more. */
+export const MANIFEST_FORMAT = 'coffre.backup.v2';
+export const MANIFEST_014 = 'coffre.backup.v1';
 
 /** What a database holds, as one transaction reads it: what a dump must bring back. */
 export type Facts = {
@@ -30,8 +33,8 @@ export type Facts = {
   tables: Record<string, { rows: number; digest: string }>;
   /** The migration ledger: how many ran, and the hash of the newest, null with none. */
   migrations: { applied: number; last: string | null };
-  /** The audit log's head: the next entry's number, and the newest entry's hash, hex. Null with no head row. */
-  log: { nextSeq: string; head: string } | null;
+  /** The log's head, `log_head` whole, as the signer wrote it: null before the vault's first entry is signed. */
+  log: Head | null;
 };
 
 /** What `coffre backup` writes beside a dump, as `<name>.manifest.json`. */
@@ -65,15 +68,15 @@ const STABLE_TEXT = [
 
 /**
  * Each table's rows, counted, and the sum of the first 64 bits of each row's
- * MD5: a hash of the table that no order of its rows changes, so a restored
- * copy makes the same one only with the same rows. Integrity, not a seal:
- * whoever writes rows can make it agree. One statement for every table.
+ * SHA-256: a hash of the table that no order of its rows changes, so a
+ * restored copy makes the same one only with the same rows. Integrity, not a
+ * seal: whoever writes rows can make it agree. One statement for every table.
  */
 const TABLES = `
   SELECT name, (xpath('/row/n/text()', counted))[1]::text AS rows, (xpath('/row/d/text()', counted))[1]::text AS digest
   FROM (
     SELECT name, query_to_xml(
-      format('SELECT count(*) AS n, coalesce(sum((''x'' || left(md5(t::text), 16))::bit(64)::bigint::numeric), 0) AS d FROM %s t', name),
+      format('SELECT count(*) AS n, coalesce(sum((''x'' || left(encode(sha256(convert_to(t::text, ''UTF8'')), ''hex''), 16))::bit(64)::bigint::numeric), 0) AS d FROM %s t', name),
       false, true, '') AS counted
     FROM (
       SELECT format('%I.%I', n.nspname, c.relname) AS name
@@ -87,15 +90,29 @@ const TABLES = `
 export async function readFacts(client: PostgresClient): Promise<Facts> {
   for (const statement of STABLE_TEXT) await client.unsafe(statement);
   const tables = await client.unsafe<{ name: string; rows: string; digest: string }[]>(TABLES);
-  const [ledger] = await client.unsafe<{ applied: number; last: string | null }[]>(
+  const hasLedger = tables.some(({ name }) => name === 'drizzle.__drizzle_migrations');
+  const [ledger] = hasLedger ? await client.unsafe<{ applied: number; last: string | null }[]>(
     "SELECT count(*)::int AS applied, (array_agg(hash ORDER BY id DESC))[1] AS last FROM drizzle.__drizzle_migrations",
-  );
-  const [head] = await client.unsafe<{ next_seq: string; head: string }[]>("SELECT next_seq::text, encode(head_hash, 'hex') AS head FROM audit_chain_head");
+  ) : [];
   return {
     tables: Object.fromEntries(tables.map((row) => [row.name, { rows: Number(row.rows), digest: row.digest }])),
-    migrations: { ...ledger! },
-    log: head === undefined ? null : { nextSeq: head.next_seq, head: head.head },
+    migrations: ledger ?? { applied: 0, last: null },
+    log: await readHead(client),
   };
+}
+
+/** `log_head`, as the signer reads it (`HEAD_SIGNED_SQL` in @coffre/vault): what its MAC covers, and the MAC. */
+async function readHead(client: PostgresClient): Promise<Head | null> {
+  // None in a 0.14 database, restored with no manifest: the migrations' check says so, rather than this read.
+  const [{ table }] = await client.unsafe<[{ table: boolean }]>("SELECT to_regclass('public.log_head') IS NOT NULL AS table");
+  if (!table) return null;
+  const [head] = await client.unsafe<{ signed: unknown[]; mac: string }[]>(`SELECT ${HEAD_SIGNED_SQL} AS signed, encode(mac, 'hex') AS mac FROM log_head`);
+  return head === undefined ? null : headOf(head.signed, head.mac);
+}
+
+/** What a head says, as people read it: how many entries the log has had. */
+export function logInWords(head: Head | null): string {
+  return head === null ? 'no log yet' : head.size === 0 ? 'an empty log' : `the log through entry ${counted(head.size - 1)}`;
 }
 
 /** The migrations a ledger of `applied` ran, as this CLI names them: the newest's name. */
@@ -103,67 +120,7 @@ export function migrationName(applied: number): string {
   return applied === 0 ? 'no migration' : (KNOWN_MIGRATIONS[applied - 1] ?? `${applied} migrations, more than this CLI knows`);
 }
 
-/**
- * The tables whose rows row-level security hides from this login, if any:
- * the audit log, today, but any table the manifest counts. A login it
- * applies to sees only the rows its policies show it, and pg_dump, with
- * --enable-row-security, dumps only those, silently; the manifest, read as
- * the same login, would agree. It sees them all when a permissive policy
- * for one of its roles shows every row, as migration 0019's shows
- * coffre_backup the log's, and no restrictive one for them hides any: those
- * are ANDed on top (docs/restore.md).
- */
-const HIDDEN = `
-  SELECT format('%I.%I', n.nspname, c.relname) AS name
-  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-  WHERE c.relkind = 'r' AND n.nspname IN ('public', 'drizzle') AND row_security_active(c.oid) AND NOT (
-    EXISTS (SELECT 1 FROM applies a WHERE a.oid = c.oid AND a.permissive AND a.whole)
-    AND NOT EXISTS (SELECT 1 FROM applies a WHERE a.oid = c.oid AND NOT a.permissive AND NOT a.whole)
-  )
-  ORDER BY 1`;
-
-const APPLIES = `
-  WITH applies AS (
-    SELECT p.polrelid AS oid, p.polpermissive AS permissive, coalesce(pg_get_expr(p.polqual, p.polrelid) = 'true', false) AS whole
-    FROM pg_policy p
-    WHERE p.polcmd IN ('r', '*')
-      AND (0 = ANY (p.polroles) OR EXISTS (SELECT 1 FROM unnest(p.polroles) AS r (oid) WHERE r.oid <> 0 AND pg_has_role(r.oid, 'USAGE')))
-  )`;
-
 export class BackupError extends Error {}
-
-/**
- * A PostgreSQL client tool, connected as `url` says, if it connects: the
- * password in PGPASSWORD, never an argument, where `ps` would show it. Its
- * stderr is kept, for the error; nothing it prints holds the password.
- */
-export async function pgTool(tool: 'pg_dump' | 'pg_restore', args: readonly string[], url: URL | null): Promise<void> {
-  let connection: string[] = [];
-  const env = { ...process.env };
-  if (url !== null) {
-    // libpq takes passwords in the query too, `?password=…` and a client key's `?sslpassword=…`: moved out as well, or `ps` would show them.
-    const bare = new URL(url.href);
-    const password = bare.searchParams.get('password') ?? decodeURIComponent(url.password);
-    const sslpassword = bare.searchParams.get('sslpassword');
-    bare.password = '';
-    bare.searchParams.delete('password');
-    bare.searchParams.delete('sslpassword');
-    connection = ['--no-password', `--dbname=${bare.href}`];
-    env.PGPASSWORD = password;
-    if (sslpassword !== null) env.PGSSLPASSWORD = sslpassword;
-  }
-  const child = spawn(tool, [...args, ...connection], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-  let stderr = '';
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-  const code = await new Promise<number | null>((resolve, reject) => {
-    child.on('error', reject);
-    child.on('close', resolve);
-  }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-    throw new BackupError(`${tool} is not on PATH: coffre runs PostgreSQL's own, of the server's major version or newer. Install PostgreSQL's client tools`);
-  });
-  if (code !== 0) throw new BackupError(`${tool} failed: ${stderr.trim() || `exit ${code}`}`);
-}
 
 /** A file's SHA-256, hex, read as a stream: a dump may be larger than memory. */
 export async function sha256(path: string): Promise<string> {
@@ -188,6 +145,7 @@ export async function backup(args: string[]): Promise<void> {
   const secrets: string[] = [];
   const made: string[] = [];
   try {
+    unixOnly('coffre backup');
     const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
     if (positionals.length > 1) throw new BackupError('usage: coffre backup [<file>]');
     const file = positionals[0] ?? `coffre-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 13)}Z.dump`;
@@ -202,6 +160,8 @@ export async function backup(args: string[]): Promise<void> {
       }
       made.push(path);
     }
+    // Removed however the command ends before they are whole, a signal's end included: a retry under the same name finds neither.
+    const outputs = unfinished(made);
 
     const { url, secrets: typed } = await readDatabaseUrl(out, s, {
       question: "The backup login's connection string",
@@ -209,10 +169,11 @@ export async function backup(args: string[]): Promise<void> {
       command: 'coffre backup',
     });
     secrets.push(...typed);
-    const database = `${url.hostname}${decodeURIComponent(url.pathname)}`;
-    const login = decodeURIComponent(url.username);
+    const libpq = libpqOf(url);
+    const { database, login } = libpq;
 
-    // One session, whose snapshot pg_dump reads: lost, every statement after fails rather than reading outside it.
+    // One session, whose snapshot pg_dump reads: lost, every statement after fails rather than reading outside it. pg_dump reads in
+    // it or not at all: a server other than this session's, which a name may lead to the second time, has no such snapshot.
     const client = postgresSession(url.href, { application_name: 'coffre backup' });
     let facts: Facts;
     let takenAt: string;
@@ -235,24 +196,28 @@ export async function backup(args: string[]): Promise<void> {
             'Grant it SELECT to coffre_backup, or move it out of this database',
         );
       });
-      const hidden = (await client.unsafe<{ name: string }[]>(`${APPLIES} ${HIDDEN}`)).map((row) => row.name);
-      if (hidden.length > 0) {
-        const log = hidden.includes('public.audit_log') ? `, ${counted(facts.tables['public.audit_log']?.rows ?? 0)} of the log's ${counted(facts.log?.nextSeq ?? 0)} entries among them` : '';
-        throw new BackupError(
-          `row-level security hides rows of ${listed(hidden, 'and')} from ${login}, and no policy shows it all of them: pg_dump would dump only those it sees${log}, ` +
-            "and say nothing. Back up as a login in coffre_backup, whose policies show it every row: `coffre migrate --backup-login <login>` grants it the group (docs/restore.md)",
-        );
-      }
+      if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
       // A statement a minute while pg_dump reads: the session is never idle that long, however long the dump takes.
       const awake = setInterval(() => client.unsafe('SELECT 1').catch(() => {}), 60_000);
       try {
-        await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--enable-row-security', '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], url);
+        // No --enable-row-security: no table of 0.16's has row-level security, and on one that has some, pg_dump stops
+        // rather than dump only the rows this login sees, which the counts above, read as the same login, would agree with.
+        const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
+        if (dumped.code !== 0) {
+          const table = /query would be affected by row-level security policy for table "([^"]+)"/.exec(dumped.stderr)?.[1];
+          if (table === undefined) throw new BackupError(failure('pg_dump', dumped));
+          throw new BackupError(
+            `${table} has row-level security, which no table of coffre's has, so pg_dump stopped rather than dump only the rows ${login} sees. ` +
+              'Turn it off, or move the table out of this database',
+          );
+        }
       } finally {
         clearInterval(awake);
       }
       await client.unsafe('COMMIT');
     } finally {
       await client.end().catch(() => {});
+      libpq.close();
     }
     // pg_dump wrote into the file made above, keeping its mode; chmod again in case it made its own.
     chmodSync(file, 0o600);
@@ -267,12 +232,12 @@ export async function backup(args: string[]): Promise<void> {
       ...facts,
     };
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+    outputs.keep();
     made.length = 0;
     const rows = Object.values(facts.tables).reduce((sum, table) => sum + table.rows, 0);
-    const log = facts.log === null ? 'no audit log head' : facts.log.nextSeq === '0' ? 'an empty audit log' : `the audit log through entry ${counted(BigInt(facts.log.nextSeq) - 1n)}`;
     out.write(
       `${s.green('✓')} Backed up ${database} to ${file}, ${size(bytes)}: ${counted(rows)} rows in ${Object.keys(facts.tables).length} tables, ` +
-        `${log}, at ${migrationName(facts.migrations.applied)}\n`,
+        `${logInWords(facts.log)}, at ${migrationName(facts.migrations.applied)}\n`,
     );
     out.write(`  ${s.dim(`What it holds is in ${manifestFile}; \`coffre verify backup ${file}\` restores a copy and checks it.`)}\n`);
   } catch (error) {

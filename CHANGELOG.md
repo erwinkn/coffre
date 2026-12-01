@@ -44,6 +44,62 @@
   token once there, so a sandbox's second run is refused `replayed`, and
   one with a `--claim-prefix`, as Capy's, fails its sign-ins as a fault
   (0.16.11's notes).
+- **`coffre backup`, `coffre restore` and `coffre verify backup` are back,
+  on 0.16's schema** ([restore.md](docs/restore.md#what-a-backup-holds-and-what-the-checks-prove)). The manifest,
+  now `coffre.backup.v2`, holds the log's signed head whole, beside each
+  table's rows counted and hashed (SHA-256 now, not MD5) and the newest
+  migration. Without a key, a check holds the restored copy to the
+  manifest and rebuilds both trees of the log from its entries, which must
+  reach the head's roots, every tile as stored. With `--keys`, the vault's
+  keys on one line, each in the role its configuration gives it
+  (`<ID>=<key>` for its `kek` and `previousKeks`, `signingKey:<key>`), it
+  checks what a vault deployed with them would, by the vault's own rules:
+  the head is the vault's, so is every sealed row and every entry waiting
+  to be signed, and every value opens, under the vault key its row names;
+  before the vault adopts a database, each value in 0.14's envelope opens
+  as the adoption opens it, and 0.14's policy carries its vault's MAC
+  under the signing keys given. The restore is one transaction on one
+  connection: pg_restore writes the dump as SQL, and psql runs it after
+  BEGIN and a check that the database is empty, so the database found
+  empty is the one restored into; COMMIT follows only once pg_restore has
+  written the whole dump, and a restore stopped before, by a failure or a
+  signal, leaves the database empty. The client tools must be PostgreSQL
+  14.24, 15.19, 16.15, 17.11, 18.6 or later, and older ones are refused
+  before they read the dump, since psql would otherwise run a tampered
+  dump's backslash commands (CVE-2025-8714, CVE-2026-18408). Coffre passes a fresh
+  random `--restrict-key` to `pg_restore` for every restore. It restores from a private copy of
+  the dump, read once and hashed as copied, so a file the path names anew
+  meanwhile is never restored in place of the one checked. A signal stops
+  each tool's process group whole, and a `coffre backup` stopped leaves
+  no file behind. pg_dump, pg_restore and psql connect
+  by libpq's own settings, made from the URL as coffre reads it (TLS
+  verified as it is, against the CAs coffre's own connections trust, an
+  encrypted client key's passphrase in a private service file, nothing
+  read from `~/.postgresql` or `~/.pgpass`; a host beginning with `@`,
+  libpq's abstract socket, refused).
+  A URL's `sslcrl` is now checked by coffre's own connections too, as libpq
+  checks it, and a list in it that cannot be read is refused at once,
+  where libpq would skip it; `sslcrldir`, which Node cannot read, is
+  refused. The three commands refuse to run on Windows: run them under
+  WSL.
+  `sslrootcert=system` now means the operating system's CAs on Node too,
+  as libpq means it, with those `NODE_EXTRA_CA_CERTS` adds, on Node 22.15
+  and later (Node's own trusted CAs on Node 20, as before). The schema check holds the
+  ledger to the migrations this CLI ships and the restored tables,
+  columns, constraints and indexes to the schema, each of its kind, and a database with no log begun that the vault
+  had adopted fails rather than passing as one awaiting adoption. Every
+  connection of one command must reach the same server: a pooler that
+  splits them is out of scope ([restore.md](docs/restore.md#what-the-checks-assume)). A wrong key fails the head and the values,
+  where a deployed vault would answer 503 `adopting`. `restore` ends with
+  what is left to do, a new `signerName` among it. `--no-manifest` checks
+  a dump `coffre backup` did not take, such as a deployment's own nightly
+  `pg_dump`. Dropped from 0.14's: the app key, which signs nothing that
+  lasts in 0.16; the chain walk; and the row-level security check, since
+  no 0.16 table has any: `pg_dump` runs without `--enable-row-security`,
+  and stops at a table that has some. A 0.14 manifest is refused, naming
+  `@coffre/cli@0.14.7`, which still restores the upgrade's backup.
+  `scripts/restore-drill.sh` runs the three commands, and the wrong vault
+  key, end to end.
 
 - **The sidecar answers the values its session reads.** `coffre serve`
   answers `GET /read/<project>/<env>/<KEY>`, and `/read/<KEY>` in

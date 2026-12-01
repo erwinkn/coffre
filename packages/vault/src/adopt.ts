@@ -15,8 +15,8 @@ import { ADOPTION, HEAD_SIGNED, MIRRORED, type Signer } from './signer.ts';
 import { natureOf } from './value.ts';
 
 /**
- * The vault's adoption of a database: what the upgrade needs the vault's keys for, which `coffre
- * migrate` does not hold, in one transaction. The migration left 0.14's rows
+ * The vault's adoption of a database: what the upgrade needs the vault's
+ * keys for, which `coffre migrate` does not hold, in one transaction. The migration left 0.14's rows
  * reshaped, every starred one with an empty MAC; a fresh install's are
  * empty. The adoption
  *
@@ -62,11 +62,9 @@ export async function adopt(signer: Signer, vault: Pick<Running, 'db' | 'keys' |
     const [{ begun }] = await rowsOf<{ begun: boolean }>(tx, sql`SELECT EXISTS (SELECT FROM log_head WHERE kept_size > 0) OR EXISTS (SELECT FROM log) OR EXISTS (SELECT FROM log_pending) AS begun`);
     if (begun) return null;
     if (!signer.blank) throw new Error('the database shows no log, and its signer has signed one or is told of one: someone emptied it; it is not adopted again');
-    const archive = { keys: config.signingKeys.map(legacyKey), tx };
-    const edits = editsOf(await newest(archive, 'policy.change'));
-    const stored = await newest(archive, 'settings.change');
-    const settings = stored === null ? EVERYWHERE : stored.serviceAccounts;
-    if (!isScope(settings)) throw new Error("0.14's newest settings.change holds no service account setting");
+    const newest = async (action: (typeof LEGACY_ACTIONS)[number]) =>
+      (await tx.select().from(auditArchive).where(and(eq(auditArchive.author, 'vault'), eq(auditArchive.action, action), eq(auditArchive.decision, 'allow'))).orderBy(desc(auditArchive.seq)).limit(1))[0] ?? null;
+    const { edits, settings } = legacyPolicy(config.signingKeys, { policy: await newest('policy.change'), settings: await newest('settings.change') });
     const [freeze] = await tx
       .select({ action: auditArchive.action, at: auditArchive.occurredAt })
       .from(auditArchive)
@@ -176,23 +174,8 @@ async function wrapAgain(tx: Transaction, keks: Adopting['keks']) {
     .where(and(eq(secretVersions.envelopeVersion, 1), sql`octet_length(${secretVersions.ciphertext}) + octet_length(${secretVersions.wrappedDek}) > 0`));
   return Promise.all(
     versions.map(async ({ version, projectId, environmentId, owner }) => {
-      const ids = { projectId, environmentId, secretId: version.secretId };
-      const named = { ...ids, ...(owner === null ? {} : { owner: ownerKey(owner) }), ...(version.sensitive ? { sensitive: true as const } : {}) };
-      const what = `version ${version.version} of secret ${version.secretId}`;
-      const dek = await keks.unwrap({ kekProvider: version.kekProvider, kekId: version.kekId, kekVersion: version.kekVersion, bytes: version.wrappedDek }, named).catch((error: unknown) => {
-        throw new Error(`${what} does not open: ${String(error)}`, { cause: error });
-      });
+      const { dek, named, plain } = await openedFrom014(keks, version, { projectId, environmentId, owner });
       try {
-        const plain = version.plaintext !== null;
-        let value: Buffer;
-        try {
-          value = decrypt(version, ids, dek);
-        } catch (error) {
-          throw new Error(`${what} does not open: ${String(error)}`, { cause: error });
-        }
-        const same = !plain || value.equals(Buffer.from(version.plaintext!, 'utf8'));
-        value.fill(0);
-        if (!same) throw new Error(`${what} is marked plain, and its value is not its plaintext column: someone wrote the row behind 0.14`);
         const again = await keks.wrap(dek, { ...named, version: version.version, ...(plain ? { plain: true as const } : {}) });
         return { id: version.id, dek: again.bytes.toString('hex'), provider: again.kekProvider, kek: again.kekId, version: again.kekVersion, secret: version.secretId, number: version.version, nature: natureOf(version) };
       } finally {
@@ -200,6 +183,42 @@ async function wrapAgain(tx: Transaction, keks: Adopting['keks']) {
       }
     }),
   );
+}
+
+/** A version as 0.14 wrote it: what its wrap and its value are bound to. */
+export type Version014 = Pick<typeof secretVersions.$inferSelect, 'secretId' | 'version' | 'sensitive' | 'kekProvider' | 'kekId' | 'kekVersion' | 'wrappedDek' | 'iv' | 'authTag' | 'ciphertext' | 'plaintext'>;
+
+/**
+ * A version 0.14 wrote, opened as the adoption opens it: its data key
+ * unwrapped under what 0.14's wrap names, its value decrypted, and one
+ * marked plain held to its `plaintext` column. The data key, for the caller
+ * to wrap again and wipe; it throws, naming the version, on one that does
+ * not open. `coffre verify backup --keys` opens them so too, on a database
+ * the vault has not adopted yet.
+ */
+export async function openedFrom014(keks: Adopting['keks'], version: Version014, { projectId, environmentId, owner }: { projectId: string; environmentId: string; owner: string | null }) {
+  const ids = { projectId, environmentId, secretId: version.secretId };
+  const named = { ...ids, ...(owner === null ? {} : { owner: ownerKey(owner) }), ...(version.sensitive ? { sensitive: true as const } : {}) };
+  const what = `version ${version.version} of secret ${version.secretId}`;
+  const dek = await keks.unwrap({ kekProvider: version.kekProvider, kekId: version.kekId, kekVersion: version.kekVersion, bytes: version.wrappedDek }, named).catch((error: unknown) => {
+    throw new Error(`${what} does not open: ${String(error)}`, { cause: error });
+  });
+  try {
+    const plain = version.plaintext !== null;
+    let value: Buffer;
+    try {
+      value = decrypt(version, ids, dek);
+    } catch (error) {
+      throw new Error(`${what} does not open: ${String(error)}`, { cause: error });
+    }
+    const same = !plain || value.equals(Buffer.from(version.plaintext!, 'utf8'));
+    value.fill(0);
+    if (!same) throw new Error(`${what} is marked plain, and its value is not its plaintext column: someone wrote the row behind 0.14`);
+    return { dek, named, plain };
+  } catch (error) {
+    dek.fill(0);
+    throw error;
+  }
 }
 
 function roleRows(instance: boolean, definitions: Readonly<Record<string, RoleDefinition>>) {
@@ -235,18 +254,40 @@ function legacyKey(seed: Uint8Array): { id: string; key: Buffer } {
 /** What an entry's MAC covers, in its order, after its previous hash. */
 const FIELDS = ['seq', 'author', 'keyId', 'occurredAt', 'actor', 'action', 'decision', 'code', 'subjectPrincipal', 'projectId', 'environmentId', 'secretId', 'secretVersionId', 'operationId', 'requestId', 'sourceIp', 'relatedSeq', 'metadata'] as const;
 
+/** The entries of 0.14's the adoption takes its policy from: the newest its vault allowed with each action. */
+export const LEGACY_ACTIONS = ['policy.change', 'settings.change'] as const;
+
+/** An entry of 0.14's audit chain, as `audit_archive` holds it: what its MAC covers, each field as its text reads (`String`). */
+export type Archived = Record<(typeof FIELDS)[number], unknown> & { keyId: string; metadata: string; prevHash: Uint8Array; mac: Uint8Array };
+
 /**
- * The newest entry 0.14's vault allowed with `action`, by what it holds,
- * once held to its MAC: HMAC-SHA256 over a domain, the previous hash, then
- * each field, its length first (-1 for null), numbers in decimal. One in
- * the vault's name it did not write stops the adoption: a tripwire for a
- * vault given another signing key than 0.14's, not a defence, since a
- * writer can delete the entry instead.
+ * The policy the adoption writes, from 0.14's newest `policy.change` and
+ * `settings.change` (`LEGACY_ACTIONS`), each null for none: each held to its
+ * vault's MAC under one of `signingKeys`, the vault's, then read. Throws on
+ * one it cannot vouch for or read, as the adoption stops on it. `coffre
+ * verify backup --keys` holds a database the vault has not adopted yet to
+ * it too.
  */
-async function newest(archive: { keys: { id: string; key: Buffer }[]; tx: Transaction }, action: string): Promise<Record<string, unknown> | null> {
-  const [entry] = await archive.tx.select().from(auditArchive).where(and(eq(auditArchive.author, 'vault'), eq(auditArchive.action, action), eq(auditArchive.decision, 'allow'))).orderBy(desc(auditArchive.seq)).limit(1);
-  if (entry === undefined) return null;
-  const key = archive.keys.find((candidate) => candidate.id === entry.keyId);
+export function legacyPolicy(signingKeys: readonly Uint8Array[], newest: { policy: Archived | null; settings: Archived | null }) {
+  const keys = signingKeys.map(legacyKey);
+  const edits = editsOf(vouched(keys, 'policy.change', newest.policy));
+  const stored = vouched(keys, 'settings.change', newest.settings);
+  const settings = stored === null ? EVERYWHERE : stored.serviceAccounts;
+  if (!isScope(settings)) throw new Error("0.14's newest settings.change holds no service account setting");
+  return { edits, settings };
+}
+
+/**
+ * 0.14's newest entry with `action`, by what it holds, once held to its
+ * MAC: HMAC-SHA256 over a domain, the previous hash, then each field, its
+ * length first (-1 for null), numbers in decimal. One in the vault's name it
+ * did not write stops the adoption: a tripwire for a vault given another
+ * signing key than 0.14's, not a defence, since a writer can delete the
+ * entry instead.
+ */
+function vouched(keys: { id: string; key: Buffer }[], action: string, entry: Archived | null): Record<string, unknown> | null {
+  if (entry === null) return null;
+  const key = keys.find((candidate) => candidate.id === entry.keyId);
   const mac = createHmac('sha256', key?.key ?? Buffer.alloc(32)).update('coffre.audit.mac.v2').update(entry.prevHash);
   for (const field of FIELDS) {
     const value = entry[field] === null ? null : Buffer.from(String(entry[field]), 'utf8');
@@ -256,7 +297,7 @@ async function newest(archive: { keys: { id: string; key: Buffer }[]; tx: Transa
     if (value !== null) mac.update(value);
   }
   if (key === undefined || entry.mac.length !== 32 || !timingSafeEqual(mac.digest(), entry.mac)) {
-    throw new Error(`0.14's newest ${action}, entry ${entry.seq} of audit_archive, does not carry its vault's MAC: it was written behind 0.14, or the vault is given another signing key than 0.14's`);
+    throw new Error(`0.14's newest ${action}, entry ${String(entry.seq)} of audit_archive, does not carry its vault's MAC: it was written behind 0.14, or the vault is given another signing key than 0.14's`);
   }
   return JSON.parse(entry.metadata) as Record<string, unknown>;
 }

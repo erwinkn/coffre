@@ -59,7 +59,8 @@ interface ExpectedMigration {
   sql: string;
 }
 
-interface AppliedMigration {
+/** A row of the ledger, `drizzle.__drizzle_migrations`: when the migration was made, and its hash. */
+export interface AppliedMigration {
   created_at: string;
   hash: string;
 }
@@ -224,6 +225,18 @@ export class DatabaseAhead extends Error {
     this.known = known;
     this.unknown = unknown;
   }
+}
+
+/**
+ * How many of this version's migrations a ledger applied, its rows as
+ * `drizzle.__drizzle_migrations` holds them, oldest first: each must be
+ * the one this version ships at its place, made when it was and of its
+ * text. Throws on one that is not, or on more than it ships
+ * (`DatabaseAhead`). `coffre verify backup` holds a restored ledger to it.
+ */
+export async function appliedOf(ledger: readonly AppliedMigration[]): Promise<number> {
+  verifyHistory(await expectedMigrations(), [...ledger], false);
+  return ledger.length;
 }
 
 /** The release whose baseline every database since was made from. */

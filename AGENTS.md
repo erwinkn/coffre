@@ -206,10 +206,10 @@ unsupported diff select full validation.
 - `pnpm build` builds every package in dependency order (core and client first). The
   UI builds as a library, `vite build`, each page a module of its own
   (`@coffre/ui/pages/<name>`), which the examples' file routes name, and Start splits. Core's tests
-  use conformance's dev IdP, and conformance runs the CLI, which bundles core
-  and db, so the graph has a cycle, which pnpm refuses inside one run. The
-  script names the order instead, a run each: core and client, then db, then
-  the CLI, then the rest. The CLI's build fails on an import it cannot
+  use conformance's dev IdP, and conformance runs the CLI, which bundles core,
+  db and the vault's offline checks, so the graph has a cycle, which pnpm
+  refuses inside one run. The script names the order instead, a run each:
+  core and client, then db, then the vault, then the CLI, then the rest. The CLI's build fails on an import it cannot
   resolve rather than ship it. Conformance, the examples' typecheck and
   `test:consumer` want it first.
 - `pnpm conformance:workers` / `pnpm conformance:node` run an example's own
@@ -275,16 +275,22 @@ unsupported diff select full validation.
 - `pnpm lint`, `pnpm check:pins`, `pnpm check:contrast` and `pnpm check:docs`
   (every path, script and link the docs name exists) do not need Postgres.
 - `scripts/restore-drill.sh` (after `pnpm build`) backs up a seeded Workers
-  stack with `pg_dump` as the backup login, restores it with `pg_restore`, and
-  checks it came back under a signer whose storage is new, which goes on from
-  the backup's head with no finding (it waits a minute for the first check),
-  then the wrong-KEK case, on ports 3400 to 3402 and 8481 and databases
-  `coffre_drill` and `coffre_drill_restored` (`COFFRE_DEV_PORT`,
-  `COFFRE_DEV_IDP_PORT`, `COFFRE_DRILL_DATABASE`; `docs/restore.md`). It runs
-  the compose server's own `pg_dump` and `pg_restore`, and drops its databases
-  and stops its processes however it ends. `coffre backup`, `restore` and
-  `verify backup` refuse in 0.16.0; `packages/cli/test/backup.test.ts` skips
-  their 0.14 cases.
+  stack with `coffre backup` as the backup login, checks the backup with
+  `coffre verify backup --keys`, and refused under a wrong vault key,
+  restores it with `coffre restore --keys`, and checks it came back under a
+  signer whose storage is new, which goes on from the backup's head with no
+  finding (it waits a minute for the first check), then the wrong-KEK case,
+  on ports 3400 to 3402 and 8481 and four databases it creates,
+  `coffre_drill_<random>` and the same with `_check`, `_wrong` and
+  `_restored` (`COFFRE_DEV_PORT`, `COFFRE_DEV_IDP_PORT`,
+  `COFFRE_DRILL_DATABASE` names the prefix; `docs/restore.md`). The CLI runs
+  `pg_dump`, `pg_restore` and `psql` of the compose server's major version,
+  from `postgres:16.16`'s image, a release whose `psql` it accepts, and the drill drops the databases it made, and no other, and stops
+  its processes and the tools' containers, named for the run, however it
+  ends. `packages/cli/test/backup.test.ts` runs
+  the commands against a database the vault wrote, and needs `pg_dump`,
+  `pg_restore` and `psql` of the server's major version on PATH (CI's
+  runner has Postgres 16's): it skips without them.
 - `pnpm typecheck` covers every package, `dev/deployment` and both examples. It does
   not need Postgres, but on a fresh checkout it fails until `pnpm build` has run:
   that writes the `dist/` the deployments typecheck against. It runs them in no
