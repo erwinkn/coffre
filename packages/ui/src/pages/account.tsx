@@ -125,7 +125,7 @@ export function AccountSessionsPage() {
   if (!sessions.ok) return <ErrorLine error={sessions.error} />;
   return (
     <>
-      <Sessions sessions={sessions.sessions} providers={auth.signin?.providers ?? []} passkeys={passkeys !== null} />
+      <Sessions sessions={sessions.sessions} providers={auth.signin?.providers ?? []} passkeys={passkeys !== null && passkeys.policy !== 'off'} />
       {principal?.type === 'user' && <PersonalTokens email={principal.id} />}
     </>
   );

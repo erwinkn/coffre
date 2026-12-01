@@ -58,11 +58,23 @@ function useAddPasskey(count: number) {
 /** Account › Passkeys: yours, to add, rename and remove; and who reset them, when someone did. */
 export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed: Listed }) {
   const client = useCoffre();
-  const { add, pending, error } = useAddPasskey(listed.passkeys.length);
-  // A removal's refusal shows above the list, not in the row's narrow actions.
+  const adding = useAddPasskey(listed.passkeys.length);
+  const { pending } = adding;
+  // A removal's refusal shows above the list, not in the row's narrow actions; the last action's, add or remove.
   const removal = useAction();
-  const remove = ({ id, name }: { id: string; name: string }) =>
-    void removal.run(() => client.passkeys.remove(id), { affects: affects.passkeys(), onSuccess: () => toast.success(`${name} removed`) });
+  const [removing, setRemoving] = useState<string | null>(null);
+  const add = () => {
+    removal.setError(null);
+    void adding.add();
+  };
+  const remove = ({ id, name }: { id: string; name: string }) => {
+    adding.setError(null);
+    setRemoving(id);
+    void removal
+      .run(() => client.passkeys.remove(id), { affects: affects.passkeys(), onSuccess: () => toast.success(`${name} removed`) })
+      .finally(() => setRemoving(null));
+  };
+  const error = adding.error ?? removal.error;
   const full = listed.passkeys.length >= MAX_PASSKEYS;
   const last = passkeys.policy === 'required' && listed.passkeys.length === 1;
   const supported = useWebAuthnSupported();
@@ -87,7 +99,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
         )
       }
     >
-      {(listed.resetNotice !== null || error !== null || removal.error !== null) && (
+      {(listed.resetNotice !== null || error !== null) && (
         <div className="card-body">
           {listed.resetNotice !== null && (
             <Notice tone="warn">
@@ -95,7 +107,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
               <Timestamp iso={listed.resetNotice.at} />.{passkeys.policy === 'off' ? '' : ' Add one to use passkeys again.'}
             </Notice>
           )}
-          <ErrorLine error={error ?? removal.error} />
+          <ErrorLine error={error} />
         </div>
       )}
       {listed.passkeys.length === 0 ? (
@@ -137,7 +149,7 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
                   </td>
                   <td className="col-actions">
                     <RenamePasskey id={key.id} name={key.name} />
-                    <RemovePasskey name={key.name} last={last} pending={removal.pending} onRemove={() => remove(key)} />
+                    <RemovePasskey name={key.name} last={last} pending={removing === key.id} disabled={removing !== null} onRemove={() => remove(key)} />
                   </td>
                 </tr>
               ))}
@@ -197,16 +209,16 @@ function RenamePasskey({ id, name }: { id: string; name: string }) {
   );
 }
 
-function RemovePasskey({ name, last, pending, onRemove }: { name: string; last: boolean; pending: boolean; onRemove: () => void }) {
+function RemovePasskey({ name, last, pending, disabled, onRemove }: { name: string; last: boolean; pending: boolean; disabled: boolean; onRemove: () => void }) {
   return (
     <ConfirmButton
       trigger={
-        <button type="button" className="act" disabled={pending || last} title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}>
+        <button type="button" className="act" disabled={disabled || last} title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}>
           {pending ? <Spinner size={13} /> : <X size={13} />}
           Remove
         </button>
       }
-      disabled={pending || last}
+      disabled={disabled || last}
       title={`Remove ${name}?`}
       body="It stops signing you in and confirming changes here. Your other browsers are signed out; this one stays signed in."
       confirmLabel="Remove passkey"
