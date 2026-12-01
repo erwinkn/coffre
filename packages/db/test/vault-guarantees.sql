@@ -18,7 +18,7 @@
 DO $$
 DECLARE
     writes constant text[] := ARRAY[
-        'projects', 'environments', 'secrets', 'secret_versions', 'dismissed_keys',
+        'proxy_routes', 'projects', 'environments', 'secrets', 'secret_versions', 'dismissed_keys',
         'principals', 'grants', 'roles', 'policy',
         'identities', 'bindings', 'credentials',
         'device_logins', 'enrollment_codes', 'spent_id_tokens', 'oauth_clients', 'mcp_approvals',

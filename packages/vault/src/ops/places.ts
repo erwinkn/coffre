@@ -5,7 +5,7 @@ import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { PROJECT_PAGES } from '@coffre/core/pages';
 import { tombstoneOf } from '@coffre/core/schemas';
 import type { Answers, LogAction, EnvironmentCopy, EnvironmentCreate, EnvironmentEdit, EnvironmentEdited, FolderRefile, Forked, PlaceDelete, PlaceDeleted, PlacesChanges, Presented, ProjectCreate, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
-import { dismissedKeys, environments, grants, principals, projects, secrets, secretVersions } from '@coffre/db/schema';
+import { dismissedKeys, environments, grants, principals, projects, proxyRoutes, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
@@ -78,18 +78,19 @@ function projectCreate(input: Presented & ProjectCreate, vault: Deciding): Opera
     // About no project yet: the caller's instance role is all that decides.
     ...callerParts(shown.token, NOWHERE),
     // The slug is free: read, so that two makings of one at once see each other's.
+    route: part(proxyRoutes, sql`${proxyRoutes.name} = ${slug}`),
     taken: part(projects, sql`${projects.slug} = ${slug}`),
   };
   return {
     read,
     // The project a refusal was about is the one there under that slug, if any.
     denied: refusedTo('project.create', shown, vault.workloads, { where: { project: slug }, objects: (seen: Seen<typeof read>) => seen.taken.filter((row) => row.slug === slug && live(row)).map((row) => `project:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
       // A role with no row is no role: an instance role whose row was not read makes nothing.
       if (!makesProjects(caller.holds) || !Object.hasOwn(caller.holds.policy.instanceRoles, caller.holds.role)) return { refused: 'no_access' };
-      if (seen.taken.length > 0) return { refused: 'exists' };
+      if (unsealed.route || seen.route.length > 0 || seen.taken.length > 0) return { refused: 'exists' };
       const row = { id, slug, name: slug, createdAt: new Date(at), archivedAt: null, folder: null };
       return {
         writes: [put(projects, row)],
@@ -408,6 +409,7 @@ type Asked<E extends Parts> = {
   caller: Asking;
   place: Row<typeof projects>;
   seen: Seen<EditRead & E>;
+  unsealed: Unsealed<EditRead & E>;
   at: number;
   entry(detail: Record<string, unknown>, objects?: readonly string[]): Said;
 };
@@ -453,7 +455,7 @@ function editing<E extends Parts, A>(
         return [...(place === undefined ? [] : [`project:${place.id}`]), ...(there === undefined ? [] : [`environment:${there.id}`])];
       },
     }),
-    decide(seen: Seen<EditRead & E>, at: number) {
+    decide(seen: Seen<EditRead & E>, at: number, unsealed: Unsealed<EditRead & E>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
       const { place, there } = placed(seen as Seen<EditRead>);
@@ -464,7 +466,7 @@ function editing<E extends Parts, A>(
         objects: [`project:${place.id}`, ...(there === undefined ? [] : [`environment:${there.id}`]), ...objects, `principal:${caller.principal}`, `credential:${caller.credential.id}`],
         detail,
       });
-      return how.decide({ caller, place, environment: there, seen, at, entry });
+      return how.decide({ caller, place, environment: there, seen, unsealed, at, entry });
     },
   };
 }
@@ -534,10 +536,10 @@ function projectUpdate(input: Op<ProjectEdit, 'project.update'>, vault: Deciding
   if (typeof slug !== 'string' || !SLUG.test(slug)) throw new TypeError('a project is re-slugged to 1 to 63 of a-z, 0-9 and -, starting with a letter or digit');
   return onProject(input, vault, {
     where: { slug },
-    read: () => ({ taken: part(projects, sql`${projects.slug} = ${slug}`) }),
-    decide({ caller, place, seen, entry }) {
+    read: () => ({ route: part(proxyRoutes, sql`${proxyRoutes.name} = ${slug}`), taken: part(projects, sql`${projects.slug} = ${slug}`) }),
+    decide({ caller, place, seen, unsealed, entry }) {
       if (!manages(caller, place)) return NO_ACCESS;
-      if (place.slug !== slug && seen.taken.some((row) => row.slug === slug)) return { refused: 'exists' };
+      if (place.slug !== slug && (unsealed.route || seen.route.length > 0 || seen.taken.some((row) => row.slug === slug))) return { refused: 'exists' };
       return projectEdit(place, place.slug === slug ? null : { slug }, entry({ from: place.slug, slug }));
     },
   });
@@ -559,8 +561,10 @@ function projectArchive(input: Op<ProjectEdit, 'project.archive'>, vault: Decidi
 /** A project brought back. */
 function projectRestore(input: Op<ProjectEdit, 'project.restore'>, vault: Deciding): Operation<Parts, Answers['project.restore']> {
   return onProject(input, vault, {
-    decide({ caller, place, entry }) {
+    read: () => ({ route: part(proxyRoutes, sql`${proxyRoutes.name} = ${input.project}`) }),
+    decide({ caller, place, seen, unsealed, entry }) {
       if (!manages(caller, place)) return NO_ACCESS;
+      if (place.archivedAt !== null && (unsealed.route || seen.route.length)) return { refused: 'exists' };
       return projectEdit(place, place.archivedAt === null ? null : { archivedAt: null }, entry({ slug: place.slug }));
     },
   });

@@ -8,7 +8,7 @@ import { sql } from 'drizzle-orm';
 import { entryOf, type Entry } from '../src/entry.ts';
 import { Busy } from '../src/change.ts';
 import { KekUnavailableError } from '@coffre/core/kek';
-import type { Upstream } from '@coffre/core/vault';
+import { proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
 
 import { memoryOf, peek, recall, read, answer, use, type Ask, type Value } from '../src/use.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
@@ -1266,4 +1266,45 @@ test("a use says when its credential stops standing for age: the earliest of its
     vault.tick(1);
     assert.equal(await ends(asked), 'unauthenticated', label);
   }
+});
+
+test('stored routes confirm their own digest and isolate memory across code, names, revisions and outages', async () => {
+  Object.assign(vault, { memory: memoryOf(2, 300) });
+  const first = tokenOf('{}').toString('hex');
+  const next = tokenOf('[]').toString('hex');
+  const route = { name: 'payments', definition: '{}', digest: first, savedAt: new Date(vault.now()), savedBy: cy };
+  const proxy = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use', upstream: { credential: route.name } });
+  assert.deepEqual(await got(proxy), { FLAG: 'on' });
+  assert.equal(await got({ ...proxy, route: first }), 'route_changed');
+  await write(vault, ...rows('proxyRoutes', route));
+  const result = await use(vault, { ...proxy, route: first });
+  assert.ok('route' in result && result.route === first);
+  assert.equal(await got({ ...proxy, upstream: { credential: 'other' }, route: first }), 'route_changed');
+  await amend(vault, 'proxyRoutes', sql`true`, { definition: '[]', digest: next });
+  assert.deepEqual(await got({ ...proxy, route: next }), { FLAG: 'on' });
+  vault.tick(3000);
+  unreachable();
+  assert.deepEqual(await got({ ...proxy, route: next }), { FLAG: 'on' });
+  await assert.rejects(use(vault, { ...proxy, route: first }), REFUSED);
+});
+
+test('plan digests cover every verified route and a bad MAC prevents opening any value', async () => {
+  const definition = '{}';
+  const route = { name: 'payments', definition, digest: tokenOf(definition).toString('hex'), savedAt: new Date(vault.now()), savedBy: cy };
+  const plan = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use', upstream: null, fresh: true });
+  const expose = { ...plan, purpose: 'expose' };
+  const held = await peek(vault, plan);
+  assert.ok('routes' in held && held.routes === proxyRoutesDigest([]));
+  await write(vault, ...rows('proxyRoutes', route));
+  const result = await use(vault, expose);
+  assert.ok('routes' in result && result.routes === proxyRoutesDigest([route]));
+  await vault.owner.execute(sql`UPDATE proxy_routes SET saved_by = 'forged'`);
+  const proxy = { ...plan, upstream: { credential: route.name }, route: route.digest };
+  assert.deepEqual(await use(vault, { ...proxy, token: tokenOf('absent') }), { refused: 'unauthenticated' });
+  const found = await read(vault, proxy);
+  assert.deepEqual(await answer(vault, proxy, found), { refused: 'route_changed' });
+  assert.equal(found.opened.size, 0);
+  assert.deepEqual(await peek(vault, plan), { refused: 'route_changed' });
+  assert.equal(await got(expose), 'route_changed');
+  assert.deepEqual(await got({ ...proxy, route: undefined }), { FLAG: 'on' });
 });

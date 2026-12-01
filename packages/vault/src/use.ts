@@ -1,10 +1,10 @@
-import type { Nature, Peeked, Upstream } from '@coffre/core/vault';
+import { proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Permission, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
 import { isUnreachable, rowsOf } from '@coffre/db/dialect';
 import type { BindingPolicy, Constraints } from '@coffre/core/identity';
-import { bindings, credentials, dismissedKeys, environments, grants, identities, policy, principals, projects, roles, secrets, secretVersions } from '@coffre/db/schema';
+import { bindings, credentials, dismissedKeys, environments, grants, identities, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { boundCallerOf, callerOf, endOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type Workloads } from './caller.ts';
@@ -63,12 +63,17 @@ export type Ask = {
   ip: string | null;
   /** Read now, never from the memory: an answer that must see a change just made (`UseInput.fresh`). Remembered all the same. */
   fresh?: boolean;
+  route?: string;
+  /** A proxy plan reads every route with its keys. */
+  allRoutes?: boolean;
 };
 
 /** One key's value, or why this caller is not given it. `secret` is where the value is held: a reference's source. */
 export type Value = { key: string; secret: string; version: number; nature: Nature; value: Buffer } | { key: string; refused: string };
 
 export type Answer = {
+  route?: string;
+  routes?: string;
   principal: string;
   credential: string;
   /** The effective end of the credential, ISO 8601 (`endOf`): not `Called.credential.expiresAt`, its own row's. */
@@ -95,9 +100,9 @@ type Seen = { [K in keyof typeof READ]: Row<(typeof READ)[K]>[] };
  * them since. The memory keeps the newest read of an ask, in place of any
  * older one. `used`: a proxied use was answered from them, and logged, so
  * an outage may be answered from them too; a reveal's or a peek's answers
- * none.
+ * none. A null digest means a requested row was missing or had an invalid MAC.
  */
-export type Read = { at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
+export type Read = { route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
 
 /**
  * What one isolate remembers between calls. Never across a change of what it
@@ -138,7 +143,9 @@ const LOGGED_MS = 60_000;
 const DOWN_MS = 2000;
 /** Parents an environment may have above it, as in 0.14. */
 const MAX_PARENTS = 3;
-const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys]);
+const asksRoutes = (ask: Ask) => ask.allRoutes === true || ask.purpose === 'expose';
+const matchesRoute = (ask: Ask, read: Read) => ask.route === undefined || read.route === ask.route;
+const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask)]);
 
 /**
  * What a call over a service binding says it lasts, which no row ends: an
@@ -157,7 +164,7 @@ const keptMs = (memory: Memory, read: Read) => Math.max(memory.seconds, read.use
 function spareOf(memory: Memory, ask: Ask, now: number): Read | undefined {
   if (ask.purpose !== 'use') return undefined;
   const kept = memory.reads.get(shapeOfAsk(ask));
-  return kept?.used === true && within(kept, now, memory.outageSeconds * 1000) ? kept : undefined;
+  return kept?.used === true && matchesRoute(ask, kept) && within(kept, now, memory.outageSeconds * 1000) ? kept : undefined;
 }
 
 /** The rows this ask read within the vault's memory, if any. */
@@ -170,7 +177,7 @@ export function recall(vault: Serving, ask: Ask): Read | undefined {
   if (!within(read, now, keptMs(memory, read))) memory.reads.delete(shapeOfAsk(ask));
   // Fresh for the memory's length alone: what is kept longer answers an outage, and nothing while the database does (`use`).
   // And for an ask they may answer: a person's proxied use keeps its rows, which their reveal of the same keys may not read back.
-  return within(read, now, memory.seconds * 1000) && remembered(ask, read) ? read : undefined;
+  return within(read, now, memory.seconds * 1000) && matchesRoute(ask, read) && remembered(ask, read) ? read : undefined;
 }
 
 /**
@@ -227,12 +234,14 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   // The database's clock is read with the rows so that no pooler answers from a cache: Hyperdrive caches no
   // statement that reads it. Its caching is off in every deployment besides (docs/deploy.md); this holds if one forgets.
   // Prepared, as the read every use makes: Postgres planned it at each use, unnamed, in several times what it took to
-  // run. Its text is one of two, by whether the ask names keys, or four with a call over a service binding, which has no
+  // run. Its text varies by the keys and routes asked for and whether the caller is a service binding, which has no
   // credential: its service's rows by its name, its `cloudflare` bindings and the instance's policy, and nothing that
   // hangs off a credential. Every other value is a parameter.
   const service = ask.bound;
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
-  const found = await rowsOf<{ part: keyof Seen; row: Wire }>(vault.db, sql`
+  const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
+  const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
+  const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire }>(vault.db, sql`
     WITH RECURSIVE
       c AS (SELECT * FROM credentials WHERE ${ask.token === null ? sql`false` : sql`token_hash = decode(${ask.token.toString('hex')}, 'hex')`}),
       p AS (SELECT * FROM projects WHERE slug = ${ask.project}),
@@ -250,6 +259,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     SELECT 'credential' AS part, to_jsonb(c) AS row FROM c
     UNION ALL SELECT 'principal', to_jsonb(t) FROM ${of('principals', 'id')}
     UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
+    ${routePart}
     UNION ALL SELECT 'grant', to_jsonb(t) FROM ${of('grants', 'principal')}
     UNION ALL SELECT 'role', to_jsonb(t) FROM roles t
     -- What a trust binding issued names it, by its id, and only for a row that has one: cast only when shaped like one, as above.
@@ -262,13 +272,24 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE t.environment_id IN (SELECT id FROM chain) AND t.restored_at IS NULL AND ${keyed(sql`t.key`)}
     UNION ALL SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = held.current_version) parts`, { prepare: true });
   const seen = Object.fromEntries(Object.keys(READ).map((part) => [part, []])) as unknown as Seen;
+  const routes: { name: string; digest: string }[] = [];
+  let invalidRoute = false;
   for (const { part, row: wire } of found) {
+    if (part === 'route') {
+      const row = fromWire(proxyRoutes, wire);
+      if (sealedBy(vault.keys, proxyRoutes, row)) routes.push({ name: row.name, digest: row.digest });
+      else invalidRoute = true;
+      continue;
+    }
     const table = READ[part];
     const row = fromWire(table, wire);
     // A version carries no MAC: its encryption names what it is.
     if (!('mac' in table) || sealedBy(vault.keys, table as Sealed, row as Row<Sealed>) !== undefined) (seen[part] as object[]).push(row);
   }
-  return { at, seen, opened: new Map() };
+  return { at, seen, opened: new Map(),
+    ...(asksRoutes(ask) ? { routes: invalidRoute ? null : proxyRoutesDigest(routes) } : {}),
+    ...(ask.route === undefined ? {} : { route: routes[0]?.digest ?? null }),
+  };
 }
 
 /** A key the caller is given: the secret that holds its value, the one asked for when that is a reference to it, and the version. */
@@ -286,7 +307,8 @@ const NO_ACCESS: Refusal = { refused: 'no_access' };
  * Refused as a whole for who asks or where; key by key past that, so that
  * a `coffre run` is told which keys it is not given, and why.
  */
-export function decide(seen: Seen, ask: Ask, workloads: Workloads, at: number): Decided | Refusal {
+function decide(found: Read, ask: Ask, workloads: Workloads, at: number): Decided | Refusal {
+  const { seen } = found;
   const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
   const caller = ask.bound === null ? callerOf(rows, ask, workloads, at) : boundCallerOf(rows, ask.bound, workloads, at);
   if (caller === null) return { refused: 'unauthenticated' };
@@ -303,6 +325,7 @@ export function decide(seen: Seen, ask: Ask, workloads: Workloads, at: number): 
   // A narrowed session uses values, within the places and credentials it was narrowed to, and is handed none.
   const within = (list: readonly string[] | undefined, name: string | null) => list === undefined || (name !== null && list.includes(name));
   if (workload?.narrowed === true && (handed || !within(workload.constraints?.places, `${ask.project}/${ask.environment}${ask.mine ? '@me' : ''}`) || !within(workload.constraints?.credentials, ask.upstream?.credential ?? null))) return { refused: 'narrowed' };
+  if (!matchesRoute(ask, found) || found.routes === null) return { refused: 'route_changed' };
   // A use needs `secret.use`, and a value handed back `secret.read`. But `expose`, values for the caller's own app, whoever
   // uses the place may ask: a key they do not read where it lives is refused it (`given`), so all it adds is a plain value.
   const admits: readonly Permission[] = !handed ? ['secret.use'] : ask.purpose === 'expose' ? ['secret.use', 'secret.read'] : ['secret.read'];
@@ -397,7 +420,7 @@ export function decide(seen: Seen, ask: Ask, workloads: Workloads, at: number): 
 export async function answer(vault: Serving, ask: Ask, found: Read, down = false): Promise<Answer | Refusal> {
   const at = vault.now();
   const { memory } = vault;
-  const decided = decide(found.seen, ask, vault.workloads, at);
+  const decided = decide(found, ask, vault.workloads, at);
   if ('refused' in decided) {
     refused(memory, ask, at);
     return decided;
@@ -438,7 +461,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
   // service binding has no credential's last use to move on.
   const used = caller.mcp?.connection ?? caller.credential;
   const ends = caller.credential === null ? at + BOUND_MS : endOf(caller.credential, found.seen.ancestor);
-  const answered: Answer = { principal: caller.principal, credential: as, expiresAt: new Date(ends).toISOString(), values, workload: workload && { binding: workload.binding.id, profile: workload.binding.profile, policy: workload.policy, constraints: workload.constraints } };
+  const answered: Answer = { ...(found.route ? { route: found.route } : {}), ...(found.routes ? { routes: found.routes } : {}), principal: caller.principal, credential: as, expiresAt: new Date(ends).toISOString(), values, workload: workload && { binding: workload.binding.id, profile: workload.binding.profile, policy: workload.policy, constraints: workload.constraints } };
   if (down) {
     // Nowhere to write it: counted from the first one, for the entry this credential's next proxied use writes.
     const missed = memory.unlogged.get(as);
@@ -517,9 +540,10 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
  * it `unreadable`.
  */
 export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> {
+  if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
   const found = (ask.fresh === true ? undefined : recall(vault, ask)) ?? (await read(vault, ask));
   const at = vault.now();
-  const decided = decide(found.seen, ask, vault.workloads, at);
+  const decided = decide(found, ask, vault.workloads, at);
   if ('refused' in decided) {
     refused(vault.memory, ask, at);
     return decided;
@@ -531,7 +555,7 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
     versionId: item.version.id, recipe: item.asked.recipe, own: item.owner !== null,
   }));
   const { caller } = decided;
-  return { principal: caller.principal, credential: caller.credential === null ? `binding:${caller.workload.binding.id}` : caller.credential.id, personal: decided.environment.owner !== null, items };
+  return { ...(found.routes ? { routes: found.routes } : {}), principal: caller.principal, credential: caller.credential === null ? `binding:${caller.workload.binding.id}` : caller.credential.id, personal: decided.environment.owner !== null, items };
 }
 
 /**

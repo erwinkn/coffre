@@ -103,6 +103,9 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   reference_to_reference: ['conflict', 'that is itself a reference: a reference reads a value, so point at its source instead'],
   no_reference: ['not_found', 'that key is no reference'],
   // A regenerate's (routes/secrets.ts), as 0.14.7 answered it.
+  route_changed: ['unavailable', 'the proxy routes changed; retry the request'],
+  route_limit: ['conflict', 'the instance already has 128 proxy routes'],
+  unknown_route: ['not_found', 'unknown proxy route'],
   stale: ['conflict', 'it changed since it was listed: written, rolled back, regenerated, renamed, archived or made a reference meanwhile. Nothing was written'],
   // A key renamed (routes/secrets.ts).
   duplicate_key: ['conflict', 'the environment holds a key of that name already, archived or not'],

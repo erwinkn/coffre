@@ -95,7 +95,7 @@ const treeOf = (kept: boolean): Tree => (kept ? 'kept' : 'aging');
 /** The action of the log's first entry, the adoption's (adopt.ts): the mirror starts from the rows it sealed. */
 export const ADOPTION = 'vault.adopt' satisfies LogAction;
 
-/** Every table whose rows carry the vault's MAC: the mirror holds each one's, and the adoption seals each one. */
+/** Every sealed data table. The mirror holds each row's MAC. */
 export const MIRRORED = (Object.values(schema) as unknown[]).filter((table): table is Sealed => is(table, PgTable) && 'mac' in table && table !== schema.logPending && table !== schema.logHead && table !== schema.auditArchive);
 
 /** An entry's hash as the database works it out: RFC 9162's leaf hash of its body. */

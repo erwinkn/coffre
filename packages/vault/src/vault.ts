@@ -7,7 +7,7 @@ import type { ResolvedVaultConfig } from './config.ts';
 import { caller } from './caller.ts';
 import { change, weigh, type Operation, type Parts } from './change.ts';
 import { OPERATIONS } from './ops/index.ts';
-import { bound, presented, text } from './ops/input.ts';
+import { bound, HASH, presented, text } from './ops/input.ts';
 import { through } from './ops/via.ts';
 import { keyOf } from './rows.ts';
 import { memoryOf, peek, use, type Ask, type Serving } from './use.ts';
@@ -45,7 +45,7 @@ export type VaultOptions = { wake(hash: Buffer): void | Promise<void>; now?(): n
  * the vault's MAC, so it is one the contract names.
  */
 function asked(input: UseInput): Ask {
-  const { project, environment, mine, purpose, upstream, fresh = false } = input;
+  const { project, environment, mine, purpose, upstream, route, fresh = false } = input;
   // A copy: an array that crossed from another isolate may have holes, which no check of its items sees.
   const keys = input.keys === null ? null : Array.isArray(input.keys) ? [...input.keys] : undefined;
   const named = keys === null || (keys !== undefined && keys.length <= 1000 && keys.every(text));
@@ -53,9 +53,10 @@ function asked(input: UseInput): Ask {
   if (!text(project) || !text(environment) || typeof mine !== 'boolean' || !named || !PURPOSES.includes(purpose) || to === undefined || typeof fresh !== 'boolean') {
     throw new TypeError('a use names a place by its slugs, 1,000 keys at most, a purpose the contract has, and its upstream as { credential, host?, egress?: true }');
   }
+  if (route !== undefined && (purpose !== 'use' || !to || !text(route) || !HASH.test(route))) throw new TypeError('a stored route needs its upstream name and definition digest');
   // A call over a service binding names its service in place of a token; never both.
   const who = 'bound' in input ? { token: null, proof: null, ...bound(input) } : { ...presented(input), bound: null };
-  return { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, fresh };
+  return { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, fresh };
 }
 
 /** A host exactly as a URL's `hostname` spells it, 253 characters at most: no port, lower case, IPv6 bracketed, a name in punycode. */

@@ -23,6 +23,7 @@ export const SERVER_TABLES = [
   'log_tiles',
   'mcp_approvals',
   'oauth_clients',
+  'proxy_routes',
   'secret_versions',
   'spent_id_tokens',
 ];
