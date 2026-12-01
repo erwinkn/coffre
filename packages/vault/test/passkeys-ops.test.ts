@@ -21,6 +21,7 @@ const person = user('ada');
 const owner = user('bo');
 const key = randomBytes(32);
 const challenge = (purpose: string, age = 0) => drawChallenge(key, purpose, world.now() - age);
+const signinChallenge = (ceremony: 'enroll' | 'assert', subject: string, age = 0) => challenge(`signin:${ceremony}:github:github:${subject}`, age);
 const ready = (policy: PasskeyPolicy) => openVault(world.db, { ...world, memory: memoryOf(0), passkeys: policy }, world);
 const from = { ip: null, request: null };
 const session = (label = randomUUID() as string) => ({ token: tokenOf(label).toString('hex'), minutes: 1440, label });
@@ -65,16 +66,16 @@ for (const policy of ['off', 'optional', 'required'] as const) test(`two-step si
       assert.deepEqual(first, { refused: 'passkey_needed' });
       assert.equal(world.woken.length, before);
     } else unwrap(first);
-    const add = authenticator.registration(origin, challenge('signin:enroll:' + id));
+    const add = authenticator.registration(origin, signinChallenge('enroll', id));
     unwrap(await vault.change(signin(id, 'enroll' + id, { origin, add })));
     if (id === person) for (const label of ['cli', 'personal']) assert.equal('refused' in await vault.caller(shown(label)), false);
     assert.deepEqual(await vault.change(signin(id, 'retried', { origin, add })), { refused: 'replayed' });
-    const newAdd = authenticator.registration(origin, challenge('signin:enroll:' + id));
+    const newAdd = authenticator.registration(origin, signinChallenge('enroll', id));
     assert.deepEqual(await vault.change(signin(id, 'another', { origin, add: newAdd })), { refused: 'touch_required' });
     const next = await vault.change(signin(id, 'again' + id));
     if (policy !== 'off') assert.deepEqual(next, { refused: 'touch_required' });
     else unwrap(next);
-    const assertion = (age = 0) => authenticator.assertion(origin, challenge('signin:assert:' + id, age));
+    const assertion = (age = 0) => authenticator.assertion(origin, signinChallenge('assert', id, age));
     const touch = assertion();
     unwrap(await vault.change(signin(id, 'signed' + id, { origin, touch })));
     assert.deepEqual(await vault.change(signin(id, 'replay', { origin, touch })), { refused: 'replayed' });
@@ -85,6 +86,21 @@ for (const policy of ['off', 'optional', 'required'] as const) test(`two-step si
       assert.deepEqual(await vault.change(signin(id, 'invalid', invalid)), { refused: 'touch_failed' });
     }
   }
+});
+
+test('sign-in challenges belong to the OAuth account even when two accounts resolve to the same member', async () => {
+  const vault = ready('required');
+  const device = softwareAuthenticator();
+  const first = signin(person, 'first');
+  const other = { ...first.account, subject: 'second-account' };
+  const add = device.registration(origin, signinChallenge('enroll', first.account.subject));
+  assert.deepEqual(await vault.change({ ...first, account: other, passkey: { origin, add } }), { refused: 'touch_failed' });
+  unwrap(await vault.change({ ...first, passkey: { origin, add } }));
+  unwrap(await vault.change({ ...shown('first'), op: 'account.link', account: other }));
+  const touch = device.assertion(origin, signinChallenge('assert', first.account.subject));
+  const next = signin(person, 'next', { origin, touch });
+  assert.deepEqual(await vault.change({ ...next, account: other }), { refused: 'touch_failed' });
+  assert.equal(unwrap(await vault.change(next)).principal, person);
 });
 
 test('first enrollment confirms only this browser, and confirmation and extension keep its credential', async () => {
@@ -127,8 +143,8 @@ test('first enrollment confirms only this browser, and confirmation and extensio
 test('removal replaces the current browser and resets other browser sessions', async () => {
   const vault = ready('optional');
   const authenticator = softwareAuthenticator();
-  unwrap(await vault.change(signin(person, 'web', { origin, add: authenticator.registration(origin, challenge('signin:enroll:' + person)) })));
-  unwrap(await vault.change(signin(person, 'other', { origin, touch: authenticator.assertion(origin, challenge('signin:assert:' + person)) })));
+  unwrap(await vault.change(signin(person, 'web', { origin, add: authenticator.registration(origin, signinChallenge('enroll', person)) })));
+  unwrap(await vault.change(signin(person, 'other', { origin, touch: authenticator.assertion(origin, signinChallenge('assert', person)) })));
   const [row] = await world.db.select().from(passkeys);
   assert.deepEqual(await vault.change({ ...shown('web'), op: 'passkey.remove', member: person, passkey: null }), { refused: 'no_access' });
   assert.deepEqual(await vault.change({ ...shown('web'), op: 'passkey.remove', member: owner, passkey: null }), { refused: 'no_access' });
@@ -144,15 +160,15 @@ test('a fresh Owner resets another member and removal and readmission leave thei
   const vault = ready('optional');
   const bo = softwareAuthenticator();
   const ada = softwareAuthenticator();
-  unwrap(await vault.change(signin(owner, 'owner', { origin, add: bo.registration(origin, challenge('signin:enroll:' + owner)) })));
-  const enroll = () => ada.registration(origin, challenge('signin:enroll:' + person));
+  unwrap(await vault.change(signin(owner, 'owner', { origin, add: bo.registration(origin, signinChallenge('enroll', owner)) })));
+  const enroll = () => ada.registration(origin, signinChallenge('enroll', person));
   unwrap(await vault.change(signin(person, 'web', { origin, add: enroll() })));
   world.tick(1);
   const reset = { ...shown('owner'), op: 'passkey.remove' as const, member: person, passkey: null };
   unwrap(await vault.change(reset));
   assert.deepEqual(await vault.caller(shown('web')), { refused: 'unauthenticated' });
   assert.deepEqual(await vault.change(reset), { refused: 'no_passkeys' });
-  unwrap(await vault.change(signin(person, 'new', { origin, add: softwareAuthenticator().registration(origin, challenge('signin:enroll:' + person)) })));
+  unwrap(await vault.change(signin(person, 'new', { origin, add: softwareAuthenticator().registration(origin, signinChallenge('enroll', person)) })));
   unwrap(await vault.change({ ...shown('owner'), op: 'member.remove', principal: person }));
   unwrap(await vault.change({ ...shown('owner'), op: 'member.put', principal: person, role: 'member', scope: null }));
   unwrap(await vault.change(signin(person, 'readmitted')));
@@ -208,7 +224,7 @@ test('freshness follows authorization for the core list, with exceptions for rev
     assert.deepEqual(await weigh(optional, 'initial', input), { refused: 'add_passkey' }, input.op);
   }
   const key = softwareAuthenticator();
-  unwrap(await optional.change(signin(owner, 'fresh', { origin, add: key.registration(origin, challenge('signin:enroll:' + owner)) })));
+  unwrap(await optional.change(signin(owner, 'fresh', { origin, add: key.registration(origin, signinChallenge('enroll', owner)) })));
   for (const input of guarded) assert.ok('answer' in await weigh(optional, 'fresh', input), input.op);
   world.tick(1800001);
   for (const input of guarded) assert.deepEqual(await weigh(optional, 'fresh', input), { refused: 'fresh_check_required' }, input.op);

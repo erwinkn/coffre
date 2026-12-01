@@ -109,11 +109,10 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
     beside: priorRegistration(passkey && 'add' in passkey ? passkey.add : undefined),
     async check(seen: Seen<typeof read>) {
       if (!passkey) return null;
-      const member = seen.account[0]?.principal ?? named.find(id => seen.named.some(row => row.id === id) || vault.owners.includes(id.slice(5)));
-      if (!member) return null;
+      const accountId = `${provider}:${issuer}:${subject}`;
       return 'touch' in passkey
-        ? checkAssertion(passkey.origin, 'signin:assert:' + member, passkey.touch, seen.key[0])
-        : checkRegistration(passkey.origin, 'signin:enroll:' + member, passkey.add);
+        ? checkAssertion(passkey.origin, 'signin:assert:' + accountId, passkey.touch, seen.key[0])
+        : checkRegistration(passkey.origin, 'signin:enroll:' + accountId, passkey.add);
     },
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, proof: Checked, beside) {
       // Every other change is asked by a caller, whose rows the adoption sealed. This one is asked by nobody, and makes an
