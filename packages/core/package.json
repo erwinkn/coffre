@@ -57,6 +57,11 @@
       "types": "./dist/mcp.d.ts",
       "default": "./dist/mcp.js"
     },
+    "./passkeys": {
+      "coffre:source": "./src/passkeys.ts",
+      "types": "./dist/passkeys.d.ts",
+      "default": "./dist/passkeys.js"
+    },
     "./recipe": {
       "coffre:source": "./src/recipe.ts",
       "types": "./dist/recipe.d.ts",

@@ -30,7 +30,7 @@ export type VaultWorker = {
   status(name?: string): Promise<SignerStatus>;
   /** The object named, past its own calls: what its storage holds and when its alarm is set (`kept`), or its alarm fired (`ring`). */
   object(name: string, ask: 'kept' | 'ring'): Promise<unknown>;
-  post(path: string): Promise<{ error?: string }>;
+  post(path: string, body?: unknown): Promise<{ error?: string }>;
   get(path: string): Promise<unknown>;
   stop(): Promise<void>;
 };
@@ -77,7 +77,7 @@ export async function vaultWorker(database: string, keys: WorkerKeys, { signer =
     signin: (account, bearer) => call('/signin', 'POST', { account }, bearer),
     status: async (name) => (await call<SignerStatus>('/signer', 'POST', { name })).body,
     object: async (name, ask) => (await call('/signer', 'POST', { name, ask })).body,
-    post: async (path) => (await call<{ error?: string }>(path, 'POST', {})).body,
+    post: async (path, body = {}) => (await call<{ error?: string }>(path, 'POST', body)).body,
     get: async (path) => (await worker.fetch(path, { signal: AbortSignal.timeout(20_000) })).json(),
     async stop() {
       await worker.stop();
