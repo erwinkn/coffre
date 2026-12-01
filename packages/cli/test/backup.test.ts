@@ -571,7 +571,7 @@ function halfway(then: string): NodeJS.ProcessEnv {
   const real = spawnSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(
     join(bin, 'pg_restore'),
-    `#!/bin/sh\ncase " $* " in *" --list "*) exec "${real}" "$@";; esac\n"${real}" "$@" > "${bin}/sql" && head -c 40000 "${bin}/sql"\n${then}\n`,
+    `#!/bin/sh\ncase " $* " in *" --list "*|*" --version "*) exec "${real}" "$@";; esac\n"${real}" "$@" > "${bin}/sql" && head -c 40000 "${bin}/sql"\n${then}\n`,
     { mode: 0o755 },
   );
   return { ...process.env, PATH: `${bin}:${process.env.PATH}` };
@@ -640,7 +640,7 @@ async function gone(pid: number): Promise<boolean> {
 
 test('psql ended by a signal is named the cause, not pg_restore, whose pipe it closed', postgres, async () => {
   const target = await database();
-  const { env } = stubbed('psql', () => 'kill -TERM $$');
+  const { env } = stubbed('psql', () => `case " $* " in *" --version "*) exec "${real('psql')}" "$@";; esac\nkill -TERM $$`);
   const { code, stderr } = await coffre(['restore', dump], owner(target), { env });
   assert.equal(code, 1);
   assert.match(stderr, /✗ psql failed: ended by SIGTERM\nNothing was restored: the restore runs in one transaction/);
@@ -653,6 +653,33 @@ test('a pg_restore without support for restricted SQL leaves the database empty'
   const result = await coffre(['restore', dump], owner(target), { env });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /pg_restore lacks --restrict-key/);
+  assert.equal(await restoredTables(target), 0);
+});
+
+test('a psql or pg_restore without the fixes for CVE-2025-8714 and CVE-2026-18408 is refused before either reads the dump', postgres, async () => {
+  const target = await database();
+  for (const [tool, said] of [
+    ['psql', 'psql (PostgreSQL) 16.14'],
+    ['pg_restore', 'pg_restore (PostgreSQL) 17.10 (Debian 17.10-1)'],
+    ['psql', 'psql (PostgreSQL) 13.22'],
+  ] as const) {
+    const { bin, env } = stubbed(tool, (folder) => `case " $* " in *" --version "*) echo '${said}'; exit 0;; esac\ntouch "${folder}/ran"\nexec "${real(tool)}" "$@"`);
+    const { code, stderr } = await coffre(['restore', dump], owner(target), { env });
+    assert.equal(code, 1, said);
+    assert.match(stderr, new RegExp(`${tool} ${said.split(' ')[2]!.replace('.', '\\.')} runs commands a tampered dump would hold, on this machine \\(CVE-2025-8714, CVE-2026-18408\\), so nothing was restored: run PostgreSQL's client tools 14\\.24, 15\\.19, 16\\.15, 17\\.11, 18\\.6 or later`));
+    assert.equal(existsSync(join(bin, 'ran')), false, `${tool} ran`);
+  }
+  assert.equal(await restoredTables(target), 0);
+});
+
+test('a missing pg_restore after listing the archive reports the missing tool', postgres, async () => {
+  const target = await database();
+  const { bin } = stubbed('pg_restore', (folder) => `case "$1" in --version) echo 'pg_restore (PostgreSQL) 16.16';; --list) /bin/rm "${folder}/pg_restore";; esac`);
+  writeFileSync(join(bin, 'psql'), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'psql (PostgreSQL) 16.16'; else /bin/cat >/dev/null; fi\n", { mode: 0o755 });
+  const result = await coffre(['restore', dump], owner(target), { env: { ...process.env, PATH: bin } });
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stderr, /pg_restore is not on PATH/);
+  assert.doesNotMatch(result.stderr, /\n\s+at /);
   assert.equal(await restoredTables(target), 0);
 });
 

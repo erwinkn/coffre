@@ -368,6 +368,7 @@ const ok = (outcome: Outcome) => outcome.code === 0;
  * deployment migrates as.
  */
 async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void> {
+  await patchedTools();
   await noLargeObjects(dump);
   // Older pg_restore rejects this option before emitting SQL. Patched versions restrict
   // psql's client-side commands with a key the archive could not have predicted.
@@ -408,13 +409,7 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
     throw new BackupError(`${libpq.database} is not empty: it holds ${listed(more > 0 ? [...names, `${more} more`] : names, 'and')}. Restore into a new database: createdb, as the owner`);
   }
   if (!ok(written) && /(?:unrecognized|unknown|illegal) option.*restrict-key/i.test(written.stderr)) {
-    throw new BackupError("this pg_restore lacks --restrict-key. Install PostgreSQL client tools 13.22, 14.19, 15.14, 16.10, 17.6 or later. Nothing was restored");
-  }
-  if (/invalid command \\restrict/.test(failed)) {
-    throw new BackupError(
-      `${failed}\nThis psql is older than the pg_restore that wrote the SQL it runs: pg_restore 13.22, 14.19, 15.14, 16.10, 17.6 and later write \\restrict, which psql before them does not know. ` +
-        "Nothing was restored: run pg_restore and psql of one PostgreSQL release, the server's major version",
-    );
+    throw new BackupError(`this pg_restore lacks --restrict-key. Install PostgreSQL client tools ${PATCHED_LIST}. Nothing was restored`);
   }
   if (/unrecognized configuration parameter/.test(failed)) {
     throw new BackupError(`${failed}\nThis pg_restore is newer than the server, and writes a setting it lacks, so nothing was restored: restore with the pg_restore of the server's major version`);
@@ -433,6 +428,41 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
       '`coffre migrate` once against another, empty database on this server makes the group roles, and the logins are made as in docs/restore.md. ' +
       '`coffre verify backup` checks a dump with no role at all',
   );
+}
+
+/**
+ * The first release of each major whose pg_restore and psql keep a dump's
+ * SQL from running commands on this machine. pg_restore before 13.22,
+ * 14.19, 15.14, 16.10, 17.6 copies a dump's definitions as they are, so a
+ * tampered dump's `\! <command>` would run here, as this user, the vault's
+ * keys in reach (CVE-2025-8714); from them on, pg_restore writes
+ * `\restrict <key>` first, and psql refuses every backslash command after
+ * it, but a psql before these releases still runs one under it
+ * (CVE-2026-18408). 13 and earlier have no fix. Later majors have both.
+ */
+const PATCHED: Readonly<Record<number, number>> = { 14: 24, 15: 19, 16: 15, 17: 11, 18: 6 };
+const PATCHED_LIST = `${Object.entries(PATCHED)
+  .map(([major, minor]) => `${major}.${minor}`)
+  .join(', ')} or later`;
+
+/** Refuses a pg_restore or psql older than PATCHED, before either reads the dump. */
+async function patchedTools(): Promise<void> {
+  for (const tool of ['pg_restore', 'psql'] as const) {
+    const run = pgTool(tool, ['--version'], null, { stdout: 'pipe' });
+    let said = '';
+    run.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (said += chunk));
+    const outcome = await run.done;
+    if (!ok(outcome)) throw new BackupError(`${failure(tool, outcome)}\nNothing was restored: coffre could not tell its version`);
+    const version = /\(PostgreSQL\) (\d+)(?:\.(\d+))?/.exec(said);
+    if (version === null) throw new BackupError(`${tool} --version said ${JSON.stringify(said.trim())}, no PostgreSQL release, so nothing was restored`);
+    const [major, minor] = [Number(version[1]), Number(version[2] ?? 0)];
+    const least = PATCHED[major];
+    if (major > 18 || (least !== undefined && minor >= least)) continue;
+    throw new BackupError(
+      `${tool} ${major}.${minor} runs commands a tampered dump would hold, on this machine (CVE-2025-8714, CVE-2026-18408), so nothing was restored: ` +
+        `run PostgreSQL's client tools ${PATCHED_LIST}`,
+    );
+  }
 }
 
 /**
