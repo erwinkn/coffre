@@ -1,6 +1,7 @@
 import { publicOrigin, type Auth, type AuthConfig } from '@coffre/core/identity';
 import type { Vault } from '@coffre/core/vault';
 
+import { proxyRoutes, isCredentialProxy, type ProxyOptions } from './proxy.ts';
 import { checkPlugins, type CoffrePlugin } from './plugins.ts';
 
 /**
@@ -28,10 +29,12 @@ export type CoffreConfig = {
   rotateAfterDays?: number | null;
   /**
    * What the deployment adds, each answering paths of its own:
-   * `plugins: [credentialProxy({ … })]`. None if
+   * `plugins: [vaultKv()]`. None if
    * left out.
    */
   plugins?: readonly CoffrePlugin[];
+  /** Definitions served at /use and /compute. Empty by default. */
+  proxy?: ProxyOptions;
 };
 
 export type ResolvedConfig = {
@@ -54,12 +57,15 @@ export function resolveConfig(config: CoffreConfig): ResolvedConfig {
   if (rotateAfterDays !== null && !(Number.isSafeInteger(rotateAfterDays) && rotateAfterDays > 0)) {
     throw new Error(`rotateAfterDays must be a whole number of days, at least 1, or null for no flag; got ${String(rotateAfterDays)}`);
   }
+  const plugins = config.plugins ?? [];
+  const legacy = Array.isArray(plugins) && plugins.some(isCredentialProxy);
+  if (legacy && config.proxy !== undefined) throw new Error('configure proxy or plugins: [credentialProxy(…)], only one');
   return {
     publicUrl,
     auth: config.auth.resolve(publicUrl),
     auditChainKey,
     rotateAfterDays,
-    plugins: checkPlugins(config.plugins ?? []),
+    plugins: checkPlugins(legacy || !Array.isArray(plugins) ? plugins : [...plugins, proxyRoutes(config.proxy ?? {})]),
   };
 }
 

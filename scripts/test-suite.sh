@@ -25,3 +25,7 @@ files=()
 while IFS= read -r file; do files+=("$file"); done <<< "$list"
 
 node --conditions=coffre:source --import ./scripts/test-database-worker.mjs --test --test-concurrency=4 "$@" "${files[@]}"
+
+# The same proxy requests and assertions over an in-memory definition row source.
+node --conditions=coffre:source --conditions=coffre:proxy-rows --import ./scripts/test-database-worker.mjs --test --test-concurrency=4 "$@" \
+  packages/server/test/{proxy-use,proxy-workload,proxy-rules,proxy-credential-rules,proxy-upstreams,proxy-compute,proxy-tunnel,proxy-plan,credential-proxy-s3,credential-proxy-sign,credential-proxy-hmac,credential-proxy-aes}.test.ts

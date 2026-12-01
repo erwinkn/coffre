@@ -21,8 +21,9 @@ import { binding, credential, emptyDatabase, environment, grant, instance, princ
 import { sql } from 'drizzle-orm';
 
 import { processGates, type Gates } from '../src/gate.ts';
-import { basic, credentialProxy, header, hmac, jwt, postgres, prefix, privateKey, sigv4 } from '../src/plugins/credential-proxy.ts';
+import { basic, header, hmac, jwt, postgres, prefix, privateKey, sigv4 } from '../src/plugins/credential-proxy.ts';
 import { processLimits } from '../src/workloads/limits.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -39,7 +40,7 @@ const SUPA = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ role: 'anon', ref: 'a
 /** Every value a covered key holds that is no plain one: none of them may be opened by a plan, nor reach its answer. */
 const COVERED = { TWILIO_TOKEN: 'twilio-auth-token-0123', AWS_SECRET: 'aws-secret-0123456789', STRIPE_KEY: 'sk_live_0123456789', SIGNING_KEY: 'signing-key-0123456789', DATABASE_URL: 'postgres://db.internal/market', HOOK_SECRET: 'hook-secret-plain', CACHE_URL: 'redis://cache.internal' };
 
-const proxy = credentialProxy({
+const proxy = testProxy({
   credentials: {
     twilio: { upstream: 'https://api.twilio.example/2010-04-01', inject: basic('{TWILIO_SID}', '{TWILIO_TOKEN}') },
     s3: { upstream: 'https://s3.eu-west-3.example', inject: sigv4({ accessKeyId: '{AWS_KEY_ID}', secretAccessKey: '{AWS_SECRET}', region: 'eu-west-3', service: 's3' }) },

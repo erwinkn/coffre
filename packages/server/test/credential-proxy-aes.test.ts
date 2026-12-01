@@ -18,6 +18,7 @@ import { credential, emptyDatabase, environment, grant, instance, principal, pro
 import { sql } from 'drizzle-orm';
 
 import { aesGcm, credentialProxy, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -49,7 +50,7 @@ const options: CredentialProxyOptions = {
   verifiers: { yousign: hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex' }) },
 };
 
-const app = await openApp({ plugins: [credentialProxy(options)] });
+const app = await openApp({ plugins: [testProxy(options)] });
 const { world } = app;
 after(() => app.close());
 
@@ -388,11 +389,11 @@ test("each encrypt and decrypt is one use, the cipher named, and logged by the v
 
 test('the configuration refuses what is no AES-256-GCM with a key of known encoding', () => {
   const refused = (more: Partial<CredentialProxyOptions>, pattern: RegExp) => assert.throws(() => credentialProxy({ credentials: {}, ...more }), pattern);
-  refused({ ciphers: { x: { kind: 'aes-gcm', key: 'KEY' } as never } }, /reads its key's 32 bytes as hex, base64 or base64url: keyEncoding/);
-  refused({ ciphers: { x: aesGcm('KEY', { keyEncoding: 'utf8' as Encoding }) } }, /reads its key's 32 bytes as hex, base64 or base64url/);
-  for (const option of ['derive', 'iv', 'tagLength', 'mode']) refused({ ciphers: { x: { ...aesGcm('KEY', { keyEncoding: 'hex' }), [option]: 1 } as never } }, new RegExp(`AES-256-GCM alone; got ${option}`));
-  refused({ ciphers: { x: hmac('KEY', { encoding: 'hex' }) as never } }, /cipher x is aesGcm\(…\), the only kind there is/);
-  refused({ signers: { x: aesGcm('KEY', { keyEncoding: 'hex' }) as never } }, /signer x is privateKey\(…\) or hmac\(…\)/);
+  refused({ ciphers: { x: { kind: 'aes-gcm', key: 'KEY' } as never } }, /cipher\.keyEncoding.*hex.*base64url/);
+  refused({ ciphers: { x: aesGcm('KEY', { keyEncoding: 'utf8' as Encoding }) } }, /cipher\.keyEncoding.*hex.*base64url/);
+  for (const option of ['derive', 'iv', 'tagLength', 'mode']) refused({ ciphers: { x: { ...aesGcm('KEY', { keyEncoding: 'hex' }), [option]: 1 } as never } }, new RegExp(`cipher: .*Unrecognized key.*${option}`));
+  refused({ ciphers: { x: hmac('KEY', { encoding: 'hex' }) as never } }, /cipher\.kind.*aes-gcm/);
+  refused({ signers: { x: aesGcm('KEY', { keyEncoding: 'hex' }) as never } }, /signer\.kind/);
   refused({ ciphers: { x: aesGcm('not a key', { keyEncoding: 'hex' }) } }, /names the key that holds its key, BILLING_TOKEN_KEY/);
   refused({ ciphers: { X: aesGcm('KEY', { keyEncoding: 'hex' }) } }, /a cipher's name is lowercase/);
   refused({ signers: { x: privateKey('KEY') }, ciphers: { x: aesGcm('KEY', { keyEncoding: 'hex' }) } }, /x names a signer and a cipher/);

@@ -6,7 +6,7 @@
 import { createCoffre, github, githubApp, oidc, postgres, signin, type CoffreContext } from '@coffre/server/cloudflare';
 
 import type { GatesNamespace, RateLimiter, SocketsNamespace, Vault } from '@coffre/server/cloudflare';
-import { credentialProxy, postgres as tunnel } from '@coffre/server/plugins/credential-proxy';
+import { postgres as tunnel } from '@coffre/server/plugins/credential-proxy';
 import { vaultKv } from '@coffre/server/plugins/vault-kv';
 
 export type Env = {
@@ -96,7 +96,8 @@ export const coffre = createCoffre((env: Env) => {
     // The credential proxy's database tunnel at /use (routes/use.$.ts), its WebSockets in the SOCKETS Durable Object:
     // `coffre run market/dev -- psql "$DATABASE_URL"`. Local databases are plain TCP on loopback, which only
     // insecureUpstreams reaches.
-    plugins: [vaultKv(), credentialProxy({ credentials: {}, tunnels: { db: tunnel('DATABASE_URL') }, insecureUpstreams: true })],
+    plugins: [vaultKv()],
+    proxy: { tunnels: { db: tunnel('DATABASE_URL') }, insecureUpstreams: true },
     sockets: env.SOCKETS,
     gates: env.GATES,
   };

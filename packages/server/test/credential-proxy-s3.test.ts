@@ -23,8 +23,9 @@ import { rowsOf } from '@coffre/db/dialect';
 import { credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
-import { credentialProxy, sigv4 } from '../src/plugins/credential-proxy.ts';
+import { sigv4 } from '../src/plugins/credential-proxy.ts';
 import { presignV4, signV4 } from '../src/plugins/sigv4.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp } from './app-fixture.ts';
 
 const ADA = 'user:ada';
@@ -109,7 +110,7 @@ await new Promise<void>((resolve) => s3.listen(0, '127.0.0.1', resolve));
 const s3Url = `http://127.0.0.1:${(s3.address() as AddressInfo).port}`;
 
 const app = await openApp({
-  plugins: [credentialProxy({
+  plugins: [testProxy({
     credentials: {
       s3: { upstream: s3Url, inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: REGION, service: 's3' }) },
       // The same bucket with a session token: 0.14.7 swapped the deployment's config for it, which an app made once keeps.

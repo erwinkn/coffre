@@ -28,6 +28,7 @@ import { propertySettings } from '../../../scripts/property-settings.ts';
 import type { PluginContext, UseAsked } from '../src/plugins.ts';
 import { credentialProxy, form, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
 import { keyBytes } from '../src/plugins/hmac.ts';
+import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 const SECRETS = {
   YOUSIGN_WEBHOOK_SECRET: 'ys_whsec_0123456789abcdefABCDEF',
@@ -64,7 +65,7 @@ const options: CredentialProxyOptions = {
 
 const ADA = 'user:ada';
 
-const app = await openApp({ plugins: [credentialProxy(options)] });
+const app = await openApp({ plugins: [testProxy(options)] });
 const { world } = app;
 after(() => app.close());
 
@@ -371,7 +372,7 @@ test('a raw sign is refused before its body is read: the handle, the signer, its
 
 test("a project named as a form rule's credential: a raw sign at /use/<project>/<env> is refused before its body is read, and signs", async () => {
   // `/use/market/dev` is also the stable URL of a credential `market`, whose form rule would read a body for the handle.
-  const proxy = credentialProxy({
+  const proxy = testProxy({
     credentials: { market: { upstream: 'https://forms.example/v1', inject: form('secret', '{SUMSUB_SECRET_KEY}') } },
     signers: { 'sumsub-key': hmac('SUMSUB_SECRET_KEY', { encoding: 'hex', maxBytes: SUMSUB_BYTES }) },
   });
@@ -388,7 +389,7 @@ test("a project named as a form rule's credential: a raw sign at /use/<project>/
 
 test('a raw message whose body comes 60 s after its use is signed by nothing: 503 late, sent again it signs; cacheSeconds bounds nothing', async () => {
   // cacheSeconds is read and ignored on 0.16: the bound is the use's, 60 s (`RAW_LATE_MS`).
-  const proxy = credentialProxy({ credentials: {}, cacheSeconds: 1, signers: { 'sumsub-key': hmac('SUMSUB_SECRET_KEY', { encoding: 'hex', maxBytes: SUMSUB_BYTES }) } });
+  const proxy = testProxy({ credentials: {}, cacheSeconds: 1, signers: { 'sumsub-key': hmac('SUMSUB_SECRET_KEY', { encoding: 'hex', maxBytes: SUMSUB_BYTES }) } });
   const context = fake('SUMSUB_SECRET_KEY', SECRETS.SUMSUB_SECRET_KEY);
   const message = Buffer.alloc(128 * 1024, 's');
   const ask = (body: BodyInit) => proxy.routes!.fetch(new Request('https://coffre.example/use/market/dev?sign=sumsub-key', {
@@ -500,10 +501,10 @@ test('no byte of a secret leaves coffre: not in an answer, an entry of the log, 
 
 test('the configuration refuses what is no HMAC-SHA256 of these schemes', () => {
   const refused = (more: Partial<CredentialProxyOptions>, pattern: RegExp) => assert.throws(() => credentialProxy({ credentials: {}, ...more }), pattern);
-  refused({ verifiers: { x: privateKey('KEY') as never } }, /verifier x is hmac\(…\), the only kind there is/);
-  refused({ verifiers: { x: hmac('KEY', { encoding: 'hex32' as Encoding }) } }, /hex, base64 or base64url/);
-  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'SHA-512' } as never } }, /SHA-256 alone; got hash/);
-  refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', keyEncoding: 'utf8' as Encoding }) } }, /reads its key's value as hex, base64 or base64url/);
+  refused({ verifiers: { x: privateKey('KEY') as never } }, /verifier\.kind.*hmac/);
+  refused({ verifiers: { x: hmac('KEY', { encoding: 'hex32' as Encoding }) } }, /verifier\.encoding.*hex.*base64url/);
+  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'SHA-512' } as never } }, /verifier: .*Unrecognized key.*hash/);
+  refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', keyEncoding: 'utf8' as Encoding }) } }, /verifier\.keyEncoding.*hex.*base64url/);
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', prefix: 'sha 256=' }) } }, /prefix is up to 32 printable characters/);
   refused({ verifiers: { x: hmac('not a key', { encoding: 'hex' }) } }, /names the key that holds its secret/);
   refused({ verifiers: { X: hmac('KEY', { encoding: 'hex' }) } }, /a verifier's name is lowercase/);
@@ -562,7 +563,7 @@ test(`whatever the secret, message and scheme, coffre signs as Node's createHmac
   const message = Buffer.from(tc.draw(gs.binary({ maxSize: 300 })));
   const encoding = tc.draw(gs.sampledFrom(['hex', 'base64', 'base64url'] as const));
   const prefix = tc.draw(gs.sampledFrom(['', 'sha256=', 'v1:', 'v1=']));
-  const proxy = credentialProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding, ...(prefix === '' ? {} : { prefix }), ...(keyEncoding === undefined ? {} : { keyEncoding }) }) } });
+  const proxy = testProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding, ...(prefix === '' ? {} : { prefix }), ...(keyEncoding === undefined ? {} : { keyEncoding }) }) } });
   const ask = async (body: unknown) => (await (await proxy.routes!.fetch(new Request('https://coffre.example/use/market/dev', { method: 'POST', headers: { authorization: `Bearer coffre_use_${'h'.repeat(43)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), fake('SECRET', value))).json()) as Record<string, unknown>;
   const signed = await ask({ sign: { credential: 'mac', message: message.toString('base64url') } });
   assert.equal(signed.signature, `${prefix}${createHmac('sha256', secret).update(message).digest(encoding)}`);
@@ -588,7 +589,7 @@ test(`a raw message signs the same however its bytes are split as they come, its
   const message = Buffer.from(tc.draw(gs.binary({ maxSize: 3000 })));
   const cuts = [...new Set(tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: message.length }), { maxSize: 12 })))].sort((a, b) => a - b);
   const declare = tc.draw(gs.booleans());
-  const proxy = credentialProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding: 'hex', maxBytes: SUMSUB_BYTES }) } });
+  const proxy = testProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding: 'hex', maxBytes: SUMSUB_BYTES }) } });
   const parts = [0, ...cuts, message.length].slice(1).map((end, i, ends) => message.subarray(i === 0 ? 0 : ends[i - 1], end));
   const body = new ReadableStream<Uint8Array>({ pull: (out) => (parts.length > 0 ? out.enqueue(parts.shift()!) : out.close()) });
   const headers: Record<string, string> = { authorization: `Bearer coffre_use_${'h'.repeat(43)}`, 'content-type': 'application/octet-stream', 'content-length': String(message.length) };

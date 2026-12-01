@@ -32,6 +32,8 @@ freeze` is built (0.16), and `verify` (0.14.3,
 answers the workload exchange, `coffre --service … run` falls back to the
 bearer exchange [ci.md](ci.md) describes.
 
+Workloads use the built-in `/use` and `/compute` routes. Configure the credentials they can use in the deployment’s `proxy` option.
+
 ## The SDK: Node, Bun, Deno
 
 `@coffre/client/workload` has no dependencies and runs on Node 20 and later,

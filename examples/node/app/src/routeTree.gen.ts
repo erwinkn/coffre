@@ -23,6 +23,8 @@ import { Route as SoloLoginRouteImport } from './routes/_solo/login'
 import { Route as SoloUnregisteredRouteImport } from './routes/_solo/unregistered'
 import { Route as ApiSplatRouteImport } from './routes/api.$'
 import { Route as AuthSplatRouteImport } from './routes/auth.$'
+import { Route as ComputeSplatRouteImport } from './routes/compute.$'
+import { Route as UseSplatRouteImport } from './routes/use.$'
 import { Route as CoffreAccountIndexRouteImport } from './routes/_coffre/account.index'
 import { Route as CoffreAccountAppearanceRouteImport } from './routes/_coffre/account.appearance'
 import { Route as CoffreAccountAppsRouteImport } from './routes/_coffre/account.apps'
@@ -114,6 +116,16 @@ const ApiSplatRoute = ApiSplatRouteImport.update({
 const AuthSplatRoute = AuthSplatRouteImport.update({
   id: '/auth/$',
   path: '/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ComputeSplatRoute = ComputeSplatRouteImport.update({
+  id: '/compute/$',
+  path: '/compute/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UseSplatRoute = UseSplatRouteImport.update({
+  id: '/use/$',
+  path: '/use/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CoffreAccountIndexRoute = CoffreAccountIndexRouteImport.update({
@@ -260,6 +272,8 @@ export interface FileRoutesByFullPath {
   '/unregistered': typeof SoloUnregisteredRoute
   '/api/$': typeof ApiSplatRoute
   '/auth/$': typeof AuthSplatRoute
+  '/compute/$': typeof ComputeSplatRoute
+  '/use/$': typeof UseSplatRoute
   '/account/appearance': typeof CoffreAccountAppearanceRoute
   '/account/apps': typeof CoffreAccountAppsRoute
   '/account/sessions': typeof CoffreAccountSessionsRoute
@@ -297,6 +311,8 @@ export interface FileRoutesByTo {
   '/unregistered': typeof SoloUnregisteredRoute
   '/api/$': typeof ApiSplatRoute
   '/auth/$': typeof AuthSplatRoute
+  '/compute/$': typeof ComputeSplatRoute
+  '/use/$': typeof UseSplatRoute
   '/account/appearance': typeof CoffreAccountAppearanceRoute
   '/account/apps': typeof CoffreAccountAppsRoute
   '/account/sessions': typeof CoffreAccountSessionsRoute
@@ -334,6 +350,8 @@ export interface FileRoutesById {
   '/_solo/unregistered': typeof SoloUnregisteredRoute
   '/api/$': typeof ApiSplatRoute
   '/auth/$': typeof AuthSplatRoute
+  '/compute/$': typeof ComputeSplatRoute
+  '/use/$': typeof UseSplatRoute
   '/_coffre/': typeof CoffreIndexRoute
   '/_coffre/account/appearance': typeof CoffreAccountAppearanceRoute
   '/_coffre/account/apps': typeof CoffreAccountAppsRoute
@@ -375,6 +393,8 @@ export interface FileRouteTypes {
     | '/unregistered'
     | '/api/$'
     | '/auth/$'
+    | '/compute/$'
+    | '/use/$'
     | '/account/appearance'
     | '/account/apps'
     | '/account/sessions'
@@ -412,6 +432,8 @@ export interface FileRouteTypes {
     | '/unregistered'
     | '/api/$'
     | '/auth/$'
+    | '/compute/$'
+    | '/use/$'
     | '/account/appearance'
     | '/account/apps'
     | '/account/sessions'
@@ -448,6 +470,8 @@ export interface FileRouteTypes {
     | '/_solo/unregistered'
     | '/api/$'
     | '/auth/$'
+    | '/compute/$'
+    | '/use/$'
     | '/_coffre/'
     | '/_coffre/account/appearance'
     | '/_coffre/account/apps'
@@ -484,6 +508,8 @@ export interface RootRouteChildren {
   DotwellKnownSplatRoute: typeof DotwellKnownSplatRoute
   ApiSplatRoute: typeof ApiSplatRoute
   AuthSplatRoute: typeof AuthSplatRoute
+  ComputeSplatRoute: typeof ComputeSplatRoute
+  UseSplatRoute: typeof UseSplatRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -584,6 +610,20 @@ declare module '@tanstack/react-router' {
       path: '/auth/$'
       fullPath: '/auth/$'
       preLoaderRoute: typeof AuthSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/compute/$': {
+      id: '/compute/$'
+      path: '/compute/$'
+      fullPath: '/compute/$'
+      preLoaderRoute: typeof ComputeSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/use/$': {
+      id: '/use/$'
+      path: '/use/$'
+      fullPath: '/use/$'
+      preLoaderRoute: typeof UseSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_coffre/account/': {
@@ -891,6 +931,8 @@ const rootRouteChildren: RootRouteChildren = {
   DotwellKnownSplatRoute: DotwellKnownSplatRoute,
   ApiSplatRoute: ApiSplatRoute,
   AuthSplatRoute: AuthSplatRoute,
+  ComputeSplatRoute: ComputeSplatRoute,
+  UseSplatRoute: UseSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
