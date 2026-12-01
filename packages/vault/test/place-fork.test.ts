@@ -281,7 +281,7 @@ test('a reference whose source is archived, or holds no value, reads nothing, an
 
 test('a fork holds each row it uses to what it is used for, not only to the conditions it was read by', async () => {
   // A key of billing's, sealed and said to be in prod, put before prod's own: it is no key of prod's, and copies nothing.
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const operation = OPERATIONS['environment.create'](forking('ada-cli', 'qa', 'prod'), deciding) as Operation<Parts, { forked?: { keys: number } }>;
   const [prod] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE project_id = ${market.id} AND slug = 'prod'`);
   const [billing] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM projects WHERE slug = 'billing'`);
@@ -292,7 +292,7 @@ test('a fork holds each row it uses to what it is used for, not only to the cond
 });
 
 test('a fork decided on values written over before its write starts again, and copies what is there then', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = await prepare(world, OPERATIONS['environment.create'](forking('ada-cli', 'qa', 'prod'), deciding));
   assert.ok(!('refused' in prepared));
   await rewrite(world, { id: ids.DATABASE_URL! }, 'postgres://moved');
@@ -354,7 +354,7 @@ test('a fork weighs only the values it copies: not a parent\'s a key overrides, 
   assert.equal(answered(await vault.change(forking('ada-cli', 'copy', 'light'))).forked!.keys, count);
   // A fork by references copies only what its forker cannot refer to: Ada refers to all of them, and so reads none, heavy or not.
   const referring = forking('ada-cli', 'refs', 'heavy', true);
-  const operation = OPERATIONS['environment.create'](referring, { workloads: world.workloads, owners: world.owners }) as Operation<Parts, unknown>;
+  const operation = OPERATIONS['environment.create'](referring, world) as Operation<Parts, unknown>;
   assert.equal((await readParts(world, operation.read, operation.beside)).seen.version!.length, 0);
 });
 
@@ -365,7 +365,7 @@ test('a fork by references weighs what it would copy before it reads any: past t
   const keys = Array.from({ length: Math.floor(MOST_COPIED / size) }, (_, n) => value(world, secret(heavy, `KEY_${String(n).padStart(4, '0')}`), String(n % 10).repeat(size), { sensitive: true }));
   await write(world, ...rows('environments', heavy), ...rows('secrets', ...keys));
   const fork = forking('eve-cli', 'over', 'heavy', true);
-  const operation = OPERATIONS['environment.create'](fork, { workloads: world.workloads, owners: world.owners }) as Operation<Parts, unknown>;
+  const operation = OPERATIONS['environment.create'](fork, world) as Operation<Parts, unknown>;
   assert.equal((await readParts(world, operation.read, operation.beside)).seen.version!.length, 0);
   assert.deepEqual(await vault.weigh(fork), { refused: 'too_much_to_copy' });
   const before = await counts();

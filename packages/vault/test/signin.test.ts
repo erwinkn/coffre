@@ -222,7 +222,7 @@ test('nobody signs in to a database the vault has not adopted: not an Owner its 
 });
 
 test('two sign-ins of one new account side by side bind it once: the second starts over, and finds it bound', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const [first, second] = await Promise.all(['ada-web', 'ada-web-2'].map((label) => prepare(world, OPERATIONS.signin(signin(github('gh-ada', 'ada@acme.example'), label), deciding))));
   assert.ok(!('refused' in first!) && !('refused' in second!));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
@@ -232,7 +232,7 @@ test('two sign-ins of one new account side by side bind it once: the second star
 });
 
 test('a sign-in decided before a removal, or before another account was bound, is not written: it starts over, and is refused', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const prepared = async (account: Account, label: string) => {
     const made = await prepare(world, OPERATIONS.signin(signin(account, label), deciding));
     assert.ok(!('refused' in made));

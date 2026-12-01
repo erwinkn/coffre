@@ -157,7 +157,7 @@ test('a proof is spent once: the same token again, for another credential, is re
 
 test('two exchanges of one token at once: the first write spends it, and the second is refused replayed', async () => {
   const token = idToken();
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const [first, second] = await Promise.all([prepare(world, OPERATIONS['token.exchange'](exchange(token, 'run-1'), deciding)), prepare(world, OPERATIONS['token.exchange'](exchange(token, 'run-2'), deciding))]);
   assert.ok(!('refused' in first) && !('refused' in second));
   assert.deepEqual([await written(world, first), await written(world, second)], ['made', 'spent']);
@@ -166,7 +166,7 @@ test('two exchanges of one token at once: the first write spends it, and the sec
 });
 
 test('a binding revoked, or the service removed, between the read and the write: the write is not made, and the exchange read again finds no binding', async () => {
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const token = idToken();
   const ready = await prepare(world, OPERATIONS['token.exchange'](exchange(token, 'run-1'), deciding));
   assert.ok(!('refused' in ready));
@@ -322,7 +322,7 @@ test('keys a binding carries: the vault verifies the signature itself, under the
 });
 
 test('what the contract takes is checked before anything is read: a fault, never a refusal', () => {
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const ok = exchange(idToken(), 'x');
   const wrong: Partial<Record<keyof Asked<'token.exchange'>, unknown>>[] = [
     { service: 7 }, { service: 'x'.repeat(257) }, { service: 'token:\ud800' },
@@ -530,7 +530,7 @@ test('more bindings of a proof\'s profiles on an issuer than a service may hold:
 
 test('two sign-ins with one token at once: the first spends it, and the second is refused; a binding revoked meanwhile makes none', async () => {
   const { pods } = await workloadWorld();
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const token = podToken();
   const [first, second] = await Promise.all(['c-1', 'c-2'].map((label) => prepare(world, OPERATIONS['workload.signin'](signin(oidc(token), label), deciding))));
   assert.ok(!('refused' in first!) && !('refused' in second!));
@@ -557,7 +557,7 @@ test("keys a binding carries: a session's token is verified by the vault, under 
 });
 
 test('what a sign-in takes is checked before anything is read: a fault, never a refusal', () => {
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const ok = signin(oidc(podToken()), 'x');
   const wrong: Partial<Record<keyof Asked<'workload.signin'>, unknown>>[] = [
     { service: 7 }, { proof: null }, { proof: {} }, { proof: { oidc: { token: 'x', under: KUBE_FETCHED }, aws: AWS_ANSWER } }, { proof: { enrollment: 'code' } },
@@ -616,7 +616,7 @@ test('a renewal holds until five seconds before its session ends: a write that s
   const made = await vault.change(signin({ aws: AWS_ANSWER }, 'l-1'));
   assert.ok(!('refused' in made));
   const expiresAt = new Date(made.answer.expiresAt).getTime();
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   const untouched = await sessions();
   let logged = (await entries()).length;
   // Decided with the margin and 40 ms left, written 80 ms later by the database's clock: nothing is written, no entry.
@@ -654,7 +654,7 @@ test('only a workload\'s own session renews: not a narrowed one, nor any other c
     { ...sessionRow('n-3', aws), kind: 'service', jkt: null, notAfter: null, createdBy: DEPLOY }));
   assert.equal(await outcome(renew('n-2')), 'narrowed');
   assert.equal(await outcome(renew('n-3', null)), 'unauthenticated');
-  const deciding = { workloads: world.workloads, owners: [] };
+  const deciding = world;
   world.tick(10 * 60_000);
   const ready = await prepare(world, OPERATIONS['workload.renew'](renew('n-1'), deciding));
   assert.ok(!('refused' in ready));

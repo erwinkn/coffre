@@ -1,3 +1,4 @@
+import { passkeyOperations } from './passkeys.ts';
 import type { Answers, Asked, Change } from '@coffre/core/vault';
 
 import type { Operation, Parts } from '../change.ts';
@@ -20,4 +21,4 @@ import { workloadOperations } from './workloads.ts';
 export type Operations<C extends Change> = { [K in C['op']]: (input: Asked<K>, vault: Deciding) => Operation<Parts, Answers[K], unknown> };
 
 /** Every change the vault makes: each area's are in a file of its own. */
-export const OPERATIONS: Operations<Change> = { 'proxy.save': proxySave, ...secretOperations, ...placeOperations, ...accessOperations, ...signinOperations, ...workloadOperations, ...bindingOperations, ...freezeOperations, ...mcpOperations };
+export const OPERATIONS: Operations<Change> = { ...passkeyOperations, 'proxy.save': proxySave, ...secretOperations, ...placeOperations, ...accessOperations, ...signinOperations, ...workloadOperations, ...bindingOperations, ...freezeOperations, ...mcpOperations };

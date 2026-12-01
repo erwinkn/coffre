@@ -1,3 +1,4 @@
+import type { PasskeyPolicy } from '@coffre/core/passkeys';
 import { proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Permission, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
@@ -87,6 +88,7 @@ export type Answer = {
 export type Serving = Running & {
   /** The bulk cap: how many distinct keys one principal is given within the window. */
   cap: { count: number; windowMs: number };
+  passkeys: PasskeyPolicy;
   workloads: Workloads;
   memory: Memory;
 };
@@ -307,10 +309,10 @@ const NO_ACCESS: Refusal = { refused: 'no_access' };
  * Refused as a whole for who asks or where; key by key past that, so that
  * a `coffre run` is told which keys it is not given, and why.
  */
-function decide(found: Read, ask: Ask, workloads: Workloads, at: number): Decided | Refusal {
+function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Refusal {
   const { seen } = found;
   const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
-  const caller = ask.bound === null ? callerOf(rows, ask, workloads, at) : boundCallerOf(rows, ask.bound, workloads, at);
+  const caller = ask.bound === null ? callerOf(rows, ask, vault, at) : boundCallerOf(rows, ask.bound, vault.workloads, at);
   if (caller === null) return { refused: 'unauthenticated' };
   // A call over a service binding is stopped as a session is, and uses values, never handed one, nor in a personal config: a service has none.
   if ('refused' in caller) return caller;
@@ -420,7 +422,7 @@ function decide(found: Read, ask: Ask, workloads: Workloads, at: number): Decide
 export async function answer(vault: Serving, ask: Ask, found: Read, down = false): Promise<Answer | Refusal> {
   const at = vault.now();
   const { memory } = vault;
-  const decided = decide(found, ask, vault.workloads, at);
+  const decided = decide(found, ask, vault, at);
   if ('refused' in decided) {
     refused(memory, ask, at);
     return decided;
@@ -543,7 +545,7 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
   if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
   const found = (ask.fresh === true ? undefined : recall(vault, ask)) ?? (await read(vault, ask));
   const at = vault.now();
-  const decided = decide(found, ask, vault.workloads, at);
+  const decided = decide(found, ask, vault, at);
   if ('refused' in decided) {
     refused(vault.memory, ask, at);
     return decided;

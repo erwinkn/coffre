@@ -259,13 +259,13 @@ test('a change of grants shaped otherwise than the contract says is a fault, bef
   for (const places of bad) {
     // Each place whole but for what it is wrong in.
     const whole = (places as object[]).map((place) => ({ environment: null, expiresAt: null, ...place }));
-    assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: whole as never }, { workloads: world.workloads, owners: world.owners }), TypeError, JSON.stringify(places).slice(0, 80));
+    assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: whole as never }, world), TypeError, JSON.stringify(places).slice(0, 80));
   }
-  assert.throws(() => OPERATIONS['access.grant'](change('fay-cli', 'user:Eve@acme.example', [{ project: 'market', role: 'viewer' }]), { workloads: world.workloads, owners: world.owners }), TypeError);
-  assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: 'market' as never }, { workloads: world.workloads, owners: world.owners }), TypeError);
-  assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: [{ project: 'market', role: 'viewer' }] as never }, { workloads: world.workloads, owners: world.owners }), TypeError, 'a place says its environment, or null');
+  assert.throws(() => OPERATIONS['access.grant'](change('fay-cli', 'user:Eve@acme.example', [{ project: 'market', role: 'viewer' }]), world), TypeError);
+  assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: 'market' as never }, world), TypeError);
+  assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: [{ project: 'market', role: 'viewer' }] as never }, world), TypeError, 'a place says its environment, or null');
   // The same places, well formed, are not.
-  assert.doesNotThrow(() => OPERATIONS['access.grant'](change('fay-cli', eve, Array.from({ length: 1000 }, (_, i) => ({ project: `p${i}`, environment: 'dev', role: 'viewer', expiresAt: '2028-02-29T00:00:00Z' }))), { workloads: world.workloads, owners: world.owners }));
+  assert.doesNotThrow(() => OPERATIONS['access.grant'](change('fay-cli', eve, Array.from({ length: 1000 }, (_, i) => ({ project: `p${i}`, environment: 'dev', role: 'viewer', expiresAt: '2028-02-29T00:00:00Z' }))), world));
   assert.equal(world.woken.length, 0);
 });
 
@@ -292,7 +292,7 @@ test('a refused change of grants is logged once, with why and what it was about'
 });
 
 test('a grant beside the member\'s removal: the one that commits second starts over, and finds them removed', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const granting = OPERATIONS['access.grant'](change('fay-cli', bo, [{ project: 'market', environment: 'prod', role: 'viewer' }]), deciding);
   const removing = OPERATIONS['member.remove']({ ...shown('ada-cli'), op: 'member.remove', principal: bo }, deciding);
   const [grant, removal] = await Promise.all([prepare(world, granting), prepare(world, removing)]);

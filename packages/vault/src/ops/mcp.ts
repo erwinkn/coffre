@@ -89,7 +89,7 @@ const storedClient = (client: Pick<McpClient, 'id' | 'host' | 'registration' | '
 /** A credential's row, all its columns, with what an MCP one says. */
 function mcpRow(fields: Pick<Fresh<typeof credentials>, 'id' | 'tokenHash' | 'codeHash' | 'generation' | 'principal' | 'label' | 'createdAt' | 'createdBy' | 'expiresAt' | 'ancestors' | 'client' | 'challenge'>): Fresh<typeof credentials> {
   return {
-    kind: 'mcp', tokenHint: null, previousTokenHash: null, identityId: null, scope: null, places: null, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
+    kind: 'mcp', tokenHint: null, confirmedAt: null, previousTokenHash: null, identityId: null, scope: null, places: null, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
     jkt: null, notAfter: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, ...fields,
   };
 }
@@ -126,7 +126,7 @@ function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault
   };
   return {
     read,
-    denied: refusedTo('mcp.connect', shown, vault.workloads),
+    denied: refusedTo('mcp.connect', shown, vault),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -451,7 +451,7 @@ function mcpAsk(input: Presented & McpAsk, vault: Deciding): Operation<Parts, An
   return {
     read,
     decide(seen: Seen<typeof read>, at: number) {
-      const caller = mcpCallerFrom(seen, shown, vault.workloads, at);
+      const caller = mcpCallerFrom(seen, shown, vault, at);
       if (caller === null) return { refused: 'unauthenticated' };
       const connection = caller.mcp.connection.id;
       const open = seen.open.filter((row) => row.connectionId === connection && row.status === 'pending' && row.expiresAt.getTime() > at);
@@ -493,7 +493,7 @@ function mcpDecide(input: Presented & McpDecide, vault: Deciding): Operation<Par
   };
   return {
     read,
-    denied: refusedTo(action, shown, vault.workloads, { objects: () => [`mcp_approval:${approval}`] }),
+    denied: refusedTo(action, shown, vault, { objects: () => [`mcp_approval:${approval}`] }),
     decide(seen: Seen<typeof read>, at: number) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;

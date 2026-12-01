@@ -1,3 +1,4 @@
+import { withFreshness } from './ops/fresh.ts';
 import { keyCheckOf } from '@coffre/core/kek';
 import { PURPOSES, type About, type Answers, type Asked, type Change, type McpUnasked, type Presented, type Unasked, type Upstream, type UseInput, type Vault, type WorkloadsUnasked } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
@@ -22,12 +23,12 @@ import { memoryOf, peek, use, type Ask, type Serving } from './use.ts';
  * vault's short memory. Settled values only, never work under way, which on
  * Workers would belong to the call that started it.
  */
-export type PreparedVault = Pick<Serving, 'keys' | 'keks' | 'cap' | 'workloads' | 'memory' | 'refused'> & Pick<Deciding, 'owners'> & { about: About };
+export type PreparedVault = Pick<Serving, 'keys' | 'keks' | 'cap' | 'workloads' | 'passkeys' | 'memory' | 'refused'> & Pick<Deciding, 'owners'> & { about: About };
 
 export function prepareVault(config: ResolvedVaultConfig): PreparedVault {
   const [kek, ...previous] = config.keks.all.map(({ provider, keyId }) => ({ provider, id: keyId }));
   const about = { kek, previous, checks: config.signingKeys.map(keyCheckOf) };
-  return { keys: config.signingKeys.map(keyOf), keks: config.keks, cap: config.bulkLimit, workloads: config.workloads, memory: memoryOf(config.memorySeconds, config.outageSeconds), refused: new Map(), owners: config.owners, about };
+  return { keys: config.signingKeys.map(keyOf), keks: config.keks, passkeys: config.passkeys, cap: config.bulkLimit, workloads: config.workloads, memory: memoryOf(config.memorySeconds, config.outageSeconds), refused: new Map(), owners: config.owners, about };
 }
 
 /** `about`, from the configuration alone: a copy each call, so no caller changes what the next is told. */
@@ -86,7 +87,7 @@ const UNASKED: Record<Unasked | WorkloadsUnasked | McpUnasked, true> = { signin:
  * input: what it takes of workloads, and the people it names Owners
  * (`owners`), by email, whom no change demotes or removes while named.
  */
-export type Deciding = Pick<Serving, 'workloads'> & { owners: readonly string[] };
+export type Deciding = Pick<Serving, 'workloads' | 'passkeys'> & { owners: readonly string[] };
 
 export function openVault(db: Database, prepared: PreparedVault, { wake, now = Date.now }: VaultOptions): Vault {
   // A wake-up that throws, or whose promise rejects, fails nothing: the write it tells of has committed, and its answer is owed.
@@ -103,11 +104,11 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
     if (!Object.hasOwn(OPERATIONS, input.op)) throw new TypeError('a change names an operation the contract has');
     // The registry holds each operation under its own name: what it answers is that name's.
     const made = OPERATIONS[input.op] as unknown as (input: Asked<O>, vault: Deciding) => Operation<Parts, Answers[O], unknown>;
-    const operation = made(input, { workloads: serving.workloads, owners: prepared.owners });
+    const operation = made(input, prepared);
     // A change a person approved for an MCP connection: the same operation, the connection read and named beside it.
-    if (!('via' in input) || input.via === undefined) return operation;
+    if (!('via' in input) || input.via === undefined) return withFreshness(input, operation, prepared.passkeys);
     if (Object.hasOwn(UNASKED, input.op)) throw new TypeError('a change nobody asks is made for no connection');
-    return through(operation, input.via, presented(input as unknown as Presented).token);
+    return withFreshness(input, through(operation, input.via, presented(input as unknown as Presented).token), prepared.passkeys);
   };
   return {
     async use(input) {

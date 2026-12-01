@@ -13,6 +13,7 @@ import { memoryStore, openTestVault, type TestVault } from './database.ts';
 
 export { APP_URL, emptyDatabase, slowPostgres, VAULT_URL, type TestVault } from './database.ts';
 export * from './world.ts';
+export { openLocalVault };
 export { softwareAuthenticator } from './passkeys-software.ts';
 
 /**

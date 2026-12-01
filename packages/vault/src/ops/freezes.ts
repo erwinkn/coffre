@@ -70,7 +70,7 @@ function freezing(frozen: boolean) {
     ];
     return {
       read,
-      denied: refusedTo(action, shown, vault.workloads, { objects }),
+      denied: refusedTo(action, shown, vault, { objects }),
       decide(seen: Read, at: number, unsealed: Unsealed<typeof read>) {
         const caller = managing(seen, shown, vault, at);
         if ('refused' in caller) return caller;

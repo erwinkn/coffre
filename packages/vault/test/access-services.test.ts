@@ -275,7 +275,7 @@ test('a row of what these weigh, written behind the vault, refuses them, tampere
 });
 
 test('a grant beside another that takes the service account out of their hands: the one that commits second starts over, and is refused', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   const mine = OPERATIONS['access.grant'](granting('dv-cli', ci, [onDev('viewer')]), deciding);
   const widening = OPERATIONS['access.grant'](granting('fay-cli', ci, [{ project: 'market', environment: 'prod', role: 'viewer' }]), deciding);
   const [first, second] = await Promise.all([prepare(world, mine), prepare(world, widening)]);

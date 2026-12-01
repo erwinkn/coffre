@@ -84,7 +84,7 @@ function projectCreate(input: Presented & ProjectCreate, vault: Deciding): Opera
   return {
     read,
     // The project a refusal was about is the one there under that slug, if any.
-    denied: refusedTo('project.create', shown, vault.workloads, { where: { project: slug }, objects: (seen: Seen<typeof read>) => seen.taken.filter((row) => row.slug === slug && live(row)).map((row) => `project:${row.id}`) }),
+    denied: refusedTo('project.create', shown, vault, { where: { project: slug }, objects: (seen: Seen<typeof read>) => seen.taken.filter((row) => row.slug === slug && live(row)).map((row) => `project:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -176,7 +176,7 @@ function environmentCreate(input: Presented & EnvironmentCreate, vault: Deciding
     read,
     ...(copy === undefined ? {} : { beside: { weighed: weighing.weighed } }),
     // A personal config is named by the environment it is of, the page its maker was on; anything else by its own slug, and its parent's if it has one.
-    denied: refusedTo('environment.create', shown, vault.workloads, {
+    denied: refusedTo('environment.create', shown, vault, {
       where: { project: projectSlug, environment: named, ...(mine || parentSlug === null ? {} : { parent: parentSlug }), ...(copy === undefined ? {} : { from: copy.from }) },
       objects: (seen: Seen<typeof read>) => {
         const { place, parent, there } = placed(seen);
@@ -448,7 +448,7 @@ function editing<E extends Parts, A>(
   };
   return {
     read,
-    denied: refusedTo(action, shown, vault.workloads, {
+    denied: refusedTo(action, shown, vault, {
       where: { project: projectSlug, ...(environmentSlug === undefined ? {} : { environment: environmentSlug }), ...how.where },
       objects: (seen: Seen<EditRead>) => {
         const { place, there } = placed(seen);
@@ -598,7 +598,7 @@ function folderRefile(input: Presented & FolderRefile, vault: Deciding): Operati
   return {
     read,
     // A folder's name is no slug, which is all a refusal logs of what was asked: the projects filed there name it.
-    denied: refusedTo('folder.refile', shown, vault.workloads, { objects: (seen: Seen<typeof read>) => there(seen).map((row) => `project:${row.id}`) }),
+    denied: refusedTo('folder.refile', shown, vault, { objects: (seen: Seen<typeof read>) => there(seen).map((row) => `project:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -825,7 +825,7 @@ function placeDelete(input: Presented & PlaceDelete, vault: Deciding): Operation
   return {
     read,
     beside,
-    denied: refusedTo(action, shown, vault.workloads, {
+    denied: refusedTo(action, shown, vault, {
       where: { project: projectSlug, ...(named === null ? {} : { environment: named }) },
       objects: (seen: Seen<typeof read>) => {
         const { place, there } = placed(seen);

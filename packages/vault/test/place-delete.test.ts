@@ -311,7 +311,7 @@ test('a personal config is deleted by its owner, or by whoever manages the envir
 });
 
 const ready = async (input: Presented & PlaceDelete) => {
-  const prepared = await prepare(world, OPERATIONS[input.op](input as never, { workloads: world.workloads, owners: world.owners }));
+  const prepared = await prepare(world, OPERATIONS[input.op](input as never, world));
   assert.ok(!('refused' in prepared));
   return prepared as Prepared<PlaceDeleted>;
 };

@@ -34,7 +34,7 @@ export function secret(of: { id: string; projectId: string }, key: string, more:
 }
 
 export function principal(id: string, more: Partial<Fresh<typeof principals>> = {}): Fresh<typeof principals> {
-  return { id, status: 'active', role: 'member', scope: null, generation: 0, createdAt: at, createdBy: root, statusChangedAt: at, statusChangedBy: root, frozenAt: null, ...more };
+  return { id, passkeys: null, passkeysResetAt: null, status: 'active', role: 'member', scope: null, generation: 0, createdAt: at, createdBy: root, statusChangedAt: at, statusChangedBy: root, frozenAt: null, ...more };
 }
 
 export function grant(to: string, role: string, on: { project?: { id: string }; environment?: { id: string } }, more: Partial<Fresh<typeof grants>> = {}): Fresh<typeof grants> {
@@ -48,7 +48,7 @@ export function role(instance: boolean, id: string, permissions: string[], guard
 /** A credential whose token is `tokenOf(label)`: a CLI session unless told. */
 export function credential(label: string, of: string, more: Partial<Fresh<typeof credentials>> = {}): Fresh<typeof credentials> {
   return {
-    id: randomUUID(), kind: of.startsWith('token:') ? 'service' : 'cli', tokenHash: tokenOf(label), tokenHint: null, previousTokenHash: null, codeHash: null, generation: 0, principal: of, identityId: null,
+    id: randomUUID(), kind: of.startsWith('token:') ? 'service' : 'cli', tokenHash: tokenOf(label), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: 0, principal: of, identityId: null,
     scope: null, places: null, label, createdAt: at, createdBy: of, expiresAt: new Date(Date.UTC(2027, 0, 1)), lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
     jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null, ...more,
   };

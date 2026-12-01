@@ -759,6 +759,7 @@ async function awaitingAdoption(client: PostgresClient, tables: Facts['tables'])
   if (adopted.length > 0) {
     throw new Failure(`no entry signed or waiting, and ${listed(adopted, 'and')}, which the vault writes as it adopts the database: it was adopted, and its log is gone. A vault deployed on it would adopt it again, and fail`);
   }
+  if ((tables['public.passkeys']?.rows ?? 0) > 0) throw new Failure('a database awaiting adoption already contains passkeys');
   if ((tables['public.proxy_routes']?.rows ?? 0) > 0) throw new Failure('a database awaiting adoption already contains proxy routes');
   return { detail: 'none yet: the vault has signed no entry, and adopts the database once deployed on it', value: 'none' };
 }

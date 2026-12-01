@@ -86,7 +86,7 @@ const asked = (more: Partial<NewBinding> = {}): NewBinding => ({ profile: 'custo
 const bind = (label: string, member: string, more: Partial<NewBinding> = {}) => ({ ...shown(label), op: 'token.bind', member, binding: asked(more) }) as Asked<'token.bind'>;
 const rekey = (label: string, member: string, issuer: string, jwks: unknown) => ({ ...shown(label), op: 'token.bind', member, keys: { issuer, jwks } }) as Asked<'token.bind'>;
 const unbind = (label: string, member: string, id: string) => ({ ...shown(label), op: 'token.unbind', member, binding: id }) as Asked<'token.unbind'>;
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 /** A key set of one P-256 key, as an issuer publishes it. */
 const jwksOf = (kid: string) => ({ keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'ES256' }] });
 

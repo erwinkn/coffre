@@ -54,7 +54,7 @@ export async function openTestVault(more: Partial<Serving & { owners: readonly s
     keks: new KekRegistry(LocalKekProvider.generate('test')),
     about: { kek: { provider: 'local', id: 'test' }, previous: [], checks: [keyCheckOf(seed)] },
     cap: { count: 1000, windowMs: 15 * 60_000 },
-    workloads: { noReads: false, useOnly: false },
+    passkeys: 'off', workloads: { noReads: false, useOnly: false },
     memory: memoryOf(2),
     refused: new Map(),
     owners: [],

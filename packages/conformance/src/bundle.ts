@@ -9,7 +9,8 @@ import { join, relative } from 'node:path';
 
 /**
  * The schema's tables whose names could appear in no page: those with an
- * underscore. Single words such as `secrets` are in the pages' own copy.
+ * underscore, plus `passkeys` in a SQL table reference. Single words such
+ * as `secrets` and `passkeys` also occur in the pages' own copy.
  * A test holds this to the schema (@coffre/db).
  */
 export const SERVER_TABLES = [
@@ -23,6 +24,7 @@ export const SERVER_TABLES = [
   'log_tiles',
   'mcp_approvals',
   'oauth_clients',
+  'passkeys',
   'proxy_routes',
   'secret_versions',
   'spent_id_tokens',
@@ -31,7 +33,7 @@ export const SERVER_TABLES = [
 /** What only server code carries. */
 const MARKERS: { label: string; pattern: RegExp }[] = [
   { label: 'drizzle-orm', pattern: /drizzle:[A-Z]/ },
-  ...SERVER_TABLES.map((name) => ({ label: `the table ${name}`, pattern: new RegExp(`\\b${name}\\b`) })),
+  ...SERVER_TABLES.map((name) => ({ label: `the table ${name}`, pattern: name === 'passkeys' ? /\b(?:FROM|JOIN|INTO|UPDATE)\s+"?passkeys\b/i : new RegExp(`\\b${name}\\b`) })),
   { label: 'pg', pattern: /cloudflare:sockets|pg-protocol|pgpass/ },
   { label: 'a COFFRE_ variable read', pattern: /env\s*(\.|\[\s*['"`])COFFRE_/ },
 ];

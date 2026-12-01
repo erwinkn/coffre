@@ -142,7 +142,7 @@ test('a database as the upgrade leaves it is adopted: policy from the archive, e
   const [first] = await rowsOf<{ body: { action: string; detail: { archive: { seq: number }; rows: Record<string, number> } } }>(vault.owner, sql`SELECT body::jsonb AS body FROM log_pending`);
   assert.equal(first!.body.action, 'vault.adopt');
   assert.equal(first!.body.detail.archive.seq, Number(seq));
-  assert.deepEqual(first!.body.detail.rows, { proxy_routes: 0, secret_versions: 5, projects: 2, environments: 5, secrets: 5, dismissed_keys: 0, principals: 2, grants: 1, roles: 12, policy: 1, identities: 0, bindings: 0, credentials: 1, device_logins: 0, enrollment_codes: 0, oauth_clients: 0 });
+  assert.deepEqual(first!.body.detail.rows, { passkeys: 0, proxy_routes: 0, secret_versions: 5, projects: 2, environments: 5, secrets: 5, dismissed_keys: 0, principals: 2, grants: 1, roles: 12, policy: 1, identities: 0, bindings: 0, credentials: 1, device_logins: 0, enrollment_codes: 0, oauth_clients: 0 });
 
   // Not served before the signer has its mirror.
   assert.equal(await adopted(vault.db, vault.keys), false);
@@ -498,4 +498,11 @@ test('a full read that fails with the adoption waiting fails the run with its ow
 test('adoption cannot seal a proxy route in a database with no log', async () => {
   await vault.owner.execute(sql`INSERT INTO proxy_routes(name, definition, digest, saved_by, saved_at) VALUES ('route', '{}', repeat('a',64), 'user:root', now())`);
   await assert.rejects(adopting(), /already contains proxy routes/);
+});
+
+test('adoption refuses a passkey registered before the vault took ownership', async () => {
+  await vault.owner.execute(sql`INSERT INTO principals (id, status, role, generation, created_at, created_by, status_changed_at, status_changed_by) VALUES ('user:holder', 'active', 'member', 0, now(), 'user:holder', now(), 'user:holder')`);
+  await vault.owner.execute(sql`INSERT INTO passkeys (id, principal, generation, credential_id, public_key, algorithm, name, created_at, created_by)
+      SELECT gen_random_uuid(), id, generation, decode(repeat('00',32),'hex'), decode('00','hex'), -7, 'stray', now(), id FROM principals LIMIT 1`);
+  await assert.rejects(adopting(), /already contains passkeys/);
 });

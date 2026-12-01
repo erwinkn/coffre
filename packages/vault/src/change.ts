@@ -192,8 +192,8 @@ export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
 
 /**
  * What a decision writes. `once` is a proof the change spends, by the
- * SHA-256 of what was signed (`spent_id_tokens`, the one table a change
- * writes that carries no MAC and no decision reads): the change is made
+ * SHA-256 of what was signed (`spent_id_tokens`, a table with no MAC, where an enrollment
+ * retry can recognize its own prior spend but only the atomic insert grants use): the change is made
  * only if that hash was never spent, and is refused `replayed` otherwise.
  * `used` is a trust binding the decision read, which the change is a use
  * of: its last use moves on to the entry's date, in the change's own
@@ -210,7 +210,7 @@ export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
  * the engine opens each as its row labels it, as a copy's, before anything
  * is written, and one that does not open refuses the change, `unreadable`.
  */
-export type Plan<A> = { writes: readonly Write[]; values?: readonly Value[]; vouched?: readonly Row<typeof secretVersions>[]; erase?: Erase; once?: Buffer; used?: Row<typeof bindings>; until?: number; entry: Said; answer: A };
+export type Plan<A> = { skipWrite?: boolean; writes: readonly Write[]; values?: readonly Value[]; vouched?: readonly Row<typeof secretVersions>[]; erase?: Erase; once?: Buffer; used?: Row<typeof bindings>; until?: number; entry: Said; answer: A };
 
 /**
  * The places whose every version a change erases, a deletion's: each
@@ -256,7 +256,7 @@ export type Operation<P extends Parts, A, C = undefined> = {
 };
 
 /** A change read and decided, not yet written. */
-export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer };
+export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer } | { answer: A; skipped: true };
 
 /** A proof spent already: the one refusal a write makes, since no read sees the table of them. */
 const REPLAYED: Refusal = { refused: 'replayed' };
@@ -499,6 +499,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   const found = await decided(vault, operation);
   if ('refused' in found) return found;
   const { plan, at, readAt, parts, tokens, read, copied, key, rows, written, refuse } = found;
+  if (plan.skipWrite && plan.writes.length === 0) return { answer: plan.answer, skipped: true };
   const { once, used, until } = plan;
   const versions: Wire[] = [];
   /** A row of `table` as this change leaves it, by its key: the one it writes, or else the one it read. None for a row it drops. */
@@ -644,6 +645,7 @@ export async function commit<A>(vault: Running, prepared: Prepared<A>): Promise<
  */
 export async function written<A>(vault: Running, prepared: Prepared<A>): Promise<'made' | 'moved' | 'spent'> {
   // Were the write's answer lost on its way back, this throws for a write that landed, and the signer finds its entry unannounced, as after a vault that died.
+  if ('skipped' in prepared) return 'made';
   const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, { first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})` });
   if (!same!.ok) return 'moved';
   if (same!.fresh === false) return 'spent';

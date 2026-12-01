@@ -48,7 +48,7 @@ async function seenOf<T extends Sealed>(table: T, where: SQL = sql`true`): Promi
 
 const at = new Date(Date.UTC(2026, 10, 13, 9, 30, 15, 123));
 const member = (id: string, role = 'member'): Fresh<typeof principals> => ({
-  id, status: 'active', role, scope: null, generation: 0, createdAt: at, createdBy: 'user:root@acme.example', statusChangedAt: at, statusChangedBy: 'user:root@acme.example', frozenAt: null,
+  id, passkeys: null, passkeysResetAt: null, status: 'active', role, scope: null, generation: 0, createdAt: at, createdBy: 'user:root@acme.example', statusChangedAt: at, statusChangedBy: 'user:root@acme.example', frozenAt: null,
 });
 const [ada, bo, cy] = ['user:ada@acme.example', 'user:bo@acme.example', 'user:cy@acme.example'];
 
@@ -84,6 +84,7 @@ test('every sealed table has a row that reads back as the vault sealed it', asyn
   const service = 'token:deploy';
   // One row with every column filled, where the table's checks let it, and one of nulls, per table.
   const written: [Sealed, object][] = [
+    [schema.passkeys, { id: randomUUID(), credentialId: randomBytes(32), publicKey: randomBytes(44), algorithm: -8, principal: ada, generation: 0, name: 'Test key', createdAt: at, createdBy: ada, lastTouchedAt: at, removedAt: null, removedBy: null }],
     [proxyRoutes, { name: 'payments', definition: '{}', digest: 'a'.repeat(64), savedAt: at, savedBy: ada }],
     [projects, { id: project, slug: 'market', name: 'Market', createdAt: at, archivedAt: at, folder: 'Payments' }],
     [projects, { id: randomUUID(), slug: 'billing', name: 'Billing', createdAt: at, archivedAt: null, folder: null }],
@@ -108,12 +109,12 @@ test('every sealed table has a row that reads back as the vault sealed it', asyn
     }],
     [enrollmentCodes, { id: code, bindingId: binding, codeHash: randomBytes(32), codeHint: 'coffre_enr_ab', scope: '[]', createdAt: at, createdBy: service, createdWith: randomUUID(), expiresAt: at, supersededAt: at }],
     [credentials, {
-      id: randomUUID(), kind: 'workload', tokenHash: randomBytes(32), tokenHint: 'ab12', previousTokenHash: randomBytes(32), codeHash: null, generation: 0, principal: service, identityId: null, scope: '[]',
+      id: randomUUID(), kind: 'workload', confirmedAt: null, tokenHash: randomBytes(32), tokenHint: 'ab12', previousTokenHash: randomBytes(32), codeHash: null, generation: 0, principal: service, identityId: null, scope: '[]',
       places: null, label: 'pod', createdAt: at, createdBy: service, expiresAt: at, lastUsedAt: at, lastUsedIp: '2001:db8::1', frozenAt: at, revokedAt: at, revokedBy: ada, jkt: 'thumb', notAfter: at,
       ancestors: '[]', constraints: '{}', enrollmentId: code, approvedAt: at, approvedBy: ada, run: '{"run_id":"7"}', client: null, challenge: null,
     }],
     [credentials, {
-      id: randomUUID(), kind: 'browser', tokenHash: randomBytes(32), tokenHint: null, previousTokenHash: null, codeHash: null, generation: 0, principal: ada, identityId: identity, scope: null,
+      id: randomUUID(), kind: 'browser', tokenHash: randomBytes(32), tokenHint: null, confirmedAt: at, previousTokenHash: null, codeHash: null, generation: 0, principal: ada, identityId: identity, scope: null,
       places: null, label: null, createdAt: at, createdBy: ada, expiresAt: at, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null, jkt: null, notAfter: null,
       ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
     }],

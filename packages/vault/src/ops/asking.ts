@@ -16,7 +16,7 @@ export const NOWHERE = sql`(SELECT NULL::uuid WHERE false)`;
  * one uses values and changes nothing.
  */
 export function asking(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: Deciding, at: number): Asking | Refusal {
-  const caller = callerFrom(seen, shown, vault.workloads, at);
+  const caller = callerFrom(seen, shown, vault, at);
   if (caller === null) return { refused: 'unauthenticated' };
   if (caller.workload?.stop != null) return { refused: caller.workload.stop };
   if (caller.workload?.narrowed === true) return { refused: 'narrowed' };

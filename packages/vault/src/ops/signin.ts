@@ -1,3 +1,5 @@
+import { challengeFreshAt } from '@coffre/core/passkeys';
+import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -32,7 +34,7 @@ import {
   type ServiceAccount,
 } from '@coffre/core/access';
 import type { Account, AccountLink, AccountUnlink, Answers, Asked, CredentialEnd, DeviceDecide, Presented, SigninChanges, TokenCreate } from '@coffre/core/vault';
-import { credentials, deviceLogins, environments, grants, identities, policy, principals, projects, roles } from '@coffre/db/schema';
+import { credentials, deviceLogins, environments, grants, identities, passkeys, policy, principals, projects, roles } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
@@ -71,9 +73,12 @@ function verified(account: Account | undefined): string[] | undefined {
  * configuration names and the rows do not, and the end of the session the
  * browser showed.
  */
-function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answers['signin']> {
+function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answers['signin'], Checked> {
   const from = traced(input);
-  const { account, session, replaces } = input;
+  const { account, session, replaces, passkey } = input;
+  if (passkey !== undefined && (!passkey || typeof passkey !== 'object' || ('touch' in passkey) === ('add' in passkey))) {
+    throw new TypeError('a passkey sign-in presents one assertion or registration');
+  }
   const emails = verified(account);
   if (emails === undefined
     || !text(session?.token) || !HASH.test(session.token) || !Number.isInteger(session.minutes) || session.minutes < 1 || session.minutes > BROWSER_MINUTES || !(session.label === null || text(session.label))
@@ -83,10 +88,12 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
   const { provider, issuer, subject } = account;
   const named = emails.map((address) => `user:${address}`);
   // Drawn here: a decision draws nothing.
+  const keyId = randomUUID();
   const ids = { identity: randomUUID(), credential: randomUUID() };
   // Where it is bound: one row at most, found by the unique index that holds an account to one member (`identities_active_subject`).
   const bound = sql`i.provider = ${provider} AND i.issuer_hash = ${issuer} AND i.active_subject = ${subject}`;
   const read = {
+    key: keyPart(passkey && ('touch' in passkey ? passkey.touch : passkey.add)),
     account: part(identities, sql`${identities.id} IN (SELECT i.id FROM identities i WHERE ${bound})`),
     // Whoever it is bound to, and whoever its emails name: each by its key.
     holder: part(principals, sql`${principals.id} IN (SELECT i.principal FROM identities i WHERE ${bound})`),
@@ -99,7 +106,16 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
   };
   return {
     read,
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
+    beside: priorRegistration(passkey && 'add' in passkey ? passkey.add : undefined),
+    async check(seen: Seen<typeof read>) {
+      if (!passkey) return null;
+      const member = seen.account[0]?.principal ?? named.find(id => seen.named.some(row => row.id === id) || vault.owners.includes(id.slice(5)));
+      if (!member) return null;
+      return 'touch' in passkey
+        ? checkAssertion(passkey.origin, 'signin:assert:' + member, passkey.touch, seen.key[0])
+        : checkRegistration(passkey.origin, 'signin:enroll:' + member, passkey.add);
+    },
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, proof: Checked, beside) {
       // Every other change is asked by a caller, whose rows the adoption sealed. This one is asked by nobody, and makes an
       // Owner from nothing: on a database not adopted yet it would begin the log, and the adoption would never run.
       // Before its adoption a database has no such row; one that is there and not the vault's was written behind it.
@@ -122,7 +138,7 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         if (row !== undefined && row.status === 'active' && row.role === 'owner' && row.scope === null) return row;
         // Let back in, their status says when and by whom; given the role alone, it says what it said.
         const owner = { status: 'active', role: 'owner', scope: null, ...(row?.status === 'active' ? {} : { statusChangedAt: now, statusChangedBy: VAULT }) };
-        const made: Fresh<typeof principals> = row === undefined ? { id, generation: 0, createdAt: now, createdBy: VAULT, frozenAt: null, statusChangedAt: now, statusChangedBy: VAULT, ...owner } : { ...row, ...owner };
+        const made: Fresh<typeof principals> = row === undefined ? { id, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: VAULT, frozenAt: null, statusChangedAt: now, statusChangedBy: VAULT, ...owner } : { ...row, ...owner };
         writes.push(row === undefined ? put(principals, made) : amended(principals, row, owner));
         detail.owner = row === undefined ? 'made' : 'restored';
         return made;
@@ -151,9 +167,33 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         detail.bound = id.slice('user:'.length);
       }
 
+      if (!passkey && vault.passkeys !== 'off') {
+        if (who.passkeys !== null) return { refused: 'touch_required' };
+        if (vault.passkeys === 'required' || who.role === 'owner') return { refused: 'passkey_needed' };
+      }
+      if (passkey) {
+        if (proof && 'name' in proof && challengeFreshAt(proof.drawnAt, at) && beside?.spent?.length) return { refused: 'replayed' };
+        if ('add' in passkey && who.passkeys !== null) return { refused: 'touch_required' };
+        if (!proof || !challengeFreshAt(proof.drawnAt, at)) return failed;
+        const row = seen.key?.[0];
+        if ('name' in proof) {
+          if (row || unsealed.key) return { refused: 'exists' };
+          const before = members.find(row => row.id === who.id);
+          // A configured Owner may already have a pending admission in this decision.
+          const index = writes.findIndex(write => write.table === principals);
+          const write = put(principals, { ...who, passkeys: 1 }, before ?? null);
+          if (index >= 0) writes[index] = write;
+          else writes.push(write);
+          detail.passkey = keyId;
+          writes.push(added(keyId, who.id, who.generation, 'system:signin', now, proof));
+        } else {
+          if (!row || row.principal !== who.id || row.generation !== who.generation || row.removedAt !== null || !who.passkeys) return failed;
+          writes.push(amended(passkeys, row, { lastTouchedAt: now }));
+        }
+      }
       const expiresAt = new Date(at + session.minutes * 60_000);
       writes.push(put(credentials, {
-        id: ids.credential, kind: 'browser', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId,
+        id: ids.credential, kind: 'browser', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, confirmedAt: passkey ? now : null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId,
         scope: null, places: null, label: session.label, createdAt: now, createdBy: who.id, expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
         jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
       }));
@@ -165,12 +205,12 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         detail.replaced = ended.id;
       }
       return {
-        writes,
+        writes, once: proof?.challengeDigest,
         entry: {
           // A session's coming ages out with the uses; an account bound, or an Owner made, is kept.
-          kept: detail.bound !== undefined || detail.owner !== undefined,
+          kept: detail.bound !== undefined || detail.owner !== undefined || detail.passkey !== undefined,
           action: 'sign_in', actor: who.id, credential: ids.credential, request: from.request, ip: from.ip,
-          objects: [`principal:${who.id}`, `credential:${ids.credential}`, `identity:${identityId}`, ...(ended === undefined ? [] : [`credential:${ended.id}`])],
+          objects: [`principal:${who.id}`, `credential:${ids.credential}`, `identity:${identityId}`, ...(detail.passkey === undefined ? [] : [`passkey:${keyId}`]), ...(ended === undefined ? [] : [`credential:${ended.id}`])],
           detail: { ...detail, identity: identityId },
         },
         answer: { principal: who.id, credential: ids.credential, expiresAt: expiresAt.toISOString() },
@@ -196,7 +236,7 @@ type Shown = ReturnType<typeof presented>;
  * narrowed one uses values and changes nothing.
  */
 function asking(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: Deciding, at: number): Asking | Refusal {
-  const caller = callerFrom(seen, shown, vault.workloads, at);
+  const caller = callerFrom(seen, shown, vault, at);
   if (caller === null) return { refused: 'unauthenticated' };
   if (caller.workload?.stop != null) return { refused: caller.workload.stop };
   if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
@@ -240,13 +280,13 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   return {
     read,
     // Who stands and is refused is logged, with the credential they named if it is there.
-    denied: refusedTo(action, shown, vault.workloads, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
+    denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       let caller: Asking | Refusal;
       let row: Row<typeof credentials> | undefined;
       if (id === null) {
         // Signing out: any credential that stands ends itself, a workload's session that is stopped or narrowed too. Only a handle may not: it is the proxy's.
-        caller = callerFrom(seen, shown, vault.workloads, at) ?? { refused: 'unauthenticated' };
+        caller = callerFrom(seen, shown, vault, at) ?? { refused: 'unauthenticated' };
         if ('refused' in caller) return caller;
         row = caller.credential;
       } else {
@@ -309,7 +349,7 @@ function accountLink(input: Presented & AccountLink, vault: Deciding): Operation
   };
   return {
     read,
-    denied: refusedTo('account.link', shown, vault.workloads, { objects: (seen: Seen<typeof read>) => seen.bound.map((row) => `identity:${row.id}`) }),
+    denied: refusedTo('account.link', shown, vault, { objects: (seen: Seen<typeof read>) => seen.bound.map((row) => `identity:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -350,7 +390,7 @@ function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Opera
   };
   return {
     read,
-    denied: refusedTo('account.unlink', shown, vault.workloads, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `identity:${row.id}`) }),
+    denied: refusedTo('account.unlink', shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `identity:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -537,7 +577,7 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
     read,
     // A service's: the places of its projects that hold a sensitive value, which its answer names where it reads none.
     ...(member === null ? {} : { beside: { sensitive: sensitiveIn(sql`(${named} UNION ${projectsOf(member)})`) } }),
-    denied: refusedTo('token.create', shown, vault.workloads, {
+    denied: refusedTo('token.create', shown, vault, {
       objects: (seen: Read) => [
         ...seen.account.map((row) => `principal:${row.id}`),
         ...asked.flatMap(({ project, environment }) => {
@@ -653,7 +693,7 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
       const scope = sealedScope(issued);
       return {
         writes: [put(credentials, {
-          id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, previousTokenHash: null, codeHash: null, generation, principal, identityId: null,
+          id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, confirmedAt: null, previousTokenHash: null, codeHash: null, generation, principal, identityId: null,
           scope: JSON.stringify(scope), places: places === null ? null : JSON.stringify(places), label: token.label, createdAt: now, createdBy: caller.principal, expiresAt,
           lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
           jkt: null, notAfter: null, ancestors: kind === 'handle' ? JSON.stringify([caller.credential.id]) : null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
@@ -755,7 +795,7 @@ function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operati
   };
   return {
     read,
-    denied: refusedTo(action, shown, vault.workloads, { objects: (seen: Seen<typeof read>) => seen.login.map((row) => `device_login:${row.id}`) }),
+    denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.login.map((row) => `device_login:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -840,7 +880,7 @@ function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['
         writes: [
           amended(deviceLogins, row, { consumedAt: now }),
           put(credentials, {
-            id, kind: 'cli', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId: null,
+            id, kind: 'cli', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId: null,
             scope: null, places: null, label: row.clientLabel, createdAt: now, createdBy: who.id, expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
             jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
           }),

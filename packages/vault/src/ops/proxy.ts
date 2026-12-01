@@ -25,7 +25,7 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
   };
   return {
     read,
-    denied: refusedTo('proxy.save', shown, vault.workloads, { where: { name } }),
+    denied: refusedTo('proxy.save', shown, vault, { where: { name } }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = asking(seen, shown, vault, at);
       if ('refused' in caller) return caller;

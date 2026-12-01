@@ -1,3 +1,4 @@
+import { isPasskeyPolicy, type PasskeyPolicy } from '@coffre/core/passkeys';
 import { derivedSigningKey, KekRegistry, LocalKekProvider, type KekProvider } from '@coffre/core/kek';
 
 import type { Workloads } from './caller.ts';
@@ -30,6 +31,7 @@ export const MAX_OUTAGE_SECONDS = 3600;
 
 /** The vault as it runs: keys decoded, emails checked. */
 export type ResolvedVaultConfig = {
+  passkeys: PasskeyPolicy;
   keks: KekRegistry;
   /**
    * Emails, lowercased: the Owners of the whole instance its deployment
@@ -70,6 +72,7 @@ export type Kek = { id: string; key: string } | KekProvider;
  *   }
  */
 export type VaultConfig = {
+  passkeys?: PasskeyPolicy;
   /** Wraps every new data key. */
   kek: Kek;
   /**
@@ -211,12 +214,15 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
         '(coffre mark <env> sensitive, or coffre set <env>/<KEY> --sensitive), and let roles say who reads the rest',
     );
   }
+  const { passkeys = 'off' } = config;
+  if (!isPasskeyPolicy(passkeys)) throw new TypeError('passkeys must be off, optional or required');
   const keks = [config.kek, ...(config.previousKeks ?? [])].map(kek);
   const [current, ...previous] = keks.map((entry) => entry.provider);
   const refs = [current, ...previous].map(({ provider, keyId }) => `${provider}:${keyId}`);
   const twice = refs.find((ref, i) => refs.indexOf(ref) !== i);
   if (twice !== undefined) throw new Error(`two vault keys share an id: ${twice}`);
   return {
+    passkeys,
     keks: new KekRegistry(current, previous),
     owners: checkOwners(config.owners ?? config.bootstrapOwners ?? config.rootAdmins ?? []),
     signingKeys: signingKeys(config.signingKey, keks),

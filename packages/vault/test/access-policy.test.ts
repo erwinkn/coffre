@@ -21,7 +21,7 @@ import { amend, binding, credential, environment, grant, instance, principal, pr
 const world = await openTestVault();
 const vault = openLocalVault(world.db, world, { wake: world.wake, now: world.now });
 after(() => world.close());
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 
 const [ada, fay, sam, bo, eve] = ['ada', 'fay', 'sam', 'bo', 'eve'].map(user) as [string, string, string, string, string];
 const api = 'token:api';

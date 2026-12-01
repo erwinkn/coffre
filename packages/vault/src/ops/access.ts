@@ -93,7 +93,7 @@ const named = (vault: Deciding, principal: string) => vault.owners.some((email) 
  * free text the log does not take.
  */
 const deniedTo = <S extends Seen<ReturnType<typeof callerParts>> & { member: Row<typeof principals>[]; scoped?: Row<typeof projects>[] }>(action: LogAction, shown: Shown & { request: string | null }, vault: Deciding) =>
-  refusedTo<S>(action, shown, vault.workloads, {
+  refusedTo<S>(action, shown, vault, {
     objects: (seen) => [...seen.member.map((row) => `principal:${row.id}`), ...(seen.scoped ?? []).map((project) => `project:${project.id}`)],
   });
 
@@ -230,7 +230,7 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
         if (named(vault, principal) && !(given === 'owner' && written === null)) return { refused: 'configured_owner' };
         const now = new Date(at);
         const row: Fresh<typeof principals> = was === undefined
-          ? { id: principal, status: 'active', role: given, scope: written, generation: 0, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
+          ? { id: principal, status: 'active', role: given, scope: written, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
           : { ...withoutMac(was), status: 'active', role: given, scope: written, statusChangedAt: now, statusChangedBy: caller.principal };
         return {
           writes: [put(principals, row, was ?? null)],
@@ -328,7 +328,7 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
       const revoked = seen.held.map((grant) => ({ project: grant.projectId, environment: grant.environmentId, role: grant.role, expiresAt: grant.expiresAt?.toISOString() ?? null }));
       return {
         writes: [
-          put(principals, { ...withoutMac(was), status: 'removed', role: 'member', scope: null, generation, statusChangedAt: now, statusChangedBy: caller.principal }, was),
+          put(principals, { ...withoutMac(was), status: 'removed', role: 'member', scope: null, generation, passkeys: null, statusChangedAt: now, statusChangedBy: caller.principal }, was),
           ...seen.held.map((grant) => drop(grants, grant)),
           ...live.map((account) => amended(identities, account, { revokedAt: now, revokedBy: caller.principal })),
         ],
@@ -443,7 +443,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       const environment = change.environment === null ? null : seen.environment.find((row) => row.projectId === project?.id && row.slug === change.environment);
       return { project, environment };
     });
-  const denied = refusedTo(action, shown, vault.workloads, {
+  const denied = refusedTo(action, shown, vault, {
     objects: (seen: Seen<typeof read>) => [
       ...seen.member.map((row) => `principal:${row.id}`),
       ...placed(seen).flatMap(({ project, environment }) => (environment == null ? (project === undefined ? [] : [`project:${project.id}`]) : [`environment:${environment.id}`])),
@@ -514,7 +514,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       const writes: Write[] = [];
       if (admitting) {
         const row: Fresh<typeof principals> = member === undefined
-          ? { id: principal, status: 'active', role: 'member', scope: null, generation: 0, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
+          ? { id: principal, status: 'active', role: 'member', scope: null, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
           : { ...withoutMac(member), status: 'active', role: 'member', scope: null, statusChangedAt: now, statusChangedBy: caller.principal };
         writes.push(put(principals, row, member ?? null));
       }
@@ -621,7 +621,7 @@ function roleEdit(input: Presented & RoleEdit, vault: Deciding): Operation<Parts
   const object = `${instance ? 'instance-role' : 'role'}:${role}`;
   return {
     read,
-    denied: refusedTo('policy.change', shown, vault.workloads, { objects: () => [object] }),
+    denied: refusedTo('policy.change', shown, vault, { objects: () => [object] }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = managing(seen, shown, vault, at);
       if ('refused' in caller) return caller;
@@ -680,7 +680,7 @@ function settingsEdit(input: Presented & SettingsEdit, vault: Deciding): Operati
   };
   return {
     read,
-    denied: refusedTo('settings.change', shown, vault.workloads, { objects: (seen: Seen<typeof read>) => seen.scoped.map((project) => `project:${project.id}`) }),
+    denied: refusedTo('settings.change', shown, vault, { objects: (seen: Seen<typeof read>) => seen.scoped.map((project) => `project:${project.id}`) }),
     decide(seen: Seen<typeof read>, at: number) {
       const caller = managing(seen, shown, vault, at);
       if ('refused' in caller) return caller;

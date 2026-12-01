@@ -18,7 +18,7 @@
 DO $$
 DECLARE
     writes constant text[] := ARRAY[
-        'proxy_routes', 'projects', 'environments', 'secrets', 'secret_versions', 'dismissed_keys',
+        'passkeys', 'proxy_routes', 'projects', 'environments', 'secrets', 'secret_versions', 'dismissed_keys',
         'principals', 'grants', 'roles', 'policy',
         'identities', 'bindings', 'credentials',
         'device_logins', 'enrollment_codes', 'spent_id_tokens', 'oauth_clients', 'mcp_approvals',
@@ -42,7 +42,7 @@ BEGIN
         writable := relation.relname = ANY (writes);
         IF has_table_privilege(relation.name, 'INSERT') <> writable
            OR has_table_privilege(relation.name, 'UPDATE') <> writable
-           OR has_table_privilege(relation.name, 'DELETE') <> writable
+           OR has_table_privilege(relation.name, 'DELETE') <> (writable AND relation.relname <> 'passkeys')
            OR has_any_column_privilege(relation.name, 'INSERT, UPDATE') <> writable THEN
             RAISE EXCEPTION 'FAIL: coffre_vault % write %', CASE WHEN writable THEN 'cannot' ELSE 'may' END, relation.name;
         END IF;

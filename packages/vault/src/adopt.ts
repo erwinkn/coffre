@@ -4,7 +4,7 @@ import { definitionProblem, EVERYWHERE, INSTANCE_ROLES, isInstanceRole, isScope,
 import { decrypt, ownerKey } from '@coffre/core/envelope';
 import type { Database, Transaction } from '@coffre/db';
 import { rowsOf, tombstone } from '@coffre/db/dialect';
-import { auditArchive, environments, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
+import { auditArchive, environments, passkeys, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { and, desc, eq, inArray, not, notInArray, sql } from 'drizzle-orm';
 
 import type { ResolvedVaultConfig } from './config.ts';
@@ -83,7 +83,7 @@ export async function adopt(signer: Signer, vault: Pick<Running, 'db' | 'keys' |
       await tx.update(environments).set({ protected: true }).where(and(inArray(environments.id, edits.protected), not(tombstone(environments.slug)), notInArray(environments.projectId, deleted)));
     }
     if (config.owners.length > 0) {
-      const named = config.owners.map((email) => ({ id: `user:${email}`, status: 'active', role: 'owner', scope: null, generation: 0, createdAt: at, createdBy: VAULT, statusChangedAt: at, statusChangedBy: VAULT, frozenAt: null }));
+      const named = config.owners.map((email) => ({ id: `user:${email}`, status: 'active', role: 'owner', scope: null, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: at, createdBy: VAULT, statusChangedAt: at, statusChangedBy: VAULT, frozenAt: null }));
       // One the deployment names is an Owner of the whole instance, brought back if removed, as 0.14 made one at each start.
       const kept = sql`${principals.status} = 'active'`;
       await tx.insert(principals).values(named).onConflictDoUpdate({
@@ -144,6 +144,7 @@ async function sealAll(tx: Transaction, key: Running['keys'][number], table: (ty
   const found = await rowsOf<{ row: Wire }>(tx, sql`SELECT to_jsonb(${table}) AS row FROM ${table}`);
   if (found.length === 0) return 0;
   // No legacy database had proxy routes. Only an authenticated save may seal one.
+  if (table === passkeys) throw new Error('a database awaiting adoption already contains passkeys');
   if (table === proxyRoutes) throw new Error('a database awaiting adoption already contains proxy routes');
   const macs = found.map(({ row: wire }) => {
     const read: object = fromWire(table, wire);

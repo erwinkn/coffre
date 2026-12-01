@@ -90,7 +90,7 @@ const okta = (subject: string, ...emails: string[]): Account => ({ provider: 'ok
 const github = (subject: string, ...emails: string[]): Account => ({ provider: 'github', issuer: GITHUB, subject, emails });
 const link = (label: string, account: Account): Asked<'account.link'> => ({ ...shown(label), op: 'account.link', account });
 const unlink = (label: string, identity: string): Asked<'account.unlink'> => ({ ...shown(label), op: 'account.unlink', identity });
-const deciding = { workloads: world.workloads, owners: world.owners };
+const deciding = world;
 
 /** Who a token is, as the vault answers any request that shows it. */
 const who = async (label: string) => {

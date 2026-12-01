@@ -367,7 +367,7 @@ test('a value written with no nature over a key the environment inherits is as s
 });
 
 test('two writes of one key decided on the same rows are two versions, one after the other: the second starts over, and leaves nothing of its first try', async () => {
-  const deciding = { workloads: world.workloads, owners: world.owners };
+  const deciding = world;
   // Both read and decided before either writes, as two requests side by side.
   const [first, second] = await Promise.all(['ada-cli', 'cy-cli'].map((label) => prepare(world, OPERATIONS['secret.write'](writing(label, { DATABASE_URL: `by ${label}`, NEW: `new by ${label}` }), deciding))));
   assert.ok(!('refused' in first!) && !('refused' in second!));
@@ -422,7 +422,7 @@ test('what a caller holds in a change\'s project is whole, whatever else the ope
   // An operation that decides for the project and reads no environment of its own.
   const asking = async (label: string) => {
     let found!: Asking;
-    await prepare(world, { read: callerParts(tokenOf(label), project), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world.workloads, at)!), { refused: 'only a read' }) });
+    await prepare(world, { read: callerParts(tokenOf(label), project), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'only a read' }) });
     return found;
   };
   const places = await rowsOf<{ id: string; slug: string }>(world.owner, sql`SELECT id, slug FROM environments WHERE project_id = ${market.id}`);
@@ -453,7 +453,7 @@ test('what a caller holds in a change\'s project is whole, whatever else the ope
 test('a grant counts in its member\'s generation alone: one a writer hid from a removal and put back reaches nothing once the member is let back in', async () => {
   const asking = async (label: string) => {
     let found!: Asking;
-    await prepare(world, { read: callerParts(tokenOf(label), sql`(SELECT p.id FROM projects p WHERE p.slug = 'market')`), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world.workloads, at)!), { refused: 'only a read' }) });
+    await prepare(world, { read: callerParts(tokenOf(label), sql`(SELECT p.id FROM projects p WHERE p.slug = 'market')`), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'only a read' }) });
     return found;
   };
   // A database writer takes Ada's grants away, rows the vault wrote, each with its MAC.

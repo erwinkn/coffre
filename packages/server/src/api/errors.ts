@@ -82,6 +82,14 @@ export const conflict = (message: string) => new ApiError('conflict', message);
 export const REFUSALS: Record<string, [ErrorCode, string]> = {
   unauthenticated: ['unauthenticated', 'that credential is unknown, expired or revoked'],
   // One answer for a place that is not there and one the caller holds nothing in: the vault says neither which.
+  fresh_check_required: ['vault_refused', 'confirm this action with a passkey in your browser'],
+  add_passkey: ['vault_refused', 'add a passkey to continue'],
+  touch_required: ['vault_refused', 'use your passkey to sign in'],
+  passkey_needed: ['vault_refused', 'enroll a passkey to sign in'],
+  touch_failed: ['vault_refused', 'the passkey could not be verified'],
+  last_passkey: ['vault_refused', 'keep at least one passkey'],
+  no_passkeys: ['vault_refused', 'this member has no passkeys'],
+  too_many_passkeys: ['vault_refused', 'this member already has ten passkeys'],
   no_access: ['vault_refused', 'no such place, or nothing you may do this in'],
   bulk_limit: ['bulk_limit', 'too many secrets read in too short a time; try again later'],
   // Not a refusal of the caller's access: nobody is handed a sensitive value.
