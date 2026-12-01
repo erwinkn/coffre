@@ -16,14 +16,14 @@
  *     verifiers: { yousign: hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' }) },
  *   })],
  *
- * and its app's route, `routes/use.$.ts`, `createFileRoute('/use/$')({ ...plugin })`.
+ * and its app's routes, `routes/use.$.ts` and `routes/compute.$.ts`, each mounting `plugin`.
  * Then, for a person's `coffre run market/dev`:
  *
  *   GET /use/market/dev                     what the app's environment holds: placeholders, and the values its person reads
  *   ANY /use/schumann/<path>                the request, sent to https://api.schumann.example/v1/<path> with market/dev's key
  *   ANY /use/market/dev/schumann/<path>     the same, naming the environment
  *   POST /use/market/dev                    a presigned URL, a signature by a signer's key, or whether a webhook's signature is a verifier's, made with the values and never them
- *   GET, POST /use/_place/market/dev        the same two, at a path no credential named `market` takes, as a workload's SDK and `coffre run` ask
+ *   POST /compute[/market/dev]             sign, verify, presign, encrypt or decrypt
  *
  * The first is the stable URL, the same for every environment, which the
  * app's own config names: its environment is the one the handle was made
@@ -64,7 +64,7 @@ import { parseRecipe } from '@coffre/core/recipe';
 import type { Upstream } from '@coffre/core/vault';
 
 import { UNAVAILABLE_RETRY_AFTER } from '../api/errors.ts';
-import { isOperation, WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type WorkloadAt, type WorkloadUse } from '../plugins.ts';
+import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type WorkloadAt, type WorkloadUse } from '../plugins.ts';
 import { hmacParts, hmacSign, hmacVerify, keyBytes, type Encoding } from './hmac.ts';
 import { signWith, SigningKeyError } from './sign.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './postgres-tunnel.ts';
@@ -449,8 +449,6 @@ export type CredentialProxyOptions = {
 };
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
-/** The segment after `/use` that names a place, `/use/_place/market/prod`: never a credential's name (`NAME`), nor a project's. */
-const PLACED = '_place';
 const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** A key a rule's template names, `{SCHUMANN_API_KEY}`. */
 const TEMPLATE_KEY = /\{([A-Za-z_][A-Za-z0-9_]{0,127})\}/g;
@@ -582,8 +580,9 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
   const proxy: Proxy = { credentials, tunnels, signers, verifiers, ciphers, messageBytes, insecure: options.insecureUpstreams === true, generate, recheckMs, groups: new Map() };
   return {
     name: 'credential-proxy',
+    reservedProjectSlugs: new Set(credentials.keys()),
     routes: {
-      prefix: '/use',
+      prefix: ['/use', '/compute'],
       fetch: async (request, coffre) => {
         try {
           return await serve(request, coffre, proxy);
@@ -630,7 +629,8 @@ type Opened = { values: Record<string, string>; plain: readonly string[] };
 async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Promise<Response> {
   const url = new URL(request.url);
   // The raw segments after `/use`: the place and credential decoded, the rest sent on as the app wrote it.
-  const raw = url.pathname.slice('/use'.length).split('/').slice(1);
+  const [, prefix, ...raw] = url.pathname.split('/');
+  if (prefix === 'compute' && request.method !== 'POST') return failure(405, 'POST only');
   if (raw.length === 0 || (raw.length === 1 && raw[0] === '')) {
     // What `coffre run` asks first: whether this instance has the proxy. It holds no secret.
     if (request.method === 'GET') return answer({ proxy: 'coffre', credentials: [...proxy.credentials.keys()] });
@@ -643,16 +643,9 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
   } catch {
     return failure(400, 'the path is not valid percent-encoding');
   }
-  // A bound Worker's RPC method (`operation`): its path names a place, whatever credential shares the project's name.
-  if (isOperation(request)) return raw.length === 2 ? compute(request, coffre, proxy, `${place[0]}/${place[1]}`) : failure(404, 'an operation names its place as /use/<project>/<environment>');
-  // `/use/_place/<project>/<environment>`, as the SDK's read and computations and `coffre run`'s plan ask: the place's plan
-  // or computation, by a path no credential takes, since none's name, nor a project's, starts with `_`. Its proof signs
-  // the path, as every request's under /use.
-  if (place[0] === PLACED) {
-    if (raw.length !== 3) return failure(404, 'a place is /use/_place/<project>/<environment>');
-    const path = `${place[1]}/${place[2]}`;
-    if (request.method === 'POST') return compute(request, coffre, proxy, path);
-    return request.method === 'GET' ? plan(request, coffre, proxy, path) : failure(405, 'GET for the plan, POST to presign or sign');
+  if (prefix === 'compute') {
+    if (place.length !== 2 || place.some((part) => !part || part.includes('/'))) return failure(404, 'name /compute or /compute/<project>/<environment>');
+    return compute(request, coffre, proxy, place.join('/'));
   }
   const stable = proxy.credentials.get(place[0]!);
   // A raw sign, `POST /use/<a>/<b>` whose body is the message (octet-stream): no handle is ever looked for in that body,
@@ -1471,11 +1464,13 @@ type User = string | WorkloadUse;
 async function asCaller(request: Request, coffre: PluginContext, path: string | null, at: WorkloadAt, run: (who: User, at: string) => Promise<Response>): Promise<Response> {
   const caller = await workloadOf(request, coffre, at);
   if (caller instanceof Response) return caller;
-  if (caller !== null) return answering(caller, async () => (caller.path === null ? failure(409, 'name the environment, POST /use/<project>/<environment>: this session reaches none, or several, or one gone') : run(caller, caller.path)));
-  if (path === null) return failure(405, 'GET only: a handle names its environment, POST /use/<project>/<environment>');
+  if (caller !== null) return answering(caller, async () => (caller.path === null ? failure(409, 'name the environment, POST /compute/<project>/<environment>: this session reaches none, or several, or one gone') : run(caller, caller.path)));
   const handle = bearer(request);
   if (handle === null || !WHOLE_HANDLE.test(handle)) return failure(401, 'send the handle `coffre run` made as a bearer token');
-  return run(handle, path);
+  if (path !== null) return run(handle, path);
+  const { paths } = await coffre.handle(handle);
+  if (paths.length !== 1 || !paths[0]) return failure(409, 'name the environment, POST /compute/<project>/<environment>');
+  return run(handle, paths[0]);
 }
 
 /**
@@ -2529,8 +2524,8 @@ function placeholderShape(name: string, placeholder: Placeholder | undefined, in
  * in the session, and goes with it.
  */
 async function open(request: Request, coffre: PluginContext, proxy: Proxy): Promise<Response | SocketSession> {
-  const raw = new URL(request.url).pathname.slice('/use/'.length).split('/');
-  if (raw.length !== 3) return failure(404, 'a tunnel is /use/<project>/<environment>/<name>');
+  const [, prefix, ...raw] = new URL(request.url).pathname.split('/');
+  if (prefix !== 'use' || raw.length !== 3) return failure(404, 'a tunnel is /use/<project>/<environment>/<name>');
   let place: string[];
   try {
     place = raw.map(decodeURIComponent);

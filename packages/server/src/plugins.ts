@@ -23,13 +23,15 @@ import { logout } from './signin.ts';
 export type CoffrePlugin = {
   /** What names it in errors: lowercase, `credential-proxy`. Unique among a deployment's plugins. */
   name: string;
+  /** Slugs this plugin uses in the same position as a project in its URLs. */
+  reservedProjectSlugs?: ReadonlySet<string>;
   /**
-   * The paths it answers: `prefix`, `/use`, and every path under it, whatever
-   * the method. The deployment's app routes them to coffre with a file
-   * route of their own, `routes/use.$.ts` (`plugin`, in `@coffre/server/routes`).
+   * One or more prefixes. Each takes its own path and everything under it,
+   * for every method. Mount a file route for each with `plugin` from
+   * `@coffre/server/routes`, e.g. `routes/use.$.ts` and `routes/compute.$.ts`.
    */
   routes?: {
-    prefix: string;
+    prefix: string | readonly string[];
     fetch: (request: Request, coffre: PluginContext) => Promise<Response>;
     /**
      * A WebSocket asked for under `prefix`: a refusal, or what carries the
@@ -222,19 +224,27 @@ export function checkPlugins(plugins: readonly CoffrePlugin[]): readonly CoffreP
     if (names.has(plugin.name)) throw new Error(`two plugins are named ${plugin.name}`);
     names.add(plugin.name);
     if (plugin.routes === undefined) continue;
-    const { prefix } = plugin.routes;
-    if (!PREFIX.test(prefix)) throw new Error(`plugin ${plugin.name}: its prefix is a path such as /v1, without a trailing slash; got ${JSON.stringify(prefix)}`);
-    const taken = prefixes.find((other) => under(prefix, other) || under(other, prefix));
-    if (taken !== undefined) throw new Error(`plugin ${plugin.name}: ${prefix} overlaps ${taken}, which ${COFFRE_PATHS.includes(taken) ? 'coffre answers' : 'another plugin takes'}`);
-    prefixes.push(prefix);
+    const registered = routePrefixes(plugin.routes.prefix);
+    if (registered.length === 0) throw new Error(`plugin ${plugin.name}: routes need at least one prefix`);
+    for (const prefix of registered) {
+      if (!PREFIX.test(prefix)) throw new Error(`plugin ${plugin.name}: its prefix is a path such as /v1, without a trailing slash; got ${JSON.stringify(prefix)}`);
+      const taken = prefixes.find((other) => under(prefix, other) || under(other, prefix));
+      if (taken !== undefined) throw new Error(`plugin ${plugin.name}: ${prefix} overlaps ${taken}, which ${COFFRE_PATHS.includes(taken) ? 'coffre answers' : 'another plugin takes'}`);
+      prefixes.push(prefix);
+    }
   }
   return plugins;
+}
+
+const routePrefixes = (prefix: string | readonly string[]) => typeof prefix === 'string' ? [prefix] : prefix;
+function routesAt(plugins: readonly CoffrePlugin[], pathname: string) {
+  return plugins.find(({ routes }) => routes && routePrefixes(routes.prefix).some((prefix) => under(pathname, prefix)))?.routes;
 }
 
 /** The plugin's answer to a request under its prefix; null when no plugin takes the path. */
 export function pluginRoute(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> | null {
   const { pathname } = new URL(request.url);
-  const routes = runtime.plugins.find((plugin) => plugin.routes !== undefined && under(pathname, plugin.routes.prefix))?.routes;
+  const routes = routesAt(runtime.plugins, pathname);
   return routes === undefined ? null : routes.fetch(request, pluginContext(request, runtime, sourceIp, track));
 }
 
@@ -251,7 +261,7 @@ export function takesSocket(request: Request, plugins: readonly CoffrePlugin[]):
 
 function socketRoutes(request: Request, plugins: readonly CoffrePlugin[]): NonNullable<CoffrePlugin['routes']> | undefined {
   const { pathname } = new URL(request.url);
-  const routes = plugins.find((plugin) => plugin.routes !== undefined && under(pathname, plugin.routes.prefix))?.routes;
+  const routes = routesAt(plugins, pathname);
   return routes?.socket === undefined ? undefined : routes;
 }
 
@@ -353,23 +363,6 @@ function placeOf(path: string): { project: string; environment: string; mine: bo
   return match === null ? null : { project: match[1]!, environment: match[2]!, mine: match[3] !== undefined };
 }
 
-/** The requests `operation` marked: only this process's code adds one, so no caller's own request is among them. */
-const operations = new WeakSet<Request>();
-
-/**
- * `request`, marked as an RPC method's operation, which coffre's binding
- * entrypoint makes (cloudflare-workload.ts): `POST /use[/<project>/<env>]`,
- * whose path names a place, never a credential, so the proxy computes it
- * even where a credential shares the project's name. `isOperation` tells.
- */
-export function operation(request: Request): Request {
-  operations.add(request);
-  return request;
-}
-
-/** Whether `operation` marked `request`. */
-export const isOperation = (request: Request): boolean => operations.has(request);
-
 /**
  * A call another Worker made over a Cloudflare service binding, routed to the plugin whose
  * prefix takes its path as `principal`, the service its binding's `props`
@@ -381,7 +374,7 @@ export const isOperation = (request: Request): boolean => operations.has(request
  */
 export function bindingRoute(request: Request, runtime: CoffreRuntime, principal: string, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> | null {
   const { pathname } = new URL(request.url);
-  const routes = runtime.plugins.find((plugin) => plugin.routes !== undefined && under(pathname, plugin.routes.prefix))?.routes;
+  const routes = routesAt(runtime.plugins, pathname);
   return routes === undefined ? null : routes.fetch(request, pluginContext(request, runtime, null, track, principal));
 }
 

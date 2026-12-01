@@ -51,7 +51,7 @@
   `use_only` with no value. An app in any language can then keep its
   database password or encryption key in memory, read at boot, rather than
   in its environment, where every child process inherits it. The listener
-  stays its only gate, since `GET /use/_place/<project>/<env>` through it
+  stays its only gate, since `GET /use/<project>/<env>` through it
   answers the same values (docs/workloads.md, "Values in memory").
   `read`'s refusals keep coffre's status and the codes its API names, in
   words of their own, a failed renewal's included, and an answer that is
@@ -61,14 +61,13 @@
   the answer's link.
   `Workload.read` takes `<project>/<environment>/KEY` as `write` does.
 
-- **A place has a path no credential takes.** `/use/_place/<project>/<env>`
-  answers what `/use/<project>/<env>` does, the plan (`GET`) and `sign`,
-  `verify`, `encrypt`, `decrypt` and `presign` (`POST`), even where a credential shares
-  the project's name, which answers `/use/<project>/<env>` with its
-  upstream's `/<env>`: no credential's name, nor a project's, starts with
-  `_`. The SDK's `read` and computations and a key-bound `coffre run`'s
-  plan ask there, so they need a coffre of this release;
-  `/use/<project>/<env>` answers as before.
+- Workloads and Workers RPC now sign, verify, presign, encrypt and decrypt
+  through `POST /compute` or `POST /compute/<project>/<env>`. Deployments
+  using the credential proxy add a `routes/compute.$.ts` matching their
+  `routes/use.$.ts`. Older clients can still POST to either form of `/use`.
+  Reads and run plans use `GET /use/<project>/<env>` again, including on
+  0.16.11 servers. Creating or renaming a project rejects a slug already
+  used by a configured credential.
 
 - **A change of grants says what it replaces.** `PATCH /api/access/:member`
   and `PUT /api/members/:member`'s `access` take `was` beside a place's

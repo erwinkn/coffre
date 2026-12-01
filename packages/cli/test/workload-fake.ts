@@ -35,7 +35,7 @@ export type FakeOptions = {
   upstream?: (forwarded: Forwarded) => Answer;
   /** Credentials injected by SigV4, whose body line is the declared digest. */
   sigv4?: string[];
-  /** The plan's answer, at `GET /use/_place/<project>/<env>`, or each place's; and how long it takes. */
+  /** The plan's answer, at `GET /use/<project>/<env>`, or each place's; and how long it takes. */
   plan?: Record<string, unknown> | ((place: string) => Record<string, unknown>);
   /** The plan's status, 200 unless this says otherwise: a refusal's, its body the plan's answer. */
   planStatus?: () => number;
@@ -194,10 +194,9 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       written.push({ place, keys });
       return record('200'), answer(res, { status: 200, body: { keys: Object.fromEntries(Object.entries(keys).map(([key, value]) => [key, value === null ? { archived: true } : { version: 1, sensitivity: 'secret' }])) } });
     }
-    if (url.pathname.startsWith('/use/')) {
+    if (/^\/(?:use|compute)(?:\/|$)/.test(url.pathname)) {
       const segments = url.pathname.split('/').slice(2).map(decodeURIComponent);
-      // As coffre routes it: `/use/_place/<project>/<env>` is the place's own URL, which no credential takes.
-      const place = segments[0] === '_place' && segments.length === 3 ? segments.slice(1).join('/') : null;
+      const place = segments.length === 2 ? segments.join('/') : url.pathname === '/compute' && places.length === 1 ? places[0]! : null;
       const credential = place !== null ? undefined : places.includes(segments.slice(0, 2).join('/')) ? segments[2] : segments[0];
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);

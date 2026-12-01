@@ -189,7 +189,7 @@ What it holds to there is three things:
    behind Access (`"reason": "browsers_only"`), ends any command with the
    first line above, at the first request it answers: `coffre verify
    instance`'s checks as no one included, so its session or token is not
-   sent after them, and a run's plan, `GET /use/_place/<project>/<env>`.
+   sent after them, and a run's plan, `GET /use/<project>/<env>`.
    A `coffre serve` already signed in stays up: the request Access answered
    fails, and it says the line above once. A `/read/` gets a 502 for
    Access's redirect, which it follows nowhere, and coffre's own 401, its

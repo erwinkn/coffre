@@ -108,10 +108,10 @@ const json = async <T = Record<string, unknown>>(response: Response): Promise<T>
 };
 
 /** An ask as the handle's holder sends it, `credential(name)`'s way: the handle its bearer token. */
-const asHandle = (body: unknown, path = '/use/market/prod') => app.request(path, { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const asHandle = (body: unknown, path = '/compute/market/prod') => app.request(path, { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
 /** An ask as a session sends it, its proof signing the body (`signed`, unless told another) under the gate's nonce. */
-async function asSession(who: Held, body: unknown, path = '/use', options: { signed?: unknown } = {}): Promise<Response> {
+async function asSession(who: Held, body: unknown, path = '/compute', options: { signed?: unknown } = {}): Promise<Response> {
   const bytes = Buffer.from(JSON.stringify(body));
   const signedBytes = options.signed === undefined ? bytes : Buffer.from(JSON.stringify(options.signed));
   const headers = { 'content-type': 'application/json' };
@@ -146,7 +146,7 @@ const ASKS = {
 test("a session's ask: one statement routes it, its gate takes the proof once, then one use; each makes what a handle's does, logged under its name", async () => {
   const made: Record<string, Record<string, unknown>> = {};
   for (const [name, body] of Object.entries(ASKS)) {
-    for (const path of ['/use', '/use/market/prod']) {
+    for (const path of ['/compute', '/compute/market/prod']) {
       const [answer, calls, statements, gated] = await cost(() => asSession(deploy, body, path));
       made[name] = await json(answer);
       assert.deepEqual([calls, statements, gated], [['use'], 1, [DEPLOY]], `${name} at ${path}`);
@@ -177,9 +177,10 @@ test('the proof signs what is asked: another message under it, or none, is refus
   const other = { sign: { credential: 'dfns-key', message: b64('transfer 9999') } };
   const [refused, calls] = await cost(() => asSession(deploy, other, '/use', { signed: SIGN }));
   assert.deepEqual([...(await failed(refused)), calls], [401, 'req', []]);
-  // A handle names its place: `POST /use` is a workload's alone.
-  const [unnamed, unnamedCalls] = await cost(() => asHandle(SIGN, '/use'));
-  assert.deepEqual([(await failed(unnamed))[0], unnamedCalls], [405, []]);
+  assert.equal((await asSession(deploy, SIGN, '/use')).status, 200);
+  assert.equal((await asHandle(SIGN, '/use/market/prod')).status, 200);
+  const shorthand = await json(await asHandle(SIGN, '/compute'));
+  assert.ok(verify(undefined, Buffer.from('transfer 10'), pair.publicKey, Buffer.from(shorthand.signature as string, 'base64url')));
   const [nobody, nobodyCalls] = await cost(() => app.request('/use/market/prod', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(SIGN) }));
   assert.deepEqual([(await failed(nobody))[0], nobodyCalls], [401, []]);
 });

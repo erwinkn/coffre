@@ -930,7 +930,7 @@ reach the instance; Claude Code connects from the person's machine.
 password, which the app never holds. The deployment
 adds the proxy, `credentialProxy({ … tunnels: { db: postgres('DATABASE_URL',
 { hosts: ['db.acme.example'] }) } })` in its `plugins`, and its route,
-`app/src/routes/use.$.ts` (without `hosts`, the URL must name its host by
+`app/src/routes/use.$.ts` and `app/src/routes/compute.$.ts` (without `hosts`, the URL must name its host by
 address: a name, which whoever writes the value picks, may resolve to a
 private address):
 
@@ -938,6 +938,7 @@ private address):
 import { createFileRoute } from '@tanstack/react-router';
 import { plugin } from '@coffre/server/routes';
 
+// In compute.$.ts use '/compute/$' here.
 export const Route = createFileRoute('/use/$')({ ...plugin });
 ```
 

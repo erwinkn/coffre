@@ -9,9 +9,10 @@ import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { refusal } from '../src/api/errors.ts';
+import { credentialProxy, header } from '../src/plugins/credential-proxy.ts';
 import { openApp } from './app-fixture.ts';
 
-const app = await openApp();
+const app = await openApp({ plugins: [credentialProxy({ credentials: { payments: { upstream: 'https://payments.example', inject: header('authorization', 'Bearer {TOKEN}') } } })] });
 const { world } = app;
 after(() => app.close());
 
@@ -75,6 +76,17 @@ const call = async (label: string, method: string, path: string, body?: unknown)
   const got = await app.request(`/api${path}`, as(label, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));
   return [got.status, (await got.json()) as Body];
 };
+test('project creation and rename reject a configured credential name', async () => {
+  for (const [method, path, input] of [
+    ['PUT', '/projects/payments', {}],
+    ['PATCH', '/projects/market', { slug: 'payments' }],
+  ] as const) {
+    const [status, body] = await call('cy-cli', method, path, input);
+    assert.equal(status, 400);
+    assert.match(body.message!, /payments.*configured credential/);
+  }
+});
+
 /** What one request cost: its answer, the vault's calls it made, and the app's statements. */
 test('a fork that copies, or holds references, is one change: the environment and its keys, as its source reads them', async () => {
   // prod reads A alone: B holds no value and C is archived.

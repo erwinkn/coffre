@@ -35,7 +35,7 @@ import { addressOf, forwarder, proofOf, PROOFS } from './workload.ts';
 export async function serve(
   args: string[],
   sessionUrl: string | undefined,
-  fetching: (instance: string, serving: () => boolean) => typeof fetch,
+  fetching: (instance: string, serving: () => boolean, places: () => readonly string[]) => typeof fetch,
   refuseKnown: (origin: string) => void,
 ): Promise<void> {
   const { values } = parse(
@@ -61,9 +61,9 @@ export async function serve(
   const say = (line: string) => process.stderr.write(`${line}\n`);
 
   // Signed in, it serves: Access in front of coffre from then on fails the request it answers, never the sidecar.
-  let serving = false;
-  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin, () => serving) });
-  serving = true;
+  let session: Workload | undefined;
+  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin, () => session !== undefined, () => session?.places ?? []) });
+  session = coffre;
   const opened: { url: string; close: () => void }[] = [];
   const stop = async (code: number) => {
     for (const each of opened) each.close();

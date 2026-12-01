@@ -39,10 +39,9 @@ const app = await openApp({
   transport,
   workloads: {},
   gates: (service) => gates(service),
-  // `market` shares the project's name: `/use/market/prod` is its upstream's `/prod`, and the place is `/use/_place/market/prod`.
   plugins: [
     credentialProxy({
-      credentials: { stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') }, market: { upstream: 'https://market.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') } },
+      credentials: { stripe: { upstream: 'https://api.stripe.example/v1', inject: header('authorization', 'Bearer {STRIPE_KEY}') } },
       signers: { hooks: hmac('HOOKS_KEY', { encoding: 'hex', maxBytes: 2 * 1024 * 1024 }) },
     }),
   ],
@@ -127,13 +126,11 @@ test("a session reads its plain values and those its binding lists in reads, by 
     assert.deepEqual([refused.status, refused.reason, calls], [403, 'use_only', ['use']], key);
     for (const held of [STRIPE, ROOT]) assert.ok(!refused.message.includes(held), refused.message);
   }
-  // The plan, as `coffre serve` forwards it, at the place's own path: the values read gives, and no more. A path of
-  // another shape there names no place.
-  const planned = await session.fetch(`${PUBLIC_URL}/use/_place/market/prod`, { headers: { accept: 'application/json' } });
+  // The plan, as `coffre serve` forwards it, at the place's own path: the values read gives, and no more.
+  const planned = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json' } });
   const body = await planned.text();
   assert.deepEqual([planned.status, (JSON.parse(body) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
   for (const held of [STRIPE, ROOT, HMAC]) assert.ok(!body.includes(held), body);
-  for (const path of ['/use/_place/market', '/use/_place/market/prod/stripe']) assert.equal((await session.fetch(`${PUBLIC_URL}${path}`)).status, 404, path);
 });
 
 test("a session started in a place reads a bare key there; a place it does not reach is refused before coffre is asked", async (t) => {
@@ -145,7 +142,7 @@ test("a session started in a place reads a bare key there; a place it does not r
   assert.deepEqual([outside.status, calls], [404, []]);
 });
 
-test("a session's computations reach its place, though a credential shares the project's name: a signature as JSON, and one sent raw", async (t) => {
+test("a session's computations reach its place by its explicit URL: a signature as JSON, and one sent raw", async (t) => {
   const session = await signedIn(t, 'market/prod');
   const hooks = session.credential('hooks');
   const mac = (message: string | Uint8Array) => createHmac('sha256', HMAC).update(message).digest('hex');

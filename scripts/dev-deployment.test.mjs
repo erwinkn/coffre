@@ -27,6 +27,7 @@ export const INTENDED = {
   'src/routes/v1.$.ts': 'dev only',
   // The credential proxy, which the example leaves out too, and its route: its tunnel's WebSockets go to the
   // Durable Object both bind.
+  'src/routes/compute.$.ts': 'dev only',
   'src/routes/use.$.ts': 'dev only',
   'src/routeTree.gen.ts': 'differs',
 };
