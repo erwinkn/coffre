@@ -79,6 +79,15 @@ test('every kind of route opens in the form and saves back as it was', () => {
   }
 });
 
+test('what the server accepts and a list could split comes back as it was: a comma in a path, Basic with no username', () => {
+  const commas: Definition = { ...stripe, paths: ['/v1/a,b', '/v1/a,/v2/b'] };
+  const passwordOnly: Definition = { ...yousign, inject: { kind: 'basic', user: '', password: '{YOUSIGN_PASSWORD}' } };
+  for (const definition of [commas, passwordOnly]) {
+    assert.deepEqual(definitionOf(draftOf(definition)), { ok: true, definition }, definition.name);
+  }
+  assert.equal(summaryOf(passwordOnly), '2 environments: dev, prod · Basic, password only');
+});
+
 test('an HTTP credential is made from the form: a single upstream with every restriction', () => {
   const checked = definitionOf(
     draft({
@@ -186,6 +195,7 @@ test('the folded options open with a route that sets any, and stay folded for a 
 test('each route reads in one line', () => {
   assert.equal(summaryOf(stripe), 'api.stripe.com/v1 · authorization: Bearer {STRIPE_API_KEY} · GET, POST only · 2 paths · 2 rules · 120/min · 20,000/day');
   assert.equal(summaryOf(yousign), '2 environments: dev, prod · Basic acme');
+  assert.equal(summaryOf({ ...yousign, upstream: { prod: 'https://api.yousign.app/v3' } }), '1 environment: prod · Basic acme');
   assert.equal(summaryOf(s3), 's3.eu-west-3.amazonaws.com · SigV4 s3 in eu-west-3');
   assert.equal(summaryOf(db), 'DATABASE_URL · db.acme.example, replica.acme.example');
   assert.equal(summaryOf({ kind: 'tunnel', name: 'db', key: 'DATABASE_URL' }), 'DATABASE_URL · any public host, by address');
@@ -262,7 +272,7 @@ test('a change made against a moved list says so and offers a reload; the server
   );
   const stale = await saveRoute(client, draftOf(billing), DIGEST).catch((error: unknown) => error);
   assert.ok(stale instanceof CoffreError && stale.reason === 'stale');
-  assert.deepEqual(changeFailure(stale), { message: 'Someone changed the proxy routes after this list was read. Nothing was saved.', stale: true });
+  assert.deepEqual(changeFailure(stale), { message: 'Someone changed the proxy routes after this list was read. Nothing was written.', stale: true });
 
   assert.deepEqual(changeFailure(new CoffreError(409, 'conflict', 'this proxy route is configured in code')), { message: 'this proxy route is configured in code', stale: false });
   assert.deepEqual(changeFailure(new CoffreError(400, 'bad_request', "credentialProxy: s3 signs for a region and a service, eu-west-3 and s3")), {

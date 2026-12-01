@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { Refusal, useCoffre } from '../lib/coffre';
+import { Refusal, uiResult, useCoffre } from '../lib/coffre';
 import {
   changeFailure,
   draftOf,
@@ -49,7 +49,6 @@ export function ProxyRoutes({ listing }: { listing: ProxyListing }) {
     <Card
       labelledBy="proxy-routes"
       title="Proxy routes"
-      wide
       description={
         <>
           What <code>/use/&lt;name&gt;</code> and <code>/compute</code> serve: the routes the deployment’s code configures, which
@@ -194,12 +193,16 @@ function useRouteChange(listed: string) {
 
   async function reload() {
     setReloading(true);
-    const fresh = await queryClient.fetchQuery({ ...queries.proxy(coffre, true), staleTime: 0 }).catch(() => null);
+    // Read directly, not through the query: a failed read would replace the
+    // list the page shows with its failure, and the card, this dialog and its
+    // draft with it. Only a list read whole goes into the cache.
+    const fresh = await uiResult(() => coffre.proxy.list());
     setReloading(false);
-    if (fresh?.ok !== true) {
-      action.setError(fresh?.ok === false ? `The proxy routes could not be read again. ${fresh.error}` : 'The proxy routes could not be read again.');
+    if (!fresh.ok) {
+      action.setError(`The proxy routes could not be read again. ${fresh.error}`);
       return;
     }
+    queryClient.setQueryData(queries.proxy(coffre, true).queryKey, fresh);
     setDigest(fresh.digest);
     setStale(false);
     setReloaded(true);
@@ -208,9 +211,9 @@ function useRouteChange(listed: string) {
 
   const status: ReactNode = stale ? (
     <Notice tone="warn">
-      <p>{action.error}</p>
+      <p role="alert">{action.error}</p>
       <p>
-        <button className="btn btn-sm" type="button" onClick={() => void reload()} disabled={reloading}>
+        <button className="btn btn-sm" type="button" onClick={() => void reload()} disabled={reloading || action.pending}>
           {reloading && <Spinner />}
           Reload routes
         </button>
@@ -224,7 +227,7 @@ function useRouteChange(listed: string) {
     <ErrorLine error={action.error} />
   );
 
-  return { pending: action.pending, run, status };
+  return { pending: action.pending || reloading, run, status };
 }
 
 function RouteEditor({ initial, editing, digest, onClose }: { initial: Draft; editing: boolean; digest: string; onClose: () => void }) {
@@ -560,7 +563,7 @@ function CredentialFields({ draft, set }: { draft: Draft; set: Set }) {
         <fieldset className="field claim-fields">
           <legend className="label">{optional('Rules')}</legend>
           {draft.rules.map((rule, index) => (
-            <div className="claim-field" key={index} style={{ gridTemplateColumns: '6rem 8rem minmax(0, 1fr) 1.75rem' }}>
+            <div className="claim-field rule-field" key={index}>
               <select
                 className="select"
                 aria-label={`Rule ${index + 1}’s verdict`}
@@ -677,7 +680,7 @@ function InjectFields({ draft, set }: { draft: Draft; set: Set }) {
       return (
         <>
           <div className="form-row">
-            <TextField label="Username" value={draft.user} onChange={(user) => set({ user })} placeholder="{TWILIO_ACCOUNT_SID}" mono />
+            <TextField label="Username" value={draft.user} onChange={(user) => set({ user })} placeholder="{TWILIO_ACCOUNT_SID}" hint="Left empty, the password alone." mono />
             <TextField label="Password" value={draft.password} onChange={(password) => set({ password })} placeholder="{TWILIO_AUTH_TOKEN}" mono />
           </div>
           <p className="hint" style={{ marginTop: '-0.5rem' }}>

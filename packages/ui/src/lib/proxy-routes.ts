@@ -200,11 +200,14 @@ export function hasOptions(draft: Draft): boolean {
 /** What the form says is wrong, by the field's label: the first problem only, as the server would. */
 class Problem extends Error {}
 
-const lines = (value: string) =>
+/** A field's entries, one per line, or also split on commas where none can hold one (methods, hosts, claims; not paths). */
+const entries = (value: string, separator: RegExp) =>
   value
-    .split(/[\n,]/)
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
+    .split(separator)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+const lines = (value: string) => entries(value, /\n/);
+const list = (value: string) => entries(value, /[\n,]/);
 
 function required(label: string, value: string): string {
   const trimmed = value.trim();
@@ -295,7 +298,7 @@ function credentialOf(draft: Draft, name: string): Credential {
       inject = { kind: 'path', template: template('Path segment', draft.template) };
       break;
     case 'basic':
-      inject = { kind: 'basic', user: required('Username', draft.user), password: keyReference('Password', draft.password) };
+      inject = { kind: 'basic', user: draft.user.trim(), password: keyReference('Password', draft.password) };
       break;
     case 'sigv4': {
       const sessionToken = draft.sessionToken.trim();
@@ -315,11 +318,11 @@ function credentialOf(draft: Draft, name: string): Credential {
     draft.placeholder === 'prefix'
       ? { placeholder: { kind: 'prefix', prefix: required('Placeholder prefix', draft.prefix) } }
       : draft.placeholder === 'jwt'
-        ? { placeholder: { kind: 'jwt', claims: lines(draft.claims) } }
+        ? { placeholder: { kind: 'jwt', claims: list(draft.claims) } }
         : {};
   const paths = lines(draft.paths).map((each) => path('Each allowed path', each));
   const rules = draft.rules.map((rule, index): NonNullable<Credential['rules']>[number] => {
-    const methods = rule.methods.trim() === '*' ? '*' : lines(rule.methods).map((method) => method.toUpperCase());
+    const methods = rule.methods.trim() === '*' ? '*' : list(rule.methods).map((method) => method.toUpperCase());
     if (methods !== '*' && methods.length === 0) throw new Problem(`Rule ${index + 1} names no method: GET, or * for any.`);
     return { verdict: rule.verdict, methods, path: path(`Rule ${index + 1}’s path`, rule.path.trim()) };
   });
@@ -359,7 +362,7 @@ export function definitionOf(draft: Draft): { ok: true; definition: Definition }
       case 'credential':
         return { ok: true, definition: credentialOf(draft, name) };
       case 'tunnel': {
-        const hosts = lines(draft.hosts);
+        const hosts = list(draft.hosts);
         return { ok: true, definition: { kind: 'tunnel', name, key: keyName('Database URL key', draft.key), ...(hosts.length === 0 ? {} : { hosts }) } };
       }
       case 'signer':
@@ -408,7 +411,7 @@ function injectInWords(inject: Credential['inject']): string {
     case 'path':
       return `path /${inject.template}`;
     case 'basic':
-      return `Basic ${inject.user}`;
+      return inject.user === '' ? 'Basic, password only' : `Basic ${inject.user}`;
     case 'sigv4':
       return `SigV4 ${inject.service} in ${inject.region}`;
   }
@@ -440,9 +443,7 @@ export function summaryOf(definition: Definition): string {
       parts.push(
         typeof upstream === 'string'
           ? host(upstream)
-          : environments.length <= 3
-            ? `${environments.length} environments: ${environments.join(', ')}`
-            : `${environments.length} environments`,
+          : `${environments.length} environment${environments.length === 1 ? '' : 's'}${environments.length <= 3 ? `: ${environments.join(', ')}` : ''}`,
       );
       parts.push(injectInWords(definition.inject));
       if (definition.methods !== undefined) parts.push(`${definition.methods.join(', ')} only`);
@@ -558,7 +559,7 @@ export function savedByInWords(savedBy: string | null): string | null {
 /** Why a save or a delete failed, and whether the list moved under it, which a reload fixes. */
 export function changeFailure(error: unknown): { message: string; stale: boolean } {
   if (error instanceof CoffreError && error.reason === 'stale') {
-    return { message: 'Someone changed the proxy routes after this list was read. Nothing was saved.', stale: true };
+    return { message: 'Someone changed the proxy routes after this list was read. Nothing was written.', stale: true };
   }
   // The server words a definition's problem as a deployment's code would read it: the route is enough here.
   return { message: failureMessage(error).replace(/^credentialProxy: /, ''), stale: false };
