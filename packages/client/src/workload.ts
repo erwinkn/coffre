@@ -26,9 +26,21 @@
  *     once if the gate asks for a fresh one;
  *   - logout on `close()`, and on SIGTERM.
  */
-import { credentialPath, type Sealed } from './credential.ts';
+import {
+  credentialPath,
+  type Decrypted,
+  type DecryptOptions,
+  type EncryptOptions,
+  type Jwks,
+  type JwksKey,
+  type Sealed,
+  type Signed,
+  type SignOptions,
+  type Verified,
+  type VerifyOptions,
+} from './credential.ts';
 
-export type { Sealed };
+export type { Decrypted, DecryptOptions, EncryptOptions, Jwks, JwksKey, Sealed, Signed, SignOptions, Verified, VerifyOptions };
 import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError } from './index.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
@@ -113,13 +125,18 @@ export interface UsedCredential {
    * A signature by a signer's key, which stays in coffre: a private key's base64url, an HMAC secret's as its `hmac()` writes it.
    * A message past 1 MiB goes raw, its bytes as the body, signed as they come and never held: an `hmac()` signer's whose `maxBytes` takes it.
    */
-  sign(message: string | Uint8Array): Promise<string>;
+  sign(message: string | Uint8Array, options?: SignOptions & { details?: false }): Promise<string>;
+  sign(message: string | Uint8Array, options: SignOptions & { details: true }): Promise<Signed>;
   /** Whether `signature`, as its header carried it, is a verifier's HMAC of `message`, an inbound webhook's body as it came: checked without reading its secret. */
-  verify(message: string | Uint8Array, signature: string): Promise<boolean>;
+  verify(message: string | Uint8Array, signature: string, options?: VerifyOptions & { details?: false }): Promise<boolean>;
+  verify(message: string | Uint8Array, signature: string, options: VerifyOptions & { details: true }): Promise<Verified>;
   /** `plaintext` encrypted with a cipher's AES-256-GCM key, which stays in coffre, under `aad` if given and an IV coffre draws. */
-  encrypt(plaintext: string | Uint8Array, aad?: string | Uint8Array): Promise<Sealed>;
+  encrypt(plaintext: string | Uint8Array, aadOrOptions?: string | Uint8Array | EncryptOptions): Promise<Sealed>;
   /** The plaintext `sealed` holds under the cipher's key and `aad`, or null when it does not decrypt. */
-  decrypt(sealed: Sealed, aad?: string | Uint8Array): Promise<Uint8Array | null>;
+  decrypt(sealed: Sealed, aadOrOptions?: string | Uint8Array | (DecryptOptions & { details?: false })): Promise<Uint8Array | null>;
+  decrypt(sealed: Sealed, options: DecryptOptions & { details: true }): Promise<Decrypted | null>;
+  /** Public JWKS for all live versions of a `privateKey` signer, newest first. */
+  jwks(): Promise<Jwks>;
   /** A presigned GET or HEAD of `path` under an AWS-signed credential's upstream: the upstream's own URL, for anyone until `expiresAt`. */
   presign(path: string, options?: PresignOptions): Promise<{ url: string; expiresAt: string }>;
   /** A short-lived child of a minter (an AWS session, a GitHub installation token), where the binding lists it. */
@@ -144,9 +161,11 @@ export interface CoffreBinding {
   /** `https://coffre/use/<credential>/<path>`, any host: the credential proxy, which adds the key on the way out. */
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
   /** A signature by a signer's key, as `credential(name).sign(message)` makes it: a private key's base64url, an HMAC secret's as its `hmac()` writes it. */
-  sign(signer: string, message: string | Uint8Array, options?: { place?: string }): Promise<string>;
+  sign(signer: string, message: string | Uint8Array, options?: { place?: string; purpose?: string }): Promise<string>;
   /** Whether `signature`, as its header carried it, is a verifier's HMAC of `message`, the webhook's body as it came. */
-  verify(verifier: string, message: string | Uint8Array, signature: string, options?: { place?: string }): Promise<boolean>;
+  verify(verifier: string, message: string | Uint8Array, signature: string, options?: { place?: string; purpose?: string; version?: number }): Promise<boolean>;
+  /** Public JWKS for all live versions of a `privateKey` signer, newest first. */
+  jwks(signer: string, options?: { place?: string }): Promise<Jwks>;
   /** A presigned GET or HEAD of `path` under an AWS-signed credential's upstream: the upstream's own URL, for anyone until `expiresAt`. */
   presign(credential: string, path: string, options?: PresignOptions & { place?: string }): Promise<{ url: string; expiresAt: string }>;
 }
@@ -557,42 +576,106 @@ function surface(core: Core): Workload {
     },
     fetch: signed,
     url,
-    credential: (name) => ({
-      fetch: async (path, init) => {
-        if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
-        return signed(credentialPath(url(name), path, name), init);
-      },
-      sign: async (message) => {
+    credential: (name) => {
+      const signImpl = async (message: string | Uint8Array, options: SignOptions & { details?: boolean } = {}) => {
         const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
         // Past what JSON takes, raw: its bytes as the body, which the proof binds by the Content-Digest `signed` declares.
+        const query = `?sign=${encodeURIComponent(name)}${options.purpose === undefined ? '' : `&purpose=${encodeURIComponent(options.purpose)}`}`;
         const body = await (bytes.length > JSON_MESSAGE_BYTES
-          ? computed(`?sign=${encodeURIComponent(name)}`, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
-          : compute({ sign: { credential: name, message: base64url(bytes) } }, 'signed'));
+          ? computed(query, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
+          : compute({ sign: { credential: name, message: base64url(bytes), ...(options.purpose === undefined ? {} : { purpose: options.purpose }) } }, 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
-        return body.signature;
-      },
-      verify: async (message, signature) => (await compute({ verify: { credential: name, message: base64url(message), signature } }, 'verified')).valid === true,
-      encrypt: async (plaintext, aad) => {
-        const body = await compute({ encrypt: { credential: name, plaintext: base64url(plaintext), ...(aad === undefined ? {} : { aad: base64url(aad) }) } }, 'encrypted');
-        const [iv, ciphertext, tag] = [body.iv, body.ciphertext, body.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
-        if (!iv || !ciphertext || !tag) throw new Error('coffre encrypted nothing');
-        return { iv, ciphertext, tag };
-      },
-      decrypt: async ({ iv, ciphertext, tag }, aad) => {
-        const body = await compute({ decrypt: { credential: name, iv: base64url(iv), ciphertext: base64url(ciphertext), tag: base64url(tag), ...(aad === undefined ? {} : { aad: base64url(aad) }) } }, 'decrypted');
+        if (options.details !== true) return body.signature;
+        if (typeof body.version !== 'number' || typeof body.alg !== 'string') throw new Error('coffre signed nothing: missing version metadata');
+        return { signature: body.signature, version: body.version, alg: body.alg as Signed['alg'], ...(typeof body.kid === 'string' ? { kid: body.kid } : {}) };
+      };
+      const verifyImpl = async (message: string | Uint8Array, signature: string, options: VerifyOptions & { details?: boolean } = {}) => {
+        const body = await compute({
+          verify: {
+            credential: name,
+            message: base64url(message),
+            signature,
+            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+            ...(options.version === undefined ? {} : { version: options.version }),
+          },
+        }, 'verified');
+        if (typeof body.valid !== 'boolean') throw new Error('coffre verified nothing');
+        if (options.details !== true) return body.valid;
+        if (!body.valid) return { valid: false as const };
+        if (typeof body.version !== 'number' || typeof body.stale !== 'boolean') throw new Error('coffre verified nothing: missing version metadata');
+        return { valid: true as const, version: body.version, stale: body.stale };
+      };
+      const decryptImpl = async (sealed: Sealed, aadOrOptions?: string | Uint8Array | (DecryptOptions & { details?: boolean })) => {
+        const options: DecryptOptions & { details?: boolean } = aadOrOptions === undefined
+          ? {}
+          : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
+            ? { aad: aadOrOptions }
+            : aadOrOptions;
+        const version = options.version ?? sealed.version;
+        const body = await compute({
+          decrypt: {
+            credential: name,
+            iv: base64url(sealed.iv),
+            ciphertext: base64url(sealed.ciphertext),
+            tag: base64url(sealed.tag),
+            ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
+            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+            ...(version === undefined ? {} : { version }),
+          },
+        }, 'decrypted');
         if (body.plaintext !== null && typeof body.plaintext !== 'string') throw new Error('coffre decrypted nothing');
         if (body.plaintext === null) return null;
         const plaintext = fromBase64url(body.plaintext);
         if (plaintext === null) throw new Error('coffre decrypted nothing: its answer is no base64url');
-        return plaintext;
-      },
-      presign: async (path, options = {}) => {
-        const body = await compute({ presign: { credential: name, path, ...options } }, 'presigned');
-        if (typeof body.url !== 'string' || typeof body.expiresAt !== 'string') throw new Error('coffre presigned nothing');
-        return { url: body.url, expiresAt: body.expiresAt };
-      },
-      mint: async <T>() => (await compute({ mint: { credential: name } }, 'minted')) as T & { expiresAt: string },
-    }),
+        if (options.details !== true) return plaintext;
+        if (typeof body.version !== 'number' || typeof body.stale !== 'boolean') throw new Error('coffre decrypted nothing: missing version metadata');
+        return { plaintext, version: body.version, stale: body.stale };
+      };
+      return {
+        fetch: async (path, init) => {
+          if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
+          return signed(credentialPath(url(name), path, name), init);
+        },
+        sign: signImpl as UsedCredential['sign'],
+        verify: verifyImpl as UsedCredential['verify'],
+        encrypt: async (plaintext, aadOrOptions) => {
+          const options: EncryptOptions = aadOrOptions === undefined
+            ? {}
+            : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
+              ? { aad: aadOrOptions }
+              : aadOrOptions;
+          const body = await compute({
+            encrypt: {
+              credential: name,
+              plaintext: base64url(plaintext),
+              ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
+              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+            },
+          }, 'encrypted');
+          const [iv, ciphertext, tag] = [body.iv, body.ciphertext, body.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
+          if (!iv || !ciphertext || !tag) throw new Error('coffre encrypted nothing');
+          return {
+            iv,
+            ciphertext,
+            tag,
+            ...(typeof body.version === 'number' ? { version: body.version } : {}),
+            ...(body.alg === 'a256gcm' ? { alg: 'a256gcm' as const } : {}),
+          };
+        },
+        decrypt: decryptImpl as UsedCredential['decrypt'],
+        jwks: async () => {
+          const body = await compute({ jwks: { credential: name } }, 'answered jwks for');
+          if (!Array.isArray(body.keys)) throw new Error('coffre answered no jwks');
+          return { keys: body.keys as JwksKey[] };
+        },
+        presign: async (path, options = {}) => {
+          const body = await compute({ presign: { credential: name, path, ...options } }, 'presigned');
+          if (typeof body.url !== 'string' || typeof body.expiresAt !== 'string') throw new Error('coffre presigned nothing');
+          return { url: body.url, expiresAt: body.expiresAt };
+        },
+        mint: async <T>() => (await compute({ mint: { credential: name } }, 'minted')) as T & { expiresAt: string },
+      };
+    },
     read: async (path) => {
       const parts = path.split('/');
       if ((parts.length !== 1 && parts.length !== 3) || parts.includes('')) throw new TypeError(`read a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);

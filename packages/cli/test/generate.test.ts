@@ -34,11 +34,19 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
   const home = mkdtempSync(join(tmpdir(), 'coffre-generate-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const writes: Record<string, Written>[] = [];
+  const prunes: { key: string; minVersion: number }[] = [];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
     assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    const pruned = /^\/api\/secrets\/app\/prod(?:%40me|@me)?\/([^/]+)\/prune$/.exec(req.url!);
+    if (pruned !== null && req.method === 'POST') {
+      const key = decodeURIComponent(pruned[1]!);
+      const { minVersion } = JSON.parse(body) as { minVersion: number };
+      prunes.push({ key, minVersion });
+      return send(200, { operationId: 'op', key, minVersion, currentVersion: held[key]?.version ?? minVersion });
+    }
     // app/prod@me answers as app/prod: one set of keys, which is all a write's answer here needs.
     if (decodeURIComponent(req.url!).replace(/@me$/, '') !== '/api/secrets/app/prod') return send(404, { error: 'not_found', message: 'unknown project or environment' });
     if (req.method === 'GET') {
@@ -76,6 +84,7 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
 
   return {
     writes,
+    prunes,
     /** `input`, piped in: a value `coffre set` reads from stdin. */
     async coffre(args: string[], input?: string) {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('COFFRE_')));
@@ -346,4 +355,77 @@ test('mark of an environment names the keys it reads from elsewhere and leaves, 
   assert.match(listed, /^SEAL_KEY\t→ backend\/shared\/SEAL_KEY\tv1\t.*  sensitive\n/m);
   assert.match(listed, /^API_KEY\t→ backend\/shared\/API_KEY\tv1\t[^\n]*-\n/m);
   assert.match(listed, /^TOKEN\tv3\t.*  sensitive\n/m);
+});
+
+test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pair names and replacing listed versions', async (t) => {
+  const oldPair = { recipe: 'ecdsa:p-256', pair: { private: 'AUTH_SIGNING_PRIVATE_KEY', public: 'AUTH_SIGNING_PUBLIC_KEY' } };
+  const coffre = await instance(t, {
+    AUTH_SIGNING_PRIVATE_KEY: { version: 1, generated: oldPair, sensitivity: 'sensitive' },
+    AUTH_SIGNING_PUBLIC_KEY: { version: 1, generated: oldPair },
+    TYPED_KEY: { version: 2 },
+    HAND_PRIVATE_KEY: { version: 1, sensitivity: 'sensitive' },
+    [`LONG_${'A'.repeat(120)}`]: { version: 1 },
+  });
+
+  // Cross-algorithm rotation of an existing key pair: ecdsa:p-256 -> ed25519.
+  const rotated = await coffre.coffre(['regenerate', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--recipe', 'ed25519']);
+  assert.equal(rotated.code, 0, rotated.stderr);
+  assert.equal(
+    rotated.stdout,
+    'AUTH_SIGNING_PRIVATE_KEY regenerated as version 2: the private key of a new Ed25519 pair with AUTH_SIGNING_PUBLIC_KEY (ed25519)\n' +
+      'AUTH_SIGNING_PUBLIC_KEY regenerated as version 2: the public key of a new Ed25519 pair with AUTH_SIGNING_PRIVATE_KEY (ed25519)\n',
+  );
+  const newPair = { recipe: 'ed25519', pair: { private: 'AUTH_SIGNING_PRIVATE_KEY', public: 'AUTH_SIGNING_PUBLIC_KEY' } };
+  assert.deepEqual(Object.keys(coffre.writes[0]!), ['AUTH_SIGNING_PRIVATE_KEY', 'AUTH_SIGNING_PUBLIC_KEY']);
+  assert.deepEqual(
+    Object.values(coffre.writes[0]!).map((w) => [w.generated, w.replaces]),
+    [[newPair, 'AUTH_SIGNING_PRIVATE_KEY-v1'], [newPair, 'AUTH_SIGNING_PUBLIC_KEY-v1']],
+  );
+
+  // Rotating a hand-typed symmetric key onto a recipe.
+  const sym = await coffre.coffre(['regenerate', 'app/prod/TYPED_KEY', '--recipe', 'bytes:32:hex']);
+  assert.equal(sym.code, 0, sym.stderr);
+  assert.match(coffre.writes[1]!.TYPED_KEY!.value!, /^[0-9a-f]{64}$/);
+  assert.deepEqual(coffre.writes[1]!.TYPED_KEY!.generated, { recipe: 'bytes:32:hex' });
+  assert.equal(coffre.writes[1]!.TYPED_KEY!.replaces, 'TYPED_KEY-v2');
+
+  // Rotating a hand-typed private key onto ed25519 creates the companion public key with replaces: null.
+  const handPair = await coffre.coffre(['regenerate', 'app/prod/HAND_PRIVATE_KEY', '--recipe', 'ed25519']);
+  assert.equal(handPair.code, 0, handPair.stderr);
+  assert.deepEqual(Object.keys(coffre.writes[2]!), ['HAND_PRIVATE_KEY', 'HAND_PUBLIC_KEY']);
+  assert.equal(coffre.writes[2]!.HAND_PRIVATE_KEY!.replaces, 'HAND_PRIVATE_KEY-v1');
+  assert.equal(coffre.writes[2]!.HAND_PUBLIC_KEY!.replaces, null);
+
+  // Invalid --recipe fails with usage error (exit 2) before hitting the server.
+  const before = coffre.writes.length;
+  const bad = await coffre.coffre(['regenerate', 'app/prod/TYPED_KEY', '--recipe', 'rsa:2048']);
+  assert.equal(bad.code, 2);
+  assert.match(bad.stderr, /--recipe:.*"rsa:2048" is no recipe/);
+  // Derived public key name past 128 chars fails locally before writing.
+  const tooLong = await coffre.coffre(['regenerate', `app/prod/LONG_${'A'.repeat(120)}`, '--recipe', 'ed25519']);
+  assert.equal(tooLong.code, 1);
+  assert.match(tooLong.stderr, /is no key name/);
+  assert.equal(coffre.writes.length, before);
+  unseen({ stdout: rotated.stdout + sym.stdout + handPair.stdout, stderr: rotated.stderr + sym.stderr + handPair.stderr }, coffre.writes);
+});
+
+test('prune advances minVersion with --before and rejects invalid version arguments', async (t) => {
+  const coffre = await instance(t, { AUTH_SIGNING_PRIVATE_KEY: { version: 3 } });
+  const ok = await coffre.coffre(['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', '2']);
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.equal(ok.stdout, 'AUTH_SIGNING_PRIVATE_KEY: versions below v2 pruned (active: v2..v3)\n');
+  assert.deepEqual(coffre.prunes, [{ key: 'AUTH_SIGNING_PRIVATE_KEY', minVersion: 2 }]);
+
+  for (const args of [
+    ['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY'],
+    ['prune', 'app/prod', '--before', '2'],
+    ['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', '0'],
+    ['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', '-1'],
+    ['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', '1.5'],
+    ['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', 'abc'],
+  ]) {
+    const bad = await coffre.coffre(args);
+    assert.notEqual(bad.code, 0, args.join(' '));
+  }
+  assert.equal(coffre.prunes.length, 1);
 });

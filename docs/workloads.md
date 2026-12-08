@@ -436,8 +436,9 @@ const { url, expiresAt } = await env.COFFRE.presign('s3', '/uploads/report.pdf',
 
 | Method | The operation it is | Answers |
 |---|---|---|
-| `sign(signer, message, { place? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
-| `verify(verifier, message, signature, { place? })` | the same with `{ verify }` | a boolean |
+| `sign(signer, message, { place?, purpose? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
+| `verify(verifier, message, signature, { place?, purpose?, version? })` | the same with `{ verify }` | a boolean |
+| `jwks(signer, { place? })` | the same with `{ jwks }` | `{ keys }` |
 | `presign(credential, path, { method?, expiresIn?, query?, place? })` | the same with `{ presign }` | `{ url, expiresAt }` |
 
 A message is a string, sent as its UTF-8, or a `Uint8Array`. `place`,
@@ -789,10 +790,19 @@ OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai
 DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
-Use `POST /compute` to sign, verify, presign, encrypt or decrypt in the
-one environment a session or handle reaches. Name the environment with
-`POST /compute/<project>/<env>` when it reaches several. The sidecar
-forwards both forms. Older clients can still POST to the corresponding
+Use `POST /compute` to sign, verify, presign, encrypt, decrypt, or fetch a
+`privateKey` signer's live public `jwks` in the one environment a session or
+handle reaches. Name the environment with `POST /compute/<project>/<env>` when
+it reaches several. `encrypt` and `sign` always use `current_version` and return
+version and algorithm metadata (`alg`, plus deterministic RFC 7638 `kid` for
+`privateKey` signers); `decrypt` and `verify` accept an optional `version` to
+read non-pruned historical versions and report `stale` when `version` differs
+from `current_version`, failing closed (`{ plaintext: null }` or
+`{ valid: false }`) on pruned or unknown versions. Opt-in `hkdf: true` on
+`aesGcm` or `hmac` requires a 1 to 128 character printable ASCII `purpose` on
+every call and derives a 32-byte subkey with HKDF-SHA256 salted by
+`SHA-256("coffre:hkdf:v1\0" + project + "\0" + environment + "\0" + credentialName)`.
+The sidecar forwards both forms. Older clients can still POST to the corresponding
 `/use` URLs. `GET /use/<project>/<env>` returns the plan. New projects
 and project renames must use a slug distinct from every configured credential.
 If an existing project shares an upstream credential's name, rename one before

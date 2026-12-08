@@ -349,6 +349,9 @@
                       },
                       "maxBytes": {
                         "type": "number"
+                      },
+                      "hkdf": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -450,6 +453,9 @@
                   },
                   "maxBytes": {
                     "type": "number"
+                  },
+                  "hkdf": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -509,6 +515,9 @@
                   },
                   "maxBytes": {
                     "type": "number"
+                  },
+                  "hkdf": {
+                    "type": "boolean"
                   }
                 },
                 "required": [

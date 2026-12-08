@@ -15,12 +15,12 @@ const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** A listed key, as far as regenerating it goes; an instance before 0.7 says nothing of `generated`. */
 export type Listed = { key: string; archived: boolean; versionId?: string | null; generated?: Generation | null };
 
-/** The recipe `--generate` names, or a usage error that says the syntax. */
-export function recipeFlag(text: string): Recipe {
+/** The recipe `--generate` or `--recipe` names, or a usage error that says the syntax. */
+export function recipeFlag(text: string, flag = '--generate'): Recipe {
   try {
     return parseRecipe(text);
   } catch (error) {
-    throw new UsageError(`--generate: ${(error as Error).message}`);
+    throw new UsageError(`${flag}: ${(error as Error).message}`);
   }
 }
 
@@ -42,25 +42,52 @@ export async function generatedPatch(key: string, recipe: Recipe, publicKey?: st
 
 /**
  * What regenerating `key` writes, from its environment's listing: a new
- * value by its recipe, and for a key pair's either half, the pair whole,
- * under the names it has now. A key with no recipe says how it gets one:
- * a plain error, as the key is what is wrong, not the command.
+ * value by its recipe (or `recipe`, when rotating onto a new algorithm/recipe),
+ * and for a key pair's either half, the pair whole, under the names it has now.
+ * A key with no recipe says how it gets one: a plain error, as the key is what
+ * is wrong, not the command.
  */
-export async function regeneratedPatch(path: string, key: string, listed: readonly Listed[]): Promise<GeneratedWrite> {
+export async function regeneratedPatch(path: string, key: string, listed: readonly Listed[], recipe?: Recipe): Promise<GeneratedWrite> {
   const entry = listed.find((each) => each.key === key);
   if (entry === undefined) throw new Error(`${path} has no key ${key}`);
   if (entry.archived) throw new Error(`${path}/${key} is archived: unarchive it before regenerating it`);
   if (entry.generated === undefined) {
     throw new Error(`this instance is older than recipes (coffre 0.7) and keeps none to regenerate by: upgrade it`);
   }
-  if (entry.generated === null) {
-    throw new Error(
-      `${path}/${key} has no recipe: its value was typed, or written by hand since it was generated. ` +
-        `\`coffre set ${path}/${key} --generate <recipe>\` gives it one`,
-    );
+  if (recipe === undefined) {
+    if (entry.generated === null) {
+      throw new Error(
+        `${path}/${key} has no recipe: its value was typed, or written by hand since it was generated. ` +
+          `\`coffre set ${path}/${key} --generate <recipe>\` gives it one`,
+      );
+    }
+    // Each key replaces the version listed, or the server refuses it: renamed or written since, it is not the one to regenerate.
+    return regenerateWrite(key, entry.generated, (name) => listed.find((each) => each.key === name && !each.archived)?.versionId ?? null);
   }
-  // Each key replaces the version listed, or the server refuses it: renamed or written since, it is not the one to regenerate.
-  return regenerateWrite(key, entry.generated, (name) => listed.find((each) => each.key === name && !each.archived)?.versionId ?? null);
+  if (recipe.kind !== 'pair') {
+    const version = entry.versionId ?? null;
+    if (version === null) throw new Error(`${key} is not listed with a version to regenerate`);
+    const write = await generateWrite(key, recipe);
+    write[key]!.replaces = version;
+    return write;
+  }
+  const existingPair = entry.generated?.pair;
+  const pair = existingPair ?? { private: key, public: publicKeyName(key) };
+  if (!KEY_NAME.test(pair.public)) throw new Error(`"${pair.public}" is no key name: letters, digits and underscores, 128 characters at most`);
+  if (pair.private === pair.public) throw new Error(`a key pair's two keys need different names`);
+  const write = await generateWrite(pair.private, recipe, pair.public);
+  for (const [name, written] of Object.entries(write)) {
+    const found = listed.find((each) => each.key === name);
+    if (found?.archived) throw new Error(`${path}/${name} is archived: unarchive it before regenerating it`);
+    if (name === key || existingPair !== undefined) {
+      const version = found?.versionId ?? null;
+      if (version === null) throw new Error(`${name} is not listed with a version to regenerate`);
+      written.replaces = version;
+    } else {
+      written.replaces = found?.versionId ?? null;
+    }
+  }
+  return write;
 }
 
 /**

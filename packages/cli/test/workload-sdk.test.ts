@@ -707,3 +707,41 @@ test("a session proved again waits at least the Retry-After coffre answers, not 
   await sleep(1600);
   assert.equal(exchanges(), 4, coffre.log.join('\n'));
 });
+
+test('workload credential(name) supports purpose, version, details, and jwks while staying backwards compatible', async (t) => {
+  const bodies: Record<string, unknown>[] = [];
+  const { session } = await signedIn(t, {
+    upstream: (sent) => {
+      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.encrypt) return { status: 200, body: { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' } };
+      if (body.decrypt) return { status: 200, body: { plaintext: 'cGxhaW4', version: 1, stale: true } };
+      if (body.sign) return { status: 200, body: { signature: 'sig-v2', version: 2, alg: 'EdDSA', kid: 'v2-0123456789abcdef' } };
+      if (body.verify) return { status: 200, body: { valid: true, version: 1, stale: true } };
+      if (body.jwks) return { status: 200, body: { keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'abc', alg: 'EdDSA', kid: 'v2-0123456789abcdef', use: 'sig', version: 2, active: true }] } };
+      return { status: 400, body: { error: 'bad_request' } };
+    },
+  });
+  const cred = session.credential('auth-key');
+
+  const sealed = await cred.encrypt('plain', { aad: 'a', purpose: 'tok' });
+  assert.equal(sealed.version, 2);
+  assert.equal(sealed.alg, 'a256gcm');
+  assert.deepEqual(bodies.at(-1), { encrypt: { credential: 'auth-key', plaintext: 'cGxhaW4', aad: 'YQ', purpose: 'tok' } });
+
+  const opened = await cred.decrypt(sealed, { aad: 'a', purpose: 'tok', details: true });
+  assert.ok(opened !== null);
+  assert.equal(Buffer.from(opened.plaintext).toString(), 'plain');
+  assert.equal(opened.version, 1);
+  assert.equal(opened.stale, true);
+  assert.deepEqual(bodies.at(-1), { decrypt: { credential: 'auth-key', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', aad: 'YQ', purpose: 'tok', version: 2 } });
+
+  // Positional aad remains backwards-compatible.
+  assert.equal(Buffer.from((await cred.decrypt({ iv: sealed.iv, ciphertext: sealed.ciphertext, tag: sealed.tag }, 'a'))!).toString(), 'plain');
+
+  assert.equal(await cred.sign('hello'), 'sig-v2');
+  assert.deepEqual(await cred.sign('hello', { purpose: 'p', details: true }), { signature: 'sig-v2', version: 2, alg: 'EdDSA', kid: 'v2-0123456789abcdef' });
+  assert.equal(await cred.verify('hello', 'sig-v2'), true);
+  assert.deepEqual(await cred.verify('hello', 'sig-v2', { purpose: 'p', version: 1, details: true }), { valid: true, version: 1, stale: true });
+  assert.equal((await cred.jwks()).keys[0]!.kid, 'v2-0123456789abcdef');
+});

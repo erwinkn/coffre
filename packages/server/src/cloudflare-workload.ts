@@ -27,7 +27,7 @@
 import { CoffreError } from '@coffre/client';
 import { isServiceMember, slug } from '@coffre/core/schemas';
 import { JSON_MESSAGE_BYTES } from '@coffre/client/dpop';
-import type { CoffreBinding, PresignOptions } from '@coffre/client/workload';
+import type { CoffreBinding, Jwks, JwksKey, PresignOptions } from '@coffre/client/workload';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
 import { migrating, schemaReady } from './app.ts';
@@ -69,22 +69,44 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       return served(request, this.env, this.ctx, open);
     }
 
-    async sign(signer: string, message: string | Uint8Array, options: { place?: string } = {}): Promise<string> {
+    async sign(signer: string, message: string | Uint8Array, options: { place?: string; purpose?: string } = {}): Promise<string> {
       const bytes = bytesOf(message, 'sign');
+      const { purpose } = plain(options, 'sign') as { purpose?: unknown };
+      if (purpose !== undefined && typeof purpose !== 'string') throw argument('sign takes purpose as a string');
+      const query = `?sign=${encodeURIComponent(named(signer, 'sign'))}${purpose === undefined ? '' : `&purpose=${encodeURIComponent(purpose)}`}`;
       // Past what JSON takes, raw, as the SDK sends it: an hmac() signer's whose maxBytes takes it, signed as it comes.
       const made = bytes.byteLength > JSON_MESSAGE_BYTES
-        ? await this.#made(placed(options), { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) }, bytes, `?sign=${encodeURIComponent(named(signer, 'sign'))}`)
-        : await this.#made(placed(options), JSON_HEADERS, JSON.stringify({ sign: { credential: named(signer, 'sign'), message: base64url(bytes) } }));
+        ? await this.#made(placed(options), { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) }, bytes, query)
+        : await this.#made(placed(options), JSON_HEADERS, JSON.stringify({ sign: { credential: named(signer, 'sign'), message: base64url(bytes), ...(purpose === undefined ? {} : { purpose }) } }));
       if (typeof made.signature !== 'string') throw new Error('coffre signed nothing');
       return made.signature;
     }
 
-    async verify(verifier: string, message: string | Uint8Array, signature: string, options: { place?: string } = {}): Promise<boolean> {
+    async verify(verifier: string, message: string | Uint8Array, signature: string, options: { place?: string; purpose?: string; version?: number } = {}): Promise<boolean> {
       if (typeof signature !== 'string') throw argument('verify takes the signature as a string, as its header carried it');
-      const asked = { verify: { credential: named(verifier, 'verify'), message: base64url(bytesOf(message, 'verify')), signature } };
+      const { purpose, version } = plain(options, 'verify') as { purpose?: unknown; version?: unknown };
+      if (purpose !== undefined && typeof purpose !== 'string') throw argument('verify takes purpose as a string');
+      if (version !== undefined && !(typeof version === 'number' && Number.isSafeInteger(version) && version >= 1 && version <= 2 ** 31 - 1)) {
+        throw argument('verify takes version as a positive integer');
+      }
+      const asked = {
+        verify: {
+          credential: named(verifier, 'verify'),
+          message: base64url(bytesOf(message, 'verify')),
+          signature,
+          ...(purpose === undefined ? {} : { purpose }),
+          ...(version === undefined ? {} : { version }),
+        },
+      };
       const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
       if (typeof made.valid !== 'boolean') throw new Error('coffre verified nothing');
       return made.valid;
+    }
+
+    async jwks(signer: string, options: { place?: string } = {}): Promise<Jwks> {
+      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify({ jwks: { credential: named(signer, 'jwks') } }));
+      if (!Array.isArray(made.keys)) throw new Error('coffre answered no jwks');
+      return { keys: made.keys as JwksKey[] };
     }
 
     async presign(credential: string, path: string, options: PresignOptions & { place?: string } = {}): Promise<{ url: string; expiresAt: string }> {
@@ -161,7 +183,7 @@ function placed(options: unknown): string {
 
 /** The signer, verifier or credential a call names, as a string. */
 function named(name: unknown, what: string): string {
-  if (typeof name !== 'string') throw argument(`${what} names its ${what === 'presign' ? 'credential' : what === 'sign' ? 'signer' : 'verifier'} as a string`);
+  if (typeof name !== 'string') throw argument(`${what} names its ${what === 'presign' ? 'credential' : what === 'sign' || what === 'jwks' ? 'signer' : 'verifier'} as a string`);
   return name;
 }
 

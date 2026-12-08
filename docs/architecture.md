@@ -396,7 +396,10 @@ again; renaming one keeps it, as a rename moves no value.
 A recipe is no secret: the listing names it. It is on the secret's row,
 under the vault's MAC, so a database writer cannot weaken one unseen; still,
 Regenerate says the recipe: the page asks with it, and `coffre regenerate` prints the one it
-used.
+used. Pass `--recipe <recipe>` to `coffre regenerate` to rotate an existing key onto a new
+recipe (such as `ecdsa:p-256` to `ed25519`) while preserving historical versions until
+`coffre prune <project>/<environment>/<KEY> --before <version>` advances `min_version` and
+retires versions below that floor from versioned uses and rollback.
 
 ## The vault
 

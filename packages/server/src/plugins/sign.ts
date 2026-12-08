@@ -20,14 +20,102 @@ const RSA = '2a864886f70d010101';
 /** A key coffre cannot sign with: what is wrong with it, quoting none of it. */
 export class SigningKeyError extends Error {}
 
+export type SigningAlgorithm = 'EdDSA' | 'ES256' | 'RS256';
+
+/** Public-only JWK fields for the asymmetric key types coffre signs with: never includes private parameters. */
+export type PublicSigningJwk =
+  | { kty: 'OKP'; crv: 'Ed25519'; x: string }
+  | { kty: 'EC'; crv: 'P-256'; x: string; y: string }
+  | { kty: 'RSA'; n: string; e: string };
+
+/** Public signing metadata derived from a private key and its version. */
+export type SigningKeyInfo = { alg: SigningAlgorithm; kid: string; jwk: PublicSigningJwk };
+
 export async function signWith(encoded: string, message: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  const { key, algorithm } = await importSigningKey(encoded, false);
+  return signWithImported(key, algorithm, message);
+}
+
+/** Sign `message` with `encoded` and return the signature with its algorithm and deterministic versioned key id. */
+export async function signWithInfo(
+  encoded: string,
+  version: number,
+  message: Uint8Array<ArrayBuffer>,
+): Promise<{ signature: Uint8Array; alg: SigningAlgorithm; kid: string }> {
+  const { key, algorithm } = await importSigningKey(encoded, true);
+  const [signature, info] = await Promise.all([
+    signWithImported(key, algorithm, message),
+    infoFromImported(key, algorithm, version),
+  ]);
+  return { signature, alg: info.alg, kid: info.kid };
+}
+
+/** Extract the strictly public JWK, JWA `alg`, and deterministic RFC 7638 versioned `kid` from a PKCS#8 private key. */
+export async function publicKeyFrom(encoded: string, version: number): Promise<SigningKeyInfo> {
+  const { key, algorithm } = await importSigningKey(encoded, true);
+  return infoFromImported(key, algorithm, version);
+}
+
+async function importSigningKey(
+  encoded: string,
+  extractable: boolean,
+): Promise<{ key: CryptoKey; algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams }> {
   const der = pkcs8(encoded);
   const algorithm = algorithmOf(der);
-  const key = await crypto.subtle.importKey('pkcs8', der, algorithm, false, ['sign']).catch(() => {
+  const key = await crypto.subtle.importKey('pkcs8', der, algorithm, extractable, ['sign']).catch(() => {
     throw new SigningKeyError('is a PKCS#8 key WebCrypto does not import');
   });
+  return { key, algorithm };
+}
+
+async function signWithImported(
+  key: CryptoKey,
+  algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
+  message: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array> {
   const signature = new Uint8Array(await crypto.subtle.sign(algorithm.name === 'ECDSA' ? { name: 'ECDSA', hash: 'SHA-256' } : algorithm, key, message));
   return algorithm.name === 'ECDSA' ? derSignature(signature) : signature;
+}
+
+const ENCODER = new TextEncoder();
+
+async function infoFromImported(
+  key: CryptoKey,
+  algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
+  version: number,
+): Promise<SigningKeyInfo> {
+  const exported = await crypto.subtle.exportKey('jwk', key).catch(() => {
+    throw new SigningKeyError('is a PKCS#8 key whose public parameters WebCrypto does not export');
+  });
+  const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+  let alg: SigningAlgorithm;
+  let jwk: PublicSigningJwk;
+  let canonical: string;
+  if (algorithm.name === 'Ed25519') {
+    if (exported.kty !== 'OKP' || exported.crv !== 'Ed25519' || !nonEmpty(exported.x)) {
+      throw new SigningKeyError('is an Ed25519 key whose public JWK is incomplete');
+    }
+    alg = 'EdDSA';
+    jwk = { kty: 'OKP', crv: 'Ed25519', x: exported.x };
+    canonical = JSON.stringify({ crv: 'Ed25519', kty: 'OKP', x: exported.x });
+  } else if (algorithm.name === 'ECDSA') {
+    if (exported.kty !== 'EC' || exported.crv !== 'P-256' || !nonEmpty(exported.x) || !nonEmpty(exported.y)) {
+      throw new SigningKeyError('is a P-256 key whose public JWK is incomplete');
+    }
+    alg = 'ES256';
+    jwk = { kty: 'EC', crv: 'P-256', x: exported.x, y: exported.y };
+    canonical = JSON.stringify({ crv: 'P-256', kty: 'EC', x: exported.x, y: exported.y });
+  } else {
+    if (exported.kty !== 'RSA' || !nonEmpty(exported.n) || !nonEmpty(exported.e)) {
+      throw new SigningKeyError('is an RSA key whose public JWK is incomplete');
+    }
+    alg = 'RS256';
+    jwk = { kty: 'RSA', n: exported.n, e: exported.e };
+    canonical = JSON.stringify({ e: exported.e, kty: 'RSA', n: exported.n });
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', ENCODER.encode(canonical)));
+  const thumbprint = btoa(String.fromCharCode(...digest)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return { alg, kid: `v${version}-${thumbprint.slice(0, 16)}`, jwk };
 }
 
 /** Canonical base64 (RFC 4648 §3.5): multiple of 4, valid padding, zeroed trailing bits. */

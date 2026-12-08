@@ -11,7 +11,7 @@ const limit = z.strictObject({ perMinute: z.number().optional(), perDay: z.numbe
 const key = { key: text, limit };
 const encoding = z.enum(['hex', 'base64', 'base64url']);
 const hmac = z.strictObject({
-  kind: z.literal('hmac'), ...key, encoding, keyEncoding: encoding.optional(), prefix: text.optional(), maxBytes: z.number().optional(),
+  kind: z.literal('hmac'), ...key, encoding, keyEncoding: encoding.optional(), prefix: text.optional(), maxBytes: z.number().optional(), hkdf: z.boolean().optional(),
 });
 const inject = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('header'), name: text.transform((name) => name.toLowerCase()), template: text }),
@@ -30,7 +30,7 @@ export const definitionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('tunnel'), name: text, key: text, hosts: strings.optional() }),
   z.strictObject({ kind: z.literal('signer'), name: text, signer: z.discriminatedUnion('kind', [hmac, z.strictObject({ kind: z.literal('private-key'), ...key })]) }),
   z.strictObject({ kind: z.literal('verifier'), name: text, verifier: hmac }),
-  z.strictObject({ kind: z.literal('cipher'), name: text, cipher: z.strictObject({ kind: z.literal('aes-gcm'), ...key, keyEncoding: encoding, maxBytes: z.number().optional() }) }),
+  z.strictObject({ kind: z.literal('cipher'), name: text, cipher: z.strictObject({ kind: z.literal('aes-gcm'), ...key, keyEncoding: encoding, maxBytes: z.number().optional(), hkdf: z.boolean().optional() }) }),
 ]);
 
 export type Definition = z.infer<typeof definitionSchema>;

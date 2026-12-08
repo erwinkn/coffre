@@ -1740,6 +1740,7 @@ export type Api = {
           keyEncoding?: "base64" | "base64url" | "hex";
           prefix?: string;
           maxBytes?: number;
+          hkdf?: boolean;
           limit?: {
             perMinute?: number;
             perDay?: number;
@@ -1762,6 +1763,7 @@ export type Api = {
           keyEncoding?: "base64" | "base64url" | "hex";
           prefix?: string;
           maxBytes?: number;
+          hkdf?: boolean;
           limit?: {
             perMinute?: number;
             perDay?: number;
@@ -1775,6 +1777,7 @@ export type Api = {
           key: string;
           kind: "aes-gcm";
           maxBytes?: number;
+          hkdf?: boolean;
           limit?: {
             perMinute?: number;
             perDay?: number;
@@ -1868,6 +1871,7 @@ export type Api = {
             keyEncoding?: "base64" | "base64url" | "hex";
             prefix?: string;
             maxBytes?: number;
+            hkdf?: boolean;
             limit?: {
               perMinute?: number;
               perDay?: number;
@@ -1890,6 +1894,7 @@ export type Api = {
             keyEncoding?: "base64" | "base64url" | "hex";
             prefix?: string;
             maxBytes?: number;
+            hkdf?: boolean;
             limit?: {
               perMinute?: number;
               perDay?: number;
@@ -1903,6 +1908,7 @@ export type Api = {
             key: string;
             kind: "aes-gcm";
             maxBytes?: number;
+            hkdf?: boolean;
             limit?: {
               perMinute?: number;
               perDay?: number;
@@ -1996,6 +2002,17 @@ export type Api = {
     input: undefined;
     output: {
       remaining: number;
+    };
+  };
+  "POST /secrets/:project/:environment/:key/prune": {
+    input: {
+      minVersion: number;
+    };
+    output: {
+      operationId: string | null;
+      key: string;
+      minVersion: number;
+      currentVersion: number;
     };
   };
 };

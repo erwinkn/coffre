@@ -456,6 +456,7 @@ const requests: Record<string, Entry> = {
   "PATCH /secrets/:project/:environment, a fork's own": { request: () => api('bo-cli', 'PATCH', '/secrets/market/dev-fork', { API_KEY: `fake-${round}` }), calls: ['change'], statements: 0 },
   'PATCH /secrets/:project/:environment/:key, inherited': { request: () => api('bo-cli', 'PATCH', '/secrets/market/dev-fork/API_KEY', { inherit: true }), calls: ['change'], statements: 0 },
   'POST /secrets/:project/:environment/:key/restore': { request: () => api('bo-cli', 'POST', '/secrets/market/busy/KEY/restore', { version: 1 }), calls: ['change'], statements: 0 },
+  'POST /secrets/:project/:environment/:key/prune': { request: () => api('bo-cli', 'POST', '/secrets/market/busy/KEY/prune', { minVersion: 1 }), calls: ['change'], statements: 0 },
   'PATCH /secrets/:project/:environment/:key': { request: () => api('bo-cli', 'PATCH', '/secrets/market/busy/KEY', { folder: 'kept' }), calls: ['change'], statements: 0 },
   'PATCH /folders/:project/:environment/:folder': { request: () => api('bo-cli', 'PATCH', '/folders/market/busy/kept', { name: 'filed' }), calls: ['change'], statements: 0 },
   'DELETE /folders/:project/:environment/:folder': { request: () => api('bo-cli', 'DELETE', '/folders/market/busy/filed'), calls: ['change'], statements: 0 },
@@ -539,6 +540,7 @@ const requests: Record<string, Entry> = {
   // cipher or credential, and no statement; a workload's adds its gate, as any proxied request (test/proxy-compute.test.ts).
   'POST /use/:project/:environment, a presigned URL': { request: () => computed({ presign: { credential: 'r2', path: '/bucket/report.pdf', expiresIn: 60 } }), calls: ['use'], statements: 0, fixed: true },
   'POST /use/:project/:environment, a signature': { request: () => computed({ sign: { credential: 'signer', message: 'aGVsbG8' } }), calls: ['use'], statements: 0, fixed: true },
+  'POST /use/:project/:environment, jwks': { request: () => computed({ jwks: { credential: 'signer' } }), calls: ['use'], statements: 0, fixed: true },
   'POST /use/:project/:environment, an HMAC signature': { request: () => computed({ sign: { credential: 'scaleway', message: 'aGVsbG8' } }), calls: ['use'], statements: 0, fixed: true },
   'POST /use/:project/:environment, a raw message signed': {
     request: () => app.request('/use/market/dev?sign=scaleway', { method: 'POST', headers: { authorization: `Bearer ${handleToken}`, 'content-type': 'application/octet-stream', 'content-length': '5' }, body: 'hello' }),

@@ -1190,18 +1190,21 @@ async function mark(args: string[]): Promise<void> {
 }
 
 /**
- * Regenerate a key by the recipe its current value was made by: a new value
- * made here and written as a new version, never shown, and for a key pair's
- * either half, both halves at once. Listing the environment reads no value.
+ * Regenerate a key by the recipe its current value was made by (or `--recipe`
+ * to rotate onto a new recipe): a new value made here and written as a new
+ * version, never shown, and for a key pair's either half, both halves at once.
+ * Listing the environment reads no value.
  */
 async function regenerate(args: string[]): Promise<void> {
-  const [target] = parse(args, {}, ['<project>/<environment>/<KEY>']).positionals as [string];
+  const parsed = parse(args, { recipe: { type: 'string' } }, ['<project>/<environment>/<KEY>']);
+  const [target] = parsed.positionals as [string];
   const { project, environment, key } = parsePath(target);
-  if (!key) fail('usage: coffre regenerate <project>/<environment>/<KEY>');
+  if (!key) fail('usage: coffre regenerate <project>/<environment>/<KEY> [--recipe <recipe>]');
+  const nextRecipe = parsed.values.recipe === undefined ? undefined : recipeFlag(parsed.values.recipe as string, '--recipe');
   const path = `${project}/${environment}`;
   const coffre = client();
   const listed = (await coffre.secrets.list(path)).keys;
-  const patch = await regeneratedPatch(path, key, listed).catch((error: unknown) => fail((error as Error).message));
+  const patch = await regeneratedPatch(path, key, listed, nextRecipe).catch((error: unknown) => fail((error as Error).message));
   const result = await coffre.secrets.set(path, patch);
   process.stdout.write(`${generatedLines(patch, versionsOf(result.keys), 'regenerated').join('\n')}\n`);
 }
@@ -1661,6 +1664,21 @@ async function rollback(args: string[]): Promise<void> {
   await client().secrets.restore(`${project}/${environment}/${key}`, wanted);
 
   process.stdout.write(`${key} rolled back to version ${version}\n`);
+}
+
+async function prune(args: string[]): Promise<void> {
+  const parsed = parse(args, { before: { type: 'string' } }, ['<project>/<environment>/<KEY>']);
+  const [target] = parsed.positionals as [string];
+  const { project, environment, key } = parsePath(target);
+  const before = parsed.values.before as string | undefined;
+  if (!key || before === undefined) fail('usage: coffre prune <project>/<environment>/<KEY> --before <version>');
+
+  if (!/^[1-9]\d*$/.test(before)) fail(`"${before}" is not a version number`);
+  const minVersion = Number(before);
+  if (!Number.isSafeInteger(minVersion) || minVersion < 1 || minVersion > 2 ** 31 - 1) fail(`"${before}" is not a version number`);
+
+  const result = await client().secrets.prune(`${project}/${environment}/${key}`, minVersion);
+  process.stdout.write(`${result.key}: versions below v${result.minVersion} pruned (active: v${result.minVersion}..v${result.currentVersion})\n`);
 }
 
 /**
@@ -2142,6 +2160,7 @@ const COMMANDS: Record<Command, (args: string[]) => unknown> = {
   version: (args) => manage.version(connect, args),
   history,
   rollback,
+  prune,
   import: importEnv,
   rename: (args) => manage.renameSecret(connect, args),
   archive: (args) => manage.archiveSecret(connect, args, true),

@@ -3,7 +3,7 @@
 // workerd, with a stand-in for coffre's side.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createServer, type AddressInfo } from 'node:net';
@@ -15,6 +15,9 @@ import { unstable_dev, type Unstable_DevWorker } from 'wrangler';
 import { WebSocket } from 'ws';
 
 const SECRET = 'sumsub_sk_0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+const AES_ROOT_KEY = Buffer.alloc(32, 0x42).toString('hex');
+const ED_PRIVATE_KEY = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+const P256_PRIVATE_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const HANDLE = `coffre_use_${'h'.repeat(43)}`;
 /** ts + method + path, then the file: the message SumSub's document upload signs, 12 MiB in all, the ceiling. */
 const MESSAGE = (() => {
@@ -32,7 +35,12 @@ let inspector: number;
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'coffre-sign-worker-'));
-  writeFileSync(join(dir, 'wrangler.json'), JSON.stringify({ name: 'coffre-sign-workers-test', compatibility_date: '2026-08-06', compatibility_flags: ['nodejs_compat'], vars: { SUMSUB_SECRET_KEY: SECRET } }));
+  writeFileSync(join(dir, 'wrangler.json'), JSON.stringify({
+    name: 'coffre-sign-workers-test',
+    compatibility_date: '2026-08-06',
+    compatibility_flags: ['nodejs_compat'],
+    vars: { SUMSUB_SECRET_KEY: SECRET, ED_PRIVATE_KEY, P256_PRIVATE_KEY, AES_ROOT_KEY },
+  }));
   // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   const free = createServer().listen(0, '127.0.0.1');
@@ -86,7 +94,52 @@ function sign(body: ReadableStream<Uint8Array>, message: Uint8Array = MESSAGE): 
 
 test("a 12 MiB message, the ceiling, signs raw in workerd as Node's createHmac signs it", { timeout: 60_000 }, async () => {
   const answer = await sign(parts(MESSAGE));
-  assert.deepEqual([answer.status, await answer.json()], [200, { signature: createHmac('sha256', SECRET).update(MESSAGE).digest('hex') }]);
+  assert.deepEqual([answer.status, await answer.json()], [200, { signature: createHmac('sha256', SECRET).update(MESSAGE).digest('hex'), version: 1, alg: 'hs256' }]);
+});
+
+test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identically in workerd', { timeout: 60_000 }, async () => {
+  const post = (body: unknown) =>
+    fetch(`${at}/compute/market/dev`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${HANDLE}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  // privateKey sign + jwks in workerd (Ed25519 + P-256 live versions, zero private JWK fields).
+  const msg = new TextEncoder().encode('workerd-jwt-payload');
+  const signedResp = await post({ sign: { credential: 'auth-key', message: Buffer.from(msg).toString('base64url') } });
+  assert.equal(signedResp.status, 200, await signedResp.clone().text());
+  const signed = (await signedResp.json()) as { signature: string; version: number; alg: string; kid: string };
+  assert.equal(signed.version, 2);
+  assert.equal(signed.alg, 'EdDSA');
+  assert.match(signed.kid, /^v2-[A-Za-z0-9_-]{16}$/);
+
+  const jwksResp = await post({ jwks: { credential: 'auth-key' } });
+  assert.equal(jwksResp.status, 200, await jwksResp.clone().text());
+  const jwks = (await jwksResp.json()) as { keys: Record<string, unknown>[] };
+  assert.deepEqual(jwks.keys.map((k) => [k.version, k.alg, k.active]), [[2, 'EdDSA', true], [1, 'ES256', false]]);
+  assert.equal(jwks.keys[0]!.kid, signed.kid);
+  for (const k of jwks.keys) {
+    for (const priv of ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'ext', 'key_ops']) assert.equal(Object.hasOwn(k, priv), false);
+  }
+  const pub = await crypto.subtle.importKey('jwk', jwks.keys[0]!, { name: 'Ed25519' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'Ed25519' }, pub, Buffer.from(signed.signature, 'base64url'), msg), true);
+
+  // HKDF-SHA256 hmac & aesGcm in workerd match Node's hkdfSync.
+  const macResp = await post({ sign: { credential: 'hkdf-mac', message: Buffer.from('hello').toString('base64url'), purpose: 'cookie' } });
+  assert.equal(macResp.status, 200);
+  const mac = (await macResp.json()) as { signature: string; version: number; alg: string };
+  const salt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0hkdf-mac').digest();
+  const expectedKey = Buffer.from(hkdfSync('sha256', SECRET, salt, 'cookie', 32));
+  assert.deepEqual(mac, { signature: createHmac('sha256', expectedKey).update('hello').digest('hex'), version: 1, alg: 'hs256' });
+
+  const encResp = await post({ encrypt: { credential: 'hkdf-cipher', plaintext: Buffer.from('secret').toString('base64url'), purpose: 'vault-token' } });
+  assert.equal(encResp.status, 200);
+  const enc = (await encResp.json()) as { iv: string; ciphertext: string; tag: string; version: number; alg: string };
+  assert.equal(enc.version, 1);
+  assert.equal(enc.alg, 'a256gcm');
+  const decResp = await post({ decrypt: { credential: 'hkdf-cipher', iv: enc.iv, ciphertext: enc.ciphertext, tag: enc.tag, purpose: 'vault-token', version: 1 } });
+  assert.deepEqual(await decResp.json(), { plaintext: Buffer.from('secret').toString('base64url'), version: 1, stale: false });
 });
 
 /**
@@ -136,6 +189,6 @@ test('the isolate holds none of a raw message as it signs it: 9 MiB in, its heap
   const during = await heapHeld();
   resume();
   const signed = await answer;
-  assert.deepEqual([signed.status, await signed.json()], [200, { signature: createHmac('sha256', SECRET).update(MESSAGE).digest('hex') }]);
+  assert.deepEqual([signed.status, await signed.json()], [200, { signature: createHmac('sha256', SECRET).update(MESSAGE).digest('hex'), version: 1, alg: 'hs256' }]);
   assert.ok(during - before < 2 * 1024 * 1024, `the isolate grew by ${during - before} bytes with 9 MiB of the message in`);
 });

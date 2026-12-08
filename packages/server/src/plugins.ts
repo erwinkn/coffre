@@ -188,17 +188,23 @@ export class WorkloadRefused extends CoffreError {
 }
 
 /** What a plugin opens values for (`PluginContext.use`): the keys by name, why, and what they are used for and where they go, which the log says (`Upstream`). */
-export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream };
+export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: number | 'live' };
+
+/** One opened version of a key returned by a versioned or live `use`. */
+export type UsedVersion = { value: string; version: number; currentVersion: number; plain: boolean };
 
 /**
  * Values a plugin opened, by key; those that are plain, no secret, which an
- * upstream may echo; the environment they came from; and, for a workload's
- * session, what only the app can hold its request to: its binding's policy
- * (`unsignedUploads`) and a narrowed session's constraints.
+ * upstream may echo; each key's opened and current version (and all live
+ * versions for `version: 'live'`); the environment they came from; and, for a
+ * workload's session, what only the app can hold its request to: its binding's
+ * policy (`unsignedUploads`) and a narrowed session's constraints.
  */
 export type Used = {
   values: Record<string, string>;
   plain: string[];
+  versions?: Record<string, { version: number; currentVersion: number }>;
+  live?: Record<string, UsedVersion[]>;
   /** The credential's effective end, the vault's (`Used.expiresAt` in `@coffre/core/vault`): what a presigned URL lasts no longer than. */
   expiresAt: string;
   environment: { path: string; personal: boolean };
@@ -455,7 +461,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     },
     use: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream });
+      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }) });
       const word = wording(caller);
       if ('refused' in answer) throw word(refusal(answer.refused, asked.path));
       if (asked.route !== undefined && asked.route !== answer.route) throw word(refusal('route_changed'));
@@ -515,6 +521,8 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
   const stop = stopOf(answer.values);
   if (stop !== undefined) throw word(refusal(stop.refused, `${asked.path}/${stop.key}`));
   const values: Record<string, string> = Object.create(null);
+  const versions: Record<string, { version: number; currentVersion: number }> = Object.create(null);
+  const live: Record<string, UsedVersion[]> = Object.create(null);
   const plain: string[] = [];
   const missing: string[] = [];
   for (const item of answer.values) {
@@ -524,13 +532,21 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
       else throw word(refusal(item.refused, `${asked.path}/${item.key}`));
       continue;
     }
-    values[item.key] = item.value;
-    if (item.nature === 'plain') plain.push(item.key);
+    const currentVersion = item.currentVersion ?? item.version;
+    const isPlain = item.nature === 'plain';
+    if (values[item.key] === undefined) {
+      values[item.key] = item.value;
+      versions[item.key] = { version: item.version, currentVersion };
+      if (isPlain) plain.push(item.key);
+    }
+    (live[item.key] ??= []).push({ value: item.value, version: item.version, currentVersion, plain: isPlain });
   }
   if (missing.length > 0) throw thrown(new ApiError('conflict', `${asked.path} holds no ${missing.join(', ')}, which ${asked.upstream.credential} needs`));
   return {
     values,
     plain,
+    versions,
+    live,
     expiresAt: answer.expiresAt,
     environment: { path: asked.path.replace(/@me$/, ''), personal: mine },
     workload: answer.workload === null ? null : { policy: answer.workload.policy, constraints: answer.workload.constraints },
