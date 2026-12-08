@@ -46,7 +46,7 @@ export type VaultOptions = { wake(hash: Buffer): void | Promise<void>; now?(): n
  * the vault's MAC, so it is one the contract names.
  */
 function asked(input: UseInput): Ask {
-  const { project, environment, mine, purpose, upstream, route, fresh = false } = input;
+  const { project, environment, mine, purpose, upstream, route, version, fresh = false } = input;
   // A copy: an array that crossed from another isolate may have holes, which no check of its items sees.
   const keys = input.keys === null ? null : Array.isArray(input.keys) ? [...input.keys] : undefined;
   const named = keys === null || (keys !== undefined && keys.length <= 1000 && keys.every(text));
@@ -55,9 +55,15 @@ function asked(input: UseInput): Ask {
     throw new TypeError('a use names a place by its slugs, 1,000 keys at most, a purpose the contract has, and its upstream as { credential, host?, egress?: true }');
   }
   if (route !== undefined && (purpose !== 'use' || !to || !text(route) || !HASH.test(route))) throw new TypeError('a stored route needs its upstream name and definition digest');
+  if (version !== undefined) {
+    const validVersion = version === 'live' || (typeof version === 'number' && Number.isSafeInteger(version) && version >= 1 && version <= 2_147_483_647);
+    if (!validVersion || purpose !== 'use' || to === null || !Array.isArray(keys) || keys.length !== 1) {
+      throw new TypeError("versioned use requires purpose 'use', an upstream, exactly one key, and a positive integer version or 'live'");
+    }
+  }
   // A call over a service binding names its service in place of a token; never both.
   const who = 'bound' in input ? { token: null, proof: null, ...bound(input) } : { ...presented(input), bound: null };
-  return { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, fresh };
+  return { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, ...(version === undefined ? {} : { version }), fresh };
 }
 
 /** A host exactly as a URL's `hostname` spells it, 253 characters at most: no port, lower case, IPv6 bracketed, a name in punycode. */
@@ -117,6 +123,7 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
       return { ...answer, values: answer.values.map((value) => ('refused' in value ? value : { ...value, value: value.value.toString('utf8') })) };
     },
     async peek(input) {
+      if (input.version !== undefined) throw new TypeError('peek does not support versioned reads');
       return peek(serving, asked(input));
     },
     async caller(input) {
@@ -125,6 +132,7 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
     async change(input) {
       const result = await change(serving, operation(input));
       if ('answer' in result) {
+        if (input.op === 'secret.prune') serving.memory.reads.clear();
         // Enrollment and removal can change whether other sessions stand, too.
         if (input.op === 'passkey.add' || input.op === 'passkey.remove' || (input.op === 'signin' && input.passkey && 'add' in input.passkey)) serving.memory.callers.clear();
         else if (input.op === 'signin' && input.replaces) serving.memory.callers.delete(input.replaces);

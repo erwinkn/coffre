@@ -159,6 +159,11 @@ export const secrets = pgTable(
     // someone writes it a value: what it held before it pointed elsewhere was
     // replaced, and stays history.
     currentVersion: integer('current_version'),
+    // The oldest version of this secret still accepted by versioned uses: null
+    // accepts from 1 on. Advanced monotonically by `secret.prune` and kept
+    // even if the key becomes a reference so pruned versions can never be
+    // resurrected. Under the MAC.
+    minVersion: integer('min_version'),
     archivedAt: at('archived_at'),
     // Within its environment: the same key elsewhere has its own.
     folder: text(),
@@ -189,6 +194,7 @@ export const secrets = pgTable(
     unique('secrets_project_id_environment_id_key_key').on(table.projectId, table.environmentId, table.key),
     check('secrets_key_check', sql`${table.key} ~ '^[A-Za-z_][A-Za-z0-9_]{0,127}$'`),
     check('secrets_versions_check', sql`${table.versions} >= 0 AND (${table.currentVersion} IS NULL OR (${table.currentVersion} = ${table.versions} AND ${table.versions} > 0))`),
+    check('secrets_min_version_check', sql`${table.minVersion} IS NULL OR (${table.minVersion} >= 1 AND ${table.minVersion} <= ${table.versions})`),
     check('secrets_source_check', sql`${table.sourceId} IS NULL OR (${table.sourceId} <> ${table.id} AND ${table.currentVersion} IS NULL)`),
     check('secrets_source_set_check', sql`(${table.sourceSetAt} IS NULL) = (${table.sourceId} IS NULL) AND (${table.sourceSetBy} IS NULL) = (${table.sourceId} IS NULL)`),
     check('secrets_nature_check', sql`(${table.nature} IS NULL) = (${table.currentVersion} IS NULL) AND (${table.nature} IS NULL OR ${table.nature} IN ('plain', 'secret', 'sensitive'))`),

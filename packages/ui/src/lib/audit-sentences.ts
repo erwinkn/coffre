@@ -132,8 +132,8 @@ function plural(count: number, one: string, many = `${one}s`): string {
 function secrets(facts: Facts): Part[] {
   const [entry, mine] = asPersonal(facts.entry);
   const referred = (entry: AuditEntry) => text(entry.metadata.through) !== null;
-  if (facts.batch.length === 1) return [...place(entry), ...(referred(entry) ? [' through a reference'] : []), ...mine];
-  const held = facts.batch.filter(referred).length;
+  if (facts.count === 1) return [...place(entry), ...(facts.batch.some(referred) ? [' through a reference'] : []), ...mine];
+  const held = new Set(facts.batch.filter(referred).map((other) => `${other.project}/${other.environment}/${other.key}`)).size;
   return [
     ...environmentOf(entry),
     ': ',
@@ -355,6 +355,15 @@ const TEMPLATES: Record<LogAction, Template> = {
   'secret.write': writeSentence,
   // A nature marked looser in place, by an Owner of the project: its own action, as 0.14.7 logged it.
   'secret.loosen': writeSentence,
+  'secret.prune': {
+    did: 'pruned older versions of',
+    what: ({ entry }) => {
+      const [here, mine] = asPersonal(entry);
+      return [...place({ ...here, key: text(entry.metadata.key) ?? entry.key }), ...mine];
+    },
+    then: ({ entry }) => (number(entry.metadata.minVersion) === null ? [] : [`, minimum version now ${number(entry.metadata.minVersion)}`]),
+    unchanged: ({ entry }) => number(entry.metadata.from) !== null && number(entry.metadata.from) === number(entry.metadata.minVersion),
+  },
   'secret.rename': {
     did: 'renamed',
     what: ({ entry }) => {
@@ -606,6 +615,7 @@ const TRIED: Record<LogAction, string> = {
   'secret.read': 'read secrets',
   'secret.write': 'write secrets',
   'secret.loosen': 'make a sensitive value secret in place',
+  'secret.prune': 'prune older versions of a key',
   'secret.rename': 'rename a key',
   'secret.refile': 'move keys between folders',
   'reference.break': 'break a reference',
@@ -676,7 +686,8 @@ const TRIED: Record<LogAction, string> = {
 function refusal(entry: AuditEntry): Part[] {
   const kind = Object.hasOwn(TRIED, entry.action) ? TRIED[entry.action as LogAction] : entry.action;
   const at = entry.project === null ? [] : [' at ', { place: [entry.project, entry.environment].filter((part) => part !== null).join('/') }];
-  return ['tried to ', kind, ...at, `: ${reasonInWords(entry.reason)}`];
+  const why = entry.action === 'secret.prune' && entry.reason === 'looser' ? 'minimum version cannot be lowered' : reasonInWords(entry.reason);
+  return ['tried to ', kind, ...at, `: ${why}`];
 }
 
 /** Why something was refused, in words. Codes from the vault and the app. */

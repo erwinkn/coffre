@@ -30,7 +30,7 @@ export function environment(of: { id: string }, slug: string, more: Partial<Fres
 /** A secret's row; a reference (`sourceId`) is pointed by root at `at`, unless `more` says who and when. */
 export function secret(of: { id: string; projectId: string }, key: string, more: Partial<Fresh<typeof secrets>> = {}): Fresh<typeof secrets> {
   const pointed = more.sourceId == null ? { sourceSetAt: null, sourceSetBy: null } : { sourceSetAt: at, sourceSetBy: root };
-  return { id: randomUUID(), projectId: of.projectId, environmentId: of.id, key, createdAt: at, updatedAt: at, versions: 0, currentVersion: null, archivedAt: null, folder: null, sourceId: null, ...pointed, nature: null, recipe: null, pairId: null, pairHalf: null, ...more };
+  return { id: randomUUID(), projectId: of.projectId, environmentId: of.id, key, createdAt: at, updatedAt: at, versions: 0, currentVersion: null, minVersion: null, archivedAt: null, folder: null, sourceId: null, ...pointed, nature: null, recipe: null, pairId: null, pairHalf: null, ...more };
 }
 
 export function principal(id: string, more: Partial<Fresh<typeof principals>> = {}): Fresh<typeof principals> {

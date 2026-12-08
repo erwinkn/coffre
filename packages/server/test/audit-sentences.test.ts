@@ -191,6 +191,7 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   const token = await ok('cy-cli', 'POST', '/members/token:ci/tokens', { label: 'deploy', expiresInDays: 1 });
   await ok('cy-cli', 'DELETE', `/members/token:ci/tokens/${token.id as string}`);
   await made(app.vault.change({ ...as('cy-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
+  await made(app.vault.change({ ...as('cy-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'RENAMED', minVersion: 2 }));
   // The vault serves passkey changes directly.
   const keys = openLocalVault(world.db, { ...world, passkeys: 'optional' }, world);
   const called = await keys.caller(as('cy-web'));
@@ -326,6 +327,7 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
     'token.create: issued a bearer token to service:ci, reaching viewer on 1 place',
     'token.revoke: revoked a bearer token of service:ci',
     'proxy.save: saved proxy route payments',
+    'secret.prune: pruned older versions of market/dev/RENAMED, minimum version now 2',
     'passkey.add: added a passkey',
     'passkey.confirm: confirmed a browser session with a passkey',
     'passkey.extend: extended a browser session’s passkey confirmation',
@@ -411,6 +413,17 @@ test('what an entry says follows what its detail recorded, not what was asked', 
   await keys({ key: 'B', archived: true });
   await keys({ key: 'B', archived: true });
   await keys({ key: 'Z', folder: 'three' });
+  // Multi-version `version: 'live'` reads (direct and through a reference) render as a single secret, never "1 secret, N through references".
+  await ok('cy-cli', 'PATCH', '/secrets/market/dev', { LIVE_KEY: 'v1' });
+  await ok('cy-cli', 'PATCH', '/secrets/market/dev', { LIVE_KEY: 'v2' });
+  await ok('cy-cli', 'PATCH', '/secrets/market/prod', { LIVE_REF: { ref: 'market/dev/LIVE_KEY' } });
+  const liveDirect = await app.vault.use({ ...as('cy-cli'), project: 'market', environment: 'dev', mine: false, keys: ['LIVE_KEY'], purpose: 'use', upstream: { credential: 'kms' }, version: 'live' });
+  assert.ok(!('refused' in liveDirect));
+  const liveRef = await app.vault.use({ ...as('cy-cli'), project: 'market', environment: 'prod', mine: false, keys: ['LIVE_REF'], purpose: 'use', upstream: { credential: 'kms-ref' }, version: 'live' });
+  assert.ok(!('refused' in liveRef));
+  // Lowering minVersion on a pruned secret is refused with prune-specific wording, not the mark-plain wording.
+  await made(app.vault.change({ ...as('cy-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'LIVE_KEY', minVersion: 2 }));
+  assert.deepEqual(await app.vault.change({ ...as('cy-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'LIVE_KEY', minVersion: 1 }), { refused: 'looser' });
   // A binding is said by its profile: a CI run's, or a platform's workloads.
   const bind = (profile: string, issuer: string, claims: Record<string, unknown>, policy: Record<string, unknown> | null) =>
     made(app.vault.change({ ...as('cy-cli'), op: 'token.bind', member: 'token:ci', binding: { profile, issuer, claims, keys: { uri: `${issuer}/jwks` }, policy, scope: null, label: profile, replaces: [] } }));
@@ -446,6 +459,14 @@ test('what an entry says follows what its detail recorded, not what was asked', 
     'secret.write: archived market/dev/B',
     'secret.write: wrote to market/dev, unchanged',
     'secret.write: wrote to market/dev, unchanged',
+    'secret.write: added market/dev/LIVE_KEY',
+    'secret.write: changed market/dev/LIVE_KEY, now version 2',
+    'secret.write: made market/prod/LIVE_REF a reference',
+    'secret.read: used market/dev/LIVE_KEY',
+    'secret.read: used market/prod/LIVE_REF through a reference',
+    'secret.read: used market/dev/LIVE_KEY through a reference',
+    'secret.prune: pruned older versions of market/dev/LIVE_KEY, minimum version now 2',
+    'secret.prune: tried to prune older versions of a key at market/dev: minimum version cannot be lowered',
     'token.bind: trusted CI runs to sign in as service:ci, reaching viewer on 1 place',
     'token.bind: trusted kubernetes workloads to sign in as service:ci, reaching viewer on 1 place',
   ]);
@@ -508,6 +529,7 @@ test('a refused change says what kind of change was refused, where and why, and 
   ] as const) assert.notEqual((await call('ed-cli', method, path, body))[0], 200, `${method} ${path}`);
   const refused = async (asked: Promise<{ answer: unknown } | { refused: string }>) => assert.ok('refused' in (await asked));
   await refused(app.vault.change({ ...as('ed-cli'), op: 'proxy.save', name: 'payments', definition: '{}', routes: proxyRoutesDigest([]) }));
+  await refused(app.vault.change({ ...as('ed-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'A', minVersion: 1 }));
   const authenticator = softwareAuthenticator();
   const add = authenticator.registration(PUBLIC_URL, drawChallenge(randomBytes(32), 'add:unused'));
   await refused(app.vault.change({ ...as('ed-cli'), op: 'passkey.add', origin: PUBLIC_URL, passkey: add }));
@@ -573,6 +595,7 @@ test('a refused change says what kind of change was refused, where and why, and 
     'token.revoke: tried to end a credential: unknown credential',
     'account.unlink: tried to unlink a sign-in account: unknown identity',
     'proxy.save: tried to edit a proxy route: no access',
+    'secret.prune: tried to prune older versions of a key at market/dev: no access',
     'passkey.add: tried to add a passkey: no access',
     'passkey.confirm: tried to confirm a browser session with a passkey: no access',
     'passkey.extend: tried to extend a browser session’s passkey confirmation: no access',

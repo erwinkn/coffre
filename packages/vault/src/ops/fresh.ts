@@ -43,6 +43,7 @@ const FRESH = {
   'project.update': false,
   'proxy.save': false,
   'reference.break': false,
+  'secret.prune': false,
   'secret.refile': false,
   'secret.rename': false,
   'secret.write': false,

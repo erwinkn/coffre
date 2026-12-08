@@ -64,13 +64,15 @@ export type Ask = {
   ip: string | null;
   /** Read now, never from the memory: an answer that must see a change just made (`UseInput.fresh`). Remembered all the same. */
   fresh?: boolean;
+  /** Historical version (`>= 1`) or `'live'` (newest 32 versions `>= min_version`). Only for `purpose: 'use'`, `upstream !== null`, single key. */
+  version?: number | 'live';
   route?: string;
   /** A proxy plan reads every route with its keys. */
   allRoutes?: boolean;
 };
 
 /** One key's value, or why this caller is not given it. `secret` is where the value is held: a reference's source. */
-export type Value = { key: string; secret: string; version: number; nature: Nature; value: Buffer } | { key: string; refused: string };
+export type Value = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: Buffer } | { key: string; refused: string };
 
 export type Answer = {
   route?: string;
@@ -145,9 +147,21 @@ const LOGGED_MS = 60_000;
 const DOWN_MS = 2000;
 /** Parents an environment may have above it, as in 0.14. */
 const MAX_PARENTS = 3;
+/** Most live versions returned by a `version: 'live'` use. */
+const MAX_LIVE_VERSIONS = 32;
+/** Largest Postgres integer version number. */
+const MOST_VERSION = 2 ** 31 - 1;
 const asksRoutes = (ask: Ask) => ask.allRoutes === true || ask.purpose === 'expose';
 const matchesRoute = (ask: Ask, read: Read) => ask.route === undefined || read.route === ask.route;
-const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask)]);
+const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask), ask.version ?? null]);
+
+function checkVersion(ask: Ask): void {
+  if (ask.version === undefined) return;
+  const validVersion = ask.version === 'live' || (typeof ask.version === 'number' && Number.isSafeInteger(ask.version) && ask.version >= 1 && ask.version <= MOST_VERSION);
+  if (!validVersion || ask.purpose !== 'use' || ask.upstream === null || !Array.isArray(ask.keys) || ask.keys.length !== 1) {
+    throw new TypeError("versioned use requires purpose 'use', an upstream, exactly one key, and a positive integer version or 'live'");
+  }
+}
 
 /**
  * What a call over a service binding says it lasts, which no row ends: an
@@ -231,6 +245,7 @@ function refused(memory: Memory, ask: Ask, at: number): void {
 /** A use's one read. */
 export async function read(vault: Serving, ask: Ask): Promise<Read> {
   if ((ask.token === null) === (ask.bound === null) || (ask.token !== null && ask.token.length !== 32) || (ask.keys?.length ?? 0) > 1000) throw new Error('a use names a token by its SHA-256, or the service a binding names, and 1,000 keys at most');
+  checkVersion(ask);
   const at = vault.now();
   const keyed = (key: SQL) => (ask.keys === null ? sql`true` : sql`${key} = ANY(${sql.param(ask.keys)}::text[])`);
   // The database's clock is read with the rows so that no pooler answers from a cache: Hyperdrive caches no
@@ -243,6 +258,11 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
   const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
   const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
+  const versionPart = ask.version === undefined
+    ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = held.current_version`
+    : typeof ask.version === 'number'
+      ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = ${ask.version}`
+      : sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL (SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND held.current_version IS NOT NULL AND v.version >= coalesce(held.min_version, 1) AND v.version <= held.current_version ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}) t`;
   const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire }>(vault.db, sql`
     WITH RECURSIVE
       c AS (SELECT * FROM credentials WHERE ${ask.token === null ? sql`false` : sql`token_hash = decode(${ask.token.toString('hex')}, 'hex')`}),
@@ -272,7 +292,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'environment', to_jsonb(t) FROM environments t WHERE t.id IN (SELECT environment_id FROM held UNION ALL SELECT id FROM chain)
     UNION ALL SELECT 'secret', to_jsonb(t) FROM held t
     UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE t.environment_id IN (SELECT id FROM chain) AND t.restored_at IS NULL AND ${keyed(sql`t.key`)}
-    UNION ALL SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = held.current_version) parts`, { prepare: true });
+    UNION ALL ${versionPart}) parts`, { prepare: true });
   const seen = Object.fromEntries(Object.keys(READ).map((part) => [part, []])) as unknown as Seen;
   const routes: { name: string; digest: string }[] = [];
   let invalidRoute = false;
@@ -310,6 +330,7 @@ const NO_ACCESS: Refusal = { refused: 'no_access' };
  * a `coffre run` is told which keys it is not given, and why.
  */
 function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Refusal {
+  checkVersion(ask);
   const { seen } = found;
   const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
   const caller = ask.bound === null ? callerOf(rows, ask, vault, at) : boundCallerOf(rows, ask.bound, vault.workloads, at);
@@ -369,9 +390,9 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   const keyed = new Map(seen.secret.filter((row) => row.archivedAt === null).map((row) => [`${row.environmentId} ${row.key}`, row]));
   const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
   const dismissed = new Set(seen.dismissed.filter((row) => row.restoredAt === null).map((row) => `${row.environmentId} ${row.key}`));
-  const given = (key: string, asked: Row<typeof secrets>, layer: Row<typeof environments>): Decided['items'][number] => {
+  const given = (key: string, asked: Row<typeof secrets>, layer: Row<typeof environments>): Decided['items'] => {
     // An inherited key is read where it is: the fork's reader reads its parent too, or is not given it.
-    if (!may(layer)) return { key, refused: 'parent_unreadable' };
+    if (!may(layer)) return [{ key, refused: 'parent_unreadable' }];
     let held = asked;
     if (asked.sourceId !== null) {
       // A reference takes its value and nature from its source, and its permissions from where it lives. Never through
@@ -379,36 +400,56 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
       const source = secret.get(asked.sourceId);
       const where = source && environment.get(source.environmentId);
       const whose = source && seen.project.find((row) => row.id === source.projectId);
-      if (source === undefined || source.archivedAt !== null || source.sourceId !== null || layer.owner !== null) return { key, refused: 'unreadable' };
-      if (where === undefined || !live(where) || where.owner !== null || whose === undefined || !live(whose)) return { key, refused: 'unreadable' };
+      if (source === undefined || source.archivedAt !== null || source.sourceId !== null || layer.owner !== null) return [{ key, refused: 'unreadable' }];
+      if (where === undefined || !live(where) || where.owner !== null || whose === undefined || !live(whose)) return [{ key, refused: 'unreadable' }];
       held = source;
     }
-    if (held.currentVersion === null) return { key, refused: held === asked ? 'no_value' : 'unreadable' };
+    if (held.currentVersion === null) return [{ key, refused: held === asked ? 'no_value' : 'unreadable' }];
+    const owner = asked === held ? layer.owner : null;
+    if (typeof ask.version === 'number') {
+      const floor = held.minVersion ?? 1;
+      if (ask.version < floor || ask.version > held.currentVersion) return [{ key, refused: 'unknown_version' }];
+      const version = versions.get(`${held.id} ${ask.version}`);
+      if (version === undefined) return [{ key, refused: 'unreadable' }];
+      if (version.version === held.currentVersion && natureOf(version) !== held.nature) return [{ key, refused: 'unreadable' }];
+      return [{ key, held, asked, version, owner }];
+    }
+    if (ask.version === 'live') {
+      const floor = held.minVersion ?? 1;
+      const liveVersions = seen.version
+        .filter((row) => row.secretId === held.id && row.version >= floor && row.version <= held.currentVersion!)
+        .sort((a, b) => b.version - a.version)
+        .slice(0, MAX_LIVE_VERSIONS);
+      if (liveVersions.length === 0) return [{ key, refused: 'unreadable' }];
+      return liveVersions.map((version) => (version.version === held.currentVersion && natureOf(version) !== held.nature
+        ? { key, refused: 'unreadable' }
+        : { key, held, asked, version, owner }));
+    }
     const version = versions.get(`${held.id} ${held.currentVersion}`);
     // A version labelled other than its secret's row says is no value of it: it may open as its label says, but is not given.
-    if (version === undefined || natureOf(version) !== held.nature) return { key, refused: 'unreadable' };
+    if (version === undefined || natureOf(version) !== held.nature) return [{ key, refused: 'unreadable' }];
     // A value no plain one is handed only to who reads it where its key lives: their role there (an inherited key's
     // parent, a reference's own environment), and for a workload, its credential's listing where the value is held.
     // A person is handed no sensitive value, ever; a service account one, on a credential an Owner of the value's project issued.
     // A plain value is no secret, use-only to nobody: and it opens as plain, or not at all (`answer`).
     const reads = () => may(layer, ['secret.read']) && !useOnly(caller.holds, { projectId: held.projectId, environmentId: held.environmentId, secretId: held.id });
-    if (handed && version.plaintext === null && !reads()) return { key, refused: 'use_only' };
-    if (handed && version.sensitive && caller.holds.service !== true) return { key, refused: 'sensitive' };
-    if (handed && version.sensitive && !readsSensitive(caller.holds, held.projectId)) return { key, refused: 'not_owner_issued' };
+    if (handed && version.plaintext === null && !reads()) return [{ key, refused: 'use_only' }];
+    if (handed && version.sensitive && caller.holds.service !== true) return [{ key, refused: 'sensitive' }];
+    if (handed && version.sensitive && !readsSensitive(caller.holds, held.projectId)) return [{ key, refused: 'not_owner_issued' }];
     // A value held in a personal config is read there alone: a reference's source is in none.
-    return { key, held, asked, version, owner: asked === held ? layer.owner : null };
+    return [{ key, held, asked, version, owner }];
   };
-  const resolve = (key: string): Decided['items'][number] => {
+  const resolve = (key: string): Decided['items'] => {
     for (const layer of layers) {
       const asked = keyed.get(`${layer.id} ${key}`);
       if (asked !== undefined) return given(key, asked, layer);
       // A fork that dismissed a key has none, whatever its parents hold.
       if (dismissed.has(`${layer.id} ${key}`)) break;
     }
-    return { key, refused: 'unknown_key' };
+    return [{ key, refused: 'unknown_key' }];
   };
   const every = () => [...new Set(seen.secret.filter((row) => row.archivedAt === null && layers.some((layer) => layer.id === row.environmentId)).map((row) => row.key))].sort();
-  const items = ask.keys === null ? every().map(resolve).filter((item) => !('refused' in item) || item.refused !== 'unknown_key') : ask.keys.map(resolve);
+  const items = ask.keys === null ? every().flatMap(resolve).filter((item) => !('refused' in item) || item.refused !== 'unknown_key') : ask.keys.flatMap(resolve);
   return { caller, project, environment: first, items };
 }
 
@@ -449,7 +490,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
     }
     found.opened.set(version.id, value);
     // A copy: the caller may wipe what it is given, and the memory answers the next use from its own.
-    values.push({ key: item.key, secret: held.id, version: version.version, nature: natureOf(version), value: Buffer.from(value) });
+    values.push({ key: item.key, secret: held.id, version: version.version, ...(ask.version === undefined ? {} : { currentVersion: held.currentVersion! }), nature: natureOf(version), value: Buffer.from(value) });
     read.push(item);
   }
 
@@ -542,6 +583,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
  * it `unreadable`.
  */
 export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> {
+  if (ask.version !== undefined) throw new TypeError('peek does not support versioned reads');
   if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
   const found = (ask.fresh === true ? undefined : recall(vault, ask)) ?? (await read(vault, ask));
   const at = vault.now();

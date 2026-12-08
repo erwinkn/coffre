@@ -334,10 +334,11 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
   await login(true);
   await admin.query(`DROP ROLE host_admin`);
 
-  await t.test('upgraded members and credentials start without passkeys or confirmations', async () => {
+  await t.test('upgraded members, credentials and secrets start without passkeys, confirmations or min_version', async () => {
     assert.deepEqual(await rows('SELECT id FROM principals WHERE passkeys IS NOT NULL OR passkeys_reset_at IS NOT NULL'), []);
     assert.deepEqual(await rows('SELECT id FROM credentials WHERE confirmed_at IS NOT NULL'), []);
     assert.deepEqual(await rows('SELECT id FROM passkeys'), []);
+    assert.deepEqual(await rows('SELECT id FROM secrets WHERE min_version IS NOT NULL'), []);
   });
 
   await t.test('principals: a row of 0.4 gets its role, and times keep their milliseconds', async () => {

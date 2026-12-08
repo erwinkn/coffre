@@ -1,7 +1,7 @@
 import type { Generation } from '../recipe.ts';
 
 /** The changes of keys and their values (`packages/vault/src/ops/secrets.ts`). */
-export type SecretsChanges = SecretWrite | SecretRename | SecretRefile | ReferenceBreak | MissingDismiss;
+export type SecretsChanges = SecretWrite | SecretPrune | SecretRename | SecretRefile | ReferenceBreak | MissingDismiss;
 
 export type SecretsAnswers = {
   /**
@@ -9,6 +9,8 @@ export type SecretsAnswers = {
    * reference is given none. And what the write does to each key asked (`outcomes`), which a dry run tells (`weigh`).
    */
   'secret.write': { keys: Record<string, { version: number; nature: Nature }>; outcomes: Record<string, KeyOutcome> };
+  /** The secret's active floor and current version after pruning versions below `minVersion`. */
+  'secret.prune': { key: string; minVersion: number; currentVersion: number };
   /** Where the reference read, as its source's rows say: null when the vault does not see them. */
   'reference.break': { source: SecretPath | null };
   /** The key renamed, by its id. */
@@ -147,6 +149,24 @@ export type SecretWrite = {
   /** In the caller's personal config of `environment` (`dev@me`), made by this write if they have none and it gives a key a value. */
   mine?: boolean;
   keys: KeyWrite[];
+};
+
+/**
+ * Advance a secret's minimum active version (`minVersion`): versions below it
+ * are refused by versioned uses and cannot be restored. Monotonic: `minVersion`
+ * may never be lowered past its current floor (`looser`), nor exceed
+ * `currentVersion` (`unknown_version`). Requires `secret.write` on the
+ * environment (or ownership of the personal config with `mine`).
+ */
+export type SecretPrune = {
+  op: 'secret.prune';
+  project: string;
+  environment: string;
+  /** In the caller's personal config of `environment` (`dev@me`). */
+  mine?: boolean;
+  key: string;
+  /** The new active floor (`>= 1`, `<= currentVersion`, `>= current minVersion`). */
+  minVersion: number;
 };
 
 /**

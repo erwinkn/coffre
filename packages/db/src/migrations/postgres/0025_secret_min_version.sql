@@ -1,0 +1,2 @@
+ALTER TABLE "secrets" ADD COLUMN "min_version" integer;--> statement-breakpoint
+ALTER TABLE "secrets" ADD CONSTRAINT "secrets_min_version_check" CHECK ("secrets"."min_version" IS NULL OR ("secrets"."min_version" >= 1 AND "secrets"."min_version" <= "secrets"."versions"));
