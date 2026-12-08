@@ -28,6 +28,7 @@ import { Route as UseSplatRouteImport } from './routes/use.$'
 import { Route as CoffreAccountIndexRouteImport } from './routes/_coffre/account.index'
 import { Route as CoffreAccountAppearanceRouteImport } from './routes/_coffre/account.appearance'
 import { Route as CoffreAccountAppsRouteImport } from './routes/_coffre/account.apps'
+import { Route as CoffreAccountPasskeysRouteImport } from './routes/_coffre/account.passkeys'
 import { Route as CoffreAccountSessionsRouteImport } from './routes/_coffre/account.sessions'
 import { Route as CoffreProjectsIndexRouteImport } from './routes/_coffre/projects.index'
 import { Route as CoffreProjectsProjectRouteImport } from './routes/_coffre/projects.$project'
@@ -37,6 +38,7 @@ import { Route as CoffreUsersIndexRouteImport } from './routes/_coffre/users.ind
 import { Route as CoffreUsersUserRouteImport } from './routes/_coffre/users.$user'
 import { Route as SoloApprovalsApprovalRouteImport } from './routes/_solo/approvals.$approval'
 import { Route as SoloAuthDeviceRouteImport } from './routes/_solo/auth.device'
+import { Route as SoloAuthPasskeyRouteImport } from './routes/_solo/auth.passkey'
 import { Route as SoloOauthAuthorizeRouteImport } from './routes/_solo/oauth.authorize'
 import { Route as CoffreProjectsProjectIndexRouteImport } from './routes/_coffre/projects.$project.index'
 import { Route as CoffreProjectsProjectServiceAccountsRouteImport } from './routes/_coffre/projects.$project.service-accounts'
@@ -143,6 +145,11 @@ const CoffreAccountAppsRoute = CoffreAccountAppsRouteImport.update({
   path: '/apps',
   getParentRoute: () => CoffreAccountRoute,
 } as any)
+const CoffreAccountPasskeysRoute = CoffreAccountPasskeysRouteImport.update({
+  id: '/passkeys',
+  path: '/passkeys',
+  getParentRoute: () => CoffreAccountRoute,
+} as any)
 const CoffreAccountSessionsRoute = CoffreAccountSessionsRouteImport.update({
   id: '/sessions',
   path: '/sessions',
@@ -188,6 +195,11 @@ const SoloApprovalsApprovalRoute = SoloApprovalsApprovalRouteImport.update({
 const SoloAuthDeviceRoute = SoloAuthDeviceRouteImport.update({
   id: '/auth/device',
   path: '/auth/device',
+  getParentRoute: () => SoloRoute,
+} as any)
+const SoloAuthPasskeyRoute = SoloAuthPasskeyRouteImport.update({
+  id: '/auth/passkey',
+  path: '/auth/passkey',
   getParentRoute: () => SoloRoute,
 } as any)
 const SoloOauthAuthorizeRoute = SoloOauthAuthorizeRouteImport.update({
@@ -276,12 +288,14 @@ export interface FileRoutesByFullPath {
   '/use/$': typeof UseSplatRoute
   '/account/appearance': typeof CoffreAccountAppearanceRoute
   '/account/apps': typeof CoffreAccountAppsRoute
+  '/account/passkeys': typeof CoffreAccountPasskeysRoute
   '/account/sessions': typeof CoffreAccountSessionsRoute
   '/projects/$project': typeof CoffreProjectsProjectRouteWithChildren
   '/service-accounts/$account': typeof CoffreServiceAccountsAccountRouteWithChildren
   '/users/$user': typeof CoffreUsersUserRouteWithChildren
   '/approvals/$approval': typeof SoloApprovalsApprovalRoute
   '/auth/device': typeof SoloAuthDeviceRoute
+  '/auth/passkey': typeof SoloAuthPasskeyRoute
   '/oauth/authorize': typeof SoloOauthAuthorizeRoute
   '/account/': typeof CoffreAccountIndexRoute
   '/projects/': typeof CoffreProjectsIndexRoute
@@ -315,9 +329,11 @@ export interface FileRoutesByTo {
   '/use/$': typeof UseSplatRoute
   '/account/appearance': typeof CoffreAccountAppearanceRoute
   '/account/apps': typeof CoffreAccountAppsRoute
+  '/account/passkeys': typeof CoffreAccountPasskeysRoute
   '/account/sessions': typeof CoffreAccountSessionsRoute
   '/approvals/$approval': typeof SoloApprovalsApprovalRoute
   '/auth/device': typeof SoloAuthDeviceRoute
+  '/auth/passkey': typeof SoloAuthPasskeyRoute
   '/oauth/authorize': typeof SoloOauthAuthorizeRoute
   '/account': typeof CoffreAccountIndexRoute
   '/projects': typeof CoffreProjectsIndexRoute
@@ -355,12 +371,14 @@ export interface FileRoutesById {
   '/_coffre/': typeof CoffreIndexRoute
   '/_coffre/account/appearance': typeof CoffreAccountAppearanceRoute
   '/_coffre/account/apps': typeof CoffreAccountAppsRoute
+  '/_coffre/account/passkeys': typeof CoffreAccountPasskeysRoute
   '/_coffre/account/sessions': typeof CoffreAccountSessionsRoute
   '/_coffre/projects/$project': typeof CoffreProjectsProjectRouteWithChildren
   '/_coffre/service-accounts/$account': typeof CoffreServiceAccountsAccountRouteWithChildren
   '/_coffre/users/$user': typeof CoffreUsersUserRouteWithChildren
   '/_solo/approvals/$approval': typeof SoloApprovalsApprovalRoute
   '/_solo/auth/device': typeof SoloAuthDeviceRoute
+  '/_solo/auth/passkey': typeof SoloAuthPasskeyRoute
   '/_solo/oauth/authorize': typeof SoloOauthAuthorizeRoute
   '/_coffre/account/': typeof CoffreAccountIndexRoute
   '/_coffre/projects/': typeof CoffreProjectsIndexRoute
@@ -397,12 +415,14 @@ export interface FileRouteTypes {
     | '/use/$'
     | '/account/appearance'
     | '/account/apps'
+    | '/account/passkeys'
     | '/account/sessions'
     | '/projects/$project'
     | '/service-accounts/$account'
     | '/users/$user'
     | '/approvals/$approval'
     | '/auth/device'
+    | '/auth/passkey'
     | '/oauth/authorize'
     | '/account/'
     | '/projects/'
@@ -436,9 +456,11 @@ export interface FileRouteTypes {
     | '/use/$'
     | '/account/appearance'
     | '/account/apps'
+    | '/account/passkeys'
     | '/account/sessions'
     | '/approvals/$approval'
     | '/auth/device'
+    | '/auth/passkey'
     | '/oauth/authorize'
     | '/account'
     | '/projects'
@@ -475,12 +497,14 @@ export interface FileRouteTypes {
     | '/_coffre/'
     | '/_coffre/account/appearance'
     | '/_coffre/account/apps'
+    | '/_coffre/account/passkeys'
     | '/_coffre/account/sessions'
     | '/_coffre/projects/$project'
     | '/_coffre/service-accounts/$account'
     | '/_coffre/users/$user'
     | '/_solo/approvals/$approval'
     | '/_solo/auth/device'
+    | '/_solo/auth/passkey'
     | '/_solo/oauth/authorize'
     | '/_coffre/account/'
     | '/_coffre/projects/'
@@ -647,6 +671,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CoffreAccountAppsRouteImport
       parentRoute: typeof CoffreAccountRoute
     }
+    '/_coffre/account/passkeys': {
+      id: '/_coffre/account/passkeys'
+      path: '/passkeys'
+      fullPath: '/account/passkeys'
+      preLoaderRoute: typeof CoffreAccountPasskeysRouteImport
+      parentRoute: typeof CoffreAccountRoute
+    }
     '/_coffre/account/sessions': {
       id: '/_coffre/account/sessions'
       path: '/sessions'
@@ -708,6 +739,13 @@ declare module '@tanstack/react-router' {
       path: '/auth/device'
       fullPath: '/auth/device'
       preLoaderRoute: typeof SoloAuthDeviceRouteImport
+      parentRoute: typeof SoloRoute
+    }
+    '/_solo/auth/passkey': {
+      id: '/_solo/auth/passkey'
+      path: '/auth/passkey'
+      fullPath: '/auth/passkey'
+      preLoaderRoute: typeof SoloAuthPasskeyRouteImport
       parentRoute: typeof SoloRoute
     }
     '/_solo/oauth/authorize': {
@@ -800,6 +838,7 @@ declare module '@tanstack/react-router' {
 interface CoffreAccountRouteChildren {
   CoffreAccountAppearanceRoute: typeof CoffreAccountAppearanceRoute
   CoffreAccountAppsRoute: typeof CoffreAccountAppsRoute
+  CoffreAccountPasskeysRoute: typeof CoffreAccountPasskeysRoute
   CoffreAccountSessionsRoute: typeof CoffreAccountSessionsRoute
   CoffreAccountIndexRoute: typeof CoffreAccountIndexRoute
 }
@@ -807,6 +846,7 @@ interface CoffreAccountRouteChildren {
 const CoffreAccountRouteChildren: CoffreAccountRouteChildren = {
   CoffreAccountAppearanceRoute: CoffreAccountAppearanceRoute,
   CoffreAccountAppsRoute: CoffreAccountAppsRoute,
+  CoffreAccountPasskeysRoute: CoffreAccountPasskeysRoute,
   CoffreAccountSessionsRoute: CoffreAccountSessionsRoute,
   CoffreAccountIndexRoute: CoffreAccountIndexRoute,
 }
@@ -909,6 +949,7 @@ interface SoloRouteChildren {
   SoloUnregisteredRoute: typeof SoloUnregisteredRoute
   SoloApprovalsApprovalRoute: typeof SoloApprovalsApprovalRoute
   SoloAuthDeviceRoute: typeof SoloAuthDeviceRoute
+  SoloAuthPasskeyRoute: typeof SoloAuthPasskeyRoute
   SoloOauthAuthorizeRoute: typeof SoloOauthAuthorizeRoute
 }
 
@@ -917,6 +958,7 @@ const SoloRouteChildren: SoloRouteChildren = {
   SoloUnregisteredRoute: SoloUnregisteredRoute,
   SoloApprovalsApprovalRoute: SoloApprovalsApprovalRoute,
   SoloAuthDeviceRoute: SoloAuthDeviceRoute,
+  SoloAuthPasskeyRoute: SoloAuthPasskeyRoute,
   SoloOauthAuthorizeRoute: SoloOauthAuthorizeRoute,
 }
 

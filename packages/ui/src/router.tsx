@@ -4,6 +4,7 @@ import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query
 import { NotFound, RouteError } from './components/route-states';
 import { createQueryClient } from './lib/queries';
 import { DEFAULT_PREFERENCES, requestPage } from './lib/page-context';
+import { stepUpTransport } from './lib/step-up';
 import { browserPreferences, type Preferences } from './lib/preferences';
 import { parseSearch, stringifySearch } from './lib/search';
 import type { CoffreContext } from './options';
@@ -57,9 +58,11 @@ export type RouterContext = CoffreContext & { preferences: Preferences };
 /**
  * The API as this visitor in the browser, which every loader reads through
  * (`context.coffre.secrets.list('market/dev')`): plain `fetch` to `/api`,
- * which sends the session cookie itself. On the server, coffre's
+ * which sends the session cookie itself, and asks for a passkey touch
+ * when a change needs one (`lib/step-up.ts`). On the server, coffre's
  * middleware builds it per request; outside one, nothing calls it.
  */
 function browserClient(): CoffreClient {
-  return createClient({ url: typeof window === 'undefined' ? 'http://coffre.invalid' : window.location.origin });
+  const url = typeof window === 'undefined' ? 'http://coffre.invalid' : window.location.origin;
+  return createClient({ url, transport: stepUpTransport(url) });
 }
