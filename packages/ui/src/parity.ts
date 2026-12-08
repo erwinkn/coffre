@@ -97,6 +97,9 @@ export const UI_PARITY: { [K in RouteKey]: Reach } = {
   'POST /secrets/:project/:environment/:key/restore': {
     ui: [{ does: 'a secret › Version history › Restore a version', in: 'pages/environment.tsx', call: 'secrets.restore' }],
   },
+  'POST /secrets/:project/:environment/:key/prune': {
+    inFlight: 'Key Management UI (version pruning in history), tracked in thr_hyjgbhten7',
+  },
   'PATCH /folders/:folder': { ui: [{ does: 'Projects › a folder › ⋯ › Rename folder…', in: 'pages/projects.tsx', call: 'folders.rename' }] },
   'DELETE /folders/:folder': { ui: [{ does: 'Projects › a folder › ⋯ › Remove folder…', in: 'pages/projects.tsx', call: 'folders.remove' }] },
   'PATCH /folders/:project/:environment/:folder': { ui: [{ does: "an environment's keys › a folder › ⋯ › Rename folder…", in: 'pages/environment.tsx', call: 'folders.renameKeys' }] },

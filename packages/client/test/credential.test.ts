@@ -28,3 +28,51 @@ test('a successful HTTP status preserves a JSON body error', async () => {
   await assert.rejects(files.sign('small'), SyntaxError);
   await assert.rejects(files.sign(new Uint8Array(JSON_MESSAGE_BYTES + 1)), SyntaxError);
 });
+
+test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details, and backwards-compatible signatures', async () => {
+  const sent: { url: string; body?: Record<string, unknown> }[] = [];
+  const cred = credential('auth', { COFFRE_CREDENTIALS: JSON.stringify({ auth: 'https://proxy.example/use/project/dev/auth' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
+    const parsed = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    sent.push({ url: input, body: parsed });
+    if (parsed?.encrypt) return Response.json({ iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' });
+    if (parsed?.decrypt) return Response.json({ plaintext: 'cGxhaW4', version: 1, stale: true });
+    if (parsed?.sign) return Response.json({ signature: 'sig-1', version: 3, alg: 'EdDSA', kid: 'v3-0123456789abcdef' });
+    if (parsed?.verify) return Response.json({ valid: true, version: 1, stale: true });
+    if (parsed?.jwks) return Response.json({ keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'abc', alg: 'EdDSA', kid: 'v3-0123456789abcdef', use: 'sig', version: 3, active: true }] });
+    return Response.json({ signature: 'raw-sig', version: 1, alg: 'hs256' });
+  });
+
+  const sealed = await cred.encrypt('plain', { aad: 'a', purpose: 'tok' });
+  assert.equal(sealed.version, 2);
+  assert.equal(sealed.alg, 'a256gcm');
+  assert.deepEqual(sent.at(-1)!.body, { encrypt: { credential: 'auth', plaintext: 'cGxhaW4', aad: 'YQ', purpose: 'tok' } });
+
+  // decrypt automatically forwards sealed.version and supports details: true.
+  const opened = await cred.decrypt(sealed, { aad: 'a', purpose: 'tok', details: true });
+  assert.ok(opened !== null);
+  assert.equal(Buffer.from(opened.plaintext).toString(), 'plain');
+  assert.equal(opened.version, 1);
+  assert.equal(opened.stale, true);
+  assert.deepEqual(sent.at(-1)!.body, {
+    decrypt: { credential: 'auth', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', aad: 'YQ', purpose: 'tok', version: 2 },
+  });
+
+  // Backwards-compatible decrypt with positional aad returns Uint8Array.
+  const plain = await cred.decrypt({ iv: sealed.iv, ciphertext: sealed.ciphertext, tag: sealed.tag }, 'a');
+  assert.equal(Buffer.from(plain!).toString(), 'plain');
+
+  const sig = await cred.sign('msg', { purpose: 'p', details: true });
+  assert.deepEqual(sig, { signature: 'sig-1', version: 3, alg: 'EdDSA', kid: 'v3-0123456789abcdef' });
+  assert.equal(await cred.sign('msg'), 'sig-1');
+
+  const rawSig = await cred.sign(new Uint8Array(JSON_MESSAGE_BYTES + 1), { purpose: 'raw-p', details: true });
+  assert.deepEqual(rawSig, { signature: 'raw-sig', version: 1, alg: 'hs256' });
+  assert.match(sent.at(-1)!.url, /\?sign=auth&purpose=raw-p$/);
+
+  assert.deepEqual(await cred.verify('msg', 'sig-1', { purpose: 'p', version: 1, details: true }), { valid: true, version: 1, stale: true });
+  assert.equal(await cred.verify('msg', 'sig-1'), true);
+
+  const jwks = await cred.jwks();
+  assert.equal(jwks.keys.length, 1);
+  assert.equal(jwks.keys[0]!.kid, 'v3-0123456789abcdef');
+});

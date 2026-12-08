@@ -10,7 +10,7 @@
 // signature is one `use`, naming the signer as its upstream, and the vault
 // logs a credential's use of a key once a minute, never the message's hash.
 import assert from 'node:assert/strict';
-import { createPublicKey, generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, test } from 'node:test';
@@ -354,4 +354,117 @@ test('a signer is configured by the key that holds it, under a name of its own',
   assert.throws(() => credentialProxy({ credentials: {}, signers: { a: privateKey('not a key') } }), /names the key that holds its private key/);
   assert.throws(() => credentialProxy({ credentials: { a: { upstream: 'https://api.example.com', inject: header('x', '{K}') } }, signers: { a: privateKey('K2') } }), /names a credential and a signer/);
   assert.throws(() => credentialProxy({ credentials: { a: { upstream: 'https://api.example.com', inject: header('x', '{K}'), placeholder: jwt() } }, signers: { b: privateKey('K') } }), /a and b read K with different placeholders/);
+});
+
+/** Convert a DER-encoded ECDSA P-256 signature to IEEE P1363 (r || s, 64 bytes) for WebCrypto verification. */
+function derToP1363(der: Uint8Array): Uint8Array<ArrayBuffer> {
+  let at = 2;
+  if (der[1]! & 0x80) at += der[1]! & 0x7f;
+  const readInt = () => {
+    assert.equal(der[at], 0x02);
+    const len = der[at + 1]!;
+    let slice = der.subarray(at + 2, at + 2 + len);
+    at += 2 + len;
+    if (slice.length > 32) slice = slice.subarray(slice.length - 32);
+    const out = new Uint8Array(32);
+    out.set(slice, 32 - slice.length);
+    return out;
+  };
+  const r = readInt();
+  const s = readInt();
+  const raw = new Uint8Array(64);
+  raw.set(r, 0);
+  raw.set(s, 32);
+  return raw;
+}
+
+const FORBIDDEN_JWK_FIELDS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'ext', 'key_ops'] as const;
+
+test('privateKey sign returns { signature, version, alg, kid } and jwks returns live public keys across cross-algorithm rotation and prune with zero private fields', async () => {
+  const { env, handle } = await run();
+
+  // Verify { alg, kid, version } for Ed25519, P-256, and RSA.
+  const expectedAlgs = [['dfns-key', 'ES256'], ['ed-key', 'EdDSA'], ['rsa-key', 'RS256']] as const;
+  for (const [name, expectedAlg] of expectedAlgs) {
+    const signed = await credentialOf(name, env).sign('hello', { details: true });
+    assert.equal(signed.version, 1);
+    assert.equal(signed.alg, expectedAlg);
+    assert.match(signed.kid!, /^v1-[A-Za-z0-9_-]{16}$/);
+    // Deterministic across calls.
+    const again = await credentialOf(name, env).sign('world', { details: true });
+    assert.equal(again.kid, signed.kid);
+  }
+
+  // Rejects unexpected purpose/version on privateKey sign and jwks.
+  const post = (body: unknown) => app.request('/compute/market/dev', { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await post({ sign: { credential: 'ed-key', message: 'aGk', purpose: 'x' } })).status, 400);
+  assert.equal((await post({ sign: { credential: 'ed-key', message: 'aGk', version: 1 } })).status, 400);
+  assert.equal((await post({ jwks: { credential: 'ed-key', version: 1 } })).status, 400);
+  assert.equal((await post({ jwks: { credential: 'dfns' } })).status, 404);
+  assert.equal((await post({ jwks: { credential: 'nope' } })).status, 404);
+
+  // Cross-algorithm rotation on DFNS_PRIVATE_KEY: v1 = P-256 (seeded), v2 = Ed25519 (raw base64 PKCS#8), v3 = RSA.
+  const msgV1 = new TextEncoder().encode('signed-by-v1-p256');
+  const sigV1 = await credentialOf('dfns-key', env).sign(msgV1, { details: true });
+  assert.equal(sigV1.version, 1);
+  assert.equal(sigV1.alg, 'ES256');
+
+  const edGenerated = await generate(parseRecipe('ed25519'));
+  assert.equal((await api('PATCH', '/secrets/market/dev', { DFNS_PRIVATE_KEY: edGenerated.value }))[0], 200);
+  world.memory.reads.clear();
+
+  const msgV2 = new TextEncoder().encode('signed-by-v2-ed25519');
+  const sigV2 = await credentialOf('dfns-key', env).sign(msgV2, { details: true });
+  assert.equal(sigV2.version, 2);
+  assert.equal(sigV2.alg, 'EdDSA');
+  assert.notEqual(sigV2.kid, sigV1.kid);
+
+  assert.equal((await api('PATCH', '/secrets/market/dev', { DFNS_PRIVATE_KEY: keys.rsa.pem }))[0], 200);
+  world.memory.reads.clear();
+
+  const msgV3 = new TextEncoder().encode('signed-by-v3-rsa');
+  const sigV3 = await credentialOf('dfns-key', env).sign(msgV3, { details: true });
+  assert.equal(sigV3.version, 3);
+  assert.equal(sigV3.alg, 'RS256');
+
+  // Fetch JWKS: returns v3 (active), v2, v1 in newest-first order.
+  const jwksBeforePrune = await credentialOf('dfns-key', env).jwks();
+  assert.equal(jwksBeforePrune.keys.length, 3);
+  assert.deepEqual(jwksBeforePrune.keys.map((k) => [k.version, k.alg, k.active, k.use, k.kid]), [
+    [3, 'RS256', true, 'sig', sigV3.kid],
+    [2, 'EdDSA', false, 'sig', sigV2.kid],
+    [1, 'ES256', false, 'sig', sigV1.kid],
+  ]);
+
+  // Verify ZERO private JWK fields and RFC 7638 thumbprint determinism on every key.
+  for (const jwk of jwksBeforePrune.keys) {
+    for (const forbidden of FORBIDDEN_JWK_FIELDS) assert.equal(Object.hasOwn(jwk, forbidden), false, `key v${jwk.version} leaked ${forbidden}`);
+    const canonical = jwk.kty === 'OKP'
+      ? JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x })
+      : jwk.kty === 'EC'
+        ? JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })
+        : JSON.stringify({ e: jwk.e, kty: jwk.kty, n: jwk.n });
+    const expectedKid = `v${jwk.version}-${createHash('sha256').update(canonical).digest('base64url').slice(0, 16)}`;
+    assert.equal(jwk.kid, expectedKid);
+  }
+
+  // Verify all three signatures locally with WebCrypto using the returned JWKS keys.
+  const byKid = new Map(jwksBeforePrune.keys.map((k) => [k.kid, k]));
+  const rsaKey = await crypto.subtle.importKey('jwk', byKid.get(sigV3.kid!)!, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, rsaKey, Buffer.from(sigV3.signature, 'base64url'), msgV3), true);
+  const edPub = await crypto.subtle.importKey('jwk', byKid.get(sigV2.kid!)!, { name: 'Ed25519' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'Ed25519' }, edPub, Buffer.from(sigV2.signature, 'base64url'), msgV2), true);
+  const ecPub = await crypto.subtle.importKey('jwk', byKid.get(sigV1.kid!)!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, ecPub, derToP1363(Buffer.from(sigV1.signature, 'base64url')), msgV1), true);
+
+  // Prune versions below 2: v1 disappears from JWKS while v3 and v2 remain.
+  const [pruneStatus] = await api('POST', '/secrets/market/dev/DFNS_PRIVATE_KEY/prune', { minVersion: 2 });
+  assert.equal(pruneStatus, 200);
+  world.memory.reads.clear();
+
+  const jwksAfterPrune = await credentialOf('dfns-key', env).jwks();
+  assert.deepEqual(jwksAfterPrune.keys.map((k) => [k.version, k.alg, k.active]), [
+    [3, 'RS256', true],
+    [2, 'EdDSA', false],
+  ]);
 });

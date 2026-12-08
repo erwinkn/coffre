@@ -140,6 +140,7 @@ const SIGN = { sign: { credential: 'dfns-key', message: b64('transfer 10') } };
 const ASKS = {
   presign: { presign: { credential: 's3', path: '/bucket/report.pdf', expiresIn: 60 } },
   sign: SIGN,
+  jwks: { jwks: { credential: 'dfns-key' } },
   hmac: { sign: { credential: 'sumsub-key', message: b64('hello') } },
   verify: { verify: { credential: 'webhook', message: b64('{"event":"paid"}'), signature: `sha256=${createHmac('sha256', WEBHOOK_SECRET).update('{"event":"paid"}').digest('hex')}` } },
   encrypt: { encrypt: { credential: 'tokens', plaintext: b64('pennylane-token'), aad: b64('workspace-1') } },
@@ -157,6 +158,10 @@ test("a session's ask: one statement routes it, its gate takes the proof once, t
   }
   assert.match(made.presign!.url as string, new RegExp(`^https://s3\\.eu-west-3\\.example/bucket/report\\.pdf\\?.*X-Amz-Credential=${AWS_ID}`));
   assert.ok(verify(undefined, Buffer.from('transfer 10'), pair.publicKey, Buffer.from(made.sign!.signature as string, 'base64url')));
+  assert.equal(made.sign!.alg, 'EdDSA');
+  assert.equal(made.sign!.version, 1);
+  assert.equal((made.jwks!.keys as { kid: string; active: boolean }[])[0]!.kid, made.sign!.kid);
+  assert.equal((made.jwks!.keys as { kid: string; active: boolean }[])[0]!.active, true);
   assert.equal(made.hmac!.signature, createHmac('sha256', WEBHOOK_SECRET).update('hello').digest('hex'));
   assert.equal(made.verify!.valid, true);
   const { iv, ciphertext, tag } = made.encrypt as { iv: string; ciphertext: string; tag: string };
@@ -231,7 +236,7 @@ test("a narrowed session makes nothing past its limits: the vault holds it to it
   const narrowed = (constraints: object) => sessionOf({ ancestors: JSON.stringify([deploy.id]), constraints: JSON.stringify(constraints) });
   // Narrowed to s3: every signer, verifier and cipher is refused by the vault, at its use.
   const s3Only = await narrowed({ credentials: ['s3'] });
-  for (const name of ['sign', 'hmac', 'verify', 'encrypt'] as const) {
+  for (const name of ['sign', 'jwks', 'hmac', 'verify', 'encrypt'] as const) {
     const [refused, calls] = await cost(() => asSession(s3Only, ASKS[name]));
     assert.deepEqual([(await failed(refused))[0], calls], [403, ['use']], name);
   }

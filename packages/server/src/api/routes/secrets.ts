@@ -357,6 +357,22 @@ export const secretRoutes = {
   }),
 
   /**
+   * Advance a key's minimum active version (`minVersion`): versions below it
+   * are refused by versioned uses and cannot be restored. Monotonic: never
+   * moves down (`looser`) and never exceeds `currentVersion`
+   * (`unknown_version`). Takes `secret.write` on the environment (or
+   * ownership of the personal config for `<env>@me`).
+   */
+  ...route('POST /secrets/:project/:environment/:key/prune', {
+    input: z.object({ minVersion: z.number().int().min(1).max(2 ** 31 - 1) }).strict(),
+    run: async (ctx, { params, input }) => {
+      const at = `${params.project}/${params.environment}/${params.key}`;
+      const answer = await changed<'secret.prune'>(ctx, { op: 'secret.prune', project: params.project, ...environmentOf(params.environment), key: params.key, minVersion: input.minVersion }, at);
+      return { operationId: ctx.shown.request, key: answer.key, minVersion: answer.minVersion, currentVersion: answer.currentVersion };
+    },
+  }),
+
+  /**
    * Rename a folder of an environment's keys: every key filed there,
    * archived ones too, at once, by whoever writes keys there
    * (`secret.refile`). A folder is a label, so renaming onto one that is

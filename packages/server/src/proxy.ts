@@ -67,8 +67,9 @@ import { proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
 import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type WorkloadAt, type WorkloadUse } from './plugins.ts';
+import { deriveHkdfKey, parsePurpose } from './plugins/hkdf.ts';
 import { hmacParts, hmacSign, hmacVerify, keyBytes, type Encoding } from './plugins/hmac.ts';
-import { signWith, SigningKeyError } from './plugins/sign.ts';
+import { publicKeyFrom, signWithInfo, SigningKeyError } from './plugins/sign.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './plugins/postgres-tunnel.ts';
 import { presignV4, signV4 } from './plugins/sigv4.ts';
 import { workersSocket, type WorkersSocket } from './workers-socket.ts';
@@ -363,7 +364,7 @@ export function privateKey(key: string, options: { limit?: Limits } = {}): Signe
 export type { Encoding };
 
 /** An HMAC-SHA256 secret coffre signs or checks signatures with for the app: the key that holds it, how its signatures are written, and how often a workload may use it. */
-export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; limit?: Limits };
+export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits };
 
 /**
  * An HMAC-SHA256 secret the app never holds: an inbound webhook's, among
@@ -372,7 +373,9 @@ export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; prefix?: str
  * among `signers`, which also signs (`credential(name).sign(message)`).
  * The key is the environment's value, as its UTF-8 bytes, or the bytes it
  * writes in `keyEncoding`, `hex`, `base64` or `base64url`: a value outside
- * its alphabet or padding is a 409, never signed with. The signature
+ * its alphabet or padding is a 409, never signed with. With `hkdf: true`,
+ * each sign or verify requires a printable ASCII `purpose` and derives a
+ * domain-separated 32-byte subkey with HKDF-SHA256 inside coffre. The signature
  * is written in `encoding`, one of the same, after
  * `prefix`: `hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' })`
  * checks Yousign's `x-yousign-signature-256`, and
@@ -386,21 +389,22 @@ export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; prefix?: str
  * A verifier checks JSON alone, 1 MiB at most: a webhook's body is small.
  * `limit`, as a credential's.
  */
-export function hmac(key: string, options: { encoding: Encoding; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; limit?: Limits }): Hmac {
+export function hmac(key: string, options: { encoding: Encoding; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits }): Hmac {
   return { kind: 'hmac', key, ...options };
 }
 
 /** An AES-256-GCM key coffre encrypts and decrypts with for the app: the key that holds it, how its value writes the 32 bytes, and how much it takes. */
-export type Cipher = { kind: 'aes-gcm'; key: string; keyEncoding: Encoding; maxBytes?: number; limit?: Limits };
+export type Cipher = { kind: 'aes-gcm'; key: string; keyEncoding: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits };
 
 /**
  * An AES-256-GCM key the app never holds, among `ciphers`: `credential(name).encrypt(plaintext, aad?)` and
  * `.decrypt({ iv, ciphertext, tag }, aad?)`. The key is exactly 32 bytes, written in `keyEncoding`, `hex`, `base64` or
- * `base64url`: `aesGcm('BILLING_TOKEN_KEY', { keyEncoding: 'hex' })`. coffre derives nothing: a key made from a
- * passphrase is derived once, outside, and stored as its bytes. `maxBytes` is the longest plaintext with its AAD, 64 KiB
+ * `base64url`: `aesGcm('BILLING_TOKEN_KEY', { keyEncoding: 'hex' })`. With `hkdf: true`, each encrypt or decrypt
+ * requires a printable ASCII `purpose` and derives a domain-separated 32-byte subkey with HKDF-SHA256 inside coffre;
+ * otherwise coffre derives nothing. `maxBytes` is the longest plaintext with its AAD, 64 KiB
  * unless set, 1 MiB at most; `limit`, as a credential's.
  */
-export function aesGcm(key: string, options: { keyEncoding: Encoding; maxBytes?: number; limit?: Limits }): Cipher {
+export function aesGcm(key: string, options: { keyEncoding: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits }): Cipher {
   return { kind: 'aes-gcm', key, ...options };
 }
 
@@ -1632,27 +1636,29 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   }
   const operation = OPERATIONS.find((one) => asked?.[one] !== undefined);
   if (asked === null || operation === undefined) {
-    return failure(400, 'send { presign: { credential, path, method, expiresIn } }, { sign: { credential, message } }, { verify: { credential, message, signature } }, { encrypt: { credential, plaintext, aad? } } or { decrypt: { credential, iv, ciphertext, tag, aad? } } as JSON');
+    return failure(400, 'send { presign: { credential, path, method, expiresIn } }, { sign: { credential, message, purpose? } }, { verify: { credential, message, signature, version?, purpose? } }, { encrypt: { credential, plaintext, aad?, purpose? } }, { decrypt: { credential, iv, ciphertext, tag, aad?, version?, purpose? } } or { jwks: { credential } } as JSON');
   }
   const given = asked[operation] ?? {};
   const name = typeof given.credential === 'string' ? given.credential : '';
   // A verifier verifies, and an HMAC signer too, which could check a signature by making it: a private key's is no HMAC.
-  const signer = operation === 'sign' ? proxy.signers.get(name) : operation === 'verify' ? (proxy.verifiers.get(name) ?? proxy.signers.get(name)) : undefined;
+  const signer = operation === 'sign' || operation === 'jwks' ? proxy.signers.get(name) : operation === 'verify' ? (proxy.verifiers.get(name) ?? proxy.signers.get(name)) : undefined;
   const credential = operation === 'presign' ? proxy.credentials.get(name) : undefined;
   const cipher = operation === 'encrypt' || operation === 'decrypt' ? proxy.ciphers.get(name) : undefined;
   if (operation === 'sign' && signer === undefined) return failure(404, `sign names a signer of this instance's: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
+  if (operation === 'jwks' && signer?.kind !== 'private-key') return failure(404, `jwks names a privateKey() signer of this instance's: its deployment's credentialProxy names them, signers: { … }${signer?.kind === 'hmac' ? `; ${name} is an hmac() signer, which has no public key` : heldAs(proxy, name)}`);
   if (operation === 'verify' && signer?.kind !== 'hmac') return failure(404, `verify names a verifier of this instance's, or a signer of its that is hmac(…): its deployment's credentialProxy names them, verifiers: { … }${proxy.ciphers.has(name) ? heldAs(proxy, name) : ''}`);
   if ((operation === 'encrypt' || operation === 'decrypt') && cipher === undefined) return failure(404, `${operation} names a cipher of this instance's: its deployment's credentialProxy names them, ciphers: { … }${heldAs(proxy, name)}`);
   if (operation === 'presign' && credential?.inject.kind !== 'sigv4') return failure(404, 'presign names a credential of this instance\'s that signs with sigv4()');
   const run = (who: User, at: string) =>
     operation === 'presign' ? presign(coffre, proxy, at, who, credential!, given)
       : operation === 'sign' ? sign(coffre, proxy, at, who, name, signer!, given)
-        : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
-          : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
+        : operation === 'jwks' ? jwks(coffre, proxy, at, who, name, signer as Extract<Signer, { kind: 'private-key' }>, given)
+          : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
+            : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
   return asCaller(request, coffre, path, { place: path, body: await bodyDigest(raw ?? new Uint8Array(0)), ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
 }
 
-const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt'] as const;
+const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt', 'jwks'] as const;
 type Operation = (typeof OPERATIONS)[number];
 
 /** A handle's holder, or a workload's session: who asks, and which place's values. */
@@ -1678,52 +1684,127 @@ async function asCaller(request: Request, coffre: PluginContext, path: string | 
  * to, a narrowed session's methods and paths: with no `request`, one
  * limited to them makes nothing.
  */
-async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }): Promise<Used> {
+async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }, version?: number | 'live'): Promise<Used> {
   // A presigned URL's host is where the values' signature goes; a signer's, a verifier's or a cipher's go nowhere.
   const upstream = { credential: name, ...(request === undefined ? {} : { host: request.url.hostname }) };
-  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream });
+  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream, ...(version === undefined ? {} : { version }) });
   if (!constraintsAllow(opened.workload?.constraints ?? null, { place: path, credential: name, ...(request === undefined ? {} : { request }) })) {
     throw new CoffreError(403, 'forbidden', `this narrowed session may not ${request === undefined ? 'use' : `${request.method} ${request.url.pathname} through`} ${name}`, 'narrowed');
   }
   return opened;
 }
 
+/** Largest Postgres integer version number, matching `packages/vault/src/use.ts`. */
+const MOST_VERSION = 2 ** 31 - 1;
+
+/** Optional version parameter: undefined when omitted, positive integer when valid, null when malformed. */
+function parseVersion(given: unknown): number | undefined | null {
+  if (given === undefined) return undefined;
+  return typeof given === 'number' && Number.isSafeInteger(given) && given >= 1 && given <= MOST_VERSION ? given : null;
+}
+
+/** Validate `purpose` against whether HKDF is enabled on `name`: fail closed in both directions. */
+function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string): { ok: true; purpose: string | undefined } | { ok: false; response: Response } {
+  if (hkdf === true) {
+    const purpose = parsePurpose(given);
+    if (purpose === null) return { ok: false, response: failure(400, `${name} derives keys with HKDF: send a non-empty printable ASCII purpose (1 to 128 characters)`) };
+    return { ok: true, purpose };
+  }
+  if (given !== undefined) return { ok: false, response: failure(400, `${name} does not derive keys with HKDF: omit purpose, or enable hkdf: true on ${name}`) };
+  return { ok: true, purpose: undefined };
+}
+
 /**
- * A signature by a signer's key: `{ sign: { credential, message } }`, the
+ * A signature by a signer's key: `{ sign: { credential, message, purpose? } }`, the
  * message base64url. The key never leaves coffre. A private key signs as
- * Node's `crypto.sign(undefined, message, key)` does (`signWith`) and
- * answers `{ signature }`, base64url; an HMAC secret answers the signature
- * as its scheme writes it (`hmacSign`).
+ * Node's `crypto.sign(undefined, message, key)` does (`signWithInfo`) and
+ * answers `{ signature, version, alg, kid }`, base64url; an HMAC secret answers
+ * `{ signature, version, alg: 'hs256' }` as its scheme writes it (`hmacSign`).
  */
-async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: { message?: unknown }): Promise<Response> {
+async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: { message?: unknown; purpose?: unknown; version?: unknown }): Promise<Response> {
+  if (asked.version !== undefined) return failure(400, 'sign always uses the current version: omit version');
   const message = messageOf(asked.message);
   if (message === null) return failure(400, 'sign a message given as base64url');
   if (message.byteLength > MAX_MESSAGE_BYTES) return failure(413, `a message to sign as JSON is ${sized(MAX_MESSAGE_BYTES)} at most; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=${name}, Content-Type: application/octet-stream`);
   if (message.byteLength > longest(signer)) return failure(413, `${name} signs a message of ${sized(longest(signer))} at most${signer.kind === 'hmac' ? ': its hmac()\'s maxBytes takes a longer one' : ''}`);
-  if (signer.kind === 'hmac') return answer({ signature: await hmacSign((await hmacSecret(coffre, proxy, path, who, name, signer)).secret, message, { encoding: signer.encoding, prefix: signer.prefix ?? '' }) });
-  const { values, environment } = await used(coffre, proxy, path, who, name, [signer.key]);
+  if (signer.kind === 'hmac') {
+    const purpose = checkedPurpose(signer.hkdf, asked.purpose, name);
+    if (!purpose.ok) return purpose.response;
+    const { secret, version } = await hmacSecret(coffre, proxy, path, who, name, signer, purpose.purpose);
+    return answer({ signature: await hmacSign(secret, message, { encoding: signer.encoding, prefix: signer.prefix ?? '' }), version, alg: 'hs256' });
+  }
+  if (asked.purpose !== undefined) return failure(400, `${name} signs with a private key and does not take purpose`);
+  const opened = await used(coffre, proxy, path, who, name, [signer.key]);
+  const version = opened.versions?.[signer.key]?.version ?? 1;
   try {
-    return answer({ signature: base64url(await signWith(values[signer.key]!, message)) });
+    const { signature, alg, kid } = await signWithInfo(opened.values[signer.key]!, version, message);
+    return answer({ signature: base64url(signature), version, alg, kid });
   } catch (error) {
     // What is wrong with the key is said, never the key: neither the platform's error nor its message goes anywhere.
-    return failure(409, `${environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
+    return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
+  }
+}
+
+/**
+ * The public JWKS of all non-pruned live versions (`>= min_version`, newest first)
+ * of a `privateKey` signer: `{ jwks: { credential } }`. Returns strictly public JWK
+ * fields plus `{ alg, kid, use: 'sig', version, active }`.
+ */
+async function jwks(
+  coffre: PluginContext,
+  proxy: Proxy,
+  path: string,
+  who: User,
+  name: string,
+  signer: Extract<Signer, { kind: 'private-key' }>,
+  asked: { version?: unknown; purpose?: unknown },
+): Promise<Response> {
+  if (asked.version !== undefined || asked.purpose !== undefined) return failure(400, 'jwks takes only { credential }');
+  const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, 'live');
+  const entries = opened.live?.[signer.key] ?? [{
+    value: opened.values[signer.key]!,
+    version: opened.versions?.[signer.key]?.version ?? 1,
+    currentVersion: opened.versions?.[signer.key]?.currentVersion ?? 1,
+    plain: false,
+  }];
+  try {
+    const keys = await Promise.all(entries.map(async (entry) => {
+      const info = await publicKeyFrom(entry.value, entry.version);
+      return { ...info.jwk, alg: info.alg, kid: info.kid, use: 'sig' as const, version: entry.version, active: entry.version === entry.currentVersion };
+    }));
+    return answer({ keys });
+  } catch (error) {
+    return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
   }
 }
 
 /**
  * Whether a signature is an HMAC secret's: `{ verify: { credential,
- * message, signature } }`, the message base64url, an inbound webhook's body
+ * message, signature, version?, purpose? } }`, the message base64url, an inbound webhook's body
  * byte for byte, and the signature as its header carried it. Answers
- * `{ valid }`, compared in constant time (`hmacVerify`), and no more.
+ * `{ valid: true, version, stale }` on match and `{ valid: false }` on mismatch or unknown version,
+ * compared in constant time (`hmacVerify`), and no more.
  */
-async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: { message?: unknown; signature?: unknown }): Promise<Response> {
+async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: { message?: unknown; signature?: unknown; version?: unknown; purpose?: unknown }): Promise<Response> {
   const message = messageOf(asked.message);
   if (message === null) return failure(400, 'verify a message given as base64url: the body as it came, byte for byte');
   // A signer's maxBytes may take a raw message; a message to verify is JSON's, 1 MiB at most.
   const most = Math.min(longest(verifier), MAX_MESSAGE_BYTES);
   if (message.byteLength > most) return failure(413, `${name} checks a message of ${sized(most)} at most${most < MAX_MESSAGE_BYTES ? ": its hmac()'s maxBytes takes a longer one" : ''}`);
   if (typeof asked.signature !== 'string') return failure(400, 'verify a signature given as a string, as its header carried it');
-  return answer({ valid: await hmacVerify((await hmacSecret(coffre, proxy, path, who, name, verifier)).secret, message, asked.signature, { encoding: verifier.encoding, prefix: verifier.prefix ?? '' }) });
+  const version = parseVersion(asked.version);
+  if (version === null) return failure(400, 'version must be a positive integer');
+  const purpose = checkedPurpose(verifier.hkdf, asked.purpose, name);
+  if (!purpose.ok) return purpose.response;
+  let opened: { secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number; currentVersion: number };
+  try {
+    opened = await hmacSecret(coffre, proxy, path, who, name, verifier, purpose.purpose, version);
+  } catch (error) {
+    if (error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
+    throw error;
+  }
+  const valid = await hmacVerify(opened.secret, message, asked.signature, { encoding: verifier.encoding, prefix: verifier.prefix ?? '' });
+  return valid ? answer({ valid: true, version: opened.version, stale: opened.version !== opened.currentVersion }) : answer({ valid: false });
 }
 
 /** AES-GCM's IV and tag, the only lengths a cipher takes: a random 96-bit IV, the full 128-bit tag. */
@@ -1732,15 +1813,21 @@ const TAG_BYTES = 16;
 
 /**
  * AES-256-GCM with a cipher's key, every byte string base64url:
- * `{ encrypt: { credential, plaintext, aad? } }` answers `{ iv, ciphertext,
- * tag }`, under an IV coffre draws for each; `{ decrypt: { credential, iv,
- * ciphertext, tag, aad? } }` answers `{ plaintext }`, or `{ plaintext: null }`
- * whatever is wrong, as verify answers `{ valid: false }`. Nothing that goes
+ * `{ encrypt: { credential, plaintext, aad?, purpose? } }` answers `{ iv, ciphertext,
+ * tag, version, alg: 'a256gcm' }`, under an IV coffre draws for each;
+ * `{ decrypt: { credential, iv, ciphertext, tag, aad?, version?, purpose? } }` answers
+ * `{ plaintext, version, stale }`, or `{ plaintext: null }`
+ * whatever is wrong (including pruned/unknown versions), as verify answers `{ valid: false }`. Nothing that goes
  * through is logged.
  */
 async function crypt(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, cipher: Cipher, operation: 'encrypt' | 'decrypt', asked: Record<string, unknown>): Promise<Response> {
   const sealing = operation === 'encrypt';
   if (sealing && asked.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
+  if (sealing && asked.version !== undefined) return failure(400, 'encrypt always uses the current version: omit version');
+  const version = sealing ? undefined : parseVersion(asked.version);
+  if (version === null) return failure(400, 'version must be a positive integer');
+  const purpose = checkedPurpose(cipher.hkdf, asked.purpose, name);
+  if (!purpose.ok) return purpose.response;
   const text = messageOf(sealing ? asked.plaintext : asked.ciphertext);
   const aad = asked.aad === undefined ? new Uint8Array(0) : messageOf(asked.aad);
   const iv = sealing ? crypto.getRandomValues(new Uint8Array(IV_BYTES)) : messageOf(asked.iv);
@@ -1749,19 +1836,28 @@ async function crypt(coffre: PluginContext, proxy: Proxy, path: string, who: Use
     return failure(400, sealing ? 'encrypt a plaintext, and an aad if any, given as base64url' : 'decrypt an iv of 12 bytes, a ciphertext and a tag of 16, and an aad if any, each base64url');
   }
   if (text.byteLength + aad.byteLength > longest(cipher)) return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
-  const { values } = await used(coffre, proxy, path, who, name, [cipher.key]);
-  const bytes = keyBytes(values[cipher.key]!, cipher.keyEncoding);
+  let opened: Used;
+  try {
+    opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, version);
+  } catch (error) {
+    if (!sealing && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ plaintext: null });
+    throw error;
+  }
+  const bytes = keyBytes(opened.values[cipher.key]!, cipher.keyEncoding);
   // What is wrong with the value is said, never the value: no other length is AES-256's, and none is made one.
   if (bytes?.byteLength !== 32) return failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
-  const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, [operation]);
+  const place = placeOf(opened.environment.path);
+  const material = cipher.hkdf === true ? await deriveHkdfKey(bytes, place.project, place.environment, name, purpose.purpose!) : bytes;
+  const meta = opened.versions?.[cipher.key] ?? { version: 1, currentVersion: 1 };
+  const key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, [operation]);
   const params = { name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 };
   // WebCrypto's ciphertext ends with its tag.
   if (sealing) {
     const sealed = Buffer.from(await crypto.subtle.encrypt(params, key, text));
-    return answer({ iv: Buffer.from(iv).toString('base64url'), ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'), tag: sealed.subarray(-TAG_BYTES).toString('base64url') });
+    return answer({ iv: Buffer.from(iv).toString('base64url'), ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'), tag: sealed.subarray(-TAG_BYTES).toString('base64url'), version: meta.version, alg: 'a256gcm' });
   }
   try {
-    return answer({ plaintext: Buffer.from(await crypto.subtle.decrypt(params, key, Buffer.concat([text, tag]))).toString('base64url') });
+    return answer({ plaintext: Buffer.from(await crypto.subtle.decrypt(params, key, Buffer.concat([text, tag]))).toString('base64url'), version: meta.version, stale: meta.version !== meta.currentVersion });
   } catch {
     // One answer for every failure, and nothing of WebCrypto's error: which part was wrong is no one's to learn.
     return answer({ plaintext: null });
@@ -1784,10 +1880,15 @@ const RAW_LATE_MS = 60_000;
  * credential ends (the use's `expiresAt`): later is 503 `late`.
  */
 async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
-  const name = new URL(request.url).searchParams.get('sign') ?? '';
+  const url = new URL(request.url);
+  const name = url.searchParams.get('sign') ?? '';
   const signer = proxy.signers.get(name);
   if (signer?.kind === 'private-key') return failure(415, `${name} signs with a private key, whose message goes as JSON, ${sized(MESSAGE_BYTES)} at most: { sign: { credential, message } }`);
   if (signer === undefined) return failure(404, `?sign= names the hmac() signer of a raw message: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
+  const purposes = url.searchParams.getAll('purpose');
+  if (purposes.length > 1) return failure(400, 'send at most one purpose query parameter');
+  const purpose = checkedPurpose(signer.hkdf, purposes.length === 1 ? purposes[0] : undefined, name);
+  if (!purpose.ok) return purpose.response;
   const said = request.headers.get('content-length');
   if (said === null || !/^\d+$/.test(said)) return failure(411, 'a raw message says its length before a byte of it is read: send its Content-Length');
   const length = Number(said);
@@ -1807,14 +1908,14 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
   return asCaller(request, coffre, path, { place: path, ...body, ...countsOf(name, signer.limit) }, async (who, at) => {
     // The header that binds the body is one the proof signs, as through a credential (`workloadForward`).
     if (typeof who !== 'string' && digest !== null && length > 0 && who.hdr !== null && !who.hdr.includes('content-digest')) return failure(400, 'content-digest says what binds the body, so the proof signs it: name it in hdr');
-    const { secret, expiresAt } = await hmacSecret(coffre, proxy, at, who, name, signer);
+    const { secret, expiresAt, version } = await hmacSecret(coffre, proxy, at, who, name, signer, purpose.purpose);
     // The credential's end bounds the upload as the minute does: a handle that expires mid-body signs nothing.
     const by = Math.min(Date.now() + RAW_LATE_MS, Date.parse(expiresAt));
     const mac = hmacParts(secret, { encoding: signer.encoding, prefix: signer.prefix ?? '' });
     const refused = await fed(request.body, length, digest, (part) => mac.update(part));
     if (refused !== null) return failure(400, refused);
     if (Date.now() >= by) return failure(503, `${name}: the message came after its values may be used; send it again`, 'late');
-    return answer({ signature: mac.signature() });
+    return answer({ signature: mac.signature(), version, alg: 'hs256' });
   });
 }
 
@@ -1882,15 +1983,28 @@ function messageOf(given: unknown): Uint8Array<ArrayBuffer> | null {
   return Buffer.from(given, 'base64url');
 }
 
-/** An HMAC signer's or verifier's secret, opened for the caller by one use, and when the caller's credential ends. */
-async function hmacSecret(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, hmac: Hmac): Promise<{ secret: Uint8Array<ArrayBuffer>; expiresAt: string }> {
-  const { values, expiresAt } = await used(coffre, proxy, path, who, name, [hmac.key]);
+/** An HMAC signer's or verifier's secret, opened for the caller by one use (and derived when `hkdf: true`), with its version metadata and credential end. */
+async function hmacSecret(
+  coffre: PluginContext,
+  proxy: Proxy,
+  path: string,
+  who: User,
+  name: string,
+  hmac: Hmac,
+  purpose?: string,
+  version?: number,
+): Promise<{ secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number; currentVersion: number }> {
+  const opened = await used(coffre, proxy, path, who, name, [hmac.key], undefined, version);
+  const { values, expiresAt } = opened;
   // WebCrypto takes no empty HMAC key: said as what is wrong with the value, not the platform's error.
   if (values[hmac.key] === '') throw new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is empty, and ${name} signs and checks nothing with an empty secret`);
   const secret = keyBytes(values[hmac.key]!, hmac.keyEncoding);
   // What is wrong with the value is said, never the value: no key half read from it signs anything.
   if (secret === null) throw new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is no ${hmac.keyEncoding} key, which ${name} reads it as: ${hmac.keyEncoding === 'hex' ? 'an even number of hex digits' : `${hmac.keyEncoding}'s alphabet alone, its padding right, no prefix or space`}`);
-  return { secret, expiresAt };
+  const place = placeOf(opened.environment.path);
+  const material = hmac.hkdf === true ? await deriveHkdfKey(secret, place.project, place.environment, name, purpose!) : secret;
+  const meta = opened.versions?.[hmac.key] ?? { version: 1, currentVersion: 1 };
+  return { secret: material, expiresAt, version: meta.version, currentVersion: meta.currentVersion };
 }
 
 /**

@@ -89,6 +89,7 @@ const EVERY_ROUTE: { [K in RouteKey]: true } = {
   'PATCH /secrets/:project/:environment/:key': true,
   'GET /secrets/:project/:environment/:key/versions': true,
   'POST /secrets/:project/:environment/:key/restore': true,
+  'POST /secrets/:project/:environment/:key/prune': true,
   'DELETE /secrets/:project/:environment/:key/reference': true,
   'PATCH /folders/:folder': true,
   'DELETE /folders/:folder': true,

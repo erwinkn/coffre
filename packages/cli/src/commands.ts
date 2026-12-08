@@ -166,8 +166,8 @@ export const SECTIONS = [
       },
       {
         command: 'regenerate',
-        usage: [`regenerate ${P}/<KEY>`],
-        about: ['a new value by the recipe its value was made by, never shown;', 'a key pair, both its keys at once'],
+        usage: [`regenerate ${P}/<KEY> [--recipe <recipe>]`],
+        about: ['a new value by its recipe, or --recipe to rotate onto a new one,', 'never shown; a key pair, both its keys at once'],
       },
       {
         command: 'references',
@@ -217,6 +217,7 @@ export const SECTIONS = [
       },
       { command: 'history', usage: [`history   ${P}/<KEY> [--json]`] },
       { command: 'rollback', usage: [`rollback  ${P}/<KEY> <version>`] },
+      { command: 'prune', usage: [`prune     ${P}/<KEY> --before <version>`], about: ['retire versions below <version> from use and rollback'] },
       { command: 'import', usage: [`import    ${P} [--file .env] [--apply]`] },
       { command: 'rename', usage: [`rename    ${P}/<KEY> <NEW_KEY>`], about: ['the key, with its versions; onto a reference to it, in its place'] },
       { command: 'archive', usage: [`archive   ${P}/<KEY>`], about: ['out of reads, runs and exports; its versions kept'] },
@@ -544,6 +545,7 @@ export const PARITY: { [K in RouteKey]: Reach } = {
   'PATCH /secrets/:project/:environment/:key': { commands: ['rename', 'archive', 'unarchive', 'move', 'reset'] },
   'GET /secrets/:project/:environment/:key/versions': { commands: ['history'] },
   'POST /secrets/:project/:environment/:key/restore': { commands: ['rollback'] },
+  'POST /secrets/:project/:environment/:key/prune': { commands: ['prune'] },
   'POST /reveals': { commands: ['get', 'run', 'export'] },
   'GET /members': { commands: ['access'] },
   'GET /members/:member': { commands: ['offboard'] },

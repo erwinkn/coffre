@@ -259,6 +259,9 @@ export function createClient(options: ClientOptions) {
       /** A new version holding the old one's value. */
       restore: (path: string, version: number) =>
         call('POST /secrets/:project/:environment/:key/restore', place(path), { version }),
+      /** Advance the key's minimum active version; versions below it are refused. */
+      prune: (path: string, minVersion: number) =>
+        call('POST /secrets/:project/:environment/:key/prune', place(path), { minVersion }),
       rename: (path: string, key: string) =>
         call('PATCH /secrets/:project/:environment/:key', place(path), { key }),
       update: (path: string, patch: RouteInput<'PATCH /secrets/:project/:environment/:key'>) =>

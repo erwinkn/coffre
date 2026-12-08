@@ -13,7 +13,7 @@
 // proxy keeps no value; a raw message that comes late is bounded at 60 s
 // from that use, whatever `cacheSeconds` says.
 import assert from 'node:assert/strict';
-import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
 import * as hegel from '@hegeldev/hegel';
@@ -60,6 +60,8 @@ const options: CredentialProxyOptions = {
     'dfns-key': privateKey('DFNS_PRIVATE_KEY'),
     'sumsub-key': hmac('SUMSUB_SECRET_KEY', { encoding: 'hex', maxBytes: SUMSUB_BYTES }),
     'policy-seal': hmac('POLICY_SEAL_KEY', { encoding: 'hex', prefix: 'v1:', keyEncoding: 'hex', maxBytes: SUMSUB_BYTES }),
+    'derived-mac-a': hmac('POLICY_SEAL_KEY', { encoding: 'hex', keyEncoding: 'hex', hkdf: true, maxBytes: SUMSUB_BYTES }),
+    'derived-mac-b': hmac('POLICY_SEAL_KEY', { encoding: 'hex', keyEncoding: 'hex', hkdf: true }),
   },
 };
 
@@ -70,7 +72,7 @@ const { world } = app;
 after(() => app.close());
 
 const market = project('market');
-const PLACES = { dev: environment(market, 'dev'), bare: environment(market, 'bare'), empty: environment(market, 'empty'), garbled: environment(market, 'garbled') };
+const PLACES = { dev: environment(market, 'dev'), staging: environment(market, 'staging'), bare: environment(market, 'bare'), empty: environment(market, 'empty'), garbled: environment(market, 'garbled') };
 
 /** Ada's handle for each environment, as `POST /handles` makes one: a viewer where she is a Developer. */
 const handles: Record<string, string> = {};
@@ -98,6 +100,7 @@ beforeEach(async () => {
     ...rows(
       'secrets',
       ...held(PLACES.dev, { ...SECRETS, DFNS_PRIVATE_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() }, ['YOUSIGN_WEBHOOK_SECRET']),
+      ...held(PLACES.staging, { POLICY_SEAL_KEY: SECRETS.POLICY_SEAL_KEY }),
       ...held(PLACES.bare, { OTHER: 'x' }),
       ...held(PLACES.empty, { YOUSIGN_WEBHOOK_SECRET: '', IFRAME_TOKEN_SECRET: '' }),
       // Values outside their keyEncoding's alphabet or padding, which a lenient decoder still makes a key of.
@@ -162,7 +165,7 @@ test("each provider's signature verifies as the provider made it, over the raw b
   const { env, plan } = await run();
   // The app holds the handle where each secret was, never a value; each verifier and HMAC signer is named for credential(name).
   for (const key of Object.keys(SECRETS)) assert.equal(plan.env[key], env.COFFRE_HANDLE, key);
-  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'dfns', 'dfns-key', 'iframe-token', 'lemonway', 'monerium', 'policy-seal', 'sumsub-key', 'yousign']);
+  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'derived-mac-a', 'derived-mac-b', 'dfns', 'dfns-key', 'iframe-token', 'lemonway', 'monerium', 'policy-seal', 'sumsub-key', 'yousign']);
   const yousign = used(env, 'yousign');
   const header = `sha256=${hmacOf(SECRETS.YOUSIGN_WEBHOOK_SECRET, YOUSIGN_BODY)}`;
   assert.equal(await yousign.verify(YOUSIGN_BODY, header), true);
@@ -233,7 +236,7 @@ test("a key written as text signs and checks as its own code reads it: the polic
   assert.equal(await policy.sign(sealed), seal);
   assert.equal(await policy.verify(sealed, seal), true);
   const raw = await route('/use/market/dev?sign=policy-seal', { method: 'POST', headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': String(sealed.length) }, body: sealed });
-  assert.deepEqual(await raw.json(), { signature: seal });
+  assert.deepEqual(await raw.json(), { signature: seal, version: 1, alg: 'hs256' });
   // Monerium's Standard Webhooks: `<webhook-id>.<webhook-timestamp>.<body>`, and `webhook-signature` a list the app
   // splits on spaces, each `v1,<base64>` checked on its own, as Monerium's verifyWebhook does.
   const body = '{"id":"ev-1","type":"profile.updated","data":{"id":"p-1","state":"approved"}}';
@@ -322,7 +325,7 @@ test("SumSub's document upload, 12 MiB (the ceiling), signs raw as Node's create
   assert.equal(await used(env, 'sumsub-key').sign(message), hmacOf(SECRETS.SUMSUB_SECRET_KEY, message));
   // The same through the route, with no digest: a handle's raw message need not declare one.
   const plain = await signRaw(env.COFFRE_HANDLE!, 'sumsub-key', message, { 'content-length': String(message.length) });
-  assert.deepEqual(await plain.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message) });
+  assert.deepEqual(await plain.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message), version: 1, alg: 'hs256' });
   // As JSON, past 1 MiB: refused, naming the raw shape, for a signer whose maxBytes takes it or not.
   const json = await route('/use/market/dev', { method: 'POST', headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' }, body: JSON.stringify({ sign: { credential: 'sumsub-key', message: message.subarray(0, 1024 * 1024 + 1).toString('base64url') } }) });
   assert.equal(json.status, 413);
@@ -384,7 +387,7 @@ test("a project named as a form rule's credential: a raw sign at /use/<project>/
   assert.equal(refused.status, 404, await refused.text());
   assert.equal(body.pulled(), 0, 'its body read');
   const message = Buffer.alloc(100 * 1024, 'p');
-  assert.deepEqual(await (await ask('sumsub-key', message, message.length)).json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message) });
+  assert.deepEqual(await (await ask('sumsub-key', message, message.length)).json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message), version: 1, alg: 'hs256' });
 });
 
 test('a raw message whose body comes 60 s after its use is signed by nothing: 503 late, sent again it signs; cacheSeconds bounds nothing', async () => {
@@ -409,7 +412,7 @@ test('a raw message whose body comes 60 s after its use is signed by nothing: 50
   };
   // Past cacheSeconds, well within the minute: signed.
   const within = await ask(slow(() => new Promise((resolve) => setTimeout(resolve, 1_200))));
-  assert.deepEqual(await within.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message) });
+  assert.deepEqual(await within.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message), version: 1, alg: 'hs256' });
   // A minute and a second later, the clock moved on rather than waited for.
   const now = Date.now;
   let ahead = 0;
@@ -422,7 +425,7 @@ test('a raw message whose body comes 60 s after its use is signed by nothing: 50
   } finally {
     Date.now = now;
   }
-  assert.deepEqual(await (await ask(message)).json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message) });
+  assert.deepEqual(await (await ask(message)).json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message), version: 1, alg: 'hs256' });
 });
 
 test('a raw message longer or shorter than it declares, or other than its Content-Digest, is signed by nothing', async () => {
@@ -440,10 +443,10 @@ test('a raw message longer or shorter than it declares, or other than its Conten
   assert.equal(await refused(new Blob([message]).stream(), { 'content-length': String(message.length + 1) }), 'the body ended short of the length it declared');
   assert.equal(await refused(message, { 'content-length': String(message.length), 'content-digest': digestOf(message.subarray(1)) }), "the body is not what its Content-Digest says");
   const signed = await signRaw(handle, 'sumsub-key', message, { 'content-length': String(message.length), 'content-digest': digestOf(message) });
-  assert.deepEqual(await signed.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message) });
+  assert.deepEqual(await signed.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, message), version: 1, alg: 'hs256' });
   // The empty message, raw: its HMAC, as Node's.
   const none = await signRaw(handle, 'sumsub-key', '', { 'content-length': '0' });
-  assert.deepEqual(await none.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, '') });
+  assert.deepEqual(await none.json(), { signature: hmacOf(SECRETS.SUMSUB_SECRET_KEY, ''), version: 1, alg: 'hs256' });
 });
 
 test("each verify and HMAC signature is one use of the vault, which logs it once a minute per handle and key, naming the verifier or signer", async () => {
@@ -568,7 +571,7 @@ test(`whatever the secret, message and scheme, coffre signs as Node's createHmac
   const signed = await ask({ sign: { credential: 'mac', message: message.toString('base64url') } });
   assert.equal(signed.signature, `${prefix}${createHmac('sha256', secret).update(message).digest(encoding)}`);
   const verified = await ask({ verify: { credential: 'mac', message: message.toString('base64url'), signature: signed.signature } });
-  assert.deepEqual(verified, { valid: true });
+  assert.deepEqual(verified, { valid: true, version: 1, stale: false });
   // One character of the signature changed, past its prefix and before its padding: a match only if it names the same
   // bytes, as hex in the other case does, or base64's last character in bits no byte reads.
   const text = signed.signature as string;
@@ -578,7 +581,7 @@ test(`whatever the secret, message and scheme, coffre signs as Node's createHmac
   const other = `${written.slice(0, at)}${replaced}${written.slice(at + 1)}`;
   const same = Buffer.from(other, encoding).equals(Buffer.from(written, encoding));
   const changed = await ask({ verify: { credential: 'mac', message: message.toString('base64url'), signature: `${prefix}${other}${text.slice(prefix.length + written.length)}` } });
-  assert.deepEqual(changed, { valid: same });
+  assert.deepEqual(changed, same ? { valid: true, version: 1, stale: false } : { valid: false });
   // Another message: no match.
   const longer = Buffer.concat([message, Buffer.from([tc.draw(gs.integers({ minValue: 0, maxValue: 255 }))])]);
   assert.deepEqual(await ask({ verify: { credential: 'mac', message: longer.toString('base64url'), signature: text } }), { valid: false });
@@ -595,5 +598,117 @@ test(`a raw message signs the same however its bytes are split as they come, its
   const headers: Record<string, string> = { authorization: `Bearer coffre_use_${'h'.repeat(43)}`, 'content-type': 'application/octet-stream', 'content-length': String(message.length) };
   if (declare) headers['content-digest'] = digestOf(message);
   const answer = await proxy.routes!.fetch(new Request('https://coffre.example/use/market/dev?sign=mac', { method: 'POST', headers, body, duplex: 'half' } as RequestInit), fake('SECRET', secret));
-  assert.deepEqual(await answer.json(), { signature: createHmac('sha256', secret).update(message).digest('hex') });
+  assert.deepEqual(await answer.json(), { signature: createHmac('sha256', secret).update(message).digest('hex'), version: 1, alg: 'hs256' });
 }, settings));
+
+test('hmac with hkdf: true derives domain-separated subkeys (JSON & raw) and rejects invalid/unexpected purpose', async () => {
+  const { env: devEnv } = await run('dev');
+  const { env: stagingEnv } = await run('staging');
+  const macA = used(devEnv, 'derived-mac-a');
+  const macB = used(devEnv, 'derived-mac-b');
+  const macStaging = used(stagingEnv, 'derived-mac-a');
+
+  const signed = await macA.sign('session-payload', { purpose: 'session-cookie', details: true });
+  assert.equal(signed.version, 1);
+  assert.equal(signed.alg, 'hs256');
+
+  const expectedSalt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-mac-a').digest();
+  const expectedKey = Buffer.from(hkdfSync('sha256', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), expectedSalt, 'session-cookie', 32));
+  assert.equal(signed.signature, createHmac('sha256', expectedKey).update('session-payload').digest('hex'));
+
+  // Raw sign with ?purpose= derives the exact same subkey.
+  const rawResp = await route('/use/market/dev?sign=derived-mac-a&purpose=session-cookie', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${devEnv.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': String('session-payload'.length) },
+    body: 'session-payload',
+  });
+  assert.equal(rawResp.status, 200);
+  assert.deepEqual(await rawResp.json(), { signature: signed.signature, version: 1, alg: 'hs256' });
+
+  // Verify matches for same purpose/env/credential, fails for different purpose, credential name, or environment.
+  assert.deepEqual(await macA.verify('session-payload', signed.signature, { purpose: 'session-cookie', details: true }), { valid: true, version: 1, stale: false });
+  assert.equal(await macA.verify('session-payload', signed.signature, { purpose: 'other-purpose' }), false);
+  assert.equal(await macB.verify('session-payload', signed.signature, { purpose: 'session-cookie' }), false);
+  assert.equal(await macStaging.verify('session-payload', signed.signature, { purpose: 'session-cookie' }), false);
+
+  // Refusals before asking the vault.
+  const before = app.calls.length;
+  const post = (body: unknown) => route('/use/market/dev', { method: 'POST', headers: { authorization: `Bearer ${devEnv.COFFRE_HANDLE}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  for (const badPurpose of [undefined, '', 'a'.repeat(129), 'bad\0nul', 'bad\nline', 'é']) {
+    const s = await post({ sign: { credential: 'derived-mac-a', message: 'aGk', ...(badPurpose === undefined ? {} : { purpose: badPurpose }) } });
+    assert.equal(s.status, 400, `sign bad purpose ${JSON.stringify(badPurpose)}`);
+    const v = await post({ verify: { credential: 'derived-mac-a', message: 'aGk', signature: '00', ...(badPurpose === undefined ? {} : { purpose: badPurpose }) } });
+    assert.equal(v.status, 400, `verify bad purpose ${JSON.stringify(badPurpose)}`);
+  }
+  // Purpose on non-hkdf hmac (JSON and raw) and missing/duplicate purpose on raw hkdf -> 400.
+  assert.equal((await post({ sign: { credential: 'iframe-token', message: 'aGk', purpose: 'p' } })).status, 400);
+  assert.equal((await post({ verify: { credential: 'yousign', message: 'aGk', signature: 'sha256=00', purpose: 'p' } })).status, 400);
+  assert.equal((await route('/use/market/dev?sign=derived-mac-a', { method: 'POST', headers: { authorization: `Bearer ${devEnv.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': '2' }, body: 'hi' })).status, 400);
+  assert.equal((await route('/use/market/dev?sign=derived-mac-a&purpose=a&purpose=b', { method: 'POST', headers: { authorization: `Bearer ${devEnv.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': '2' }, body: 'hi' })).status, 400);
+  assert.equal((await route('/use/market/dev?sign=policy-seal&purpose=a', { method: 'POST', headers: { authorization: `Bearer ${devEnv.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': '2' }, body: 'hi' })).status, 400);
+  assert.deepEqual(app.calls.slice(before), []);
+});
+
+test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const api = (method: string, path: string, body: unknown) =>
+    app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  const { env } = await run('dev');
+  const signer = used(env, 'iframe-token');
+  const sig1 = await signer.sign('token-payload', { details: true });
+  assert.equal(sig1.version, 1);
+  assert.equal(sig1.alg, 'hs256');
+
+  // Rotate to version 2.
+  assert.equal((await api('PATCH', '/secrets/market/dev', { IFRAME_TOKEN_SECRET: 'iframe_secret_v2_9876543210' })).status, 200);
+  world.memory.reads.clear();
+
+  // Verify v1 explicitly -> valid: true, version: 1, stale: true.
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { version: 1, details: true }), { valid: true, version: 1, stale: true });
+  // Verify v1 against current (omitted version = v2) -> { valid: false }.
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: false });
+
+  // New signatures use v2 -> stale: false.
+  const sig2 = await signer.sign('token-payload', { details: true });
+  assert.equal(sig2.version, 2);
+  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { version: 2, details: true }), { valid: true, version: 2, stale: false });
+  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 2, stale: false });
+
+  // Prune versions below 2 -> verifying v1 returns oracle-free { valid: false }.
+  assert.equal((await api('POST', '/secrets/market/dev/IFRAME_TOKEN_SECRET/prune', { minVersion: 2 })).status, 200);
+  world.memory.reads.clear();
+  const prunedResp = await route('/use/market/dev', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ verify: { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature, version: 1 } }),
+  });
+  assert.equal(prunedResp.status, 200);
+  assert.deepEqual(await prunedResp.json(), { valid: false });
+
+  // Out-of-range version -> { valid: false }; invalid version / version on sign -> 400.
+  const futureResp = await route('/use/market/dev', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ verify: { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig2.signature, version: 99 } }),
+  });
+  assert.deepEqual([futureResp.status, await futureResp.json()], [200, { valid: false }]);
+
+  const before = app.calls.length;
+  const badSign = await route('/use/market/dev', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ sign: { credential: 'iframe-token', message: 'aGk', version: 1 } }),
+  });
+  assert.equal(badSign.status, 400);
+  for (const badVersion of [0, -1, 1.5, '1', 2 ** 31]) {
+    const badVerify = await route('/use/market/dev', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ verify: { credential: 'iframe-token', message: 'aGk', signature: '00', version: badVersion } }),
+    });
+    assert.equal(badVerify.status, 400, String(badVersion));
+  }
+  assert.deepEqual(app.calls.slice(before), []);
+});
