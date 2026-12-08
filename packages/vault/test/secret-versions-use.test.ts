@@ -112,6 +112,14 @@ const lastKeptEntry = async () => {
 };
 
 test('secret.prune advances min_version monotonically, refuses lowering or invalid states, and keeps signer mirror clean', async () => {
+  // Pruning to minVersion: 1 on an unpruned secret (min_version IS NULL) is an idempotent no-op without mutating the row.
+  const [unprunedBefore] = await rowsOf<{ updated_at: string; min_version: number | null }>(world.owner, sql`SELECT updated_at, min_version FROM secrets WHERE environment_id = ${prodId} AND key = 'SIGNING_KEY'`);
+  world.tick(5000);
+  assert.deepEqual(await vault.change(prune('ada-cli', 'SIGNING_KEY', 1)), { answer: { key: 'SIGNING_KEY', minVersion: 1, currentVersion: 3 } });
+  const [unprunedAfter] = await rowsOf<{ updated_at: string; min_version: number | null }>(world.owner, sql`SELECT updated_at, min_version FROM secrets WHERE environment_id = ${prodId} AND key = 'SIGNING_KEY'`);
+  assert.deepEqual(unprunedAfter, unprunedBefore);
+  assert.equal(unprunedAfter!.min_version, null);
+
   // Advance SIGNING_KEY floor from default (1) -> 2.
   assert.deepEqual(await vault.change(prune('ada-cli', 'SIGNING_KEY', 2)), { answer: { key: 'SIGNING_KEY', minVersion: 2, currentVersion: 3 } });
   const entry = await lastKeptEntry();
@@ -175,7 +183,7 @@ test('secret.prune rejects invalid contract inputs with TypeError before reading
   assert.equal(world.woken.length, 0);
 });
 
-test('converting a pruned secret to a reference clears min_version, and regenerating with a new recipe preserves min_version and older versions', async () => {
+test('converting a pruned secret to a reference preserves min_version against resurrection, and regenerating with a new recipe preserves min_version and older versions', async () => {
   // Write a generated secret with recipe bytes:32:hex, rotate with a new recipe bytes:64:base64url, prune to v2, then rotate again with another recipe.
   assert.ok('answer' in (await vault.change(writeKeys('ada-cli', [{ key: 'GEN', value: 'g1', generated: { recipe: 'bytes:32:hex' } }]))));
   assert.ok('answer' in (await vault.change(writeKeys('ada-cli', [{ key: 'GEN', value: 'g2', generated: { recipe: 'bytes:64:base64url' } }]))));
@@ -196,15 +204,35 @@ test('converting a pruned secret to a reference clears min_version, and regenera
   assert.ok(!('refused' in v1));
   assert.deepEqual(v1.values, [{ key: 'GEN', refused: 'unknown_version' }]);
 
-  // Converting GEN (with min_version = 2) to a reference clears min_version to NULL cleanly.
+  // Converting GEN (with min_version = 2) to a reference preserves min_version = 2 so pruned v1 can never be resurrected!
   assert.ok('answer' in (await vault.change(writeKeys('ada-cli', [{ key: 'GEN', ref: { project: 'billing', environment: 'prod', key: 'SHARED_KEY' } }]))));
   const [refRow] = await rowsOf<{ current_version: number | null; min_version: number | null; source_id: string | null }>(
     world.owner,
     sql`SELECT current_version, min_version, source_id FROM secrets WHERE environment_id = ${prodId} AND key = 'GEN'`,
   );
   assert.equal(refRow!.current_version, null);
-  assert.equal(refRow!.min_version, null);
+  assert.equal(refRow!.min_version, 2);
   assert.ok(refRow!.source_id !== null);
+
+  // Attempting to restore pruned v1 while it is a reference is refused (`unknown_version`).
+  assert.deepEqual(await vault.change(writeKeys('ada-cli', [{ key: 'GEN', restore: 1 }])), { refused: 'unknown_version' });
+
+  // Writing a new value (v4) over the reference still keeps min_version = 2 and refuses reading or restoring v1.
+  assert.ok('answer' in (await vault.change(writeKeys('ada-cli', [{ key: 'GEN', value: 'g4' }]))));
+  const [afterBack] = await rowsOf<{ current_version: number | null; min_version: number | null }>(
+    world.owner,
+    sql`SELECT current_version, min_version FROM secrets WHERE environment_id = ${prodId} AND key = 'GEN'`,
+  );
+  assert.deepEqual(afterBack, { current_version: 4, min_version: 2 });
+  const v1After = await vault.use(useVersion('ada-cli', ['GEN'], 1));
+  assert.ok(!('refused' in v1After));
+  assert.deepEqual(v1After.values, [{ key: 'GEN', refused: 'unknown_version' }]);
+  const liveAfter = await vault.use(useVersion('ada-cli', ['GEN'], 'live'));
+  assert.ok(!('refused' in liveAfter));
+  assert.deepEqual(
+    liveAfter.values.map((item) => ('refused' in item ? item : [item.version, item.currentVersion, item.value])),
+    [[4, 4, 'g4'], [3, 4, 'g3'], [2, 4, 'g2']],
+  );
 });
 
 test('versioned vault.use opens historical versions, reports currentVersion, and fails closed after secret.prune or tampering', async () => {
@@ -247,6 +275,13 @@ test('versioned vault.use opens historical versions, reports currentVersion, and
   const stillV2 = await vault.use(useVersion('bo-cli', ['KEK'], 2));
   assert.ok(!('refused' in stillV2));
   assert.deepEqual(stillV2.values, [{ key: 'KEK', secret: kekId, version: 2, currentVersion: 2, nature: 'secret', value: 'kek-v2' }]);
+
+  // Deleting an in-range secret_versions row behind the vault returns `unreadable` rather than `unknown_version`.
+  await world.owner.execute(sql`DELETE FROM secret_versions WHERE secret_id = ${kekId} AND version = 2`);
+  world.memory.reads.clear();
+  const deletedRow = await vault.use(useVersion('bo-cli', ['KEK'], 2));
+  assert.ok(!('refused' in deletedRow));
+  assert.deepEqual(deletedRow.values, [{ key: 'KEK', refused: 'unreadable' }]);
 
   // Tampering with min_version behind the vault invalidates secrets.mac and fails closed!
   await world.owner.execute(sql`UPDATE secrets SET min_version = 1 WHERE id = ${kekId}`);

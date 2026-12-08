@@ -410,7 +410,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
       const floor = held.minVersion ?? 1;
       if (ask.version < floor || ask.version > held.currentVersion) return [{ key, refused: 'unknown_version' }];
       const version = versions.get(`${held.id} ${ask.version}`);
-      if (version === undefined) return [{ key, refused: 'unknown_version' }];
+      if (version === undefined) return [{ key, refused: 'unreadable' }];
       if (version.version === held.currentVersion && natureOf(version) !== held.nature) return [{ key, refused: 'unreadable' }];
       return [{ key, held, asked, version, owner }];
     }

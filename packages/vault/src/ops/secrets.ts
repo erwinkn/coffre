@@ -568,7 +568,8 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         // A key that reads that source already is left as it is.
         if (target !== undefined && kept.sourceId !== target.id) {
           // Its own value, if any, is history: the key has none now, and reads the source's. Who pointed it, and when, go with it.
-          secret = { ...secret, updatedAt: now, sourceId: target.id, sourceSetAt: now, sourceSetBy: caller.principal, currentVersion: null, minVersion: null, nature: null, recipe: null, pairId: null, pairHalf: null };
+          // `minVersion` stays on the row so previously pruned versions can never be restored or read if the key later holds a value again.
+          secret = { ...secret, updatedAt: now, sourceId: target.id, sourceSetAt: now, sourceSetBy: caller.principal, currentVersion: null, nature: null, recipe: null, pairId: null, pairHalf: null };
           // `refers`: the secret it reads from now on; `source`, the one it read until now.
           Object.assign(line, { refers: target.id }, was === null ? { made: true } : {}, was?.sourceId == null ? {} : { source: was.sourceId });
           referring.add(key);
@@ -1190,7 +1191,7 @@ function secretPrune(input: Presented & SecretPrune, vault: Deciding): Operation
       if (minVersion > row.currentVersion) return { refused: 'unknown_version' };
       const from = row.minVersion ?? 1;
       if (minVersion < from) return { refused: 'looser' };
-      const writes: Write[] = row.minVersion === minVersion ? [] : [amended(secrets, row, { minVersion, updatedAt: new Date(at) })];
+      const writes: Write[] = from === minVersion ? [] : [amended(secrets, row, { minVersion, updatedAt: new Date(at) })];
       return {
         writes,
         entry: {
