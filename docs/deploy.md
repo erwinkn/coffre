@@ -925,6 +925,33 @@ mcp: { limits: processLimits({ perSource: 30, perConnection: 120, total: 300 }) 
 claude.ai and Claude Desktop connect from Anthropic's servers, which must
 reach the instance; Claude Code connects from the person's machine.
 
+## Proxy routes in Settings
+
+The routes `/use/<name>` and `/compute` serve come from two places: the
+deployment's code, `createCoffre({ proxy: { … } })`, which only a deploy
+changes, and the database, where an Owner of the whole instance saves
+them from Settings › Proxy routes, without one. The card lists both, by
+name, and only to that Owner: a route in code shows a Code tag and opens
+read-only; a saved one shows who saved it and when, and opens to Edit or
+Delete.
+
+Add route takes each kind the code does: an HTTP credential (its upstream,
+one URL or one per environment, where the key goes, and, folded away, its
+placeholder, methods, paths, rules and rate limits), a Postgres tunnel, a
+signer, a webhook verifier and a cipher. A saved route names its secrets
+by key, `{STRIPE_API_KEY}`, never by value: a Basic password and a SigV4
+secret access key or session token are each one key in braces, which a
+route in code need not be. A name the code already uses is refused, as is
+a key another route reads with a different placeholder: the app holds one
+value for it.
+
+Each change is made against the list as the page read it. When someone
+else changed the routes meanwhile, nothing is saved, and the dialog offers
+to read them again before you retry. The same API is
+`GET /api/proxy`, `PUT /api/proxy/<name>` and `DELETE /api/proxy/<name>`
+(`client.proxy.list`, `save` and `remove` in `@coffre/client`), for an
+Owner's browser or CLI session.
+
 ## The credential proxy's database tunnel
 
 `coffre run` gives a person's app a database URL of its own, a listener on

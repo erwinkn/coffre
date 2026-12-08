@@ -1204,6 +1204,15 @@ a.crumb-link:hover {
   grid-area: 1 / 3;
 }
 
+/* A proxy route's rule: verdict, methods, path, then its Remove button. */
+.claim-field.rule-field {
+  grid-template-columns: 6rem 8rem minmax(0, 1fr) 1.75rem;
+}
+
+.claim-field.rule-field > .btn {
+  grid-area: 1 / 4;
+}
+
 span.claim-field-name {
   padding-inline: 0.125rem;
   font-size: 0.8125rem;
