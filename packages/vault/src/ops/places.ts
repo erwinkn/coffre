@@ -315,7 +315,7 @@ function copied(
     const kept = held !== asked && nature === 'sensitive';
     if (kept && !refers) return { refused: 'no_access' };
     const secret = drawn(seed, `secret ${key}`);
-    const row = { id: secret, projectId: place.id, environmentId: made.id, key, createdAt: now, updatedAt: now, archivedAt: null, folder: asked.folder, recipe: null, pairId: null, pairHalf: null };
+    const row = { id: secret, projectId: place.id, environmentId: made.id, key, createdAt: now, updatedAt: now, minVersion: null, archivedAt: null, folder: asked.folder, recipe: null, pairId: null, pairHalf: null };
     if ((copy.references || kept) && refers) {
       writes.push(put(secrets, { ...row, versions: 0, currentVersion: null, sourceId: held.id, sourceSetAt: now, sourceSetBy: caller.principal, nature: null }));
       lines.push({ key, secret, refers: held.id, ...(asked.folder === null ? {} : { folder: asked.folder }) });

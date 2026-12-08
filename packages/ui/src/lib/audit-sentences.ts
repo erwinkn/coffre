@@ -355,6 +355,15 @@ const TEMPLATES: Record<LogAction, Template> = {
   'secret.write': writeSentence,
   // A nature marked looser in place, by an Owner of the project: its own action, as 0.14.7 logged it.
   'secret.loosen': writeSentence,
+  'secret.prune': {
+    did: 'pruned older versions of',
+    what: ({ entry }) => {
+      const [here, mine] = asPersonal(entry);
+      return [...place({ ...here, key: text(entry.metadata.key) ?? entry.key }), ...mine];
+    },
+    then: ({ entry }) => (number(entry.metadata.minVersion) === null ? [] : [`, minimum version now ${number(entry.metadata.minVersion)}`]),
+    unchanged: ({ entry }) => number(entry.metadata.from) !== null && number(entry.metadata.from) === number(entry.metadata.minVersion),
+  },
   'secret.rename': {
     did: 'renamed',
     what: ({ entry }) => {
@@ -606,6 +615,7 @@ const TRIED: Record<LogAction, string> = {
   'secret.read': 'read secrets',
   'secret.write': 'write secrets',
   'secret.loosen': 'make a sensitive value secret in place',
+  'secret.prune': 'prune older versions of a key',
   'secret.rename': 'rename a key',
   'secret.refile': 'move keys between folders',
   'reference.break': 'break a reference',

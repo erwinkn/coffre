@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import { allows, useOnly, withinCredential, type Permission } from '@coffre/core/access';
 import { formatRecipe, parseRecipe, recipeProblem } from '@coffre/core/recipe';
-import type { Answers, KeyOutcome, KeyWrite, MissingDismiss, Nature, Presented, ReferenceBreak, Replaces, SecretPath, SecretRefile, SecretRename, SecretsChanges, SecretWrite } from '@coffre/core/vault';
+import type { Answers, KeyOutcome, KeyWrite, MissingDismiss, Nature, Presented, ReferenceBreak, Replaces, SecretPath, SecretPrune, SecretRefile, SecretRename, SecretsChanges, SecretWrite } from '@coffre/core/vault';
 import { dismissedKeys, environments, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
@@ -515,14 +515,14 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         if (inherit === undefined && down === null && was?.archivedAt != null && (value !== undefined || restore !== undefined || ref !== undefined) && archived !== false) return { refused: 'archived' };
         const archiving = inherit ?? (down === null ? archived : false);
         const ids = fresh.get(key)!;
-        const { mac: _, ...kept } = was ?? { mac: null, id: ids.secret, projectId: place.id, environmentId: environment.id, key, createdAt: now, updatedAt: now, versions: 0, currentVersion: null, archivedAt: null, folder: null, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature: null, recipe: null, pairId: null, pairHalf: null };
+        const { mac: _, ...kept } = was ?? { mac: null, id: ids.secret, projectId: place.id, environmentId: environment.id, key, createdAt: now, updatedAt: now, versions: 0, currentVersion: null, minVersion: null, archivedAt: null, folder: null, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature: null, recipe: null, pairId: null, pairHalf: null };
         let secret: Fresh<typeof secrets> = { ...kept, archivedAt: archiving === undefined ? kept.archivedAt : archiving ? (kept.archivedAt ?? now) : null, folder: folder === undefined ? kept.folder : folder };
         const line: Record<string, unknown> = { key, secret: secret.id };
         if (value !== undefined || restore !== undefined) {
           // The version restored, which the key's sealed row counts, and its newest: a row of either gone behind the vault is not guessed at.
           const from = restore === undefined ? undefined : versions.get(`${kept.id} ${restore}`);
           const newest = restore === undefined ? undefined : versions.get(`${kept.id} ${kept.versions}`);
-          if (restore !== undefined && restore > kept.versions) return { refused: 'unknown_version' };
+          if (restore !== undefined && (restore > kept.versions || (kept.minVersion !== null && restore < kept.minVersion))) return { refused: 'unknown_version' };
           if (restore !== undefined && (from === undefined || newest === undefined)) return { refused: 'unreadable' };
           // What the key's value is now: its own, or what it inherits, and either one's source's: a source is never deleted while referred to.
           // An archived key read what it inherits, and is brought back as its own: it is as sensitive as either.
@@ -568,7 +568,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         // A key that reads that source already is left as it is.
         if (target !== undefined && kept.sourceId !== target.id) {
           // Its own value, if any, is history: the key has none now, and reads the source's. Who pointed it, and when, go with it.
-          secret = { ...secret, updatedAt: now, sourceId: target.id, sourceSetAt: now, sourceSetBy: caller.principal, currentVersion: null, nature: null, recipe: null, pairId: null, pairHalf: null };
+          secret = { ...secret, updatedAt: now, sourceId: target.id, sourceSetAt: now, sourceSetBy: caller.principal, currentVersion: null, minVersion: null, nature: null, recipe: null, pairId: null, pairHalf: null };
           // `refers`: the secret it reads from now on; `source`, the one it read until now.
           Object.assign(line, { refers: target.id }, was === null ? { made: true } : {}, was?.sourceId == null ? {} : { source: was.sourceId });
           referring.add(key);
@@ -1132,5 +1132,82 @@ function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Ope
   };
 }
 
+/**
+ * Advance a secret's minimum active version (`minVersion`): versions below it
+ * are refused by versioned uses and cannot be restored. Monotonic: `minVersion`
+ * may never be lowered past its current floor (`looser`), nor exceed
+ * `currentVersion` (`unknown_version`). Requires `secret.write` on the
+ * environment (or ownership of the personal config with `mine`).
+ */
+function secretPrune(input: Presented & SecretPrune, vault: Deciding): Operation<Parts, Answers['secret.prune']> {
+  const shown = presented(input);
+  const { project: projectSlug, environment: environmentSlug, key, minVersion } = input;
+  const mine = input.mine ?? false;
+  if (!text(projectSlug) || !text(environmentSlug) || typeof mine !== 'boolean' || typeof key !== 'string' || !KEY.test(key)
+    || !Number.isSafeInteger(minVersion) || minVersion < 1 || minVersion > MOST_VERSION) {
+    throw new TypeError("a key's versions are pruned by its place's slugs, or the caller's personal config of it, its name, and a positive integer minVersion");
+  }
+  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
+  const read = {
+    ...callerParts(shown.token, project),
+    project: part(projects, sql`${projects.slug} = ${projectSlug}`),
+    environment,
+    secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ${key}`),
+  };
+  const placed = (seen: Seen<typeof read>) => {
+    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
+    const named = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
+    return { place, named, config: named && seen.environment.find((row) => row.parentId === named.id && row.owner !== null && !row.slug.includes('~')) };
+  };
+  return {
+    read,
+    denied: refusedTo('secret.prune', shown, vault, {
+      where: { project: projectSlug, environment: environmentSlug },
+      objects: (seen: Seen<typeof read>) => {
+        const { place, named, config } = placed(seen);
+        return [...(place === undefined ? [] : [`project:${place.id}`]), ...[named, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
+      },
+    }),
+    decide(seen: Seen<typeof read>, at: number, unsealed) {
+      const caller = callerFrom(seen, shown, vault, at);
+      if (caller === null) return { refused: 'unauthenticated' };
+      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
+      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
+      const { place, named, config } = placed(seen);
+      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
+      const denied = deniedIn(caller, named, mine, ['secret.write']);
+      if (denied !== undefined) return denied;
+      if (mine && config !== undefined && config.owner !== caller.principal) return { refused: 'unreadable' };
+      if (mine && config !== undefined && !live(config)) return { refused: 'no_access' };
+      if (mine && config === undefined) return { refused: unsealed.environment > 0 ? 'unreadable' : 'unknown_key' };
+      const environment = mine ? config! : named;
+      if (unsealed.secret > 0) return { refused: 'unreadable' };
+      const row = seen.secret.find((found) => found.environmentId === environment.id && found.key === key);
+      if (row === undefined) return { refused: 'unknown_key' };
+      if (row.archivedAt !== null) return { refused: 'archived' };
+      if (row.sourceId !== null) return { refused: 'is_reference' };
+      if (row.currentVersion === null) return { refused: 'no_value' };
+      if (minVersion > row.currentVersion) return { refused: 'unknown_version' };
+      const from = row.minVersion ?? 1;
+      if (minVersion < from) return { refused: 'looser' };
+      const writes: Write[] = row.minVersion === minVersion ? [] : [amended(secrets, row, { minVersion, updatedAt: new Date(at) })];
+      return {
+        writes,
+        entry: {
+          kept: true,
+          action: 'secret.prune',
+          actor: caller.principal,
+          credential: caller.credential.id,
+          request: shown.request,
+          ip: shown.ip,
+          objects: [...new Set([`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`, `secret:${row.id}`])],
+          detail: { ...(mine ? { personal: named.slug } : {}), key, from, minVersion },
+        },
+        answer: { key, minVersion, currentVersion: row.currentVersion },
+      };
+    },
+  };
+}
+
 /** The changes of keys and their values. */
-export const secretOperations: Operations<SecretsChanges> = { 'secret.write': secretWrite, 'secret.rename': secretRename, 'secret.refile': secretRefile, 'reference.break': referenceBreak, 'missing.dismiss': missingDismiss };
+export const secretOperations: Operations<SecretsChanges> = { 'secret.write': secretWrite, 'secret.prune': secretPrune, 'secret.rename': secretRename, 'secret.refile': secretRefile, 'reference.break': referenceBreak, 'missing.dismiss': missingDismiss };

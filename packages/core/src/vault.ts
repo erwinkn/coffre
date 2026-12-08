@@ -159,6 +159,12 @@ export type UseInput = (Presented | Bound) & {
    * remembered all the same.
    */
   fresh?: boolean;
+  /**
+   * A historical version number (`>= 1`), or `'live'` for up to 32 newest
+   * versions `>= min_version` (newest first). Allowed only when
+   * `purpose === 'use'`, `upstream !== null`, and `keys` names exactly one key.
+   */
+  version?: number | 'live';
 };
 
 /**
@@ -189,7 +195,7 @@ export type Purpose = (typeof PURPOSES)[number];
  * the vault cannot turn a secret into a plain value: what the proxy leaves
  * unredacted when an upstream echoes it.
  */
-export type UsedValue = { key: string; secret: string; version: number; nature: Nature; value: string } | { key: string; refused: string };
+export type UsedValue = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: string } | { key: string; refused: string };
 
 export type Used = {
   route?: string;
@@ -307,7 +313,7 @@ export const LOG_ACTIONS = [
   'passkey.remove',
   'passkey.rename',
   'passkey.reset',
-  'proxy.save', 'secret.read', 'secret.write', 'secret.loosen', 'secret.rename', 'secret.refile', 'reference.break', 'missing.dismiss',
+  'proxy.save', 'secret.read', 'secret.write', 'secret.loosen', 'secret.prune', 'secret.rename', 'secret.refile', 'reference.break', 'missing.dismiss',
   'project.create', 'project.update', 'project.archive', 'project.restore', 'project.move', 'project.delete', 'folder.refile',
   'environment.create', 'environment.update', 'environment.archive', 'environment.restore', 'environment.delete',
   'environment.protect', 'environment.unprotect', 'upstream.freeze', 'upstream.thaw',
