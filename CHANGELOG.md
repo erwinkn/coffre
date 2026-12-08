@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.12 (2026-12-08)
+
 - **Opt-in HKDF-SHA256 derivation, versioned `/compute` operations, `jwks`, and key pruning.**
   - `aesGcm()` and `hmac()` (in code and in stored proxy definitions) now accept `hkdf: true`. When enabled, `encrypt`, `decrypt`, `sign` (JSON and raw `?purpose=`), and `verify` require a 1 to 128 character printable ASCII `purpose` and derive a 32-byte subkey via WebCrypto HKDF-SHA256 with `salt = SHA-256("coffre:hkdf:v1\0" + project + "\0" + environment + "\0" + credentialName)` and `info = utf8(purpose)`. Callers passing `purpose` to a non-HKDF route receive `400`.
   - `encrypt` returns `{ iv, ciphertext, tag, version, alg: 'a256gcm' }`; `hmac` `sign` returns `{ signature, version, alg: 'hs256' }`; `privateKey` `sign` returns `{ signature, version, alg, kid }` (`EdDSA`, `ES256`, or `RS256`, with deterministic RFC 7638 thumbprint `kid = v<version>-<thumbprint16>`). `decrypt` and `verify` accept optional `version`, return `stale` when `version !== currentVersion`, and fail closed (`{ plaintext: null }` or `{ valid: false }`) on pruned or unknown versions.
