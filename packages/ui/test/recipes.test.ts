@@ -100,3 +100,18 @@ test('Regenerate waits while either half is being edited, before any save is sen
   assert.equal(regenerateWaits('JWT_PUBLIC_KEY', PAIR, (key) => key === 'JWT_PRIVATE_KEY'), true);
   assert.equal(regenerateWaits('JWT_PUBLIC_KEY', PAIR, () => false), false);
 });
+
+test('an ed25519 key pair regenerates both halves as one write', async () => {
+  const edPair = { recipe: 'ed25519', pair: { private: 'AUTH_PRIVATE_KEY', public: 'AUTH_PUBLIC_KEY' } };
+  const entries = [listed('AUTH_PRIVATE_KEY', edPair), listed('AUTH_PUBLIC_KEY', edPair)];
+  assert.deepEqual(regenerable(entries), { AUTH_PRIVATE_KEY: edPair, AUTH_PUBLIC_KEY: edPair });
+  const sent: unknown[] = [];
+  const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as unknown as CoffreClient;
+  const change = regenerateSecret(client, { project: 'market', environment: 'dev' }, 'ada@acme.example');
+  await change.run({ key: 'AUTH_PRIVATE_KEY', generated: edPair, versions: { AUTH_PRIVATE_KEY: 'priv-v1', AUTH_PUBLIC_KEY: 'pub-v1' } });
+  const [[, patch]] = sent as [[string, Record<string, { value: string; generated: unknown; replaces: string }>]];
+  assert.deepEqual(Object.keys(patch), ['AUTH_PRIVATE_KEY', 'AUTH_PUBLIC_KEY']);
+  assert.deepEqual(patch.AUTH_PRIVATE_KEY!.generated, edPair);
+  assert.deepEqual(patch.AUTH_PUBLIC_KEY!.generated, edPair);
+  assert.equal(Buffer.from(patch.AUTH_PUBLIC_KEY!.value, 'base64').length, 44);
+});

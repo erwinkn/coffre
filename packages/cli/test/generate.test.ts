@@ -138,6 +138,18 @@ test('set --generate of a key pair writes both keys in one patch, each naming bo
   const named = await coffre.coffre(['set', 'app/prod/SIGNER', '--generate', 'ecdh:p-384', '--public-key', 'SIGNER_PEER']);
   assert.equal(named.code, 0, named.stderr);
   assert.deepEqual(Object.keys(coffre.writes[1]!), ['SIGNER', 'SIGNER_PEER']);
+
+  const ed = await coffre.coffre(['set', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--generate', 'ed25519']);
+  assert.equal(ed.code, 0, ed.stderr);
+  assert.equal(
+    ed.stdout,
+    'AUTH_SIGNING_PRIVATE_KEY generated as version 1: the private key of a new Ed25519 pair with AUTH_SIGNING_PUBLIC_KEY (ed25519)\n' +
+      'AUTH_SIGNING_PUBLIC_KEY generated as version 1: the public key of a new Ed25519 pair with AUTH_SIGNING_PRIVATE_KEY (ed25519)\n',
+  );
+  const edPair = { recipe: 'ed25519', pair: { private: 'AUTH_SIGNING_PRIVATE_KEY', public: 'AUTH_SIGNING_PUBLIC_KEY' } };
+  assert.deepEqual(Object.keys(coffre.writes[2]!), ['AUTH_SIGNING_PRIVATE_KEY', 'AUTH_SIGNING_PUBLIC_KEY']);
+  for (const written of Object.values(coffre.writes[2]!)) assert.deepEqual(written.generated, edPair);
+  unseen(ed, coffre.writes);
 });
 
 test('set --generate refuses what makes no sense before anything is sent', async (t) => {
@@ -162,10 +174,13 @@ test('set --generate refuses what makes no sense before anything is sent', async
 
 test('regenerate makes a new value by the recipe the key has, and a key pair whole from either half', async (t) => {
   const pair = { recipe: 'ecdsa:p-384', pair: { private: 'SIGNING_KEY', public: 'VERIFY_KEY' } };
+  const edPair = { recipe: 'ed25519', pair: { private: 'ED_PRIVATE_KEY', public: 'ED_PUBLIC_KEY' } };
   const coffre = await instance(t, {
     TOKEN: { version: 4, generated: { recipe: 'bytes:16:base64url' } },
     SIGNING_KEY: { version: 2, generated: pair },
     VERIFY_KEY: { version: 2, generated: pair },
+    ED_PRIVATE_KEY: { version: 1, generated: edPair },
+    ED_PUBLIC_KEY: { version: 1, generated: edPair },
   });
   const run = await coffre.coffre(['regenerate', 'app/prod/TOKEN']);
   assert.equal(run.code, 0, run.stderr);
@@ -184,7 +199,17 @@ test('regenerate makes a new value by the recipe the key has, and a key pair who
   );
   assert.deepEqual(Object.keys(coffre.writes[1]!), ['SIGNING_KEY', 'VERIFY_KEY']);
   assert.deepEqual(Object.values(coffre.writes[1]!).map((written) => [written.generated, written.replaces]), [[pair, 'SIGNING_KEY-v2'], [pair, 'VERIFY_KEY-v2']]);
-  unseen({ stdout: run.stdout + halves.stdout, stderr: run.stderr + halves.stderr }, coffre.writes);
+
+  const edHalves = await coffre.coffre(['regenerate', 'app/prod/ED_PUBLIC_KEY']);
+  assert.equal(edHalves.code, 0, edHalves.stderr);
+  assert.equal(
+    edHalves.stdout,
+    'ED_PRIVATE_KEY regenerated as version 2: the private key of a new Ed25519 pair with ED_PUBLIC_KEY (ed25519)\n' +
+      'ED_PUBLIC_KEY regenerated as version 2: the public key of a new Ed25519 pair with ED_PRIVATE_KEY (ed25519)\n',
+  );
+  assert.deepEqual(Object.keys(coffre.writes[2]!), ['ED_PRIVATE_KEY', 'ED_PUBLIC_KEY']);
+  assert.deepEqual(Object.values(coffre.writes[2]!).map((written) => [written.generated, written.replaces]), [[edPair, 'ED_PRIVATE_KEY-v1'], [edPair, 'ED_PUBLIC_KEY-v1']]);
+  unseen({ stdout: run.stdout + halves.stdout + edHalves.stdout, stderr: run.stderr + halves.stderr + edHalves.stderr }, coffre.writes);
 });
 
 test('regenerate of a key without a recipe says how it gets one, and writes nothing', async (t) => {

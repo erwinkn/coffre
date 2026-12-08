@@ -14,7 +14,7 @@ import {
   type Generated,
   type Recipe,
 } from '@coffre/core/recipe';
-import { pairNameProblem } from '../lib/generate';
+import { pairLabel, pairNameProblem } from '../lib/generate';
 import type { Companion } from '../lib/secret-edit-batch';
 import { secretKeyProblem } from '../lib/validation';
 import { Eye, EyeOff, Shuffle } from './icons';
@@ -201,7 +201,7 @@ function GenerateForm({
             <select className="select" value={pair} onChange={(event) => setPair(Number(event.target.value))}>
               {PAIRS.map((each, index) => (
                 <option key={index} value={index}>
-                  {each.algorithm}, {each.curve}
+                  {pairLabel(each)}
                 </option>
               ))}
             </select>

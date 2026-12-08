@@ -10,7 +10,7 @@
 // signature is one `use`, naming the signer as its upstream, and the vault
 // logs a credential's use of a key once a minute, never the message's hash.
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, before, beforeEach, test } from 'node:test';
@@ -18,6 +18,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import { DfnsApiClient, type CredentialSigner, type KeyAssertion, type UserActionChallenge } from '@dfns/sdk';
 import { credential as proxied, type ProxiedCredential } from '@coffre/client/credential';
 import { generateToken } from '@coffre/core/identity';
+import { generate, parseRecipe } from '@coffre/core/recipe';
 import { rowsOf } from '@coffre/db/dialect';
 import { credential, emptyDatabase, environment, grant, instance, principal, project, rewrite, role, rows, secret, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
@@ -283,6 +284,69 @@ test('refused: no handle, an unknown signer, a key the environment lacks, a mess
   assert.match(text, /market\/dev's ED_KEY is an EC key on a curve other than P-256/);
   assert.equal(text.includes(p384.split('\n')[1]!.slice(0, 16)), false);
   await assert.rejects(signWith('-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----', new Uint8Array(1)), SigningKeyError);
+});
+
+test('signWith accepts raw base64 PKCS #8 DER (from generated pairs too) and rejects other PEMs or malformed base64 without leaking key bytes', async () => {
+  const message = new TextEncoder().encode('coffre-raw-pkcs8');
+
+  // Directly from `generate(parseRecipe('ed25519'))` and `generate(parseRecipe('ecdsa:p-256'))`.
+  for (const recipe of ['ed25519', 'ecdsa:p-256'] as const) {
+    const made = await generate(parseRecipe(recipe));
+    const publicKey = createPublicKey({ key: Buffer.from(made.publicKey!, 'base64'), format: 'der', type: 'spki' });
+    const signature = await signWith(made.value, message);
+    assert.ok(verify(undefined, message, publicKey, signature), `${recipe} raw base64 verifies`);
+
+    // Surrounding and internal whitespace in raw base64 is ignored.
+    const spaced = `  ${made.value.slice(0, 16)}\n  ${made.value.slice(16, 32)}\r\n\t${made.value.slice(32)}  `;
+    assert.ok(verify(undefined, message, publicKey, await signWith(spaced, message)), `${recipe} whitespace-wrapped raw base64 verifies`);
+
+    if (recipe === 'ed25519') {
+      // End-to-end through the credential proxy with a generated raw base64 key.
+      await rewrite(world, { id: edKey }, made.value);
+      const { env } = await run();
+      const proxiedSignature = Buffer.from(await credentialOf('ed-key', env).sign(message), 'base64url');
+      assert.ok(verify(undefined, message, publicKey, proxiedSignature), 'ed25519 raw base64 verifies through proxy');
+    }
+  }
+
+  // Raw base64 RSA PKCS #8 DER works identically to PEM.
+  const rsaDer = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const rsaBase64 = rsaDer.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+  assert.ok(verify(undefined, message, rsaDer.publicKey, await signWith(rsaBase64, message)), 'rsa raw base64 verifies');
+
+  // Non-PKCS #8 PEMs, malformed base64, and non-PKCS #8 DER are refused with SigningKeyError, leaking zero key bytes.
+  const ecSec1 = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'sec1', format: 'pem' }).toString();
+  const rsaPkcs1 = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
+  const spki = (await generate(parseRecipe('ed25519'))).publicKey!;
+  const sentinel = 'SECRETKEYSENTINEL1234';
+  const rejected: [string, string][] = [
+    ['SEC1 EC PEM', ecSec1],
+    ['PKCS#1 RSA PEM', rsaPkcs1],
+    ['encrypted PKCS#8 PEM', `-----BEGIN ENCRYPTED PRIVATE KEY-----\n${sentinel}\n-----END ENCRYPTED PRIVATE KEY-----`],
+    ['empty string', ''],
+    ['whitespace only', '   \n\t  '],
+    ['empty PKCS#8 PEM', '-----BEGIN PRIVATE KEY-----\n\n-----END PRIVATE KEY-----'],
+    ['malformed base64 chars', `${sentinel}!@#`],
+    ['unpadded base64', 'MC4CAQ'],
+    ['non-canonical padding bits', 'AB=='],
+    ['escaped newline in raw base64', `${rsaBase64.slice(0, 16)}\\n${rsaBase64.slice(16)}`],
+    ['SPKI public key base64', spki],
+  ];
+  for (const [label, input] of rejected) {
+    await assert.rejects(
+      signWith(input, message),
+      (error: unknown) => {
+        assert.ok(error instanceof SigningKeyError, `${label}: expected SigningKeyError`);
+        assert.equal(error.message.includes(sentinel), false, `${label}: must not leak sentinel`);
+        if (input.length >= 12) {
+          const sample = input.replace(/-----[^-]+-----/g, '').replace(/\s/g, '').slice(0, 12);
+          if (sample.length === 12) assert.equal(error.message.includes(sample), false, `${label}: must not leak key bytes`);
+        }
+        return true;
+      },
+      label,
+    );
+  }
 });
 
 test('a signer is configured by the key that holds it, under a name of its own', () => {

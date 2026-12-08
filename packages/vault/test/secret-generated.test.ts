@@ -101,6 +101,18 @@ test('a value a client made is kept with its recipe, a secret unless said sensit
   await vault.change(writing(keys.slice(1)));
   const again = await said('prod', PAIR.private);
   assert.ok(again!.pair !== null && again!.pair !== priv!.pair && (await said('prod', PAIR.public))!.pair === again!.pair);
+  // Ed25519 pairs store their canonical recipe and shared pair id too.
+  const edPair = { private: 'ED_PRIVATE', public: 'ED_PUBLIC' };
+  await vault.change(writing([
+    { key: edPair.private, value: 'ed-priv', nature: 'sensitive', generated: made('ed25519', edPair) },
+    { key: edPair.public, value: 'ed-pub', generated: made('ed25519', edPair) },
+  ]));
+  const [edPriv, edPub] = [await said('prod', edPair.private), await said('prod', edPair.public)];
+  assert.ok(edPriv!.pair !== null);
+  assert.deepEqual([edPriv, edPub], [
+    { version: 1, nature: 'sensitive', recipe: 'ed25519', pair: edPriv!.pair, half: 'private' },
+    { version: 1, nature: 'secret', recipe: 'ed25519', pair: edPriv!.pair, half: 'public' },
+  ]);
   // A value generated is new by its making, even over a typed value of that same text: a dry run never compares it.
   assert.deepEqual(await vault.weigh(writing([{ key: 'DATABASE_URL', value: 'postgres://old', generated: made('bytes:16:hex') }])),
     { answer: { keys: { DATABASE_URL: { version: 2, nature: 'secret' } }, outcomes: { DATABASE_URL: 'changed' } } });
@@ -214,6 +226,7 @@ test('a generated value that is not what the contract says is a fault, before an
     // Plain; a recipe not as it is kept, or none; a pair of a recipe that makes one value; a pair's recipe with none.
     [item({ nature: 'plain', generated: made('bytes:32:hex') })], [item({ generated: made('BYTES:32') })], [item({ generated: made('bytes:32') })], [item({ generated: made('nope') })], [item({ generated: {} })], [item({ generated: 'bytes:32:hex' })],
     [item({ generated: made('bytes:32:hex', PAIR) }), { ...half, generated: made('bytes:32:hex', PAIR) } as KeyWrite], [item({ generated: made('ecdsa:p-256') }), half],
+    [item({ generated: made('ed25519') })], [item({ generated: made('ED25519', PAIR) }), { ...half, generated: made('ED25519', PAIR) } as KeyWrite], [item({ generated: made('ed25519', PAIR) })],
     // A pair written in half, of two recipes, naming another pair, naming no key of its own, or one key twice.
     [item({ generated: made('ecdsa:p-256', PAIR) })], [item({ generated: made('ecdsa:p-384', PAIR) }), half], [item({ generated: made('ecdsa:p-256', { ...PAIR, public: 'OTHER' }) }), half],
     [{ key: 'OTHER', value: 'x', generated: made('ecdsa:p-256', PAIR) } as KeyWrite, half], [item({ generated: made('ecdsa:p-256', { private: PAIR.private, public: PAIR.private }) })],

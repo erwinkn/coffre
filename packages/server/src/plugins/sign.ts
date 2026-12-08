@@ -1,7 +1,8 @@
 /**
  * A signature with a private key, as Node's `crypto.sign(undefined, message,
  * key)` makes one, in WebCrypto alone, so the same on Workers: what a
- * signer of the credential proxy answers. The key is a PKCS#8 PEM, and says what it is itself:
+ * signer of the credential proxy answers. The key is a PKCS#8 PEM or raw
+ * base64 PKCS#8 DER, and says what it is itself:
  *
  *   Ed25519          the 64 bytes of the signature
  *   ECDSA, P-256     SHA-256, DER-encoded, as OpenSSL writes it
@@ -19,8 +20,8 @@ const RSA = '2a864886f70d010101';
 /** A key coffre cannot sign with: what is wrong with it, quoting none of it. */
 export class SigningKeyError extends Error {}
 
-export async function signWith(pem: string, message: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
-  const der = pkcs8(pem);
+export async function signWith(encoded: string, message: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  const der = pkcs8(encoded);
   const algorithm = algorithmOf(der);
   const key = await crypto.subtle.importKey('pkcs8', der, algorithm, false, ['sign']).catch(() => {
     throw new SigningKeyError('is a PKCS#8 key WebCrypto does not import');
@@ -29,15 +30,23 @@ export async function signWith(pem: string, message: Uint8Array<ArrayBuffer>): P
   return algorithm.name === 'ECDSA' ? derSignature(signature) : signature;
 }
 
-/** A PKCS#8 PEM's bytes, its line breaks real or written `\n`, as an env file has them. */
-function pkcs8(pem: string): Uint8Array<ArrayBuffer> {
-  const body = /-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]*?)-----END PRIVATE KEY-----/.exec(pem.replace(/\\n/g, '\n'))?.[1];
-  try {
-    if (body !== undefined) return Uint8Array.from(atob(body.replace(/\s/g, '')), (char) => char.charCodeAt(0));
-  } catch {
-    // Not base64: said below, as anything else that is no PKCS#8 PEM.
+/** Canonical base64 (RFC 4648 §3.5): multiple of 4, valid padding, zeroed trailing bits. */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=|[A-Za-z0-9+/][AQgw]==)?$/;
+
+/**
+ * A PKCS#8 key's DER bytes, either from a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`,
+ * line breaks real or written `\n`, as an env file has them) or from raw base64
+ * PKCS#8 DER (as `--generate ed25519` and `--generate ecdsa:p-256` produce, with
+ * surrounding or internal whitespace ignored). Any other PEM label or malformed
+ * base64 is refused.
+ */
+function pkcs8(encoded: string): Uint8Array<ArrayBuffer> {
+  const pem = /-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]*?)-----END PRIVATE KEY-----/.exec(encoded.replace(/\\n/g, '\n'))?.[1];
+  const compact = (pem ?? encoded).replace(/\s/g, '');
+  if (compact.length > 0 && BASE64.test(compact)) {
+    return Uint8Array.from(atob(compact), (char) => char.charCodeAt(0));
   }
-  throw new SigningKeyError('is no PKCS#8 private key, -----BEGIN PRIVATE KEY-----: an EC or RSA key in another form converts with `openssl pkcs8 -topk8 -nocrypt`');
+  throw new SigningKeyError('is no PKCS#8 private key (PEM -----BEGIN PRIVATE KEY----- or raw base64 DER): an EC or RSA key in another form converts with `openssl pkcs8 -topk8 -nocrypt`');
 }
 
 /** What the key is, from its PrivateKeyInfo's AlgorithmIdentifier: SEQUENCE { version, SEQUENCE { OID, parameters }, … }. */

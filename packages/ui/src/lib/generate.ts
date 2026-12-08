@@ -3,7 +3,14 @@
  * The values themselves, and their recipes, are `@coffre/core/recipe`'s,
  * which the CLI makes them by too.
  */
+import type { Pair } from '@coffre/core/recipe';
+
 import { secretKeyProblem } from './validation.ts';
+
+/** How a key pair option is labelled in the Generate dialog. */
+export function pairLabel(pair: Pair): string {
+  return pair.algorithm === 'Ed25519' ? pair.algorithm : `${pair.algorithm}, ${pair.curve}`;
+}
 
 /** What stops a key pair's two names from being saved, if anything. */
 export function pairNameProblem(privateName: string, publicName: string): string | null {
