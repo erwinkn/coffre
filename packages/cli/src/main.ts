@@ -1104,7 +1104,7 @@ async function set(args: string[]): Promise<void> {
   if (values.ref !== undefined && values.generate !== undefined) fail('--ref or --generate: a key reads another secret, or holds a value made here, not both');
   if (values.ref !== undefined && sensitivity !== undefined) fail(`--${sensitivity} says who sees a value: a reference has its source's`);
   if (values.plain === true && values.generate !== undefined) fail('--plain writes a value given here, as it is: not with --generate');
-  if (values['public-key'] !== undefined && values.generate === undefined) fail('--public-key goes with --generate and a key pair\'s recipe, as ecdsa:p-256');
+  if (values['public-key'] !== undefined && values.generate === undefined) fail('--public-key goes with --generate and a key pair\'s recipe, as ed25519 or ecdsa:p-256');
   // Made here, sent with its recipe, and never shown: nobody sees the value, and Regenerate makes the next one alike.
   if (values.generate !== undefined) {
     const made = await generatedPatch(key, recipeFlag(values.generate), values['public-key']);

@@ -159,8 +159,9 @@ export const SECTIONS = [
         about: [
           'a value made here and never shown, by a recipe: bytes:32,',
           'bytes:32:hex (or base64, base64url), aes:256, or a key pair,',
-          'ecdsa:p-256 or ecdh:p-384, its public key in JWT_PUBLIC_KEY',
-          'beside JWT_PRIVATE_KEY, or --public-key; kept, for regenerate',
+          'ed25519, ecdsa:p-256 or ecdh:p-384, its public key in',
+          'JWT_PUBLIC_KEY beside JWT_PRIVATE_KEY, or --public-key;',
+          'kept, for regenerate',
         ],
       },
       {

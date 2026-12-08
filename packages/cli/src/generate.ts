@@ -76,6 +76,7 @@ export function generatedLines(patch: GeneratedWrite, versions: Record<string, n
       return `${key} ${verb} as version ${version}: ${describeRecipe(recipe)} (${generated.recipe})`;
     }
     const [half, other] = key === generated.pair.private ? ['private', generated.pair.public] : ['public', generated.pair.private];
-    return `${key} ${verb} as version ${version}: the ${half} key of a new ${recipe.algorithm} ${recipe.curve} pair with ${other} (${generated.recipe})`;
+    const name = recipe.algorithm === 'Ed25519' ? recipe.algorithm : `${recipe.algorithm} ${recipe.curve}`;
+    return `${key} ${verb} as version ${version}: the ${half} key of a new ${name} pair with ${other} (${generated.recipe})`;
   });
 }

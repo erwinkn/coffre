@@ -352,7 +352,7 @@ export type Signer = { kind: 'private-key'; key: string; limit?: Limits } | Hmac
 /**
  * A private key the app signs with through coffre, `credential(name).sign(message)`:
  * `privateKey('DFNS_PRIVATE_KEY')`. The environment's value is a PKCS#8
- * PEM, Ed25519, P-256 or RSA; the app holds the handle where it was, and
+ * PEM or raw base64 PKCS#8 DER, Ed25519, P-256 or RSA; the app holds the handle where it was, and
  * each signature is one use in the log. `limit`, as a credential's, counts
  * a workload's signatures: `privateKey('DFNS_PRIVATE_KEY', { limit: { perMinute: 10 } })`.
  */

@@ -361,7 +361,7 @@ and the pages read and write with the same code (`@coffre/core/recipe`):
 |---|---|
 | `bytes:32`, `bytes:32:hex` | 1 to 256 random bytes, as base62 unless named, hex, base64 or base64url |
 | `aes:256`, `aes:128` | an AES-GCM key: the raw key, base64 |
-| `ecdsa:p-256`, `ecdh:p-384` | a key pair on P-256, P-384 or P-521: the private key PKCS #8, the public key SPKI, both base64 |
+| `ed25519`, `ecdsa:p-256`, `ecdh:p-384` | an Ed25519 key pair, or an ECDSA or ECDH pair on P-256, P-384 or P-521: the private key PKCS #8, the public key SPKI, both base64 |
 
 The client makes the value, with Web Crypto's CSPRNG, and sends it with its
 recipe: `coffre set market/prod/SESSION_SECRET --generate bytes:32:hex`, or

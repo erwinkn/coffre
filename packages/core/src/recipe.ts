@@ -1,6 +1,6 @@
 /**
  * How a secret's value is made, when a client makes it rather than a person
- * typing it: random strings, AES keys and EC key pairs, from Web Crypto
+ * typing it: random strings, AES keys and asymmetric key pairs, from Web Crypto
  * alone, the same in the browser and in the CLI.
  *
  * A recipe is short text, `bytes:32:hex`, which the CLI takes as
@@ -12,7 +12,8 @@
  * ```
  * bytes:<1-256>[:base62|hex|base64|base64url]   random bytes, base62 unless named
  * aes:<128|256>                                 an AES-GCM key: the raw key, base64
- * ecdsa:<p-256|p-384|p-521>                     a key pair: PKCS #8 private, SPKI public, base64
+ * ed25519                                       a key pair: PKCS #8 private, SPKI public, base64
+ * ecdsa:<p-256|p-384|p-521>
  * ecdh:<p-256|p-384|p-521>
  * ```
  */
@@ -20,12 +21,16 @@
 export type Encoding = 'base62' | 'hex' | 'base64' | 'base64url';
 export type AesSize = 128 | 256;
 export type Curve = 'P-256' | 'P-384' | 'P-521';
-export type PairAlgorithm = 'ECDSA' | 'ECDH';
+export type PairAlgorithm = 'Ed25519' | 'ECDSA' | 'ECDH';
+export type Pair =
+  | { algorithm: 'Ed25519' }
+  | { algorithm: 'ECDSA' | 'ECDH'; curve: Curve };
 
 export type Recipe =
   | { kind: 'random'; encoding: Encoding; bytes: number }
   | { kind: 'aes'; size: AesSize }
-  | { kind: 'pair'; algorithm: PairAlgorithm; curve: Curve };
+  | { kind: 'pair'; algorithm: 'Ed25519' }
+  | { kind: 'pair'; algorithm: 'ECDSA' | 'ECDH'; curve: Curve };
 
 /** A value, and for a key pair its public key, which is saved as a secret of its own. */
 export type Generated = { value: string; publicKey?: string };
@@ -53,8 +58,9 @@ export const ENCODINGS: { id: Encoding; name: string }[] = [
 
 export const CURVES: readonly Curve[] = ['P-256', 'P-384', 'P-521'];
 
-/** Strongest first, as a new key should be. */
-export const PAIRS: { algorithm: PairAlgorithm; curve: Curve }[] = [
+/** Ed25519, then ECDSA and ECDH strongest first, as a new key should be. */
+export const PAIRS: Pair[] = [
+  { algorithm: 'Ed25519' },
   { algorithm: 'ECDSA', curve: 'P-521' },
   { algorithm: 'ECDSA', curve: 'P-384' },
   { algorithm: 'ECDSA', curve: 'P-256' },
@@ -63,7 +69,7 @@ export const PAIRS: { algorithm: PairAlgorithm; curve: Curve }[] = [
   { algorithm: 'ECDH', curve: 'P-256' },
 ];
 
-export const RECIPE_SYNTAX = 'bytes:<1-256>[:base62|hex|base64|base64url], aes:<128|256>, ecdsa:<p-256|p-384|p-521> or ecdh:<curve>';
+export const RECIPE_SYNTAX = 'bytes:<1-256>[:base62|hex|base64|base64url], aes:<128|256>, ed25519, ecdsa:<p-256|p-384|p-521> or ecdh:<curve>';
 
 /**
  * The recipe a text names, in any case: `bytes:32` is `bytes:32:base62`,
@@ -92,6 +98,10 @@ export function parseRecipe(text: string): Recipe {
       if (encoding !== undefined) break;
       if (size !== '128' && size !== '256') throw wrong(`an AES key is 128 or 256 bits, not "${size ?? ''}"`);
       return { kind: 'aes', size: Number(size) as AesSize };
+    }
+    case 'ed25519': {
+      if (size !== undefined) break;
+      return { kind: 'pair', algorithm: 'Ed25519' };
     }
     case 'ecdsa':
     case 'ecdh': {
@@ -122,7 +132,9 @@ export function formatRecipe(recipe: Recipe): string {
     case 'aes':
       return `aes:${recipe.size}`;
     case 'pair':
-      return `${recipe.algorithm.toLowerCase()}:${recipe.curve.toLowerCase()}`;
+      return recipe.algorithm === 'Ed25519'
+        ? 'ed25519'
+        : `${recipe.algorithm.toLowerCase()}:${recipe.curve.toLowerCase()}`;
   }
 }
 
@@ -136,8 +148,10 @@ export function describeRecipe(recipe: Recipe): string {
     }
     case 'aes':
       return `a ${recipe.size}-bit AES-GCM key, raw, base64`;
-    case 'pair':
-      return `an ${recipe.algorithm} ${recipe.curve} key pair: the private key PKCS #8, the public key SPKI, both base64`;
+    case 'pair': {
+      const name = recipe.algorithm === 'Ed25519' ? recipe.algorithm : `${recipe.algorithm} ${recipe.curve}`;
+      return `an ${name} key pair: the private key PKCS #8, the public key SPKI, both base64`;
+    }
   }
 }
 
@@ -209,12 +223,14 @@ export async function generate(recipe: Recipe): Promise<Generated> {
       return { value: toBase64(await subtle().exportKey('raw', key)) };
     }
     case 'pair': {
-      const usages: KeyUsage[] = recipe.algorithm === 'ECDSA' ? ['sign', 'verify'] : ['deriveBits'];
-      const pair = await subtle().generateKey(
-        { name: recipe.algorithm, namedCurve: recipe.curve },
-        true,
-        usages,
-      );
+      const pair =
+        recipe.algorithm === 'Ed25519'
+          ? await subtle().generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])
+          : await subtle().generateKey(
+              { name: recipe.algorithm, namedCurve: recipe.curve },
+              true,
+              recipe.algorithm === 'ECDSA' ? ['sign', 'verify'] : ['deriveBits'],
+            );
       return {
         value: toBase64(await subtle().exportKey('pkcs8', pair.privateKey)),
         publicKey: toBase64(await subtle().exportKey('spki', pair.publicKey)),

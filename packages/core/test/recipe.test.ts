@@ -105,32 +105,44 @@ test('an AES-GCM key is the raw key, base64, of its size, and imports back', asy
 });
 
 test('a key pair is its private key in PKCS #8 and its public key in SPKI, both base64, which work together', async () => {
-  // A DER SubjectPublicKeyInfo: the uncompressed point (one byte, then x and y at the
-  // curve's size) behind a header that names the algorithm and the curve.
+  // A DER SubjectPublicKeyInfo: for EC curves, the uncompressed point (one byte, then x and y at
+  // the curve's size) behind a header; for Ed25519, the 32-byte key behind its 12-byte header.
   const spkiLength = { 'P-256': 91, 'P-384': 120, 'P-521': 158 };
-  for (const { algorithm, curve } of PAIRS) {
-    const { value, publicKey } = await generate({ kind: 'pair', algorithm, curve });
+  for (const pair of PAIRS) {
+    const { value, publicKey } = await generate({ kind: 'pair', ...pair });
     assert.ok(publicKey !== undefined);
     const spki = Buffer.from(publicKey, 'base64');
-    assert.equal(spki.length, spkiLength[curve], `${algorithm} ${curve}`);
+    const label = pair.algorithm === 'Ed25519' ? pair.algorithm : `${pair.algorithm} ${pair.curve}`;
+    assert.equal(spki.length, pair.algorithm === 'Ed25519' ? 44 : spkiLength[pair.curve], label);
     assert.equal(spki[0], 0x30);
 
-    const params = { name: algorithm, namedCurve: curve };
-    const privateUsages: KeyUsage[] = algorithm === 'ECDSA' ? ['sign'] : ['deriveBits'];
+    if (pair.algorithm === 'Ed25519') {
+      const params = { name: 'Ed25519' };
+      const privateKey = await crypto.subtle.importKey('pkcs8', Buffer.from(value, 'base64'), params, false, ['sign']);
+      const imported = await crypto.subtle.importKey('spki', spki, params, false, ['verify']);
+      const data = new TextEncoder().encode('coffre');
+      const signature = await crypto.subtle.sign(params, privateKey, data);
+      assert.equal(signature.byteLength, 64);
+      assert.ok(await crypto.subtle.verify(params, imported, signature, data), 'Ed25519 verifies');
+      continue;
+    }
+
+    const params = { name: pair.algorithm, namedCurve: pair.curve };
+    const privateUsages: KeyUsage[] = pair.algorithm === 'ECDSA' ? ['sign'] : ['deriveBits'];
     const privateKey = await crypto.subtle.importKey('pkcs8', Buffer.from(value, 'base64'), params, false, privateUsages);
-    const publicUsages: KeyUsage[] = algorithm === 'ECDSA' ? ['verify'] : [];
+    const publicUsages: KeyUsage[] = pair.algorithm === 'ECDSA' ? ['verify'] : [];
     const imported = await crypto.subtle.importKey('spki', spki, params, false, publicUsages);
-    if (algorithm === 'ECDSA') {
+    if (pair.algorithm === 'ECDSA') {
       const signing = { name: 'ECDSA', hash: 'SHA-256' };
       const data = new TextEncoder().encode('coffre');
       const signature = await crypto.subtle.sign(signing, privateKey, data);
-      assert.ok(await crypto.subtle.verify(signing, imported, signature, data), `${curve} verifies`);
+      assert.ok(await crypto.subtle.verify(signing, imported, signature, data), `${pair.curve} verifies`);
     } else {
       // The two halves agree on a secret with a peer only if they belong together.
       const peer = await crypto.subtle.generateKey(params, false, ['deriveBits']);
       const ours = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer.publicKey }, privateKey, 128);
       const theirs = await crypto.subtle.deriveBits({ name: 'ECDH', public: imported }, peer.privateKey, 128);
-      assert.deepEqual(Buffer.from(ours), Buffer.from(theirs), `${curve} agrees`);
+      assert.deepEqual(Buffer.from(ours), Buffer.from(theirs), `${pair.curve} agrees`);
     }
   }
 });
@@ -156,6 +168,8 @@ test('a recipe reads in any case, and is written lowercase with every part named
     [' bytes:256:base64 ', { kind: 'random', bytes: 256, encoding: 'base64' }, 'bytes:256:base64'],
     ['aes:256', { kind: 'aes', size: 256 }, 'aes:256'],
     ['aes:128', { kind: 'aes', size: 128 }, 'aes:128'],
+    ['ed25519', { kind: 'pair', algorithm: 'Ed25519' }, 'ed25519'],
+    [' ED25519 ', { kind: 'pair', algorithm: 'Ed25519' }, 'ed25519'],
     ['ecdsa:P-256', { kind: 'pair', algorithm: 'ECDSA', curve: 'P-256' }, 'ecdsa:p-256'],
     ['ecdh:p-521', { kind: 'pair', algorithm: 'ECDH', curve: 'P-521' }, 'ecdh:p-521'],
   ];
@@ -191,7 +205,9 @@ test('anything else is no recipe, and says what is wrong', () => {
     ['aes:192', /128 or 256 bits, not "192"/],
     ['aes:256:raw', /is no recipe/],
     ['ecdsa:secp256k1', /p-256, p-384 or p-521, not "secp256k1"/],
+    ['ed25519:', /is no recipe/],
     ['ed25519:x', /is no recipe/],
+    ['ed25519:foo', /is no recipe/],
     [`bytes:${'1'.repeat(40)}`, /is too long/],
   ];
   for (const [text, problem] of cases) {
@@ -206,6 +222,7 @@ test('a recipe in words says what it makes', () => {
   assert.equal(describeRecipe(parseRecipe('bytes:1:hex')), '1 random byte as 2 hex characters');
   assert.equal(describeRecipe(parseRecipe('bytes:16:base64url')), '16 random bytes as 22 base64 URL characters');
   assert.equal(describeRecipe(parseRecipe('aes:128')), 'a 128-bit AES-GCM key, raw, base64');
+  assert.equal(describeRecipe(parseRecipe('ed25519')), 'an Ed25519 key pair: the private key PKCS #8, the public key SPKI, both base64');
   assert.equal(describeRecipe(parseRecipe('ecdh:p-384')), 'an ECDH P-384 key pair: the private key PKCS #8, the public key SPKI, both base64');
 });
 
@@ -229,6 +246,14 @@ test('a write of a generated value carries its recipe, and a key pair names both
 
   const named = await generateWrite('SIGNER', parseRecipe('ecdh:p-384'), 'SIGNER_PEER');
   assert.deepEqual(Object.keys(named), ['SIGNER', 'SIGNER_PEER']);
+
+  const ed = await generateWrite('AUTH_SIGNING_PRIVATE_KEY', parseRecipe('ED25519'));
+  const edNames = { private: 'AUTH_SIGNING_PRIVATE_KEY', public: 'AUTH_SIGNING_PUBLIC_KEY' };
+  assert.deepEqual(Object.keys(ed), ['AUTH_SIGNING_PRIVATE_KEY', 'AUTH_SIGNING_PUBLIC_KEY']);
+  for (const key of Object.keys(ed)) assert.deepEqual(ed[key]!.generated, { recipe: 'ed25519', pair: edNames });
+  const edPrivate = await crypto.subtle.importKey('pkcs8', Buffer.from(ed.AUTH_SIGNING_PRIVATE_KEY!.value, 'base64'), { name: 'Ed25519' }, false, ['sign']);
+  const edPublic = await crypto.subtle.importKey('spki', Buffer.from(ed.AUTH_SIGNING_PUBLIC_KEY!.value, 'base64'), { name: 'Ed25519' }, false, ['verify']);
+  assert.ok(await crypto.subtle.verify({ name: 'Ed25519' }, edPublic, await crypto.subtle.sign({ name: 'Ed25519' }, edPrivate, data), data));
 });
 
 test('regenerating either half of a key pair makes the pair again, under the names it has, replacing the versions listed', async () => {
