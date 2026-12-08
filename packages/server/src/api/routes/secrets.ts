@@ -8,7 +8,7 @@ import { z } from 'zod';
 import type { Nature } from '../../db/queries/secrets.ts';
 import { asking, changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
-import { badRequest, refusal } from '../errors.ts';
+import { ApiError, badRequest, refusal } from '../errors.ts';
 import { parsePath } from '../paths.ts';
 import { route } from '../route.ts';
 
@@ -367,7 +367,18 @@ export const secretRoutes = {
     input: z.object({ minVersion: z.number().int().min(1).max(2 ** 31 - 1) }).strict(),
     run: async (ctx, { params, input }) => {
       const at = `${params.project}/${params.environment}/${params.key}`;
-      const answer = await changed<'secret.prune'>(ctx, { op: 'secret.prune', project: params.project, ...environmentOf(params.environment), key: params.key, minVersion: input.minVersion }, at);
+      let answer;
+      try {
+        answer = await changed<'secret.prune'>(ctx, { op: 'secret.prune', project: params.project, ...environmentOf(params.environment), key: params.key, minVersion: input.minVersion }, at);
+      } catch (error) {
+        if (error instanceof ApiError && error.reason === 'looser') {
+          throw new ApiError('conflict', `${at}: minVersion cannot move below its current floor`, 'looser');
+        }
+        if (error instanceof ApiError && error.reason === 'is_reference') {
+          throw new ApiError('conflict', `${at}: that key is a reference: prune its source, which it reads`, 'is_reference');
+        }
+        throw error;
+      }
       return { operationId: ctx.shown.request, key: answer.key, minVersion: answer.minVersion, currentVersion: answer.currentVersion };
     },
   }),

@@ -1885,6 +1885,7 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
   const signer = proxy.signers.get(name);
   if (signer?.kind === 'private-key') return failure(415, `${name} signs with a private key, whose message goes as JSON, ${sized(MESSAGE_BYTES)} at most: { sign: { credential, message } }`);
   if (signer === undefined) return failure(404, `?sign= names the hmac() signer of a raw message: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
+  if (url.searchParams.has('version')) return failure(400, 'sign always uses the current version: omit version');
   const purposes = url.searchParams.getAll('purpose');
   if (purposes.length > 1) return failure(400, 'send at most one purpose query parameter');
   const purpose = checkedPurpose(signer.hkdf, purposes.length === 1 ? purposes[0] : undefined, name);

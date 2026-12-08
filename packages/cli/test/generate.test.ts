@@ -364,6 +364,7 @@ test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pai
     AUTH_SIGNING_PUBLIC_KEY: { version: 1, generated: oldPair },
     TYPED_KEY: { version: 2 },
     HAND_PRIVATE_KEY: { version: 1, sensitivity: 'sensitive' },
+    [`LONG_${'A'.repeat(120)}`]: { version: 1 },
   });
 
   // Cross-algorithm rotation of an existing key pair: ecdsa:p-256 -> ed25519.
@@ -400,6 +401,10 @@ test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pai
   const bad = await coffre.coffre(['regenerate', 'app/prod/TYPED_KEY', '--recipe', 'rsa:2048']);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /--recipe:.*"rsa:2048" is no recipe/);
+  // Derived public key name past 128 chars fails locally before writing.
+  const tooLong = await coffre.coffre(['regenerate', `app/prod/LONG_${'A'.repeat(120)}`, '--recipe', 'ed25519']);
+  assert.equal(tooLong.code, 1);
+  assert.match(tooLong.stderr, /is no key name/);
   assert.equal(coffre.writes.length, before);
   unseen({ stdout: rotated.stdout + sym.stdout + handPair.stdout, stderr: rotated.stderr + sym.stderr + handPair.stderr }, coffre.writes);
 });

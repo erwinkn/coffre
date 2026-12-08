@@ -702,6 +702,12 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
     body: JSON.stringify({ sign: { credential: 'iframe-token', message: 'aGk', version: 1 } }),
   });
   assert.equal(badSign.status, 400);
+  const badRawVersion = await route('/use/market/dev?sign=iframe-token&version=1', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': '2' },
+    body: 'hi',
+  });
+  assert.equal(badRawVersion.status, 400);
   for (const badVersion of [0, -1, 1.5, '1', 2 ** 31]) {
     const badVerify = await route('/use/market/dev', {
       method: 'POST',

@@ -73,6 +73,7 @@ export async function regeneratedPatch(path: string, key: string, listed: readon
   }
   const existingPair = entry.generated?.pair;
   const pair = existingPair ?? { private: key, public: publicKeyName(key) };
+  if (!KEY_NAME.test(pair.public)) throw new Error(`"${pair.public}" is no key name: letters, digits and underscores, 128 characters at most`);
   if (pair.private === pair.public) throw new Error(`a key pair's two keys need different names`);
   const write = await generateWrite(pair.private, recipe, pair.public);
   for (const [name, written] of Object.entries(write)) {

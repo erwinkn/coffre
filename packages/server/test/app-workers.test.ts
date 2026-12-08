@@ -336,7 +336,7 @@ test("a Worker bound to coffre: its props name its service, which uses a credent
 });
 
 /** A method of coffre's, called over `binding` as a bound Worker calls it: what it answered, or what it threw. */
-async function call(binding: string, method: 'sign' | 'verify' | 'presign', ...args: unknown[]): Promise<{ value?: unknown; thrown?: { name: string; message: string; status: number; code: string; reason?: string } }> {
+async function call(binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks', ...args: unknown[]): Promise<{ value?: unknown; thrown?: { name: string; message: string; status: number; code: string; reason?: string } }> {
   const response = await worker.fetch(`/rpc/${binding}`, { method: 'POST', body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(20_000) } as never);
   return (await response.json()) as never;
 }
@@ -359,6 +359,13 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   const byKey = await call('COFFRE_KEYS', 'sign', 'ed25519', challenge);
   assert.equal(typeof byKey.value, 'string', JSON.stringify(byKey));
   assert.ok(verifySignature(null, Buffer.from(challenge), SIGNING.publicKey, Buffer.from(byKey.value as string, 'base64url')));
+  // jwks returns the public verification key set for a privateKey signer with zero private fields.
+  const jwks = await call('COFFRE_KEYS', 'jwks', 'ed25519');
+  const keys = (jwks.value as { keys: Record<string, unknown>[] }).keys;
+  assert.equal(keys.length, 1, JSON.stringify(jwks));
+  assert.equal(keys[0]!.alg, 'EdDSA');
+  assert.equal(keys[0]!.active, true);
+  assert.equal(Object.hasOwn(keys[0]!, 'd'), false);
 
   // A verifier's yes and no, and a signer's HMAC checks its own: a no is an answer, not a refusal.
   const body = '{"event":"paid"}';
@@ -379,7 +386,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   assert.ok(Math.abs(Date.parse(expiresAt) - (before + 600_000)) < 5000, expiresAt);
 
   // Each refusal the HTTP form makes, thrown with its status, code and reason.
-  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign', args: unknown[], status: number, reason?: string) => {
+  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks', args: unknown[], status: number, reason?: string) => {
     const { thrown } = await call(binding, method, ...args);
     assert.equal(thrown?.name, 'CoffreError', `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
     assert.equal(thrown.status, status, `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
@@ -390,6 +397,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   await refused('COFFRE_KEYS', 'sign', ['nope', 'm'], 404);
   await refused('COFFRE_KEYS', 'sign', ['hook', 'm'], 404);
   await refused('COFFRE_KEYS', 'verify', ['ed25519', 'm', 'sig'], 404);
+  await refused('COFFRE_KEYS', 'jwks', ['mac'], 404);
   await refused('COFFRE_KEYS', 'presign', ['echo', '/ping'], 404);
   // What the operation refuses: an upload, an hour past, a path out of the bucket, a message past the verifier's.
   await refused('COFFRE_KEYS', 'presign', ['s3', '/a', { method: 'PUT' }], 400);
@@ -397,7 +405,15 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   await refused('COFFRE_KEYS', 'presign', ['s3', '/../other/a'], 400);
   await refused('COFFRE_KEYS', 'verify', ['hook', bytes(randomBytes(64 * 1024 + 1)), header], 413);
   // What RPC carries that the operation could not read.
-  for (const [method, args] of [['sign', [42, 'm']], ['sign', ['mac', 42]], ['sign', ['mac', 'm', { place: 'market' }]], ['sign', ['mac', 'm', 'market/keys']], ['verify', ['hook', body, 42]], ['presign', ['s3', 42]], ['presign', ['s3', '/a', { query: { a: 1 } }]], ['presign', ['s3', '/a', { expiresIn: '600' }]], ['presign', ['s3', '/a', { expiresIn: { number: 'NaN' } }]], ['presign', ['s3', '/a', { expiresIn: { number: 'Infinity' } }]]] as const) {
+  for (const [method, args] of [
+    ['sign', [42, 'm']], ['sign', ['mac', 42]], ['sign', ['mac', 'm', { place: 'market' }]], ['sign', ['mac', 'm', 'market/keys']], ['sign', ['mac', 'm', { purpose: 42 }]],
+    ['verify', ['hook', body, 42]], ['verify', ['hook', body, header, { purpose: 42 }]],
+    ['verify', ['hook', body, header, { version: '1' }]], ['verify', ['hook', body, header, { version: 0 }]], ['verify', ['hook', body, header, { version: -1 }]],
+    ['verify', ['hook', body, header, { version: 1.5 }]], ['verify', ['hook', body, header, { version: 2 ** 31 }]],
+    ['verify', ['hook', body, header, { version: { number: 'NaN' } }]], ['verify', ['hook', body, header, { version: { number: 'Infinity' } }]],
+    ['jwks', [42]], ['jwks', ['ed25519', { place: 'market' }]],
+    ['presign', ['s3', 42]], ['presign', ['s3', '/a', { query: { a: 1 } }]], ['presign', ['s3', '/a', { expiresIn: '600' }]], ['presign', ['s3', '/a', { expiresIn: { number: 'NaN' } }]], ['presign', ['s3', '/a', { expiresIn: { number: 'Infinity' } }]],
+  ] as const) {
     const thrown = await refused('COFFRE_KEYS', method, [...args], 400);
     assert.equal(thrown.code, 'bad_request');
   }

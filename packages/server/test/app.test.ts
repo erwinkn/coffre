@@ -608,16 +608,20 @@ test('a key pruned advances its minimum active version monotonically in one chan
   assert.deepEqual({ ...body, operationId: 'x' }, { operationId: 'x', key: 'DATABASE_URL', minVersion: 2, currentVersion: 2 });
   // Restoring a pruned version is refused; lowering minVersion is refused as looser; exceeding currentVersion is unknown_version.
   assert.equal((await answered(app.request('/api/secrets/market/prod/DATABASE_URL/restore', as('bo-cli', json({ version: 1 })))))[0], 404);
-  const refused: [string, string, number, number, string][] = [
+  // Make a reference to test is_reference message on prune.
+  assert.equal((await answered(app.request('/api/secrets/market/prod', as('bo-cli', { method: 'PATCH', body: JSON.stringify({ DB_REF: { ref: 'market/prod/DATABASE_URL' } }) }))))[0], 200);
+  const refused: [string, string, number, number, string, RegExp?][] = [
     ['ada-cli', 'DATABASE_URL', 2, 403, 'no_access'],
-    ['bo-cli', 'DATABASE_URL', 1, 409, 'looser'],
+    ['bo-cli', 'DATABASE_URL', 1, 409, 'looser', /minVersion cannot move below its current floor/],
+    ['bo-cli', 'DB_REF', 1, 409, 'is_reference', /prune its source/],
     ['bo-cli', 'DATABASE_URL', 9, 404, 'unknown_version'],
     ['bo-cli', 'NOPE', 1, 404, 'unknown_key'],
     ['bo-cli', 'OLD', 1, 409, 'archived'],
   ];
-  for (const [label, key, minVersion, code, reason] of refused) {
+  for (const [label, key, minVersion, code, reason, pattern] of refused) {
     const [[got, said]] = await call(label, `market/prod/${key}`, { minVersion });
     assert.deepEqual([got, said.reason], [code, reason], `${label} ${key} ${minVersion}`);
+    if (pattern !== undefined) assert.match(said.message as string, pattern, `${label} ${key} ${minVersion}`);
   }
   // Personal config pruning works for its owner.
   assert.equal((await answered(app.request('/api/secrets/market/prod@me', as('ada-cli', { method: 'PATCH', body: JSON.stringify({ OWN: 'v2' }) }))))[0], 200);

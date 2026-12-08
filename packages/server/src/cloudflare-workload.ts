@@ -86,7 +86,9 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       if (typeof signature !== 'string') throw argument('verify takes the signature as a string, as its header carried it');
       const { purpose, version } = plain(options, 'verify') as { purpose?: unknown; version?: unknown };
       if (purpose !== undefined && typeof purpose !== 'string') throw argument('verify takes purpose as a string');
-      if (version !== undefined && typeof version !== 'number') throw argument('verify takes version as a positive integer');
+      if (version !== undefined && !(typeof version === 'number' && Number.isSafeInteger(version) && version >= 1 && version <= 2 ** 31 - 1)) {
+        throw argument('verify takes version as a positive integer');
+      }
       const asked = {
         verify: {
           credential: named(verifier, 'verify'),
