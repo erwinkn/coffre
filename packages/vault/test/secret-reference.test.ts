@@ -244,6 +244,53 @@ test('a workload refers only to a value it is handed back where it is held', asy
   assert.deepEqual(await by('pod', 'billing/prod/SIGNING'), { refused: 'use_only' });
   assert.ok('answer' in await by('pod', 'billing/prod/FLAG'), 'a plain value, which is no secret');
   assert.ok('answer' in await by('lister', 'billing/prod/STRIPE_KEY'), 'one its binding lists');
+  // A workload whose binding lists the sensitive source passes `useOnly` and then hits `reference_not_owner`.
+  const sensLister = binding(api, { profile: 'kubernetes', scope: JSON.stringify([...JSON.parse(scope) as object[], { projectId: billing.id, environmentId: there.id, role: 'developer', sensitive: true }]), policy: JSON.stringify({ reads: { [there.id]: { keys: [signing.id] } } }) });
+  await write(world, ...rows('bindings', sensLister), ...rows('credentials', session('sens-lister', sensLister)));
+  assert.deepEqual(await by('sens-lister', 'billing/prod/SIGNING'), { refused: 'reference_not_owner' });
+});
+
+test('non-Owner cannot bypass cross-project sensitive gate via overwrite/break + restore or unarchiving an archived reference', async () => {
+  // 1. Overwrite sensitive billing/prod/SIGNING with a non-sensitive secret, create cross-project ref, then try to restore v1 (sensitive).
+  assert.ok('answer' in await vault.change(writing('ada-cli', { SIGNING: { value: 'tmp', nature: 'secret' } }, { project: 'billing' })));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { EXFIL: 'billing/prod/SIGNING' })));
+  assert.deepEqual(await vault.change(writing('ada-cli', { SIGNING: { restore: 1 } }, { project: 'billing' })), { refused: 'reference_not_owner' });
+  // Refusal is logged as `secret.write` with `detail.refused === 'reference_not_owner'`.
+  const [denied] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE NOT kept ORDER BY id DESC LIMIT 1`);
+  const deniedEntry = entryOf(world.keys, denied!)!;
+  assert.deepEqual([deniedEntry.action, (deniedEntry.detail as { refused: string }).refused], ['secret.write', 'reference_not_owner']);
+
+  // Even if the cross-project reference is archived first, restoring v1 onto its source is still refused to a non-Owner.
+  assert.ok('answer' in await vault.change(writing('ada-cli', { EXFIL: { archived: true } })));
+  assert.deepEqual(await vault.change(writing('ada-cli', { SIGNING: { restore: 1 } }, { project: 'billing' })), { refused: 'reference_not_owner' });
+
+  // Restoring a non-sensitive version (v2) while the cross-project ref exists still succeeds for a non-Owner.
+  assert.ok('answer' in await vault.change(writing('ada-cli', { SIGNING: { restore: 2 } }, { project: 'billing' })));
+
+  // Owner of billing CAN restore v1 (sensitive) onto billing/prod/SIGNING.
+  assert.ok('answer' in await vault.change(writing('owen-cli', { SIGNING: { restore: 1 } }, { project: 'billing' })));
+  assert.equal((await held('SIGNING', there.id))?.nature, 'sensitive');
+
+  // Unarchiving the archived cross-project reference EXFIL now that SIGNING is sensitive again requires a billing Owner.
+  assert.deepEqual(await vault.change(writing('ada-cli', { EXFIL: { archived: false } })), { refused: 'reference_not_owner' });
+  assert.deepEqual(await vault.change(writing('ada-cli', { EXFIL: { ref: to('billing/prod/SIGNING'), archived: false } })), { refused: 'reference_not_owner' });
+  assert.ok('answer' in await vault.change(writing('owen-cli', { EXFIL: { archived: false } })));
+
+  // 2. Same bypass via pointing SIGNING at a same-project key, breaking the reference (nature -> null), then restoring v1.
+  const other = value(world, secret(there, 'SENS_B'), 'secret-b', { sensitive: true });
+  await write(world, ...rows('secrets', other));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { SENS_B: 'billing/prod/FLAG' }, { project: 'billing' })));
+  assert.ok('answer' in await vault.change(breaking('ada-cli', 'SENS_B', { project: 'billing' })));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { EXFIL_B: 'billing/prod/SENS_B' })));
+  assert.deepEqual(await vault.change(writing('ada-cli', { SENS_B: { restore: 1 } }, { project: 'billing' })), { refused: 'reference_not_owner' });
+  assert.ok('answer' in await vault.change(writing('owen-cli', { SENS_B: { restore: 1 } }, { project: 'billing' })));
+
+  // 3. Same-project reference to a key does NOT block a non-Owner from restoring a sensitive version.
+  const sameRef = secret(there, 'SAME_REF', { sourceId: other.id });
+  await write(world, ...rows('secrets', sameRef));
+  assert.ok('answer' in await vault.change(breaking('ada-cli', 'EXFIL_B')));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { SENS_B: { value: 'tmp2', nature: 'secret' } }, { project: 'billing' })));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { SENS_B: { restore: 1 } }, { project: 'billing' })));
 });
 
 test('a source whose row was edited behind the vault is not referred to', async () => {

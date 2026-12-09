@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
 import { KekUnavailableError } from '@coffre/core/kek';
+import { describe as describeAudit, plain as plainAudit, type AuditEntry } from '@coffre/ui/audit-sentences';
 import { credential, dismissed, emptyDatabase, environment, grant, principal, project, rewrite, role, rows, secret, tokenOf, user, value, write } from '@coffre/vault/testing';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
@@ -797,6 +798,21 @@ test('cross-project sensitive reference creation gate, same-project exemption, p
     assert.deepEqual([status, body.error, body.reason], [403, 'forbidden', 'reference_not_owner'], label);
     assert.match(body.message!, /a cross-project reference to a sensitive value takes an Owner of its source project/);
   }
+  // Audit sentence for `reference_not_owner` renders the human-readable wording.
+  const sentence = plainAudit(describeAudit([{
+    seq: 1, at: '2026-12-09T00:00:00.000Z', action: 'secret.write', actor: destOwner, project: 'billing', environment: 'prod',
+    key: null, version: null, decision: 'deny', reason: 'reference_not_owner', ip: null, metadata: { refused: 'reference_not_owner' },
+  } as unknown as AuditEntry]).parts);
+  assert.match(sentence, /only an Owner of the source project can reference a sensitive value across projects/);
+
+  // Non-Owner of market (destOwner, who owns billing) cannot bypass the gate by overwriting S as secret, creating a cross-project ref, and restoring v1 (sensitive).
+  assert.equal((await call('dest-owner-cli', 'PATCH', '/secrets/market/prod', { S: { value: 'tmp', sensitivity: 'secret' } }))[0], 200);
+  assert.equal((await call('dest-owner-cli', 'PATCH', '/secrets/billing/prod', { EXFIL_S: { ref: 'market/prod/S' } }))[0], 200);
+  const [restoreStatus, restoreBody] = await call('dest-owner-cli', 'POST', '/secrets/market/prod/S/restore', { version: 1 });
+  assert.deepEqual([restoreStatus, restoreBody.error, restoreBody.reason], [403, 'forbidden', 'reference_not_owner']);
+  // Clean up EXFIL_S and restore S back to v1 as market Owner so the rest of the test reads v1 ('s').
+  assert.equal((await call('src-owner-cli', 'DELETE', '/secrets/billing/prod/EXFIL_S/reference'))[0], 200);
+  assert.equal((await call('src-owner-cli', 'POST', '/secrets/market/prod/S/restore', { version: 1 }))[0], 200);
 
   // 2. Owner of source project (unscoped person session) succeeds in creating cross-project reference to `sensitive` secret.
   const [madeStatus, madeBody] = await call('src-owner-cli', 'PATCH', '/secrets/billing/prod', { CROSS_S: { ref: 'market/prod/S' } });

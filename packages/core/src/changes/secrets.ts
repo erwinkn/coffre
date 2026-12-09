@@ -65,7 +65,9 @@ export type Nature = 'secret' | 'sensitive' | 'plain';
  *   reads the key there (`secret.read`): the value serves again. And never
  *   looser than the newest copy of the same value, by its first date: a
  *   value marked sensitive comes back sensitive from a version before the
- *   mark, and one marked a secret from its plain version.
+ *   mark, and one marked a secret from its plain version. Restoring a
+ *   sensitive version onto a key read by a cross-project reference requires
+ *   an Owner of the key's project (`reference_not_owner`).
  * - `nature` alone (`coffre mark`): the key's value kept, made of that
  *   nature, as the key's next version, which the vault opens and seals
  *   again: nature and version are in what its encryption names. Its first

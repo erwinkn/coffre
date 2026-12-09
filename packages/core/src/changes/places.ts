@@ -79,8 +79,10 @@ export type EnvironmentCreate = { op: 'environment.create'; project: string; env
  * copied, and named in `copied`. A sensitive value reached through a
  * reference is never copied, whatever is asked: a copy would hold it under
  * this project, which another project's value is not. It stays a reference
- * to its source, which its forker must be able to make, or the fork is
- * refused, `no_access`. A workload copies or refers to no value it only
+ * to its source, which its forker must be able to make (including owning
+ * the source project when the reference crosses projects,
+ * `reference_not_owner`), or the fork is refused (`no_access` or
+ * `reference_not_owner`). A workload copies or refers to no value it only
  * uses where it is held (`use_only`).
  *
  * One change opens and seals again 2,000 values at most (`too_many_keys`),

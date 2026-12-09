@@ -314,6 +314,8 @@ function copied(
     // A sensitive value of another key's, reached through a reference, stays a reference to it: a copy would hold it where its project does not.
     const kept = held !== asked && nature === 'sensitive';
     if (kept && !refers) return { refused: 'no_access' };
+    // Across projects, making a new reference to a sensitive source takes an Owner of its source project, as `secret.write` does.
+    if (kept && where.projectId !== place.id && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
     const secret = drawn(seed, `secret ${key}`);
     const row = { id: secret, projectId: place.id, environmentId: made.id, key, createdAt: now, updatedAt: now, minVersion: null, archivedAt: null, folder: asked.folder, recipe: null, pairId: null, pairHalf: null };
     if ((copy.references || kept) && refers) {

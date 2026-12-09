@@ -22,7 +22,7 @@ const world = await openTestVault();
 const vault = openLocalVault(world.db, world, { wake: world.wake, now: world.now });
 after(() => world.close());
 
-const [ada, bo, cy, dee, eve] = [user('ada'), user('bo'), user('cy'), user('dee'), user('eve')];
+const [ada, bo, cy, dee, eve, fay] = [user('ada'), user('bo'), user('cy'), user('dee'), user('eve'), user('fay')];
 const api = 'token:api';
 let market: ReturnType<typeof project>;
 let ids: Record<string, string>;
@@ -34,10 +34,11 @@ let first: Record<string, number>;
  * no value), LINK (a reference to billing's SOURCE) and SIGNING (one to
  * billing's sensitive SIGN). staging inherits from prod, overrides
  * DATABASE_URL, adds S_KEY and dismissed ACCOUNT. guarded is protected.
- * Ada maintains market and billing; Bo maintains market alone; Cy views
+ * Ada maintains market and owns billing; Bo maintains market alone; Cy views
  * market; Dee stewards market's environments and views staging alone; Eve
  * curates market, reading and managing its environments and using nothing,
- * and maintains billing; the service api maintains market.
+ * and owns billing; Fay maintains both market and billing (not Owner of
+ * billing); the service api maintains market.
  */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
@@ -71,12 +72,13 @@ beforeEach(async () => {
   ids = Object.fromEntries([source, sign, ...keys].map((row) => [`${row.environmentId === staging.id ? 'staging/' : ''}${row.key}`, row.id]));
   await write(world, ...rows('projects', market, billing), ...rows('environments', prod, staging, guarded, adas, stale, orphan, there), ...rows('secrets', source, sign, ...keys),
     ...rows('dismissedKeys', dismissed(staging, 'ACCOUNT')),
-    ...rows('roles', role(false, 'maintainer', ['secret.read', 'secret.use', 'secret.write', 'environment.manage']), role(false, 'steward', ['environment.manage']), role(false, 'curator', ['secret.read', 'environment.manage']),
+    ...rows('roles', role(false, 'owner', ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'environment.manage', 'grant.manage', 'project.manage']), role(false, 'maintainer', ['secret.read', 'secret.use', 'secret.write', 'environment.manage']), role(false, 'steward', ['environment.manage']), role(false, 'curator', ['secret.read', 'environment.manage']),
       role(false, 'viewer', ['secret.read', 'secret.use']), role(true, 'member', [])),
-    ...rows('principals', principal(ada), principal(bo), principal(cy), principal(dee), principal(eve), principal(api)), ...rows('policy', instance()),
-    ...rows('grants', grant(ada, 'maintainer', { project: market }), grant(ada, 'maintainer', { project: billing }), grant(bo, 'maintainer', { project: market }), grant(cy, 'viewer', { project: market }),
-      grant(dee, 'steward', { project: market }), grant(dee, 'viewer', { environment: staging }), grant(eve, 'curator', { project: market }), grant(eve, 'maintainer', { project: billing }), grant(api, 'maintainer', { project: market })),
-    ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo), credential('cy-cli', cy), credential('dee-cli', dee), credential('eve-cli', eve)));
+    ...rows('principals', principal(ada), principal(bo), principal(cy), principal(dee), principal(eve), principal(fay), principal(api)), ...rows('policy', instance()),
+    ...rows('grants', grant(ada, 'maintainer', { project: market }), grant(ada, 'owner', { project: billing }), grant(bo, 'maintainer', { project: market }), grant(cy, 'viewer', { project: market }),
+      grant(dee, 'steward', { project: market }), grant(dee, 'viewer', { environment: staging }), grant(eve, 'curator', { project: market }), grant(eve, 'owner', { project: billing }),
+      grant(fay, 'maintainer', { project: market }), grant(fay, 'maintainer', { project: billing }), grant(api, 'maintainer', { project: market })),
+    ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo), credential('cy-cli', cy), credential('dee-cli', dee), credential('eve-cli', eve), credential('fay-cli', fay)));
   first = Object.fromEntries((await rowsOf<{ secret_id: string; first: Date }>(world.owner, sql`SELECT secret_id, first_written_at AS first FROM secret_versions`)).map((row) => [row.secret_id, new Date(row.first).getTime()]));
   world.woken.length = 0;
 });
@@ -179,6 +181,12 @@ test('a fork as references makes each key a reference to where its value is held
   // sensitive in the same project. SIGNING's source she reads and uses in billing.
   assert.deepEqual(answered(await vault.change(forking('eve-cli', 'eves', 'prod', true))).forked, { keys: 5, references: 4, copied: ['STRIPE_KEY'] });
   assert.deepEqual([(await heldIn('eves')).STRIPE_KEY, (await heldIn('eves')).SIGNING!.source], [{ versions: 1, current: 1, nature: 'sensitive', folder: null, source: null }, ids.SIGN]);
+
+  // Fay maintains both market and billing (reads and uses SIGN in billing, but does not own billing): cloning a cross-project sensitive reference is refused `reference_not_owner`, for both copy and references.
+  const beforeFay = await counts();
+  assert.deepEqual(await vault.change(forking('fay-cli', 'fays', 'prod', false)), { refused: 'reference_not_owner' });
+  assert.deepEqual(await vault.change(forking('fay-cli', 'fays', 'prod', true)), { refused: 'reference_not_owner' });
+  assert.deepEqual(await counts(), beforeFay);
 
   // Bo reads nothing in billing: SIGNING's sensitive value, reached through a reference, he can neither refer to nor copy, so he forks nothing.
   const before = await counts();
