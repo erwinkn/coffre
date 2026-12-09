@@ -17,13 +17,14 @@ const world = await openTestVault();
 const vault = openLocalVault(world.db, world, { wake: world.wake, now: world.now });
 after(() => world.close());
 
-const [ada, bo, cy, dee] = [user('ada'), user('bo'), user('cy'), user('dee')];
+const [ada, bo, cy, dee, owen, root] = [user('ada'), user('bo'), user('cy'), user('dee'), user('owen'), user('root')];
 const api = 'token:api';
 let market: ReturnType<typeof project>;
 let billing: ReturnType<typeof project>;
 let prod: ReturnType<typeof environment>;
+let staging: ReturnType<typeof environment>;
 let there: ReturnType<typeof environment>;
-let [stripe, signing, flag, url, link]: ReturnType<typeof secret>[] = [];
+let [stripe, signing, flag, url, localSensitive, link]: ReturnType<typeof secret>[] = [];
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   world.memory.reads.clear();
@@ -32,6 +33,7 @@ beforeEach(async () => {
   market = project('market');
   billing = project('billing');
   prod = environment(market, 'prod');
+  staging = environment(market, 'staging');
   const old = environment(market, 'old', { archivedAt: new Date(Date.UTC(2026, 10, 1)) });
   const adas = environment(market, 'adas', { parentId: prod.id, owner: ada });
   there = environment(billing, 'prod');
@@ -39,19 +41,27 @@ beforeEach(async () => {
   signing = value(world, secret(there, 'SIGNING'), 'whsec', { sensitive: true });
   flag = value(world, secret(there, 'FLAG'), 'on', { plain: true });
   url = value(world, secret(prod, 'DATABASE_URL'), 'postgres://old');
+  localSensitive = value(world, secret(staging, 'LOCAL_SENS'), 'local-s', { sensitive: true });
   link = secret(prod, 'LINK', { sourceId: stripe.id });
-  await write(world, ...rows('projects', market, billing), ...rows('environments', prod, old, adas, there),
-    ...rows('secrets', stripe, signing, flag, url, link,
+  await write(world, ...rows('projects', market, billing), ...rows('environments', prod, staging, old, adas, there),
+    ...rows('secrets', stripe, signing, flag, url, localSensitive, link,
       value(world, secret(there, 'RETIRED', { archivedAt: new Date(Date.UTC(2026, 10, 1)) }), 'old'),
       value(world, secret(old, 'KEPT'), 'kept'), value(world, secret(adas, 'MINE'), 'mine'),
       secret(prod, 'GONE', { archivedAt: new Date(Date.UTC(2026, 10, 1)) })),
     // A developer reads and writes; an operator uses too, which a sensitive source asks; a manager manages access, and reads nothing.
-    ...rows('roles', role(false, 'developer', ['secret.read', 'secret.write', 'secret.archive']), role(false, 'operator', ['secret.read', 'secret.use', 'secret.write', 'secret.archive']),
-      role(false, 'viewer', ['secret.read']), role(false, 'manager', ['grant.manage']), role(true, 'member', [])),
-    ...rows('principals', principal(ada), principal(bo), principal(cy), principal(dee), principal(api)), ...rows('policy', instance()),
+    ...rows('roles',
+      role(false, 'developer', ['secret.read', 'secret.write', 'secret.archive']),
+      role(false, 'operator', ['secret.read', 'secret.use', 'secret.write', 'secret.archive']),
+      role(false, 'owner', ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'environment.manage', 'grant.manage', 'project.manage']),
+      role(false, 'viewer', ['secret.read']),
+      role(false, 'manager', ['grant.manage']),
+      role(true, 'owner', ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'environment.manage', 'grant.manage', 'project.manage']),
+      role(true, 'member', [])),
+    ...rows('principals', principal(ada), principal(bo), principal(cy), principal(dee), principal(owen), principal(root, { role: 'owner' }), principal(api)), ...rows('policy', instance()),
     ...rows('grants', grant(ada, 'developer', { project: market }), grant(ada, 'operator', { project: billing }), grant(bo, 'viewer', { project: market }),
-      grant(cy, 'developer', { project: market }), grant(cy, 'developer', { project: billing }), grant(dee, 'manager', { project: billing }), grant(bo, 'viewer', { project: billing })),
-    ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo), credential('cy-cli', cy), credential('dee-cli', dee)));
+      grant(cy, 'developer', { project: market }), grant(cy, 'developer', { project: billing }), grant(dee, 'manager', { project: billing }), grant(bo, 'viewer', { project: billing }),
+      grant(owen, 'developer', { project: market }), grant(owen, 'owner', { project: billing })),
+    ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo), credential('cy-cli', cy), credential('dee-cli', dee), credential('owen-cli', owen), credential('root-cli', root)));
   world.woken.length = 0;
 });
 
@@ -93,7 +103,8 @@ test('a key made a reference reads its source\'s value, as it changes, and its e
 });
 
 test('a key with a value made a reference keeps it as history; re-pointed, the entry says what it read; the same source writes nothing', async () => {
-  assert.ok('answer' in await vault.change(writing('ada-cli', { DATABASE_URL: 'billing/prod/FLAG', LINK: 'billing/prod/SIGNING' })));
+  // Owen owns billing (the sensitive source's project) and writes in market.
+  assert.ok('answer' in await vault.change(writing('owen-cli', { DATABASE_URL: 'billing/prod/FLAG', LINK: 'billing/prod/SIGNING' })));
   assert.deepEqual(await held('DATABASE_URL'), { key: 'DATABASE_URL', source_id: flag.id, versions: 1, current_version: null, nature: null, archived: false });
   assert.deepEqual(await lines(), [{ key: 'DATABASE_URL', refers: flag.id }, { key: 'LINK', refers: signing.id, source: stripe.id }]);
   assert.deepEqual(await given('bo-cli', ['DATABASE_URL', 'LINK']), [[1, 'on'], 'sensitive']);
@@ -102,6 +113,7 @@ test('a key with a value made a reference keeps it as history; re-pointed, the e
   assert.deepEqual(await lines(), [{ key: 'DATABASE_URL', version: 2, nature: 'secret', source: flag.id }]);
   assert.deepEqual(await given('bo-cli', ['DATABASE_URL']), [[2, 'postgres://new']]);
 
+  // Pointing LINK at the same sensitive source it already reads writes nothing and needs no source Owner.
   const before = await rowsOf(world.owner, sql`SELECT * FROM secrets WHERE id = ${link.id}`);
   assert.ok('answer' in await vault.change(writing('ada-cli', { LINK: 'billing/prod/SIGNING' })));
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT * FROM secrets WHERE id = ${link.id}`), before, 'a key that reads that source already is left as it is');
@@ -122,6 +134,8 @@ test('a reference is made only to a live key its maker reads where it is held, n
   assert.deepEqual(await refused('ada-cli', { NEW: 'billing/prod/RETIRED' }), { refused: 'unknown_key' }, 'an archived key');
   // Reading the source is not enough for a sensitive one: its maker uses it there too.
   assert.deepEqual(await refused('cy-cli', { NEW: 'billing/prod/SIGNING' }), { refused: 'no_access' }, 'a sensitive source, read but not used');
+  // Across projects, a sensitive source also takes an Owner of its source project.
+  assert.deepEqual(await refused('ada-cli', { NEW: 'billing/prod/SIGNING' }), { refused: 'reference_not_owner' }, 'non-Owner of source project');
   assert.deepEqual(await refused('ada-cli', { DATABASE_URL: 'market/prod/DATABASE_URL' }), { refused: 'reference_to_itself' });
   assert.deepEqual(await refused('ada-cli', { NEW: 'market/prod/LINK' }), { refused: 'reference_to_reference' }, 'a reference reads a value, never another');
   assert.deepEqual(await refused('ada-cli', { GONE: 'billing/prod/STRIPE_KEY' }), { refused: 'archived' }, 'an archived key is brought back, not written over');
@@ -130,10 +144,56 @@ test('a reference is made only to a live key its maker reads where it is held, n
   assert.equal(await kept(), before);
   assert.equal(await held('NEW'), undefined);
 
-  // What may be: a secret read there, a plain value, a sensitive one used there, and an archived key brought back as a reference.
+  // What may be: a secret read there, a plain value, a cross-project sensitive one by an Owner of its source project, and an archived key brought back as a reference.
   assert.ok('answer' in await refused('cy-cli', { A: 'billing/prod/STRIPE_KEY', B: 'billing/prod/FLAG' }));
-  assert.ok('answer' in await refused('ada-cli', { C: 'billing/prod/SIGNING', GONE: { ref: to('billing/prod/FLAG'), archived: false } }));
+  assert.ok('answer' in await refused('owen-cli', { C: 'billing/prod/SIGNING', GONE: { ref: to('billing/prod/FLAG'), archived: false } }));
   assert.deepEqual(await held('GONE'), { key: 'GONE', source_id: flag.id, versions: 0, current_version: null, nature: null, archived: false });
+});
+
+test('cross-project sensitive reference takes an Owner of the source project on an unscoped person session; same-project sensitive does not', async () => {
+  // Dest Owner who is only an operator on source, a non-Owner operator on market for same-project, a scoped personal token of source's Owner, an env-scoped instance Owner, and a service account.
+  const [destOwner, sameOp, envOwner] = [user('dest-owner'), user('same-op'), user('env-owner')];
+  const svc = 'token:svc';
+  const opPerms = { normal: ['secret.read', 'secret.use', 'secret.write', 'secret.archive'], protected: ['secret.read', 'secret.use', 'secret.write', 'secret.archive'] };
+  const owenScope = JSON.stringify([
+    { projectId: market.id, environmentId: null, role: 'operator', permissions: opPerms },
+    { projectId: billing.id, environmentId: null, role: 'operator', permissions: opPerms },
+  ]);
+  const svcScope = JSON.stringify([
+    { projectId: market.id, environmentId: null, role: 'developer', permissions: opPerms },
+    { projectId: billing.id, environmentId: null, role: 'owner', permissions: opPerms, sensitive: true },
+  ]);
+  await write(world,
+    ...rows('principals', principal(destOwner), principal(sameOp), principal(envOwner, { role: 'owner', scope: JSON.stringify({ projects: 'all', environments: { only: ['prod'] } }) }), principal(svc)),
+    ...rows('grants',
+      grant(destOwner, 'owner', { project: market }), grant(destOwner, 'operator', { project: billing }),
+      grant(sameOp, 'operator', { project: market }),
+      grant(svc, 'developer', { project: market }), grant(svc, 'owner', { project: billing })),
+    ...rows('credentials',
+      credential('dest-owner-cli', destOwner),
+      credential('same-op-cli', sameOp),
+      credential('env-owner-cli', envOwner),
+      credential('owen-pat', owen, { kind: 'personal', scope: owenScope }),
+      credential('svc-token', svc, { kind: 'service', scope: svcScope })));
+
+  // Non-Owners of source (including dest Owner, env-scoped instance Owner, scoped PAT of source Owner, and service account with owner grant on source) are refused.
+  for (const label of ['ada-cli', 'dest-owner-cli', 'env-owner-cli', 'owen-pat', 'svc-token']) {
+    assert.deepEqual(await vault.change(writing(label, { CROSS_SENS: 'billing/prod/SIGNING' })), { refused: 'reference_not_owner' }, label);
+  }
+  assert.equal(await held('CROSS_SENS'), undefined);
+
+  // Same-project reference to a sensitive secret succeeds for a non-Owner with read + use + write (sameOp has operator on market).
+  assert.ok('answer' in await vault.change(writing('same-op-cli', { SAME_SENS: 'market/staging/LOCAL_SENS' })));
+  assert.equal((await held('SAME_SENS'))?.source_id, localSensitive.id);
+
+  // Unscoped person sessions of source project Owner (grant) and instance Owner both succeed in creating and repointing cross-project sensitive refs.
+  assert.ok('answer' in await vault.change(writing('owen-cli', { CROSS_SENS: 'billing/prod/SIGNING' })));
+  assert.equal((await held('CROSS_SENS'))?.source_id, signing.id);
+  const signing2 = value(world, secret(there, 'SIGNING_2'), 'whsec2', { sensitive: true });
+  await write(world, ...rows('secrets', signing2));
+  assert.deepEqual(await vault.change(writing('dest-owner-cli', { CROSS_SENS: 'billing/prod/SIGNING_2' })), { refused: 'reference_not_owner' }, 'repointing also needs source Owner');
+  assert.ok('answer' in await vault.change(writing('root-cli', { CROSS_SENS: 'billing/prod/SIGNING_2' })));
+  assert.equal((await held('CROSS_SENS'))?.source_id, signing2.id);
 });
 
 test('an archived key brought back in the same write is a source, in either order, and one left archived is none', async () => {

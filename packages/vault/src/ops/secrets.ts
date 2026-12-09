@@ -194,7 +194,11 @@ function valid(item: KeyWrite): boolean {
  *
  * A key made a reference (0.14's `referenceTargets`) takes `secret.write`
  * here, and `secret.read` where its source is, `secret.use` too for a
- * sensitive one: its maker hands the value to whoever reads here. The source is a key of a live project and
+ * sensitive one: its maker hands the value to whoever reads here. Across
+ * projects, making or repointing a reference to a sensitive source also
+ * takes an Owner of its source project (`owns`, `reference_not_owner`),
+ * since reads through the reference are then weighed against the
+ * reference's own project. The source is a key of a live project and
  * environment, no personal config's, as is the key made one; it is no
  * reference, and nor is the key made one read by one: one hop. Each is
  * decided on what the write leaves, its other keys included. A reference
@@ -622,9 +626,11 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         if (reading.has(holder)) return { refused: 'referenced' };
         // Its maker hands the source's value to whoever reads here: they read it there, and use it there too if it is
         // sensitive, which nobody reads. A workload refers only to a value it is handed back where it is held: it would
-        // otherwise move one it only uses to a place whose keys it reads.
+        // otherwise move one it only uses to a place whose keys it reads. Across projects, pointing at a sensitive
+        // source takes an Owner of its source project, since readers are weighed against the reference's own project.
         if (source.nature === 'sensitive' && !caller.may('secret.use', where)) return { refused: 'no_access' };
         if (source.nature !== 'plain' && useOnly(caller.holds, { projectId: source.projectId, environmentId: source.environmentId, secretId: source.id })) return { refused: 'use_only' };
+        if (source.nature === 'sensitive' && where.projectId !== place.id && referring.has(key) && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
         // Its source's pages find the entry of a reference made too.
         if (referring.has(key)) for (const object of [`project:${where.projectId}`, `environment:${where.id}`, `secret:${source.id}`]) also.add(object);
       }

@@ -700,6 +700,8 @@ const REASONS: Record<string, string> = {
   looser: 'making it visible takes a new value',
   // A sensitive value made a secret in place by anyone but an Owner of its project.
   not_owner: 'only an Owner of the project does it in place',
+  // A cross-project reference to a sensitive value made by anyone but an Owner of its source project.
+  reference_not_owner: 'only an Owner of the source project can reference a sensitive value across projects',
   inherited: 'it is inherited',
   expired: 'grant expired',
   removed: 'removed from coffre',

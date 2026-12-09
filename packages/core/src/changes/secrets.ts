@@ -85,9 +85,14 @@ export type Nature = 'secret' | 'sensitive' | 'plain';
  *   own value, if any, is history. The source is a key of a live project and
  *   environment, no personal config's, that the writer reads there (and
  *   uses, a sensitive one), and that is no reference itself; nor is a key
- *   other references read made one: one hop only. A workload refers only to
- *   a value it is handed back where it is held, a plain one or one its
- *   binding lists.
+ *   other references read made one: one hop only. Across projects, creating
+ *   or repointing a reference to a sensitive source also takes an Owner of
+ *   its source project, as a person on no credential's scope
+ *   (`reference_not_owner` to anyone else); at read time the reference is
+ *   then checked against its own project's permissions while remaining
+ *   sensitive (never revealed to people). A workload refers only to a value
+ *   it is handed back where it is held, a plain one or one its binding
+ *   lists.
  * - `archived`: true archives the key, false brings it back. A key is
  *   archived with no value written.
  * - `folder`: the folder it is listed in, null for none.

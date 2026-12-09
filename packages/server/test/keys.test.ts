@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
 import { KekUnavailableError } from '@coffre/core/kek';
-import { credential, dismissed, emptyDatabase, environment, grant, principal, project, rewrite, role, rows, secret, user, value, write } from '@coffre/vault/testing';
+import { credential, dismissed, emptyDatabase, environment, grant, principal, project, rewrite, role, rows, secret, tokenOf, user, value, write } from '@coffre/vault/testing';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
@@ -709,16 +709,21 @@ test("a token that reads only dev lists the keys its project's other environment
   assert.equal((await reveal('gate-token', 'market/prod'))[0], 403);
 });
 
-test("not_owner_issued is decided where the value is held: through a reference in its project, a reference from another, and a fork's inherited value", async () => {
-  // staging's RS and billing/prod's LEAK refer to prod's sensitive S; dev inherits S, its own reset. ci maintains billing too.
+test("not_owner_issued is decided by the key's own project: through a same-project reference, a cross-project reference, and a fork's inherited value", async () => {
+  // staging's RS and billing/prod's SHARED refer to market/prod's sensitive S; dev inherits S, its own reset.
+  // A service `billing-svc` has grants on billing alone (zero grant on market).
   const [staging, billed] = [{ id: ids.staging!, projectId: ids.market! }, { id: ids.billed!, projectId: ids.billing! }];
-  const scope = (...owned: string[]) => JSON.stringify(owned.map((projectId) => ({ projectId, environmentId: null, role: 'maintainer', sensitive: true })));
+  const billingSvc = 'token:billing-svc';
+  const scope = (projectId: string, sensitive?: boolean) => JSON.stringify([{ projectId, environmentId: null, role: 'maintainer', ...(sensitive === undefined ? {} : { sensitive }) }]);
   await write(
     world,
-    ...rows('secrets', secret(staging, 'RS', { sourceId: ids.s! }), secret(billed, 'LEAK', { sourceId: ids.s! }), value(world, secret(billed, 'OWNED'), 'owned', { sensitive: true })),
-    ...rows('grants', grant(ci, 'maintainer', { project: { id: ids.billing! } })),
-    // One an Owner of billing issued, and one an Owner of both did.
-    ...rows('credentials', credential('billing-token', ci, { scope: scope(ids.billing!) }), credential('both-token', ci, { scope: scope(ids.billing!, ids.market!) })),
+    ...rows('principals', principal(billingSvc)),
+    ...rows('secrets', secret(staging, 'RS', { sourceId: ids.s! }), secret(billed, 'SHARED', { sourceId: ids.s! }), value(world, secret(billed, 'OWNED'), 'owned', { sensitive: true })),
+    ...rows('grants', grant(billingSvc, 'maintainer', { project: { id: ids.billing! } })),
+    // One an Owner of billing issued (zero grant on market), and one a non-Owner of billing issued.
+    ...rows('credentials',
+      credential('billing-owner-token', billingSvc, { scope: scope(ids.billing!, true) }),
+      credential('billing-dev-token', billingSvc, { scope: scope(ids.billing!) })),
   );
   const got = async (label: string, path: string) => {
     const [status, body] = await reveal(label, path);
@@ -729,13 +734,113 @@ test("not_owner_issued is decided where the value is held: through a reference i
   assert.deepEqual(await got('cj-token', 'market/staging/RS'), NOT_OWNER_ISSUED);
   assert.deepEqual(await got('cj-token', 'market/dev/S'), NOT_OWNER_ISSUED);
   assert.deepEqual([await got('ci-token', 'market/staging/RS'), await got('ci-token', 'market/dev/S')], [{ RS: 's' }, { S: 's' }]);
-  // From billing: an Owner of billing's say lends billing's own sensitive value, not market's, which LEAK holds.
-  assert.deepEqual(await got('billing-token', 'billing/prod/OWNED'), { OWNED: 'owned' });
-  assert.deepEqual(await got('billing-token', 'billing/prod/LEAK'), NOT_OWNER_ISSUED);
-  const [status, body] = await reveal('billing-token', 'billing/prod');
+  // In billing: Owner-of-billing-issued token scoped only to billing (zero grant on market) reads both OWNED and SHARED.
+  assert.deepEqual(await got('billing-owner-token', 'billing/prod/OWNED'), { OWNED: 'owned' });
+  assert.deepEqual(await got('billing-owner-token', 'billing/prod/SHARED'), { SHARED: 's' });
+  assert.deepEqual(await got('billing-owner-token', 'billing/prod'), { LINK: 'a', OWNED: 'owned', SHARED: 's' });
+  // Non-Owner-of-billing-issued token is refused `not_owner_issued` for billing's sensitive keys including SHARED.
+  assert.deepEqual(await got('billing-dev-token', 'billing/prod/SHARED'), NOT_OWNER_ISSUED);
+  const [status, body] = await reveal('billing-dev-token', 'billing/prod');
   assert.deepEqual([status, body.reason], [403, 'not_owner_issued']);
-  assert.match(body.message!, /^billing\/prod\/LEAK: /);
-  assert.deepEqual(await got('both-token', 'billing/prod/LEAK'), { LEAK: 's' });
+  // Human (even instance Owner Cy) still gets `sensitive` on single-key reveal and leaves SHARED out of environment reveal.
+  assert.deepEqual(await got('cy-cli', 'billing/prod/SHARED'), [403, 'forbidden', 'sensitive']);
+  const [cyStatus, cyEnv] = await reveal('cy-cli', 'billing/prod');
+  assert.deepEqual([cyStatus, cyEnv.values, cyEnv.sensitive], [200, { LINK: 'a' }, ['OWNED', 'SHARED']]);
+});
+
+test('cross-project sensitive reference creation gate, same-project exemption, proxy use, and later marking sensitive', async () => {
+  const [srcOwner, destOwner, devBoth, bothOwner] = [user('src-owner'), user('dest-owner'), user('dev-both'), user('both-owner')];
+  const [svc, destSvc] = ['token:ref-svc', 'token:dest-svc'];
+  const full = ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'environment.manage', 'project.manage', 'grant.manage', 'audit.read'];
+  const op = ['secret.read', 'secret.use', 'secret.write'];
+  const opCols = { normal: op, protected: op };
+  const svcScope = JSON.stringify([
+    { projectId: ids.market!, environmentId: null, role: 'owner', permissions: opCols, sensitive: true },
+    { projectId: ids.billing!, environmentId: null, role: 'owner', permissions: opCols, sensitive: true },
+  ]);
+  const patScope = JSON.stringify([
+    { projectId: ids.market!, environmentId: null, role: 'operator', permissions: opCols },
+    { projectId: ids.billing!, environmentId: null, role: 'operator', permissions: opCols },
+  ]);
+  const destScope = (sensitive?: boolean) => JSON.stringify([{ projectId: ids.billing!, environmentId: null, role: 'operator', permissions: opCols, ...(sensitive === undefined ? {} : { sensitive }) }]);
+  await write(
+    world,
+    ...rows('roles', role(false, 'owner', full, full), role(false, 'operator', op, op)),
+    ...rows('principals', principal(srcOwner), principal(destOwner), principal(devBoth), principal(bothOwner), principal(svc), principal(destSvc)),
+    ...rows('grants',
+      // srcOwner owns source (market) and writes dest (billing).
+      grant(srcOwner, 'owner', { project: { id: ids.market! } }), grant(srcOwner, 'operator', { project: { id: ids.billing! } }),
+      // destOwner is only operator on source (market) but owns dest (billing).
+      grant(destOwner, 'operator', { project: { id: ids.market! } }), grant(destOwner, 'owner', { project: { id: ids.billing! } }),
+      // devBoth is operator on both projects (Owner of neither).
+      grant(devBoth, 'operator', { project: { id: ids.market! } }), grant(devBoth, 'operator', { project: { id: ids.billing! } }),
+      // bothOwner owns both projects.
+      grant(bothOwner, 'owner', { project: { id: ids.market! } }), grant(bothOwner, 'owner', { project: { id: ids.billing! } }),
+      // svc has owner grants on both projects, but is a service account.
+      grant(svc, 'owner', { project: { id: ids.market! } }), grant(svc, 'owner', { project: { id: ids.billing! } }),
+      // destSvc only has grants on billing (zero grant on market).
+      grant(destSvc, 'operator', { project: { id: ids.billing! } })),
+    ...rows('credentials',
+      credential('src-owner-cli', srcOwner),
+      credential('dest-owner-cli', destOwner),
+      credential('dev-both-cli', devBoth),
+      credential('both-owner-cli', bothOwner),
+      credential('src-owner-pat', srcOwner, { kind: 'personal', scope: patScope }),
+      credential('ref-svc-token', svc, { kind: 'service', scope: svcScope }),
+      credential('dest-owner-svc', destSvc, { kind: 'service', scope: destScope(true) }),
+      credential('dest-dev-svc', destSvc, { kind: 'service', scope: destScope() })),
+  );
+
+  // 1. Non-Owner of source project (dest Owner, operator, service account, scoped personal token of source Owner) gets HTTP 403 `forbidden` (`reference_not_owner`).
+  for (const label of ['dest-owner-cli', 'dev-both-cli', 'ref-svc-token', 'src-owner-pat']) {
+    const [status, body] = await call(label, 'PATCH', '/secrets/billing/prod', { CROSS_S: { ref: 'market/prod/S' } });
+    assert.deepEqual([status, body.error, body.reason], [403, 'forbidden', 'reference_not_owner'], label);
+    assert.match(body.message!, /a cross-project reference to a sensitive value takes an Owner of its source project/);
+  }
+
+  // 2. Owner of source project (unscoped person session) succeeds in creating cross-project reference to `sensitive` secret.
+  const [madeStatus, madeBody] = await call('src-owner-cli', 'PATCH', '/secrets/billing/prod', { CROSS_S: { ref: 'market/prod/S' } });
+  assert.equal(madeStatus, 200, JSON.stringify(madeBody));
+
+  // 3. Same-project reference to a `sensitive` secret still succeeds for a non-Owner with secret.read + secret.use + secret.write.
+  const [sameStatus, sameBody] = await call('dev-both-cli', 'PATCH', '/secrets/market/staging', { SAME_S: { ref: 'market/prod/S' } });
+  assert.equal(sameStatus, 200, JSON.stringify(sameBody));
+
+  // 4 & 5. Service account with Owner-of-dest-issued token (zero grant on source) reads CROSS_S; non-Owner-of-dest-issued token gets `not_owner_issued`.
+  assert.deepEqual((await reveal('dest-owner-svc', 'billing/prod/CROSS_S'))[1].values, { CROSS_S: 's' });
+  assert.deepEqual(refused(await reveal('dest-dev-svc', 'billing/prod/CROSS_S')), [403, 'forbidden', 'not_owner_issued']);
+
+  // 6. Human (even Owner of both projects) still gets `sensitive` on reveal, while vault proxy `use` works.
+  assert.deepEqual(refused(await reveal('both-owner-cli', 'billing/prod/CROSS_S')), [403, 'forbidden', 'sensitive']);
+  const used = await app.vault.use({
+    token: tokenOf('both-owner-cli').toString('hex'),
+    proof: null,
+    request: 'req-proxy',
+    ip: null,
+    project: 'billing',
+    environment: 'prod',
+    mine: false,
+    keys: ['CROSS_S'],
+    purpose: 'use',
+    upstream: { credential: 'stripe' },
+  });
+  assert.ok(!('refused' in used), JSON.stringify(used));
+  assert.deepEqual(used.values.map((v) => ('refused' in v ? v.refused : [v.key, v.value, v.nature])), [['CROSS_S', 's', 'sensitive']]);
+
+  // 7. Cross-project reference to a regular `secret` created by a non-Owner works; if the source is later marked `sensitive`,
+  //    destination humans and non-Owner-of-dest service tokens are refused while Owner-of-dest service accounts keep reading.
+  const [regStatus, regBody] = await call('dev-both-cli', 'PATCH', '/secrets/billing/prod', { LATER_SENS: { ref: 'market/prod/A' } });
+  assert.equal(regStatus, 200, JSON.stringify(regBody));
+  assert.deepEqual((await reveal('both-owner-cli', 'billing/prod/LATER_SENS'))[1].values, { LATER_SENS: 'a' });
+  assert.deepEqual((await reveal('dest-dev-svc', 'billing/prod/LATER_SENS'))[1].values, { LATER_SENS: 'a' });
+  assert.deepEqual((await reveal('dest-owner-svc', 'billing/prod/LATER_SENS'))[1].values, { LATER_SENS: 'a' });
+
+  const [markStatus, markBody] = await call('dev-both-cli', 'PATCH', '/secrets/market/prod', { A: { sensitivity: 'sensitive' } });
+  assert.equal(markStatus, 200, JSON.stringify(markBody));
+  for (const kept of [world.memory.reads]) kept.clear();
+  assert.deepEqual(refused(await reveal('both-owner-cli', 'billing/prod/LATER_SENS')), [403, 'forbidden', 'sensitive']);
+  assert.deepEqual(refused(await reveal('dest-dev-svc', 'billing/prod/LATER_SENS')), [403, 'forbidden', 'not_owner_issued']);
+  assert.deepEqual((await reveal('dest-owner-svc', 'billing/prod/LATER_SENS'))[1].values, { LATER_SENS: 'a' });
 });
 
 test("a reader of a fork alone, whose parent holds only a sensitive key, is refused the fork whole, parent_unreadable, where 0.14.7 left that key out by name", async () => {
