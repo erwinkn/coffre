@@ -291,6 +291,19 @@ test('non-Owner cannot bypass cross-project sensitive gate via overwrite/break +
   assert.ok('answer' in await vault.change(breaking('ada-cli', 'EXFIL_B')));
   assert.ok('answer' in await vault.change(writing('ada-cli', { SENS_B: { value: 'tmp2', nature: 'secret' } }, { project: 'billing' })));
   assert.ok('answer' in await vault.change(writing('ada-cli', { SENS_B: { restore: 1 } }, { project: 'billing' })));
+
+  // 4. Fork reset `{ ref }` (without `archived: false`) cannot reactivate a dormant cross-project reference once its source becomes sensitive.
+  const fork = environment(market, 'fork', { parentId: prod.id });
+  const baseKey = value(world, secret(prod, 'FORK_EXFIL'), 'base');
+  const reg = value(world, secret(there, 'LATER_SENS'), 'plainish');
+  await write(world, ...rows('environments', fork), ...rows('secrets', baseKey, reg));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { FORK_EXFIL: 'billing/prod/LATER_SENS' }, { environment: 'fork' })));
+  assert.ok('answer' in await vault.change(writing('ada-cli', { FORK_EXFIL: { inherit: true } }, { environment: 'fork' })));
+  assert.ok('answer' in await vault.change(writing('owen-cli', { LATER_SENS: { nature: 'sensitive' } }, { project: 'billing' })));
+  assert.deepEqual(await vault.change(writing('ada-cli', { FORK_EXFIL: 'billing/prod/LATER_SENS' }, { environment: 'fork' })), { refused: 'reference_not_owner' });
+  assert.deepEqual(await vault.change(writing('ada-cli', { FORK_EXFIL: { inherit: false } }, { environment: 'fork' })), { refused: 'reference_not_owner' });
+  assert.ok('answer' in await vault.change(writing('owen-cli', { FORK_EXFIL: 'billing/prod/LATER_SENS' }, { environment: 'fork' })));
+  assert.equal((await held('FORK_EXFIL', fork.id))?.archived, false);
 });
 
 test('a source whose row was edited behind the vault is not referred to', async () => {

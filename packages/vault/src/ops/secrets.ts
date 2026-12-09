@@ -461,6 +461,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       const answered: [string, { version: number; nature: Nature }][] = [];
       const outcomes: [string, KeyOutcome][] = [];
       const referring = new Set<string>();
+      const reactivated = new Set<string>();
       const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
       const current = new Map(seen.marked.map((row) => [`${row.secretId} ${row.version}`, row]));
       let loosened = false;
@@ -584,11 +585,15 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
           referring.add(key);
         }
         if ((secret.archivedAt === null) !== (kept.archivedAt === null)) line.archived = secret.archivedAt !== null;
-        // Bringing back an archived cross-project reference whose source is now sensitive takes an Owner of its source project.
-        if (was !== null && was.archivedAt !== null && secret.archivedAt === null && secret.sourceId !== null && !referring.has(key)) {
-          const src = sources.get(secret.sourceId);
-          if (src === undefined && unsealed.source > 0) return { refused: 'unreadable' };
-          if (src !== undefined && src.projectId !== place.id && src.nature === 'sensitive' && !owns(caller, src.projectId)) return { refused: 'reference_not_owner' };
+        if (was !== null && was.archivedAt !== null && secret.archivedAt === null) {
+          reactivated.add(key);
+          // Bringing back an archived cross-project reference without `ref` (which is checked in the `refs` loop below)
+          // whose source is now sensitive takes an Owner of its source project.
+          if (ref === undefined && secret.sourceId !== null) {
+            const src = sources.get(secret.sourceId);
+            if (src === undefined && unsealed.source > 0) return { refused: 'unreadable' };
+            if (src !== undefined && src.projectId !== place.id && src.nature === 'sensitive' && !owns(caller, src.projectId)) return { refused: 'reference_not_owner' };
+          }
         }
         // `reset`: archived to read what a parent passes down, or brought back from that.
         if (inherit !== undefined && line.archived !== undefined) line.reset = inherit;
@@ -653,9 +658,9 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         // source takes an Owner of its source project, since readers are weighed against the reference's own project.
         if (source.nature === 'sensitive' && !caller.may('secret.use', where)) return { refused: 'no_access' };
         if (source.nature !== 'plain' && useOnly(caller.holds, { projectId: source.projectId, environmentId: source.environmentId, secretId: source.id })) return { refused: 'use_only' };
-        if (source.nature === 'sensitive' && where.projectId !== place.id && referring.has(key) && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
-        // Its source's pages find the entry of a reference made too.
-        if (referring.has(key)) for (const object of [`project:${where.projectId}`, `environment:${where.id}`, `secret:${source.id}`]) also.add(object);
+        if (source.nature === 'sensitive' && where.projectId !== place.id && (referring.has(key) || reactivated.has(key)) && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
+        // Its source's pages find the entry of a reference made or brought back too.
+        if (referring.has(key) || reactivated.has(key)) for (const object of [`project:${where.projectId}`, `environment:${where.id}`, `secret:${source.id}`]) also.add(object);
       }
       return {
         // The config first, which its keys are made in.

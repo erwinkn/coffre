@@ -618,3 +618,37 @@ test('a folder renamed as a project is filed into it or out of it, or its manage
   assert.deepEqual(await vault.change(refile('cy-cli', 'Other', 'Ours') as never), { refused: 'no_access' });
   assert.deepEqual(await folders(), ['Other', 'Ours']);
 });
+
+test('restoring an archived environment or project with a dormant cross-project reference to a now-sensitive secret takes an Owner of its source project', async () => {
+  // market/prod holds SENS (sensitive); billing/dormant (archived) holds EXT -> market/prod/SENS.
+  // Ada maintains billing (not Owner of market); Cy owns market (and gets project.manage/environment.manage on billing); Dee owns the instance.
+  const sens = value(world, secret(prod, 'SENS'), 'top-secret', { sensitive: true });
+  const dormant = environment(billing, 'dormant', { archivedAt: ARCHIVED });
+  const ext = secret(dormant, 'EXT', { sourceId: sens.id });
+  const billMgr = user('bill-mgr');
+  await write(
+    world,
+    ...rows('principals', principal(billMgr)),
+    ...rows('environments', dormant),
+    ...rows('secrets', sens, ext),
+    ...rows('grants', grant(billMgr, 'owner', { project: billing }), grant(cy, 'owner', { project: billing })),
+    ...rows('credentials', credential('bill-mgr-cli', billMgr)),
+  );
+  // Environment restore: billing Owner who does not own market is refused `reference_not_owner`; Cy (Owner of market) succeeds.
+  assert.deepEqual(await edit('ada-cli', 'environment.restore', 'billing/dormant'), { refused: 'reference_not_owner' });
+  assert.deepEqual(await edit('bill-mgr-cli', 'environment.restore', 'billing/dormant'), { refused: 'reference_not_owner' });
+  await answered(edit('cy-cli', 'environment.restore', 'billing/dormant'));
+  assert.equal((await environmentRow(dormant.id))!.archived, false);
+
+  // Project restore: archive billing (now dormant is live with EXT -> market/prod/SENS).
+  await answered(edit('bill-mgr-cli', 'project.archive', 'billing'));
+  assert.deepEqual(await edit('bill-mgr-cli', 'project.restore', 'billing'), { refused: 'reference_not_owner' });
+  await answered(edit('cy-cli', 'project.restore', 'billing'));
+  assert.equal((await projectRow(billing.id))!.archived, false);
+
+  // Same-project sensitive reference in an archived environment does NOT need an Owner.
+  const localDormant = environment(market, 'local-dormant', { archivedAt: ARCHIVED });
+  await write(world, ...rows('environments', localDormant), ...rows('secrets', secret(localDormant, 'LOCAL_EXT', { sourceId: sens.id })));
+  await answered(edit('ada-cli', 'environment.restore', 'market/local-dormant'));
+  assert.equal((await environmentRow(localDormant.id))!.archived, false);
+});
