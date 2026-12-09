@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Make multi-version unversioned HMAC `verify` opt-in (`multiVersion: true`) and skip malformed historical versions in `verify` and `jwks`.**
+  - Unversioned HMAC `verify` on `POST /compute` now checks `current_version` alone by default so rotating a leaked secret immediately invalidates older versions and opens only one version. Explicit `version` continues to check that exact live version.
+  - Added opt-in `multiVersion?: boolean` to `hmac()` (in code and stored proxy definitions) to verify unversioned requests across all valid non-pruned live versions in constant time in one vault `use` call.
+  - Multi-version `verify` and `privateKey` `jwks` now skip malformed non-current historical versions (`409` / `SigningKeyError`) instead of aborting the request, while still failing with `409 Conflict` when `current_version` itself (or an explicitly requested `version`) is malformed. No database migrations.
+
 ## 0.16.14 (2026-12-09)
 
 - **Cross-project references to `sensitive` secrets now check ownership at creation time and use the reference's project permissions at read time.** Creating, repointing, unarchiving, or copy-forking a cross-project reference whose target is `sensitive` — or restoring a historical `sensitive` version onto a key with a cross-project reference — now requires an Owner of the source project (on an unscoped person session); anyone else is refused with `403 forbidden` (`reference_not_owner`). Same-project references to `sensitive` secrets remain unchanged (`secret.read` + `secret.use` on source, `secret.write` on destination). At read time, a service account's `readsSensitive` check and `withheld` preview are evaluated against the reference's own project rather than its source project, while the reference stays `sensitive` so humans still cannot reveal it (proxy `use` still works). No database migrations.

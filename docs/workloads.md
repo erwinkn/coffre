@@ -809,9 +809,14 @@ closed with `400` on Ed25519, RSA, or HMAC). `decrypt` accepts an optional
 `version` to read non-pruned historical versions and reports `stale` when
 `version` differs from `current_version`, failing closed (`{ plaintext: null }`)
 on pruned or unknown versions. `verify` checks the named version when `version`
-is provided, or checks every non-pruned live version in constant time in a single
-vault call when `version` is omitted (preferring the newest match and reporting
-`version` and `stale`). `rewrap` decrypts an older live version and re-encrypts
+is provided, or `current_version` alone by default when `version` is omitted
+(so rotating a leaked secret invalidates old versions immediately and opens one
+version); with opt-in `multiVersion: true` on `hmac()`, unversioned `verify`
+checks every valid non-pruned live version in constant time in a single vault
+call (skipping malformed non-current historical versions, preferring the newest
+match, and reporting `version` and `stale`). `jwks` similarly skips malformed
+non-current historical versions while failing with `409` if `current_version`
+itself is malformed. `rewrap` decrypts an older live version and re-encrypts
 under `current_version` with a fresh random 96-bit IV in memory in one vault
 call without ever returning plaintext, failing closed with `{ ciphertext: null }`
 on pruned, unknown, or tampered inputs. `encrypt`, `decrypt`, and `rewrap` also

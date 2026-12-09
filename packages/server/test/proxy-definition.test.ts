@@ -60,3 +60,14 @@ test('malformed deployment rules and misplaced definition fields fail at startup
   const tunnel = { ...postgres('DATABASE_URL'), name: 'b' };
   assert.throws(() => credentialProxy({ credentials: {}, tunnels: { a: tunnel } }), /tunnels\.a specifies its name/);
 });
+
+test('hmac stored definitions accept boolean multiVersion and reject non-boolean values', () => {
+  const signer = parse({ name: 'tok', kind: 'signer', signer: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: true } });
+  const verifier = parse({ name: 'hook', kind: 'verifier', verifier: { kind: 'hmac', key: 'K', encoding: 'base64', keyEncoding: 'base64', multiVersion: false } });
+  const maps = proxyOf([signer, verifier]);
+  const tok = maps.signers.get('tok');
+  assert.equal(tok?.kind === 'hmac' && tok.multiVersion, true);
+  assert.equal(maps.verifiers.get('hook')?.multiVersion, false);
+  assert.throws(() => parse({ name: 'bad', kind: 'verifier', verifier: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: 'yes' } }), /verifier\.multiVersion/);
+  assert.throws(() => parse({ name: 'bad', kind: 'signer', signer: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: 1 } }), /signer\.multiVersion/);
+});

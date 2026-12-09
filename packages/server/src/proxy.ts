@@ -364,7 +364,7 @@ export function privateKey(key: string, options: { limit?: Limits } = {}): Signe
 export type { Encoding, HmacHash };
 
 /** An HMAC (SHA-256 by default, or SHA-512) secret coffre signs or checks signatures with for the app: the key that holds it, how its signatures are written, and how often a workload may use it. */
-export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits };
+export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; multiVersion?: boolean; limit?: Limits };
 
 /**
  * An HMAC (SHA-256 by default, or SHA-512 with `hash: 'sha512'`) secret the app never holds: an inbound webhook's, among
@@ -375,7 +375,9 @@ export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; hash?: HmacH
  * writes in `keyEncoding`, `hex`, `base64` or `base64url`: a value outside
  * its alphabet or padding is a 409, never signed with. With `hkdf: true`,
  * each sign or verify requires a printable ASCII `purpose` and derives a
- * domain-separated 32-byte subkey with HKDF-SHA256 inside coffre. The signature
+ * domain-separated 32-byte subkey with HKDF-SHA256 inside coffre. With
+ * `multiVersion: true`, unversioned `verify` checks every non-pruned live
+ * version in constant time rather than `currentVersion` alone. The signature
  * is written in `encoding`, one of the same, after
  * `prefix`: `hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' })`
  * checks Yousign's `x-yousign-signature-256`, and
@@ -389,7 +391,7 @@ export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; hash?: HmacH
  * A verifier checks JSON alone, 1 MiB at most: a webhook's body is small.
  * `limit`, as a credential's.
  */
-export function hmac(key: string, options: { encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits }): Hmac {
+export function hmac(key: string, options: { encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; multiVersion?: boolean; limit?: Limits }): Hmac {
   return { kind: 'hmac', key, ...options };
 }
 
@@ -1784,25 +1786,31 @@ async function jwks(
   if (asked.version !== undefined || asked.purpose !== undefined) return failure(400, 'jwks takes only { credential }');
   const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, 'live');
   const entries = liveEntries(opened, signer.key);
-  try {
-    const keys = await Promise.all(entries.map(async (entry) => {
+  const keys = [];
+  for (const entry of entries) {
+    try {
       const info = await publicKeyFrom(entry.value, entry.version);
-      return { ...info.jwk, alg: info.alg, kid: info.kid, use: 'sig' as const, version: entry.version, active: entry.version === entry.currentVersion };
-    }));
-    return answer({ keys });
-  } catch (error) {
-    return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
+      keys.push({ ...info.jwk, alg: info.alg, kid: info.kid, use: 'sig' as const, version: entry.version, active: entry.version === entry.currentVersion });
+    } catch (error) {
+      if (entry.version !== entry.currentVersion && error instanceof SigningKeyError) continue;
+      return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
+    }
   }
+  return answer({ keys });
 }
 
 /**
  * Whether a signature is an HMAC secret's: `{ verify: { credential,
  * message, signature, version?, purpose? } }`, the message base64url, an inbound webhook's body
- * byte for byte, and the signature as its header carried it. When `version` is omitted,
- * checks every non-pruned live version in one vault call without short-circuiting so
- * timing does not leak which version matched (preferring the newest version if identical
- * key material existed across versions). Answers `{ valid: true, version, stale }` on match
- * and `{ valid: false }` on mismatch or unknown version, compared in constant time (`hmacVerify`), and no more.
+ * byte for byte, and the signature as its header carried it. When `version` is omitted:
+ * by default checks `currentVersion` alone (so rotating a leaked secret invalidates old versions
+ * immediately and opens only one version); when `verifier.multiVersion === true`, checks every
+ * valid non-pruned live version in one vault call without short-circuiting so timing does not leak
+ * which version matched (skipping malformed non-current historical versions and preferring the
+ * newest version if identical key material existed across versions). Explicit `version` checks
+ * that exact live version. Answers `{ valid: true, version, stale }` on match and
+ * `{ valid: false }` on mismatch or unknown version, compared in constant time (`hmacVerify`),
+ * and no more.
  */
 async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: { message?: unknown; signature?: unknown; version?: unknown; purpose?: unknown }): Promise<Response> {
   const message = messageOf(asked.message);
@@ -1816,12 +1824,12 @@ async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: Us
   const purpose = checkedPurpose(verifier.hkdf, asked.purpose, name);
   if (!purpose.ok) return purpose.response;
   const scheme = { encoding: verifier.encoding, prefix: verifier.prefix ?? '', hash: verifier.hash };
-  if (typeof version === 'number') {
+  if (typeof version === 'number' || verifier.multiVersion !== true) {
     let opened: { secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number; currentVersion: number };
     try {
       opened = await hmacSecret(coffre, proxy, path, who, name, verifier, purpose.purpose, version);
     } catch (error) {
-      if (error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
+      if (typeof version === 'number' && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
       throw error;
     }
     const valid = await hmacVerify(opened.secret, message, asked.signature, scheme);
@@ -1831,7 +1839,13 @@ async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: Us
   const entries = liveEntries(opened, verifier.key);
   let matched: UsedVersion | null = null;
   for (const entry of entries) {
-    const secret = await hmacMaterial(entry.value, opened.environment.path, path, name, verifier, purpose.purpose);
+    let secret: Uint8Array<ArrayBuffer>;
+    try {
+      secret = await hmacMaterial(entry.value, opened.environment.path, path, name, verifier, purpose.purpose);
+    } catch (error) {
+      if (entry.version !== entry.currentVersion && error instanceof CoffreError && error.status === 409) continue;
+      throw error;
+    }
     const ok = await hmacVerify(secret, message, asked.signature, scheme);
     if (ok && (matched === null || entry.version > matched.version)) matched = entry;
   }
