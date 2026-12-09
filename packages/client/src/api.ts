@@ -1738,6 +1738,7 @@ export type Api = {
           key: string;
           kind: "hmac";
           keyEncoding?: "base64" | "base64url" | "hex";
+          hash?: "sha256" | "sha512";
           prefix?: string;
           maxBytes?: number;
           hkdf?: boolean;
@@ -1761,6 +1762,7 @@ export type Api = {
           key: string;
           kind: "hmac";
           keyEncoding?: "base64" | "base64url" | "hex";
+          hash?: "sha256" | "sha512";
           prefix?: string;
           maxBytes?: number;
           hkdf?: boolean;
@@ -1869,6 +1871,7 @@ export type Api = {
             key: string;
             kind: "hmac";
             keyEncoding?: "base64" | "base64url" | "hex";
+            hash?: "sha256" | "sha512";
             prefix?: string;
             maxBytes?: number;
             hkdf?: boolean;
@@ -1892,6 +1895,7 @@ export type Api = {
             key: string;
             kind: "hmac";
             keyEncoding?: "base64" | "base64url" | "hex";
+            hash?: "sha256" | "sha512";
             prefix?: string;
             maxBytes?: number;
             hkdf?: boolean;

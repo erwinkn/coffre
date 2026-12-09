@@ -10,8 +10,9 @@ const methods = z.array(text.transform((method) => method.toUpperCase()));
 const limit = z.strictObject({ perMinute: z.number().optional(), perDay: z.number().optional() }).optional();
 const key = { key: text, limit };
 const encoding = z.enum(['hex', 'base64', 'base64url']);
+const hmacHash = z.enum(['sha256', 'sha512']);
 const hmac = z.strictObject({
-  kind: z.literal('hmac'), ...key, encoding, keyEncoding: encoding.optional(), prefix: text.optional(), maxBytes: z.number().optional(), hkdf: z.boolean().optional(),
+  kind: z.literal('hmac'), ...key, encoding, keyEncoding: encoding.optional(), hash: hmacHash.optional(), prefix: text.optional(), maxBytes: z.number().optional(), hkdf: z.boolean().optional(),
 });
 const inject = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('header'), name: text.transform((name) => name.toLowerCase()), template: text }),

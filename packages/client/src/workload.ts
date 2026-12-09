@@ -28,19 +28,44 @@
  */
 import {
   credentialPath,
+  type BatchOptions,
+  type DecryptBatchItem,
   type Decrypted,
   type DecryptOptions,
+  type EncryptBatchItem,
   type EncryptOptions,
   type Jwks,
   type JwksKey,
+  type RewrapBatchItem,
+  type Rewrapped,
+  type RewrapOptions,
   type Sealed,
+  type SignatureFormat,
   type Signed,
   type SignOptions,
   type Verified,
   type VerifyOptions,
 } from './credential.ts';
 
-export type { Decrypted, DecryptOptions, EncryptOptions, Jwks, JwksKey, Sealed, Signed, SignOptions, Verified, VerifyOptions };
+export type {
+  BatchOptions,
+  DecryptBatchItem,
+  Decrypted,
+  DecryptOptions,
+  EncryptBatchItem,
+  EncryptOptions,
+  Jwks,
+  JwksKey,
+  RewrapBatchItem,
+  Rewrapped,
+  RewrapOptions,
+  Sealed,
+  SignatureFormat,
+  Signed,
+  SignOptions,
+  Verified,
+  VerifyOptions,
+};
 import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError } from './index.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
@@ -135,6 +160,15 @@ export interface UsedCredential {
   /** The plaintext `sealed` holds under the cipher's key and `aad`, or null when it does not decrypt. */
   decrypt(sealed: Sealed, aadOrOptions?: string | Uint8Array | (DecryptOptions & { details?: false })): Promise<Uint8Array | null>;
   decrypt(sealed: Sealed, options: DecryptOptions & { details: true }): Promise<Decrypted | null>;
+  /** Re-encrypt `sealed` in memory under the cipher's current version with a fresh IV, never returning plaintext; null when it fails to open. */
+  rewrap(sealed: Sealed, aadOrOptions?: string | Uint8Array | RewrapOptions): Promise<Rewrapped | null>;
+  /** Encrypt 1..256 plaintexts in a single vault `use` call, returning sealed items in input order. */
+  encryptBatch(items: readonly EncryptBatchItem[], options?: BatchOptions): Promise<Rewrapped[]>;
+  /** Decrypt 1..256 ciphertexts in a single vault `use` call, returning plaintexts (or null per failed item) in input order. */
+  decryptBatch(items: readonly DecryptBatchItem[], options?: BatchOptions & { details?: false }): Promise<(Uint8Array | null)[]>;
+  decryptBatch(items: readonly DecryptBatchItem[], options: BatchOptions & { details: true }): Promise<(Decrypted | null)[]>;
+  /** Re-encrypt 1..256 ciphertexts in memory under the cipher's current version in a single vault `use` call, returning rewrapped items (or null per failed item) in input order. */
+  rewrapBatch(items: readonly RewrapBatchItem[], options?: BatchOptions): Promise<(Rewrapped | null)[]>;
   /** Public JWKS for all live versions of a `privateKey` signer, newest first. */
   jwks(): Promise<Jwks>;
   /** A presigned GET or HEAD of `path` under an AWS-signed credential's upstream: the upstream's own URL, for anyone until `expiresAt`. */
@@ -161,13 +195,27 @@ export interface CoffreBinding {
   /** `https://coffre/use/<credential>/<path>`, any host: the credential proxy, which adds the key on the way out. */
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
   /** A signature by a signer's key, as `credential(name).sign(message)` makes it: a private key's base64url, an HMAC secret's as its `hmac()` writes it. */
-  sign(signer: string, message: string | Uint8Array, options?: { place?: string; purpose?: string }): Promise<string>;
+  sign(signer: string, message: string | Uint8Array, options?: { place?: string; purpose?: string; format?: SignatureFormat }): Promise<string>;
   /** Whether `signature`, as its header carried it, is a verifier's HMAC of `message`, the webhook's body as it came. */
   verify(verifier: string, message: string | Uint8Array, signature: string, options?: { place?: string; purpose?: string; version?: number }): Promise<boolean>;
   /** Public JWKS for all live versions of a `privateKey` signer, newest first. */
   jwks(signer: string, options?: { place?: string }): Promise<Jwks>;
   /** A presigned GET or HEAD of `path` under an AWS-signed credential's upstream: the upstream's own URL, for anyone until `expiresAt`. */
   presign(credential: string, path: string, options?: PresignOptions & { place?: string }): Promise<{ url: string; expiresAt: string }>;
+  /** Encrypt `plaintext` with a cipher's AES-256-GCM key under a fresh random IV. */
+  encrypt(cipher: string, plaintext: string | Uint8Array, options?: EncryptOptions & { place?: string }): Promise<Sealed>;
+  /** Decrypt `sealed` under a cipher's AES-256-GCM key, or null when it fails to open. */
+  decrypt(cipher: string, sealed: Sealed, options?: DecryptOptions & { place?: string; details?: false }): Promise<Uint8Array | null>;
+  decrypt(cipher: string, sealed: Sealed, options: DecryptOptions & { place?: string; details: true }): Promise<Decrypted | null>;
+  /** Re-encrypt `sealed` in memory under the cipher's current version with a fresh IV, never returning plaintext; null when it fails to open. */
+  rewrap(cipher: string, sealed: Sealed, options?: RewrapOptions & { place?: string }): Promise<Rewrapped | null>;
+  /** Encrypt 1..256 plaintexts in a single vault `use` call. */
+  encryptBatch(cipher: string, items: readonly EncryptBatchItem[], options?: BatchOptions & { place?: string }): Promise<Rewrapped[]>;
+  /** Decrypt 1..256 ciphertexts in a single vault `use` call. */
+  decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options?: BatchOptions & { place?: string; details?: false }): Promise<(Uint8Array | null)[]>;
+  decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options: BatchOptions & { place?: string; details: true }): Promise<(Decrypted | null)[]>;
+  /** Re-encrypt 1..256 ciphertexts in memory under the cipher's current version in a single vault `use` call. */
+  rewrapBatch(cipher: string, items: readonly RewrapBatchItem[], options?: BatchOptions & { place?: string }): Promise<(Rewrapped | null)[]>;
 }
 
 /** A session as the exchange answers it. */
@@ -580,10 +628,17 @@ function surface(core: Core): Workload {
       const signImpl = async (message: string | Uint8Array, options: SignOptions & { details?: boolean } = {}) => {
         const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
         // Past what JSON takes, raw: its bytes as the body, which the proof binds by the Content-Digest `signed` declares.
-        const query = `?sign=${encodeURIComponent(name)}${options.purpose === undefined ? '' : `&purpose=${encodeURIComponent(options.purpose)}`}`;
+        const query = `?sign=${encodeURIComponent(name)}${options.purpose === undefined ? '' : `&purpose=${encodeURIComponent(options.purpose)}`}${options.format === undefined ? '' : `&format=${encodeURIComponent(options.format)}`}`;
         const body = await (bytes.length > JSON_MESSAGE_BYTES
           ? computed(query, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
-          : compute({ sign: { credential: name, message: base64url(bytes), ...(options.purpose === undefined ? {} : { purpose: options.purpose }) } }, 'signed'));
+          : compute({
+            sign: {
+              credential: name,
+              message: base64url(bytes),
+              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+              ...(options.format === undefined ? {} : { format: options.format }),
+            },
+          }, 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
         if (options.details !== true) return body.signature;
         if (typeof body.version !== 'number' || typeof body.alg !== 'string') throw new Error('coffre signed nothing: missing version metadata');
@@ -631,6 +686,38 @@ function surface(core: Core): Workload {
         if (typeof body.version !== 'number' || typeof body.stale !== 'boolean') throw new Error('coffre decrypted nothing: missing version metadata');
         return { plaintext, version: body.version, stale: body.stale };
       };
+      const decodeRewrapped = (entry: Record<string, unknown>, what: string): Rewrapped => {
+        const [iv, ciphertext, tag] = [entry.iv, entry.ciphertext, entry.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
+        if (!iv || !ciphertext || !tag || typeof entry.version !== 'number' || entry.alg !== 'a256gcm') throw new Error(`coffre ${what} nothing`);
+        return { iv, ciphertext, tag, version: entry.version, alg: 'a256gcm' };
+      };
+      const decryptBatchImpl = async (items: readonly DecryptBatchItem[], options: BatchOptions & { details?: boolean } = {}) => {
+        const body = await compute({
+          decrypt: {
+            credential: name,
+            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+            items: items.map((item) => ({
+              iv: base64url(item.iv),
+              ciphertext: base64url(item.ciphertext),
+              tag: base64url(item.tag),
+              ...(item.version === undefined ? {} : { version: item.version }),
+              ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
+              ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
+            })),
+          },
+        }, 'decrypted');
+        if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre decrypted nothing');
+        return body.items.map((rawItem) => {
+          const entry = (typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>;
+          if (entry.plaintext === null) return null;
+          if (typeof entry.plaintext !== 'string') throw new Error('coffre decrypted nothing');
+          const plaintext = fromBase64url(entry.plaintext);
+          if (plaintext === null) throw new Error('coffre decrypted nothing: its answer is no base64url');
+          if (options.details !== true) return plaintext;
+          if (typeof entry.version !== 'number' || typeof entry.stale !== 'boolean') throw new Error('coffre decrypted nothing: missing version metadata');
+          return { plaintext, version: entry.version, stale: entry.stale };
+        });
+      };
       return {
         fetch: async (path, init) => {
           if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
@@ -663,6 +750,65 @@ function surface(core: Core): Workload {
           };
         },
         decrypt: decryptImpl as UsedCredential['decrypt'],
+        rewrap: async (sealed, aadOrOptions) => {
+          const options: RewrapOptions = aadOrOptions === undefined
+            ? {}
+            : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
+              ? { aad: aadOrOptions }
+              : aadOrOptions;
+          const version = options.version ?? sealed.version;
+          const body = await compute({
+            rewrap: {
+              credential: name,
+              iv: base64url(sealed.iv),
+              ciphertext: base64url(sealed.ciphertext),
+              tag: base64url(sealed.tag),
+              ...(version === undefined ? {} : { version }),
+              ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
+              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+            },
+          }, 'rewrapped');
+          if (body.ciphertext === null) return null;
+          return decodeRewrapped(body, 'rewrapped');
+        },
+        encryptBatch: async (items, options = {}) => {
+          const body = await compute({
+            encrypt: {
+              credential: name,
+              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+              items: items.map((item) => ({
+                plaintext: base64url(item.plaintext),
+                ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
+                ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
+              })),
+            },
+          }, 'encrypted');
+          if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre encrypted nothing');
+          return body.items.map((rawItem) => decodeRewrapped((typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>, 'encrypted'));
+        },
+        decryptBatch: decryptBatchImpl as UsedCredential['decryptBatch'],
+        rewrapBatch: async (items, options = {}) => {
+          const body = await compute({
+            rewrap: {
+              credential: name,
+              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+              items: items.map((item) => ({
+                iv: base64url(item.iv),
+                ciphertext: base64url(item.ciphertext),
+                tag: base64url(item.tag),
+                ...(item.version === undefined ? {} : { version: item.version }),
+                ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
+                ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
+              })),
+            },
+          }, 'rewrapped');
+          if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre rewrapped nothing');
+          return body.items.map((rawItem) => {
+            const entry = (typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>;
+            if (entry.ciphertext === null) return null;
+            return decodeRewrapped(entry, 'rewrapped');
+          });
+        },
         jwks: async () => {
           const body = await compute({ jwks: { credential: name } }, 'answered jwks for');
           if (!Array.isArray(body.keys)) throw new Error('coffre answered no jwks');

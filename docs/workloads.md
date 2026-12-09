@@ -436,10 +436,16 @@ const { url, expiresAt } = await env.COFFRE.presign('s3', '/uploads/report.pdf',
 
 | Method | The operation it is | Answers |
 |---|---|---|
-| `sign(signer, message, { place?, purpose? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
+| `sign(signer, message, { place?, purpose?, format? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
 | `verify(verifier, message, signature, { place?, purpose?, version? })` | the same with `{ verify }` | a boolean |
 | `jwks(signer, { place? })` | the same with `{ jwks }` | `{ keys }` |
 | `presign(credential, path, { method?, expiresIn?, query?, place? })` | the same with `{ presign }` | `{ url, expiresAt }` |
+| `encrypt(cipher, plaintext, { place?, aad?, purpose? })` | the same with `{ encrypt }` | `{ iv, ciphertext, tag, version, alg }` |
+| `decrypt(cipher, sealed, { place?, aad?, purpose?, version?, details? })` | the same with `{ decrypt }` | `Uint8Array`, `{ plaintext, version, stale }`, or `null` |
+| `rewrap(cipher, sealed, { place?, aad?, purpose?, version? })` | the same with `{ rewrap }` | `{ iv, ciphertext, tag, version, alg }` or `null` |
+| `encryptBatch(cipher, items, { place?, purpose? })` | the same with `{ encrypt: { …, items } }` | `{ iv, ciphertext, tag, version, alg }[]` |
+| `decryptBatch(cipher, items, { place?, purpose?, details? })` | the same with `{ decrypt: { …, items } }` | `(Uint8Array \| null)[]` or `(Decrypted \| null)[]` |
+| `rewrapBatch(cipher, items, { place?, purpose? })` | the same with `{ rewrap: { …, items } }` | `(Rewrapped \| null)[]` |
 
 A message is a string, sent as its UTF-8, or a `Uint8Array`. `place`,
 `market/prod`, names the environment; without it, the one the service's
@@ -790,15 +796,28 @@ OPENAI_BASE_URL=http://127.0.0.1:7300/use/openai
 DATABASE_URL=postgres://app@127.0.0.1:7432/app?sslmode=disable
 ```
 
-Use `POST /compute` to sign, verify, presign, encrypt, decrypt, or fetch a
+Use `POST /compute` to sign, verify, presign, encrypt, decrypt, rewrap, or fetch a
 `privateKey` signer's live public `jwks` in the one environment a session or
 handle reaches. Name the environment with `POST /compute/<project>/<env>` when
 it reaches several. `encrypt` and `sign` always use `current_version` and return
 version and algorithm metadata (`alg`, plus deterministic RFC 7638 `kid` for
-`privateKey` signers); `decrypt` and `verify` accept an optional `version` to
-read non-pruned historical versions and report `stale` when `version` differs
-from `current_version`, failing closed (`{ plaintext: null }` or
-`{ valid: false }`) on pruned or unknown versions. Opt-in `hkdf: true` on
+`privateKey` signers). `hmac()` accepts optional `hash: 'sha256' | 'sha512'`
+(default `'sha256'`, returning `alg: 'hs512'` for SHA-512), and `privateKey`
+`sign` accepts optional `format: 'der' | 'p1363'` (`'der'` by default; `'p1363'`
+returns WebCrypto's raw 64-byte IEEE P1363 `r || s` for ECDSA P-256 and fails
+closed with `400` on Ed25519, RSA, or HMAC). `decrypt` accepts an optional
+`version` to read non-pruned historical versions and reports `stale` when
+`version` differs from `current_version`, failing closed (`{ plaintext: null }`)
+on pruned or unknown versions. `verify` checks the named version when `version`
+is provided, or checks every non-pruned live version in constant time in a single
+vault call when `version` is omitted (preferring the newest match and reporting
+`version` and `stale`). `rewrap` decrypts an older live version and re-encrypts
+under `current_version` with a fresh random 96-bit IV in memory in one vault
+call without ever returning plaintext, failing closed with `{ ciphertext: null }`
+on pruned, unknown, or tampered inputs. `encrypt`, `decrypt`, and `rewrap` also
+accept `items` (1 to 256 items, subject to the cipher's `maxBytes` total payload
+cap) to execute an entire batch in one vault call and cache derived `CryptoKey`s
+per `(version, purpose)` within the request. Opt-in `hkdf: true` on
 `aesGcm` or `hmac` requires a 1 to 128 character printable ASCII `purpose` on
 every call and derives a 32-byte subkey with HKDF-SHA256 salted by
 `SHA-256("coffre:hkdf:v1\0" + project + "\0" + environment + "\0" + credentialName)`.

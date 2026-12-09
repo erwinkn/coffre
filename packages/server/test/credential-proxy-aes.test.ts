@@ -507,3 +507,270 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   }
   assert.deepEqual(app.calls.slice(before), []);
 });
+
+test('rewrap re-encrypts live ciphertexts under current version in one vault call without ever returning plaintext, and fails closed with { ciphertext: null }', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const api = (method: string, path: string, body: unknown) =>
+    app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  const env = await run(dev);
+  const cipher = used(env, 'billing-tokens');
+  const derived = used(env, 'derived-a');
+
+  const PLAINTEXT = 'super-secret-rewrap-payload-9911';
+  const v1 = await cipher.encrypt(PLAINTEXT, 'aad-row-1');
+  const v1Hkdf = await derived.encrypt(PLAINTEXT, { aad: 'aad-hkdf', purpose: 'billing-tok' });
+
+  // Rotate BILLING_TOKEN_KEY to version 2.
+  const keyV2 = Buffer.alloc(32, 0xdd);
+  assert.equal((await api('PATCH', '/secrets/market/dev', { BILLING_TOKEN_KEY: keyV2.toString('hex') })).status, 200);
+  world.memory.reads.clear();
+
+  // Single rewrap: 1 vault call, fresh IV, version 2, decrypts under v2, plaintext never in response.
+  const beforeCalls = app.calls.length;
+  const [rewrapStatus, rewrapRaw] = await ask(env, {
+    rewrap: {
+      credential: 'billing-tokens',
+      iv: b64u(v1.iv),
+      ciphertext: b64u(v1.ciphertext),
+      tag: b64u(v1.tag),
+      aad: b64u('aad-row-1'),
+      version: 1,
+    },
+  }, '/compute/market/dev');
+  assert.equal(rewrapStatus, 200, rewrapRaw);
+  assert.deepEqual(app.calls.slice(beforeCalls), ['use']);
+  assert.equal(rewrapRaw.includes(PLAINTEXT), false);
+  assert.equal(rewrapRaw.includes(b64u(PLAINTEXT)), false);
+  assert.equal(rewrapRaw.includes('plaintext'), false);
+
+  const rewrapped = await cipher.rewrap(v1, 'aad-row-1');
+  assert.ok(rewrapped !== null);
+  assert.equal(rewrapped.version, 2);
+  assert.equal(rewrapped.alg, 'a256gcm');
+  assert.notDeepEqual(rewrapped.iv, v1.iv);
+  assert.equal(nodeDecrypt(keyV2, rewrapped, 'aad-row-1').toString('utf8'), PLAINTEXT);
+
+  // Rewrap on current version (v2 -> v2) refreshes IV cleanly.
+  const refreshed = await cipher.rewrap(rewrapped, 'aad-row-1');
+  assert.ok(refreshed !== null);
+  assert.equal(refreshed.version, 2);
+  assert.notDeepEqual(refreshed.iv, rewrapped.iv);
+  assert.equal(nodeDecrypt(keyV2, refreshed, 'aad-row-1').toString('utf8'), PLAINTEXT);
+
+  // HKDF rewrap: right purpose succeeds under v2 derived subkey; wrong purpose fails closed { ciphertext: null }.
+  const rewrappedHkdf = await derived.rewrap(v1Hkdf, { aad: 'aad-hkdf', purpose: 'billing-tok' });
+  assert.ok(rewrappedHkdf !== null);
+  assert.equal(rewrappedHkdf.version, 2);
+  assert.equal(rewrappedHkdf.alg, 'a256gcm');
+  const openedHkdf = await derived.decrypt(rewrappedHkdf, { aad: 'aad-hkdf', purpose: 'billing-tok', details: true });
+  assert.ok(openedHkdf !== null);
+  assert.equal(Buffer.from(openedHkdf.plaintext).toString('utf8'), PLAINTEXT);
+  assert.equal(openedHkdf.version, 2);
+  assert.equal(openedHkdf.stale, false);
+  assert.equal(await derived.rewrap(v1Hkdf, { aad: 'aad-hkdf', purpose: 'wrong-purpose' }), null);
+
+  // Prune v1 -> fail-closed oracle-free { ciphertext: null }, identical to tampered tag / wrong AAD / unknown version.
+  assert.equal((await api('POST', '/secrets/market/dev/BILLING_TOKEN_KEY/prune', { minVersion: 2 })).status, 200);
+  world.memory.reads.clear();
+
+  const flip = (bytes: Uint8Array) => Buffer.from(bytes.map((b, i) => (i === 0 ? b ^ 1 : b)));
+  for (const body of [
+    { credential: 'billing-tokens', iv: b64u(v1.iv), ciphertext: b64u(v1.ciphertext), tag: b64u(v1.tag), aad: b64u('aad-row-1'), version: 1 },
+    { credential: 'billing-tokens', iv: b64u(rewrapped.iv), ciphertext: b64u(rewrapped.ciphertext), tag: b64u(rewrapped.tag), aad: b64u('aad-row-1'), version: 99 },
+    { credential: 'billing-tokens', iv: b64u(rewrapped.iv), ciphertext: b64u(rewrapped.ciphertext), tag: b64u(flip(rewrapped.tag)), aad: b64u('aad-row-1'), version: 2 },
+    { credential: 'billing-tokens', iv: b64u(rewrapped.iv), ciphertext: b64u(rewrapped.ciphertext), tag: b64u(rewrapped.tag), aad: b64u('wrong-aad'), version: 2 },
+    { credential: 'derived-a', iv: b64u(rewrappedHkdf.iv), ciphertext: b64u(rewrappedHkdf.ciphertext), tag: b64u(rewrappedHkdf.tag), aad: b64u('aad-hkdf'), version: 2, purpose: 'wrong-purpose' },
+  ]) {
+    assert.deepEqual(await ask(env, { rewrap: body }, '/compute/market/dev'), [200, '{"ciphertext":null}']);
+  }
+
+  // Validation before asking the vault: non-cipher -> 404; missing/bad version, bad purpose -> 400; oversize -> 413.
+  const beforeRefusal = app.calls.length;
+  assert.equal((await ask(env, { rewrap: { credential: 'iframe-token', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
+  assert.equal((await ask(env, { rewrap: { credential: 'yousign', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
+  for (const badVersion of [undefined, 0, -1, 1.5, '1', 2 ** 31, null]) {
+    const req: Record<string, unknown> = { credential: 'billing-tokens', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag) };
+    if (badVersion !== undefined) req.version = badVersion;
+    assert.equal((await ask(env, { rewrap: req }))[0], 400, String(badVersion));
+  }
+  assert.equal((await ask(env, { rewrap: { credential: 'billing-tokens', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 2, purpose: 'nope' } }))[0], 400);
+  assert.equal((await ask(env, { rewrap: { credential: 'derived-a', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 2 } }))[0], 400);
+  assert.equal((await ask(env, { rewrap: { credential: 'small', iv: b64u(Buffer.alloc(12)), ciphertext: b64u(Buffer.alloc(33)), tag: b64u(Buffer.alloc(16)), version: 1 } }))[0], 413);
+  assert.deepEqual(app.calls.slice(beforeRefusal), []);
+});
+
+test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use call, cache CryptoKeys per (version, purpose), and enforce validation & payload caps', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const api = (method: string, path: string, body: unknown) =>
+    app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  const env = await run(dev);
+  const derived = used(env, 'derived-a');
+  const small = used(env, 'small');
+
+  // 256 items sharing top-level purpose: 1 vault use call, 1 HKDF deriveBits, 1 AES-GCM importKey!
+  const batchInputs = Array.from({ length: 256 }, (_, i) => ({ plaintext: `item-${i}`, aad: `aad-${i}` }));
+  const origImportKey = crypto.subtle.importKey.bind(crypto.subtle);
+  const origDeriveBits = crypto.subtle.deriveBits.bind(crypto.subtle);
+  let aesImports = 0;
+  let hkdfDerivations = 0;
+  crypto.subtle.importKey = (async (...args: Parameters<typeof origImportKey>) => {
+    const alg = args[2];
+    if (alg === 'AES-GCM' || (typeof alg === 'object' && alg !== null && 'name' in alg && alg.name === 'AES-GCM')) aesImports += 1;
+    return origImportKey(...args);
+  }) as typeof crypto.subtle.importKey;
+  crypto.subtle.deriveBits = (async (...args: Parameters<typeof origDeriveBits>) => {
+    hkdfDerivations += 1;
+    return origDeriveBits(...args);
+  }) as typeof crypto.subtle.deriveBits;
+
+  let sealed256: Awaited<ReturnType<typeof derived.encryptBatch>>;
+  try {
+    const beforeEnc = app.calls.length;
+    sealed256 = await derived.encryptBatch(batchInputs, { purpose: 'shared-purpose' });
+    assert.deepEqual(app.calls.slice(beforeEnc), ['use'], 'batch encrypt makes exactly 1 vault use call');
+    assert.equal(sealed256.length, 256);
+    assert.equal(hkdfDerivations, 1, '256 items sharing purpose run 1 HKDF derivation');
+    assert.equal(aesImports, 1, '256 items sharing purpose run 1 AES-GCM importKey');
+    // Distinct IVs across all 256 items.
+    assert.equal(new Set(sealed256.map((s) => b64u(s.iv))).size, 256);
+
+    // Decrypt all 256 in 1 vault use call, 1 HKDF derivation, 1 AES-GCM importKey.
+    aesImports = 0;
+    hkdfDerivations = 0;
+    const beforeDec = app.calls.length;
+    const opened256 = await derived.decryptBatch(
+      sealed256.map((s, i) => ({ ...s, aad: `aad-${i}` })),
+      { purpose: 'shared-purpose', details: true },
+    );
+    assert.deepEqual(app.calls.slice(beforeDec), ['use'], 'batch decrypt makes exactly 1 vault use call');
+    assert.equal(hkdfDerivations, 1);
+    assert.equal(aesImports, 1);
+    for (let i = 0; i < 256; i += 1) {
+      assert.ok(opened256[i] !== null);
+      assert.equal(Buffer.from(opened256[i]!.plaintext).toString('utf8'), `item-${i}`);
+      assert.equal(opened256[i]!.version, 1);
+      assert.equal(opened256[i]!.stale, false);
+    }
+  } finally {
+    crypto.subtle.importKey = origImportKey;
+    crypto.subtle.deriveBits = origDeriveBits;
+  }
+
+  // Shared top-level purpose + per-item purpose override + rotation + mixed valid/invalid/pruned items.
+  const v1Mixed = await derived.encryptBatch(
+    [
+      { plaintext: 'shared-v1', aad: 'a0' },
+      { plaintext: 'override-v1', aad: 'a1', purpose: 'custom-purpose' },
+    ],
+    { purpose: 'default-purpose' },
+  );
+  // Rotate BILLING_TOKEN_KEY to v2.
+  const keyV2 = Buffer.alloc(32, 0xaa).toString('hex');
+  assert.equal((await api('PATCH', '/secrets/market/dev', { BILLING_TOKEN_KEY: keyV2 })).status, 200);
+  world.memory.reads.clear();
+
+  const v2Item = await derived.encrypt('current-v2', { aad: 'a2', purpose: 'default-purpose' });
+  const tamperedTag = Buffer.from(v1Mixed[0]!.tag);
+  tamperedTag[0] = tamperedTag[0]! ^ 1;
+
+  // Mixed batch decrypt: v1 (stale: true), v1 with override purpose (stale: true), v2 (stale: false), v2 omitted version, tampered -> null, unknown v99 -> null.
+  const beforeMixDec = app.calls.length;
+  const mixDec = await derived.decryptBatch(
+    [
+      { ...v1Mixed[0]!, aad: 'a0' },
+      { ...v1Mixed[1]!, aad: 'a1', purpose: 'custom-purpose' },
+      { ...v2Item, aad: 'a2' },
+      { iv: v2Item.iv, ciphertext: v2Item.ciphertext, tag: v2Item.tag, aad: 'a2' },
+      { ...v1Mixed[0]!, tag: tamperedTag, aad: 'a0' },
+      { ...v2Item, version: 99, aad: 'a2' },
+    ],
+    { purpose: 'default-purpose', details: true },
+  );
+  assert.deepEqual(app.calls.slice(beforeMixDec), ['use']);
+  assert.deepEqual(
+    mixDec.map((entry) => (entry === null ? null : [Buffer.from(entry.plaintext).toString('utf8'), entry.version, entry.stale])),
+    [
+      ['shared-v1', 1, true],
+      ['override-v1', 1, true],
+      ['current-v2', 2, false],
+      ['current-v2', 2, false],
+      null,
+      null,
+    ],
+  );
+
+  // Mixed batch rewrap: v1 -> v2, v1 override -> v2, tampered -> null, unknown v99 -> null, in 1 vault use call.
+  const beforeMixRewrap = app.calls.length;
+  const mixRewrap = await derived.rewrapBatch(
+    [
+      { ...v1Mixed[0]!, aad: 'a0' },
+      { ...v1Mixed[1]!, aad: 'a1', purpose: 'custom-purpose' },
+      { ...v1Mixed[0]!, tag: tamperedTag, aad: 'a0' },
+      { ...v2Item, version: 99, aad: 'a2' },
+    ],
+    { purpose: 'default-purpose' },
+  );
+  assert.deepEqual(app.calls.slice(beforeMixRewrap), ['use']);
+  assert.equal(mixRewrap[0]?.version, 2);
+  assert.equal(mixRewrap[1]?.version, 2);
+  assert.equal(mixRewrap[2], null);
+  assert.equal(mixRewrap[3], null);
+
+  // Prune v1: rewrapped v2 items still decrypt, while old v1 items fail closed in batch decrypt & rewrap.
+  assert.equal((await api('POST', '/secrets/market/dev/BILLING_TOKEN_KEY/prune', { minVersion: 2 })).status, 200);
+  world.memory.reads.clear();
+  const afterPruneDec = await derived.decryptBatch(
+    [
+      { ...mixRewrap[0]!, aad: 'a0' },
+      { ...mixRewrap[1]!, aad: 'a1', purpose: 'custom-purpose' },
+      { ...v1Mixed[0]!, aad: 'a0' },
+    ],
+    { purpose: 'default-purpose' },
+  );
+  assert.deepEqual(
+    afterPruneDec.map((p) => (p === null ? null : Buffer.from(p).toString('utf8'))),
+    ['shared-v1', 'override-v1', null],
+  );
+  const afterPruneRewrap = await derived.rewrapBatch([{ ...v1Mixed[0]!, aad: 'a0' }], { purpose: 'default-purpose' });
+  assert.deepEqual(afterPruneRewrap, [null]);
+
+  // Payload cap across batch items: `small` has maxBytes: 32.
+  const okSmall = await small.encryptBatch([{ plaintext: 'a'.repeat(10), aad: 'b'.repeat(6) }, { plaintext: 'c'.repeat(16) }]);
+  assert.equal(okSmall.length, 2);
+
+  // Validation errors (400) and payload-cap (413) refused before asking the vault.
+  const beforeRefusal = app.calls.length;
+  // Total 33 > 32 across two small items -> 413.
+  assert.equal((await ask(env, { encrypt: { credential: 'small', items: [{ plaintext: b64u('a'.repeat(17)) }, { plaintext: b64u('b'.repeat(16)) }] } }))[0], 413);
+  assert.equal((await ask(env, { decrypt: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: b64u('a'.repeat(17)), tag: b64u(Buffer.alloc(16)) }, { iv: b64u(Buffer.alloc(12)), ciphertext: b64u('b'.repeat(16)), tag: b64u(Buffer.alloc(16)) }] } }))[0], 413);
+  assert.equal((await ask(env, { rewrap: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: b64u('a'.repeat(17)), tag: b64u(Buffer.alloc(16)), version: 1 }, { iv: b64u(Buffer.alloc(12)), ciphertext: b64u('b'.repeat(16)), tag: b64u(Buffer.alloc(16)), version: 1 }] } }))[0], 413);
+
+  // Empty, 257 items, non-array items, mixed top-level fields, strict item fields, missing purpose -> 400.
+  for (const body of [
+    { encrypt: { credential: 'small', items: [] } },
+    { decrypt: { credential: 'small', items: [] } },
+    { rewrap: { credential: 'small', items: [] } },
+    { encrypt: { credential: 'billing-tokens', items: Array.from({ length: 257 }, () => ({ plaintext: '' })) } },
+    { encrypt: { credential: 'small', items: 'not-array' } },
+    { encrypt: { credential: 'small', items: [{ plaintext: '' }], plaintext: '' } },
+    { encrypt: { credential: 'small', items: [{ plaintext: '' }], aad: '' } },
+    { decrypt: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: '', tag: b64u(Buffer.alloc(16)) }], version: 1 } },
+    { rewrap: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: '', tag: b64u(Buffer.alloc(16)), version: 1 }], iv: b64u(Buffer.alloc(12)) } },
+    { encrypt: { credential: 'small', items: [null] } },
+    { encrypt: { credential: 'small', items: [{ plaintext: '', extra: 1 }] } },
+    { encrypt: { credential: 'small', items: [{ plaintext: '', iv: b64u(Buffer.alloc(12)) }] } },
+    { decrypt: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: '', tag: b64u(Buffer.alloc(16)), extra: 1 }] } },
+    { rewrap: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: '', tag: b64u(Buffer.alloc(16)) }] } },
+    { encrypt: { credential: 'derived-a', items: [{ plaintext: '' }] } },
+    { encrypt: { credential: 'derived-a', purpose: '', items: [{ plaintext: '', purpose: 'ok' }] } },
+    { encrypt: { credential: 'small', purpose: 'nope', items: [{ plaintext: '' }] } },
+    { encrypt: { credential: 'small', items: [{ plaintext: '', purpose: 'nope' }] } },
+  ]) {
+    assert.equal((await ask(env, body))[0], 400, JSON.stringify(body).slice(0, 120));
+  }
+  assert.deepEqual(app.calls.slice(beforeRefusal), []);
+});

@@ -20,7 +20,12 @@ const RSA = '2a864886f70d010101';
 /** A key coffre cannot sign with: what is wrong with it, quoting none of it. */
 export class SigningKeyError extends Error {}
 
+/** A requested signature format that does not apply to the signing key's algorithm. */
+export class SignatureFormatError extends Error {}
+
 export type SigningAlgorithm = 'EdDSA' | 'ES256' | 'RS256';
+
+export type SignatureFormat = 'der' | 'p1363';
 
 /** Public-only JWK fields for the asymmetric key types coffre signs with: never includes private parameters. */
 export type PublicSigningJwk =
@@ -31,9 +36,9 @@ export type PublicSigningJwk =
 /** Public signing metadata derived from a private key and its version. */
 export type SigningKeyInfo = { alg: SigningAlgorithm; kid: string; jwk: PublicSigningJwk };
 
-export async function signWith(encoded: string, message: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+export async function signWith(encoded: string, message: Uint8Array<ArrayBuffer>, format: SignatureFormat = 'der'): Promise<Uint8Array> {
   const { key, algorithm } = await importSigningKey(encoded, false);
-  return signWithImported(key, algorithm, message);
+  return signWithImported(key, algorithm, message, format);
 }
 
 /** Sign `message` with `encoded` and return the signature with its algorithm and deterministic versioned key id. */
@@ -41,10 +46,14 @@ export async function signWithInfo(
   encoded: string,
   version: number,
   message: Uint8Array<ArrayBuffer>,
+  format: SignatureFormat = 'der',
 ): Promise<{ signature: Uint8Array; alg: SigningAlgorithm; kid: string }> {
   const { key, algorithm } = await importSigningKey(encoded, true);
+  if (format === 'p1363' && algorithm.name !== 'ECDSA') {
+    throw new SignatureFormatError("format 'p1363' is only supported for ECDSA P-256 keys");
+  }
   const [signature, info] = await Promise.all([
-    signWithImported(key, algorithm, message),
+    signWithImported(key, algorithm, message, format),
     infoFromImported(key, algorithm, version),
   ]);
   return { signature, alg: info.alg, kid: info.kid };
@@ -72,9 +81,13 @@ async function signWithImported(
   key: CryptoKey,
   algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
   message: Uint8Array<ArrayBuffer>,
+  format: SignatureFormat = 'der',
 ): Promise<Uint8Array> {
+  if (format === 'p1363' && algorithm.name !== 'ECDSA') {
+    throw new SignatureFormatError("format 'p1363' is only supported for ECDSA P-256 keys");
+  }
   const signature = new Uint8Array(await crypto.subtle.sign(algorithm.name === 'ECDSA' ? { name: 'ECDSA', hash: 'SHA-256' } : algorithm, key, message));
-  return algorithm.name === 'ECDSA' ? derSignature(signature) : signature;
+  return algorithm.name === 'ECDSA' && format === 'der' ? derSignature(signature) : signature;
 }
 
 const ENCODER = new TextEncoder();

@@ -468,3 +468,54 @@ test('privateKey sign returns { signature, version, alg, kid } and jwks returns 
     [2, 'EdDSA', false],
   ]);
 });
+
+test("ES256 format: 'p1363' returns 64-byte IEEE P1363 r||s directly verifiable with WebCrypto; rejects 'p1363' on Ed25519/RSA and invalid format with 400", async () => {
+  const { env, handle } = await run();
+  const message = new TextEncoder().encode('jwt-header.jwt-payload');
+
+  // Default (omitted) and explicit 'der' both produce ASN.1 DER signatures verified by node:crypto.verify.
+  const derDefault = Buffer.from(await credentialOf('dfns-key', env).sign(message), 'base64url');
+  const derExplicit = Buffer.from(await credentialOf('dfns-key', env).sign(message, { format: 'der' }), 'base64url');
+  assert.equal(derDefault[0], 0x30);
+  assert.equal(derExplicit[0], 0x30);
+  assert.ok(verify(undefined, message, keys.p256.publicKey, derDefault));
+  assert.ok(verify(undefined, message, keys.p256.publicKey, derExplicit));
+
+  // format: 'p1363' on ECDSA P-256 returns raw 64-byte r || s verified directly by WebCrypto ECDSA P-256 + SHA-256.
+  const p1363 = await credentialOf('dfns-key', env).sign(message, { format: 'p1363', details: true });
+  assert.equal(p1363.alg, 'ES256');
+  assert.equal(p1363.version, 1);
+  assert.match(p1363.kid!, /^v1-[A-Za-z0-9_-]{16}$/);
+  const rawSig = Buffer.from(p1363.signature, 'base64url');
+  assert.equal(rawSig.byteLength, 64);
+
+  const jwks = await credentialOf('dfns-key', env).jwks();
+  const ecPub = await crypto.subtle.importKey('jwk', jwks.keys[0]!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, ecPub, rawSig, message), true);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, ecPub, rawSig, new TextEncoder().encode('tampered')), false);
+
+  // Also test signWith directly with 'p1363'.
+  const directP1363 = await signWith(keys.p256.pem, message, 'p1363');
+  assert.equal(directP1363.byteLength, 64);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, ecPub, directP1363 as Uint8Array<ArrayBuffer>, message), true);
+
+  // format: 'der' on Ed25519/RSA remains accepted (default).
+  assert.ok(verify(undefined, message, keys.ed25519.publicKey, Buffer.from(await credentialOf('ed-key', env).sign(message, { format: 'der' }), 'base64url')));
+  assert.ok(verify(undefined, message, keys.rsa.publicKey, Buffer.from(await credentialOf('rsa-key', env).sign(message, { format: 'der' }), 'base64url')));
+
+  // format: 'p1363' on Ed25519 and RSA fails closed with 400.
+  const post = (body: unknown) => app.request('/compute/market/dev', { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  for (const name of ['ed-key', 'rsa-key']) {
+    const refused = await post({ sign: { credential: name, message: Buffer.from(message).toString('base64url'), format: 'p1363' } });
+    assert.equal(refused.status, 400, name);
+    assert.match(await refused.text(), /p1363.*ECDSA P-256/);
+  }
+
+  // Invalid format values fail closed with 400 before asking the vault.
+  const before = app.calls.length;
+  for (const badFormat of ['raw', 'DER', 'P1363', '', 1, null, true]) {
+    const refused = await post({ sign: { credential: 'dfns-key', message: 'aGk', format: badFormat } });
+    assert.equal(refused.status, 400, String(badFormat));
+  }
+  assert.deepEqual(app.calls.slice(before), []);
+});

@@ -344,6 +344,13 @@
                           "base64url"
                         ]
                       },
+                      "hash": {
+                        "type": "string",
+                        "enum": [
+                          "sha256",
+                          "sha512"
+                        ]
+                      },
                       "prefix": {
                         "type": "string"
                       },
@@ -446,6 +453,13 @@
                       "hex",
                       "base64",
                       "base64url"
+                    ]
+                  },
+                  "hash": {
+                    "type": "string",
+                    "enum": [
+                      "sha256",
+                      "sha512"
                     ]
                   },
                   "prefix": {
