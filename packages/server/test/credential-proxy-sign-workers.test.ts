@@ -16,6 +16,7 @@ import { WebSocket } from 'ws';
 
 const SECRET = 'sumsub_sk_0f1e2d3c4b5a69788796a5b4c3d2e1f0';
 const AES_ROOT_KEY = Buffer.alloc(32, 0x42).toString('hex');
+const AES_ROOT_KEY_V2 = Buffer.alloc(32, 0x84).toString('hex');
 const ED_PRIVATE_KEY = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
 const P256_PRIVATE_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const HANDLE = `coffre_use_${'h'.repeat(43)}`;
@@ -39,7 +40,7 @@ before(async () => {
     name: 'coffre-sign-workers-test',
     compatibility_date: '2026-08-06',
     compatibility_flags: ['nodejs_compat'],
-    vars: { SUMSUB_SECRET_KEY: SECRET, ED_PRIVATE_KEY, P256_PRIVATE_KEY, AES_ROOT_KEY },
+    vars: { SUMSUB_SECRET_KEY: SECRET, ED_PRIVATE_KEY, P256_PRIVATE_KEY, AES_ROOT_KEY, AES_ROOT_KEY_V2 },
   }));
   // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
@@ -136,10 +137,64 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   const encResp = await post({ encrypt: { credential: 'hkdf-cipher', plaintext: Buffer.from('secret').toString('base64url'), purpose: 'vault-token' } });
   assert.equal(encResp.status, 200);
   const enc = (await encResp.json()) as { iv: string; ciphertext: string; tag: string; version: number; alg: string };
-  assert.equal(enc.version, 1);
+  assert.equal(enc.version, 2);
   assert.equal(enc.alg, 'a256gcm');
-  const decResp = await post({ decrypt: { credential: 'hkdf-cipher', iv: enc.iv, ciphertext: enc.ciphertext, tag: enc.tag, purpose: 'vault-token', version: 1 } });
-  assert.deepEqual(await decResp.json(), { plaintext: Buffer.from('secret').toString('base64url'), version: 1, stale: false });
+  const decResp = await post({ decrypt: { credential: 'hkdf-cipher', iv: enc.iv, ciphertext: enc.ciphertext, tag: enc.tag, purpose: 'vault-token', version: 2 } });
+  assert.deepEqual(await decResp.json(), { plaintext: Buffer.from('secret').toString('base64url'), version: 2, stale: false });
+
+  // HMAC SHA-512 in workerd matches Node's createHmac('sha512').
+  const mac512Resp = await post({ sign: { credential: 'sha512-mac', message: Buffer.from('hello').toString('base64url') } });
+  assert.equal(mac512Resp.status, 200);
+  const expected512 = `sha512=${createHmac('sha512', SECRET).update('hello').digest('hex')}`;
+  assert.deepEqual(await mac512Resp.json(), { signature: expected512, version: 1, alg: 'hs512' });
+  const verify512Resp = await post({ verify: { credential: 'sha512-mac', message: Buffer.from('hello').toString('base64url'), signature: expected512 } });
+  assert.deepEqual(await verify512Resp.json(), { valid: true, version: 1, stale: false });
+
+  // ES256 format: 'p1363' in workerd produces 64-byte IEEE P1363 r||s directly verifiable by WebCrypto.
+  const p256JwksResp = await post({ jwks: { credential: 'p256-key' } });
+  const p256Jwks = (await p256JwksResp.json()) as { keys: Record<string, unknown>[] };
+  const p1363Resp = await post({ sign: { credential: 'p256-key', message: Buffer.from(msg).toString('base64url'), format: 'p1363' } });
+  assert.equal(p1363Resp.status, 200);
+  const p1363 = (await p1363Resp.json()) as { signature: string; version: number; alg: string; kid: string };
+  assert.equal(p1363.alg, 'ES256');
+  const p1363Bytes = Buffer.from(p1363.signature, 'base64url');
+  assert.equal(p1363Bytes.byteLength, 64);
+  const p256Pub = await crypto.subtle.importKey('jwk', p256Jwks.keys[0]!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, p256Pub, p1363Bytes, msg), true);
+
+  // Batch encrypt, rewrap, and batch decrypt in workerd.
+  const batchEncResp = await post({
+    encrypt: {
+      credential: 'hkdf-cipher',
+      purpose: 'batch-p',
+      items: [{ plaintext: Buffer.from('alpha').toString('base64url'), aad: Buffer.from('a1').toString('base64url') }, { plaintext: Buffer.from('beta').toString('base64url') }],
+    },
+  });
+  assert.equal(batchEncResp.status, 200);
+  const batchEnc = (await batchEncResp.json()) as { items: { iv: string; ciphertext: string; tag: string; version: number; alg: string }[] };
+  assert.equal(batchEnc.items.length, 2);
+  const rewrapResp = await post({
+    rewrap: {
+      credential: 'hkdf-cipher',
+      purpose: 'batch-p',
+      items: [
+        { iv: batchEnc.items[0]!.iv, ciphertext: batchEnc.items[0]!.ciphertext, tag: batchEnc.items[0]!.tag, version: 2, aad: Buffer.from('a1').toString('base64url') },
+        { iv: batchEnc.items[1]!.iv, ciphertext: batchEnc.items[1]!.ciphertext, tag: batchEnc.items[1]!.tag, version: 99 },
+      ],
+    },
+  });
+  assert.equal(rewrapResp.status, 200);
+  const rewrapped = (await rewrapResp.json()) as { items: ({ iv: string; ciphertext: string; tag: string; version: number; alg: string } | { ciphertext: null })[] };
+  assert.ok('iv' in rewrapped.items[0]!);
+  assert.deepEqual(rewrapped.items[1], { ciphertext: null });
+  const batchDecResp = await post({
+    decrypt: {
+      credential: 'hkdf-cipher',
+      purpose: 'batch-p',
+      items: [{ iv: rewrapped.items[0]!.iv, ciphertext: rewrapped.items[0]!.ciphertext, tag: rewrapped.items[0]!.tag, version: 2, aad: Buffer.from('a1').toString('base64url') }],
+    },
+  });
+  assert.deepEqual(await batchDecResp.json(), { items: [{ plaintext: Buffer.from('alpha').toString('base64url'), version: 2, stale: false }] });
 });
 
 /**

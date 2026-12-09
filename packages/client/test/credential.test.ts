@@ -76,3 +76,91 @@ test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details
   assert.equal(jwks.keys.length, 1);
   assert.equal(jwks.keys[0]!.kid, 'v3-0123456789abcdef');
 });
+
+test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-trip cleanly', async () => {
+  const sent: { url: string; body?: Record<string, unknown> }[] = [];
+  const cred = credential('box', { COFFRE_CREDENTIALS: JSON.stringify({ box: 'https://proxy.example/use/project/dev/box' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
+    const parsed = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    sent.push({ url: input, body: parsed });
+    if (parsed?.sign) return Response.json({ signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' });
+    if (parsed?.rewrap && 'items' in (parsed.rewrap as object)) {
+      return Response.json({
+        items: [
+          { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' },
+          { ciphertext: null },
+        ],
+      });
+    }
+    if (parsed?.rewrap) {
+      const req = parsed.rewrap as { version?: number };
+      if (req.version === 99) return Response.json({ ciphertext: null });
+      return Response.json({ iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' });
+    }
+    if (parsed?.encrypt && 'items' in (parsed.encrypt as object)) {
+      return Response.json({
+        items: [
+          { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMQ', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 1, alg: 'a256gcm' },
+          { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 1, alg: 'a256gcm' },
+        ],
+      });
+    }
+    if (parsed?.decrypt && 'items' in (parsed.decrypt as object)) {
+      return Response.json({
+        items: [
+          { plaintext: 'b25l', version: 1, stale: true },
+          { plaintext: null },
+        ],
+      });
+    }
+    return Response.json({ error: 'unexpected' }, { status: 400 });
+  });
+
+  // sign with format: 'p1363'.
+  const p1363 = await cred.sign('msg', { format: 'p1363', details: true });
+  assert.deepEqual(p1363, { signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' });
+  assert.deepEqual(sent.at(-1)!.body, { sign: { credential: 'box', message: 'bXNn', format: 'p1363' } });
+
+  // encryptBatch.
+  const enc = await cred.encryptBatch([{ plaintext: 'one', aad: 'a1' }, { plaintext: 'two', purpose: 'override' }], { purpose: 'shared' });
+  assert.equal(enc.length, 2);
+  assert.equal(enc[0]!.version, 1);
+  assert.equal(enc[0]!.alg, 'a256gcm');
+  assert.deepEqual(sent.at(-1)!.body, {
+    encrypt: {
+      credential: 'box',
+      purpose: 'shared',
+      items: [{ plaintext: 'b25l', aad: 'YTE' }, { plaintext: 'dHdv', purpose: 'override' }],
+    },
+  });
+
+  // decryptBatch (plain and details: true).
+  const decPlain = await cred.decryptBatch(enc, { purpose: 'shared' });
+  assert.equal(Buffer.from(decPlain[0]!).toString(), 'one');
+  assert.equal(decPlain[1], null);
+  const decDetails = await cred.decryptBatch(enc, { purpose: 'shared', details: true });
+  assert.deepEqual(decDetails[0], { plaintext: new Uint8Array(Buffer.from('one')), version: 1, stale: true });
+  assert.equal(decDetails[1], null);
+
+  // rewrap (success + null).
+  const rew = await cred.rewrap(enc[0]!, { aad: 'a1', purpose: 'shared' });
+  assert.ok(rew !== null);
+  assert.equal(rew.version, 2);
+  assert.equal(rew.alg, 'a256gcm');
+  assert.deepEqual(sent.at(-1)!.body, {
+    rewrap: {
+      credential: 'box',
+      iv: 'AAAAAAAAAAAAAAAA',
+      ciphertext: 'Y2lwaGVyMQ',
+      tag: 'AAAAAAAAAAAAAAAAAAAAAA',
+      version: 1,
+      aad: 'YTE',
+      purpose: 'shared',
+    },
+  });
+  assert.equal(await cred.rewrap(enc[0]!, { version: 99 }), null);
+
+  // rewrapBatch (mixed success + null).
+  const rewBatch = await cred.rewrapBatch(enc, { purpose: 'shared' });
+  assert.equal(rewBatch[0]?.version, 2);
+  assert.equal(rewBatch[1], null);
+});

@@ -62,6 +62,7 @@ const options: CredentialProxyOptions = {
     'policy-seal': hmac('POLICY_SEAL_KEY', { encoding: 'hex', prefix: 'v1:', keyEncoding: 'hex', maxBytes: SUMSUB_BYTES }),
     'derived-mac-a': hmac('POLICY_SEAL_KEY', { encoding: 'hex', keyEncoding: 'hex', hkdf: true, maxBytes: SUMSUB_BYTES }),
     'derived-mac-b': hmac('POLICY_SEAL_KEY', { encoding: 'hex', keyEncoding: 'hex', hkdf: true }),
+    'sha512-mac': hmac('POLICY_SEAL_KEY', { encoding: 'hex', hash: 'sha512', prefix: 'sha512=', keyEncoding: 'hex', maxBytes: SUMSUB_BYTES }),
   },
 };
 
@@ -165,7 +166,7 @@ test("each provider's signature verifies as the provider made it, over the raw b
   const { env, plan } = await run();
   // The app holds the handle where each secret was, never a value; each verifier and HMAC signer is named for credential(name).
   for (const key of Object.keys(SECRETS)) assert.equal(plan.env[key], env.COFFRE_HANDLE, key);
-  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'derived-mac-a', 'derived-mac-b', 'dfns', 'dfns-key', 'iframe-token', 'lemonway', 'monerium', 'policy-seal', 'sumsub-key', 'yousign']);
+  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'derived-mac-a', 'derived-mac-b', 'dfns', 'dfns-key', 'iframe-token', 'lemonway', 'monerium', 'policy-seal', 'sha512-mac', 'sumsub-key', 'yousign']);
   const yousign = used(env, 'yousign');
   const header = `sha256=${hmacOf(SECRETS.YOUSIGN_WEBHOOK_SECRET, YOUSIGN_BODY)}`;
   assert.equal(await yousign.verify(YOUSIGN_BODY, header), true);
@@ -506,7 +507,10 @@ test('the configuration refuses what is no HMAC-SHA256 of these schemes', () => 
   const refused = (more: Partial<CredentialProxyOptions>, pattern: RegExp) => assert.throws(() => credentialProxy({ credentials: {}, ...more }), pattern);
   refused({ verifiers: { x: privateKey('KEY') as never } }, /verifier\.kind.*hmac/);
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex32' as Encoding }) } }, /verifier\.encoding.*hex.*base64url/);
-  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'SHA-512' } as never } }, /verifier: .*Unrecognized key.*hash/);
+  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'SHA-512' } as never } }, /verifier\.hash/);
+  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'sha1' } as never } }, /verifier\.hash/);
+  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), unknownOpt: true } as never } }, /verifier: .*Unrecognized key.*unknownOpt/);
+  assert.doesNotThrow(() => credentialProxy({ credentials: {}, verifiers: { a: hmac('KEY', { encoding: 'hex', hash: 'sha256' }), b: hmac('KEY', { encoding: 'hex', hash: 'sha512' }) } }));
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', keyEncoding: 'utf8' as Encoding }) } }, /verifier\.keyEncoding.*hex.*base64url/);
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', prefix: 'sha 256=' }) } }, /prefix is up to 32 printable characters/);
   refused({ verifiers: { x: hmac('not a key', { encoding: 'hex' }) } }, /names the key that holds its secret/);
@@ -667,25 +671,42 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
 
   // Verify v1 explicitly -> valid: true, version: 1, stale: true.
   assert.deepEqual(await signer.verify('token-payload', sig1.signature, { version: 1, details: true }), { valid: true, version: 1, stale: true });
-  // Verify v1 against current (omitted version = v2) -> { valid: false }.
-  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: false });
+  // Explicit version: 2 rejects sig1 (strictly scoped to version 2).
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { version: 2, details: true }), { valid: false });
+  // Unversioned verify checks all live versions in ONE vault use call -> matches v1 with stale: true.
+  const callsBeforeMulti = app.calls.length;
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
+  assert.deepEqual(app.calls.slice(callsBeforeMulti), ['use']);
 
-  // New signatures use v2 -> stale: false.
+  // New signatures use v2 -> stale: false, both explicit and unversioned.
   const sig2 = await signer.sign('token-payload', { details: true });
   assert.equal(sig2.version, 2);
   assert.deepEqual(await signer.verify('token-payload', sig2.signature, { version: 2, details: true }), { valid: true, version: 2, stale: false });
   assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 2, stale: false });
 
-  // Prune versions below 2 -> verifying v1 returns oracle-free { valid: false }.
+  // Duplicate key material rotated to v3: unversioned verify prefers the newest matching version (v3, stale: false).
+  assert.equal((await api('PATCH', '/secrets/market/dev', { IFRAME_TOKEN_SECRET: 'iframe_secret_v2_9876543210' })).status, 200);
+  world.memory.reads.clear();
+  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
+
+  // Prune versions below 2 -> verifying v1 (both explicit and unversioned) returns oracle-free { valid: false }.
   assert.equal((await api('POST', '/secrets/market/dev/IFRAME_TOKEN_SECRET/prune', { minVersion: 2 })).status, 200);
   world.memory.reads.clear();
-  const prunedResp = await route('/use/market/dev', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ verify: { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature, version: 1 } }),
-  });
-  assert.equal(prunedResp.status, 200);
-  assert.deepEqual(await prunedResp.json(), { valid: false });
+  for (const verifyBody of [
+    { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature, version: 1 },
+    { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature },
+  ]) {
+    const prunedResp = await route('/use/market/dev', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ verify: verifyBody }),
+    });
+    assert.equal(prunedResp.status, 200);
+    assert.deepEqual(await prunedResp.json(), { valid: false });
+  }
+  // v2/v3 still verifies unversioned after pruning v1.
+  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
 
   // Out-of-range version -> { valid: false }; invalid version / version on sign -> 400.
   const futureResp = await route('/use/market/dev', {
@@ -715,6 +736,46 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
       body: JSON.stringify({ verify: { credential: 'iframe-token', message: 'aGk', signature: '00', version: badVersion } }),
     });
     assert.equal(badVerify.status, 400, String(badVersion));
+  }
+  assert.deepEqual(app.calls.slice(before), []);
+});
+
+test("hmac with hash: 'sha512' returns alg: 'hs512' on JSON and raw sign, verifies against Node createHmac('sha512'), and rejects format on HMAC sign", async () => {
+  const { env } = await run('dev');
+  const mac512 = used(env, 'sha512-mac');
+  const payload = 'sha512-webhook-body';
+  const expected = `sha512=${createHmac('sha512', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex')).update(payload).digest('hex')}`;
+
+  const signed = await mac512.sign(payload, { details: true });
+  assert.deepEqual(signed, { signature: expected, version: 1, alg: 'hs512' });
+  assert.equal(signed.signature.slice('sha512='.length).length, 128);
+  assert.equal(await mac512.verify(payload, expected), true);
+  assert.equal(await mac512.verify(`${payload}x`, expected), false);
+  // SHA-256 signature does not verify against SHA-512 verifier.
+  const sha256Sig = `sha512=${createHmac('sha256', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex')).update(payload).digest('hex')}`;
+  assert.equal(await mac512.verify(payload, sha256Sig), false);
+
+  // Raw sign with SHA-512 matches Node createHmac('sha512') and returns alg: 'hs512'.
+  const rawBody = Buffer.alloc(1024 * 1024 + 17, 0x5c);
+  const expectedRaw = `sha512=${createHmac('sha512', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex')).update(rawBody).digest('hex')}`;
+  const rawSigned = await mac512.sign(rawBody, { details: true });
+  assert.deepEqual(rawSigned, { signature: expectedRaw, version: 1, alg: 'hs512' });
+
+  // Format option on HMAC sign (JSON and raw) is rejected with 400 before asking the vault.
+  const before = app.calls.length;
+  for (const format of ['der', 'p1363', 'invalid']) {
+    const jsonResp = await route('/compute/market/dev', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sign: { credential: 'sha512-mac', message: 'aGk', format } }),
+    });
+    assert.equal(jsonResp.status, 400, `JSON format=${format}`);
+    const rawResp = await route(`/compute/market/dev?sign=sha512-mac&format=${format}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/octet-stream', 'content-length': '2' },
+      body: 'hi',
+    });
+    assert.equal(rawResp.status, 400, `raw format=${format}`);
   }
   assert.deepEqual(app.calls.slice(before), []);
 });

@@ -399,7 +399,11 @@ Regenerate says the recipe: the page asks with it, and `coffre regenerate` print
 used. Pass `--recipe <recipe>` to `coffre regenerate` to rotate an existing key onto a new
 recipe (such as `ecdsa:p-256` to `ed25519`) while preserving historical versions until
 `coffre prune <project>/<environment>/<KEY> --before <version>` advances `min_version` and
-retires versions below that floor from versioned uses and rollback.
+retires versions below that floor from versioned uses and rollback. Through `POST /compute`,
+workloads can rotate in place using `rewrap` (re-encrypting ciphertexts in memory under
+`current_version` without exposing plaintext), batched `encrypt`/`decrypt`/`rewrap`
+(`items[]`, 1 to 256 items in a single vault `use`), multi-version constant-time HMAC
+`verify` (including `hash: 'sha512'`), and ES256 `format: 'p1363'` signing.
 
 ## The vault
 

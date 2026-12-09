@@ -49,6 +49,8 @@ let keysBindingId: string;
 const MAC_KEY = 'a mac secrét';
 const HOOK_SECRET = 'whsec_hook';
 const SIGNING = generateKeyPairSync('ed25519');
+const P256 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const BOX_KEY = Buffer.alloc(32, 0x55).toString('hex');
 const AWS_SECRET = 'aws/secret+0123456789';
 
 let worker: Unstable_DevWorker;
@@ -69,7 +71,7 @@ before(async () => {
   // What `keys` signs, checks and presigns with, over RPC.
   const keysEnv = environment(market, 'keys');
   const keyed = await Promise.all(Object.entries({
-    MAC_KEY, HOOK_SECRET, SIGNING_KEY: SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, AWS_ACCESS_KEY_ID: 'AKIAKEYS', AWS_SECRET_ACCESS_KEY: AWS_SECRET,
+    MAC_KEY, HOOK_SECRET, SIGNING_KEY: SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, P256_KEY: P256.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, BOX_KEY, AWS_ACCESS_KEY_ID: 'AKIAKEYS', AWS_SECRET_ACCESS_KEY: AWS_SECRET,
   }).map(([key, text]) => value(world, secret(keysEnv, key), text)));
   const tunnelHandle = credential(TUNNEL_HANDLE, ada, { kind: 'handle', scope: JSON.stringify([{ projectId: market.id, environmentId: data.id, role: 'viewer' }]), places: JSON.stringify([{ environmentId: data.id, personal: false }]) });
   tunnelHandleId = tunnelHandle.id;
@@ -336,7 +338,11 @@ test("a Worker bound to coffre: its props name its service, which uses a credent
 });
 
 /** A method of coffre's, called over `binding` as a bound Worker calls it: what it answered, or what it threw. */
-async function call(binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks', ...args: unknown[]): Promise<{ value?: unknown; thrown?: { name: string; message: string; status: number; code: string; reason?: string } }> {
+async function call(
+  binding: string,
+  method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch',
+  ...args: unknown[]
+): Promise<{ value?: unknown; thrown?: { name: string; message: string; status: number; code: string; reason?: string } }> {
   const response = await worker.fetch(`/rpc/${binding}`, { method: 'POST', body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(20_000) } as never);
   return (await response.json()) as never;
 }
@@ -385,8 +391,39 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   assert.ok(!url.includes(encodeURIComponent(AWS_SECRET)) && !url.includes(AWS_SECRET));
   assert.ok(Math.abs(Date.parse(expiresAt) - (before + 600_000)) < 5000, expiresAt);
 
+  // ES256 sign with format: 'p1363' returns raw 64-byte IEEE P1363 r||s directly verifiable by WebCrypto.
+  const p1363 = await call('COFFRE_KEYS', 'sign', 'es256', challenge, { format: 'p1363' });
+  const p1363Bytes = Buffer.from(p1363.value as string, 'base64url');
+  assert.equal(p1363Bytes.byteLength, 64);
+  const p256Jwks = (await call('COFFRE_KEYS', 'jwks', 'es256')).value as { keys: Record<string, unknown>[] };
+  const p256Pub = await crypto.subtle.importKey('jwk', p256Jwks.keys[0]!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+  assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, p256Pub, p1363Bytes, Buffer.from(challenge)), true);
+
+  // Cipher RPC methods: encrypt, decrypt, rewrap, encryptBatch, decryptBatch, rewrapBatch.
+  type WireSealed = { iv: { bytes: string }; ciphertext: { bytes: string }; tag: { bytes: string }; version: number; alg: 'a256gcm' };
+  const enc = (await call('COFFRE_KEYS', 'encrypt', 'box', 'rpc-secret', { aad: 'row-1' })).value as WireSealed;
+  assert.equal(enc.version, 1);
+  assert.equal(enc.alg, 'a256gcm');
+  const dec = (await call('COFFRE_KEYS', 'decrypt', 'box', enc, { aad: 'row-1' })).value as { bytes: string };
+  assert.equal(Buffer.from(dec.bytes, 'base64').toString('utf8'), 'rpc-secret');
+  const rew = (await call('COFFRE_KEYS', 'rewrap', 'box', enc, { aad: 'row-1' })).value as WireSealed;
+  assert.equal(rew.version, 1);
+  assert.notEqual(rew.iv.bytes, enc.iv.bytes);
+  const decRew = (await call('COFFRE_KEYS', 'decrypt', 'box', rew, { aad: 'row-1', details: true })).value as { plaintext: { bytes: string }; version: number; stale: boolean };
+  assert.deepEqual([Buffer.from(decRew.plaintext.bytes, 'base64').toString('utf8'), decRew.version, decRew.stale], ['rpc-secret', 1, false]);
+  assert.deepEqual(await call('COFFRE_KEYS', 'rewrap', 'box', { ...enc, version: 99 }, { aad: 'row-1' }), { value: null });
+
+  const batchEnc = (await call('COFFRE_KEYS', 'encryptBatch', 'box', [{ plaintext: 'one', aad: 'a1' }, { plaintext: 'two' }])).value as WireSealed[];
+  assert.equal(batchEnc.length, 2);
+  const batchRew = (await call('COFFRE_KEYS', 'rewrapBatch', 'box', [{ ...batchEnc[0]!, aad: 'a1' }, { ...batchEnc[1]!, version: 99 }])).value as (WireSealed | null)[];
+  assert.equal(batchRew[0]?.version, 1);
+  assert.equal(batchRew[1], null);
+  const batchDec = (await call('COFFRE_KEYS', 'decryptBatch', 'box', [{ ...batchRew[0]!, aad: 'a1' }, { ...batchEnc[1]!, version: 99 }])).value as ({ bytes: string } | null)[];
+  assert.equal(Buffer.from(batchDec[0]!.bytes, 'base64').toString('utf8'), 'one');
+  assert.equal(batchDec[1], null);
+
   // Each refusal the HTTP form makes, thrown with its status, code and reason.
-  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks', args: unknown[], status: number, reason?: string) => {
+  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch', args: unknown[], status: number, reason?: string) => {
     const { thrown } = await call(binding, method, ...args);
     assert.equal(thrown?.name, 'CoffreError', `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
     assert.equal(thrown.status, status, `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
@@ -403,15 +440,18 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   await refused('COFFRE_KEYS', 'presign', ['s3', '/a', { method: 'PUT' }], 400);
   await refused('COFFRE_KEYS', 'presign', ['s3', '/a', { expiresIn: 7200 }], 400);
   await refused('COFFRE_KEYS', 'presign', ['s3', '/../other/a'], 400);
+  await refused('COFFRE_KEYS', 'sign', ['ed25519', 'm', { format: 'p1363' }], 400);
   await refused('COFFRE_KEYS', 'verify', ['hook', bytes(randomBytes(64 * 1024 + 1)), header], 413);
   // What RPC carries that the operation could not read.
   for (const [method, args] of [
-    ['sign', [42, 'm']], ['sign', ['mac', 42]], ['sign', ['mac', 'm', { place: 'market' }]], ['sign', ['mac', 'm', 'market/keys']], ['sign', ['mac', 'm', { purpose: 42 }]],
+    ['sign', [42, 'm']], ['sign', ['mac', 42]], ['sign', ['mac', 'm', { place: 'market' }]], ['sign', ['mac', 'm', 'market/keys']], ['sign', ['mac', 'm', { purpose: 42 }]], ['sign', ['es256', 'm', { format: 'raw' }]],
     ['verify', ['hook', body, 42]], ['verify', ['hook', body, header, { purpose: 42 }]],
     ['verify', ['hook', body, header, { version: '1' }]], ['verify', ['hook', body, header, { version: 0 }]], ['verify', ['hook', body, header, { version: -1 }]],
     ['verify', ['hook', body, header, { version: 1.5 }]], ['verify', ['hook', body, header, { version: 2 ** 31 }]],
     ['verify', ['hook', body, header, { version: { number: 'NaN' } }]], ['verify', ['hook', body, header, { version: { number: 'Infinity' } }]],
     ['jwks', [42]], ['jwks', ['ed25519', { place: 'market' }]],
+    ['encrypt', [42, 'm']], ['decrypt', ['box', 42]], ['rewrap', ['box', { iv: bytes(Buffer.alloc(12)), ciphertext: bytes('x'), tag: bytes(Buffer.alloc(16)) }]],
+    ['encryptBatch', ['box', []]], ['decryptBatch', ['box', []]], ['rewrapBatch', ['box', []]],
     ['presign', ['s3', 42]], ['presign', ['s3', '/a', { query: { a: 1 } }]], ['presign', ['s3', '/a', { expiresIn: '600' }]], ['presign', ['s3', '/a', { expiresIn: { number: 'NaN' } }]], ['presign', ['s3', '/a', { expiresIn: { number: 'Infinity' } }]],
   ] as const) {
     const thrown = await refused('COFFRE_KEYS', method, [...args], 400);

@@ -745,3 +745,62 @@ test('workload credential(name) supports purpose, version, details, and jwks whi
   assert.deepEqual(await cred.verify('hello', 'sig-v2', { purpose: 'p', version: 1, details: true }), { valid: true, version: 1, stale: true });
   assert.equal((await cred.jwks()).keys[0]!.kid, 'v2-0123456789abcdef');
 });
+
+test('workload credential(name) supports sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch', async (t) => {
+  const bodies: Record<string, unknown>[] = [];
+  const { session } = await signedIn(t, {
+    upstream: (sent) => {
+      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      bodies.push(body);
+      if (body.sign) return { status: 200, body: { signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' } };
+      if (body.encrypt && 'items' in (body.encrypt as object)) {
+        return {
+          status: 200,
+          body: {
+            items: [
+              { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMQ', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 1, alg: 'a256gcm' },
+              { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 1, alg: 'a256gcm' },
+            ],
+          },
+        };
+      }
+      if (body.decrypt && 'items' in (body.decrypt as object)) {
+        return { status: 200, body: { items: [{ plaintext: 'b25l', version: 1, stale: true }, { plaintext: null }] } };
+      }
+      if (body.rewrap && 'items' in (body.rewrap as object)) {
+        return {
+          status: 200,
+          body: { items: [{ iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' }, { ciphertext: null }] },
+        };
+      }
+      if (body.rewrap) {
+        const req = body.rewrap as { version?: number };
+        if (req.version === 99) return { status: 200, body: { ciphertext: null } };
+        return { status: 200, body: { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVyMg', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' } };
+      }
+      return { status: 400, body: { error: 'bad_request' } };
+    },
+  });
+  const cred = session.credential('box');
+
+  assert.equal(await cred.sign('hello', { format: 'p1363' }), 'p1363-sig');
+  assert.deepEqual(bodies.at(-1), { sign: { credential: 'box', message: 'aGVsbG8', format: 'p1363' } });
+
+  const enc = await cred.encryptBatch([{ plaintext: 'one', aad: 'a1' }, { plaintext: 'two' }], { purpose: 'tok' });
+  assert.equal(enc.length, 2);
+  assert.deepEqual(bodies.at(-1), {
+    encrypt: { credential: 'box', purpose: 'tok', items: [{ plaintext: 'b25l', aad: 'YTE' }, { plaintext: 'dHdv' }] },
+  });
+
+  const dec = await cred.decryptBatch(enc, { purpose: 'tok', details: true });
+  assert.deepEqual(dec[0], { plaintext: new Uint8Array(Buffer.from('one')), version: 1, stale: true });
+  assert.equal(dec[1], null);
+
+  const rew = await cred.rewrap(enc[0]!, { aad: 'a1', purpose: 'tok' });
+  assert.equal(rew?.version, 2);
+  assert.equal(await cred.rewrap(enc[0]!, { version: 99 }), null);
+
+  const rewBatch = await cred.rewrapBatch(enc, { purpose: 'tok' });
+  assert.equal(rewBatch[0]?.version, 2);
+  assert.equal(rewBatch[1], null);
+});
