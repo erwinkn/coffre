@@ -314,6 +314,8 @@ function copied(
     // A sensitive value of another key's, reached through a reference, stays a reference to it: a copy would hold it where its project does not.
     const kept = held !== asked && nature === 'sensitive';
     if (kept && !refers) return { refused: 'no_access' };
+    // Across projects, making a new reference to a sensitive source takes an Owner of its source project, as `secret.write` does.
+    if (kept && where.projectId !== place.id && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
     const secret = drawn(seed, `secret ${key}`);
     const row = { id: secret, projectId: place.id, environmentId: made.id, key, createdAt: now, updatedAt: now, minVersion: null, archivedAt: null, folder: asked.folder, recipe: null, pairId: null, pairHalf: null };
     if ((copy.references || kept) && refers) {
@@ -427,7 +429,7 @@ function editing<E extends Parts, A>(
   input: Presented & { op: LogAction; project: string },
   environmentSlug: string | undefined,
   vault: Deciding,
-  how: { where?: Record<string, string>; read?(project: SQL, environment: SQL): E; decide(asked: Asked<E> & { environment: Row<typeof environments> | undefined }): Plan<A> | Refusal },
+  how: { where?: Record<string, string>; projects?(project: SQL, environment: SQL): SQL; read?(project: SQL, environment: SQL): E; decide(asked: Asked<E> & { environment: Row<typeof environments> | undefined }): Plan<A> | Refusal },
 ): Operation<Parts, A> {
   const shown = presented(input);
   const { op: action, project: projectSlug } = input;
@@ -435,7 +437,7 @@ function editing<E extends Parts, A>(
   const project = projectOf(projectSlug);
   const environment = environmentSlug === undefined ? sql`(SELECT NULL::uuid WHERE false)` : sql`(SELECT e.id FROM environments e WHERE e.project_id = ${project} AND e.slug = ${environmentSlug})`;
   const base: EditRead = {
-    ...callerParts(shown.token, project),
+    ...callerParts(shown.token, how.projects?.(project, environment) ?? project),
     project: part(projects, sql`${projects.slug} = ${projectSlug}`),
     environment: part(environments, environmentSlug === undefined ? sql`false` : sql`${environments.projectId} = ${project} AND ${environments.slug} = ${environmentSlug}`),
   };
@@ -471,10 +473,10 @@ function editing<E extends Parts, A>(
   };
 }
 
-const onProject = <E extends Parts, A>(input: Presented & ProjectEdit, vault: Deciding, how: { where?: Record<string, string>; read?(project: SQL): E; decide(asked: Asked<E>): Plan<A> | Refusal }) =>
+const onProject = <E extends Parts, A>(input: Presented & ProjectEdit, vault: Deciding, how: { where?: Record<string, string>; projects?(project: SQL): SQL; read?(project: SQL): E; decide(asked: Asked<E>): Plan<A> | Refusal }) =>
   editing<E, A>(input, undefined, vault, how);
 
-function onEnvironment<E extends Parts, A>(input: Presented & EnvironmentEdit, vault: Deciding, how: { where?: Record<string, string>; read?(project: SQL, environment: SQL): E; decide(asked: Asked<E> & { environment: Row<typeof environments> }): Plan<A> | Refusal }) {
+function onEnvironment<E extends Parts, A>(input: Presented & EnvironmentEdit, vault: Deciding, how: { where?: Record<string, string>; projects?(project: SQL, environment: SQL): SQL; read?(project: SQL, environment: SQL): E; decide(asked: Asked<E> & { environment: Row<typeof environments> }): Plan<A> | Refusal }) {
   if (!text(input.environment)) throw new TypeError('an edit names an environment by its slug in its project');
   // `editing` decides only once it has found the environment named.
   return editing<E, A>(input, input.environment, vault, { ...how, decide: (asked) => how.decide(asked as Asked<E> & { environment: Row<typeof environments> }) });
@@ -558,13 +560,31 @@ function projectArchive(input: Op<ProjectEdit, 'project.archive'>, vault: Decidi
   });
 }
 
-/** A project brought back. */
+/** A project brought back. Reactivating a dormant cross-project reference whose source is now sensitive takes an Owner of its source project. */
 function projectRestore(input: Op<ProjectEdit, 'project.restore'>, vault: Deciding): Operation<Parts, Answers['project.restore']> {
+  const liveEnv = (project: SQL) => sql`SELECT e.id FROM environments e WHERE e.project_id = ${project} AND e.archived_at IS NULL AND e.owner IS NULL AND strpos(e.slug, '~') = 0`;
+  const outgoing = (project: SQL) => sql`SELECT h.source_id FROM secrets h WHERE h.project_id = ${project} AND h.environment_id IN (${liveEnv(project)}) AND h.archived_at IS NULL AND h.source_id IS NOT NULL`;
   return onProject(input, vault, {
-    read: () => ({ route: part(proxyRoutes, sql`${proxyRoutes.name} = ${input.project}`) }),
+    projects: (project) => sql`(${project} UNION SELECT src.project_id FROM secrets src WHERE src.id IN (${outgoing(project)}) AND src.project_id <> ${project})`,
+    read: (project) => ({
+      route: part(proxyRoutes, sql`${proxyRoutes.name} = ${input.project}`),
+      envs: part(environments, sql`${environments.projectId} = ${project} AND ${environments.archivedAt} IS NULL AND ${environments.owner} IS NULL AND strpos(${environments.slug}, '~') = 0`),
+      ref: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} IN (${liveEnv(project)}) AND ${secrets.archivedAt} IS NULL AND ${secrets.sourceId} IS NOT NULL`),
+      source: part(secrets, sql`${secrets.id} IN (${outgoing(project)}) AND ${secrets.projectId} <> ${project}`),
+    }),
     decide({ caller, place, seen, unsealed, entry }) {
       if (!manages(caller, place)) return NO_ACCESS;
-      if (place.archivedAt !== null && (unsealed.route || seen.route.length)) return { refused: 'exists' };
+      if (place.archivedAt !== null) {
+        if (unsealed.route || seen.route.length) return { refused: 'exists' };
+        if (unsealed.envs + unsealed.ref + unsealed.source > 0) return { refused: 'unreadable' };
+        const liveEnvs = new Set(seen.envs.filter((row) => row.projectId === place.id && live(row) && row.owner === null).map((row) => row.id));
+        const sources = new Map(seen.source.map((row) => [row.id, row]));
+        for (const ref of seen.ref) {
+          if (!liveEnvs.has(ref.environmentId) || ref.archivedAt !== null || ref.sourceId === null) continue;
+          const src = sources.get(ref.sourceId);
+          if (src !== undefined && src.projectId !== place.id && src.nature === 'sensitive' && !owns(caller, src.projectId)) return { refused: 'reference_not_owner' };
+        }
+      }
       return projectEdit(place, place.archivedAt === null ? null : { archivedAt: null }, entry({ slug: place.slug }));
     },
   });
@@ -662,15 +682,31 @@ function environmentArchive(input: Op<EnvironmentEdit, 'environment.archive'>, v
  * An environment brought back, with its personal configs: while every one
  * it inherits from is live, and each is read, of its project, three at
  * most. A personal config archived on its own comes back too, as in 0.14.
+ * Reactivating a dormant cross-project reference whose source is now
+ * sensitive takes an Owner of its source project.
  */
 function environmentRestore(input: Op<EnvironmentEdit, 'environment.restore'>, vault: Deciding): Operation<Parts, Answers['environment.restore']> {
+  const outgoing = (project: SQL, environment: SQL) => sql`SELECT h.source_id FROM secrets h WHERE h.project_id = ${project} AND h.environment_id = ${environment} AND h.archived_at IS NULL AND h.source_id IS NOT NULL`;
   return onEnvironment(input, vault, {
-    read: (project, environment) => ({ ...childrenOf(environment), chain: chainFrom(project, input.environment, MAX_PARENTS + 1) }),
-    decide({ caller, place, environment, seen, entry }) {
+    projects: (project, environment) => sql`(${project} UNION SELECT src.project_id FROM secrets src WHERE src.id IN (${outgoing(project, environment)}) AND src.project_id <> ${project})`,
+    read: (project, environment) => ({
+      ...childrenOf(environment),
+      chain: chainFrom(project, input.environment, MAX_PARENTS + 1),
+      ref: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${environment} AND ${secrets.archivedAt} IS NULL AND ${secrets.sourceId} IS NOT NULL`),
+      source: part(secrets, sql`${secrets.id} IN (${outgoing(project, environment)}) AND ${secrets.projectId} <> ${project}`),
+    }),
+    decide({ caller, place, environment, seen, unsealed, entry }) {
       if (!managesEnvironments(caller, place)) return NO_ACCESS;
       if (environment.archivedAt === null) return { writes: [], entry: entry({ slug: environment.slug }), answer: environmentLeft(environment) };
       const parents = ancestry(environment, seen.chain);
       if (parents !== 'ok') return { refused: parents };
+      if (unsealed.ref + unsealed.source > 0) return { refused: 'unreadable' };
+      const sources = new Map(seen.source.map((row) => [row.id, row]));
+      for (const ref of seen.ref) {
+        if (ref.environmentId !== environment.id || ref.archivedAt !== null || ref.sourceId === null) continue;
+        const src = sources.get(ref.sourceId);
+        if (src !== undefined && src.projectId !== place.id && src.nature === 'sensitive' && !owns(caller, src.projectId)) return { refused: 'reference_not_owner' };
+      }
       const children = seen.child.filter((row) => row.parentId === environment.id && row.projectId === place.id && row.owner !== null && standing(row) && row.archivedAt !== null);
       return {
         writes: [edited(environments, environment, { archivedAt: null }), ...children.map((row) => edited(environments, row, { archivedAt: null }))],

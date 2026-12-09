@@ -1037,7 +1037,7 @@ export const REFUSAL_REASONS = [
   ...REFUSAL_ERRORS,
   'removed', 'not_a_member', 'no_grant', 'expired', 'bad_claim', 'sensitive', 'not_owner_issued', 'use_only', 'deleted', 'ended', 'personal', 'not_allowed', 'last_owner', 'invalid', 'policy_changed', 'access_changed', 'wrong_kek',
   'no_access', 'parent_unreadable', 'no_value', 'unknown_version', 'unreadable', 'archived', 'broken_chain', 'exists', 'referenced', 'reference_to_itself',
-  'reference_to_reference', 'no_reference', 'stale', 'duplicate_key', 'duplicate_key_below', 'no_folder', 'not_inherited', 'inherited', 'not_archived', 'held_here',
+  'reference_to_reference', 'reference_not_owner', 'no_reference', 'stale', 'duplicate_key', 'duplicate_key_below', 'no_folder', 'not_inherited', 'inherited', 'not_archived', 'held_here',
   'fresh_check_required', 'add_passkey', 'touch_required', 'passkey_needed', 'touch_failed', 'last_passkey', 'no_passkeys', 'too_many_passkeys',
   'no_config', 'too_many_dismissals', 'is_reference', 'inherited_key', 'looser', 'not_owner', 'too_much_to_copy', 'too_many_keys', 'too_large', 'parent_archived',
   'too_deep', 'personal_token', 'workload_cannot_issue', 'not_a_person', 'configured_owner', 'role_granted', 'unknown_principal', 'no_grants', 'unknown_binding',

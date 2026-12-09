@@ -109,6 +109,7 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   // References (routes/secrets.ts).
   reference_to_itself: ['conflict', 'a key cannot be a reference to itself'],
   reference_to_reference: ['conflict', 'that is itself a reference: a reference reads a value, so point at its source instead'],
+  reference_not_owner: ['forbidden', 'a cross-project reference to a sensitive value takes an Owner of its source project'],
   no_reference: ['not_found', 'that key is no reference'],
   // A regenerate's (routes/secrets.ts), as 0.14.7 answered it.
   route_changed: ['unavailable', 'the proxy routes changed; retry the request'],

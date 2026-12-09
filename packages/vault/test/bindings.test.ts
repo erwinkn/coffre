@@ -449,23 +449,55 @@ test('malformed asks throw before anything is read', () => {
   assert.throws(() => OPERATIONS['token.unbind'](unbind('root-cli', 'user:x', '00000000-0000-4000-8000-000000000000'), deciding), TypeError);
 });
 
-test("an Owner's binding reads a sensitive value through a reference into another project only on a scope reaching that project: decided where the value is held", async () => {
-  // billing/dev refers to market/dev's sensitive TOKEN, and ci views billing/dev too.
+test("a binding reads a sensitive value through a cross-project reference by the reference's own project permissions, not the source's", async () => {
+  // billing/dev refers to market/dev's sensitive TOKEN, and ci views billing/dev too; a separate service `destSvc` views billing/dev alone.
+  const [billOwner, billDev, destSvc] = [user('bill-owner'), user('bill-dev'), 'token:dest-svc'];
   const leak = secret({ id: ids.billingDev!, projectId: ids.billing! }, 'LEAK', { sourceId: ids.token! });
-  await write(world, ...rows('secrets', leak), ...rows('grants', grant(ci, 'viewer', { environment: { id: ids.billingDev! } })));
-  // Root owns every project: bound to billing/dev alone, its say is billing's, and billing/dev lends market's value.
+  await write(
+    world,
+    ...rows('principals', principal(billOwner), principal(billDev), principal(destSvc)),
+    ...rows('secrets', leak),
+    ...rows('grants',
+      grant(billOwner, 'owner', { project: { id: ids.billing! } }),
+      grant(billDev, 'developer', { project: { id: ids.billing! } }),
+      grant(ci, 'viewer', { environment: { id: ids.billingDev! } }),
+      grant(destSvc, 'viewer', { environment: { id: ids.billingDev! } })),
+    ...rows('credentials', credential('bill-owner-cli', billOwner), credential('bill-dev-cli', billDev)),
+  );
+  // An Owner of billing (with zero grant on market) binds destSvc to billing/dev alone: withheld is empty and its runs read LEAK.
+  const ownerBound = await vault.change(bind('bill-owner-cli', destSvc, { claims: { sub: 'system:serviceaccount:dest:owner' }, scope: { 'billing/dev': 'viewer' } }));
+  // A Developer of billing binds destSvc to billing/dev: withheld names billing/dev and its runs are refused `not_owner_issued`.
+  const devBound = await vault.change(bind('bill-dev-cli', destSvc, { claims: { sub: 'system:serviceaccount:dest:dev' }, scope: { 'billing/dev': 'viewer' } }));
+  // Root binding ci to billing/dev alone also gets withheld: [] and reads LEAK.
   const narrow = await vault.change(bind('root-cli', ci, { scope: { 'billing/dev': 'viewer' } }));
-  const wide = await vault.change(bind('root-cli', ci, { claims: { sub: 'system:serviceaccount:ci:wide' } }));
-  if ('refused' in narrow || 'refused' in wide) assert.fail(JSON.stringify([narrow, wide]));
-  assert.deepEqual(narrow.answer.bindings[0]!.withheld, ['billing/dev']);
-  assert.deepEqual([wide.answer.bindings[0]!.scope, wide.answer.bindings[0]!.withheld], [{ 'billing/dev': 'viewer', 'market/dev': 'developer', 'market/prod': 'viewer' }, []]);
+  if ('refused' in ownerBound || 'refused' in devBound || 'refused' in narrow) assert.fail(JSON.stringify([ownerBound, devBound, narrow]));
+  assert.deepEqual(ownerBound.answer.bindings[0]!.withheld, []);
+  assert.deepEqual(devBound.answer.bindings[0]!.withheld, ['billing/dev']);
+  assert.deepEqual(narrow.answer.bindings[0]!.withheld, []);
+
   // A run of each, as /api/auth/oidc issues it.
-  const run = (label: string, made: typeof narrow) => credential(label, ci, { createdBy: `binding:${made.answer.bindings[0]!.id}` });
-  await write(world, ...rows('credentials', run('narrow-run', narrow), run('wide-run', wide)));
+  const run = (label: string, member: string, made: typeof narrow) => credential(label, member, { createdBy: `binding:${made.answer.bindings[0]!.id}` });
+  await write(world, ...rows('credentials', run('owner-run', destSvc, ownerBound), run('dev-run', destSvc, devBound), run('narrow-run', ci, narrow)));
   const read = async (label: string) => {
     const answer = await use(world, ask(label, 'billing/dev', ['LEAK']));
     return 'refused' in answer ? answer.refused : answer.values.map((each) => ('refused' in each ? each.refused : each.value.toString()));
   };
-  assert.deepEqual(await read('narrow-run'), ['not_owner_issued']);
-  assert.deepEqual(await read('wide-run'), ['tok']);
+  assert.deepEqual(await read('owner-run'), ['tok']);
+  assert.deepEqual(await read('dev-run'), ['not_owner_issued']);
+  assert.deepEqual(await read('narrow-run'), ['tok']);
+
+  // Key rotation dry-run (`weigh`) keeps the same withheld semantics: Owner of billing gets [], Developer of billing gets ['billing/dev'].
+  const uploaded = await vault.change(bind('bill-owner-cli', destSvc, {
+    issuer: 'https://upload.acme.example',
+    keys: { jwks: jwksOf('k1') },
+    claims: { sub: 'system:serviceaccount:dest:rot' },
+    scope: { 'billing/dev': 'viewer' },
+  }));
+  if ('refused' in uploaded) assert.fail(JSON.stringify(uploaded));
+  assert.deepEqual(uploaded.answer.bindings[0]!.withheld, []);
+  const ownerDry = await vault.weigh(rekey('bill-owner-cli', destSvc, 'https://upload.acme.example', jwksOf('k2')));
+  const devDry = await vault.weigh(rekey('bill-dev-cli', destSvc, 'https://upload.acme.example', jwksOf('k2')));
+  if ('refused' in ownerDry || 'refused' in devDry) assert.fail(JSON.stringify([ownerDry, devDry]));
+  assert.deepEqual(ownerDry.answer.bindings[0]!.withheld, []);
+  assert.deepEqual(devDry.answer.bindings[0]!.withheld, ['billing/dev']);
 });

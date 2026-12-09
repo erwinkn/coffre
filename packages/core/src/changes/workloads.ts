@@ -152,8 +152,8 @@ export type TokenBind = { op: 'token.bind'; member: string } & ({ binding: NewBi
 /**
  * The bindings made, each with what it reaches by path and role and the
  * places of those whose sensitive values it will not read (`withheld`:
- * each holds one of a project no Owner of which binds it, R32), and the
- * bindings revoked, by id.
+ * each holds a sensitive value in a project no Owner of which binds it,
+ * R32), and the bindings revoked, by id.
  */
 export type Bound = { bindings: { id: string; scope: Record<string, string>; withheld: string[] }[]; replaced: string[] };
 

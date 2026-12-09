@@ -214,6 +214,29 @@ test('a sensitive value is used for a person and never handed to them, and hande
   assert.deepEqual(await got(ask('ci-sensitive', 'market/prod', ['STRIPE_KEY'])), { STRIPE_KEY: 'sk_live' });
 });
 
+test('a cross-project reference to a sensitive secret uses the reference project permissions at read time, while remaining sensitive to humans', async () => {
+  // billing/prod holds SHARED_STRIPE -> market/prod/STRIPE_KEY (sensitive).
+  const shared = secret(w.billed, 'SHARED_STRIPE', { sourceId: w.stripe.id });
+  const destSvc = 'token:billing-svc';
+  const billingScope = (more: object = {}) => JSON.stringify([{ projectId: w.billing.id, environmentId: null, role: 'viewer', ...more }]);
+  await write(
+    vault,
+    ...rows('secrets', shared),
+    ...rows('principals', principal(destSvc)),
+    ...rows('grants', grant(destSvc, 'viewer', { project: w.billing })),
+    ...rows('credentials',
+      credential('billing-owner-svc', destSvc, { scope: billingScope({ sensitive: true }) }),
+      credential('billing-dev-svc', destSvc, { scope: billingScope() })),
+  );
+  // Service with Owner-of-dest-issued token scoped only to billing (zero grant on market) reads SHARED_STRIPE.
+  assert.deepEqual(await got(ask('billing-owner-svc', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'sk_live' });
+  // Service with non-Owner-of-dest-issued token is refused `not_owner_issued`.
+  assert.deepEqual(await got(ask('billing-dev-svc', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'refused: not_owner_issued' });
+  // Human (even instance Owner Cy) is still refused `sensitive` on reveal, while proxy `use` works.
+  assert.deepEqual(await got(ask('cy', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'refused: sensitive' });
+  assert.deepEqual(await got(ask('cy', 'billing/prod', ['SHARED_STRIPE'], { purpose: 'use' })), { SHARED_STRIPE: 'sk_live' });
+});
+
 test('a token reaches no further than its scope, and a person in a protected environment holds their role\'s other column', async () => {
   // ci holds billing by a grant, and its tokens were issued for market alone.
   assert.equal(await got(ask('ci', 'billing/prod', ['API_TOKEN'])), 'no_access');

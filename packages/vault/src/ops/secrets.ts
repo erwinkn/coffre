@@ -194,7 +194,11 @@ function valid(item: KeyWrite): boolean {
  *
  * A key made a reference (0.14's `referenceTargets`) takes `secret.write`
  * here, and `secret.read` where its source is, `secret.use` too for a
- * sensitive one: its maker hands the value to whoever reads here. The source is a key of a live project and
+ * sensitive one: its maker hands the value to whoever reads here. Across
+ * projects, making or repointing a reference to a sensitive source also
+ * takes an Owner of its source project (`owns`, `reference_not_owner`),
+ * since reads through the reference are then weighed against the
+ * reference's own project. The source is a key of a live project and
  * environment, no personal config's, as is the key made one; it is no
  * reference, and nor is the key made one read by one: one hop. Each is
  * decided on what the write leaves, its other keys included. A reference
@@ -286,8 +290,12 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
   const restores = items.flatMap((item) => (item.restore === undefined ? [] : [{ key: item.key, version: item.restore }]));
   const replacing = items.flatMap((item) => (typeof item.replaces === 'string' ? [item.replaces] : []));
   const refs = items.flatMap((item) => (item.ref === undefined ? [] : [{ key: item.key, to: item.ref }]));
-  // The keys whose readers decide: one archived stops them, and one made a reference would be a second hop for them.
-  const stopping = [...archiving, ...refs.map((ref) => ref.key)];
+  // The keys whose readers decide: one archived stops them, one made a reference would be a second hop for them,
+  // and one restored to a sensitive version must not expose an unreadable historical value through a cross-project reference.
+  const stopping = [...archiving, ...refs.map((ref) => ref.key), ...restores.map((each) => each.key)];
+  // Archived keys brought back live: an archived cross-project reference whose source is now sensitive needs a source Owner.
+  const returning = items.flatMap((item) => (item.archived === false || item.inherit === false ? [item.key] : []));
+  const sourced = [...new Set([...bare, ...returning])];
   // A reference's source may be in another project, whose grants and protections the caller is weighed by too.
   const slugs = [...new Set([projectSlug, ...refs.map((ref) => ref.to.project)])];
 
@@ -308,7 +316,8 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     JOIN unnest(${sql.param(marks)}::text[], ${sql.param(marks.map((key) => byKey.get(key)!.nature!))}::text[]) AS m (key, nature) ON m.key = s.key
     WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.current_version IS NOT NULL AND s.nature IS DISTINCT FROM m.nature)`);
   const read = {
-    ...callerParts(shown.token, sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(slugs)}::text[]))`),
+    ...callerParts(shown.token, sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(slugs)}::text[])
+      UNION SELECT src.project_id FROM secrets s JOIN secrets src ON src.id = s.source_id WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ANY(${sql.param(returning)}::text[]))`),
     project: part(projects, sql`${projects.slug} = ANY(${sql.param(slugs)}::text[])`),
     environment: environmentPart,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ANY(${sql.param(items.map((item) => item.key))}::text[])`),
@@ -317,8 +326,8 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     // What a key is passed down where the environment holds none, or reset it: a parent's, unless dismissed on the way.
     inherited: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} IN ${chain} AND ${secrets.environmentId} IS DISTINCT FROM ${here} AND ${secrets.key} = ANY(${sql.param(resolving)}::text[])`),
     dismissed: part(dismissedKeys, sql`${dismissedKeys.environmentId} IN ${chain} AND ${dismissedKeys.key} = ANY(${sql.param(resolving)}::text[])`),
-    // What a key written with no nature refers to, its own or the one it inherits, if a reference: its value's nature is the source's.
-    source: part(secrets, sql`${secrets.id} IN (SELECT s.source_id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id IN ${chain} AND s.key = ANY(${sql.param(bare)}::text[]))`),
+    // What a key written with no nature, or brought back from archive, refers to: its value's nature is the source's.
+    source: part(secrets, sql`${secrets.id} IN (SELECT s.source_id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id IN ${chain} AND s.key = ANY(${sql.param(sourced)}::text[]))`),
     // Each key a reference is made to, and where it is.
     target: part(secrets, sql`${secrets.id} IN (SELECT s.id FROM secrets s JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
       WHERE (p.slug, e.slug, s.key) IN (SELECT * FROM unnest(${sql.param(refs.map((ref) => ref.to.project))}::text[], ${sql.param(refs.map((ref) => ref.to.environment))}::text[], ${sql.param(refs.map((ref) => ref.to.key))}::text[])))`),
@@ -452,6 +461,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       const answered: [string, { version: number; nature: Nature }][] = [];
       const outcomes: [string, KeyOutcome][] = [];
       const referring = new Set<string>();
+      const reactivated = new Set<string>();
       const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
       const current = new Map(seen.marked.map((row) => [`${row.secretId} ${row.version}`, row]));
       let loosened = false;
@@ -575,6 +585,16 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
           referring.add(key);
         }
         if ((secret.archivedAt === null) !== (kept.archivedAt === null)) line.archived = secret.archivedAt !== null;
+        if (was !== null && was.archivedAt !== null && secret.archivedAt === null) {
+          reactivated.add(key);
+          // Bringing back an archived cross-project reference without `ref` (which is checked in the `refs` loop below)
+          // whose source is now sensitive takes an Owner of its source project.
+          if (ref === undefined && secret.sourceId !== null) {
+            const src = sources.get(secret.sourceId);
+            if (src === undefined && unsealed.source > 0) return { refused: 'unreadable' };
+            if (src !== undefined && src.projectId !== place.id && src.nature === 'sensitive' && !owns(caller, src.projectId)) return { refused: 'reference_not_owner' };
+          }
+        }
         // `reset`: archived to read what a parent passes down, or brought back from that.
         if (inherit !== undefined && line.archived !== undefined) line.reset = inherit;
         if (secret.folder !== kept.folder) line.folder = secret.folder;
@@ -601,14 +621,26 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       // The keys live references read, as the write leaves them: one held in a key, an environment or a project
       // archived or deleted reads nothing. A place not found is not known to be one.
       const gone = (row: { slug: string; archivedAt: Date | null } | undefined) => row !== undefined && !live(row);
+      const deleted = (row: { slug: string } | undefined) => row !== undefined && row.slug.includes('~');
       const reading = new Set<string>();
+      const crossReferred = new Set<string>();
       for (const row of [...seen.reader, ...leaves.values()]) {
         const reader = leaves.get(row.id) ?? row;
-        if (reader.sourceId !== null && reader.archivedAt === null && !gone(seen.readerPlace.find((where) => where.id === reader.environmentId))
-          && !gone(seen.readerProject.find((whose) => whose.id === reader.projectId))) reading.add(reader.sourceId);
+        if (reader.sourceId === null) continue;
+        const readerPlace = seen.readerPlace.find((where) => where.id === reader.environmentId);
+        const readerProject = seen.readerProject.find((whose) => whose.id === reader.projectId);
+        if (reader.archivedAt === null && !gone(readerPlace) && !gone(readerProject)) reading.add(reader.sourceId);
+        // Any cross-project reference in a standing (non-deleted) place — live or archived, since an archived one
+        // can be brought back — counts when restoring a historical sensitive version onto its source.
+        if (reader.projectId !== place.id && !deleted(readerPlace) && !deleted(readerProject)) crossReferred.add(reader.sourceId);
       }
       // A key archived stops every reference that reads it, so it is not while one does.
       if (lines.some((line) => line.archived === true && reading.has(line.secret as string))) return { refused: 'referenced' };
+      // Restoring a historical sensitive version onto a key with a cross-project reference takes an Owner of this
+      // project, or a non-Owner could clear a sensitive key's nature, create a cross-project reference, and restore.
+      if (lines.some((line) => line.restored !== undefined && line.nature === 'sensitive' && crossReferred.has(line.secret as string)) && !owns(caller, place.id)) {
+        return { refused: 'reference_not_owner' };
+      }
       const also = new Set<string>();
       for (const { key } of refs) {
         const { row, where } = targets.get(key)!;
@@ -622,11 +654,13 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         if (reading.has(holder)) return { refused: 'referenced' };
         // Its maker hands the source's value to whoever reads here: they read it there, and use it there too if it is
         // sensitive, which nobody reads. A workload refers only to a value it is handed back where it is held: it would
-        // otherwise move one it only uses to a place whose keys it reads.
+        // otherwise move one it only uses to a place whose keys it reads. Across projects, pointing at a sensitive
+        // source takes an Owner of its source project, since readers are weighed against the reference's own project.
         if (source.nature === 'sensitive' && !caller.may('secret.use', where)) return { refused: 'no_access' };
         if (source.nature !== 'plain' && useOnly(caller.holds, { projectId: source.projectId, environmentId: source.environmentId, secretId: source.id })) return { refused: 'use_only' };
-        // Its source's pages find the entry of a reference made too.
-        if (referring.has(key)) for (const object of [`project:${where.projectId}`, `environment:${where.id}`, `secret:${source.id}`]) also.add(object);
+        if (source.nature === 'sensitive' && where.projectId !== place.id && (referring.has(key) || reactivated.has(key)) && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
+        // Its source's pages find the entry of a reference made or brought back too.
+        if (referring.has(key) || reactivated.has(key)) for (const object of [`project:${where.projectId}`, `environment:${where.id}`, `secret:${source.id}`]) also.add(object);
       }
       return {
         // The config first, which its keys are made in.

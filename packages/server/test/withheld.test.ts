@@ -4,6 +4,7 @@
 // call or statement more (request-cost.test.ts). Cases from 0.14.7's
 // service-sensitive, credential-scopes and personal-tokens tests.
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
 import { INSTANCE_ROLES, ROLES } from '@coffre/core/access';
@@ -40,14 +41,18 @@ const [ci, boCi] = ['token:ci', 'token:bo-ci'];
  */
 let patEnds: string;
 let patId: string;
+let billingId: string;
+let stripeId: string;
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
   const [backend, billing] = [project('backend'), project('billing')];
+  billingId = billing.id;
   const [dev, staging] = [environment(backend, 'dev'), environment(backend, 'staging')];
   const devEu = environment(backend, 'dev-eu', { parentId: dev.id });
   const [billingDev, ops] = [environment(billing, 'dev'), environment(billing, 'ops')];
   const stripe = value(world, secret(dev, 'STRIPE'), 'sk_live_0123', { sensitive: true });
+  stripeId = stripe.id;
   const pat = credential('ada-pat', ada, { kind: 'personal', label: 'cursor-agent', scope: JSON.stringify([{ projectId: backend.id, environmentId: dev.id, role: 'viewer' }]) });
   [patEnds, patId] = [pat.expiresAt.toISOString(), pat.id];
   await write(
@@ -103,12 +108,40 @@ test("a fork's inherited sensitive value counts where it is read; a place with n
   assert.deepEqual(await token('owen-cli', ci), { scope: all, withheld: [] });
 });
 
-test("a reference lends its source's sensitive value: withheld from a token of the holder's project alone, whoever issued it", async () => {
-  // Bo owns billing: its own sensitive values, his to give; LEAK is backend's, which he does not own.
-  assert.deepEqual(await token('bo-cli', boCi, { billing: 'viewer' }), { scope: { billing: 'viewer' }, withheld: ['billing'] });
-  assert.deepEqual(await token('bo-cli', boCi, { 'billing/dev': 'viewer', 'billing/ops': 'viewer' }), { scope: { 'billing/dev': 'viewer', 'billing/ops': 'viewer' }, withheld: ['billing/dev'] });
-  // Even whoever runs the instance gives a token of billing alone nothing of backend's: LEAK is read where it is held, which it does not reach.
-  assert.deepEqual(await token('root-cli', boCi), { scope: { billing: 'viewer' }, withheld: ['billing'] });
+test("a cross-project reference to a sensitive secret uses the destination project's permissions for withheld across tokens, bindings, and key rotations", async () => {
+  // billing/dev holds LEAK -> backend/dev/STRIPE (sensitive) and BILLING_KEY (sensitive);
+  // billing/ref-only holds ONLY a cross-project reference to backend/dev/STRIPE (no local sensitive key).
+  const billDev = user('bill-dev');
+  const refOnly = environment({ id: billingId }, 'ref-only');
+  await write(
+    world,
+    ...rows('environments', refOnly),
+    ...rows('secrets', secret(refOnly, 'ONLY_REF', { sourceId: stripeId })),
+    ...rows('principals', principal(billDev)),
+    ...rows('grants', grant(billDev, 'developer', { project: { id: billingId } })),
+    ...rows('credentials', credential('bill-dev-cli', billDev)),
+  );
+  // Owner of billing (and instance Owner root) get empty withheld for billing even though LEAK and ONLY_REF point to backend.
+  assert.deepEqual(await token('bo-cli', boCi, { billing: 'viewer' }), { scope: { billing: 'viewer' }, withheld: [] });
+  assert.deepEqual(await token('bo-cli', boCi, { 'billing/dev': 'viewer', 'billing/ref-only': 'viewer', 'billing/ops': 'viewer' }), { scope: { 'billing/dev': 'viewer', 'billing/ops': 'viewer', 'billing/ref-only': 'viewer' }, withheld: [] });
+  assert.deepEqual(await token('root-cli', boCi), { scope: { billing: 'viewer' }, withheld: [] });
+  // Non-Owner of billing gets withheld naming billing and billing/ref-only (which has ONLY the cross-project sensitive ref).
+  assert.deepEqual(await token('bill-dev-cli', boCi, { billing: 'viewer' }), { scope: { billing: 'viewer' }, withheld: ['billing'] });
+  assert.deepEqual(await token('bill-dev-cli', boCi, { 'billing/ref-only': 'viewer' }), { scope: { 'billing/ref-only': 'viewer' }, withheld: ['billing/ref-only'] });
+
+  // Same for trust binding dry-run and key rotation dry-run.
+  const jwksOf = (kid: string) => ({ keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'ES256' }] });
+  const asked = { profile: 'custom', issuer: 'https://upload.acme.example', jwks: jwksOf('k1'), claims: { sub: 'system:serviceaccount:billing:runner' }, scope: { 'billing/ref-only': 'viewer' } };
+  const [boPlanStatus, boPlan] = await call('bo-cli', 'POST', `/members/${boCi}/bindings?dryRun=1`, asked);
+  const [devPlanStatus, devPlan] = await call('bill-dev-cli', 'POST', `/members/${boCi}/bindings?dryRun=1`, asked);
+  assert.deepEqual([boPlanStatus, boPlan.withheld, devPlanStatus, devPlan.withheld], [200, [], 200, ['billing/ref-only']]);
+
+  const [madeStatus] = await call('bo-cli', 'POST', `/members/${boCi}/bindings`, asked);
+  assert.equal(madeStatus, 200);
+  const rotate = { issuer: 'https://upload.acme.example', jwks: jwksOf('k2') };
+  const [boRotStatus, boRot] = await call('bo-cli', 'POST', `/members/${boCi}/bindings/keys?dryRun=1`, rotate);
+  const [devRotStatus, devRot] = await call('bill-dev-cli', 'POST', `/members/${boCi}/bindings/keys?dryRun=1`, rotate);
+  assert.deepEqual([boRotStatus, boRot.withheld, devRotStatus, devRot.withheld], [200, [], 200, ['billing/ref-only']]);
 });
 
 test('a personal token and its preview name no `withheld`: a person reads no sensitive value, whoever made the token', async () => {

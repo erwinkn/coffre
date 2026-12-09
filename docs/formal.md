@@ -1071,8 +1071,9 @@ the AAD's `plain` or `version` left out on one side (667 and 1,581 of its
   use-only values, for `expose` and for workloads; places that are gone;
   reads through a reference; a version relabelled behind the vault is not
   handed), `secret-reference.test.ts` (a reference only to a live key its
-  maker reads, one hop, never in or to a personal config; a workload's only
-  to a value it is handed back), `place-fork.test.ts` (a fork's copies,
+  maker reads, an Owner of the source project for a cross-project reference
+  to a sensitive value, one hop, never in or to a personal config; a
+  workload's only to a value it is handed back), `place-fork.test.ts` (a fork's copies,
   sealed again; a fork by references; a workload copies no value it only
   uses) and `place-delete.test.ts`. The decision calls the access rules
   above, which are modelled.

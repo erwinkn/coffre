@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cross-project references to `sensitive` secrets now check ownership at creation time and use the reference's project permissions at read time.** Creating, repointing, unarchiving, or copy-forking a cross-project reference whose target is `sensitive` — or restoring a historical `sensitive` version onto a key with a cross-project reference — now requires an Owner of the source project (on an unscoped person session); anyone else is refused with `403 forbidden` (`reference_not_owner`). Same-project references to `sensitive` secrets remain unchanged (`secret.read` + `secret.use` on source, `secret.write` on destination). At read time, a service account's `readsSensitive` check and `withheld` preview are evaluated against the reference's own project rather than its source project, while the reference stays `sensitive` so humans still cannot reveal it (proxy `use` still works). No database migrations.
+
 ## 0.16.13 (2026-12-09)
 
 - **`POST /compute` extensions: HMAC-SHA512, ES256 P1363, multi-version HMAC verify, `rewrap`, and batched AEAD.**
