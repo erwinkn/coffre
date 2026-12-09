@@ -48,15 +48,18 @@ const options: CredentialProxyOptions = {
   credentials: {},
   verifiers: {
     yousign: hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=' }),
+    'yousign-multi': hmac('YOUSIGN_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=', multiVersion: true }),
     // A deployment's own bound, for a provider whose bodies run long.
     dfns: hmac('DFNS_WEBHOOK_SECRET', { encoding: 'hex', prefix: 'sha256=', maxBytes: 512 * 1024 }),
     lemonway: hmac('LEMONWAY_WEBHOOK_SECRET', { encoding: 'hex' }),
     absent: hmac('NOT_HELD', { encoding: 'hex' }),
     monerium: hmac('MONERIUM_WEBHOOK_SECRET', { encoding: 'base64', prefix: 'v1,', keyEncoding: 'base64' }),
+    'monerium-multi': hmac('MONERIUM_WEBHOOK_SECRET', { encoding: 'base64', prefix: 'v1,', keyEncoding: 'base64', multiVersion: true }),
     brale: hmac('BRALE_WEBHOOK_SECRET', { encoding: 'hex', keyEncoding: 'base64url' }),
   },
   signers: {
     'iframe-token': hmac('IFRAME_TOKEN_SECRET', { encoding: 'base64url' }),
+    'iframe-token-multi': hmac('IFRAME_TOKEN_SECRET', { encoding: 'base64url', multiVersion: true }),
     'dfns-key': privateKey('DFNS_PRIVATE_KEY'),
     'sumsub-key': hmac('SUMSUB_SECRET_KEY', { encoding: 'hex', maxBytes: SUMSUB_BYTES }),
     'policy-seal': hmac('POLICY_SEAL_KEY', { encoding: 'hex', prefix: 'v1:', keyEncoding: 'hex', maxBytes: SUMSUB_BYTES }),
@@ -166,7 +169,7 @@ test("each provider's signature verifies as the provider made it, over the raw b
   const { env, plan } = await run();
   // The app holds the handle where each secret was, never a value; each verifier and HMAC signer is named for credential(name).
   for (const key of Object.keys(SECRETS)) assert.equal(plan.env[key], env.COFFRE_HANDLE, key);
-  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'derived-mac-a', 'derived-mac-b', 'dfns', 'dfns-key', 'iframe-token', 'lemonway', 'monerium', 'policy-seal', 'sha512-mac', 'sumsub-key', 'yousign']);
+  assert.deepEqual(Object.keys(plan.credentials).sort(), ['brale', 'derived-mac-a', 'derived-mac-b', 'dfns', 'dfns-key', 'iframe-token', 'iframe-token-multi', 'lemonway', 'monerium', 'monerium-multi', 'policy-seal', 'sha512-mac', 'sumsub-key', 'yousign', 'yousign-multi']);
   const yousign = used(env, 'yousign');
   const header = `sha256=${hmacOf(SECRETS.YOUSIGN_WEBHOOK_SECRET, YOUSIGN_BODY)}`;
   assert.equal(await yousign.verify(YOUSIGN_BODY, header), true);
@@ -510,7 +513,8 @@ test('the configuration refuses what is no HMAC-SHA256 of these schemes', () => 
   refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'SHA-512' } as never } }, /verifier\.hash/);
   refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), hash: 'sha1' } as never } }, /verifier\.hash/);
   refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), unknownOpt: true } as never } }, /verifier: .*Unrecognized key.*unknownOpt/);
-  assert.doesNotThrow(() => credentialProxy({ credentials: {}, verifiers: { a: hmac('KEY', { encoding: 'hex', hash: 'sha256' }), b: hmac('KEY', { encoding: 'hex', hash: 'sha512' }) } }));
+  refused({ verifiers: { x: { ...hmac('KEY', { encoding: 'hex' }), multiVersion: 'yes' } as never } }, /verifier\.multiVersion/);
+  assert.doesNotThrow(() => credentialProxy({ credentials: {}, verifiers: { a: hmac('KEY', { encoding: 'hex', hash: 'sha256' }), b: hmac('KEY', { encoding: 'hex', hash: 'sha512', multiVersion: true }), c: hmac('KEY', { encoding: 'hex', multiVersion: false }) } }));
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', keyEncoding: 'utf8' as Encoding }) } }, /verifier\.keyEncoding.*hex.*base64url/);
   refused({ verifiers: { x: hmac('KEY', { encoding: 'hex', prefix: 'sha 256=' }) } }, /prefix is up to 32 printable characters/);
   refused({ verifiers: { x: hmac('not a key', { encoding: 'hex' }) } }, /names the key that holds its secret/);
@@ -653,7 +657,7 @@ test('hmac with hkdf: true derives domain-separated subkeys (JSON & raw) and rej
   assert.deepEqual(app.calls.slice(before), []);
 });
 
-test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', async () => {
+test('versioned hmac sign, rotate, verify (default currentVersion-only vs opt-in multiVersion), and prune lifecycle', async () => {
   const token = generateToken('personal');
   await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
   const api = (method: string, path: string, body: unknown) =>
@@ -661,6 +665,7 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
 
   const { env } = await run('dev');
   const signer = used(env, 'iframe-token');
+  const multi = used(env, 'iframe-token-multi');
   const sig1 = await signer.sign('token-payload', { details: true });
   assert.equal(sig1.version, 1);
   assert.equal(sig1.alg, 'hs256');
@@ -669,33 +674,43 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
   assert.equal((await api('PATCH', '/secrets/market/dev', { IFRAME_TOKEN_SECRET: 'iframe_secret_v2_9876543210' })).status, 200);
   world.memory.reads.clear();
 
-  // Verify v1 explicitly -> valid: true, version: 1, stale: true.
+  // Default hmac() (without multiVersion) checks currentVersion ONLY and immediately rejects v1 on unversioned verify, opening only currentVersion (no version: 'live').
+  const inputsBeforeDefault = app.inputs.length;
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: false });
+  assert.equal((app.inputs[inputsBeforeDefault] as { version?: unknown }).version, undefined);
+  // Explicit version: 1 still verifies v1 with stale: true on default hmac().
   assert.deepEqual(await signer.verify('token-payload', sig1.signature, { version: 1, details: true }), { valid: true, version: 1, stale: true });
   // Explicit version: 2 rejects sig1 (strictly scoped to version 2).
   assert.deepEqual(await signer.verify('token-payload', sig1.signature, { version: 2, details: true }), { valid: false });
-  // Unversioned verify checks all live versions in ONE vault use call -> matches v1 with stale: true.
-  const callsBeforeMulti = app.calls.length;
-  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
-  assert.deepEqual(app.calls.slice(callsBeforeMulti), ['use']);
 
-  // New signatures use v2 -> stale: false, both explicit and unversioned.
+  // Opt-in multiVersion: true checks all live versions in ONE vault use call -> matches v1 with stale: true.
+  const callsBeforeMulti = app.calls.length;
+  const inputsBeforeMulti = app.inputs.length;
+  assert.deepEqual(await multi.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
+  assert.deepEqual(app.calls.slice(callsBeforeMulti), ['use']);
+  assert.equal((app.inputs[inputsBeforeMulti] as { version?: unknown }).version, 'live');
+
+  // New signatures use v2 -> stale: false on default, explicit, and multiVersion.
   const sig2 = await signer.sign('token-payload', { details: true });
   assert.equal(sig2.version, 2);
-  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { version: 2, details: true }), { valid: true, version: 2, stale: false });
   assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 2, stale: false });
+  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { version: 2, details: true }), { valid: true, version: 2, stale: false });
+  assert.deepEqual(await multi.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 2, stale: false });
 
-  // Duplicate key material rotated to v3: unversioned verify prefers the newest matching version (v3, stale: false).
+  // Duplicate key material rotated to v3: multiVersion unversioned verify prefers the newest matching version (v3, stale: false) and still matches v1 (stale: true).
   assert.equal((await api('PATCH', '/secrets/market/dev', { IFRAME_TOKEN_SECRET: 'iframe_secret_v2_9876543210' })).status, 200);
   world.memory.reads.clear();
-  assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
-  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
+  assert.deepEqual(await multi.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await multi.verify('token-payload', sig1.signature, { details: true }), { valid: true, version: 1, stale: true });
+  // Default hmac() still rejects v1 after rotating to v3.
+  assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: false });
 
-  // Prune versions below 2 -> verifying v1 (both explicit and unversioned) returns oracle-free { valid: false }.
+  // Prune versions below 2 -> verifying v1 (both explicit and multiVersion unversioned) returns oracle-free { valid: false }.
   assert.equal((await api('POST', '/secrets/market/dev/IFRAME_TOKEN_SECRET/prune', { minVersion: 2 })).status, 200);
   world.memory.reads.clear();
   for (const verifyBody of [
     { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature, version: 1 },
-    { credential: 'iframe-token', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature },
+    { credential: 'iframe-token-multi', message: Buffer.from('token-payload').toString('base64url'), signature: sig1.signature },
   ]) {
     const prunedResp = await route('/use/market/dev', {
       method: 'POST',
@@ -706,6 +721,7 @@ test('versioned hmac sign, rotate, verify (stale flag), and prune lifecycle', as
     assert.deepEqual(await prunedResp.json(), { valid: false });
   }
   // v2/v3 still verifies unversioned after pruning v1.
+  assert.deepEqual(await multi.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
   assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
 
   // Out-of-range version -> { valid: false }; invalid version / version on sign -> 400.
@@ -778,4 +794,87 @@ test("hmac with hash: 'sha512' returns alg: 'hs512' on JSON and raw sign, verifi
     assert.equal(rawResp.status, 400, `raw format=${format}`);
   }
   assert.deepEqual(app.calls.slice(before), []);
+});
+
+test('default and multiVersion unversioned verify tolerate malformed historical versions (bad keyEncoding or empty) while failing 409 if currentVersion or explicit version is malformed', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const api = (method: string, path: string, body: unknown) =>
+    app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const postVerify = (place: keyof typeof PLACES, handle: string, verify: Record<string, unknown>) =>
+    route(`/use/market/${place}`, { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify({ verify }) });
+
+  // 1. Historical v1 with `whsec_...` under keyEncoding: 'base64' (market/garbled).
+  const garbled = await run('garbled');
+  const moneriumDefault = used(garbled.env, 'monerium');
+  const moneriumMulti = used(garbled.env, 'monerium-multi');
+  const msg = 'msg_1.1761480000.{"event":"paid"}';
+  const msgB64 = Buffer.from(msg).toString('base64url');
+  const sigV2 = `v1,${createHmac('sha256', Buffer.from(SECRETS.MONERIUM_WEBHOOK_SECRET, 'base64')).update(msg).digest('base64')}`;
+
+  // v1 (current) is malformed -> 409 on both default and multiVersion.
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium', message: msgB64, signature: sigV2 })).status, 409);
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', message: msgB64, signature: sigV2 })).status, 409);
+
+  // Rotate to valid base64 v2: default opens currentVersion only and succeeds; multiVersion skips malformed v1 and matches v2; explicit version: 1 still returns 409.
+  assert.equal((await api('PATCH', '/secrets/market/garbled', { MONERIUM_WEBHOOK_SECRET: SECRETS.MONERIUM_WEBHOOK_SECRET })).status, 200);
+  world.memory.reads.clear();
+  const inputBeforeDefault = app.inputs.length;
+  assert.deepEqual(await moneriumDefault.verify(msg, sigV2, { details: true }), { valid: true, version: 2, stale: false });
+  assert.equal((app.inputs[inputBeforeDefault] as { version?: unknown }).version, undefined);
+  assert.deepEqual(await moneriumMulti.verify(msg, sigV2, { details: true }), { valid: true, version: 2, stale: false });
+  assert.deepEqual(await moneriumMulti.verify(msg, 'v1,AAAA', { details: true }), { valid: false });
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium', message: msgB64, signature: sigV2, version: 1 })).status, 409);
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', message: msgB64, signature: sigV2, version: 1 })).status, 409);
+
+  // Rotate to valid base64 v3: default rejects v2 and accepts v3; multiVersion matches both current v3 and historical valid v2 while skipping malformed v1.
+  const v3Secret = Buffer.alloc(24, 0x42).toString('base64');
+  const sigV3 = `v1,${createHmac('sha256', Buffer.from(v3Secret, 'base64')).update(msg).digest('base64')}`;
+  assert.equal((await api('PATCH', '/secrets/market/garbled', { MONERIUM_WEBHOOK_SECRET: v3Secret })).status, 200);
+  world.memory.reads.clear();
+  assert.deepEqual(await moneriumDefault.verify(msg, sigV3, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await moneriumDefault.verify(msg, sigV2, { details: true }), { valid: false });
+  assert.deepEqual(await moneriumMulti.verify(msg, sigV3, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await moneriumMulti.verify(msg, sigV2, { details: true }), { valid: true, version: 2, stale: true });
+
+  // Rotate currentVersion (v4) to a malformed value: both default and multiVersion fail with 409 even though v2 and v3 are valid.
+  assert.equal((await api('PATCH', '/secrets/market/garbled', { MONERIUM_WEBHOOK_SECRET: `whsec_${v3Secret}` })).status, 200);
+  world.memory.reads.clear();
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium', message: msgB64, signature: sigV3 })).status, 409);
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', message: msgB64, signature: sigV3 })).status, 409);
+
+  // 2. Historical v1 with empty string '' (market/empty).
+  const empty = await run('empty');
+  const yousignDefault = used(empty.env, 'yousign');
+  const yousignMulti = used(empty.env, 'yousign-multi');
+  const ysSigV2 = `sha256=${hmacOf(SECRETS.YOUSIGN_WEBHOOK_SECRET, YOUSIGN_BODY)}`;
+  const ysMsgB64 = Buffer.from(YOUSIGN_BODY).toString('base64url');
+
+  // v1 (current) is empty -> 409 on both default and multiVersion.
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign', message: ysMsgB64, signature: ysSigV2 })).status, 409);
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV2 })).status, 409);
+
+  // Rotate to valid v2: default and multiVersion both succeed on v2; explicit version: 1 still returns 409.
+  assert.equal((await api('PATCH', '/secrets/market/empty', { YOUSIGN_WEBHOOK_SECRET: SECRETS.YOUSIGN_WEBHOOK_SECRET })).status, 200);
+  world.memory.reads.clear();
+  assert.deepEqual(await yousignDefault.verify(YOUSIGN_BODY, ysSigV2, { details: true }), { valid: true, version: 2, stale: false });
+  assert.deepEqual(await yousignMulti.verify(YOUSIGN_BODY, ysSigV2, { details: true }), { valid: true, version: 2, stale: false });
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign', message: ysMsgB64, signature: ysSigV2, version: 1 })).status, 409);
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV2, version: 1 })).status, 409);
+
+  // Rotate to valid v3: default rejects v2 and accepts v3; multiVersion matches valid historical v2 (stale: true) and current v3 (stale: false).
+  const ysV3Secret = 'ys_whsec_v3_rotated_secret';
+  const ysSigV3 = `sha256=${hmacOf(ysV3Secret, YOUSIGN_BODY)}`;
+  assert.equal((await api('PATCH', '/secrets/market/empty', { YOUSIGN_WEBHOOK_SECRET: ysV3Secret })).status, 200);
+  world.memory.reads.clear();
+  assert.deepEqual(await yousignDefault.verify(YOUSIGN_BODY, ysSigV3, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await yousignDefault.verify(YOUSIGN_BODY, ysSigV2, { details: true }), { valid: false });
+  assert.deepEqual(await yousignMulti.verify(YOUSIGN_BODY, ysSigV3, { details: true }), { valid: true, version: 3, stale: false });
+  assert.deepEqual(await yousignMulti.verify(YOUSIGN_BODY, ysSigV2, { details: true }), { valid: true, version: 2, stale: true });
+
+  // Rotate currentVersion (v4) back to empty string '': both default and multiVersion fail with 409.
+  assert.equal((await api('PATCH', '/secrets/market/empty', { YOUSIGN_WEBHOOK_SECRET: '' })).status, 200);
+  world.memory.reads.clear();
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign', message: ysMsgB64, signature: ysSigV3 })).status, 409);
+  assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV3 })).status, 409);
 });

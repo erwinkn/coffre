@@ -1742,6 +1742,7 @@ export type Api = {
           prefix?: string;
           maxBytes?: number;
           hkdf?: boolean;
+          multiVersion?: boolean;
           limit?: {
             perMinute?: number;
             perDay?: number;
@@ -1766,6 +1767,7 @@ export type Api = {
           prefix?: string;
           maxBytes?: number;
           hkdf?: boolean;
+          multiVersion?: boolean;
           limit?: {
             perMinute?: number;
             perDay?: number;
@@ -1875,6 +1877,7 @@ export type Api = {
             prefix?: string;
             maxBytes?: number;
             hkdf?: boolean;
+            multiVersion?: boolean;
             limit?: {
               perMinute?: number;
               perDay?: number;
@@ -1899,6 +1902,7 @@ export type Api = {
             prefix?: string;
             maxBytes?: number;
             hkdf?: boolean;
+            multiVersion?: boolean;
             limit?: {
               perMinute?: number;
               perDay?: number;

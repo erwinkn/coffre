@@ -519,3 +519,42 @@ test("ES256 format: 'p1363' returns 64-byte IEEE P1363 r||s directly verifiable 
   }
   assert.deepEqual(app.calls.slice(before), []);
 });
+
+test('jwks skips malformed historical private key versions while failing 409 when currentVersion is malformed', async () => {
+  // Seed v1 of NOT_HELD (used by the `absent` privateKey signer) with a malformed value.
+  assert.equal((await api('PATCH', '/secrets/market/dev', { NOT_HELD: 'not-a-valid-private-key' }))[0], 200);
+  const { env, handle } = await run();
+  const postJwks = () =>
+    app.request('/compute/market/dev', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jwks: { credential: 'absent' } }),
+    });
+
+  // v1 (currentVersion) is malformed -> 409.
+  assert.equal((await postJwks()).status, 409);
+
+  // Rotate to valid Ed25519 v2: jwks skips malformed v1 and returns only v2.
+  assert.equal((await api('PATCH', '/secrets/market/dev', { NOT_HELD: keys.ed25519.pem }))[0], 200);
+  world.memory.reads.clear();
+  const sigV2 = await credentialOf('absent', env).sign('payload-v2', { details: true });
+  const jwksV2 = await credentialOf('absent', env).jwks();
+  assert.deepEqual(jwksV2.keys.map((k) => [k.version, k.alg, k.active, k.kid]), [
+    [2, 'EdDSA', true, sigV2.kid],
+  ]);
+
+  // Rotate to valid P-256 v3: jwks skips malformed v1 and returns [v3, v2] newest-first.
+  assert.equal((await api('PATCH', '/secrets/market/dev', { NOT_HELD: keys.p256.pem }))[0], 200);
+  world.memory.reads.clear();
+  const sigV3 = await credentialOf('absent', env).sign('payload-v3', { details: true });
+  const jwksV3 = await credentialOf('absent', env).jwks();
+  assert.deepEqual(jwksV3.keys.map((k) => [k.version, k.alg, k.active, k.kid]), [
+    [3, 'ES256', true, sigV3.kid],
+    [2, 'EdDSA', false, sigV2.kid],
+  ]);
+
+  // Rotate currentVersion (v4) to a malformed value: jwks fails with 409 even though v2 and v3 are valid.
+  assert.equal((await api('PATCH', '/secrets/market/dev', { NOT_HELD: 'malformed-current-key' }))[0], 200);
+  world.memory.reads.clear();
+  assert.equal((await postJwks()).status, 409);
+});

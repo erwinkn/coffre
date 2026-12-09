@@ -359,6 +359,9 @@
                       },
                       "hkdf": {
                         "type": "boolean"
+                      },
+                      "multiVersion": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -469,6 +472,9 @@
                     "type": "number"
                   },
                   "hkdf": {
+                    "type": "boolean"
+                  },
+                  "multiVersion": {
                     "type": "boolean"
                   }
                 },
