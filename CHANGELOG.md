@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.13 (2026-12-09)
+
 - **`POST /compute` extensions: HMAC-SHA512, ES256 P1363, multi-version HMAC verify, `rewrap`, and batched AEAD.**
   - `hmac()` (in code and stored proxy definitions) now accepts optional `hash: 'sha256' | 'sha512'` (default `'sha256'`), returning `alg: 'hs512'` for SHA-512 on both JSON and raw `sign`.
   - `privateKey` `sign` now accepts optional `format: 'der' | 'p1363'` (default `'der'`), returning WebCrypto's raw 64-byte IEEE P1363 `r || s` for ECDSA P-256 and rejecting `'p1363'` with `400` on Ed25519, RSA, and HMAC signers.
