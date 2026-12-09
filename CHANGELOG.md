@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.15 (2026-12-09)
+
 - **Make multi-version unversioned HMAC `verify` opt-in (`multiVersion: true`) and skip malformed historical versions in `verify` and `jwks`.**
   - Unversioned HMAC `verify` on `POST /compute` now checks `current_version` alone by default so rotating a leaked secret immediately invalidates older versions and opens only one version. Explicit `version` continues to check that exact live version.
   - Added opt-in `multiVersion?: boolean` to `hmac()` (in code and stored proxy definitions) to verify unversioned requests across all valid non-pruned live versions in constant time in one vault `use` call.
