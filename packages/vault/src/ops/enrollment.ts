@@ -26,9 +26,9 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
     const environmentId = place.environmentId ?? null;
     const [first] = grants;
     if (!first) return;
-    const held = heldColumns(caller.holds, place);
+    const held = environmentId === null ? heldColumns(caller.holds, place) : null;
     // A project grant reaches future protected environments too. Their additional rights in an existing environment go on its own grant.
-    const may = (p: Parameters<typeof allows>[1]) => environmentId === null
+    const may = (p: Parameters<typeof allows>[1]) => held !== null
       ? held.normal.includes(p) && held.protected.includes(p)
       : !PROJECT_ONLY_PERMISSIONS.includes(p) && allows(caller.holds, p, place);
     const normal = [...new Set(grants.flatMap(g => scopeDefinition(g).permissions))].filter(may);
@@ -80,10 +80,16 @@ function management(input: Manage, vault: Deciding) {
     // A named CI service and an instance manager need no grant to promote. Only minting weighs their holdings.
     const needsManagementGrants = !caller.holds.service && !runs(caller);
     const grants = needsManagementGrants ? seen.grant.concat(seen.held) : input.op === 'enrollment.mint' ? seen.grant : [];
-    const until = grants.reduce((end, grant) => {
+    const credentialEnd = Math.min(caller.credential.expiresAt.getTime(), caller.credential.notAfter?.getTime() ?? Infinity);
+    let until = grants.reduce((end, grant) => {
       const expiry = grant.expiresAt?.getTime();
       return expiry !== undefined && expiry > at ? Math.min(end, expiry) : end;
-    }, caller.credential.expiresAt.getTime());
+    }, credentialEnd);
+    if (!needsManagementGrants && until <= at + WRITE_MS && credentialEnd > at + WRITE_MS) {
+      // If the issued scope is identical without any grants, none of their expiries bound the write.
+      const withoutGrants = { ...caller, holds: { ...caller.holds, grants: [] } };
+      if (JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, withoutGrants, seen.beside))) until = credentialEnd;
+    }
     if (until <= at + WRITE_MS) return { refused: 'expired' };
     return { caller, target, policy, until: until - WRITE_MS };
   };
@@ -96,8 +102,8 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
   if (!text(codeHash) || !HASH.test(codeHash) || !text(codeHint) || !/^coffre_enr_…[A-Za-z0-9_-]{4}$/.test(codeHint) || (expiresAt !== undefined && (!text(expiresAt) || !Number.isFinite(Date.parse(expiresAt))))) throw new TypeError('mint needs the code digest, its four-character hint and an optional expiry');
   const { read, authorized, shown, denied, objects } = management(input, vault);
   const id = randomUUID();
-  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>) {
-    const auth = authorized(seen, at, unsealed);
+  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+    const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
     const { caller, target, policy, until } = auth;
     const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
@@ -105,7 +111,7 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
     if (end <= at || end > limit) return { refused: 'invalid' };
     const scope = mintedScope(target, policy, caller, seen.beside);
     const row = { id, bindingId: target.id, codeHash: Buffer.from(codeHash, 'hex'), codeHint, scope: JSON.stringify(scope), createdAt: new Date(at), createdBy: caller.principal, createdWith: caller.credential.id, expiresAt: new Date(end), supersededAt: null };
-    return { writes: [put(enrollmentCodes, row)], until: Math.min(until, end),
+    return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), end),
       entry: said(input.op, caller, shown, [...objects, `enrollment_code:${id}`], { member: input.member, binding: target.id, enrollment: id, codeHint, scope, expiresAt: row.expiresAt.toISOString() }),
       answer: { id, binding: target.id, codeHint, scope, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() } };
   } };
@@ -114,8 +120,8 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
 function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation<Parts, Answers['enrollment.promote']> {
   if (!text(input.enrollment) || !ROW_ID.test(input.enrollment)) throw new TypeError('promote needs an enrollment id');
   const { read, authorized, shown, denied, objects } = management(input, vault);
-  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>) {
-    const auth = authorized(seen, at, unsealed);
+  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+    const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
     const code = seen.codes.find(row => row.id === input.enrollment);
     if (!code) return { refused: 'unknown_code' };
@@ -125,7 +131,7 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
     const superseded = others.map(row => row.id).sort();
     const now = new Date(at);
     const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
-    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(auth.until, code.expiresAt.getTime()),
+    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), code.expiresAt.getTime()),
       entry: said(input.op, auth.caller, shown, [...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
   } };
 }

@@ -8,8 +8,8 @@ import type { BindingPolicy, Constraints } from '@coffre/core/identity';
 import { bindings, credentials, dismissedKeys, environments, grants, identities, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { databaseNow, hasEnrollment, type DatabaseTime } from './enrollment-clock.ts';
-import { boundCallerOf, callerOf, endOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type Workloads } from './caller.ts';
+import { databaseNow, endOf, hasEnrollment, type DatabaseTime } from './credential-time.ts';
+import { boundCallerOf, callerOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type Workloads } from './caller.ts';
 import { bounded, keep, MOST, type Refusal, type Running } from './change.ts';
 import { pending } from './entry.ts';
 import { fromWire, sealedBy, type Row, type Sealed, type Wire } from './rows.ts';

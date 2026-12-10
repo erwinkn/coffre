@@ -67,8 +67,8 @@ const FRESH = {
 /** Apply freshness to an authorized decision, using the same rows the write rechecks. */
 export function withFreshness<A>(input: Change, operation: Operation<Parts, A, unknown>, policy: PasskeyPolicy): Operation<Parts, A, unknown> {
   if (FRESH[input.op] === false && operation.read.credential?.table !== credentials) return operation;
-  return { ...operation, decide(seen, at, unsealed, checked, beside) {
-    const plan = operation.decide(seen, at, unsealed, checked, beside);
+  return { ...operation, decide(seen, at, unsealed, checked, beside, callerAt = at) {
+    const plan = operation.decide(seen, at, unsealed, checked, beside, callerAt);
     if ('refused' in plan) return plan;
     const session = seen.credential?.[0] as Row<typeof credentials> | undefined;
     const member = seen.principal?.[0] as Row<typeof principals> | undefined;
@@ -84,10 +84,10 @@ export function withFreshness<A>(input: Change, operation: Operation<Parts, A, u
       || (rule === 'grant' && input.op === 'access.grant' && (input.changes.some(c => c.role !== null) || plan.writes.some(w => w.table === principals)));
     if (guarded && policy !== 'off') {
       if (session.kind !== 'browser') return { refused: 'fresh_check_required' };
-      if (!isFresh(session.confirmedAt, at)) return { refused: policy === 'optional' && member.passkeys === null ? 'add_passkey' : 'fresh_check_required' };
+      if (!isFresh(session.confirmedAt, callerAt)) return { refused: policy === 'optional' && member.passkeys === null ? 'add_passkey' : 'fresh_check_required' };
     }
-    if (session.kind === 'browser' && shouldExtendFreshness(session.confirmedAt, at) && !plan.writes.some(w => w.table === credentials && (w.was as Row<typeof credentials>)?.id === session.id)) {
-      return { ...plan, writes: [...plan.writes, amended(credentials, session, { confirmedAt: new Date(at) })] };
+    if (session.kind === 'browser' && shouldExtendFreshness(session.confirmedAt, callerAt) && !plan.writes.some(w => w.table === credentials && (w.was as Row<typeof credentials>)?.id === session.id)) {
+      return { ...plan, writes: [...plan.writes, amended(credentials, session, { confirmedAt: new Date(callerAt) })] };
     }
     return plan;
   } };

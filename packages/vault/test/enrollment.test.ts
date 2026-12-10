@@ -14,7 +14,7 @@ import { OPERATIONS } from '../src/ops/index.ts';
 import { Signer } from '../src/signer.ts';
 import { memoryOf } from '../src/use.ts';
 import { backupOf, emptyDatabase, memoryStore, openTestVault } from './database.ts';
-import { amend, binding, credential, environment, grant, instance, principal, project, role, rows, secret, session, tokenOf, user, value, write } from './world.ts';
+import { amend, binding, credential, environment, grant, identity, instance, principal, project, role, rows, secret, session, tokenOf, user, value, write } from './world.ts';
 
 const world = await openTestVault({ now: Date.now });
 const vault = openLocalVault(world.db, world, world);
@@ -256,10 +256,11 @@ test('logout on a fast Worker counts only the real overlap', async () => {
   assert.equal(enrollmentContended(roots, 1, 1, 0, Date.now() + 70_000), false);
 });
 
-test('the signer keeps a lift issued by a slow Worker and the cutoff survives signing', async () => {
+test('the signer keeps a slow Worker’s lift across drains on a fast signer', async () => {
   const slow = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() - 600_000 });
-  const signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: 90 });
+  const store = memoryStore();
   const sign = async () => {
+    const signer = await Signer.open({ db: world.db, keys: world.keys, now: () => Date.now() + 120_000, store, keepUsesDays: 90 });
     for (const hash of world.woken.splice(0)) await signer.wake(hash);
     await signer.run(true);
     assert.deepEqual(await signer.take(), []);
@@ -279,4 +280,50 @@ test('an Owner can promote while a target grant is about to expire', async () =>
   const code = answer(await vault.change(mint('code')));
   await amend(world, 'grants', sql`${grants.principal} = ${app}`, { expiresAt: new Date(Date.now() + 4_000) });
   assert.equal(answer(await vault.change(promote(code.id))).promoted, code.id);
+});
+
+test('mint and promotion check the issuer on its credential clock and date the code on the database clock', async () => {
+  const fastNow = () => Date.now() + 120_000;
+  const fast = openLocalVault(world.db, { ...world, passkeys: 'required' }, { wake: world.wake, now: fastNow });
+  const account = identity(owner);
+  await write(world, ...rows('identities', account));
+  await amend(world, 'credentials', sql`label = 'owner'`, { kind: 'browser', identityId: account.id, confirmedAt: new Date(fastNow()) });
+  const code = answer(await fast.change(mint('code')));
+  assert.ok(Math.abs(Date.parse(code.createdAt) - Date.now()) < 5000);
+  await amend(world, 'credentials', sql`label = 'ci'`, { expiresAt: new Date(Date.now() + 60_000) });
+  assert.deepEqual(await fast.caller(shown('ci')), { refused: 'unauthenticated' });
+  assert.deepEqual(await fast.change(mint('late', 'ci')), { refused: 'unauthenticated' });
+  assert.deepEqual(await fast.change(promote(code.id, 'ci')), { refused: 'unauthenticated' });
+});
+
+test('a fast Worker freezes and lifts a live enrolled session by id', async () => {
+  const fast = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() + 120_000 });
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'old-root')));
+  const target = 'session:' + root.credential;
+  answer(await fast.change({ ...shown('owner'), op: 'workload.freeze', target, reason: 'exercise' }));
+  assert.deepEqual(await vault.change({ ...shown('old-root', key), op: 'secret.write', project: 'market', environment: 'prod', keys: [{ key: 'CHECK', value: 'value' }] }), { refused: 'frozen' });
+  answer(await fast.change({ ...shown('owner'), op: 'workload.unfreeze', target }));
+});
+
+test('an enrolled write prepared before expiry cannot land after its slot is reassigned', async () => {
+  await amend(world, 'grants', sql`principal = ${app}`, { role: 'developer' });
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { scope: JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'developer' }]) });
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'old-root')));
+  answer(await vault.change(signin('code', 'other-root')));
+  const expiry = Date.now() + 8000;
+  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(expiry) });
+  const ask: Asked<'secret.write'> = { ...shown('old-root', key), op: 'secret.write', project: 'market', environment: 'prod', keys: [{ key: 'CHECK', value: 'value' }] };
+  const write = await prepare(world, OPERATIONS['secret.write'](ask, world));
+  assert.ok(!('refused' in write), JSON.stringify('refused' in write && write.refused));
+  await wait(Math.max(0, expiry - Date.now()) + 5);
+  answer(await vault.change(signin('code', 'replacement')));
+  assert.equal(await written(world, write), 'moved');
+  assert.deepEqual(await vault.change(ask), { refused: 'unauthenticated' });
+});
+
+test('a redundant grant ending in the write window leaves an Owner free to mint', async () => {
+  await write(world, ...rows('grants', grant(owner, 'viewer', { project: market }, { expiresAt: new Date(Date.now() + 4000) })));
+  answer(await vault.change(mint('owner-code')));
 });

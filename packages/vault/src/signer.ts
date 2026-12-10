@@ -134,6 +134,7 @@ type End = { size: number; last: string | null };
 /** What one read found, and what the signer had been told to expect before it. */
 export type Snapshot = {
   at: number;
+  databaseAt: number;
   expected: ReadonlySet<string>;
   pending: Waiting[];
   /** Nothing waits past these. Only then is a missing entry missing, and the rows comparable. */
@@ -170,7 +171,10 @@ const asSigned = (taken: Move['taken']) => sql`
   ON l.seq = t.seq AND l.kept = t.kept AND l.leaf = t.leaf AND ${leafOf('l.body')} = decode(t.hash, 'hex')`;
 
 /** Beside the mirror and the entries: when it last read everything that waited, and each tree's growing edge and end. */
-type Kept = { drained: number; trees: Record<Tree, End & { tiles: { level: number; index: number; hashes: string }[] }> };
+// Older signer state stores vault-clock dates as numbers. Database-clock entries have
+// their own monotone drain watermark, so a skewed signer neither drops a lift nor accepts its replay.
+type SignedDate = number | { databaseAt: number };
+type Kept = { drained: number; databaseDrained?: number; trees: Record<Tree, End & { tiles: { level: number; index: number; hashes: string }[] }> };
 
 export class Signer {
   readonly #on: Signing;
@@ -181,9 +185,10 @@ export class Signer {
   /** Whether the vault ever told it of one: kept once an entry it was told of is signed, or goes missing. */
   #told = false;
   /** The entries signed that it would still take, by hash, with their dates. */
-  readonly #signed = new Map<string, number>();
+  readonly #signed = new Map<string, SignedDate>();
   /** When it last read everything that waited. */
   #drained = 0;
+  #databaseDrained = 0;
   #trees: Record<Tree, Edge> = { kept: Edge.empty(), aging: Edge.empty() };
   /** Each tree's last leaf, hex: what the log must end with. */
   #last: Record<Tree, string | null> = { kept: null, aging: null };
@@ -238,7 +243,7 @@ export class Signer {
       if (kind === 'row') signer.#mirror.set(name, value as string);
       else if (kind === 'expected') signer.#expected.add(name);
       else if (kind === 'told') signer.#told = true;
-      else if (kind === 'signed') signer.#signed.set(name, value as number);
+      else if (kind === 'signed') signer.#signed.set(name, value as SignedDate);
       else if (kind === 'moving') signer.#moving = value as Move;
       else if (kind === 'head') signer.#head = value as string;
       else if (kind === 'found') signer.#found = value as Finding[];
@@ -247,7 +252,8 @@ export class Signer {
       else if (kind === 'agingFrom') signer.#agingFrom = value as number;
       else if (kind === 'walk') signer.#walk = value as Walk;
       else if (kind === 'state') {
-        const { drained, trees } = value as Kept;
+        const { drained, databaseDrained, trees } = value as Kept;
+        signer.#databaseDrained = databaseDrained ?? 0;
         signer.#drained = drained;
         for (const tree of TREES) {
           signer.#trees[tree] = Edge.load(trees[tree].size, tileMap(trees[tree].tiles.map((tile) => ({ ...tile, hashes: Buffer.from(tile.hashes, 'hex') }))));
@@ -371,13 +377,14 @@ export class Signer {
     if (this.#moving !== null) throw new Error('the last run is not moved yet');
     const expected = new Set(this.#expected);
     const at = this.#on.now();
-    const found = await this.#ask<{ part: 'pending' | 'row' | 'end' | 'head'; name: string | null; key: unknown; kept: boolean; body: string; mac: Uint8Array }>(
-      sql`SELECT parts.*, clock_timestamp() AS read_at FROM (${full ? sql`${WAITING(most)} UNION ALL ${ROWS} UNION ALL ${ENDS} UNION ALL ${HEAD}` : WAITING(most)}) parts`,
+    const found = await this.#ask<{ database_at: number; part: null | 'pending' | 'row' | 'end' | 'head'; name: string | null; key: unknown; kept: boolean; body: string; mac: Uint8Array }>(
+      sql`SELECT parts.*, clock_timestamp() AS read_at, (extract(epoch FROM statement_timestamp()) * 1000)::float8 AS database_at FROM (${full ? sql`${WAITING(most)} UNION ALL ${ROWS} UNION ALL ${ENDS} UNION ALL ${HEAD}` : WAITING(most)}) parts RIGHT JOIN (VALUES (1)) sample(n) ON true`,
     );
     const waiting = found.filter((row) => row.part === 'pending').map(({ name, kept, body, mac }) => ({ id: name!, kept, body, mac }));
     waiting.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
     return {
       at,
+      databaseAt: Number(found[0]!.database_at),
       expected,
       pending: most === null ? waiting : waiting.slice(0, most),
       drained: most === null || waiting.length <= most,
@@ -400,7 +407,8 @@ export class Signer {
         const entry = entryOf(this.#on.keys, row);
         const hash = leafHash(Buffer.from(row.body));
         const hex = hash.toString('hex');
-        const found = entry === undefined ? 'forged' : this.#signed.has(hex) ? 'replayed' : entry.at + FRESH_MS < this.#drained ? 'stale' : null;
+        const drained = entry?.databaseClock ? this.#databaseDrained : this.#drained;
+        const found = entry === undefined ? 'forged' : this.#signed.has(hex) ? 'replayed' : entry.at + FRESH_MS < drained ? 'stale' : null;
         if (entry !== undefined) seen.add(hex);
         if (entry === undefined || found !== null) {
           this.#find(changes, found!, entry === undefined ? `pending:${row.id}` : hex);
@@ -427,8 +435,9 @@ export class Signer {
         const tree = treeOf(row.kept);
         taken.push({ id: row.id, kept: row.kept, seq: this.#trees.kept.size + this.#trees.aging.size + taken.length, leaf: this.#trees[tree].size + hashes[tree].length, hash: hex });
         hashes[tree].push(hash);
-        this.#signed.set(hex, entry.at);
-        changes.set(`signed ${hex}`, entry.at);
+        const date = entry.databaseClock ? { databaseAt: entry.at } : entry.at;
+        this.#signed.set(hex, date);
+        changes.set(`signed ${hex}`, date);
       }
       // Told of before the read, and not in it: gone. Known only when the read took everything that waited.
       const gone = snapshot.drained ? [...snapshot.expected].filter((hex) => !seen.has(hex)) : [];
@@ -460,9 +469,11 @@ export class Signer {
       if (snapshot.drained) {
         // Never back: under a clock set back, an entry it has forgotten signing would be taken again.
         this.#drained = Math.max(this.#drained, snapshot.at);
+        this.#databaseDrained = Math.max(this.#databaseDrained, snapshot.databaseAt);
         // What it would no longer take, it need not remember.
-        for (const [hex, at] of this.#signed) {
-          if (at + FRESH_MS >= this.#drained) continue;
+        for (const [hex, date] of this.#signed) {
+          const fresh = typeof date === 'number' ? date + FRESH_MS >= this.#drained : date.databaseAt + FRESH_MS >= this.#databaseDrained;
+          if (fresh) continue;
           this.#signed.delete(hex);
           changes.set(`signed ${hex}`, undefined);
         }
@@ -477,7 +488,7 @@ export class Signer {
   /** When it last drained, and each tree's edge and end, as its storage keeps them. */
   #state(changes: Map<string, unknown>): void {
     const trees = Object.fromEntries(TREES.map((tree) => [tree, { size: this.#trees[tree].size, last: this.#last[tree], tiles: this.#trees[tree].edgeTiles().map(({ level, index, hashes: tile }) => ({ level, index, hashes: tile.toString('hex') })) }])) as Kept['trees'];
-    changes.set('state', { drained: this.#drained, trees } satisfies Kept);
+    changes.set('state', { drained: this.#drained, databaseDrained: this.#databaseDrained, trees } satisfies Kept);
   }
 
   /**

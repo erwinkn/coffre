@@ -6,7 +6,7 @@ import { parseScopes, type McpScope } from '@coffre/core/mcp';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { databaseNow, hasEnrollment, type DatabaseTime } from './enrollment-clock.ts';
+import { endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
 import { keep, part, readParts, type Denied, type Refusal, type Running, type Seen } from './change.ts';
 import { checked, type Key, type Row, type Wire } from './rows.ts';
 import { headText } from './signer.ts';
@@ -100,15 +100,6 @@ export type Caller = {
 const ISSUED = 'binding:';
 /** `narrow` goes four deep. */
 const MAX_ANCESTORS = 4;
-
-/**
- * When a credential stops standing for age, the instant a use starts refusing it: the earliest of its own end, a
- * workload session's hard end (`notAfter`), and those of the rows it stands under, read with it, the sessions it was
- * narrowed from or an MCP token's connection. What `Used.expiresAt` says. Not a grant's end, a revoke or a freeze.
- */
-export function endOf(own: Row<typeof credentials>, above: readonly Row<typeof credentials>[] = []): number {
-  return Math.min(...[own, ...above].map((row) => Math.min(row.expiresAt.getTime(), row.notAfter?.getTime() ?? Infinity)));
-}
 
 function parsed(json: string | null): unknown {
   if (json === null) return null;

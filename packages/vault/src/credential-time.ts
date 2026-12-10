@@ -1,3 +1,16 @@
+import type { credentials } from '@coffre/db/schema';
+
+import type { Row } from './rows.ts';
+
+/**
+ * When a credential stops standing for age, the instant a use starts refusing it: the earliest of its own end, a
+ * workload session's hard end (`notAfter`), and those of the rows it stands under, read with it, the sessions it was
+ * narrowed from or an MCP token's connection. What `Used.expiresAt` says. Not a grant's end, a revoke or a freeze.
+ */
+export function endOf(own: Row<typeof credentials>, above: readonly Row<typeof credentials>[] = []): number {
+  return Math.min(...[own, ...above].map((row) => Math.min(row.expiresAt.getTime(), row.notAfter?.getTime() ?? Infinity)));
+}
+
 /** An enrolled root and every credential below it use the database clock that counts its slot. */
 export function hasEnrollment(credentials?: readonly object[], ancestors?: readonly object[]): boolean {
   const enrolled = (row: object) => 'enrollmentId' in row && row.enrollmentId != null;

@@ -3,11 +3,11 @@ import { KekUnavailableError, type KekRegistry } from '@coffre/core/kek';
 import type { Database } from '@coffre/db';
 import { gaveUpCode, logged } from '@coffre/db/dialect';
 import { later, laterRows } from '@coffre/db/later';
-import { bindings, environments, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
+import { bindings, credentials, environments, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
-import { databaseNow, hasEnrollment } from './enrollment-clock.ts';
+import { endOf, databaseNow, hasEnrollment } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -248,8 +248,8 @@ export type Operation<P extends Parts, A, C = undefined> = {
    * would erase, which a write beside it may add to.
    */
   beside?: Readonly<Record<string, SQL>>;
-  /** From the rows read, the time and what `check` found, and nothing else. `unsealed` counts, by part, the rows found that are not the vault's; `beside`, what rode beside them. */
-  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>): Plan<A> | Refusal;
+  /** From the rows read, the time and what `check` found. `callerAt` uses the caller credential's clock when the target uses a different one. `unsealed` counts rows the vault did not seal. */
+  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, callerAt?: number): Plan<A> | Refusal;
   /**
    * What the log says of a refusal, from the same rows: who was refused
    * what, and why. Null for a caller who does not stand, who is told one
@@ -439,22 +439,31 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
   const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside);
   const checked = (operation.check === undefined ? undefined : await operation.check(seen, unsealed)) as C;
   // After the read, and the check: the entry's date is the decision's, and the write is sent next.
-  const databaseClock = readAt !== undefined && (hasEnrollment(seen.credential, seen.ancestor) || operation.databaseClock?.(seen) === true);
-  const at = databaseClock ? Math.floor(readAt) : vault.now();
-  const plan = operation.decide(seen, at, unsealed, checked, beside);
+  const enrolled = hasEnrollment(seen.credential, seen.ancestor);
+  const databaseClock = readAt !== undefined && (enrolled || operation.databaseClock?.(seen) === true);
+  // Enrollment rows use the database clock. A person or a CI credential managing those rows
+  // still stands on its issuer's clock, including its passkey confirmation and grants.
+  const callerAt = enrolled ? Math.floor(readAt!) : vault.now();
+  const at = databaseClock ? Math.floor(readAt!) : callerAt;
+  const plan = operation.decide(seen, at, unsealed, checked, beside, callerAt);
   // Told before anything is sealed: a proof is spent by its hash's own bytes.
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
   const refuse = (refusal: Refusal) => {
     // What the log says of it is the operation's to say, and never costs the refusal: one that cannot be said is not logged.
     let said: Denied | null | undefined;
     try {
-      said = operation.denied?.(seen, at, refusal);
+      said = operation.denied?.(seen, callerAt, refusal);
     } catch (error) {
       console.error('coffre: a refused change was not logged', logged(error));
     }
     return { refused: refusal.refused, said };
   };
   if ('refused' in plan) return refuse(plan);
+  if (enrolled && operation.read.credential?.table === credentials && seen.credential?.[0]) {
+    const end = endOf(seen.credential[0] as Row<typeof credentials>, seen.ancestor?.map(row => row as Row<typeof credentials>));
+    if (end <= at + WRITE_MS) return refuse({ refused: 'expired' });
+    plan.until = Math.min(plan.until ?? Infinity, end - WRITE_MS);
+  }
 
   const key = vault.keys[0]!;
   const rows: Entry['rows'][number][] = [];
@@ -564,7 +573,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   }
   // Dated now, as the write is sent: sealing a value, through a key service, takes as long as it takes.
   const dated = databaseClock ? databaseNow({ timestamp: readAt!, started }) : vault.now();
-  const entry = pending(key, plan.entry, dated, rows);
+  const entry = pending(key, plan.entry, dated, rows, databaseClock);
 
   // The same rows, read again by the same conditions: one that changed, went or came since makes the lists differ.
   const again = sql.join([

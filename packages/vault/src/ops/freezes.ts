@@ -70,10 +70,10 @@ function freezing(frozen: boolean) {
     ];
     return {
       read,
-      databaseClock: (seen: Read) => kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment',
+      databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || seen.sessionRow[0]?.enrollmentId != null,
       denied: refusedTo(action, shown, vault, { objects }),
-      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>) {
-        const caller = managing(seen, shown, vault, at);
+      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+        const caller = managing(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
         const now = new Date(at);
         /** The change: the field written, or, as it is already, nothing but the entry that says so. */
@@ -108,7 +108,7 @@ function freezing(frozen: boolean) {
           && session.notAfter !== null && session.notAfter.getTime() > at;
         const live = account !== undefined && account.status === 'active' && account.id.startsWith('token:')
           && (kind === 'token' || (kind === 'binding' ? ofIt(bound) : ofIt(session) && running));
-        if (!live || !managesSealed(caller, seen, account.id, at)) {
+        if (!live || !managesSealed(caller, seen, account.id, callerAt)) {
           // Whoever runs the instance manages every service account: one whose row is written behind the vault is theirs to be told of.
           return runs(caller) && Object.values(unsealed).some((count) => count > 0) ? { refused: 'tampered' } : { refused: 'no_access' };
         }

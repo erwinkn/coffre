@@ -281,16 +281,16 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
     databaseClock: (seen: Seen<typeof read>) => seen.target[0]?.enrollmentId != null,
     // Who stands and is refused is logged, with the credential they named if it is there.
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
       let caller: Asking | Refusal;
       let row: Row<typeof credentials> | undefined;
       if (id === null) {
         // Signing out: any credential that stands ends itself, a workload's session that is stopped or narrowed too. Only a handle may not: it is the proxy's.
-        caller = callerFrom(seen, shown, vault, at) ?? { refused: 'unauthenticated' };
+        caller = callerFrom(seen, shown, vault, callerAt) ?? { refused: 'unauthenticated' };
         if ('refused' in caller) return caller;
         row = caller.credential;
       } else {
-        caller = asking(seen, shown, vault, at);
+        caller = asking(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
         row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > at);
         const own = row?.principal === caller.principal;
@@ -301,7 +301,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
           ? own && row.kind === 'handle'
           : of === null
             ? own || runs(caller)
-            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, at)));
+            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, callerAt)));
         if (theirs === 'tampered') return { refused: 'tampered' };
         if (!theirs) return { refused: 'unknown_credential' };
       }

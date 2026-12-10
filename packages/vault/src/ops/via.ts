@@ -50,18 +50,18 @@ export function through<P extends Parts, A, C>(operation: Operation<P, A, C>, vi
     ...operation,
     read,
     // What rides beside the read (`beside`) goes to the operation too: a removal counts what it ends there.
-    decide(seen, at, unsealed, checked, rode) {
-      const plan = operation.decide(seen, at, unsealed, checked, rode);
+    decide(seen, at, unsealed, checked, rode, callerAt = at) {
+      const plan = operation.decide(seen, at, unsealed, checked, rode, callerAt);
       if ('refused' in plan) return plan;
-      if (!stands(seen, plan.entry.credential, at)) return { refused: 'disconnected' };
+      if (!stands(seen, plan.entry.credential, callerAt)) return { refused: 'disconnected' };
       const [row] = seen.viaApproval as Row<typeof mcpApprovals>[];
-      if (row === undefined || !waiting(row, connection, digest, at)) return { refused: 'unknown_approval' };
+      if (row === undefined || !waiting(row, connection, digest, callerAt)) return { refused: 'unknown_approval' };
       const [standing] = seen.viaConnection as Row<typeof credentials>[];
       return {
         ...plan,
-        writes: [...plan.writes, amended(mcpApprovals, row, { status: 'approved', decidedAt: new Date(at) })],
+        writes: [...plan.writes, amended(mcpApprovals, row, { status: 'approved', decidedAt: new Date(callerAt) })],
         // Neither the approval nor the connection changes its row by lapsing: the write starts a write's time before both end, or not at all.
-        until: Math.min(plan.until ?? Infinity, heldUntil(row), heldUntil(standing!)),
+        until: Math.min(plan.until ?? Infinity, at + (Math.min(heldUntil(row), heldUntil(standing!)) - callerAt)),
         entry: withVia(plan.entry),
       };
     },
