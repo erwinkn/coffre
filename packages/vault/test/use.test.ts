@@ -92,8 +92,8 @@ test('a use is dated as its entry is written, and its write gives up after two s
   const slow = { ...vault, now: () => (last += step) };
   assert.ok('values' in (await use(slow, ask('ada', 'market/prod', ['DATABASE_URL']))));
   assert.equal((await logged())[0]!.at, last);
-  // The exposure window is dated by the database across all uses of the same principal.
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT seen_at BETWEEN statement_timestamp() - interval '10 seconds' AND statement_timestamp() AS recent FROM exposures`), [{ recent: true }]);
+  // What says Ada has seen the key is dated as the entry is.
+  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT (extract(epoch FROM seen_at) * 1000)::float8 AS at FROM exposures`), [{ at: last }]);
   // The minute it is logged once in starts at the entry's date: more than a minute after it was decided, it is not logged again.
   [last, step] = [last + 59_999, 0];
   assert.ok('values' in (await use(slow, ask('ada', 'market/prod', ['DATABASE_URL']))));
@@ -830,7 +830,6 @@ test('the bulk cap refuses the read that would pass it, writes nothing for it, a
   assert.deepEqual([await logged(), await exposed()], before);
   // Another principal has its own count; and once the first two have left the window, there is room.
   assert.deepEqual(await got(ask('ada', 'market/prod', ['FLAG'])), { FLAG: 'on' });
-  await vault.owner.execute(sql`UPDATE exposures SET seen_at = seen_at - interval '1 minute' WHERE principal = ${ci}`);
   vault.tick(30_001);
   assert.deepEqual(await got(ask('ci', 'market/vault', ['ROOT'])), { ROOT: 'root-key' });
 });

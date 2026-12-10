@@ -543,9 +543,9 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
     const sources = new Map<string, Given[]>();
     for (const item of fresh) if (item.asked !== item.held && item.held.environmentId !== environment.id) sources.set(item.held.environmentId, [...(sources.get(item.held.environmentId) ?? []), item]);
     const entries = [entry, ...[...sources.values()].map((items) => said([`project:${items[0]!.held.projectId}`, `environment:${items[0]!.held.environmentId}`, ...who, ...items.map((item) => `secret:${item.held.id}`)], items, (item) => item.held.key))];
-    // Every credential of this principal shares one rolling window, including uses on other Workers.
-    const time = sql`statement_timestamp()`;
-    const since = sql`${time} - ${vault.cap.windowMs}::float8 * interval '1 millisecond'`;
+    // Exposure timestamps use the vault clock for every credential, as do the bulk cutoff and offboarding report.
+    const time = sql`${new Date(loggedAt).toISOString()}::timestamptz`;
+    const since = sql`${new Date(loggedAt - vault.cap.windowMs).toISOString()}::timestamptz`;
     // The credential's last use, when it is due, moves on in the same statement, and only if the use is answered: no
     // round trip of its own. It waits on nothing, a row a change holds being skipped. Written ahead of the other writes,
     // which Postgres runs the last-written first, it runs after them, and holds its row until the commit alone; in any

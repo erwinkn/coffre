@@ -65,6 +65,9 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
   return result;
 }
 
+/** Promotion verifies and reseals every outstanding scope in one change, expired codes included. */
+const MAX_ACTIVE_CODES = 32;
+
 type Manage = Asked<'enrollment.mint' | 'enrollment.promote'>;
 function management(input: Manage, vault: Deciding) {
   const shown = presented(input);
@@ -121,9 +124,11 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
   if (!text(codeHash) || !HASH.test(codeHash) || !text(codeHint) || !/^coffre_enr_…[A-Za-z0-9_-]{4}$/.test(codeHint) || (expiresAt !== undefined && (!text(expiresAt) || !Number.isFinite(Date.parse(expiresAt))))) throw new TypeError('mint needs the code digest, its four-character hint and an optional expiry');
   const { read, authorized, shown, denied, objects } = management(input, vault);
   const id = randomUUID();
-  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
+  const beside = { outstanding: sql`SELECT jsonb_build_object('count', count(*)) AS row FROM enrollment_codes WHERE binding_id = ${input.binding} AND superseded_at IS NULL` };
+  return { read, beside, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, counts, { caller: callerAt } = { caller: at, target: at }) {
     const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
+    if (Number(counts!.outstanding![0]!.count) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
     const { caller, target, policy, until } = auth;
     const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
     const end = expiresAt === undefined ? limit : Date.parse(expiresAt);

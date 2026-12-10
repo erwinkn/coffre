@@ -107,6 +107,19 @@ test('capacity admits two concurrent roots per replica, ignores children, and re
   assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
 });
 
+test('mint reserves the last outstanding code under the head and promotion frees the other slots', async () => {
+  const oldest = answer(await vault.change(mint('code-0')));
+  await amend(world, 'enrollmentCodes', sql`id = ${oldest.id}`, { expiresAt: new Date(Date.now() - 1) });
+  for (let i = 1; i < 31; i++) answer(await vault.change(mint('code-' + i)));
+  const last = await Promise.all(['canary', 'stable'].map(label => vault.change(mint(label))));
+  assert.deepEqual(last.filter(result => 'refused' in result), [{ refused: 'too_many_codes' }]);
+  const chosen = last.find(result => 'answer' in result)!.answer;
+  const promoted = answer(await vault.change(promote(chosen.id)));
+  assert.equal(promoted.superseded.length, 31);
+  assert.ok(promoted.superseded.includes(oldest.id));
+  answer(await vault.change(mint('next')));
+});
+
 test('promotion tombstones every other code and stops new exchanges and renewals; expiry caps renewal', async () => {
   const first = answer(await vault.change(mint('first')));
   const root = answer(await vault.change(signin('first', 'root')));
@@ -390,7 +403,8 @@ test('a redundant grant ending in the write window leaves an Owner free to mint'
 });
 
 test('a principal shares one exposure window across credentials, and its enrolled read reaches the signed log', async () => {
-  const fast = openLocalVault(world.db, { ...world, cap: { count: 1, windowMs: 60_000 } }, { wake: world.wake, now: () => Date.now() + 120_000 });
+  const wall = Date.now() + 120_000;
+  const fast = openLocalVault(world.db, { ...world, cap: { count: 1, windowMs: 60_000 } }, { wake: world.wake, now: () => wall });
   await write(world, ...rows('secrets', ...['A', 'B'].map(k => value(world, secret(prod, k), k, { plain: true }))),
     ...rows('credentials', credential('bearer', app, { scope, expiresAt: new Date(Date.now() + 86400_000) })));
   answer(await vault.change(mint('code')));
@@ -399,6 +413,7 @@ test('a principal shares one exposure window across credentials, and its enrolle
   await signer.run(true);
   const read = { project: 'market', environment: 'prod', mine: false, purpose: 'reveal' as const, upstream: null };
   assert.ok('values' in await fast.use({ ...shown('root', key), ...read, keys: ['A'] }));
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT (extract(epoch FROM seen_at) * 1000)::float8 AS at FROM exposures`), [{ at: wall }]);
   assert.deepEqual(await fast.use({ ...shown('bearer'), ...read, keys: ['B'] }), { refused: 'bulk_limit' });
   await signer.run(true);
   assert.deepEqual(await signer.take(), []);

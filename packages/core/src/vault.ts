@@ -356,6 +356,7 @@ export type RefusalCode =
   | 'expired'
   | 'superseded'
   | 'full'
+  | 'too_many_codes'
   /** Too many unwraps in the window; see `BulkLimit`. */
   | 'bulk_limit'
   /** The wrapped key does not belong to the secret it was presented as, or a reference is not the vault's. */

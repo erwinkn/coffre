@@ -200,8 +200,7 @@ type Denial = Refusal & { said?: Denied | null; databaseTime?: DatabaseTime };
 
 /**
  * What a decision writes. `once` is a proof the change spends, by the
- * SHA-256 of what was signed (`spent_id_tokens`, a table with no MAC, where an enrollment
- * retry can recognize its own prior spend but only the atomic insert grants use): the change is made
+ * SHA-256 of what was signed (`spent_id_tokens`, a table with no MAC): the change is made
  * only if that hash was never spent, and is refused `replayed` otherwise.
  * `used` is a trust binding the decision read, which the change is a use
  * of: its last use moves on to the entry's date, in the change's own
