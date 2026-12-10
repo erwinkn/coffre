@@ -529,6 +529,42 @@ export function narrowest(now: ScopeGrant, before: ScopeGrant): ScopeGrant {
   };
 }
 
+/** Common authority of an enrolled root and each explicit scope on its narrowed descendants.
+ * A project and an environment grant add within one scope; every scope must grant the permission.
+ */
+export function commonCredentialScope(scopes: readonly CredentialScope[]): CredentialScope {
+  if (scopes.length < 2) return scopes[0] ?? [];
+  const key = (project: string | null, env: string | null) => JSON.stringify([project, env]);
+  const places = new Map<string, ScopeGrant>();
+  const sensitiveProjects = scopes.map(scope => new Set(scope.filter(g => g.sensitive).map(g => g.projectId)));
+  const indexes = scopes.map(scope => {
+    const index = new Map<string, ScopeGrant>();
+    for (const grant of scope) {
+      const id = key(grant.projectId, grant.environmentId);
+      places.set(id, grant);
+      index.set(id, grant);
+    }
+    return index;
+  });
+  const result: ScopeGrant[] = [];
+  for (const [id, grant] of places) {
+    const project = key(grant.projectId, null);
+    const matching = indexes.map(index => [index.get(project), ...(id === project ? [] : [index.get(id)])].filter(g => g !== undefined));
+    if (matching.some(group => group.length === 0)) continue;
+    const column = (name: 'permissions' | 'protected') => PERMISSIONS.filter(p =>
+      (id === project || !PROJECT_ONLY_PERMISSIONS.includes(p)) && matching.every(group => group.some(g => scopeDefinition(g)[name].includes(p))));
+    const lists = indexes.map(index => index.get(id)?.reads);
+    let reads: ScopeGrant['reads'];
+    if (lists.every(list => list !== undefined)) {
+      const explicit = lists.find(list => list !== '*');
+      reads = explicit === undefined ? '*' : explicit.filter(k => lists.every(list => list === '*' || list.includes(k)));
+    }
+    result.push({ ...grant, permissions: { normal: column('permissions'), protected: column('protected') },
+      sensitive: sensitiveProjects.every(projects => projects.has(grant.projectId)), reads });
+  }
+  return result;
+}
+
 /**
  * What `holder` holds at `place` in each column a credential's grant there
  * keeps (`issuedGrant`): `normal`, as if nothing were protected; `protected`,

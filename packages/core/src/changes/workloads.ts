@@ -1,3 +1,4 @@
+import type { CredentialScope } from '../access.ts';
 import type { CallerIdentity } from '../identity/aws.ts';
 import type { VerifiedUnder } from '../identity/proofs.ts';
 import type { Issued } from './signin.ts';
@@ -5,9 +6,18 @@ import type { Issued } from './signin.ts';
 /**
  * The changes of workloads signing in (`packages/vault/src/ops/workloads.ts`).
  */
-export type WorkloadChanges = TokenExchange | WorkloadSignin | WorkloadRenew | TokenBind | TokenUnbind;
+export type WorkloadChanges = EnrollmentChanges | TokenExchange | WorkloadSignin | WorkloadRenew | TokenBind | TokenUnbind;
+
+export type EnrollmentChanges = EnrollmentMint | EnrollmentPromote | EnrollmentTripwire;
+export type EnrollmentMint = { op: 'enrollment.mint'; member: string; binding: string; codeHash: string; codeHint: string; expiresAt?: string };
+export type EnrollmentPromote = { op: 'enrollment.promote'; member: string; binding: string; enrollment: string };
+/** Re-evaluate one code after a successful exchange or renewal. The binding is looked up from the code. */
+export type EnrollmentTripwire = { op: 'enrollment.tripwire'; enrollment: string };
 
 export type WorkloadAnswers = {
+  'enrollment.mint': { id: string; binding: string; codeHint: string; scope: CredentialScope; createdAt: string; expiresAt: string };
+  'enrollment.promote': { promoted: string; superseded: string[]; promotedAt: string };
+  'enrollment.tripwire': { contended: boolean; frozen: boolean };
   'token.exchange': Exchanged;
   'workload.signin': Session;
   'workload.renew': Renewed;
@@ -16,7 +26,7 @@ export type WorkloadAnswers = {
 };
 
 /** The workloads' changes nobody asks: a CI run, or a workload signing in, has no credential yet, only its platform's proof. */
-export type WorkloadsUnasked = 'token.exchange' | 'workload.signin';
+export type WorkloadsUnasked = 'token.exchange' | 'workload.signin' | 'enrollment.tripwire';
 
 /**
  * A CI run trades its platform's ID token for a service token of five
@@ -47,9 +57,9 @@ export type Exchanged = Issued & { binding: string };
  * A workload's proof, by its kind: a platform's ID token, with the keys the
  * app verified it under (`token.exchange`'s `token` and `under`), or STS's
  * answer to the `GetCallerIdentity` request the workload signed, which the
- * app checked whole and sent.
+ * app checked whole and sent, or the SHA-256 digest of an enrollment code.
  */
-export type WorkloadProof = { oidc: { token: string; under: VerifiedUnder } } | { aws: CallerIdentity };
+export type WorkloadProof = { oidc: { token: string; under: VerifiedUnder } } | { aws: CallerIdentity } | { kind: 'enrollment'; codeHash: string };
 
 /**
  * A workload trades its proof for a session bound to a key it holds,
@@ -70,16 +80,16 @@ export type WorkloadProof = { oidc: { token: string; under: VerifiedUnder } } | 
 export type WorkloadSignin = { op: 'workload.signin'; service: string; proof: WorkloadProof; key: string; publicUrl: string; credential: string };
 
 /**
- * The session made: its token's expiry, an hour on or its hard end, and
+ * The session made: its expiry (90 seconds for enrollment, an hour otherwise, capped at its hard end), and
  * that hard end; the environments it reaches as of now, by id, as its row
  * lists them, which the app names by path; and the binding that issued it,
  * by which the app counts a binding's rate.
  */
-export type Session = Issued & { binding: string; notAfter: string; places: string[] };
+export type Session = Issued & { binding: string; enrollmentId?: string; notAfter: string; places: string[] };
 
 /**
  * A workload's session moves its own expiry on, by its key's proof: an
- * hour from now, never past its hard end. A frozen session renews, so that
+ * hour from now, or 90 seconds for enrollment, never past its hard end. A frozen session renews, so that
  * lifting the freeze restores it; one stopped for any other reason, or
  * narrowed from another, does not. Refused `expired` within five seconds of
  * its expiry, so that a renewal that comes late revives nothing.
@@ -87,7 +97,7 @@ export type Session = Issued & { binding: string; notAfter: string; places: stri
 export type WorkloadRenew = { op: 'workload.renew' };
 
 /** The session's expiry, moved on, or as it was at its hard end. */
-export type Renewed = { expiresAt: string };
+export type Renewed = { expiresAt: string } & ({ enrollmentId: string; binding: string } | { enrollmentId?: never; binding?: never });
 
 /**
  * A binding to make, as 0.14's `POST /members/:m/bindings` took it, and

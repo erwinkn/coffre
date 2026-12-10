@@ -16,6 +16,8 @@ export type Entry = {
   id: string;
   /** When, in milliseconds, by the vault's clock. The signer refuses an entry past its date, and prunes by this. */
   at: number;
+  /** Enrollment changes and the signer compare this date on the database clock. Absent on vault-clock entries. */
+  databaseClock?: true;
   /** What was done: `member.role`, `secret.read`, one of `LOG_ACTIONS`; or a test's own, `test.write`. */
   action: LogAction | `test.${string}`;
   /** Who did it, `user:<email>` or `token:<name>`, and with which credential. Null for what the vault does by itself. */
@@ -38,7 +40,7 @@ export type Entry = {
 };
 
 /** What an operation says of its entry. The vault adds the id, the time and the rows. */
-export type Said = Omit<Entry, 'id' | 'at' | 'rows'> & {
+export type Said = Omit<Entry, 'id' | 'at' | 'rows' | 'databaseClock'> & {
   /** Under the tree kept for good, or the one that ages out: uses, and a session's coming and going. */
   kept: boolean;
 };
@@ -49,9 +51,9 @@ export type Pending = { kept: boolean; body: string; mac: Buffer; hash: Buffer }
 /** The MAC covers which tree the entry goes under, then its body. */
 const covered = (kept: boolean, body: string) => `${kept ? 'kept' : 'aging'}\n${body}`;
 
-export function pending(key: Key, said: Said, at: number, rows: Entry['rows']): Pending {
+export function pending(key: Key, said: Said, at: number, rows: Entry['rows'], databaseClock = false): Pending {
   const { kept, ...rest } = said;
-  const entry: Entry = { id: randomUUID(), at, ...rest, rows };
+  const entry: Entry = { id: randomUUID(), at, ...(databaseClock && { databaseClock: true as const }), ...rest, rows };
   const body = JSON.stringify(entry);
   return { kept, body, mac: macOf(key, key.entries, covered(kept, body)), hash: leafHash(Buffer.from(body)) };
 }
@@ -60,3 +62,6 @@ export function pending(key: Key, said: Said, at: number, rows: Entry['rows']): 
 export function entryOf(keys: readonly Key[], row: { kept: boolean; body: string; mac: Uint8Array }): Entry | undefined {
   return checked(keys, (key) => key.entries, covered(row.kept, row.body), row.mac) === undefined ? undefined : (JSON.parse(row.body) as Entry);
 }
+
+/** An entry's hash as the database works it out: RFC 9162's leaf hash of its body. */
+export const leafSql = (body: string) => `sha256('\\x00'::bytea || convert_to(${body}, 'UTF8'))`;

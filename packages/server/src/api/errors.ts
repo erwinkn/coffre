@@ -158,9 +158,12 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   // A token's and a trust binding's alike (routes/tokens.ts too), as 0.14.7 answered both.
   unknown_principal: ['not_found', 'no such service account, or it was removed'],
   no_grants: ['bad_request', 'a credential reaches only what its account holds when it is made: give the account a grant first'],
+  full: ['too_many_requests', 'all enrollment slots are in use'],
+  superseded: ['forbidden', 'another enrollment code was promoted'],
   unknown_binding: ['not_found', 'no such live trust binding of that service account, or none on that issuer'],
   keys_differ: ['conflict', "its other bindings on that issuer verify with other keys: replace their keys with these first, or replace those bindings with this one"],
   same_keys: ['conflict', 'its bindings on that issuer carry these keys already'],
+  too_many_codes: ['conflict', 'a binding holds at most 32 unsuperseded enrollment codes'],
   too_many_bindings: ['conflict', 'a service account holds at most 16 trust bindings'],
   no_reads: ['bad_request', 'this instance lets no binding list reads (noReads): its services read plain values only'],
   // Any operation's: the vault refuses to decide on a row it did not write, and the operator must look (`noteTampered`).

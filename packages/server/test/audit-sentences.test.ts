@@ -264,6 +264,11 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
     proof: { aws: { account: '123456789012', arn: 'arn:aws:sts::123456789012:assumed-role/deployer/i-0abc', userId: 'AROAEXAMPLEROLEID01:i-0abc' } },
   }));
   await made(app.vault.change({ ...as('pod-1'), proof: KEY, op: 'workload.renew' }));
+  const enroll = binding('token:ci', { profile: 'enrollment', issuer: 'urn:coffre:enrollment', policy: '{"replicas":1}', scope: '[]' });
+  await write(world, ...rows('bindings', enroll));
+  const target = { ...as('cy-cli'), member: 'token:ci', binding: enroll.id };
+  const code = await made(app.vault.change({ ...target, op: 'enrollment.mint', codeHash: tokenOf('code').toString('hex'), codeHint: 'coffre_enr_…1234' }));
+  await made(app.vault.change({ ...target, op: 'enrollment.promote', enrollment: String(code.id) }));
   // A minute's full run: the lapsed session and the client nobody connected go.
   await sign(true);
 
@@ -361,6 +366,8 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
     'token.exchange: signed in for a CI run',
     'token.exchange: started a workload session',
     'workload.renew: renewed its workload session',
+    'enrollment.mint: minted an enrollment code for service:ci',
+    'enrollment.promote: promoted an enrollment code for service:ci',
     'upkeep.expire: removed what had lapsed',
   ]);
   // An Approve that shows a value is its reveal and its approval in one request: the page's line says both.
@@ -549,6 +556,9 @@ test('a refused change says what kind of change was refused, where and why, and 
   await refused(app.vault.change({ ...as('ed-cli'), op: 'mcp.decide', approval: randomUUID(), approve: true, digest: 'a'.repeat(64) }));
   await refused(app.vault.change({ ...as('ed-cli'), op: 'mcp.decide', approval: randomUUID(), approve: false, digest: 'a'.repeat(64) }));
   await refused(app.vault.change({ ...as('ed-cli'), op: 'workload.renew' }));
+  const target = { ...as('ed-cli'), member: 'token:ci', binding: randomUUID() };
+  await refused(app.vault.change({ ...target, op: 'enrollment.mint', codeHash: tokenOf('code').toString('hex'), codeHint: 'coffre_enr_…1234' }));
+  await refused(app.vault.change({ ...target, op: 'enrollment.promote', enrollment: randomUUID() }));
   const challenge = createHash('sha256').update('verifier').digest('base64url');
   await refused(app.vault.change({ ...as('ed-cli'), op: 'mcp.connect', client: { id: randomUUID(), name: 'Zed', host: null, registration: 'dcr', redirectUri: REDIRECT }, scopes: ['read'], code: 'a'.repeat(64), challenge }));
   await sign();
@@ -612,6 +622,8 @@ test('a refused change says what kind of change was refused, where and why, and 
     'mcp.approve: tried to approve a change asked through MCP: no access',
     'mcp.deny: tried to turn down a change asked through MCP: no access',
     'workload.renew: tried to renew a workload session: unauthenticated',
+    'enrollment.mint: tried to mint an enrollment code: unknown binding',
+    'enrollment.promote: tried to promote an enrollment code: unknown binding',
     'mcp.connect: tried to connect an MCP client: unknown client',
   ]);
   // A batch that holds a refusal says and counts what was done, and the refusal after it.

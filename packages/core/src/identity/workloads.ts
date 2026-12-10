@@ -762,6 +762,8 @@ export const MAX_TOKEN_MINUTES = 1440;
 export const MAX_READ_PLACES = 64;
 export const MAX_READ_KEYS = 256;
 export const MAX_SOURCES = 16;
+/** Capacity and the contention window are both bounded by the largest deployment. */
+export const MAX_REPLICAS = 64;
 
 type PolicyField = keyof BindingPolicy;
 
@@ -894,7 +896,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   number('sessionHours', 1, 168);
   number('sessionDays', 1, 90);
   number('overlapMinutes', 1, 60);
-  number('replicas', 1, 64);
+  number('replicas', 1, MAX_REPLICAS);
   number('tokenMinutes', 1, MAX_TOKEN_MINUTES);
   if (profile === 'enrollment' && policy.replicas === undefined) {
     throw new BindingInvalid('an enrollment binding says how many replicas run, its replicas: a code admits twice that many sessions');
@@ -1132,3 +1134,32 @@ export type WorkloadAlert = {
   /** One line for a person: `api-prod enrolled from 203.0.113.9 (railway, code minted by deploy run 7001)`. */
   readonly text: string;
 };
+
+/** Integrate excess live enrollment roots over the last hour, starting again at a binding lift. */
+export function enrollmentContended(
+  roots: readonly { createdAt: Date; expiresAt: Date; revokedAt: Date | null }[],
+  replicas: number, overlapMinutes: number, since: number, at: number,
+): boolean {
+  const from = Math.max(since, at - 3_600_000);
+  let created = 0;
+  const events = new Map<number, number>();
+  for (const root of roots) {
+    const start = root.createdAt.getTime();
+    if (start > at) continue;
+    if (start >= from && ++created > 4 * replicas) return true;
+    const left = Math.max(start, from);
+    const right = Math.min(root.expiresAt.getTime(), root.revokedAt?.getTime() ?? at, at);
+    if (left >= right) continue;
+    events.set(left, (events.get(left) ?? 0) + 1);
+    events.set(right, (events.get(right) ?? 0) - 1);
+  }
+  let live = 0;
+  let previous = from;
+  let excess = 0;
+  for (const [time, delta] of [...events].sort(([a], [b]) => a - b)) {
+    excess += Math.max(0, live - replicas) * (time - previous);
+    live += delta;
+    previous = time;
+  }
+  return excess > overlapMinutes * replicas * 60_000;
+}

@@ -38,6 +38,7 @@ import { credentials, deviceLogins, environments, grants, identities, passkeys, 
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
+import { hasEnrollment, targetAncestors } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Fresh, Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -272,26 +273,29 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   }
   const read = {
     ...callerParts(shown.token, projectsOf(member as string | null)),
+    targetLineage: part(credentials, targetAncestors(id)),
     target: part(credentials, id === null ? sql`false` : sql`${credentials.id} = ${id}::uuid`),
     ...serviceParts(member as string | null),
   };
   const action = id === null ? 'sign_out' : 'token.revoke';
   return {
     read,
+    databaseClock: (seen: Seen<typeof read>) => hasEnrollment(seen.target, seen.targetLineage),
     // Who stands and is refused is logged, with the credential they named if it is there.
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt, target } = { caller: at, target: at }) {
       let caller: Asking | Refusal;
       let row: Row<typeof credentials> | undefined;
+      const targetAt = id === null ? callerAt : target;
       if (id === null) {
         // Signing out: any credential that stands ends itself, a workload's session that is stopped or narrowed too. Only a handle may not: it is the proxy's.
-        caller = callerFrom(seen, shown, vault, at) ?? { refused: 'unauthenticated' };
+        caller = callerFrom(seen, shown, vault, callerAt) ?? { refused: 'unauthenticated' };
         if ('refused' in caller) return caller;
         row = caller.credential;
       } else {
-        caller = asking(seen, shown, vault, at);
+        caller = asking(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
-        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > at);
+        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > targetAt);
         const own = row?.principal === caller.principal;
         // One answer for a credential that is not there, is ended already, or is not the caller's to end.
         // Who reaches each route, as 0.14.7: a handle's, any credential of its person; the others, any but a personal token, and the sessions route no workload's session either.
@@ -300,14 +304,15 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
           ? own && row.kind === 'handle'
           : of === null
             ? own || runs(caller)
-            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, at)));
+            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, callerAt)));
         if (theirs === 'tampered') return { refused: 'tampered' };
         if (!theirs) return { refused: 'unknown_credential' };
       }
       const ended = row!;
       const own = ended.principal === caller.principal;
       return {
-        writes: [amended(credentials, ended, { revokedAt: new Date(at), revokedBy: caller.principal })],
+        ...(ended.enrollmentId !== null && ended.ancestors === null && { finishBy: at + WRITE_MS }),
+        writes: [amended(credentials, ended, { revokedAt: new Date(targetAt), revokedBy: caller.principal })],
         entry: {
           ...by(caller, shown),
           // A session's or a run's coming and going ages out with the uses: signing out, or ending a session or a handle of one's own. A token ended, or someone else's credential, is kept.

@@ -36,8 +36,8 @@ beforeEach(async () => {
 });
 
 /** `count` entries, dated now, committed as a use commits one: under the aging tree, or the kept one. */
-async function write(count: number, kept = false): Promise<void> {
-  const entries = Array.from({ length: count }, (_, i) => pending(vault.keys[0]!, { kept, action: kept ? 'member.role' : 'secret.read', actor: null, credential: null, request: null, ip: null, objects: [`secret:k${i}`], detail: {} }, vault.now(), []));
+async function write(count: number, kept = false, databaseDate?: number): Promise<void> {
+  const entries = Array.from({ length: count }, (_, i) => pending(vault.keys[0]!, { kept, action: kept ? 'member.role' : 'secret.read', actor: null, credential: null, request: null, ip: null, objects: [`secret:k${i}`], detail: {} }, databaseDate ?? vault.now(), [], databaseDate !== undefined));
   const rows = JSON.stringify(entries.map(({ body, mac }) => ({ kept, body, mac: mac.toString('hex') })));
   await vault.owner.execute(sql`INSERT INTO log_pending (kept, body, mac) SELECT kept, body, decode(mac, 'hex') FROM jsonb_to_recordset(${rows}::jsonb) AS t(kept boolean, body text, mac text)`);
   while (await signer.run(false));
@@ -80,6 +80,14 @@ const left = async () =>
         (SELECT array_agg(number::int ORDER BY number) FROM log_tiles WHERE NOT kept AND level = 0) AS tiles`,
     )
   )[0]!;
+
+test('a fast signer retains database-dated reads until the database retention cutoff', async () => {
+  signer = await Signer.open({ db: vault.db, keys: vault.keys, now: () => Date.now() + 2 * DAY, store, keepUsesDays: 1 });
+  await write(257, false, Date.now());
+  await signer.run(true);
+  assert.deepEqual(await signer.take(), []);
+  assert.equal((await proven()).agingFrom, 0);
+});
 
 test('a block of uses is pruned once every one of its 256 is past the keep, and never the last; what is kept proves, under the same head', async () => {
   // Block 0 at day 0, block 1 straddling days 0 and 1, block 2 at day 1, and two uses of block 3, the last.
@@ -325,12 +333,13 @@ const live = (label: string, more: Partial<Fresh<typeof credentials>> = {}) => w
 
 test('the rows that lapsed go a day past their expiry, by a change the mirror follows, and the next minute finds nothing; a code once no credential names it', async () => {
   const binding = world.binding(ci);
-  const [stale, lately, codeNamed, codeLive, codeFree] = [since(-2 * DAY), since(-2 * HOUR), since(-2 * DAY), since(30 * DAY), since(-2 * DAY)];
-  const [named, lasting, free] = [code(binding, codeNamed), code(binding, codeLive), code(binding, codeFree)];
+  const [stale, lately] = [since(-2 * DAY), since(-2 * HOUR)];
+  const databaseAgo = (ms: number) => new Date(Date.now() - ms);
+  const [named, lasting, free] = [code(binding, databaseAgo(2 * DAY)), code(binding, databaseAgo(-30 * DAY)), code(binding, databaseAgo(2 * DAY))];
   const old = world.credential('old', ada, { expiresAt: stale });
   const recent = world.credential('recent', ada, { expiresAt: lately });
   const kept = live('kept');
-  const workload = world.session('w', binding, { enrollmentId: named.id, expiresAt: lately });
+  const workload = world.session('w', binding, { enrollmentId: named.id, expiresAt: databaseAgo(2 * HOUR) });
   const mcp = live('mcp', { kind: 'mcp', client: '{}' });
   const [oldLogin, recentLogin] = [login(stale), login(lately)];
   await world.write(vault, ...world.rows('principals', world.principal(ada), world.principal(ci)), ...world.rows('bindings', binding),
@@ -350,7 +359,8 @@ test('the rows that lapsed go a day past their expiry, by a change the mirror fo
   assert.deepEqual(JSON.parse(entry.body).objects, [`credential:${old.id}`, `device_login:${oldLogin.id}`, `enrollment_code:${free.id}`]);
   assert.deepEqual(await minute(), [], 'the mirror followed');
 
-  // A day on: the sessions and the login go, then, once nothing names it, the code.
+  // Age the database-dated fixtures too, leaving an authentic expired root for cleanup.
+  await world.amend(vault, 'credentials', sql`id = ${workload.id}`, { expiresAt: databaseAgo(2 * DAY) });
   vault.tick(DAY);
   assert.deepEqual(await minute(), []);
   assert.deepEqual(await remaining(), { credentials: ids(kept, mcp), logins: null, codes: ids(named, lasting), spent: 0, approvals: null, waiting: 0 });

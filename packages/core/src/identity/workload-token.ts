@@ -19,6 +19,8 @@ export const MAX_TOKEN_AGE_SECONDS = 3600;
 export const WORKLOAD_ALGORITHMS = ['RS256', 'ES256'] as const;
 
 export type WorkloadRefusal =
+  /** An enrollment code has reached capacity or a deployment has promoted its replacement. */
+  | 'full' | 'superseded'
   /** Not a compact JWS, or claims that are not the right types. */
   | 'malformed'
   /** The signature does not verify under the issuer's keys. */

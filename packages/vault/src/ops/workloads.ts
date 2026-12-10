@@ -5,12 +5,12 @@ import {
   CARRIED, hardEnd, matchAwsAnswer, matchIdToken, MAX_BINDINGS, OIDC_PROFILES, PROFILE_URNS, readIdToken, runClaims, sessionRefusal, signatureRefusal,
   type BindingPolicy, type CallerIdentity, type DecodedToken, type ExchangeRefused,
 } from '@coffre/core/identity';
-import type { Answers, Asked, Presented, WorkloadChanges, WorkloadRenew } from '@coffre/core/vault';
-import { bindings, credentials, environments, policy, principals, projects } from '@coffre/db/schema';
+import type { Answers, Asked, Presented, WorkloadRenew } from '@coffre/core/vault';
+import { bindings, credentials, enrollmentCodes, environments, policy, principals, projects } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { callerFrom, callerParts, ID, live as standing, refusedTo } from '../caller.ts';
-import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
 import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import type { Operations } from './index.ts';
@@ -19,6 +19,7 @@ import { HASH, long, presented, text, traced } from './input.ts';
 /** How long a CI run's token lasts: 0.14's `EXCHANGED_CREDENTIAL_MS`. */
 const RUN_MS = 5 * 60_000;
 /** How long a workload's session lives past its sign-in and each renewal, unless its hard end is sooner: 0.14's `SESSION_MS`. */
+const ENROLLMENT_MS = 90_000;
 const SESSION_MS = 60 * 60_000;
 /**
  * How close to its expiry a session may still be renewed, 0.14's `RENEW_MARGIN_MS` (5 s): a session is renewed only while
@@ -143,12 +144,13 @@ function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operati
   };
 }
 
-/** A proof as the contract carries it, checked: an ID token and the keys it was verified under, or STS's answer. */
-type Proof = { kind: 'oidc'; token: string; under: { issuer: string; jwksUri: string }; decoded: DecodedToken | ExchangeRefused } | { kind: 'aws'; answer: CallerIdentity };
+/** A proof as the contract carries it, checked: an ID token and its verifier, an STS answer, or a code digest. */
+type Proof = { kind: 'oidc'; token: string; under: { issuer: string; jwksUri: string }; decoded: DecodedToken | ExchangeRefused } | { kind: 'aws'; answer: CallerIdentity } | { kind: 'enrollment'; codeHash: string };
 
 function proofOf(input: unknown): Proof | null {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
   const kinds = Object.keys(input);
+  if ('kind' in input && input.kind === 'enrollment' && kinds.length === 2 && 'codeHash' in input && text(input.codeHash) && HASH.test(input.codeHash)) return { kind: 'enrollment', codeHash: input.codeHash };
   if (kinds.length !== 1) return null;
   if (kinds[0] === 'oidc') {
     const { token, under } = (input as { oidc: { token: unknown; under: { issuer: unknown; jwksUri: unknown } | null } }).oidc ?? {};
@@ -215,16 +217,20 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
   const { service, key, publicUrl, credential } = input;
   const proof = proofOf(input.proof);
   if (!text(service) || proof === null || !text(key) || !THUMBPRINT.test(key) || !long(publicUrl, MOST_URL) || !text(credential) || !HASH.test(credential)) {
-    throw new TypeError("a workload signs in with the service, one proof by its kind (an ID token with the issuer and keys' address it was verified under, or STS's answer), the thumbprint of its key, the app's public URL, and the session's token by its SHA-256");
+    throw new TypeError("a workload signs in with the service, one proof (an ID token and verifier, an STS answer, or an enrollment code digest), the thumbprint of its key, the app's public URL, and the session's token by its SHA-256");
   }
-  const issuer = proof.kind === 'oidc' ? proof.under.issuer : PROFILE_URNS.aws;
-  const profiles: readonly string[] = proof.kind === 'oidc' ? OIDC_PROFILES : ['aws'];
+  const issuer = proof.kind === 'oidc' ? proof.under.issuer : PROFILE_URNS[proof.kind];
+  const profiles: readonly string[] = proof.kind === 'oidc' ? OIDC_PROFILES : [proof.kind];
   // Drawn here: a decision draws nothing.
   const id = randomUUID();
-  // Its live bindings of the proof's profiles with a policy, on the issuer, in its generation, oldest first, one more than a service may hold.
+  const hash = proof.kind === 'enrollment' ? sql`decode(${proof.codeHash}, 'hex')` : null;
+  const code = sql`(SELECT e.id FROM enrollment_codes e WHERE e.code_hash = ${hash})`;
+  // An enrollment code names exactly one binding. Platform proofs can match several.
   const candidates = sql`(SELECT b.id FROM bindings b WHERE b.principal = ${service} AND b.issuer = ${issuer} AND b.revoked_at IS NULL AND b.policy IS NOT NULL
-    AND b.profile = ANY(${sql.param(profiles)}::text[]) AND b.generation = (SELECT p.generation FROM principals p WHERE p.id = ${service}) ORDER BY b.created_at, b.id LIMIT ${MAX_BINDINGS + 1})`;
+    ${hash === null ? sql`` : sql`AND b.id = (SELECT e.binding_id FROM enrollment_codes e WHERE e.code_hash = ${hash})`} AND b.profile = ANY(${sql.param(profiles)}::text[]) AND b.generation = (SELECT p.generation FROM principals p WHERE p.id = ${service}) ORDER BY b.created_at, b.id LIMIT ${MAX_BINDINGS + 1})`;
   const read = {
+    code: part(enrollmentCodes, hash === null ? sql`false` : sql`${enrollmentCodes.codeHash} = ${hash}`),
+    roots: rootTimes(hash === null ? sql`false` : sql`${credentials.enrollmentId} = ${code} AND kind = 'workload' AND ancestors IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()`),
     service: part(principals, sql`${principals.id} = ${service}`),
     bindings: part(bindings, sql`${bindings.id} IN ${candidates}`),
     // The instance's one row: nothing is made of a database the vault has not adopted, and it says whether every workload is frozen.
@@ -237,6 +243,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
   const carried = (seen: Seen<Read>) => (proof.kind === 'oidc' && proof.under.jwksUri.startsWith(CARRIED) ? seen.bindings.filter((row) => row.jwksUri === proof.under.jwksUri) : []);
   return {
     read,
+    databaseClock: () => proof.kind === 'enrollment',
     async check(seen: Seen<Read>) {
       if (proof.kind !== 'oidc') return new Map();
       const sets = new Set(carried(seen).flatMap((row) => (row.jwks === null ? [] : [row.jwks])));
@@ -244,7 +251,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
     },
     decide(seen: Seen<Read>, at: number, unsealed: Unsealed<Read>, signed: Map<string, 'unknown_signer' | 'malformed' | null>) {
       if (seen.instance.length === 0) return { refused: unsealed.instance > 0 ? 'tampered' : 'adopting' };
-      if (unsealed.service + unsealed.bindings + unsealed.projects + unsealed.places > 0) return { refused: 'tampered' };
+      if (Object.values(unsealed).some((n) => n > 0)) return { refused: 'tampered' };
       if (proof.kind === 'oidc' && 'refused' in proof.decoded) return proof.decoded;
       const [account] = seen.service;
       // A deployment that takes no workloads makes no session; `useOnly` makes them, and only them.
@@ -253,6 +260,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       if (live.length > MAX_BINDINGS) return { refused: 'no_match' };
       // `token` is an ID token's hash, spent or not, so the log names the token each session came from.
       let found: { binding: Row<typeof bindings>; claims: Record<string, unknown>; spends: Buffer | null; token: Buffer | null; exp: number | null };
+      const [enrollment] = seen.code;
       if (proof.kind === 'oidc') {
         if (proof.under.jwksUri.startsWith(CARRIED)) {
           for (const row of carried({ ...seen, bindings: live })) {
@@ -264,6 +272,10 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
         const matched = matchIdToken(decoded, live, { under: proof.under, publicUrl, wanted: { kind: 'session', jkt: key }, now: at });
         if ('refused' in matched) return matched;
         found = { binding: matched.binding, claims: matched.claims, spends: matched.spends, token: decoded.signingInputHash, exp: decoded.claims.exp };
+      } else if (proof.kind === 'enrollment') {
+        const binding = live.find((row) => row.id === enrollment?.bindingId);
+        if (!binding || !enrollment) return { refused: 'no_match' };
+        found = { binding, claims: {}, spends: null, token: null, exp: null };
       } else {
         const matched = matchAwsAnswer(proof.answer, live);
         if ('refused' in matched) return matched;
@@ -276,10 +288,13 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       if (refused !== null) return { refused };
       const [instance] = seen.instance;
       if (instance!.workloadsFrozenAt !== null || account.frozenAt !== null || binding.frozenAt !== null) return { refused: 'frozen' };
-      const notAfter = hardEnd(binding, says, at, found.exp);
+      if (enrollment?.supersededAt != null) return { refused: 'superseded' };
+      const notAfter = Math.min(hardEnd(binding, says, at, found.exp), enrollment?.expiresAt.getTime() ?? Infinity);
       if (notAfter <= at) return { refused: 'expired' };
-      const expiresAt = new Date(Math.min(at + SESSION_MS, notAfter));
-      const scope = scopeOf(binding.scope);
+      if (enrollment && seen.roots.filter((root) => root.expiresAt.getTime() > at).length >= 2 * says.replicas!) return { refused: 'full' };
+      const expiresAt = new Date(Math.min(at + (enrollment ? ENROLLMENT_MS : SESSION_MS), notAfter));
+      if (enrollment && expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
+      const scope = scopeOf(enrollment?.scope ?? binding.scope);
       const places = reachedBy(JSON.parse(scope) as CredentialScope, seen);
       const run = runClaims(found.claims);
       const now = new Date(at);
@@ -289,9 +304,10 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
           // Its binding's scope on its own row, and the places it reaches as of now, where `/use/<credential>` goes when it names none.
           scope, places: JSON.stringify(places.map((environmentId) => ({ environmentId, personal: false }))), label: binding.label, createdAt: now, createdBy: `binding:${binding.id}`,
           expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-          jkt: key, notAfter: new Date(notAfter), ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
+          jkt: key, notAfter: new Date(notAfter), ancestors: null, constraints: null, enrollmentId: enrollment?.id ?? null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
         })],
         ...(found.spends === null ? {} : { once: found.spends }),
+        ...(enrollment && { until: expiresAt.getTime() - WRITE_MS, finishBy: at + WRITE_MS }),
         used: binding,
         entry: {
           kept: false,
@@ -299,10 +315,10 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
           objects: [`principal:${account.id}`, `credential:${id}`, `binding:${binding.id}`],
           detail: {
             kind: 'workload', credential: id, binding: binding.id, generation: binding.generation, issuer: binding.issuer, proved: proof.kind, key,
-            expiresAt: expiresAt.toISOString(), notAfter: new Date(notAfter).toISOString(), run, proof: found.token?.toString('hex') ?? null,
+            expiresAt: expiresAt.toISOString(), notAfter: new Date(notAfter).toISOString(), run, proof: found.token?.toString('hex') ?? null, ...(enrollment && { enrollmentId: enrollment.id }),
           },
         },
-        answer: { principal: account.id, credential: id, expiresAt: expiresAt.toISOString(), notAfter: new Date(notAfter).toISOString(), places, binding: binding.id },
+        answer: { principal: account.id, credential: id, expiresAt: expiresAt.toISOString(), notAfter: new Date(notAfter).toISOString(), places, binding: binding.id, ...(enrollment && { enrollmentId: enrollment.id }) },
       };
     },
   };
@@ -322,19 +338,33 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
  */
 function workloadRenew(input: Presented & WorkloadRenew, vault: Deciding): Operation<Parts, Answers['workload.renew']> {
   const shown = presented(input);
-  const read = callerParts(shown.token, NO_PROJECT);
+  const read = {
+    ...callerParts(shown.token, NO_PROJECT),
+    code: part(enrollmentCodes, sql`${enrollmentCodes.id} = (SELECT c.enrollment_id FROM credentials c WHERE c.token_hash = decode(${input.token}, 'hex'))`),
+  };
   return {
     read,
     denied: refusedTo('workload.renew', shown, vault),
-    decide(seen: Seen<typeof read>, at: number) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null || caller.workload === null) return { refused: 'unauthenticated' };
+      if (caller === null || caller.workload === null) {
+        const [session] = seen.credential;
+        if (session?.kind === 'workload' && session.enrollmentId !== null && session.revokedAt === null
+          && session.jkt !== null && session.jkt === shown.proof && session.expiresAt.getTime() <= at) return { refused: 'expired' };
+        return { refused: 'unauthenticated' };
+      }
       const { stop, narrowed, binding } = caller.workload;
       if (stop !== null && stop !== 'frozen') return { refused: stop };
       if (narrowed) return { refused: 'narrowed' };
       const session = caller.credential;
       if (session.expiresAt.getTime() <= at + RENEW_MARGIN_MS) return { refused: 'expired' };
-      const next = Math.min(at + SESSION_MS, session.notAfter!.getTime());
+      const [code] = seen.code;
+      if (session.enrollmentId !== null) {
+        if (unsealed.code > 0 || !code || code.id !== session.enrollmentId) return { refused: 'tampered' };
+        if (code.supersededAt !== null) return { refused: 'superseded' };
+        if (code.expiresAt.getTime() <= at) return { refused: 'expired' };
+      }
+      const next = Math.min(at + (code ? ENROLLMENT_MS : SESSION_MS), session.notAfter!.getTime(), code?.expiresAt.getTime() ?? Infinity);
       const moved = next > session.expiresAt.getTime();
       const expiresAt = new Date(moved ? next : session.expiresAt.getTime());
       return {
@@ -346,11 +376,11 @@ function workloadRenew(input: Presented & WorkloadRenew, vault: Deciding): Opera
           objects: [`principal:${caller.principal}`, `credential:${session.id}`, `binding:${binding.id}`],
           detail: { credential: session.id, binding: binding.id, expiresAt: expiresAt.toISOString(), notAfter: session.notAfter!.toISOString(), ...(moved ? {} : { unchanged: true }) },
         },
-        answer: { expiresAt: expiresAt.toISOString() },
+        answer: { expiresAt: expiresAt.toISOString(), ...(code && { enrollmentId: code.id, binding: binding.id }) },
       };
     },
   };
 }
 
 /** The changes of workloads signing in. */
-export const workloadOperations: Operations<Exclude<WorkloadChanges, { op: 'token.bind' | 'token.unbind' }>> = { 'token.exchange': tokenExchange, 'workload.signin': workloadSignin, 'workload.renew': workloadRenew };
+export const workloadOperations: Operations<Asked<'token.exchange' | 'workload.signin' | 'workload.renew'>> = { 'token.exchange': tokenExchange, 'workload.signin': workloadSignin, 'workload.renew': workloadRenew };

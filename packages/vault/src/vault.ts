@@ -86,7 +86,7 @@ function upstreamOf(value: unknown): Upstream | null | undefined {
 }
 
 /** The changes nobody asks, by name: each rests on a proof, which a weighing would try and not spend. */
-const UNASKED: Record<Unasked | WorkloadsUnasked | McpUnasked, true> = { signin: true, 'device.start': true, 'device.redeem': true, 'token.exchange': true, 'workload.signin': true, 'mcp.token': true, 'mcp.revoke': true, 'oauth.register': true };
+const UNASKED: Record<Unasked | WorkloadsUnasked | McpUnasked, true> = { signin: true, 'device.start': true, 'device.redeem': true, 'token.exchange': true, 'workload.signin': true, 'enrollment.tripwire': true, 'mcp.token': true, 'mcp.revoke': true, 'oauth.register': true };
 
 /**
  * What every operation is given of the vault's configuration, past its

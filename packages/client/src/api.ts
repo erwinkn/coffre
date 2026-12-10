@@ -673,9 +673,9 @@ export type Api = {
         };
       }[];
       references: null | {
+        id: string;
         version: number | null;
         source: string;
-        id: string;
         state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
         holder: string;
         endedBy: null;
@@ -864,9 +864,9 @@ export type Api = {
           };
         }[];
         references: null | {
+          id: string;
           version: number | null;
           source: string;
-          id: string;
           state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
           holder: string;
           endedBy: null;
@@ -1531,6 +1531,7 @@ export type Api = {
         name: string;
         description: string;
         permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+        id: string;
         protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         default: null | {
           name: string;
@@ -1538,7 +1539,6 @@ export type Api = {
           permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
           protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         };
-        id: string;
         builtin: boolean;
         edited: boolean;
         assignableToEnvironment: boolean;
@@ -1567,6 +1567,7 @@ export type Api = {
         name: string;
         description: string;
         permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+        id: string;
         protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         default: null | {
           name: string;
@@ -1574,7 +1575,6 @@ export type Api = {
           permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
           protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         };
-        id: string;
         builtin: boolean;
         edited: boolean;
         assignableToEnvironment: boolean;
@@ -1608,6 +1608,7 @@ export type Api = {
         name: string;
         description: string;
         permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+        id: string;
         protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         default: null | {
           name: string;
@@ -1615,7 +1616,6 @@ export type Api = {
           permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
           protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         };
-        id: string;
         builtin: boolean;
         edited: boolean;
         assignableToEnvironment: boolean;
@@ -1644,6 +1644,7 @@ export type Api = {
         name: string;
         description: string;
         permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+        id: string;
         protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         default: null | {
           name: string;
@@ -1651,7 +1652,6 @@ export type Api = {
           permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
           protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
         };
-        id: string;
         builtin: boolean;
         edited: boolean;
         assignableToEnvironment: boolean;
@@ -2597,9 +2597,9 @@ export type OffboardingReport = {
     };
   }[];
   references: null | {
+    id: string;
     version: number | null;
     source: string;
-    id: string;
     state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
     holder: string;
     endedBy: null;

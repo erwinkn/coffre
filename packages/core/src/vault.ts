@@ -319,7 +319,7 @@ export const LOG_ACTIONS = [
   'environment.protect', 'environment.unprotect', 'upstream.freeze', 'upstream.thaw',
   'member.add', 'member.restore', 'member.role', 'member.remove', 'access.grant', 'access.revoke', 'policy.change', 'settings.change',
   'sign_in', 'sign_out', 'token.create', 'token.revoke', 'account.link', 'account.unlink', 'device.start', 'device.approve', 'device.deny',
-  'token.exchange', 'workload.renew', 'token.bind', 'token.unbind', 'workload.freeze', 'workload.unfreeze',
+  'enrollment.mint', 'enrollment.promote', 'token.exchange', 'workload.renew', 'token.bind', 'token.unbind', 'workload.freeze', 'workload.unfreeze',
   'mcp.connect', 'mcp.token', 'mcp.disconnect', 'oauth.register', 'mcp.ask', 'mcp.approve', 'mcp.deny',
   'upkeep.expire', 'vault.adopt',
 ] as const;
@@ -354,6 +354,9 @@ export type RefusalCode =
   | 'no_grant'
   /** A grant covered it, but has expired. */
   | 'expired'
+  | 'superseded'
+  | 'full'
+  | 'too_many_codes'
   /** Too many unwraps in the window; see `BulkLimit`. */
   | 'bulk_limit'
   /** The wrapped key does not belong to the secret it was presented as, or a reference is not the vault's. */

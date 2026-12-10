@@ -10,7 +10,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { secrets } from '@coffre/db/schema';
 import { eq, sql } from 'drizzle-orm';
 
-import { amend, credential, emptyDatabase, environment, grant, identity, instance, principal, project, role, rows, secret, user, write } from '@coffre/vault/testing';
+import { amend, credential, emptyDatabase, environment, grant, identity, instance, openLocalVault, principal, project, role, rows, secret, tokenOf, user, write } from '@coffre/vault/testing';
 
 import type { ConnectedApp } from '../src/api/routes/members.ts';
 import { openApp } from './app-fixture.ts';
@@ -652,6 +652,17 @@ test("an Owner removing another is told what they read and the app they connecte
     ['removed', 'member', 'cy@acme.example', 0, [], ['market/prod/STRIPE_KEY read']]);
   // Removed again, it is refused as removed, and tells nothing more.
   assert.deepEqual(refused(await call('cy-cli', 'DELETE', `/members/${dee}`)), [409, 'conflict', 'removed']);
+});
+
+test('a write and reveal on a fast Worker appear in the reader’s offboarding report', async () => {
+  const fast = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() + 120_000 });
+  const shown = (label: string) => ({ token: tokenOf(label).toString('hex'), proof: null, request: null, ip: null });
+  const place = { project: 'market', environment: 'prod' };
+  const wrote = await fast.change({ op: 'secret.write', ...shown('dee-cli'), ...place, keys: [{ key: 'ROTATE_ME', value: 'sk_1' }] });
+  assert.ok('answer' in wrote);
+  const read = await fast.use({ ...shown('ada-cli'), ...place, mine: false, purpose: 'reveal', keys: ['ROTATE_ME'], upstream: null });
+  assert.ok('values' in read && read.values.some(v => 'value' in v));
+  assert.deepEqual(await toRotate(ada), [['market/prod/ROTATE_ME v1 read'], 0]);
 });
 
 test("a member's report holds a read to the date the value was first written, to the millisecond, and leaves out what is archived", async () => {

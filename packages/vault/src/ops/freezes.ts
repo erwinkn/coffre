@@ -4,7 +4,8 @@ import { bindings, credentials, policy, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerParts, refusedTo } from '../caller.ts';
-import { amended, part, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { hasEnrollment, targetAncestors } from '../credential-time.ts';
+import { amended, part, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
 import { managing, ownsAllAsking, said } from './asking.ts';
 import type { Operations } from './index.ts';
@@ -59,6 +60,7 @@ function freezing(frozen: boolean) {
       ...serviceParts(service),
       instanceRow: part(policy, kind === 'instance' ? sql`${policy.onlyRow}` : sql`false`),
       bindingRow: part(bindings, kind === 'binding' ? sql`${bindings.id} = ${id}::uuid` : sql`false`),
+      targetLineage: part(credentials, targetAncestors(kind === 'session' ? id : null)),
       sessionRow: part(credentials, kind === 'session' ? sql`${credentials.id} = ${id}::uuid` : sql`false`),
     };
     type Read = Seen<typeof read>;
@@ -70,9 +72,10 @@ function freezing(frozen: boolean) {
     ];
     return {
       read,
+      databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || hasEnrollment(seen.sessionRow, seen.targetLineage),
       denied: refusedTo(action, shown, vault, { objects }),
-      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>) {
-        const caller = managing(seen, shown, vault, at);
+      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
+        const caller = managing(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
         const now = new Date(at);
         /** The change: the field written, or, as it is already, nothing but the entry that says so. */
@@ -81,7 +84,10 @@ function freezing(frozen: boolean) {
           if ((was !== null) === frozen) {
             return { writes: [], entry: said(action, caller, shown, objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
           }
-          return { writes: [write(frozen ? now : null)], entry: said(action, caller, shown, objects(seen), detail), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
+          const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
+          const lift = enrollment && !frozen;
+          return { finishBy: lift ? at + WRITE_MS : undefined, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
+            [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], { ...detail, ...(lift && { transitionAt: at }) }), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 
         if (kind === 'instance') {
@@ -105,7 +111,7 @@ function freezing(frozen: boolean) {
           && session.notAfter !== null && session.notAfter.getTime() > at;
         const live = account !== undefined && account.status === 'active' && account.id.startsWith('token:')
           && (kind === 'token' || (kind === 'binding' ? ofIt(bound) : ofIt(session) && running));
-        if (!live || !managesSealed(caller, seen, account.id, at)) {
+        if (!live || !managesSealed(caller, seen, account.id, callerAt)) {
           // Whoever runs the instance manages every service account: one whose row is written behind the vault is theirs to be told of.
           return runs(caller) && Object.values(unsealed).some((count) => count > 0) ? { refused: 'tampered' } : { refused: 'no_access' };
         }

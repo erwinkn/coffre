@@ -1,15 +1,18 @@
 import { browserSessionStands, nonBrowserCredentialStands, type PasskeyPolicy } from '@coffre/core/passkeys';
-import { allows, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
+import { allows, commonCredentialScope, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
 import { addressWithin, checkConstraints, type BindingPolicy, type Constraints } from '@coffre/core/identity';
 import { bindings, credentials, environments, grants, identities, policy, principals, roles } from '@coffre/db/schema';
 import { parseScopes, type McpScope } from '@coffre/core/mcp';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { endOf, databaseNow, hasEnrollment, ID, type DatabaseTime } from './credential-time.ts';
 import { keep, part, readParts, type Denied, type Refusal, type Running, type Seen } from './change.ts';
 import { checked, type Key, type Row, type Wire } from './rows.ts';
 import { headText } from './signer.ts';
 import type { Memory } from './use.ts';
+
+export { ID };
 
 /**
  * Who is asking: from a credential's rows,
@@ -99,15 +102,6 @@ export type Caller = {
 const ISSUED = 'binding:';
 /** `narrow` goes four deep. */
 const MAX_ANCESTORS = 4;
-
-/**
- * When a credential stops standing for age, the instant a use starts refusing it: the earliest of its own end, a
- * workload session's hard end (`notAfter`), and those of the rows it stands under, read with it, the sessions it was
- * narrowed from or an MCP token's connection. What `Used.expiresAt` says. Not a grant's end, a revoke or a freeze.
- */
-export function endOf(own: Row<typeof credentials>, above: readonly Row<typeof credentials>[] = []): number {
-  return Math.min(...[own, ...above].map((row) => Math.min(row.expiresAt.getTime(), row.notAfter?.getTime() ?? Infinity)));
-}
 
 function parsed(json: string | null): unknown {
   if (json === null) return null;
@@ -238,11 +232,19 @@ export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: 
       if (workloads === null || binding === undefined) return null;
       workload = sessionOf(rows, credential, binding, shown, workloads, at);
       if (workload === null) return null;
-      // Its own scope, an enrollment code's, or else its binding's, with the binding's `reads` on the environments they list.
-      // A binding is made with a grant of its own at each environment it lists, so its scope says each one's project.
-      const cap = capOf(credential.scope ?? binding.scope);
-      const listed = new Map(cap.flatMap((grant): [string, string][] => (grant.environmentId != null && grant.projectId !== null ? [[grant.environmentId, grant.projectId]] : [])));
-      credentialScope = scopeWithReads(cap, workload.policy.reads, listed);
+      if (binding.profile === 'enrollment' || hasEnrollment(rows.credential, rows.ancestors)) {
+        const lineage = [credential, ...rows.ancestors];
+        const root = lineage.find(row => row.ancestors === null && row.enrollmentId !== null && row.createdBy === credential.createdBy);
+        if (!root || root.scope === null) return null;
+        // A null child scope inherits its root. Only explicit additional scopes can reduce it;
+        // the binding's current policy cannot restore permissions or listed reads removed at mint.
+        const scopes = new Set([root.scope, ...lineage.flatMap(row => row.scope === null ? [] : [row.scope])]);
+        credentialScope = commonCredentialScope([...scopes].map(capOf));
+      } else {
+        const cap = capOf(credential.scope ?? binding.scope);
+        const listed = new Map(cap.flatMap((grant): [string, string][] => (grant.environmentId != null && grant.projectId !== null ? [[grant.environmentId, grant.projectId]] : [])));
+        credentialScope = scopeWithReads(cap, workload.policy.reads, listed);
+      }
       break;
     }
     case 'mcp': {
@@ -360,9 +362,6 @@ export function boundCallerOf(rows: Pick<CallerRows, 'principal' | 'grants' | 'r
     },
   };
 }
-
-/** A UUID as the vault writes one, for a statement to tell before it casts: a row is read before its MAC is checked. */
-export const ID = sql.raw('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}');
 
 /** A place that is there: not archived, and not the tombstone a deletion leaves. */
 export const live = (row: { slug: string; archivedAt: Date | null }) => row.archivedAt === null && !row.slug.includes('~');
@@ -527,7 +526,7 @@ function headOf(keys: readonly Key[], wire: Wire | undefined): SignedHead | null
 }
 
 /** A caller's rows as one read found them, and when: what `caller` remembers, under the token's hash. */
-export type CallerRead = { at: number; seen: Seen<ReturnType<typeof callerParts>> };
+export type CallerRead = { at: number; databaseTime?: DatabaseTime; seen: Seen<ReturnType<typeof callerParts>> };
 
 /**
  * `caller`: who a request's
@@ -552,14 +551,14 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   let head: SignedHead | null | undefined;
   // Fresh only between its read and the memory's length after it: a clock set back makes nothing fresher.
   if (found !== undefined && !(now >= found.at && now < found.at + memory.seconds * 1000)) found = undefined;
-  if (shown.head === true) {
-    const read = await readParts(vault, callerParts(shown.token, null), { head: HEAD });
-    found = { at: now, seen: read.seen };
-    head = headOf(vault.keys, read.beside.head[0]);
+  if (found === undefined || shown.head === true) {
+    const started = performance.now();
+    const read = await readParts(vault, callerParts(shown.token, null), shown.head === true ? { head: HEAD } : undefined);
+    found = { at: now, seen: read.seen, ...(hasEnrollment(read.seen.credential, read.seen.ancestor) && { databaseTime: { timestamp: read.readAt!, started } }) };
+    if (shown.head === true) head = headOf(vault.keys, read.beside.head[0]);
   }
-  found ??= { at: now, seen: (await readParts(vault, callerParts(shown.token, null))).seen };
   const at = vault.now();
-  const asking = standing(found.seen, shown, vault, at);
+  const asking = standing(found.seen, shown, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   // A session that stands and is stopped is told why, as at a use; a narrowed one reaches no page.
   const refused = asking === null ? 'unauthenticated' : (asking.workload?.stop ?? (asking.workload?.narrowed === true ? 'narrowed' : null));
   if (asking === null || refused !== null) {

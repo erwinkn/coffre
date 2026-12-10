@@ -1041,11 +1041,11 @@ export const REFUSAL_REASONS = [
   'fresh_check_required', 'add_passkey', 'touch_required', 'passkey_needed', 'touch_failed', 'last_passkey', 'no_passkeys', 'too_many_passkeys',
   'no_config', 'too_many_dismissals', 'is_reference', 'inherited_key', 'looser', 'not_owner', 'too_much_to_copy', 'too_many_keys', 'too_large', 'parent_archived',
   'too_deep', 'personal_token', 'workload_cannot_issue', 'not_a_person', 'configured_owner', 'role_granted', 'unknown_principal', 'no_grants', 'unknown_binding',
-  'keys_differ', 'same_keys', 'too_many_bindings', 'unknown_identity', 'unknown_code', 'unknown_credential', 'unknown_approval', 'disconnected',
+  'keys_differ', 'same_keys', 'too_many_bindings', 'too_many_codes', 'unknown_identity', 'unknown_code', 'unknown_credential', 'unknown_approval', 'disconnected',
   'malformed', 'key', 'jkt', 'signature', 'htm', 'htu', 'ath', 'req', 'iat',
   'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
   'bound', 'narrowed', 'rule', 'late', 'no_upstream', 'unsigned_upload', 'handle', 'workload',
-  'issuer_unavailable', 'no_match', 'audience', 'busy', 'dpop', 'route_changed', 'route_limit', 'unknown_route', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
+  'issuer_unavailable', 'no_match', 'audience', 'full', 'superseded', 'busy', 'dpop', 'route_changed', 'route_limit', 'unknown_route', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
 ] as const;
 const ERRORS = new Set<string>(REFUSAL_ERRORS);
 const REASONS = new Set<string>(REFUSAL_REASONS);

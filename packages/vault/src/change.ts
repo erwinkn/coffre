@@ -3,10 +3,11 @@ import { KekUnavailableError, type KekRegistry } from '@coffre/core/kek';
 import type { Database } from '@coffre/db';
 import { gaveUpCode, logged } from '@coffre/db/dialect';
 import { later, laterRows } from '@coffre/db/later';
-import { bindings, environments, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
+import { bindings, credentials, environments, grants, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
+import { endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -76,17 +77,23 @@ export type Readable = Sealed | typeof secretVersions | Loose;
  * condition on its columns as Drizzle writes one (`eq(principals.id, id)`).
  * Each an index lookup, and few.
  */
-export type Part<T extends Readable = Readable> = { table: T; where: SQL };
+export type Part<T extends Readable = Readable> = { table: T; where: SQL; rootTimes?: true };
 
 export function part<T extends Readable>(table: T, where: SQL | undefined): Part<T> {
   if (where === undefined) throw new Error('a part reads the rows a condition holds for, never a whole table by default');
   return { table, where };
 }
 
+/** Root decisions need only the sealed lifetime and row identity. Their scopes can each be hundreds of KiB. */
+export function rootTimes(where: SQL) {
+  return { table: credentials, where, rootTimes: true as const };
+}
+type RootTime = Pick<Row<typeof credentials>, 'id' | 'mac' | 'createdAt' | 'expiresAt' | 'revokedAt'>;
+
 export type Parts = Readonly<Record<string, Part>>;
 
 /** What a read found, by part: the rows whose MAC is the vault's, and every version found. */
-export type Seen<P extends Parts> = { [K in keyof P]: RowOf<P[K]['table']>[] };
+export type Seen<P extends Parts> = { [K in keyof P]: (P[K] extends { rootTimes: true } ? RootTime : RowOf<P[K]['table']>)[] };
 /** A row of each table a part may read, one by one. */
 type RowOf<T extends Readable> = T extends PgTable ? Row<T> : never;
 
@@ -189,11 +196,11 @@ export type Refusal = { refused: string };
  * of a change that was made. Always among the entries that age out.
  */
 export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
+type Denial = Refusal & { said?: Denied | null; databaseTime?: DatabaseTime };
 
 /**
  * What a decision writes. `once` is a proof the change spends, by the
- * SHA-256 of what was signed (`spent_id_tokens`, a table with no MAC, where an enrollment
- * retry can recognize its own prior spend but only the atomic insert grants use): the change is made
+ * SHA-256 of what was signed (`spent_id_tokens`, a table with no MAC): the change is made
  * only if that hash was never spent, and is refused `replayed` otherwise.
  * `used` is a trust binding the decision read, which the change is a use
  * of: its last use moves on to the entry's date, in the change's own
@@ -210,7 +217,20 @@ export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
  * the engine opens each as its row labels it, as a copy's, before anything
  * is written, and one that does not open refuses the change, `unreadable`.
  */
-export type Plan<A> = { skipWrite?: boolean; writes: readonly Write[]; values?: readonly Value[]; vouched?: readonly Row<typeof secretVersions>[]; erase?: Erase; once?: Buffer; used?: Row<typeof bindings>; until?: number; entry: Said; answer: A };
+export type Plan<A> = {
+  /** Absolute database deadline for a write whose sealed timestamp starts or ends a contention interval. */
+  finishBy?: number;
+  skipWrite?: boolean;
+  writes: readonly Write[];
+  values?: readonly Value[];
+  vouched?: readonly Row<typeof secretVersions>[];
+  erase?: Erase;
+  once?: Buffer;
+  used?: Row<typeof bindings>;
+  until?: number;
+  entry: Said;
+  answer: A;
+};
 
 /**
  * The places whose every version a change erases, a deletion's: each
@@ -228,6 +248,8 @@ export type Erase = { projects?: readonly Row<typeof projects>[]; environments?:
 
 export type Operation<P extends Parts, A, C = undefined> = {
   read: P;
+  /** Enrollment uses one database clock across replicas for admission, renewal and contention. */
+  databaseClock?(seen: Seen<P>): boolean;
   /**
    * What a decision needs that is neither a row nor the time, and cannot
    * be had in it: a signature held to keys the read found, which is
@@ -245,8 +267,10 @@ export type Operation<P extends Parts, A, C = undefined> = {
    * would erase, which a write beside it may add to.
    */
   beside?: Readonly<Record<string, SQL>>;
-  /** From the rows read, the time and what `check` found, and nothing else. `unsealed` counts, by part, the rows found that are not the vault's; `beside`, what rode beside them. */
-  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>): Plan<A> | Refusal;
+  /** Pin a transition seen in the initial snapshot, even if verifying a subsequent batch requires a retry. */
+  observe?(beside: Readonly<Record<string, readonly Wire[]>>): void;
+  /** From the rows read, the time and what `check` found. Caller and target each use their issuer’s clock. `unsealed` counts rows the vault did not seal. */
+  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, clocks?: { caller: number; target: number }): Plan<A> | Refusal;
   /**
    * What the log says of a refusal, from the same rows: who was refused
    * what, and why. Null for a caller who does not stand, who is told one
@@ -256,7 +280,7 @@ export type Operation<P extends Parts, A, C = undefined> = {
 };
 
 /** A change read and decided, not yet written. */
-export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer } | { answer: A; skipped: true };
+export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer; finishBy?: number } | { answer: A; skipped: true };
 
 /** A proof spent already: the one refusal a write makes, since no read sees the table of them. */
 const REPLAYED: Refusal = { refused: 'replayed' };
@@ -329,13 +353,17 @@ export class Busy extends Error {
  * database's default: the statement sees the database as of when it starts,
  * after whatever `first` waited for.
  */
-export async function bounded<Row>(db: Database, statement: SQL, { first, runMs = WRITE_MS }: { first?: SQL; runMs?: number } = {}): Promise<Row[]> {
+export async function bounded<Row>(db: Database, statement: SQL, { first, runMs = WRITE_MS, finishBy }: { first?: SQL; runMs?: number; finishBy?: number } = {}): Promise<Row[]> {
   let rows!: Promise<Row[]>;
   await db
     .transaction(
       async (tx) => {
         // The bounds are set ahead of the wait they bound: a select list is worked out in order.
         later(tx, sql`SELECT set_config('lock_timeout', ${String(LOCK_WAIT_MS)}, true), set_config('statement_timeout', ${String(runMs)}, true)${first === undefined ? sql`` : sql`, ${first}`}`);
+        // Once the change lock is held, only the remaining write window may be spent waiting
+        // on rows. The write itself also checks the absolute deadline before changing anything.
+        if (finishBy !== undefined) later(tx, sql`SELECT set_config('statement_timeout',
+          greatest(1, least(${runMs}, floor(${finishBy}::float8 - extract(epoch FROM clock_timestamp()) * 1000)))::int::text, true)`);
         rows = laterRows<Row>(tx, statement);
       },
       { isolationLevel: 'read committed' },
@@ -371,53 +399,104 @@ export async function readParts<P extends Parts, B extends string = never>(
   vault: Pick<Running, 'db' | 'keys'>,
   read: P,
   beside?: Readonly<Record<B, SQL>>,
+  observe?: Operation<P, unknown>['observe'],
 ): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number | undefined; beside: Record<B, Wire[]> }> {
   const parts = Object.entries(read);
   if (parts.length === 0) throw new Error('a read names at least one part');
   const asides = Object.entries<SQL>(beside ?? {});
   if (asides.some(([name]) => Object.hasOwn(read, name))) throw new Error('what rides beside a read has a name no part has');
   const arms = [
-    ...parts.map(([name, { table, where }]) => sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, to_jsonb(${table}) AS row, ${tokenOf(table)} AS token FROM ${table} WHERE ${where}`),
+    ...parts.map(([name, { table, where, rootTimes }]) => {
+      const row = rootTimes ? sql`jsonb_build_object('id', credentials.id, 'bytes', coalesce(octet_length(scope), 0) + coalesce(octet_length(places), 0))` : sql`to_jsonb(${table})`;
+      return sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, ${row} AS row, ${tokenOf(table)} AS token FROM ${table} WHERE ${where}`;
+    }),
     // What rides beside is read again by a hash of what it said, as a version is.
     ...asides.map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, aside.row, ${besideToken} AS token FROM (${query}) aside`),
   ];
   // With the database's clock, so that no pooler answers the read from a cache (as a use's read, use.ts). Bounded as a
   // change's write is: a lock someone holds on a table it reads makes the call busy, and never holds it, nor the signer's upkeep.
-  const found = await bounded<{ part: string; row: Wire; token: string | null; read_at: number }>(
+  const snapshot = () => bounded<{ part: string; row: Wire; token: string | null; read_at: number }>(
     vault.db,
     sql`SELECT part, row, token, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (${sql.join(arms, sql` UNION ALL `)}) parts`,
   );
-  const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
-  const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
-  const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
-  /** Each row read, with its name. One that several parts found is one object each time. */
-  const named = new Map<object, string>();
-  /** Each version read, which carries no MAC. */
-  const versions = new Set<object>();
-  const tokens: string[] = [];
-  for (const { part: name, row: wire, token } of found) {
-    if (Object.hasOwn(aside, name)) {
-      aside[name as B].push(wire);
+  retry: for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const found = await snapshot();
+    const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
+    const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
+    const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
+    /** Each row read, with its name. One that several parts found is one object each time. */
+    const named = new Map<object, string>();
+    /** Each version read, which carries no MAC. */
+    const versions = new Set<object>();
+    const tokens: string[] = [];
+    const roots = new Map<string, { id: string; mac: string; bytes: number }[]>();
+    for (const { part: name, row: wire, token } of found) {
+      if (Object.hasOwn(aside, name)) {
+        aside[name as B].push(wire);
+        tokens.push(`${name}:${token}`);
+        continue;
+      }
+      const { table } = read[name]!;
       tokens.push(`${name}:${token}`);
-      continue;
-    }
-    const { table } = read[name]!;
-    tokens.push(`${name}:${token}`);
-    if (!('mac' in table)) {
-      const row = fromWire(table, wire);
+      if (read[name]!.rootTimes) {
+        const refs = roots.get(name) ?? [];
+        refs.push({ id: String(wire.id), mac: token!, bytes: Number(wire.bytes) });
+        roots.set(name, refs);
+        continue;
+      }
+      if (!('mac' in table)) {
+        const row = fromWire(table, wire);
+        seen[name]!.push(row);
+        versions.add(row);
+        continue;
+      }
+      const row = fromWire(table, wire) as Row<Sealed> & { mac: Buffer };
+      if (sealedBy(vault.keys, table, row) === undefined) {
+        unsealed[name]! += 1;
+        continue;
+      }
       seen[name]!.push(row);
-      versions.add(row);
-      continue;
+      named.set(row, nameOf(table, row));
     }
-    const row = fromWire(table, wire) as Row<Sealed> & { mac: Buffer };
-    if (sealedBy(vault.keys, table, row) === undefined) {
-      unsealed[name]! += 1;
-      continue;
+    observe?.(aside);
+    for (const [name, refs] of roots) {
+      const verified = await verifyRootTimes(vault, refs);
+      if (!verified) continue retry;
+      unsealed[name]! += refs.length - verified.length;
+      for (const root of verified) {
+        seen[name]!.push(root);
+        named.set(root, nameOf(credentials, root));
+      }
     }
-    seen[name]!.push(row);
-    named.set(row, nameOf(table, row));
+    return { seen: seen as Seen<P>, unsealed: unsealed as Unsealed<P>, named, versions, tokens, readAt: found[0] && Number(found[0].read_at), beside: aside };
   }
-  return { seen: seen as Seen<P>, unsealed: unsealed as Unsealed<P>, named, versions, tokens, readAt: found[0] && Number(found[0].read_at), beside: aside };
+  throw new Busy('enrollment roots kept changing while their MACs were verified');
+}
+
+/** Read full preimages only long enough to check their original MAC. If a root moved since
+ * the snapshot, retry the read. An intact but unsealed row is counted as tampering as usual.
+ * Each batch carries at most 2 MiB of scopes/places (or a single larger row) plus its small fields. */
+async function verifyRootTimes(vault: Pick<Running, 'db' | 'keys'>, refs: readonly { id: string; mac: string; bytes: number }[]): Promise<RootTime[] | undefined> {
+  const verified: RootTime[] = [];
+  let i = 0;
+  while (i < refs.length) {
+    const expected = new Map<string, string>();
+    let bytes = 0;
+    do {
+      const ref = refs[i++]!;
+      expected.set(ref.id, ref.mac);
+      bytes += ref.bytes;
+    } while (i < refs.length && expected.size < 64 && bytes + refs[i]!.bytes <= 2 * 1024 * 1024);
+    const batch = await bounded<{ row: Wire }>(vault.db, sql`SELECT to_jsonb(credentials) AS row FROM credentials WHERE id = ANY(${sql.param([...expected.keys()])}::uuid[])`);
+    if (batch.length !== expected.size) return undefined;
+    for (const { row } of batch) {
+      const root = fromWire(credentials, row);
+      const { id, mac, createdAt, expiresAt, revokedAt } = root;
+      if (mac.toString('hex') !== expected.get(id)) return undefined;
+      if (sealedBy(vault.keys, credentials, root)) verified.push({ id, mac, createdAt, expiresAt, revokedAt });
+    }
+  }
+  return verified;
 }
 
 /** What a row is read again by: its MAC, or for a version or an approval, which have none, a hash of all of it. */
@@ -432,24 +511,51 @@ const besideToken = sql`md5(aside.row::text)`;
  */
 async function decided<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>) {
   const parts = Object.entries(operation.read);
-  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside);
+  const started = performance.now();
+  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside, operation.observe);
   const checked = (operation.check === undefined ? undefined : await operation.check(seen, unsealed)) as C;
   // After the read, and the check: the entry's date is the decision's, and the write is sent next.
-  const at = vault.now();
-  const plan = operation.decide(seen, at, unsealed, checked, beside);
+  const enrolled = hasEnrollment(seen.credential, seen.ancestor);
+  const databaseTarget = operation.databaseClock?.(seen) === true;
+  const databaseClock = readAt !== undefined && (enrolled || databaseTarget);
+  // Enrollment rows use the database clock. A person or a CI credential managing those rows
+  // still stands on its issuer's clock, including its passkey confirmation and grants.
+  const vaultAt = vault.now();
+  const callerAt = enrolled ? Math.floor(readAt!) : vaultAt;
+  const at = databaseClock ? Math.floor(readAt!) : callerAt;
+  // An enrolled mutation can reach the database after sealing values. Decide using only
+  // grants that stand for the full write window, and retry if any of those expires.
+  let authorized = seen;
+  let grantEnd = Infinity;
+  if (enrolled && operation.read.grant?.table === grants && seen.grant) {
+    const standing = seen.grant.filter(row => {
+      const expires = (row as Row<typeof grants>).expiresAt?.getTime() ?? Infinity;
+      if (expires <= at + WRITE_MS) return false;
+      grantEnd = Math.min(grantEnd, expires);
+      return true;
+    });
+    authorized = { ...seen, grant: standing };
+  }
+  const plan = operation.decide(authorized, at, unsealed, checked, beside, { caller: callerAt, target: databaseTarget ? at : vaultAt });
   // Told before anything is sealed: a proof is spent by its hash's own bytes.
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
   const refuse = (refusal: Refusal) => {
     // What the log says of it is the operation's to say, and never costs the refusal: one that cannot be said is not logged.
     let said: Denied | null | undefined;
     try {
-      said = operation.denied?.(seen, at, refusal);
+      said = operation.denied?.(seen, callerAt, refusal);
     } catch (error) {
       console.error('coffre: a refused change was not logged', logged(error));
     }
-    return { refused: refusal.refused, said };
+    return { refused: refusal.refused, said, databaseTime: databaseClock ? { timestamp: readAt!, started } : undefined };
   };
   if ('refused' in plan) return refuse(plan);
+  // Self-logout only relinquishes the credential that was authenticated. Its MAC still fences the write.
+  if (enrolled && plan.entry.action !== 'sign_out' && operation.read.credential?.table === credentials && seen.credential?.[0]) {
+    const end = endOf(seen.credential[0] as Row<typeof credentials>, seen.ancestor?.map(row => row as Row<typeof credentials>));
+    if (end <= at + WRITE_MS) return refuse({ refused: 'expired' });
+    plan.until = Math.min(plan.until ?? Infinity, Math.min(end, grantEnd) - WRITE_MS);
+  }
 
   const key = vault.keys[0]!;
   const rows: Entry['rows'][number][] = [];
@@ -491,16 +597,17 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     const mac = (row as { mac: Buffer }).mac.toString('hex');
     if (!rows.some((other) => other.row === name)) rows.push({ row: name, was: mac, now: mac });
   }
-  return { plan, at, readAt, parts, tokens, read, copied, key, rows, written, refuse };
+  return { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse };
 }
 
 /** A change's read, its decision and its write, ready to send: its values sealed, and the versions it restores or vouches for opened. */
-export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | (Refusal & { said?: Denied | null })> {
+export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | Denial> {
   const found = await decided(vault, operation);
   if ('refused' in found) return found;
-  const { plan, at, readAt, parts, tokens, read, copied, key, rows, written, refuse } = found;
+  const { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse } = found;
   if (plan.skipWrite && plan.writes.length === 0) return { answer: plan.answer, skipped: true };
-  const { once, used, until } = plan;
+  const { once, used, finishBy } = plan;
+  const until = finishBy === undefined ? plan.until : Math.min(plan.until ?? Infinity, finishBy);
   const versions: Wire[] = [];
   /** A row of `table` as this change leaves it, by its key: the one it writes, or else the one it read. None for a row it drops. */
   const rowOf = <T extends Sealed>(table: T, key: object): Fresh<T> | undefined => {
@@ -558,8 +665,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     }
   }
   // Dated now, as the write is sent: sealing a value, through a key service, takes as long as it takes.
-  const dated = vault.now();
-  const entry = pending(key, plan.entry, dated, rows);
+  const dated = databaseClock ? databaseNow({ timestamp: readAt!, started }) : vault.now();
+  const entry = pending(key, plan.entry, dated, rows, databaseClock);
 
   // The same rows, read again by the same conditions: one that changed, went or came since makes the lists differ.
   const again = sql.join([
@@ -567,8 +674,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     // And what rode beside them, asked again: a count a write beside it moved makes the lists differ too.
     ...Object.entries<SQL>(operation.beside ?? {}).map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}:'`)} || ${besideToken} FROM (${query}) aside`),
   ], sql` UNION ALL `);
-  // And in time, for a decision that holds until one: counted from the read, which came before the decision, so never past it.
-  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${readAt! + (until - at)}::float8`;
+  // A database-clock decision has an absolute deadline. Other deadlines are relative to the read on the vault and database clocks.
+  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${databaseClock ? until : readAt! + (until - at)}::float8`;
   const statements: SQL[] = [sql`same AS (SELECT (SELECT coalesce(array_agg(x ORDER BY x COLLATE "C"), '{}') FROM (${again}) seen (x)) = ${sql.param(tokens.sort())}::text[]${inTime} AS ok)`];
   // Spent only if the rows have not moved, so that a change that starts over does not find its own; and then everything
   // else is written only if it was not spent before: each write below selects from it, and so writes nothing without it.
@@ -615,7 +722,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made})`);
   // `fresh`: whether the proof was this change's to spend. Null for a change that spends none.
   const fresh = once === undefined ? sql`NULL::boolean` : sql`EXISTS (SELECT 1 FROM spent)`;
-  return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash };
+  return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash, finishBy };
 }
 
 /** A part's name goes into the statement as written, so it is a plain word. */
@@ -646,7 +753,12 @@ export async function commit<A>(vault: Running, prepared: Prepared<A>): Promise<
 export async function written<A>(vault: Running, prepared: Prepared<A>): Promise<'made' | 'moved' | 'spent'> {
   // Were the write's answer lost on its way back, this throws for a write that landed, and the signer finds its entry unannounced, as after a vault that died.
   if ('skipped' in prepared) return 'made';
-  const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, { first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})` });
+  const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, {
+    first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`, finishBy: prepared.finishBy,
+  }).catch((error: unknown) => {
+    if (prepared.finishBy !== undefined && error instanceof Busy && error.code === '57014') return [{ ok: false, fresh: null }];
+    throw error;
+  });
   if (!same!.ok) return 'moved';
   if (same!.fresh === false) return 'spent';
   vault.wake(prepared.hash);
@@ -671,13 +783,13 @@ export function keep<V extends { at: number }>(map: Map<string, V>, key: string,
  * change lock. It never costs the caller their answer: the refusal stands
  * whether or not it could be logged.
  */
-async function deny(vault: Running, said: Denied): Promise<void> {
+async function deny(vault: Running, said: Denied, databaseTime?: DatabaseTime): Promise<void> {
   const at = vault.now();
   const mark = `${said.actor} ${said.action}`;
   if ((vault.refused.get(mark)?.at ?? -Infinity) + REFUSED_MS > at) return;
   // Remembered before the write, not after: refusals side by side log one entry between them, and hold one connection.
   keep(vault.refused, mark, { at }, at - REFUSED_MS);
-  const entry = pending(vault.keys[0]!, { ...said, kept: false }, at, []);
+  const entry = pending(vault.keys[0]!, { ...said, kept: false }, databaseTime ? databaseNow(databaseTime) : at, [], databaseTime !== undefined);
   try {
     await bounded(vault.db, sql`INSERT INTO log_pending (kept, body, mac) VALUES (${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex'))`);
   } catch (error) {
@@ -721,7 +833,7 @@ export async function weigh<P extends Parts, A, C = undefined>(vault: Running, o
 }
 
 /** A refusal, once its entry is logged, if it has one. */
-async function refused(vault: Running, { refused, said }: Refusal & { said?: Denied | null }): Promise<Refusal> {
-  if (said != null) await deny(vault, said);
+async function refused(vault: Running, { refused, said, databaseTime }: Denial): Promise<Refusal> {
+  if (said != null) await deny(vault, said, databaseTime);
   return { refused };
 }
