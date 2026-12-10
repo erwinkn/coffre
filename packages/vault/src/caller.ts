@@ -6,6 +6,7 @@ import { parseScopes, type McpScope } from '@coffre/core/mcp';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { databaseNow, hasEnrollment, type DatabaseTime } from './enrollment-clock.ts';
 import { keep, part, readParts, type Denied, type Refusal, type Running, type Seen } from './change.ts';
 import { checked, type Key, type Row, type Wire } from './rows.ts';
 import { headText } from './signer.ts';
@@ -240,9 +241,9 @@ export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: 
       if (workload === null) return null;
       // Its own scope, an enrollment code's, or else its binding's, with the binding's `reads` on the environments they list.
       // A binding is made with a grant of its own at each environment it lists, so its scope says each one's project.
-      const cap = capOf(credential.scope ?? binding.scope);
+      const cap = capOf(credential.enrollmentId === null ? credential.scope ?? binding.scope : credential.scope);
       const listed = new Map(cap.flatMap((grant): [string, string][] => (grant.environmentId != null && grant.projectId !== null ? [[grant.environmentId, grant.projectId]] : [])));
-      credentialScope = scopeWithReads(cap, workload.policy.reads, listed);
+      credentialScope = credential.enrollmentId === null ? scopeWithReads(cap, workload.policy.reads, listed) : cap;
       break;
     }
     case 'mcp': {
@@ -527,7 +528,7 @@ function headOf(keys: readonly Key[], wire: Wire | undefined): SignedHead | null
 }
 
 /** A caller's rows as one read found them, and when: what `caller` remembers, under the token's hash. */
-export type CallerRead = { at: number; seen: Seen<ReturnType<typeof callerParts>> };
+export type CallerRead = { at: number; databaseTime?: DatabaseTime; seen: Seen<ReturnType<typeof callerParts>> };
 
 /**
  * `caller`: who a request's
@@ -552,14 +553,14 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   let head: SignedHead | null | undefined;
   // Fresh only between its read and the memory's length after it: a clock set back makes nothing fresher.
   if (found !== undefined && !(now >= found.at && now < found.at + memory.seconds * 1000)) found = undefined;
-  if (shown.head === true) {
-    const read = await readParts(vault, callerParts(shown.token, null), { head: HEAD });
-    found = { at: now, seen: read.seen };
-    head = headOf(vault.keys, read.beside.head[0]);
+  if (found === undefined || shown.head === true) {
+    const started = performance.now();
+    const read = await readParts(vault, callerParts(shown.token, null), shown.head === true ? { head: HEAD } : undefined);
+    found = { at: now, seen: read.seen, ...(hasEnrollment(read.seen.credential, read.seen.ancestor) && { databaseTime: { timestamp: read.readAt!, started } }) };
+    if (shown.head === true) head = headOf(vault.keys, read.beside.head[0]);
   }
-  found ??= { at: now, seen: (await readParts(vault, callerParts(shown.token, null))).seen };
   const at = vault.now();
-  const asking = standing(found.seen, shown, vault, at);
+  const asking = standing(found.seen, shown, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   // A session that stands and is stopped is told why, as at a use; a narrowed one reaches no page.
   const refused = asking === null ? 'unauthenticated' : (asking.workload?.stop ?? (asking.workload?.narrowed === true ? 'narrowed' : null));
   if (asking === null || refused !== null) {

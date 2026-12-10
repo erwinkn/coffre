@@ -8,6 +8,7 @@ import type { BindingPolicy, Constraints } from '@coffre/core/identity';
 import { bindings, credentials, dismissedKeys, environments, grants, identities, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { databaseNow, hasEnrollment, type DatabaseTime } from './enrollment-clock.ts';
 import { boundCallerOf, callerOf, endOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type Workloads } from './caller.ts';
 import { bounded, keep, MOST, type Refusal, type Running } from './change.ts';
 import { pending } from './entry.ts';
@@ -106,7 +107,7 @@ type Seen = { [K in keyof typeof READ]: Row<(typeof READ)[K]>[] };
  * an outage may be answered from them too; a reveal's or a peek's answers
  * none. A null digest means a requested row was missing or had an invalid MAC.
  */
-export type Read = { route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
+export type Read = { databaseTime?: DatabaseTime; route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
 
 /**
  * What one isolate remembers between calls. Never across a change of what it
@@ -263,7 +264,8 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     : typeof ask.version === 'number'
       ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = ${ask.version}`
       : sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL (SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND held.current_version IS NOT NULL AND v.version >= coalesce(held.min_version, 1) AND v.version <= held.current_version ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}) t`;
-  const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire }>(vault.db, sql`
+  const started = performance.now();
+  const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
     WITH RECURSIVE
       c AS (SELECT * FROM credentials WHERE ${ask.token === null ? sql`false` : sql`token_hash = decode(${ask.token.toString('hex')}, 'hex')`}),
       p AS (SELECT * FROM projects WHERE slug = ${ask.project}),
@@ -277,7 +279,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
       -- A narrowed session's sessions above it, an MCP token's connection and a handle's maker: an array the statement works out once, so each id is one lookup by the key.
       -- Read before its MAC is checked, so only what is shaped like ids is cast: a row someone else wrote is no row, not an error.
       lineage AS (SELECT t.* FROM credentials t WHERE t.id = ANY(ARRAY(SELECT above.id::uuid FROM c, jsonb_array_elements_text(CASE WHEN c.kind IN ('workload', 'mcp', 'handle') AND c.ancestors ~ '^[[]("${ID}"(,"${ID}")*)?[]]$' THEN c.ancestors::jsonb END) AS above(id))))
-    SELECT part, row, clock_timestamp() AS read_at FROM (
+    SELECT part, row, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (
     SELECT 'credential' AS part, to_jsonb(c) AS row FROM c
     UNION ALL SELECT 'principal', to_jsonb(t) FROM ${of('principals', 'id')}
     UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
@@ -309,6 +311,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     if (!('mac' in table) || sealedBy(vault.keys, table as Sealed, row as Row<Sealed>) !== undefined) (seen[part] as object[]).push(row);
   }
   return { at, seen, opened: new Map(),
+    ...(hasEnrollment(seen.credential, seen.ancestor) && { databaseTime: { timestamp: Number(found[0]!.read_at), started } }),
     ...(asksRoutes(ask) ? { routes: invalidRoute ? null : proxyRoutesDigest(routes) } : {}),
     ...(ask.route === undefined ? {} : { route: routes[0]?.digest ?? null }),
   };
@@ -464,7 +467,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
 export async function answer(vault: Serving, ask: Ask, found: Read, down = false): Promise<Answer | Refusal> {
   const at = vault.now();
   const { memory } = vault;
-  const decided = decide(found, ask, vault, at);
+  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   if ('refused' in decided) {
     refused(memory, ask, at);
     return decided;
@@ -515,7 +518,8 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
   if (fresh.length > 0) {
     const ids = [...new Set(fresh.map((item) => item.held.id))];
     // Dated now, as its write is sent, not when the use was decided: opening its values, through a key service, takes as long as it takes.
-    const written = vault.now();
+    const loggedAt = vault.now();
+    const written = found.databaseTime ? databaseNow(found.databaseTime) : loggedAt;
     const unlogged = ask.purpose === 'use' ? memory.unlogged.get(as) : undefined;
     // Each key as the entry's place calls it: the holder's by the reference's key, a source's by its own.
     const said = (objects: string[], items: readonly Given[], name: (item: Given) => string, more: Record<string, unknown> = {}) => pending(vault.keys[0]!, {
@@ -564,9 +568,9 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
     for (const each of entries) vault.wake(each.hash);
     // Said, unless more were counted while it was being written, by a use that found no database: the next entry says them all.
     if (unlogged !== undefined && memory.unlogged.get(as) === unlogged) memory.unlogged.delete(as);
-    // Remembered by the entry's own date: the minute a use is logged once in starts there.
-    for (const item of fresh) memory.logged.set(mark(item), { at: written });
-    keep(memory.logged, mark(fresh[0]!), { at: written }, at - LOGGED_MS);
+    // The local deduplication window starts when the entry was written.
+    for (const item of fresh) memory.logged.set(mark(item), { at: loggedAt });
+    keep(memory.logged, mark(fresh[0]!), { at: loggedAt }, at - LOGGED_MS);
     if (moved !== undefined) touched(memory, used!, at);
   } else if (used !== null) await touch(vault, used, ask.ip, at);
   // Answered and logged as a proxied use: what an outage may be answered from.
@@ -588,7 +592,7 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
   if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
   const found = (ask.fresh === true ? undefined : recall(vault, ask)) ?? (await read(vault, ask));
   const at = vault.now();
-  const decided = decide(found, ask, vault, at);
+  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   if ('refused' in decided) {
     refused(vault.memory, ask, at);
     return decided;

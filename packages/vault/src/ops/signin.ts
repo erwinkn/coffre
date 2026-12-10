@@ -278,6 +278,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   const action = id === null ? 'sign_out' : 'token.revoke';
   return {
     read,
+    databaseClock: (seen: Seen<typeof read>) => seen.target[0]?.enrollmentId != null,
     // Who stands and is refused is logged, with the credential they named if it is there.
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {

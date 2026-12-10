@@ -7,6 +7,7 @@ import { bindings, environments, mcpApprovals, projects, secrets, secretVersions
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
+import { databaseNow, hasEnrollment } from './enrollment-clock.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -228,6 +229,8 @@ export type Erase = { projects?: readonly Row<typeof projects>[]; environments?:
 
 export type Operation<P extends Parts, A, C = undefined> = {
   read: P;
+  /** Enrollment uses one database clock across replicas for admission, renewal and contention. */
+  databaseClock?(seen: Seen<P>): boolean;
   /**
    * What a decision needs that is neither a row nor the time, and cannot
    * be had in it: a signature held to keys the read found, which is
@@ -432,10 +435,12 @@ const besideToken = sql`md5(aside.row::text)`;
  */
 async function decided<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>) {
   const parts = Object.entries(operation.read);
+  const started = performance.now();
   const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside);
   const checked = (operation.check === undefined ? undefined : await operation.check(seen, unsealed)) as C;
   // After the read, and the check: the entry's date is the decision's, and the write is sent next.
-  const at = vault.now();
+  const databaseClock = readAt !== undefined && (hasEnrollment(seen.credential, seen.ancestor) || operation.databaseClock?.(seen) === true);
+  const at = databaseClock ? Math.floor(readAt) : vault.now();
   const plan = operation.decide(seen, at, unsealed, checked, beside);
   // Told before anything is sealed: a proof is spent by its hash's own bytes.
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
@@ -491,14 +496,14 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     const mac = (row as { mac: Buffer }).mac.toString('hex');
     if (!rows.some((other) => other.row === name)) rows.push({ row: name, was: mac, now: mac });
   }
-  return { plan, at, readAt, parts, tokens, read, copied, key, rows, written, refuse };
+  return { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse };
 }
 
 /** A change's read, its decision and its write, ready to send: its values sealed, and the versions it restores or vouches for opened. */
 export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | (Refusal & { said?: Denied | null })> {
   const found = await decided(vault, operation);
   if ('refused' in found) return found;
-  const { plan, at, readAt, parts, tokens, read, copied, key, rows, written, refuse } = found;
+  const { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse } = found;
   if (plan.skipWrite && plan.writes.length === 0) return { answer: plan.answer, skipped: true };
   const { once, used, until } = plan;
   const versions: Wire[] = [];
@@ -558,7 +563,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     }
   }
   // Dated now, as the write is sent: sealing a value, through a key service, takes as long as it takes.
-  const dated = vault.now();
+  const dated = databaseClock ? databaseNow({ timestamp: readAt!, started }) : vault.now();
   const entry = pending(key, plan.entry, dated, rows);
 
   // The same rows, read again by the same conditions: one that changed, went or came since makes the lists differ.
@@ -567,8 +572,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     // And what rode beside them, asked again: a count a write beside it moved makes the lists differ too.
     ...Object.entries<SQL>(operation.beside ?? {}).map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}:'`)} || ${besideToken} FROM (${query}) aside`),
   ], sql` UNION ALL `);
-  // And in time, for a decision that holds until one: counted from the read, which came before the decision, so never past it.
-  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${readAt! + (until - at)}::float8`;
+  // A database-clock decision has an absolute deadline. Other deadlines are relative to the read on the vault and database clocks.
+  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${databaseClock ? until : readAt! + (until - at)}::float8`;
   const statements: SQL[] = [sql`same AS (SELECT (SELECT coalesce(array_agg(x ORDER BY x COLLATE "C"), '{}') FROM (${again}) seen (x)) = ${sql.param(tokens.sort())}::text[]${inTime} AS ok)`];
   // Spent only if the rows have not moved, so that a change that starts over does not find its own; and then everything
   // else is written only if it was not spent before: each write below selects from it, and so writes nothing without it.

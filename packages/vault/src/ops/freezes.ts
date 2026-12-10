@@ -70,6 +70,7 @@ function freezing(frozen: boolean) {
     ];
     return {
       read,
+      databaseClock: (seen: Read) => kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment',
       denied: refusedTo(action, shown, vault, { objects }),
       decide(seen: Read, at: number, unsealed: Unsealed<typeof read>) {
         const caller = managing(seen, shown, vault, at);
@@ -81,7 +82,9 @@ function freezing(frozen: boolean) {
           if ((was !== null) === frozen) {
             return { writes: [], entry: said(action, caller, shown, objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
           }
-          return { writes: [write(frozen ? now : null)], entry: said(action, caller, shown, objects(seen), detail), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
+          const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
+          return { writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
+            [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], { ...detail, ...(enrollment && { transitionAt: at }) }), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 
         if (kind === 'instance') {

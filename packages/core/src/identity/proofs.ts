@@ -211,12 +211,14 @@ export function spends(binding: Pick<ProofBinding, 'profile'>, policy: BindingPo
  * `sessionHours` after `at`, where its profile has them (24 unless said),
  * and, unless the token names the session's key, the token's own `exp`, so
  * that a copy of it buys no more than the platform's lifetime. `exp` is in
- * seconds, null for a proof that is no token. A session whose end is not
+ * seconds, null for a proof that is no token. Enrollment uses its binding’s sessionDays
+ * and its code’s expiry caps that deadline at exchange. A session whose end is not
  * after `at` is refused `expired`.
  */
 export function hardEnd(binding: Pick<ProofBinding, 'profile'>, policy: BindingPolicy, at: number, exp: number | null): number {
   const fields = POLICY_FIELDS[binding.profile as WorkloadProfile] ?? [];
-  const hours = fields.includes('sessionHours') ? (policy.sessionHours ?? POLICY_DEFAULTS.sessionHours) : null;
+  const hours = fields.includes('sessionDays') ? 24 * (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays)
+    : fields.includes('sessionHours') ? (policy.sessionHours ?? POLICY_DEFAULTS.sessionHours) : null;
   const ends = [hours === null ? null : at + hours * 3_600_000, policy.keyAudience === true || exp === null ? null : exp * 1000].filter((end): end is number => end !== null);
   return Math.min(...(ends.length === 0 ? [at + POLICY_DEFAULTS.sessionHours * 3_600_000] : ends));
 }

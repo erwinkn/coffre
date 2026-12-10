@@ -465,6 +465,8 @@ const TEMPLATES: Record<LogAction, Template> = {
   },
   // Its entry names the binding by id alone, not whom it trusted.
   'token.unbind': { did: 'removed a trust binding of', what: (facts) => subject(facts.entry) },
+  'enrollment.mint': { did: 'minted an enrollment code for', what: (facts) => subject(facts.entry) },
+  'enrollment.promote': { did: 'promoted an enrollment code for', what: (facts) => subject(facts.entry) },
   'workload.freeze': { did: 'froze', what: frozen, then: ({ entry }) => (text(entry.metadata.reason) === null ? [] : [`: ${text(entry.metadata.reason)}`]) },
   'workload.unfreeze': { did: 'unfroze', what: frozen },
   // An MCP client a person connected, such as Claude.
@@ -665,6 +667,8 @@ const TRIED: Record<LogAction, string> = {
   'workload.renew': 'renew a workload session',
   'token.bind': 'change a trust binding',
   'token.unbind': 'remove a trust binding',
+  'enrollment.mint': 'mint an enrollment code',
+  'enrollment.promote': 'promote an enrollment code',
   'workload.freeze': 'freeze workloads',
   'workload.unfreeze': 'unfreeze workloads',
   'mcp.connect': 'connect an MCP client',

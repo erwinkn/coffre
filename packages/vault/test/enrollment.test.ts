@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+
+import { enrollmentContended } from '@coffre/core/identity';
+import { PERMISSIONS } from '@coffre/core/access';
+import type { Asked } from '@coffre/core/vault';
+import { credentials, enrollmentCodes, grants } from '@coffre/db/schema';
+import { sql } from 'drizzle-orm';
+
+import { change, prepare, written } from '../src/change.ts';
+import { openLocalVault } from '../src/local.ts';
+import { OPERATIONS } from '../src/ops/index.ts';
+import { Signer } from '../src/signer.ts';
+import { memoryOf } from '../src/use.ts';
+import { backupOf, emptyDatabase, memoryStore, openTestVault } from './database.ts';
+import { amend, binding, credential, environment, grant, instance, principal, project, role, rows, secret, session, tokenOf, user, value, write } from './world.ts';
+
+const world = await openTestVault({ now: Date.now });
+const vault = openLocalVault(world.db, world, world);
+after(() => world.close());
+const app = 'token:app';
+const deploy = 'token:deploy';
+const owner = user('owner');
+const dev = user('dev');
+const market = project('market');
+const prod = environment(market, 'prod');
+const scope = JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'viewer', sensitive: true }]);
+const bindingRow = binding(app, { profile: 'enrollment', issuer: 'urn:coffre:enrollment', policy: JSON.stringify({ replicas: 1, overlapMinutes: 1, mintedBy: deploy, sources: ['192.0.2.0/24'] }), scope });
+const trace = { ip: '192.0.2.7', request: null };
+const key = 'x'.repeat(43);
+const hash = (label: string) => tokenOf(label).toString('hex');
+const shown = (label: string, proof: string | null = null) => ({ token: hash(label), proof, ...trace });
+const mint = (label: string, by = 'owner', proof: string | null = null): Asked<'enrollment.mint'> =>
+  ({ ...shown(by, proof), op: 'enrollment.mint', member: app, binding: bindingRow.id, codeHash: hash(label), codeHint: 'coffre_enr_…abcd' });
+const promote = (id: string, by = 'owner', proof: string | null = null): Asked<'enrollment.promote'> =>
+  ({ ...shown(by, proof), op: 'enrollment.promote', member: app, binding: bindingRow.id, enrollment: id });
+const signin = (code: string, label: string): Asked<'workload.signin'> =>
+  ({ ...trace, op: 'workload.signin', service: app, key, publicUrl: 'https://coffre.example', credential: hash(label), proof: { kind: 'enrollment', codeHash: hash(code) } });
+const renew = (label: string): Asked<'workload.renew'> => ({ ...shown(label, key), op: 'workload.renew' });
+const trip = (enrollment: string): Asked<'enrollment.tripwire'> => ({ ...trace, op: 'enrollment.tripwire', enrollment });
+function answer<T>(result: { answer: T } | { refused: string }) {
+  assert.ok('answer' in result, JSON.stringify(result));
+  return result.answer;
+}
+beforeEach(async () => {
+  await emptyDatabase(world.owner);
+  world.refused.clear();
+  world.woken.length = 0;
+  const expiresAt = new Date(Date.now() + 86_400_000);
+  const ci = binding(deploy, { policy: '{}', scope });
+  const ciRoot = session('ci-root', ci, { expiresAt, notAfter: expiresAt });
+  await write(world, ...rows('policy', instance()), ...rows('projects', market), ...rows('environments', prod),
+    ...rows('principals', principal(app), principal(deploy), principal('token:other'), principal(owner, { role: 'owner' }), principal(dev), principal(user('outsider'))),
+    ...rows('roles', role(true, 'owner', [...PERMISSIONS]), role(true, 'member', []), role(false, 'viewer', ['secret.read', 'secret.use']), role(false, 'developer', ['secret.read', 'secret.use', 'secret.write'])),
+    ...rows('grants', grant(app, 'viewer', { environment: prod }), grant(dev, 'developer', { project: market }), grant(deploy, 'viewer', { environment: prod })),
+    ...rows('bindings', bindingRow, ci), ...rows('credentials', credential('owner', owner, { expiresAt }), credential('dev', dev, { expiresAt }), credential('outsider', user('outsider'), { expiresAt }),
+      credential('wrong-service', 'token:other', { kind: 'service', scope, expiresAt }), ciRoot, session('child', ci, { expiresAt, notAfter: expiresAt, ancestors: JSON.stringify([ciRoot.id]) }), credential('ci', deploy, { kind: 'service', scope, expiresAt })));
+});
+
+test('mint fixes the scope at the minter’s holdings and reserves sensitive reads for a human project Owner', async () => {
+  for (const [label, by, proof, sensitive] of [['one', 'owner', null, true], ['two', 'dev', null, false], ['three', 'ci', null, false], ['four', 'ci-root', 'ci-root', false]] as const) {
+    const code = answer(await vault.change(mint(label, by, proof)));
+    assert.deepEqual(code.scope.map(grant => grant.sensitive), [sensitive]);
+    const root = answer(await vault.change(signin(label, label + '-root')));
+    assert.equal(root.enrollmentId, code.id);
+    const called = await vault.caller(shown(label + '-root', key));
+    assert.ok('holds' in called);
+    assert.deepEqual(called.holds.credentialScope, code.scope);
+    assert.deepEqual(answer(await vault.change(promote(code.id, by, proof))).promoted, code.id);
+  }
+  // This other binding explicitly trusts app as its CI minter. Its enrollment credential still cannot delegate.
+  const downstream = binding('token:other', { profile: 'enrollment', issuer: 'urn:coffre:enrollment', policy: JSON.stringify({ replicas: 1, mintedBy: app }), scope });
+  await write(world, ...rows('bindings', downstream));
+  const other = { member: downstream.principal, binding: downstream.id };
+  const existing = answer(await vault.change({ ...mint('downstream'), ...other }));
+  assert.deepEqual(await vault.change({ ...mint('forbidden', 'four-root', key), ...other }), { refused: 'no_access' });
+  assert.deepEqual(await vault.change({ ...promote(existing.id, 'four-root', key), ...other }), { refused: 'no_access' });
+  const code = answer(await vault.change(mint('five')));
+  for (const [by, proof] of [['wrong-service', null], ['outsider', null], ['four-root', key], ['child', 'child']] as const) {
+    for (const ask of [mint('forbidden', by, proof), promote(code.id, by, proof)]) assert.ok('refused' in await vault.change(ask));
+  }
+});
+
+test('capacity admits two concurrent roots per replica, ignores children, and releases a slot only after expiry', async () => {
+  const code = answer(await vault.change(mint('code')));
+  const exchanges = await Promise.all(['a', 'b', 'c'].map(label => vault.change(signin('code', label))));
+  assert.equal(exchanges.filter(r => 'answer' in r).length, 2);
+  assert.deepEqual(exchanges.filter(r => 'refused' in r), [{ refused: 'full' }]);
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+  const first = exchanges.findIndex(r => 'answer' in r);
+  const label = ['a', 'b', 'c'][first]!;
+  const fast = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() + 600_000 });
+  const slow = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() - 600_000 });
+  assert.deepEqual(await fast.change(signin('code', 'skewed')), { refused: 'full' });
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { expiresAt: new Date(Date.now() + 4_000) });
+  assert.deepEqual(await slow.change(renew(label)), { refused: 'expired' });
+  assert.deepEqual(await vault.change(renew(label)), { refused: 'expired' });
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { expiresAt: new Date(Date.now() - 1) });
+  const fresh = answer(await vault.change(signin('code', 'new')));
+  assert.equal(fresh.enrollmentId, code.id);
+  assert.deepEqual(await vault.change(renew(label)), { refused: 'expired' });
+  await write(world, ...rows('credentials', ...[1, 2, 3].map(n => session('app-child-' + n, bindingRow, { enrollmentId: code.id, ancestors: JSON.stringify([fresh.credential]) }))));
+  answer(await vault.change(signin('code', 'second')));
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+});
+
+test('promotion tombstones every other code and stops new exchanges and renewals; expiry caps renewal', async () => {
+  const first = answer(await vault.change(mint('first')));
+  const root = answer(await vault.change(signin('first', 'root')));
+  assert.equal(root.notAfter, first.expiresAt);
+  const created = await world.owner.select({ at: credentials.createdAt }).from(credentials).where(sql`id = ${root.credential}`);
+  assert.equal(Date.parse(root.expiresAt), created[0]!.at.getTime() + 90_000);
+  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(Date.now() + 40_000) });
+  const renewed = answer(await vault.change(renew('root')));
+  assert.equal(renewed.enrollmentId, first.id);
+  assert.ok(Date.parse(renewed.expiresAt) >= Date.parse(root.expiresAt));
+  const end = new Date(world.now() + 75_000).toISOString();
+  const second = answer(await vault.change({ ...mint('second'), expiresAt: end }));
+  assert.deepEqual(answer(await vault.change(promote(second.id))).superseded, [first.id]);
+  assert.deepEqual(await vault.change(signin('first', 'another')), { refused: 'superseded' });
+  assert.deepEqual(await vault.change(renew('root')), { refused: 'superseded' });
+  assert.deepEqual(await vault.change(promote(first.id)), { refused: 'superseded' });
+  assert.equal(answer(await vault.change(signin('second', 'next'))).expiresAt, end);
+  await amend(world, 'enrollmentCodes', sql`id = ${second.id}`, { expiresAt: new Date(Date.now() - 1) });
+  assert.deepEqual(await vault.change(signin('second', 'late')), { refused: 'expired' });
+});
+
+test('code MACs are checked on exchange, promotion and renewal, and sources on exchange', async () => {
+  const code = answer(await vault.change(mint('code')));
+  assert.deepEqual(await vault.change({ ...signin('code', 'outside'), ip: '203.0.113.1' }), { refused: 'no_match' });
+  answer(await vault.change(signin('code', 'inside')));
+  await world.owner.execute(sql`UPDATE ${enrollmentCodes} SET scope = '[]' WHERE id = ${code.id}`);
+  for (const ask of [signin('code', 'next'), renew('inside'), promote(code.id)]) assert.deepEqual(await vault.change(ask), { refused: 'tampered' });
+});
+
+test('a stale contention check cannot freeze again after the Owner lifts, even while the log is pending', async () => {
+  const code = answer(await vault.change(mint('code')));
+  answer(await vault.change(signin('code', 'a')));
+  answer(await vault.change(signin('code', 'b')));
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
+  const stale = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
+  const prepared = await prepare(world, stale);
+  assert.ok(!('refused' in prepared));
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: true });
+  assert.deepEqual(await vault.change(signin('code', 'c')), { refused: 'frozen' });
+  answer(await vault.change({ ...shown('owner'), op: 'workload.unfreeze', target: 'binding:' + bindingRow.id }));
+  assert.equal(await written(world, prepared), 'moved');
+  assert.deepEqual(answer(await change(world, stale)), { contended: false, frozen: false });
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+});
+
+test('redeploy overlap and children do not freeze; five admitted roots in an hour do, including ended roots', async () => {
+  const code = answer(await vault.change(mint('code')));
+  const first = answer(await vault.change(signin('code', 'first')));
+  await write(world, ...rows('credentials', ...[1, 2, 3, 4].map(n => session('child-' + n, bindingRow, { enrollmentId: code.id, ancestors: JSON.stringify([first.credential]) }))));
+  let current = first.credential;
+  for (let n = 2; n <= 5; n++) {
+    const next = answer(await vault.change(signin('code', 'replica-' + n)));
+    await amend(world, 'credentials', sql`${credentials.id} = ${current}`, { revokedAt: new Date(world.now()), revokedBy: app });
+    current = next.credential;
+    assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: n === 5, frozen: n === 5 });
+  }
+});
+
+test('a change to the minter’s holdings fences a prepared mint', async () => {
+  const operation = OPERATIONS['enrollment.mint'](mint('race', 'dev'), world);
+  const ready = await prepare(world, operation);
+  assert.ok(!('refused' in ready));
+  await amend(world, 'grants', sql`principal = ${dev}`, { expiresAt: new Date(world.now()) });
+  assert.equal(await written(world, ready), 'moved');
+  assert.deepEqual(await vault.change(mint('race', 'dev')), { refused: 'no_access' });
+});
+
+test('restoring the rows preserves live roots, code MACs and supersession', async () => {
+  const old = answer(await vault.change(mint('old')));
+  const current = answer(await vault.change(mint('current')));
+  answer(await vault.change(signin('old', 'old-root')));
+  answer(await vault.change(signin('current', 'live-root')));
+  answer(await vault.change(promote(current.id)));
+  const restore = await backupOf(world.owner);
+  await emptyDatabase(world.owner);
+  await restore();
+  assert.deepEqual(await vault.change(promote(old.id)), { refused: 'superseded' });
+  assert.deepEqual(await vault.change(renew('old-root')), { refused: 'superseded' });
+  answer(await vault.change(renew('live-root')));
+  answer(await vault.change(signin('current', 'next')));
+  assert.deepEqual(await vault.change(signin('current', 'extra')), { refused: 'full' });
+});
+
+test('mint reserves the write window before an authorizing grant expires', async () => {
+  await amend(world, 'grants', sql`${grants.principal} = ${dev}`, { expiresAt: new Date(Date.now() + 4_000) });
+  assert.deepEqual(await vault.change(mint('late-grant', 'dev')), { refused: 'expired' });
+});
+
+test('enrollment intersects project-wide permissions and per-key reads with the credential that mints it', async () => {
+  const qa = environment(market, 'qa');
+  const shared = value(world, secret(prod, 'SHARED'), 'shared');
+  const hidden = value(world, secret(prod, 'HIDDEN'), 'hidden');
+  const guarded = value(world, secret(prod, 'GUARDED'), 'guarded', { sensitive: true });
+  const ciBinding = binding(deploy, { policy: JSON.stringify({ reads: { [prod.id]: { keys: [shared.id, guarded.id] } } }), scope });
+  const wider = [{ projectId: market.id, environmentId: null, role: 'developer', sensitive: true }];
+  await write(world, ...rows('environments', qa), ...rows('secrets', shared, hidden, guarded),
+    ...rows('bindings', ciBinding), ...rows('credentials', session('listed-ci', ciBinding, { expiresAt: new Date(Date.now() + 60_000), notAfter: new Date(Date.now() + 86_400_000) })));
+  await amend(world, 'environments', sql`id = ${prod.id}`, { protected: true });
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { scope: JSON.stringify(wider), policy: JSON.stringify({ replicas: 1, mintedBy: deploy, reads: { [prod.id]: { keys: '*' } } }) });
+  answer(await vault.change(mint('limited', 'listed-ci', 'listed-ci')));
+  answer(await vault.change(signin('limited', 'limited-root')));
+  await amend(world, 'roles', sql`id = 'viewer' AND NOT instance`, { permissions: ['secret.read', 'secret.write', 'secret.use'] });
+  const reads = async (label: string) => {
+    const result = await vault.use({ ...shown(label, key), project: 'market', environment: 'prod', mine: false, purpose: 'reveal', upstream: null, keys: ['SHARED', 'HIDDEN', 'GUARDED'] });
+    assert.ok('values' in result, JSON.stringify(result));
+    return Object.fromEntries(result.values.map(item => [item.key, 'refused' in item ? item.refused : item.value]));
+  };
+  assert.deepEqual(await reads('limited-root'), { SHARED: 'shared', HIDDEN: 'use_only', GUARDED: 'not_owner_issued' });
+  for (const environment of ['prod', 'qa']) {
+    assert.deepEqual(await vault.change({ ...shown('limited-root', key), op: 'secret.write', project: 'market', environment, keys: [{ key: 'NEW', value: 'value' }] }), { refused: 'no_access' });
+  }
+  answer(await vault.change(mint('owner-code')));
+  answer(await vault.change(signin('owner-code', 'owner-root')));
+  assert.deepEqual(await reads('owner-root'), { SHARED: 'shared', HIDDEN: 'hidden', GUARDED: 'guarded' });
+});
+
+test('a slow Worker refuses ordinary uses and changes after a cached root expires and its slot is reassigned', async () => {
+  const memory = memoryOf(60);
+  const slow = openLocalVault(world.db, { ...world, memory }, { wake: world.wake, now: () => Date.now() - 600_000 });
+  await write(world, ...rows('secrets', value(world, secret(prod, 'PLAIN'), 'allowed', { plain: true })));
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'old-root')));
+  answer(await vault.change(signin('code', 'other-root')));
+  const expiresAt = new Date(Date.now() + 2200);
+  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt });
+  const request = { ...shown('old-root', key), project: 'market', environment: 'prod', mine: false, purpose: 'reveal' as const, keys: ['PLAIN'], upstream: null };
+  assert.ok('holds' in await slow.caller(request));
+  const result = await slow.use(request);
+  assert.ok('values' in result && result.values.some(v => 'value' in v && v.value === 'allowed'));
+  assert.ok(memory.reads.size && memory.callers.size);
+  await wait(Math.max(0, expiresAt.getTime() - Date.now()) + 10);
+  answer(await vault.change(signin('code', 'replacement')));
+  assert.deepEqual(await slow.caller(request), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.use(request), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.peek(request), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.change({ ...shown('old-root', key), op: 'credential.end', credential: null, of: null }), { refused: 'unauthenticated' });
+});
+
+test('logout on a fast Worker counts only the real overlap', async () => {
+  const fast = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() + 600_000 });
+  const code = answer(await vault.change(mint('code')));
+  answer(await vault.change(signin('code', 'old-root')));
+  answer(await vault.change(signin('code', 'new-root')));
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 5000) });
+  answer(await fast.change({ ...shown('old-root', key), op: 'credential.end', credential: null, of: null }));
+  const roots = await world.owner.select().from(credentials).where(sql`enrollment_id = ${code.id}`);
+  const ended = roots.find(r => r.revokedAt !== null)!;
+  assert.ok(ended.revokedAt!.getTime() - ended.createdAt.getTime() < 60_000);
+  assert.equal(enrollmentContended(roots, 1, 1, 0, Date.now() + 70_000), false);
+});
+
+test('the signer keeps a lift issued by a slow Worker and the cutoff survives signing', async () => {
+  const slow = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() - 600_000 });
+  const signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: 90 });
+  const sign = async () => {
+    for (const hash of world.woken.splice(0)) await signer.wake(hash);
+    await signer.run(true);
+    assert.deepEqual(await signer.take(), []);
+  };
+  const code = answer(await vault.change(mint('code')));
+  answer(await vault.change(signin('code', 'first')));
+  answer(await vault.change(signin('code', 'second')));
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: true });
+  await sign();
+  answer(await slow.change({ ...shown('owner'), op: 'workload.unfreeze', target: 'binding:' + bindingRow.id }));
+  await sign();
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+});
+
+test('an Owner can promote while a target grant is about to expire', async () => {
+  const code = answer(await vault.change(mint('code')));
+  await amend(world, 'grants', sql`${grants.principal} = ${app}`, { expiresAt: new Date(Date.now() + 4_000) });
+  assert.equal(answer(await vault.change(promote(code.id))).promoted, code.id);
+});

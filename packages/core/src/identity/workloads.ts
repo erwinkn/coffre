@@ -1132,3 +1132,32 @@ export type WorkloadAlert = {
   /** One line for a person: `api-prod enrolled from 203.0.113.9 (railway, code minted by deploy run 7001)`. */
   readonly text: string;
 };
+
+/** Integrate excess live enrollment roots over the last hour, starting again at a binding lift. */
+export function enrollmentContended(
+  roots: readonly { createdAt: Date; expiresAt: Date; revokedAt: Date | null }[],
+  replicas: number, overlapMinutes: number, since: number, at: number,
+): boolean {
+  const from = Math.max(since, at - 3_600_000);
+  let created = 0;
+  const events = new Map<number, number>();
+  for (const root of roots) {
+    const start = root.createdAt.getTime();
+    if (start > at) continue;
+    if (start >= from && ++created > 4 * replicas) return true;
+    const left = Math.max(start, from);
+    const right = Math.min(root.expiresAt.getTime(), root.revokedAt?.getTime() ?? at, at);
+    if (left >= right) continue;
+    events.set(left, (events.get(left) ?? 0) + 1);
+    events.set(right, (events.get(right) ?? 0) - 1);
+  }
+  let live = 0;
+  let previous = from;
+  let excess = 0;
+  for (const [time, delta] of [...events].sort(([a], [b]) => a - b)) {
+    excess += Math.max(0, live - replicas) * (time - previous);
+    live += delta;
+    previous = time;
+  }
+  return excess > overlapMinutes * replicas * 60_000;
+}
