@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.16 (2026-12-10)
+
 - Workloads can now sign in with a deploy-specific enrollment code. Set replica and source limits with `coffre trust --enrollment`, mint and list codes with `coffre enroll`, and promote a replacement to drain old sessions within 90 seconds. The vault caps each code at the minter’s permissions and twice the configured replicas. Each enrollment raises an alert, and persistent contention freezes the binding by default.
 
 ## 0.16.15 (2026-12-09)
