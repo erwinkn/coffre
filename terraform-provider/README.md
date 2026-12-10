@@ -65,9 +65,11 @@ Not done yet: publishing 0.1.0 is a decision of its own. When it is made:
    empty, and register it with the Terraform Registry and OpenTofu's.
 2. Make a GPG signing key; give its public half to both registries, and its
    private half and passphrase to this repository as
-   `TERRAFORM_PROVIDER_GPG_KEY` and `TERRAFORM_PROVIDER_GPG_PASSPHRASE`, with
-   `TERRAFORM_PROVIDER_MIRROR_TOKEN`, a token that writes the mirror's
-   contents.
+   `TERRAFORM_PROVIDER_GPG_KEY` and `TERRAFORM_PROVIDER_GPG_PASSPHRASE`. Also
+   create a GitHub App installed on `erwinkn/terraform-provider-coffre` with
+   `Contents: Read and write` and store its ID and private key here as
+   `TERRAFORM_PROVIDER_APP_ID` and `TERRAFORM_PROVIDER_APP_PRIVATE_KEY`, so
+   each release run mints a short-lived token scoped to the mirror.
 3. Run the workflow `Release the Terraform provider`
    (`.github/workflows/terraform-provider-release.yml`) from `main`, with the
    version. It checks the signing key signs, then copies this folder to the

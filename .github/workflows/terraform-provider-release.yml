@@ -7,9 +7,11 @@ name: Release the Terraform provider
 # terraform-provider/ there, with its history, tags it, and has GoReleaser
 # build, sign and publish the release from that tag.
 #
-# Secrets: TERRAFORM_PROVIDER_MIRROR_TOKEN, a token that writes the mirror's
-# contents; TERRAFORM_PROVIDER_GPG_KEY and TERRAFORM_PROVIDER_GPG_PASSPHRASE,
-# the signing key whose public half each registry holds.
+# Secrets: TERRAFORM_PROVIDER_APP_ID and TERRAFORM_PROVIDER_APP_PRIVATE_KEY,
+# a GitHub App installed on the mirror with Contents: Read and write that
+# mints a short-lived token per run; TERRAFORM_PROVIDER_GPG_KEY and
+# TERRAFORM_PROVIDER_GPG_PASSPHRASE, the signing key whose public half each
+# registry holds.
 on:
   workflow_dispatch:
     inputs:
@@ -66,13 +68,21 @@ jobs:
           # Signed once here, so that a key that cannot sign stops the run now, not after the push.
           echo probe | gpg --batch --pinentry-mode loopback --local-user "$fingerprint" --detach-sign --output /dev/null
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Mint a mirror token from the GitHub App
+        id: mirror-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.TERRAFORM_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.TERRAFORM_PROVIDER_APP_PRIVATE_KEY }}
+          owner: erwinkn
+          repositories: terraform-provider-coffre
       # The token goes to git in its environment, as a header: never in a URL, a command line or a .git/config.
       - name: Copy terraform-provider/ to the mirror, and tag it
         env:
           VERSION: ${{ inputs.version }}
-          TOKEN: ${{ secrets.TERRAFORM_PROVIDER_MIRROR_TOKEN }}
+          TOKEN: ${{ steps.mirror-token.outputs.token }}
         run: |
-          [[ -n "$TOKEN" ]] || { echo "TERRAFORM_PROVIDER_MIRROR_TOKEN is not set"; exit 1; }
+          [[ -n "$TOKEN" ]] || { echo "mirror-token output is empty"; exit 1; }
           # Tagged on the mirror only: this checkout holds coffre's own v<version> tags.
           split="$(git subtree split --prefix terraform-provider)"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
@@ -88,5 +98,5 @@ jobs:
           workdir: ${{ runner.temp }}/mirror
           args: release --clean
         env:
-          GITHUB_TOKEN: ${{ secrets.TERRAFORM_PROVIDER_MIRROR_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.mirror-token.outputs.token }}
           GPG_FINGERPRINT: ${{ steps.key.outputs.fingerprint }}
