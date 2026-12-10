@@ -11,7 +11,7 @@ function seconds(text: string): number {
   return value;
 }
 
-export async function enroll(connect: () => CoffreClient, args: string[], io: Io = { out: process.stdout, err: process.stderr }): Promise<void> {
+export async function enroll(connect: () => CoffreClient | Promise<CoffreClient>, args: string[], io: Io = { out: process.stdout, err: process.stderr }): Promise<void> {
   const { values, positionals } = parse(args, {
     binding: { type: 'string' }, expires: { type: 'string' }, promote: { type: 'string' }, list: { type: 'boolean' }, json: { type: 'boolean' },
   }, ['<service>']);
@@ -19,7 +19,7 @@ export async function enroll(connect: () => CoffreClient, args: string[], io: Io
   if (values.expires !== undefined && (values.list || values.promote !== undefined)) throw new UsageError('--expires applies when minting a code');
   const expiresInSeconds = values.expires === undefined ? undefined : seconds(values.expires);
   const member = serviceMember(positionals[0]!);
-  const client = connect();
+  const client = await connect();
   let binding = values.binding;
   if (binding === undefined) {
     const { bindings } = await client.bindings.list(member);

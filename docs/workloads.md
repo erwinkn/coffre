@@ -250,6 +250,9 @@ for results larger than memory.
 
 ### `narrow`
 
+The SDK exposes this method. The server still returns HTTP 501 at
+`/api/auth/workload/narrow`.
+
 A part of the app that needs less, such as an AI agent's tool sandbox, gets
 a session with less:
 
@@ -349,6 +352,9 @@ Minting writes the code to stdout and its ID to stderr. Use `--json` to read
 configured). `coffre enroll api-prod --list` shows hints and active session
 counts. Add `--binding <id>` when the service has several enrollment bindings.
 Promotion supersedes every other outstanding code on the binding.
+On GitHub Actions, `coffre --url <url> --service deploy enroll api-prod`
+uses a key-bound session when the instance trusts the job as a workload.
+This works on a `useOnly` deployment.
 
 The app is the opening example. In another language, pipe the code to the
 sidecar, which reads it from standard input and never from an argument:

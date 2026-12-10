@@ -67,7 +67,7 @@ export type {
   VerifyOptions,
 };
 import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
-import { CoffreError } from './index.ts';
+import { CoffreError, createClient, type CoffreClient } from './index.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 
 export { aws, azure, enrollment, fly, gcp, github, keyAudience, kubernetes, KUBERNETES_TOKEN, oidc, vercel } from './workload-proofs.ts';
@@ -105,6 +105,8 @@ export type NarrowOptions = {
 };
 
 export interface Workload {
+  /** The management API signed with this session, including enrollment for a binding that names this service as minter. */
+  readonly client: CoffreClient;
   readonly service: string;
   /** The environments the session reaches. */
   readonly places: readonly string[];
@@ -618,6 +620,12 @@ function surface(core: Core): Workload {
   };
 
   const workload: Workload = {
+    get client() {
+      return createClient({ url: origin, transport: async request => {
+        const { token } = await core.current();
+        return signedApiRequest(core, token, request, request.body === null ? undefined : await request.text());
+      } });
+    },
     service: core.service,
     get places() {
       return core.places();
@@ -971,31 +979,35 @@ type Api = (path: string, token: string, body?: unknown, signal?: AbortSignal, m
  * unsigned: coffre holds an API call's proof to its method and URL alone
  * (`provenSession`), and refuses one that signs content it does not expect.
  */
-function apiOf({ origin, base, key, nonces }: { origin: string; base: Fetch; key: ProofKey; nonces: Nonces }): Api {
+function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
   return async (path, token, body, signal, method = 'POST') => {
-    const url = `${origin}${path}`;
     const json = body === undefined ? undefined : JSON.stringify(body);
     const headers = { accept: 'application/json', ...(json === undefined ? {} : { 'content-type': 'application/json' }) };
+    const request = new Request(core.origin + path, { method, headers, signal });
     const content = json === undefined || method === 'PATCH' ? undefined : { headers, body: await bodyDigest(json) };
-    const send = async () => {
-      const sent = dispatch(nonces);
-      const response = await base(url, {
-        method,
-        headers: { ...headers, authorization: `DPoP ${token}`, dpop: await createProof(key, { method, url, token, nonce: nonces.value, content }) },
-        body: json,
-        signal,
-        redirect: 'error',
-      });
-      note(nonces, response, sent);
-      return response;
-    };
-    let response = await send();
-    if (askedNonce(response)) {
-      await response.body?.cancel();
-      response = await send();
-    }
+    const response = await signedApiRequest(core, token, request, json, content);
     return { response, body: (await response.json().catch(() => null)) as Record<string, unknown> | null };
   };
+}
+
+async function signedApiRequest(
+  { base, key, nonces }: Pick<Core, 'base' | 'key' | 'nonces'>,
+  token: string, request: Request, body?: string, content?: { headers: HeadersInit; body: string },
+): Promise<Response> {
+  const { method, url, signal } = request;
+  const send = async () => {
+    const sent = dispatch(nonces);
+    const headers = new Headers(request.headers);
+    headers.set('authorization', `DPoP ${token}`);
+    headers.set('dpop', await createProof(key, { method, url, token, nonce: nonces.value, content }));
+    const response = await base(url, { method, headers, body, signal, redirect: 'error' });
+    note(nonces, response, sent);
+    return response;
+  };
+  const response = await send();
+  if (!askedNonce(response)) return response;
+  await response.body?.cancel();
+  return send();
 }
 
 /** End a session, waiting 3 seconds at most; rejects unless coffre says it ended, or had already (401). */

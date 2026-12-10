@@ -158,7 +158,7 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   // A token's and a trust binding's alike (routes/tokens.ts too), as 0.14.7 answered both.
   unknown_principal: ['not_found', 'no such service account, or it was removed'],
   no_grants: ['bad_request', 'a credential reaches only what its account holds when it is made: give the account a grant first'],
-  expired: ['unauthenticated', 'the credential or enrollment code has expired or is about to expire'],
+  expired: ['vault_refused', 'the credential, code or grant has expired or is about to expire'],
   full: ['too_many_requests', 'all enrollment slots are in use'],
   superseded: ['forbidden', 'another enrollment code was promoted'],
   unknown_binding: ['not_found', 'no such live trust binding of that service account, or none on that issuer'],

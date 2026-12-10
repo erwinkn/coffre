@@ -4,14 +4,14 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { createHmac } from 'node:crypto';
+import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
 import { createClient } from '@coffre/client';
 import { createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { enrollment, workload } from '@coffre/client/workload';
 import { PERMISSIONS } from '@coffre/core/access';
-import { generateToken, github, signin, type WorkloadAlert } from '@coffre/core/identity';
+import { canonicalClaims, generateToken, github, signin, type WorkloadAlert } from '@coffre/core/identity';
 import { amend, binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, user, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
@@ -27,6 +27,7 @@ const owner = user('owner');
 const market = project('market');
 const prod = environment(market, 'prod');
 const scope = JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'viewer' }]);
+const tomorrow = () => new Date(Date.now() + 86400_000);
 const alerts: WorkloadAlert[] = [];
 const gates = processGates();
 const auth = signin({ providers: [github({ clientId: 'gh', clientSecret: 'secret' })], workloads: {
@@ -58,7 +59,7 @@ beforeEach(async () => {
     ...rows('principals', principal(owner, { role: 'owner' }), principal(deploy), principal(target), principal(user('outsider'))),
     ...rows('roles', role(true, 'owner', [...PERMISSIONS]), role(true, 'member', []), role(false, 'viewer', ['secret.read', 'secret.use'])),
     ...rows('grants', grant(target, 'viewer', { environment: prod }), grant(deploy, 'viewer', { environment: prod })),
-    ...rows('credentials', credential('owner-cli', owner), credential('deploy-token', deploy, { scope }), credential('outsider-cli', user('outsider'))),
+    ...rows('credentials', credential('owner-cli', owner, { expiresAt: tomorrow() }), credential('deploy-token', deploy, { scope, expiresAt: tomorrow() }), credential('outsider-cli', user('outsider'), { expiresAt: tomorrow() })),
     ...rows('secrets', value(world, secret(prod, 'KEY'), 'shared', { sensitive: true })),
   );
 });
@@ -162,9 +163,9 @@ test('mint is bounded by the minter, and enrolled and narrowed sessions cannot m
   const root = await exchange(byOwner.code);
   const { token } = await root.json() as { token: string };
   const ciBinding = binding(deploy, { scope, policy: '{}' });
-  const parent = session(generateToken('workload'), ciBinding, { scope });
+  const parent = session(generateToken('workload'), ciBinding, { expiresAt: tomorrow(), notAfter: tomorrow(), scope });
   const child = generateToken('workload');
-  await write(world, ...rows('bindings', ciBinding), ...rows('credentials', parent, session(child, ciBinding, { scope, jkt: await thumbprint(key.jwk), ancestors: JSON.stringify([parent.id]) })));
+  await write(world, ...rows('bindings', ciBinding), ...rows('credentials', parent, session(child, ciBinding, { expiresAt: tomorrow(), notAfter: tomorrow(), scope, jkt: await thumbprint(key.jwk), ancestors: JSON.stringify([parent.id]) })));
   for (const [service, credential, member, bindingId, enrollmentId] of [[target, token, deploy, second, code.id], [deploy, child, target, id, byCi.id]] as const) {
     const path = `/api/members/${member}/bindings/${bindingId}/enrollments`;
     for (const url of [path, `${path}/${enrollmentId}/promote`]) {
@@ -201,6 +202,7 @@ test('mint enforces the binding lifetime, and source and expiry refusals retain 
   const issued = await manager.enrollments.mint(target, id, { expiresAt: end });
   assert.equal(issued.expiresAt, end);
   await amend(world, 'enrollmentCodes', sql`id = ${issued.id}`, { expiresAt: new Date(Date.now() - 1000) });
+  await assert.rejects(manager.enrollments.promote(target, id, issued.id), { status: 409, reason: 'expired' });
   const expired = await exchange(issued.code);
   assert.equal(expired.status, 401);
   assert.equal((await expired.json() as { reason: string }).reason, 'expired');
@@ -210,4 +212,40 @@ test('mint enforces the binding lifetime, and source and expiry refusals retain 
   assert.equal(refused.status, 401);
   assert.equal((await refused.json() as { reason: string }).reason, 'no_match');
   assert.deepEqual((await ci.bindings.list(target)).bindings.map(binding => binding.id), [id]);
+});
+
+test('a useOnly deployment lets the designated GitHub job enroll over its key-bound CLI session', async t => {
+  const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const issuer = 'https://token.actions.githubusercontent.com';
+  const claims = { repository_id: '41532', repository_owner_id: '9919', ref: 'refs/heads/main', event_name: 'push' };
+  const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  let strict: typeof app;
+  const served = await listening({ request: async (path, init) => {
+    const url = new URL(path, PUBLIC_URL);
+    if (url.pathname !== '/runner') return strict.request(path, init);
+    const now = Math.floor(Date.now() / 1000);
+    const input = b64({ alg: 'ES256', kid: 'job' }) + '.' + b64({ iss: issuer, sub: 'repo:acme/api:ref:refs/heads/main',
+      aud: url.searchParams.get('audience'), iat: now, exp: now + 300, ...claims });
+    return Response.json({ value: input + '.' + sign('sha256', Buffer.from(input), { key: keys.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url') });
+  } });
+  t.after(served.close);
+  strict = await openApp({ publicUrl: served.origin, gates, workloads: { useOnly: true },
+    auth: signin({ providers: [github({ clientId: 'gh', clientSecret: 'secret' })], workloads: { limits: processLimits(), useOnly: true } }),
+    transport: { json: async () => ({ keys: [{ ...keys.publicKey.export({ format: 'jwk' }), kid: 'job', alg: 'ES256' }] }) },
+  });
+  t.after(() => strict.close());
+  const id = await createBinding();
+  await write(world, ...rows('bindings', binding(deploy, { claims: canonicalClaims(claims), scope, policy: '{"keyAudience":true}' })));
+  const home = await mkdtemp(join(tmpdir(), 'coffre-ci-enroll-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const main = new URL('../../cli/src/main.ts', import.meta.url).pathname;
+  const cli = (...args: string[]) => promisify(execFile)(process.execPath, ['--conditions=coffre:source', main,
+    '--url', served.origin, '--service', 'deploy', 'enroll', 'app', ...args], { timeout: 15_000,
+    env: { ...process.env, HOME: home, ACTIONS_ID_TOKEN_REQUEST_URL: served.origin + '/runner', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'runner-token' },
+  });
+  const minted = JSON.parse((await cli('--json')).stdout) as { id: string };
+  assert.deepEqual((await manager.enrollments.list(target, id)).enrollments.map(row => [row.id, row.createdBy]), [[minted.id, deploy]]);
+  assert.match((await cli('--promote', minted.id)).stdout, /Promoted/);
+  await amend(world, 'enrollmentCodes', sql`id = ${minted.id}`, { expiresAt: new Date(Date.now() - 1) });
+  await assert.rejects(cli('--promote', minted.id), { stderr: /the enrollment code or the authority to promote it has expired/ });
 });

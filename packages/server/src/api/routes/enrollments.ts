@@ -44,7 +44,12 @@ export const enrollmentRoutes = {
     run: async (ctx, { params }) => {
       workloadsOf(ctx);
       const member = serviceIn(params.member);
-      return changed<'enrollment.promote'>(ctx, { op: 'enrollment.promote', member, binding: params.id, enrollment: params.enrollment }, member);
+      try {
+        return await changed<'enrollment.promote'>(ctx, { op: 'enrollment.promote', member, binding: params.id, enrollment: params.enrollment }, member);
+      } catch (error) {
+        if (error instanceof ApiError && error.reason === 'expired') throw new ApiError('conflict', 'the enrollment code or the authority to promote it has expired', 'expired');
+        throw error;
+      }
     },
   }),
 };
