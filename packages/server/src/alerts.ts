@@ -3,8 +3,8 @@
 //
 //   auth: signin({ workloads: { limits, alert: (alert) => fetch(env.SLACK_WEBHOOK, { method: 'POST', body: JSON.stringify({ text: alert.text }) }) } })
 //
-// Each is capped in its service's gate, a Durable Object on Workers, so once
-// for the whole deployment, whichever isolate learns of it:
+// Enrollment reports each new session and the vault's contention decisions.
+// The service's gate caps the other alerts:
 //
 // - `limit`: a credential's limit, at its window's first refusal (the gate's
 //   `first`), so once per workload, credential and window;
@@ -19,16 +19,24 @@ import type { Gates } from './gate.ts';
 /** How long a refusal waits on the deployment's alert: past it, it answers, and the alert goes on without it. */
 const ALERT_WAIT_MS = 2_000;
 
+/** Deliver an alert without delaying the response. The caller tracks this promise. */
+export async function deliverAlert(workloads: WorkloadsConfig, alert: WorkloadAlert): Promise<void> {
+  try {
+    await workloads.alert?.(alert);
+  } catch (error) {
+    console.error("the deployment's workload alert failed", logged(error));
+  }
+}
+
 /**
  * Hand `alert` to the deployment's function, if it names one, waited on
  * `ALERT_WAIT_MS` at most; a slower one still finishes, the platform
  * keeping the request alive for it (`track`). Never throws.
  */
 export async function sendAlert(workloads: WorkloadsConfig, alert: WorkloadAlert, track: (work: Promise<unknown>) => void): Promise<void> {
-  const deliver = workloads.alert;
-  if (deliver === null) return;
+  if (workloads.alert === null) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const sent = (async () => deliver(alert))().catch((error: unknown) => console.error("the deployment's workload alert failed", logged(error)));
+  const sent = deliverAlert(workloads, alert);
   track(sent);
   await Promise.race([sent, new Promise<void>((resolve) => (timer = setTimeout(resolve, ALERT_WAIT_MS)))]);
   clearTimeout(timer);

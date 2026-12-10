@@ -21,10 +21,9 @@ Someone who copies Railway's variables gets `COFFRE_ENROLL`. It works only
 through coffre, raises an alert the moment it is used, and stops working once
 the next deploy promotes a new code. Stripe's key was never there to copy.
 
-**What is built.** The SDK, `coffre serve` and key-bound `coffre run` are.
-The server side lands in its own changes: the exchange and sessions, the new
-`coffre trust` flags, enrollment codes (no release has `coffre enroll` yet:
-the examples below show it as designed), `narrow` and minting. The Workers
+The SDK, `coffre serve` and key-bound `coffre run` support enrollment
+codes. Use `coffre trust --enrollment` to configure the service and
+`coffre enroll` to issue a code for a deploy. The Workers
 binding is: its `fetch` (0.16.10), and its RPC methods `sign`, `verify` and
 `presign` ([below](#over-rpc-sign-verify-presign)); `mint` comes with minting. `coffre
 freeze` is built (0.16), and `verify` (0.14.3,
@@ -325,11 +324,7 @@ it uses with its own key.
 
 ## Each platform
 
-Each section shows the app's side and the trust binding beside it. The
-`coffre trust` flags here (`--aws`, `--kubernetes`, `--gcp`, `--azure`,
-`--fly`, `--vercel`, `--cloudflare`, `--enrollment`) come with the
-server-side proofs and enrollment changes. Today `coffre trust` takes
-`--github`, `--gitlab` and `--issuer`. The binding pins the claims that
+Each section shows the app's side and the trust binding beside it. The binding pins the claims that
 name one workload by IDs the platform never reuses.
 
 ### Railway, Render, a VM
@@ -338,7 +333,7 @@ These platforms sign nothing, so CI mints an enrollment code for each
 deploy, and the platform holds it.
 
 ```sh
-coffre trust api-prod --enrollment --replicas 2 --source 162.220.232.0/24 --minted-by deploy
+coffre trust api-prod --enrollment --replicas 2 --source 162.220.232.0/24 --minted-by deploy --apply
 ```
 
 ```sh
@@ -347,6 +342,13 @@ railway variables --set "COFFRE_ENROLL=$(coffre enroll api-prod)" --service api 
 railway up --service api --environment production
 coffre enroll api-prod --promote <code-id>    # once the deploy is healthy: the old code's sessions drain within 90 s
 ```
+
+Minting writes the code to stdout and its ID to stderr. Use `--json` to read
+`id`, `code`, `hint` and `expiresAt` together. Set a shorter lifetime with
+`--expires 4h`. The default is the binding's session lifetime (30 days unless
+configured). `coffre enroll api-prod --list` shows hints and active session
+counts. Add `--binding <id>` when the service has several enrollment bindings.
+Promotion supersedes every other outstanding code on the binding.
 
 The app is the opening example. In another language, pipe the code to the
 sidecar, which reads it from standard input and never from an argument:
@@ -362,8 +364,7 @@ where a copy works from, but on Railway it is not proof of anything:
 Railway's static outbound addresses may be shared with other customers. It
 holds where the addresses are yours, such as a NAT gateway or a VM's static
 IP. A coffre on Node needs `clientAddress(request)` configured for any
-binding with sources. A rollback restores a superseded code, so the rollback
-job mints and promotes a new one too.
+binding with sources. A rolled-back deploy needs a fresh code once its previous code has been superseded.
 
 ### Cloudflare Workers
 

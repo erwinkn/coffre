@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 // The app on the 0.16 contract, in process, for the server's tests: the
 // real vault over the suite's database, through JSON as over any transport,
 // and the app's own login for what its pages list. `calls`, `statements`
@@ -152,4 +154,20 @@ export async function openApp({ database, auth = signin({ providers: [github({ c
     },
     close: async () => void (await Promise.all([app.close(), world.close()])),
   };
+}
+
+/** The app on a port of its own, as a deployment serves it: each request handed to coffre as it came. */
+export async function listening(app: Pick<TestApp, 'request'>): Promise<{ origin: string; close: () => Promise<void> }> {
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
+    const answered = await app.request(req.url!, { method: req.method!, headers, ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }) });
+    res.writeHead(answered.status, Object.fromEntries(answered.headers)).end(Buffer.from(await answered.arrayBuffer()));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  return { origin: `http://127.0.0.1:${port}`, close: () => new Promise((resolve) => (server.close(() => resolve()), server.closeAllConnections())) };
 }

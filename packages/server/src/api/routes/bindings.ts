@@ -22,7 +22,7 @@ import { isServiceMember, rowId, shownMember, slug } from '@coffre/core/schemas'
 import type { Answers, Called, Change } from '@coffre/core/vault';
 import { z } from 'zod';
 
-import { serviceBindings, type BindingRow, type ServiceBindings } from '../../db/queries/bindings.ts';
+import { mayMintFromSession, serviceBindings, type BindingRow, type ServiceBindings } from '../../db/queries/bindings.ts';
 import { discoverKeys, DiscoveryFailed } from '../../workloads/discovery.ts';
 import { changed, weighed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
@@ -94,7 +94,7 @@ export type KeysPlan = { issuer: string; jwksUri: string; keys: KeySummary[]; re
 export type BindingMade = { id: string; scope: Record<string, string> };
 
 /** The service a path names: a binding is a service account's, `token:<name>`, as the vault takes one. */
-function serviceIn(raw: string): string {
+export function serviceIn(raw: string): string {
   if (!isServiceMember(raw)) throw badRequest('a trust binding is a service account\'s: name it token:<name>');
   return raw;
 }
@@ -119,9 +119,18 @@ async function bindingChange<O extends 'token.bind' | 'token.unbind'>(ctx: ApiCo
   }
 }
 
-/** Whether the caller may list the service's bindings: the service itself, or whoever manages it (`manages`). A listing; it decides nothing. */
-function lists(who: Called, member: string, found: ServiceBindings | null): boolean {
-  return who.principal === member || manages(who, found);
+/** Managers and the service see its bindings. A designated minter sees only the enrollment bindings it deploys. */
+export async function visibleBindings(ctx: ApiContext, member: string) {
+  const who = await ctx.caller();
+  const found = await serviceBindings(ctx.db, member, new Date());
+  const all = who.principal === member || manages(who, found);
+  const bindings = all ? found?.bindings : found?.bindings.filter(row => who.holds.service && row.profile === 'enrollment'
+    && parsed<BindingPolicy | null>(row.policy, null)?.mintedBy === who.principal);
+  if (!all && (!bindings?.length || (who.credential.kind === 'workload' && !await mayMintFromSession(ctx.db, who.credential.id)))) {
+    throw refusal('no_access', shownMember(member));
+  }
+  if (found === null || found.status !== 'active') throw refusal('unknown_principal', shownMember(member));
+  return { bindings: bindings ?? [], paths: found.paths, keys: found.keys };
 }
 
 /** Whether the caller may manage some service account, by who they are alone: whoever runs the instance, or a person on a session. */
@@ -357,11 +366,8 @@ export const bindingRoutes = {
     run: async (ctx, { params }): Promise<{ bindings: BindingView[]; useOnly: boolean }> => {
       const { useOnly } = workloadsOf(ctx);
       const member = serviceIn(params.member);
-      const who = await ctx.caller();
-      const found = await serviceBindings(ctx.db, member, new Date());
-      if (!lists(who, member, found)) throw refusal('no_access', shownMember(member));
-      if (found === null || found.status !== 'active') throw refusal('unknown_principal', shownMember(member));
-      return { useOnly, bindings: found.bindings.map((row) => view(row, found.paths, found.keys)) };
+      const { bindings, paths, keys } = await visibleBindings(ctx, member);
+      return { useOnly, bindings: bindings.map(row => view(row, paths, keys)) };
     },
   }),
 

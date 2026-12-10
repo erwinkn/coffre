@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { approvalRoutes } from './routes/approvals.ts';
 import { auditRoutes } from './routes/audit.ts';
 import { bindingRoutes } from './routes/bindings.ts';
+import { enrollmentRoutes } from './routes/enrollments.ts';
 import { freezeRoutes } from './routes/freezes.ts';
 import { keyRoutes } from './routes/keys.ts';
 import { meRoutes } from './routes/me.ts';
@@ -23,7 +24,7 @@ import { workloadRoutes } from './routes/workloads.ts';
  * The API, as `METHOD /route`: every area's routes. An area adds its list here, and nothing else of the router.
  * Those not served yet come first, so that an area serving one replaces it.
  */
-export const routes = { ...unservedRoutes, ...meRoutes, ...placeRoutes, ...secretRoutes, ...keyRoutes, ...memberRoutes, ...bindingRoutes, ...workloadRoutes, ...roleRoutes, ...settingsRoutes, ...proxyManagementRoutes, ...freezeRoutes, ...signinRoutes, ...passkeyRoutes, ...tokenRoutes, ...oauthRoutes, ...auditRoutes, ...approvalRoutes };
+export const routes = { ...unservedRoutes, ...meRoutes, ...placeRoutes, ...secretRoutes, ...keyRoutes, ...memberRoutes, ...bindingRoutes, ...enrollmentRoutes, ...workloadRoutes, ...roleRoutes, ...settingsRoutes, ...proxyManagementRoutes, ...freezeRoutes, ...signinRoutes, ...passkeyRoutes, ...tokenRoutes, ...oauthRoutes, ...auditRoutes, ...approvalRoutes };
 
 export type Routes = typeof routes;
 export type RouteKey = keyof Routes;

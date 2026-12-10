@@ -123,7 +123,7 @@ export async function proofOf(spec: string | undefined, runner: Runner): Promise
     case 'github':
       return github();
     case 'enrollment':
-      return enrollment(await readSecret({ label: 'Enrollment code', hint: 'coffre_enr_…, which no release issues yet; piped in, as printf %s "$COFFRE_ENROLL" | coffre …' }));
+      return enrollment(await readSecret({ label: 'Enrollment code', hint: 'coffre_enr_…, minted by coffre enroll; piped in, as printf %s "$COFFRE_ENROLL" | coffre …' }));
     case 'oidc': {
       // A file its platform keeps fresh, as Capy's $CAPY_OIDC_TOKEN_FILE: read before each sign-in, so a re-proof sends its next token.
       // `oidc:` with nothing after it, as an unset $CAPY_OIDC_TOKEN_FILE leaves it: never the prompt `oidc` alone means.

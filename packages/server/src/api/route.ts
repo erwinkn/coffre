@@ -45,4 +45,5 @@ export const PARAMS: Record<string, z.ZodType<string>> = {
   folder: folderName,
   // A row's id: an identity's, a credential's, a binding's; any UUID, read in lowercase.
   id: rowId,
+  enrollment: rowId,
 };

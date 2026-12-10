@@ -96,11 +96,11 @@ export type ProvenSession = { proof: string; nonce: string };
  * service's gate, or throws `SessionRefused`. One statement and one call to
  * the gate; nothing of the vault's.
  */
-export async function provenSession(request: Request, runtime: Pick<CoffreRuntime, 'db' | 'auth' | 'publicUrl' | 'gates'>, token: string): Promise<ProvenSession> {
+export async function provenSession(request: Request, runtime: Pick<CoffreRuntime, 'db' | 'auth' | 'publicUrl' | 'gates'>, token: string): Promise<ProvenSession & { principal: string }> {
   const parsed = sessionProof(request, runtime, token);
   const row = await routedSession(runtime.db, hashToken(token));
   if (row === null) throw unknown();
-  return (await gated(request, runtime, token, parsed, row)).proven;
+  return { ...(await gated(request, runtime, token, parsed, row)).proven, principal: row.principal };
 }
 
 /**

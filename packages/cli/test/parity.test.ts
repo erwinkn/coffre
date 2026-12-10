@@ -117,14 +117,10 @@ test('coffre help names service accounts as people do, service:<name>, and offer
   assert.match(trust.stdout, /A service account, service:<name>, signs in by OIDC this way/);
 });
 
-test('coffre enroll and coffre approve are gone: no release built their routes', async () => {
-  for (const command of ['enroll', 'approve']) {
-    assert.ok(!(COMMANDS as string[]).includes(command), `coffre ${command} is still in coffre help`);
-    const run = await coffre([command, 'api-prod']);
-    assert.notEqual(run.code, 0, `coffre ${command} ran`);
-  }
+test('enroll covers the enrollment routes and session approval remains unbuilt', async () => {
+  assert.match((await coffre(['help', 'enroll'])).stdout, /coffre enroll <service>.*--promote <code-id>/);
   const unbuilt = Object.entries(PARITY).filter(([, reach]) => 'unbuilt' in reach).map(([route]) => route);
-  assert.deepEqual(unbuilt, ['GET /members/:member/bindings/:id/enrollments', 'POST /members/:member/bindings/:id/enrollments', 'POST /members/:member/bindings/:id/enrollments/:enrollment/promote', 'POST /members/:member/tokens/:id/approve']);
+  assert.deepEqual(unbuilt, ['POST /members/:member/tokens/:id/approve']);
 });
 
 test('--version prints the version; help and --help the commands', async () => {

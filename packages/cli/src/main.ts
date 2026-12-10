@@ -25,6 +25,7 @@ import { generatedLines, generatedPatch, recipeFlag, regeneratedPatch } from './
 import { help, lookup, usage, type Command } from './commands.ts';
 import { clash, environmentPaths, keyNamed, keyPatterns, listOf } from './environments.ts';
 import { listen, type Tunnel } from './tunnels.ts';
+import { enroll } from './enroll.ts';
 import { freeze, unfreeze } from './freeze.ts';
 import * as manage from './manage.ts';
 import { serve } from './serve.ts';
@@ -2206,6 +2207,7 @@ const COMMANDS: Record<Command, (args: string[]) => unknown> = {
   'tokens issue': (args) => manage.tokensIssue(connect, args),
   'tokens revoke': (args) => manage.tokensRevoke(connect, args),
   trust,
+  enroll: (args) => enroll(connect, args),
   untrust: (args) => manage.untrust(connect, args),
   freeze: (args) => freeze(connect, args),
   unfreeze: (args) => unfreeze(connect, args),

@@ -266,9 +266,10 @@ const release = { name: 'Release', description: 'Ships.', permissions: ['secret.
  * that a round leaves the instance as it found it, but for the places it
  * made and the versions it wrote.
  *
- * Not served yet, and priced here once they are: a workload's session
- * approved, and a binding's enrollments.
+ * Session approval will be priced here when served.
  */
+let enrollmentBinding: string, enrollmentCode: string;
+const enrollmentPath = () => `/members/${ci}/bindings/${enrollmentBinding}/enrollments`;
 const requests: Record<string, Entry> = {
   // A caller's own view: one `caller`, then the page's statements, scoped by its answer.
   'GET /me': { request: () => api('ada-cli', 'GET', '/me'), calls: ['caller'], statements: 1, fixed: true },
@@ -559,6 +560,16 @@ const requests: Record<string, Entry> = {
   // A service account's trust bindings. Making one is weighed as the change first, `caller` and one statement, before its
   // issuer is asked where its keys are. A CI run's exchange is one statement, which bindings to verify under, and one
   // change: under the keys its issuer publishes, fetched, then under those the binding's re-keying carries.
+  'POST /members/:member/bindings, for enrollment': {
+    request: () => take<{ binding: { id: string } }>(api('cy-cli', 'POST', `/members/${ci}/bindings`, { profile: 'enrollment', claims: {}, policy: { replicas: 1 } }), body => enrollmentBinding = body.binding.id),
+    calls: ['change'], statements: 0,
+  },
+  'POST /members/:member/bindings/:id/enrollments': {
+    request: () => take<{ id: string }>(api('cy-cli', 'POST', enrollmentPath(), {}), body => enrollmentCode = body.id), calls: ['change'], statements: 0,
+  },
+  'GET /members/:member/bindings/:id/enrollments': { request: () => api('cy-cli', 'GET', enrollmentPath()), calls: ['caller'], statements: 2, fixed: true },
+  'POST /members/:member/bindings/:id/enrollments/:enrollment/promote': { request: () => api('cy-cli', 'POST', `${enrollmentPath()}/${enrollmentCode}/promote`, {}), calls: ['change'], statements: 0 },
+  'DELETE /members/:member/bindings/:id, for enrollment': { request: () => api('cy-cli', 'DELETE', `/members/${ci}/bindings/${enrollmentBinding}`), calls: ['change'], statements: 0 },
   'POST /members/:member/bindings': {
     request: () => take<{ binding: { id: string } }>(api('bo-cli', 'POST', `/members/${ci}/bindings`, { profile: 'custom', issuer: KUBE, claims: POD, scope: { 'market/dev': 'viewer' } }), (body) => (bound = body.binding.id)),
     calls: ['caller', 'change'], statements: 1,
