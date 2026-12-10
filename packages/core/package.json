@@ -1,6 +1,6 @@
 {
   "name": "@coffre/core",
-  "version": "0.16.16",
+  "version": "0.16.17",
   "description": "What coffre's packages share: roles, envelopes, identity, the audit chain and the vault's contract.",
   "license": "MIT",
   "repository": {
