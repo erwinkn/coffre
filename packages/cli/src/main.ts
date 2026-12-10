@@ -1850,7 +1850,9 @@ async function enrollCommand(args: string[]): Promise<void> {
       return session.client;
     }, args);
   } finally {
-    await session?.close();
+    await session?.close().catch(() => {
+      process.stderr.write('coffre: could not confirm logout of the CI workload session\n');
+    });
   }
 }
 

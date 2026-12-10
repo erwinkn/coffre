@@ -222,6 +222,7 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
   let strict: typeof app;
   const served = await listening({ request: async (path, init) => {
     const url = new URL(path, PUBLIC_URL);
+    if (url.pathname === '/api/auth/logout') return new Response(null, { status: 503 });
     if (url.pathname !== '/runner') return strict.request(path, init);
     const now = Math.floor(Date.now() / 1000);
     const input = b64({ alg: 'ES256', kid: 'job' }) + '.' + b64({ iss: issuer, sub: 'repo:acme/api:ref:refs/heads/main',
@@ -243,7 +244,9 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
     '--url', served.origin, '--service', 'deploy', 'enroll', 'app', ...args], { timeout: 15_000,
     env: { ...process.env, HOME: home, ACTIONS_ID_TOKEN_REQUEST_URL: served.origin + '/runner', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'runner-token' },
   });
-  const minted = JSON.parse((await cli('--json')).stdout) as { id: string };
+  const result = await cli('--json');
+  assert.match(result.stderr, /could not confirm logout/);
+  const minted = JSON.parse(result.stdout) as { id: string };
   assert.deepEqual((await manager.enrollments.list(target, id)).enrollments.map(row => [row.id, row.createdBy]), [[minted.id, deploy]]);
   assert.match((await cli('--promote', minted.id)).stdout, /Promoted/);
   await amend(world, 'enrollmentCodes', sql`id = ${minted.id}`, { expiresAt: new Date(Date.now() - 1) });
