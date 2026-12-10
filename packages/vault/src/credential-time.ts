@@ -21,6 +21,13 @@ export function hasEnrollment(credentials?: readonly object[], ancestors?: reado
   return credentials?.some(enrolled) === true || ancestors?.some(enrolled) === true;
 }
 
+/** Management by credential id reads the target's lineage under the same MAC fence as the target. */
+export function targetAncestors(id: string | null): SQL {
+  return id === null ? sql`false` : sql`credentials.id IN (SELECT above.id::uuid FROM credentials c,
+    jsonb_array_elements_text(CASE WHEN c.kind = 'workload' AND c.ancestors ~ '^[[]("${ID}"(,"${ID}")*)?[]]$' THEN c.ancestors::jsonb END) above(id)
+    WHERE c.id = ${id}::uuid)`;
+}
+
 /** Carry a database timestamp across an isolate's cached decisions. Start measuring before the read so latency can only shorten a session. */
 export type DatabaseTime = { timestamp: number; started: number };
 

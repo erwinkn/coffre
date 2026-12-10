@@ -471,3 +471,54 @@ test('mint reserves a write window for the first exchange as well as its own wri
   assert.ok('statement' in prepared);
   assert.ok(new PgDialect().sqlToQuery(prepared.statement).params.includes(end - 2 * WRITE_MS));
 });
+
+test('an enrolled child inherits the root’s authority and clock when only its ancestors identify the enrollment', async () => {
+  const qa = environment(market, 'qa');
+  const wider = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]);
+  await write(world, ...rows('environments', qa), ...rows('grants', grant(app, 'viewer', { project: market })),
+    ...rows('secrets', value(world, secret(prod, 'KEY'), 'prod'), value(world, secret(qa, 'KEY'), 'qa')));
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { scope: wider });
+  const code = answer(await vault.change(mint('limited', 'ci')));
+  assert.deepEqual(code.scope.map(g => g.environmentId), [prod.id]);
+  const root = answer(await vault.change(signin('limited', 'parent')));
+  const child = session('descendant', bindingRow, { ancestors: JSON.stringify([root.credential]), expiresAt: new Date(root.expiresAt), notAfter: new Date(root.notAfter) });
+  await write(world, ...rows('credentials', child));
+  const uses = (env: string) => vault.use({ ...shown('descendant', 'descendant'), project: 'market', environment: env, mine: false, purpose: 'use', keys: ['KEY'], upstream: { credential: 'example' } });
+  assert.deepEqual(await uses('qa'), { refused: 'no_access' });
+  const allowed = await uses('prod');
+  assert.ok('values' in allowed && allowed.values.some(v => 'value' in v && v.value === 'prod'));
+  const fast = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() + 120_000 });
+  const target = 'session:' + child.id;
+  answer(await fast.change({ ...shown('owner'), op: 'workload.freeze', target, reason: 'exercise' }));
+  answer(await fast.change({ ...shown('owner'), op: 'workload.unfreeze', target }));
+  answer(await fast.change({ ...shown('owner'), op: 'credential.end', credential: child.id, of: null }));
+  assert.ok((await world.owner.select().from(credentials).where(sql`id = ${child.id}`))[0]?.revokedAt);
+});
+
+test('promotion rechecks the drain deadline after an intervening renewal or admission', async () => {
+  const old = answer(await vault.change(mint('old')));
+  const current = answer(await vault.change(mint('current')));
+  const root = answer(await vault.change(signin('old', 'root')));
+  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(Date.now() + 30_000) });
+  const op = OPERATIONS['enrollment.promote'](promote(current.id), world);
+  const first = await prepare(world, op);
+  assert.ok('statement' in first);
+  await wait(20);
+  const renewed = answer(await vault.change(renew('root')));
+  assert.equal(await written(world, first), 'moved');
+  const second = await prepare(world, op);
+  assert.ok('statement' in second);
+  await wait(20);
+  const admitted = answer(await vault.change(signin('old', 'last')));
+  assert.equal(await written(world, second), 'moved');
+  const promoted = answer(await vault.change(promote(current.id)));
+  assert.deepEqual(promoted.superseded, [old.id]);
+  for (const root of [renewed, admitted]) assert.ok(Date.parse(root.expiresAt) <= Date.parse(promoted.promotedAt) + 90_000);
+});
+
+test('a project-wide mint stores an environment grant only when it adds authority', async () => {
+  const wider = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]);
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { scope: wider });
+  const code = answer(await vault.change(mint('project')));
+  assert.deepEqual(code.scope.map(g => g.environmentId), [null]);
+});

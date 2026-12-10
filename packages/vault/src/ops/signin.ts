@@ -38,6 +38,7 @@ import { credentials, deviceLogins, environments, grants, identities, passkeys, 
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
+import { hasEnrollment, targetAncestors } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Fresh, Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -272,13 +273,14 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   }
   const read = {
     ...callerParts(shown.token, projectsOf(member as string | null)),
+    targetLineage: part(credentials, targetAncestors(id)),
     target: part(credentials, id === null ? sql`false` : sql`${credentials.id} = ${id}::uuid`),
     ...serviceParts(member as string | null),
   };
   const action = id === null ? 'sign_out' : 'token.revoke';
   return {
     read,
-    databaseClock: (seen: Seen<typeof read>) => seen.target[0]?.enrollmentId != null,
+    databaseClock: (seen: Seen<typeof read>) => hasEnrollment(seen.target, seen.targetLineage),
     // Who stands and is refused is logged, with the credential they named if it is there.
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {

@@ -4,6 +4,7 @@ import { bindings, credentials, policy, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerParts, refusedTo } from '../caller.ts';
+import { hasEnrollment, targetAncestors } from '../credential-time.ts';
 import { amended, part, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
 import { managing, ownsAllAsking, said } from './asking.ts';
@@ -59,6 +60,7 @@ function freezing(frozen: boolean) {
       ...serviceParts(service),
       instanceRow: part(policy, kind === 'instance' ? sql`${policy.onlyRow}` : sql`false`),
       bindingRow: part(bindings, kind === 'binding' ? sql`${bindings.id} = ${id}::uuid` : sql`false`),
+      targetLineage: part(credentials, targetAncestors(kind === 'session' ? id : null)),
       sessionRow: part(credentials, kind === 'session' ? sql`${credentials.id} = ${id}::uuid` : sql`false`),
     };
     type Read = Seen<typeof read>;
@@ -70,7 +72,7 @@ function freezing(frozen: boolean) {
     ];
     return {
       read,
-      databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || seen.sessionRow[0]?.enrollmentId != null,
+      databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || hasEnrollment(seen.sessionRow, seen.targetLineage),
       denied: refusedTo(action, shown, vault, { objects }),
       decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
         const caller = managing(seen, shown, vault, callerAt);

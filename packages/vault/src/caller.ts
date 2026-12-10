@@ -1,5 +1,5 @@
 import { browserSessionStands, nonBrowserCredentialStands, type PasskeyPolicy } from '@coffre/core/passkeys';
-import { allows, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
+import { allows, commonCredentialScope, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
 import { addressWithin, checkConstraints, type BindingPolicy, type Constraints } from '@coffre/core/identity';
 import { bindings, credentials, environments, grants, identities, policy, principals, roles } from '@coffre/db/schema';
 import { parseScopes, type McpScope } from '@coffre/core/mcp';
@@ -232,11 +232,19 @@ export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: 
       if (workloads === null || binding === undefined) return null;
       workload = sessionOf(rows, credential, binding, shown, workloads, at);
       if (workload === null) return null;
-      // Its own scope, an enrollment code's, or else its binding's, with the binding's `reads` on the environments they list.
-      // A binding is made with a grant of its own at each environment it lists, so its scope says each one's project.
-      const cap = capOf(credential.enrollmentId === null ? credential.scope ?? binding.scope : credential.scope);
-      const listed = new Map(cap.flatMap((grant): [string, string][] => (grant.environmentId != null && grant.projectId !== null ? [[grant.environmentId, grant.projectId]] : [])));
-      credentialScope = credential.enrollmentId === null ? scopeWithReads(cap, workload.policy.reads, listed) : cap;
+      if (binding.profile === 'enrollment' || hasEnrollment(rows.credential, rows.ancestors)) {
+        const lineage = [credential, ...rows.ancestors];
+        const root = lineage.find(row => row.ancestors === null && row.enrollmentId !== null && row.createdBy === credential.createdBy);
+        if (!root || root.scope === null) return null;
+        // A null child scope inherits its root. Only explicit additional scopes can reduce it;
+        // the binding's current policy cannot restore permissions or listed reads removed at mint.
+        const scopes = new Set([root.scope, ...lineage.flatMap(row => row.scope === null ? [] : [row.scope])]);
+        credentialScope = commonCredentialScope([...scopes].map(capOf));
+      } else {
+        const cap = capOf(credential.scope ?? binding.scope);
+        const listed = new Map(cap.flatMap((grant): [string, string][] => (grant.environmentId != null && grant.projectId !== null ? [[grant.environmentId, grant.projectId]] : [])));
+        credentialScope = scopeWithReads(cap, workload.policy.reads, listed);
+      }
       break;
     }
     case 'mcp': {

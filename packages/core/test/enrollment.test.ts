@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { commonCredentialScope, isCredentialScope, type ScopeGrant } from '@coffre/core/access';
 import { enrollmentContended } from '@coffre/core/identity';
 
 const minute = 60_000;
@@ -27,4 +28,14 @@ test('each extra replica adds its own duration, and new roots count even when th
   assert.equal(trips(churn, 3), false);
   assert.equal(trips(churn, 4), true);
   assert.equal(trips(churn, 61), false);
+});
+
+test('a child with an explicit scope must satisfy both its root and every intermediate scope', () => {
+  const project: ScopeGrant = { projectId: 'p', environmentId: null, role: 'developer', sensitive: true };
+  const env: ScopeGrant = { projectId: 'p', environmentId: 'prod', role: 'viewer', reads: ['A', 'B'], sensitive: true };
+  const child: ScopeGrant = { ...env, role: 'developer', reads: ['B', 'C'], sensitive: false };
+  const intersected = commonCredentialScope([[project, env], [child], [{ ...child, reads: '*' }]]);
+  assert.ok(isCredentialScope(intersected));
+  assert.deepEqual(intersected.map(g => [g.environmentId, g.permissions?.normal, g.sensitive, g.reads]), [['prod', ['secret.read', 'secret.use', 'secret.write'], false, ['B']]]);
+  assert.deepEqual(commonCredentialScope([[env], [{ ...child, environmentId: 'qa' }]]), []);
 });

@@ -23,6 +23,7 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
   const scope: unknown = JSON.parse(binding.scope ?? '[]');
   if (!isCredentialScope(scope)) return [];
   const result: ScopeGrant[] = [];
+  const projects = new Map<string, ScopeGrant>();
   const atPlace = (place: Place, grants: CredentialScope) => {
     const { projectId } = place;
     const environmentId = place.environmentId ?? null;
@@ -45,7 +46,15 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
         reads = reads === '*' ? keys : reads.filter(k => keys.includes(k));
       }
     }
-    result.push({ projectId, environmentId, role: first.role, permissions: { normal, protected: guarded }, sensitive, ...(reads === undefined ? {} : { reads }) });
+    if (environmentId !== null && reads === undefined) {
+      const project = projects.get(projectId);
+      const columns = project?.permissions;
+      if (columns && (!sensitive || project?.sensitive) && normal.every(p => columns.normal.includes(p))
+        && guarded.every(p => columns.protected.includes(p))) return;
+    }
+    const grant = { projectId, environmentId, role: first.role, permissions: { normal, protected: guarded }, sensitive, ...(reads === undefined ? {} : { reads }) };
+    if (environmentId === null) projects.set(projectId, grant);
+    result.push(grant);
   };
   for (const grant of scope) {
     if (grant.projectId !== null && grant.environmentId === null) atPlace({ projectId: grant.projectId }, [grant]);
@@ -134,7 +143,13 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
 function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation<Parts, Answers['enrollment.promote']> {
   if (!text(input.enrollment) || !ROW_ID.test(input.enrollment)) throw new TypeError('promote needs an enrollment id');
   const { read, authorized, shown, denied, objects } = management(input, vault);
-  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+  // Every superseded root must drain within one liveness period of the recorded promotion.
+  // Exchange and renewal can extend that horizon without changing the code row. Recheck
+  // its maximum at the write, including roots that have already logged out.
+  const beside = { drain: sql`SELECT jsonb_build_object('end', max(c.expires_at)) AS row FROM credentials c
+    WHERE c.kind = 'workload' AND c.ancestors IS NULL AND c.enrollment_id IN
+      (SELECT id FROM enrollment_codes WHERE binding_id = ${input.binding} AND id <> ${input.enrollment} AND superseded_at IS NULL)` };
+  return { read, denied, beside, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
     const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
     const code = seen.codes.find(row => row.id === input.enrollment);
