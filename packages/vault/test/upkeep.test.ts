@@ -303,7 +303,9 @@ const code = (of: { id: string }, expiresAt: Date): Fresh<typeof enrollmentCodes
 });
 /** ID tokens spent and MCP approvals, which carry no MAC: rows the owner writes. */
 async function plain(spent: Date[], approvals: { of: string; expiresAt: Date }[]): Promise<void> {
-  if (spent.length > 0) await vault.owner.execute(sql`INSERT INTO spent_id_tokens (hash, spent_at) SELECT sha256(convert_to(gen_random_uuid()::text, 'UTF8')), s::timestamptz FROM jsonb_array_elements_text(${JSON.stringify(spent)}::jsonb) AS s`);
+  const clock = Math.min(vault.now(), Date.now());
+  const spentAt = spent.map(time => new Date(clock + (time.getTime() - vault.now())));
+  if (spent.length > 0) await vault.owner.execute(sql`INSERT INTO spent_id_tokens (hash, spent_at) SELECT sha256(convert_to(gen_random_uuid()::text, 'UTF8')), s::timestamptz FROM jsonb_array_elements_text(${JSON.stringify(spentAt)}::jsonb) AS s`);
   for (const { of, expiresAt } of approvals) {
     await vault.owner.execute(sql`INSERT INTO mcp_approvals (id, connection_id, tool, arguments, digest, status, created_at, expires_at)
       VALUES (${randomUUID()}, ${of}, 'archive_secret', '{}', sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'pending', ${new Date(expiresAt.getTime() - 5 * 60_000).toISOString()}, ${expiresAt.toISOString()})`);
@@ -350,7 +352,8 @@ test('the rows that lapsed go a day past their expiry, by a change the mirror fo
   assert.deepEqual(JSON.parse(entry.body).objects, [`credential:${old.id}`, `device_login:${oldLogin.id}`, `enrollment_code:${free.id}`]);
   assert.deepEqual(await minute(), [], 'the mirror followed');
 
-  // A day on: the sessions and the login go, then, once nothing names it, the code.
+  // A day on for both clocks: the sessions and the login go, then, once nothing names it, the code.
+  await vault.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = spent_at - interval '1 day'`);
   vault.tick(DAY);
   assert.deepEqual(await minute(), []);
   assert.deepEqual(await remaining(), { credentials: ids(kept, mcp), logins: null, codes: ids(named, lasting), spent: 0, approvals: null, waiting: 0 });

@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { leafSql } from '../entry.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { asking, said } from './asking.ts';
@@ -81,14 +82,18 @@ function management(input: Manage, vault: Deciding) {
     const needsManagementGrants = !caller.holds.service && !runs(caller);
     const grants = needsManagementGrants ? seen.grant.concat(seen.held) : input.op === 'enrollment.mint' ? seen.grant : [];
     const credentialEnd = Math.min(caller.credential.expiresAt.getTime(), caller.credential.notAfter?.getTime() ?? Infinity);
-    let until = grants.reduce((end, grant) => {
+    const deadline = (after: number) => grants.reduce((end, grant) => {
       const expiry = grant.expiresAt?.getTime();
-      return expiry !== undefined && expiry > at ? Math.min(end, expiry) : end;
+      return expiry !== undefined && expiry > after ? Math.min(end, expiry) : end;
     }, credentialEnd);
-    if (!needsManagementGrants && until <= at + WRITE_MS && credentialEnd > at + WRITE_MS) {
-      // If the issued scope is identical without any grants, none of their expiries bound the write.
-      const withoutGrants = { ...caller, holds: { ...caller.holds, grants: [] } };
-      if (JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, withoutGrants, seen.beside))) until = credentialEnd;
+    let until = deadline(at);
+    if (until <= at + WRITE_MS && credentialEnd > at + WRITE_MS) {
+      // Keep every grant that will still stand through the write. A redundant, expiring
+      // grant costs no authority if the minter still manages the service and issues the same scope.
+      const later = at + WRITE_MS;
+      const standing = asking(seen, shown, vault, later);
+      if (!('refused' in standing) && (!needsManagementGrants || managesSealed(standing, seen, member, at))
+        && (input.op !== 'enrollment.mint' || JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, standing, seen.beside)))) until = deadline(later);
     }
     if (until <= at + WRITE_MS) return { refused: 'expired' };
     return { caller, target, policy, until: until - WRITE_MS };
@@ -152,10 +157,12 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   // The history here is for contention detection. Like other log indexes, a database writer can hide an entry until the signer finds the edit.
   // The pending log follows the signed log. Compare entry ids so a signer moving the fence between the two leaves it intact.
   // The signer indexes only real transitions under this object. Ordinary renewals and no-op lifts never enter this history.
-  const beside = { fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', body::jsonb->'detail'->'transitionAt') AS row FROM (
+  // Only lifts need a time. The write dates its receipt after the binding update under the lock.
+  // Upkeep retains it beyond the one-hour root window; an older lift only needs its permanent entry id.
+  const beside = { fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', floor(extract(epoch FROM receipt.spent_at) * 1000)) AS row FROM (
     (SELECT body, 1 AS pending FROM log_pending WHERE kept AND (body::jsonb->'objects') ? ${marker} ORDER BY id DESC LIMIT 1)
     UNION ALL (SELECT body, 0 AS pending FROM log_index i JOIN log l USING (seq) WHERE i.object = ${marker} ORDER BY seq DESC LIMIT 1)
-  ) latest ORDER BY pending DESC LIMIT 1` };
+  ) latest LEFT JOIN spent_id_tokens receipt ON receipt.hash = ${sql.raw(leafSql('latest.body'))} ORDER BY pending DESC LIMIT 1` };
   // All arms of readParts share a statement snapshot. The first count therefore sees exactly this fence.
   // Pin it for this invocation across change's retries, including a freeze followed by a lift of the same row.
   let first: string | null | undefined;
@@ -173,7 +180,7 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     const target = `binding:${binding.id}`;
     return { writes: freeze ? [amended(bindings, binding, { frozenAt: new Date(at) })] : [], skipWrite: !freeze,
       entry: { kept: true, action: 'workload.freeze', actor: null, credential: null, ...from, objects: [target, `binding-transition:${binding.id}`, `enrollment_code:${code.id}`, `principal:${binding.principal}`],
-        detail: { target, enrollment: code.id, reason: 'enrollment contention', since: id, transitionAt: at } },
+        detail: { target, enrollment: code.id, reason: 'enrollment contention', since: id } },
       answer: { contended, frozen: freeze || binding.frozenAt !== null } };
   } };
 }

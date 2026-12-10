@@ -5,10 +5,12 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { enrollmentContended } from '@coffre/core/identity';
 import { PERMISSIONS } from '@coffre/core/access';
 import type { Asked } from '@coffre/core/vault';
+import { rowsOf } from '@coffre/db/dialect';
 import { credentials, enrollmentCodes, grants } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
-import { change, prepare, written } from '../src/change.ts';
+import { change, prepare, written, WRITE_MS } from '../src/change.ts';
 import { openLocalVault } from '../src/local.ts';
 import { OPERATIONS } from '../src/ops/index.ts';
 import { Signer } from '../src/signer.ts';
@@ -306,24 +308,72 @@ test('a fast Worker freezes and lifts a live enrolled session by id', async () =
   answer(await fast.change({ ...shown('owner'), op: 'workload.unfreeze', target }));
 });
 
-test('an enrolled write prepared before expiry cannot land after its slot is reassigned', async () => {
+for (const expires of ['credential', 'grant']) test(`an enrolled write cannot commit after its ${expires} expires`, async () => {
   await amend(world, 'grants', sql`principal = ${app}`, { role: 'developer' });
   await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { scope: JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'developer' }]) });
   answer(await vault.change(mint('code')));
   const root = answer(await vault.change(signin('code', 'old-root')));
   answer(await vault.change(signin('code', 'other-root')));
   const expiry = Date.now() + 8000;
-  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(expiry) });
+  if (expires === 'credential') await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(expiry) });
+  else await amend(world, 'grants', sql`principal = ${app}`, { expiresAt: new Date(expiry) });
   const ask: Asked<'secret.write'> = { ...shown('old-root', key), op: 'secret.write', project: 'market', environment: 'prod', keys: [{ key: 'CHECK', value: 'value' }] };
   const write = await prepare(world, OPERATIONS['secret.write'](ask, world));
   assert.ok(!('refused' in write), JSON.stringify('refused' in write && write.refused));
   await wait(Math.max(0, expiry - Date.now()) + 5);
-  answer(await vault.change(signin('code', 'replacement')));
+  if (expires === 'credential') answer(await vault.change(signin('code', 'replacement')));
   assert.equal(await written(world, write), 'moved');
-  assert.deepEqual(await vault.change(ask), { refused: 'unauthenticated' });
+  assert.deepEqual(await vault.change(ask), { refused: expires === 'credential' ? 'unauthenticated' : 'no_access' });
 });
 
 test('a redundant grant ending in the write window leaves an Owner free to mint', async () => {
   await write(world, ...rows('grants', grant(owner, 'viewer', { project: market }, { expiresAt: new Date(Date.now() + 4000) })));
   answer(await vault.change(mint('owner-code')));
+});
+
+test('a principal shares one exposure window across credentials, and its enrolled read reaches the signed log', async () => {
+  const fast = openLocalVault(world.db, { ...world, cap: { count: 1, windowMs: 60_000 } }, { wake: world.wake, now: () => Date.now() + 120_000 });
+  await write(world, ...rows('secrets', ...['A', 'B'].map(k => value(world, secret(prod, k), k, { plain: true }))),
+    ...rows('credentials', credential('bearer', app, { scope, expiresAt: new Date(Date.now() + 86400_000) })));
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'root')));
+  const signer = await Signer.open({ db: world.db, keys: world.keys, now: () => Date.now() + 120_000, store: memoryStore(), keepUsesDays: 90 });
+  await signer.run(true);
+  const read = { project: 'market', environment: 'prod', mine: false, purpose: 'reveal' as const, upstream: null };
+  assert.ok('values' in await fast.use({ ...shown('root', key), ...read, keys: ['A'] }));
+  assert.deepEqual(await fast.use({ ...shown('bearer'), ...read, keys: ['B'] }), { refused: 'bulk_limit' });
+  await signer.run(true);
+  assert.deepEqual(await signer.take(), []);
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT body::jsonb->>'credential' AS id FROM log WHERE body::jsonb->>'action' = 'secret.read'`), [{ id: root.credential }]);
+});
+
+test('the cutoff of a delayed lift begins after the binding row changes', async () => {
+  const code = answer(await vault.change(mint('code')));
+  answer(await vault.change(signin('code', 'first')));
+  answer(await vault.change(signin('code', 'second')));
+  const target = 'binding:' + bindingRow.id;
+  answer(await vault.change({ ...shown('owner'), op: 'workload.freeze', target, reason: 'exercise' }));
+  const lift = await prepare(world, OPERATIONS['workload.unfreeze']({ ...shown('owner'), op: 'workload.unfreeze', target }, world));
+  assert.ok('statement' in lift);
+  await wait(1250);
+  const [before] = await rowsOf<{ ms: number }>(world.owner, sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS ms`);
+  assert.equal(await written(world, lift), 'made');
+  const [receipt] = await rowsOf<{ ms: number }>(world.owner, sql`SELECT floor(extract(epoch FROM spent_at) * 1000)::float8 AS ms FROM spent_id_tokens WHERE hash = decode(${lift.hash.toString('hex')}, 'hex')`);
+  assert.ok(receipt!.ms >= before!.ms);
+  const roots = await world.owner.select().from(credentials).where(sql`enrollment_id = ${code.id}`);
+  assert.equal(enrollmentContended(roots, 1, 1, receipt!.ms, before!.ms + 59_000), false);
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+});
+
+test('an exchange write is fenced by its 90-second root liveness, even with a multi-day code', async () => {
+  answer(await vault.change(mint('code')));
+  const prepared = await prepare(world, OPERATIONS['workload.signin'](signin('code', 'root'), world));
+  assert.ok('statement' in prepared);
+  assert.ok(new PgDialect().sqlToQuery(prepared.statement).params.includes(Date.parse(prepared.answer.expiresAt) - WRITE_MS));
+});
+
+test('an expiring CI grant leaves the scope conferred by its durable grant intact', async () => {
+  await write(world, ...rows('grants', grant(deploy, 'viewer', { project: market }, { expiresAt: new Date(Date.now() + 4000) })));
+  const code = answer(await vault.change(mint('ci-code', 'ci')));
+  assert.equal(code.scope[0]?.permissions?.normal.includes('secret.read'), true);
 });

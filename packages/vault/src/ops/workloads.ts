@@ -293,6 +293,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       if (notAfter <= at) return { refused: 'expired' };
       if (enrollment && seen.roots.filter((root) => root.expiresAt.getTime() > at).length >= 2 * says.replicas!) return { refused: 'full' };
       const expiresAt = new Date(Math.min(at + (enrollment ? ENROLLMENT_MS : SESSION_MS), notAfter));
+      if (enrollment && expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
       const scope = scopeOf(enrollment?.scope ?? binding.scope);
       const places = reachedBy(JSON.parse(scope) as CredentialScope, seen);
       const run = runClaims(found.claims);
@@ -306,7 +307,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
           jkt: key, notAfter: new Date(notAfter), ancestors: null, constraints: null, enrollmentId: enrollment?.id ?? null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
         })],
         ...(found.spends === null ? {} : { once: found.spends }),
-        ...(enrollment && { until: notAfter }),
+        ...(enrollment && { until: expiresAt.getTime() - WRITE_MS }),
         used: binding,
         entry: {
           kept: false,

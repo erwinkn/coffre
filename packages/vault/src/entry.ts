@@ -62,3 +62,6 @@ export function pending(key: Key, said: Said, at: number, rows: Entry['rows'], d
 export function entryOf(keys: readonly Key[], row: { kept: boolean; body: string; mac: Uint8Array }): Entry | undefined {
   return checked(keys, (key) => key.entries, covered(row.kept, row.body), row.mac) === undefined ? undefined : (JSON.parse(row.body) as Entry);
 }
+
+/** An entry's hash as the database works it out: RFC 9162's leaf hash of its body. */
+export const leafSql = (body: string) => `sha256('\\x00'::bytea || convert_to(${body}, 'UTF8'))`;

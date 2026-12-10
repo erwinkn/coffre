@@ -16,7 +16,8 @@ import { checked, fromWire, keyOf, nameOf, sealedBy, shapeOf, type Key, type Sea
 import { headText, MIRRORED } from './signer.ts';
 
 export { LEGACY_ACTIONS, openedFrom014, type Archived, type Version014 } from './adopt.ts';
-export { ADOPTION, HEAD_SIGNED_SQL, leafSql } from './signer.ts';
+export { leafSql } from './entry.ts';
+export { ADOPTION, HEAD_SIGNED_SQL } from './signer.ts';
 export { contextOf } from './value.ts';
 
 /**

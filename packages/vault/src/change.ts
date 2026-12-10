@@ -3,7 +3,7 @@ import { KekUnavailableError, type KekRegistry } from '@coffre/core/kek';
 import type { Database } from '@coffre/db';
 import { gaveUpCode, logged } from '@coffre/db/dialect';
 import { later, laterRows } from '@coffre/db/later';
-import { bindings, credentials, environments, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
+import { bindings, credentials, environments, grants, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
@@ -211,7 +211,20 @@ export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
  * the engine opens each as its row labels it, as a copy's, before anything
  * is written, and one that does not open refuses the change, `unreadable`.
  */
-export type Plan<A> = { skipWrite?: boolean; writes: readonly Write[]; values?: readonly Value[]; vouched?: readonly Row<typeof secretVersions>[]; erase?: Erase; once?: Buffer; used?: Row<typeof bindings>; until?: number; entry: Said; answer: A };
+export type Plan<A> = {
+  /** Date a binding lift in the write itself. The short-lived receipt is keyed by the kept entry's leaf hash. */
+  stampLift?: boolean;
+  skipWrite?: boolean;
+  writes: readonly Write[];
+  values?: readonly Value[];
+  vouched?: readonly Row<typeof secretVersions>[];
+  erase?: Erase;
+  once?: Buffer;
+  used?: Row<typeof bindings>;
+  until?: number;
+  entry: Said;
+  answer: A;
+};
 
 /**
  * The places whose every version a change erases, a deletion's: each
@@ -445,7 +458,20 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
   // still stands on its issuer's clock, including its passkey confirmation and grants.
   const callerAt = enrolled ? Math.floor(readAt!) : vault.now();
   const at = databaseClock ? Math.floor(readAt!) : callerAt;
-  const plan = operation.decide(seen, at, unsealed, checked, beside, callerAt);
+  // An enrolled mutation can reach the database after sealing values. Decide using only
+  // grants that stand for the full write window, and retry if any of those expires.
+  let authorized = seen;
+  let grantEnd = Infinity;
+  if (enrolled && operation.read.grant?.table === grants && seen.grant) {
+    const standing = seen.grant.filter(row => {
+      const expires = (row as Row<typeof grants>).expiresAt?.getTime() ?? Infinity;
+      if (expires <= at + WRITE_MS) return false;
+      grantEnd = Math.min(grantEnd, expires);
+      return true;
+    });
+    authorized = { ...seen, grant: standing };
+  }
+  const plan = operation.decide(authorized, at, unsealed, checked, beside, callerAt);
   // Told before anything is sealed: a proof is spent by its hash's own bytes.
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
   const refuse = (refusal: Refusal) => {
@@ -462,7 +488,7 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
   if (enrolled && operation.read.credential?.table === credentials && seen.credential?.[0]) {
     const end = endOf(seen.credential[0] as Row<typeof credentials>, seen.ancestor?.map(row => row as Row<typeof credentials>));
     if (end <= at + WRITE_MS) return refuse({ refused: 'expired' });
-    plan.until = Math.min(plan.until ?? Infinity, end - WRITE_MS);
+    plan.until = Math.min(plan.until ?? Infinity, Math.min(end, grantEnd) - WRITE_MS);
   }
 
   const key = vault.keys[0]!;
@@ -596,6 +622,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   // The writes that go first, then the others, which each read how many rows those wrote: none of them can write a row
   // before every one of those has been written, so a unique value given up first is free for them.
   const firsts: string[] = [];
+  const stamped: string[] = [];
   const groups = [...written.values()].sort((a, b) => Number(b.first) - Number(a.first));
   for (const { table, first, inserts, updates, deletes } of groups) {
     const shape = shapeOf(table);
@@ -608,7 +635,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const write = (statement: SQL) => {
       const name = `w${statements.length}`;
       if (first) firsts.push(name);
-      statements.push(sql`${sql.raw(name)} AS (${statement}${first ? sql` RETURNING 1` : sql``})`);
+      if (plan.stampLift) stamped.push(name);
+      statements.push(sql`${sql.raw(name)} AS (${statement}${first || plan.stampLift ? sql` RETURNING 1` : sql``})`);
     };
     if (inserts.length > 0) write(sql`INSERT INTO ${table} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${from(inserts)}`);
     if (updates.length > 0) write(sql`UPDATE ${table} SET (${list(set)}) = ROW(${list(set, 'j')}) FROM ${from(updates)} AND ${onKey}`);
@@ -626,7 +654,14 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const stored = shapeOf(secretVersions).columns.filter((column) => !column.generated);
     statements.push(sql`versions AS (INSERT INTO ${secretVersions} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${fromRows(secretVersions, versions)})`);
   }
-  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made})`);
+  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made}${plan.stampLift ? sql` RETURNING 1` : sql``})`);
+  if (plan.stampLift) {
+    // All changed rows and the entry must have been written before this timestamp. In
+    // particular, waiting for a row lock while lifting must not charge the overlap to the new epoch.
+    const writes = sql.join(stamped.map(name => sql`(SELECT count(*) FROM ${sql.raw(name)}) > 0`), sql` AND `);
+    statements.push(sql`receipt AS (INSERT INTO spent_id_tokens (hash, spent_at)
+      SELECT decode(${entry.hash.toString('hex')}, 'hex'), clock_timestamp() FROM entry WHERE ${writes})`);
+  }
   // `fresh`: whether the proof was this change's to spend. Null for a change that spends none.
   const fresh = once === undefined ? sql`NULL::boolean` : sql`EXISTS (SELECT 1 FROM spent)`;
   return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash };

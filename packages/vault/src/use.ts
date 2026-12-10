@@ -531,7 +531,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
       ip: ask.ip,
       objects: [...new Set(objects)],
       detail: { purpose: ask.purpose, ...more, keys: items.map((item) => ({ key: name(item), secret: item.held.id, version: item.version.version, ...(item.asked === item.held ? {} : { through: item.asked.id }) })) },
-    }, written, []);
+    }, written, [], found.databaseTime !== undefined);
     const who = [`principal:${caller.principal}`, ...(caller.credential === null ? caller.bindings.map((row) => `binding:${row.id}`) : [`credential:${caller.credential.id}`])];
     const entry = said([`project:${project.id}`, `environment:${environment.id}`, ...who, ...fresh.flatMap((item) => [`secret:${item.held.id}`, `secret:${item.asked.id}`])], fresh, (item) => item.key,
       // The upstream it was used for, the holder's alone to know of; after an outage, this credential's proxied uses
@@ -543,8 +543,9 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
     const sources = new Map<string, Given[]>();
     for (const item of fresh) if (item.asked !== item.held && item.held.environmentId !== environment.id) sources.set(item.held.environmentId, [...(sources.get(item.held.environmentId) ?? []), item]);
     const entries = [entry, ...[...sources.values()].map((items) => said([`project:${items[0]!.held.projectId}`, `environment:${items[0]!.held.environmentId}`, ...who, ...items.map((item) => `secret:${item.held.id}`)], items, (item) => item.held.key))];
-    const time = sql`${new Date(written).toISOString()}::timestamptz`;
-    const since = sql`${new Date(written - vault.cap.windowMs).toISOString()}::timestamptz`;
+    // Every credential of this principal shares one rolling window, including uses on other Workers.
+    const time = sql`statement_timestamp()`;
+    const since = sql`${time} - ${vault.cap.windowMs}::float8 * interval '1 millisecond'`;
     // The credential's last use, when it is due, moves on in the same statement, and only if the use is answered: no
     // round trip of its own. It waits on nothing, a row a change holds being skipped. Written ahead of the other writes,
     // which Postgres runs the last-written first, it runs after them, and holds its row until the commit alone; in any

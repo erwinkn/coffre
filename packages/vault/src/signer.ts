@@ -6,7 +6,7 @@ import { is, sql, type SQL } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 
 import { bounded } from './change.ts';
-import { entryOf, type Entry } from './entry.ts';
+import { entryOf, leafSql, type Entry } from './entry.ts';
 import { checked, macOf, shapeOf, type Key, type Sealed } from './rows.ts';
 import { expire, pruned, recheck, type Walk } from './upkeep.ts';
 
@@ -98,8 +98,6 @@ export const ADOPTION = 'vault.adopt' satisfies LogAction;
 /** Every sealed data table. The mirror holds each row's MAC. */
 export const MIRRORED = (Object.values(schema) as unknown[]).filter((table): table is Sealed => is(table, PgTable) && 'mac' in table && table !== schema.logPending && table !== schema.logHead && table !== schema.auditArchive);
 
-/** An entry's hash as the database works it out: RFC 9162's leaf hash of its body. */
-export const leafSql = (body: string) => `sha256('\\x00'::bytea || convert_to(${body}, 'UTF8'))`;
 const leafOf = (body: string) => sql.raw(leafSql(body));
 
 // By id, which for changes is the order they committed in: each takes its id under the change lock, held until its
