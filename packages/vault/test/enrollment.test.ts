@@ -167,6 +167,47 @@ test('redeploy overlap and children do not freeze; five admitted roots in an hou
   }
 });
 
+test('alert-only churn keeps the binding usable and writes no freeze, even beyond the largest root window', async () => {
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { policy: JSON.stringify({ replicas: 64, onContention: 'alert' }) });
+  const code = answer(await vault.change(mint('code')));
+  const now = Date.now();
+  const recent = Array.from({ length: 400 }, (_, i) => {
+    const start = now - (400 - i) * 100;
+    return session('ended-' + i, bindingRow, { enrollmentId: code.id, createdAt: new Date(start), revokedAt: new Date(start + 50), expiresAt: new Date(start + 90_000) });
+  });
+  await write(world, ...rows('credentials', ...recent));
+  const op = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
+  const snapshot = await readParts(world, op.read, op.beside);
+  assert.equal(snapshot.seen.roots?.length, 385);
+  assert.equal(snapshot.beside.times?.length, 385);
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: false });
+  answer(await vault.change(signin('code', 'new')));
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT id FROM log_pending WHERE body::jsonb->>'action' = 'workload.freeze'`), []);
+  const target = 'binding:' + bindingRow.id;
+  answer(await vault.change({ ...shown('owner'), op: 'workload.freeze', target, reason: 'exercise' }));
+  answer(await vault.change({ ...shown('owner'), op: 'workload.unfreeze', target }));
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+});
+
+test('capacity and contention verify wide credentials and retain only their sealed timing fields', async () => {
+  const code = answer(await vault.change(mint('code')));
+  const keys = Array.from({ length: 256 }, () => crypto.randomUUID());
+  const scope = JSON.stringify(Array.from({ length: 64 }, () => ({ projectId: market.id, environmentId: crypto.randomUUID(), role: 'viewer', reads: keys })));
+  const now = Date.now();
+  const recent = Array.from({ length: 8 }, (_, i) => session('wide-' + i, bindingRow, {
+    scope, enrollmentId: code.id, createdAt: new Date(now - 1000), expiresAt: new Date(now + 89_000), revokedAt: i < 6 ? new Date(now) : null,
+  }));
+  for (const root of recent) await write(world, ...rows('credentials', root));
+  const op = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
+  const snapshot = await readParts(world, op.read, op.beside);
+  assert.equal(snapshot.seen.roots?.length, recent.length);
+  for (const root of snapshot.seen.roots ?? []) assert.deepEqual(Object.keys(root).sort(), ['createdAt', 'expiresAt', 'id', 'mac', 'revokedAt']);
+  assert.deepEqual(await vault.change(signin('code', 'full')), { refused: 'full' });
+  await world.owner.execute(sql`UPDATE credentials SET scope = '[]' WHERE id = ${recent[7]!.id}`);
+  assert.deepEqual(await vault.change(trip(code.id)), { refused: 'tampered' });
+  assert.deepEqual(await vault.change(signin('code', 'another')), { refused: 'tampered' });
+});
+
 test('a change to the minter’s holdings fences a prepared mint', async () => {
   const operation = OPERATIONS['enrollment.mint'](mint('race', 'dev'), world);
   const ready = await prepare(world, operation);
@@ -305,6 +346,18 @@ test('mint and promotion check the issuer on its credential clock and date the c
   assert.deepEqual(await fast.caller(shown('ci')), { refused: 'unauthenticated' });
   assert.deepEqual(await fast.change(mint('late', 'ci')), { refused: 'unauthenticated' });
   assert.deepEqual(await fast.change(promote(code.id, 'ci')), { refused: 'unauthenticated' });
+});
+
+test('an enrolled caller revokes a live ordinary service token on the token’s issuer clock', async () => {
+  const slowNow = () => Date.now() - 120_000;
+  const slow = openLocalVault(world.db, { ...world, memory: memoryOf(0) }, { wake: world.wake, now: slowNow });
+  const ordinary = credential('ordinary', app, { scope, expiresAt: new Date(slowNow() + 60_000) });
+  await write(world, ...rows('credentials', ordinary));
+  answer(await vault.change(mint('code')));
+  answer(await slow.change(signin('code', 'enrolled')));
+  assert.ok('holds' in await slow.caller(shown('ordinary')));
+  assert.deepEqual(answer(await slow.change({ ...shown('enrolled', key), op: 'credential.end', credential: ordinary.id, of: { member: app } })), { credential: ordinary.id });
+  assert.deepEqual(await slow.caller(shown('ordinary')), { refused: 'unauthenticated' });
 });
 
 test('a fast Worker freezes and lifts a live enrolled session by id', async () => {

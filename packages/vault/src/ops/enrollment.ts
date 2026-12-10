@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import { allows, covers, heldColumns, isCredentialScope, ownsProject, PROJECT_ONLY_PERMISSIONS, scopeDefinition, type CredentialScope, type Place, type ScopeGrant } from '@coffre/core/access';
-import { enrollmentContended, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
+import { enrollmentContended, MAX_REPLICAS, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
 import { ROW_ID, SERVICE_MEMBER } from '@coffre/core/schemas';
 import type { Answers, Asked, EnrollmentChanges } from '@coffre/core/vault';
 import { bindings, credentials, enrollmentCodes, environments } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
-import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
 import { rootReceipt } from '../credential-time.ts';
 import { leafSql } from '../entry.ts';
 import type { Row, Wire } from '../rows.ts';
@@ -123,7 +123,7 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
   if (!text(codeHash) || !HASH.test(codeHash) || !text(codeHint) || !/^coffre_enr_…[A-Za-z0-9_-]{4}$/.test(codeHint) || (expiresAt !== undefined && (!text(expiresAt) || !Number.isFinite(Date.parse(expiresAt))))) throw new TypeError('mint needs the code digest, its four-character hint and an optional expiry');
   const { read, authorized, shown, denied, objects } = management(input, vault);
   const id = randomUUID();
-  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+  return { read, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
     const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
     const { caller, target, policy, until } = auth;
@@ -149,7 +149,7 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
   const beside = { drain: sql`SELECT jsonb_build_object('end', max(c.expires_at)) AS row FROM credentials c
     WHERE c.kind = 'workload' AND c.ancestors IS NULL AND c.enrollment_id IN
       (SELECT id FROM enrollment_codes WHERE binding_id = ${input.binding} AND id <> ${input.enrollment} AND superseded_at IS NULL)` };
-  return { read, denied, beside, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+  return { read, denied, beside, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
     const auth = authorized(seen, callerAt, unsealed);
     if ('refused' in auth) return { refused: auth.refused! };
     const code = seen.codes.find(row => row.id === input.enrollment);
@@ -172,11 +172,18 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   const bindingId = sql`(SELECT binding_id FROM enrollment_codes WHERE id = ${enrollment})`;
   const marker = sql`('binding-transition:' || ${bindingId}::text)`;
   const cutoff = sql`statement_timestamp() - interval '1 hour'`;
-  const roots = sql`${credentials.enrollmentId} = ${enrollment} AND kind = 'workload' AND ancestors IS NULL AND expires_at > ${cutoff}`;
+  // Keep the latest ends. With R = MAX_REPLICAS, at most 2R roots can straddle any cutoff.
+  // If an omitted root reaches the window, all retained ends reach it too: at least
+  // 4R+1 retained roots then started inside, proving churn regardless of the excess.
+  const roots = sql`credentials.id IN (SELECT c.id FROM credentials c
+    LEFT JOIN spent_id_tokens d ON d.hash = ${rootReceipt(sql`c.id`, 'ended')}
+    WHERE c.enrollment_id = ${enrollment} AND c.kind = 'workload' AND c.ancestors IS NULL AND c.expires_at > ${cutoff}
+    ORDER BY least(c.expires_at, coalesce(d.spent_at, c.revoked_at, c.expires_at)) DESC, c.id
+    LIMIT ${(2 + 4) * MAX_REPLICAS + 1})`;
   const read = {
     code: part(enrollmentCodes, sql`${enrollmentCodes.id} = ${enrollment}`),
     binding: part(bindings, sql`${bindings.id} = ${bindingId}`),
-    roots: part(credentials, roots),
+    roots: rootTimes(roots),
   };
   // The history here is for contention detection. Like other log indexes, a database writer can hide an entry until the signer finds the edit.
   // The pending log follows the signed log. Compare entry ids so a signer moving the fence between the two leaves it intact.
@@ -196,7 +203,9 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   // All arms of readParts share a statement snapshot. The first count therefore sees exactly this fence.
   // Pin it for this invocation across change's retries, including a freeze followed by a lift of the same row.
   let first: string | null | undefined;
-  return { read, beside, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, beside?: Readonly<Record<string, readonly Wire[]>>) {
+  return { read, beside, observe(snapshot) {
+    if (first === undefined) first = snapshot.fence?.[0] ? String(snapshot.fence[0].id) : null;
+  }, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, beside?: Readonly<Record<string, readonly Wire[]>>) {
     if (Object.values(unsealed).some(n => n > 0)) return { refused: 'tampered' };
     const [code] = seen.code;
     const [binding] = seen.binding;

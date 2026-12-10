@@ -77,17 +77,23 @@ export type Readable = Sealed | typeof secretVersions | Loose;
  * condition on its columns as Drizzle writes one (`eq(principals.id, id)`).
  * Each an index lookup, and few.
  */
-export type Part<T extends Readable = Readable> = { table: T; where: SQL };
+export type Part<T extends Readable = Readable> = { table: T; where: SQL; rootTimes?: true };
 
 export function part<T extends Readable>(table: T, where: SQL | undefined): Part<T> {
   if (where === undefined) throw new Error('a part reads the rows a condition holds for, never a whole table by default');
   return { table, where };
 }
 
+/** Root decisions need only the sealed lifetime and row identity. Their scopes can each be hundreds of KiB. */
+export function rootTimes(where: SQL) {
+  return { table: credentials, where, rootTimes: true as const };
+}
+type RootTime = Pick<Row<typeof credentials>, 'id' | 'mac' | 'createdAt' | 'expiresAt' | 'revokedAt'>;
+
 export type Parts = Readonly<Record<string, Part>>;
 
 /** What a read found, by part: the rows whose MAC is the vault's, and every version found. */
-export type Seen<P extends Parts> = { [K in keyof P]: RowOf<P[K]['table']>[] };
+export type Seen<P extends Parts> = { [K in keyof P]: (P[K] extends { rootTimes: true } ? RootTime : RowOf<P[K]['table']>)[] };
 /** A row of each table a part may read, one by one. */
 type RowOf<T extends Readable> = T extends PgTable ? Row<T> : never;
 
@@ -262,8 +268,10 @@ export type Operation<P extends Parts, A, C = undefined> = {
    * would erase, which a write beside it may add to.
    */
   beside?: Readonly<Record<string, SQL>>;
-  /** From the rows read, the time and what `check` found. `callerAt` uses the caller credential's clock when the target uses a different one. `unsealed` counts rows the vault did not seal. */
-  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, callerAt?: number): Plan<A> | Refusal;
+  /** Pin a transition seen in the initial snapshot, even if verifying a subsequent batch requires a retry. */
+  observe?(beside: Readonly<Record<string, readonly Wire[]>>): void;
+  /** From the rows read, the time and what `check` found. Caller and target each use their issuer’s clock. `unsealed` counts rows the vault did not seal. */
+  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, clocks?: { caller: number; target: number }): Plan<A> | Refusal;
   /**
    * What the log says of a refusal, from the same rows: who was refused
    * what, and why. Null for a caller who does not stand, who is told one
@@ -388,53 +396,104 @@ export async function readParts<P extends Parts, B extends string = never>(
   vault: Pick<Running, 'db' | 'keys'>,
   read: P,
   beside?: Readonly<Record<B, SQL>>,
+  observe?: Operation<P, unknown>['observe'],
 ): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number | undefined; beside: Record<B, Wire[]> }> {
   const parts = Object.entries(read);
   if (parts.length === 0) throw new Error('a read names at least one part');
   const asides = Object.entries<SQL>(beside ?? {});
   if (asides.some(([name]) => Object.hasOwn(read, name))) throw new Error('what rides beside a read has a name no part has');
   const arms = [
-    ...parts.map(([name, { table, where }]) => sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, to_jsonb(${table}) AS row, ${tokenOf(table)} AS token FROM ${table} WHERE ${where}`),
+    ...parts.map(([name, { table, where, rootTimes }]) => {
+      const row = rootTimes ? sql`jsonb_build_object('id', credentials.id, 'bytes', coalesce(octet_length(scope), 0) + coalesce(octet_length(places), 0))` : sql`to_jsonb(${table})`;
+      return sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, ${row} AS row, ${tokenOf(table)} AS token FROM ${table} WHERE ${where}`;
+    }),
     // What rides beside is read again by a hash of what it said, as a version is.
     ...asides.map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, aside.row, ${besideToken} AS token FROM (${query}) aside`),
   ];
   // With the database's clock, so that no pooler answers the read from a cache (as a use's read, use.ts). Bounded as a
   // change's write is: a lock someone holds on a table it reads makes the call busy, and never holds it, nor the signer's upkeep.
-  const found = await bounded<{ part: string; row: Wire; token: string | null; read_at: number }>(
+  const snapshot = () => bounded<{ part: string; row: Wire; token: string | null; read_at: number }>(
     vault.db,
     sql`SELECT part, row, token, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (${sql.join(arms, sql` UNION ALL `)}) parts`,
   );
-  const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
-  const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
-  const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
-  /** Each row read, with its name. One that several parts found is one object each time. */
-  const named = new Map<object, string>();
-  /** Each version read, which carries no MAC. */
-  const versions = new Set<object>();
-  const tokens: string[] = [];
-  for (const { part: name, row: wire, token } of found) {
-    if (Object.hasOwn(aside, name)) {
-      aside[name as B].push(wire);
+  retry: for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    const found = await snapshot();
+    const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
+    const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
+    const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
+    /** Each row read, with its name. One that several parts found is one object each time. */
+    const named = new Map<object, string>();
+    /** Each version read, which carries no MAC. */
+    const versions = new Set<object>();
+    const tokens: string[] = [];
+    const roots = new Map<string, { id: string; mac: string; bytes: number }[]>();
+    for (const { part: name, row: wire, token } of found) {
+      if (Object.hasOwn(aside, name)) {
+        aside[name as B].push(wire);
+        tokens.push(`${name}:${token}`);
+        continue;
+      }
+      const { table } = read[name]!;
       tokens.push(`${name}:${token}`);
-      continue;
-    }
-    const { table } = read[name]!;
-    tokens.push(`${name}:${token}`);
-    if (!('mac' in table)) {
-      const row = fromWire(table, wire);
+      if (read[name]!.rootTimes) {
+        const refs = roots.get(name) ?? [];
+        refs.push({ id: String(wire.id), mac: token!, bytes: Number(wire.bytes) });
+        roots.set(name, refs);
+        continue;
+      }
+      if (!('mac' in table)) {
+        const row = fromWire(table, wire);
+        seen[name]!.push(row);
+        versions.add(row);
+        continue;
+      }
+      const row = fromWire(table, wire) as Row<Sealed> & { mac: Buffer };
+      if (sealedBy(vault.keys, table, row) === undefined) {
+        unsealed[name]! += 1;
+        continue;
+      }
       seen[name]!.push(row);
-      versions.add(row);
-      continue;
+      named.set(row, nameOf(table, row));
     }
-    const row = fromWire(table, wire) as Row<Sealed> & { mac: Buffer };
-    if (sealedBy(vault.keys, table, row) === undefined) {
-      unsealed[name]! += 1;
-      continue;
+    observe?.(aside);
+    for (const [name, refs] of roots) {
+      const verified = await verifyRootTimes(vault, refs);
+      if (!verified) continue retry;
+      unsealed[name]! += refs.length - verified.length;
+      for (const root of verified) {
+        seen[name]!.push(root);
+        named.set(root, nameOf(credentials, root));
+      }
     }
-    seen[name]!.push(row);
-    named.set(row, nameOf(table, row));
+    return { seen: seen as Seen<P>, unsealed: unsealed as Unsealed<P>, named, versions, tokens, readAt: found[0] && Number(found[0].read_at), beside: aside };
   }
-  return { seen: seen as Seen<P>, unsealed: unsealed as Unsealed<P>, named, versions, tokens, readAt: found[0] && Number(found[0].read_at), beside: aside };
+  throw new Busy('enrollment roots kept changing while their MACs were verified');
+}
+
+/** Read full preimages only long enough to check their original MAC. If a root moved since
+ * the snapshot, retry the read. An intact but unsealed row is counted as tampering as usual.
+ * Each batch carries at most 2 MiB of scopes/places (or a single larger row) plus its small fields. */
+async function verifyRootTimes(vault: Pick<Running, 'db' | 'keys'>, refs: readonly { id: string; mac: string; bytes: number }[]): Promise<RootTime[] | undefined> {
+  const verified: RootTime[] = [];
+  let i = 0;
+  while (i < refs.length) {
+    const expected = new Map<string, string>();
+    let bytes = 0;
+    do {
+      const ref = refs[i++]!;
+      expected.set(ref.id, ref.mac);
+      bytes += ref.bytes;
+    } while (i < refs.length && expected.size < 64 && bytes + refs[i]!.bytes <= 2 * 1024 * 1024);
+    const batch = await bounded<{ row: Wire }>(vault.db, sql`SELECT to_jsonb(credentials) AS row FROM credentials WHERE id = ANY(${sql.param([...expected.keys()])}::uuid[])`);
+    if (batch.length !== expected.size) return undefined;
+    for (const { row } of batch) {
+      const root = fromWire(credentials, row);
+      const { id, mac, createdAt, expiresAt, revokedAt } = root;
+      if (mac.toString('hex') !== expected.get(id)) return undefined;
+      if (sealedBy(vault.keys, credentials, root)) verified.push({ id, mac, createdAt, expiresAt, revokedAt });
+    }
+  }
+  return verified;
 }
 
 /** What a row is read again by: its MAC, or for a version or an approval, which have none, a hash of all of it. */
@@ -450,14 +509,16 @@ const besideToken = sql`md5(aside.row::text)`;
 async function decided<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>) {
   const parts = Object.entries(operation.read);
   const started = performance.now();
-  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside);
+  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside, operation.observe);
   const checked = (operation.check === undefined ? undefined : await operation.check(seen, unsealed)) as C;
   // After the read, and the check: the entry's date is the decision's, and the write is sent next.
   const enrolled = hasEnrollment(seen.credential, seen.ancestor);
-  const databaseClock = readAt !== undefined && (enrolled || operation.databaseClock?.(seen) === true);
+  const databaseTarget = operation.databaseClock?.(seen) === true;
+  const databaseClock = readAt !== undefined && (enrolled || databaseTarget);
   // Enrollment rows use the database clock. A person or a CI credential managing those rows
   // still stands on its issuer's clock, including its passkey confirmation and grants.
-  const callerAt = enrolled ? Math.floor(readAt!) : vault.now();
+  const vaultAt = vault.now();
+  const callerAt = enrolled ? Math.floor(readAt!) : vaultAt;
   const at = databaseClock ? Math.floor(readAt!) : callerAt;
   // An enrolled mutation can reach the database after sealing values. Decide using only
   // grants that stand for the full write window, and retry if any of those expires.
@@ -472,7 +533,7 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     });
     authorized = { ...seen, grant: standing };
   }
-  const plan = operation.decide(authorized, at, unsealed, checked, beside, callerAt);
+  const plan = operation.decide(authorized, at, unsealed, checked, beside, { caller: callerAt, target: databaseTarget ? at : vaultAt });
   // Told before anything is sealed: a proof is spent by its hash's own bytes.
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
   const refuse = (refusal: Refusal) => {

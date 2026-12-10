@@ -762,6 +762,8 @@ export const MAX_TOKEN_MINUTES = 1440;
 export const MAX_READ_PLACES = 64;
 export const MAX_READ_KEYS = 256;
 export const MAX_SOURCES = 16;
+/** Capacity and the contention window are both bounded by the largest deployment. */
+export const MAX_REPLICAS = 64;
 
 type PolicyField = keyof BindingPolicy;
 
@@ -894,7 +896,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   number('sessionHours', 1, 168);
   number('sessionDays', 1, 90);
   number('overlapMinutes', 1, 60);
-  number('replicas', 1, 64);
+  number('replicas', 1, MAX_REPLICAS);
   number('tokenMinutes', 1, MAX_TOKEN_MINUTES);
   if (profile === 'enrollment' && policy.replicas === undefined) {
     throw new BindingInvalid('an enrollment binding says how many replicas run, its replicas: a code admits twice that many sessions');

@@ -67,8 +67,9 @@ const FRESH = {
 /** Apply freshness to an authorized decision, using the same rows the write rechecks. */
 export function withFreshness<A>(input: Change, operation: Operation<Parts, A, unknown>, policy: PasskeyPolicy): Operation<Parts, A, unknown> {
   if (FRESH[input.op] === false && operation.read.credential?.table !== credentials) return operation;
-  return { ...operation, decide(seen, at, unsealed, checked, beside, callerAt = at) {
-    const plan = operation.decide(seen, at, unsealed, checked, beside, callerAt);
+  return { ...operation, decide(seen, at, unsealed, checked, beside, clocks) {
+    const callerAt = clocks?.caller ?? at;
+    const plan = operation.decide(seen, at, unsealed, checked, beside, clocks);
     if ('refused' in plan) return plan;
     const session = seen.credential?.[0] as Row<typeof credentials> | undefined;
     const member = seen.principal?.[0] as Row<typeof principals> | undefined;

@@ -10,7 +10,7 @@ import { bindings, credentials, enrollmentCodes, environments, policy, principal
 import { sql, type SQL } from 'drizzle-orm';
 
 import { callerFrom, callerParts, ID, live as standing, refusedTo } from '../caller.ts';
-import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
 import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import type { Operations } from './index.ts';
@@ -230,7 +230,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
     ${hash === null ? sql`` : sql`AND b.id = (SELECT e.binding_id FROM enrollment_codes e WHERE e.code_hash = ${hash})`} AND b.profile = ANY(${sql.param(profiles)}::text[]) AND b.generation = (SELECT p.generation FROM principals p WHERE p.id = ${service}) ORDER BY b.created_at, b.id LIMIT ${MAX_BINDINGS + 1})`;
   const read = {
     code: part(enrollmentCodes, hash === null ? sql`false` : sql`${enrollmentCodes.codeHash} = ${hash}`),
-    roots: part(credentials, hash === null ? sql`false` : sql`${credentials.enrollmentId} = ${code} AND kind = 'workload' AND ancestors IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()`),
+    roots: rootTimes(hash === null ? sql`false` : sql`${credentials.enrollmentId} = ${code} AND kind = 'workload' AND ancestors IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()`),
     service: part(principals, sql`${principals.id} = ${service}`),
     bindings: part(bindings, sql`${bindings.id} IN ${candidates}`),
     // The instance's one row: nothing is made of a database the vault has not adopted, and it says whether every workload is frozen.

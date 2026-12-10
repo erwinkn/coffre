@@ -283,9 +283,10 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
     databaseClock: (seen: Seen<typeof read>) => hasEnrollment(seen.target, seen.targetLineage),
     // Who stands and is refused is logged, with the credential they named if it is there.
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt, target } = { caller: at, target: at }) {
       let caller: Asking | Refusal;
       let row: Row<typeof credentials> | undefined;
+      const targetAt = id === null ? callerAt : target;
       if (id === null) {
         // Signing out: any credential that stands ends itself, a workload's session that is stopped or narrowed too. Only a handle may not: it is the proxy's.
         caller = callerFrom(seen, shown, vault, callerAt) ?? { refused: 'unauthenticated' };
@@ -294,7 +295,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
       } else {
         caller = asking(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
-        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > at);
+        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > targetAt);
         const own = row?.principal === caller.principal;
         // One answer for a credential that is not there, is ended already, or is not the caller's to end.
         // Who reaches each route, as 0.14.7: a handle's, any credential of its person; the others, any but a personal token, and the sessions route no workload's session either.
@@ -311,7 +312,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
       const own = ended.principal === caller.principal;
       return {
         ...(ended.enrollmentId !== null && ended.ancestors === null && { receipt: { root: ended.id, event: 'ended' as const } }),
-        writes: [amended(credentials, ended, { revokedAt: new Date(at), revokedBy: caller.principal })],
+        writes: [amended(credentials, ended, { revokedAt: new Date(targetAt), revokedBy: caller.principal })],
         entry: {
           ...by(caller, shown),
           // A session's or a run's coming and going ages out with the uses: signing out, or ending a session or a handle of one's own. A token ended, or someone else's credential, is kept.

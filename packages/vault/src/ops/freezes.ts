@@ -74,7 +74,7 @@ function freezing(frozen: boolean) {
       read,
       databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || hasEnrollment(seen.sessionRow, seen.targetLineage),
       denied: refusedTo(action, shown, vault, { objects }),
-      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, callerAt = at) {
+      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
         const caller = managing(seen, shown, vault, callerAt);
         if ('refused' in caller) return caller;
         const now = new Date(at);
