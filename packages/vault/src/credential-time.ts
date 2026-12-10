@@ -3,6 +3,9 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import type { Row } from './rows.ts';
 
+/** A UUID as the vault writes one, for a statement to tell before it casts: a row is read before its MAC is checked. */
+export const ID = sql.raw('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}');
+
 /**
  * When a credential stops standing for age, the instant a use starts refusing it: the earliest of its own end, a
  * workload session's hard end (`notAfter`), and those of the rows it stands under, read with it, the sessions it was

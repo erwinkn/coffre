@@ -335,12 +335,13 @@ const live = (label: string, more: Partial<Fresh<typeof credentials>> = {}) => w
 
 test('the rows that lapsed go a day past their expiry, by a change the mirror follows, and the next minute finds nothing; a code once no credential names it', async () => {
   const binding = world.binding(ci);
-  const [stale, lately, codeNamed, codeLive, codeFree] = [since(-2 * DAY), since(-2 * HOUR), since(-2 * DAY), since(30 * DAY), since(-2 * DAY)];
-  const [named, lasting, free] = [code(binding, codeNamed), code(binding, codeLive), code(binding, codeFree)];
+  const [stale, lately] = [since(-2 * DAY), since(-2 * HOUR)];
+  const databaseAgo = (ms: number) => new Date(Date.now() - ms);
+  const [named, lasting, free] = [code(binding, databaseAgo(2 * DAY)), code(binding, databaseAgo(-30 * DAY)), code(binding, databaseAgo(2 * DAY))];
   const old = world.credential('old', ada, { expiresAt: stale });
   const recent = world.credential('recent', ada, { expiresAt: lately });
   const kept = live('kept');
-  const workload = world.session('w', binding, { enrollmentId: named.id, expiresAt: lately });
+  const workload = world.session('w', binding, { enrollmentId: named.id, expiresAt: databaseAgo(2 * HOUR) });
   const mcp = live('mcp', { kind: 'mcp', client: '{}' });
   const [oldLogin, recentLogin] = [login(stale), login(lately)];
   await world.write(vault, ...world.rows('principals', world.principal(ada), world.principal(ci)), ...world.rows('bindings', binding),
@@ -360,7 +361,8 @@ test('the rows that lapsed go a day past their expiry, by a change the mirror fo
   assert.deepEqual(JSON.parse(entry.body).objects, [`credential:${old.id}`, `device_login:${oldLogin.id}`, `enrollment_code:${free.id}`]);
   assert.deepEqual(await minute(), [], 'the mirror followed');
 
-  // A day on for both clocks: the sessions and the login go, then, once nothing names it, the code.
+  // Age the database-dated fixtures too, leaving an authentic expired root for cleanup.
+  await world.amend(vault, 'credentials', sql`id = ${workload.id}`, { expiresAt: databaseAgo(2 * DAY) });
   await vault.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = spent_at - interval '1 day'`);
   vault.tick(DAY);
   assert.deepEqual(await minute(), []);

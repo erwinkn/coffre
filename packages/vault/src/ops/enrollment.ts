@@ -120,10 +120,12 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
     const { caller, target, policy, until } = auth;
     const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
     const end = expiresAt === undefined ? limit : Date.parse(expiresAt);
-    if (end <= at || end > limit) return { refused: 'invalid' };
+    // Leave time for both the mint's bounded write and an exchange of the resulting code.
+    const mintBy = end - 2 * WRITE_MS;
+    if (mintBy <= at || end > limit) return { refused: 'invalid' };
     const scope = mintedScope(target, policy, caller, seen.beside);
     const row = { id, bindingId: target.id, codeHash: Buffer.from(codeHash, 'hex'), codeHint, scope: JSON.stringify(scope), createdAt: new Date(at), createdBy: caller.principal, createdWith: caller.credential.id, expiresAt: new Date(end), supersededAt: null };
-    return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), end),
+    return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), mintBy),
       entry: said(input.op, caller, shown, [...objects, `enrollment_code:${id}`], { member: input.member, binding: target.id, enrollment: id, codeHint, scope, expiresAt: row.expiresAt.toISOString() }),
       answer: { id, binding: target.id, codeHint, scope, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() } };
   } };

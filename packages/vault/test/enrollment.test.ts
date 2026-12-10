@@ -223,6 +223,12 @@ test('enrollment intersects project-wide permissions and per-key reads with the 
   answer(await vault.change(mint('owner-code')));
   answer(await vault.change(signin('owner-code', 'owner-root')));
   assert.deepEqual(await reads('owner-root'), { SHARED: 'shared', HIDDEN: 'hidden', GUARDED: 'guarded' });
+
+  // Of the CI list [SHARED, GUARDED] and the binding list [HIDDEN, SHARED], only SHARED survives.
+  await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { policy: JSON.stringify({ replicas: 1, mintedBy: deploy, reads: { [prod.id]: { keys: [hidden.id, shared.id] } } }) });
+  answer(await vault.change(mint('intersection', 'listed-ci', 'listed-ci')));
+  answer(await vault.change(signin('intersection', 'intersection-root')));
+  assert.deepEqual(await reads('intersection-root'), { SHARED: 'shared', HIDDEN: 'use_only', GUARDED: 'use_only' });
 });
 
 test('a slow Worker refuses ordinary uses and changes after a cached root expires and its slot is reassigned', async () => {
@@ -434,4 +440,34 @@ test('a denied enrolled write reaches the signed audit log despite Worker and si
   await signer.run(true);
   assert.deepEqual(await signer.take(), []);
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT body::jsonb->'detail'->>'refused' AS reason FROM log WHERE body::jsonb->>'credential' = ${root.credential} AND body::jsonb->>'action' = 'secret.write'`), [{ reason: 'no_access' }]);
+});
+
+test('full upkeep on a signer two days ahead preserves enrollment capacity, churn history and unused codes', async () => {
+  const code = answer(await vault.change(mint('code')));
+  const unused = answer(await vault.change({ ...mint('unused'), expiresAt: new Date(Date.now() + 6 * 3600_000).toISOString() }));
+  const root = answer(await vault.change(signin('code', 'live')));
+  for (const label of ['r1', 'r2', 'r3']) {
+    answer(await vault.change(signin('code', label)));
+    answer(await vault.change({ ...shown(label, key), op: 'credential.end', credential: null, of: null }));
+  }
+  const child = session('child-of-live', bindingRow, { ancestors: JSON.stringify([root.credential]), expiresAt: new Date(root.expiresAt), notAfter: new Date(root.notAfter) });
+  await write(world, ...rows('credentials', child));
+  const signer = await Signer.open({ db: world.db, keys: world.keys, now: () => Date.now() + 2 * 86400_000, store: memoryStore(), keepUsesDays: 90 });
+  while (await signer.run(true));
+  assert.deepEqual(await signer.take(), []);
+  assert.equal((await world.owner.select({ id: credentials.id }).from(credentials).where(sql`id = ${child.id}`)).length, 1);
+  assert.equal(answer(await vault.change(renew('live'))).enrollmentId, code.id);
+  assert.equal(answer(await vault.change(signin('unused', 'from-unused'))).enrollmentId, unused.id);
+  answer(await vault.change(signin('code', 'fifth')));
+  assert.deepEqual(await vault.change(signin('code', 'sixth')), { refused: 'full' });
+  assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: true });
+});
+
+test('mint reserves a write window for the first exchange as well as its own write', async () => {
+  assert.deepEqual(await vault.change({ ...mint('short'), expiresAt: new Date(Date.now() + WRITE_MS - 1).toISOString() }), { refused: 'invalid' });
+  const end = Date.now() + 60_000;
+  const ask = { ...mint('usable'), expiresAt: new Date(end).toISOString() };
+  const prepared = await prepare(world, OPERATIONS['enrollment.mint'](ask, world));
+  assert.ok('statement' in prepared);
+  assert.ok(new PgDialect().sqlToQuery(prepared.statement).params.includes(end - 2 * WRITE_MS));
 });

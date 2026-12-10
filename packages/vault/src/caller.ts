@@ -6,11 +6,13 @@ import { parseScopes, type McpScope } from '@coffre/core/mcp';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
+import { endOf, databaseNow, hasEnrollment, ID, type DatabaseTime } from './credential-time.ts';
 import { keep, part, readParts, type Denied, type Refusal, type Running, type Seen } from './change.ts';
 import { checked, type Key, type Row, type Wire } from './rows.ts';
 import { headText } from './signer.ts';
 import type { Memory } from './use.ts';
+
+export { ID };
 
 /**
  * Who is asking: from a credential's rows,
@@ -352,9 +354,6 @@ export function boundCallerOf(rows: Pick<CallerRows, 'principal' | 'grants' | 'r
     },
   };
 }
-
-/** A UUID as the vault writes one, for a statement to tell before it casts: a row is read before its MAC is checked. */
-export const ID = sql.raw('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}');
 
 /** A place that is there: not archived, and not the tombstone a deletion leaves. */
 export const live = (row: { slug: string; archivedAt: Date | null }) => row.archivedAt === null && !row.slug.includes('~');
