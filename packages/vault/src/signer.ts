@@ -635,10 +635,10 @@ export class Signer {
    * what it finds is kept with nothing between to fail. Its answer: whether
    * an entry of its own waits.
    */
-  async #upkeep(at: number): Promise<boolean> {
+  async #upkeep(at: number, databaseAt: number): Promise<boolean> {
     const ask = <Row>(statement: SQL) => this.#ask<Row>(statement);
     const from = this.#agingFrom;
-    const { to, tiles } = await pruned(ask, this.#on, this.#trees, from);
+    const { to, tiles } = await pruned(ask, this.#on, this.#trees, from, databaseAt);
     if (to > from) {
       await this.#step((changes) => {
         this.#agingFrom = to;
@@ -696,7 +696,7 @@ export class Signer {
       // Done, or failed: a check that fails is tried again by the next minute's run, not by every run until then.
       if (failed !== null || (snapshot.drained && snapshot.rows !== null)) this.#owed = false;
       if (failed !== null) throw failed;
-      const waits = snapshot.drained && snapshot.rows !== null && (await this.#upkeep(snapshot.at));
+      const waits = snapshot.drained && snapshot.rows !== null && (await this.#upkeep(snapshot.at, snapshot.databaseAt));
       return this.#behind || this.#owed || waits;
     } finally {
       this.#running = false;

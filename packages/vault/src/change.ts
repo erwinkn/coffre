@@ -7,7 +7,7 @@ import { bindings, credentials, environments, grants, mcpApprovals, projects, se
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
-import { endOf, databaseNow, hasEnrollment } from './credential-time.ts';
+import { endOf, databaseNow, hasEnrollment, rootReceipt, type DatabaseTime } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -190,6 +190,7 @@ export type Refusal = { refused: string };
  * of a change that was made. Always among the entries that age out.
  */
 export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
+type Denial = Refusal & { said?: Denied | null; databaseTime?: DatabaseTime };
 
 /**
  * What a decision writes. `once` is a proof the change spends, by the
@@ -212,8 +213,8 @@ export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
  * is written, and one that does not open refuses the change, `unreadable`.
  */
 export type Plan<A> = {
-  /** Date a binding lift in the write itself. The short-lived receipt is keyed by the kept entry's leaf hash. */
-  stampLift?: boolean;
+  /** Date a transition after its rows are written, for the contention window. */
+  receipt?: 'lift' | { root: string; event: 'admitted' | 'ended' };
   skipWrite?: boolean;
   writes: readonly Write[];
   values?: readonly Value[];
@@ -482,10 +483,11 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     } catch (error) {
       console.error('coffre: a refused change was not logged', logged(error));
     }
-    return { refused: refusal.refused, said };
+    return { refused: refusal.refused, said, databaseTime: databaseClock ? { timestamp: readAt!, started } : undefined };
   };
   if ('refused' in plan) return refuse(plan);
-  if (enrolled && operation.read.credential?.table === credentials && seen.credential?.[0]) {
+  // Self-logout only relinquishes the credential that was authenticated. Its MAC still fences the write.
+  if (enrolled && plan.entry.action !== 'sign_out' && operation.read.credential?.table === credentials && seen.credential?.[0]) {
     const end = endOf(seen.credential[0] as Row<typeof credentials>, seen.ancestor?.map(row => row as Row<typeof credentials>));
     if (end <= at + WRITE_MS) return refuse({ refused: 'expired' });
     plan.until = Math.min(plan.until ?? Infinity, Math.min(end, grantEnd) - WRITE_MS);
@@ -535,7 +537,7 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
 }
 
 /** A change's read, its decision and its write, ready to send: its values sealed, and the versions it restores or vouches for opened. */
-export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | (Refusal & { said?: Denied | null })> {
+export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | Denial> {
   const found = await decided(vault, operation);
   if ('refused' in found) return found;
   const { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse } = found;
@@ -635,8 +637,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const write = (statement: SQL) => {
       const name = `w${statements.length}`;
       if (first) firsts.push(name);
-      if (plan.stampLift) stamped.push(name);
-      statements.push(sql`${sql.raw(name)} AS (${statement}${first || plan.stampLift ? sql` RETURNING 1` : sql``})`);
+      if (plan.receipt) stamped.push(name);
+      statements.push(sql`${sql.raw(name)} AS (${statement}${first || plan.receipt ? sql` RETURNING 1` : sql``})`);
     };
     if (inserts.length > 0) write(sql`INSERT INTO ${table} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${from(inserts)}`);
     if (updates.length > 0) write(sql`UPDATE ${table} SET (${list(set)}) = ROW(${list(set, 'j')}) FROM ${from(updates)} AND ${onKey}`);
@@ -654,13 +656,14 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const stored = shapeOf(secretVersions).columns.filter((column) => !column.generated);
     statements.push(sql`versions AS (INSERT INTO ${secretVersions} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${fromRows(secretVersions, versions)})`);
   }
-  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made}${plan.stampLift ? sql` RETURNING 1` : sql``})`);
-  if (plan.stampLift) {
+  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made}${plan.receipt ? sql` RETURNING 1` : sql``})`);
+  if (plan.receipt) {
     // All changed rows and the entry must have been written before this timestamp. In
     // particular, waiting for a row lock while lifting must not charge the overlap to the new epoch.
+    const hash = plan.receipt === 'lift' ? sql`decode(${entry.hash.toString('hex')}, 'hex')` : rootReceipt(sql`${plan.receipt.root}`, plan.receipt.event);
     const writes = sql.join(stamped.map(name => sql`(SELECT count(*) FROM ${sql.raw(name)}) > 0`), sql` AND `);
     statements.push(sql`receipt AS (INSERT INTO spent_id_tokens (hash, spent_at)
-      SELECT decode(${entry.hash.toString('hex')}, 'hex'), clock_timestamp() FROM entry WHERE ${writes})`);
+      SELECT ${hash}, clock_timestamp() FROM entry WHERE ${writes})`);
   }
   // `fresh`: whether the proof was this change's to spend. Null for a change that spends none.
   const fresh = once === undefined ? sql`NULL::boolean` : sql`EXISTS (SELECT 1 FROM spent)`;
@@ -720,13 +723,13 @@ export function keep<V extends { at: number }>(map: Map<string, V>, key: string,
  * change lock. It never costs the caller their answer: the refusal stands
  * whether or not it could be logged.
  */
-async function deny(vault: Running, said: Denied): Promise<void> {
+async function deny(vault: Running, said: Denied, databaseTime?: DatabaseTime): Promise<void> {
   const at = vault.now();
   const mark = `${said.actor} ${said.action}`;
   if ((vault.refused.get(mark)?.at ?? -Infinity) + REFUSED_MS > at) return;
   // Remembered before the write, not after: refusals side by side log one entry between them, and hold one connection.
   keep(vault.refused, mark, { at }, at - REFUSED_MS);
-  const entry = pending(vault.keys[0]!, { ...said, kept: false }, at, []);
+  const entry = pending(vault.keys[0]!, { ...said, kept: false }, databaseTime ? databaseNow(databaseTime) : at, [], databaseTime !== undefined);
   try {
     await bounded(vault.db, sql`INSERT INTO log_pending (kept, body, mac) VALUES (${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex'))`);
   } catch (error) {
@@ -770,7 +773,7 @@ export async function weigh<P extends Parts, A, C = undefined>(vault: Running, o
 }
 
 /** A refusal, once its entry is logged, if it has one. */
-async function refused(vault: Running, { refused, said }: Refusal & { said?: Denied | null }): Promise<Refusal> {
-  if (said != null) await deny(vault, said);
+async function refused(vault: Running, { refused, said, databaseTime }: Denial): Promise<Refusal> {
+  if (said != null) await deny(vault, said, databaseTime);
   return { refused };
 }

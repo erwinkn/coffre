@@ -109,17 +109,21 @@ async function read(ask: Ask, trees: Record<Tree, Edge>, blocks: readonly Block[
  * the entries that hash to it, so a body swapped since this read stays,
  * and is never parsed.
  */
-export async function pruned(ask: Ask, { keepUsesDays, now }: Signing, trees: Record<Tree, Edge>, from: number): Promise<{ to: number; tiles: string[] }> {
+export async function pruned(ask: Ask, { keepUsesDays, now }: Signing, trees: Record<Tree, Edge>, from: number, databaseAt: number): Promise<{ to: number; tiles: string[] }> {
   const tiles: string[] = [];
   if (keepUsesDays === null) return { to: from, tiles };
   const before = now() - keepUsesDays * DAY_MS;
+  const databaseBefore = databaseAt - keepUsesDays * DAY_MS;
   const end = Math.floor((trees.aging.size - 1) / WIDTH);
   let block = from / WIDTH;
   for (const count of [1, PRUNE_MOST - 1]) {
     const next = Array.from({ length: Math.max(0, Math.min(block + count, end) - block) }, (_, n) => ({ tree: 'aging' as const, block: block + n }));
     if (next.length === 0) break;
     for (const held of await read(ask, trees, next)) {
-      if (held.lost.length > 0 || held.bodies.some((body) => (JSON.parse(body) as Entry).at >= before)) return { to: block * WIDTH, tiles };
+      if (held.lost.length > 0 || held.bodies.some((body) => {
+        const entry = JSON.parse(body) as Entry;
+        return entry.at >= (entry.databaseClock ? databaseBefore : before);
+      })) return { to: block * WIDTH, tiles };
       tiles.push(createHash('sha256').update(held.tile!).digest('hex'));
       block += 1;
     }
@@ -194,7 +198,7 @@ export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now'>, ask: A
   });
   // Expected once committed, whatever fails after: a deletion the signer is not told of, a writer could undo unseen.
   await committed.finally(() => telling);
-  // Spent proofs use the issuing vault's clock. A binding lift's receipt uses the database's.
+  // Spent proofs use the issuing vault's clock. Contention receipts use the database's.
   // Keep both for the full retention period, even when the signer is ahead of the database.
   const spentBefore = sql`least(${new Date(at - SPENT_MS).toISOString()}::timestamptz, statement_timestamp() - ${SPENT_MS}::float8 * interval '1 millisecond')`;
   await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${spentBefore} LIMIT ${DELETE_MOST})),

@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { rootReceipt } from '../credential-time.ts';
 import { leafSql } from '../entry.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -92,8 +93,14 @@ function management(input: Manage, vault: Deciding) {
       // grant costs no authority if the minter still manages the service and issues the same scope.
       const later = at + WRITE_MS;
       const standing = asking(seen, shown, vault, later);
-      if (!('refused' in standing) && (!needsManagementGrants || managesSealed(standing, seen, member, at))
-        && (input.op !== 'enrollment.mint' || JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, standing, seen.beside)))) until = deadline(later);
+      if (!('refused' in standing)) {
+        // A service may lose its final grant in this interval. At that point its admitting
+        // user manages it. The caller must manage both the original and the remaining grants.
+        const stillManages = !needsManagementGrants || (managesSealed(standing, seen, member, at) && managesSealed(standing, seen, member, later));
+        const sameScope = input.op !== 'enrollment.mint'
+          || JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, standing, seen.beside));
+        if (stillManages && sameScope) until = deadline(later);
+      }
     }
     if (until <= at + WRITE_MS) return { refused: 'expired' };
     return { caller, target, policy, until: until - WRITE_MS };
@@ -131,12 +138,12 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
     const code = seen.codes.find(row => row.id === input.enrollment);
     if (!code) return { refused: 'unknown_code' };
     if (code.supersededAt !== null) return { refused: 'superseded' };
-    if (code.expiresAt.getTime() <= at) return { refused: 'expired' };
+    if (code.expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
     const others = seen.codes.filter(row => row.id !== code.id);
     const superseded = others.map(row => row.id).sort();
     const now = new Date(at);
     const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
-    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), code.expiresAt.getTime()),
+    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), code.expiresAt.getTime() - WRITE_MS),
       entry: said(input.op, auth.caller, shown, [...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
   } };
 }
@@ -148,18 +155,24 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   const bindingId = sql`(SELECT binding_id FROM enrollment_codes WHERE id = ${enrollment})`;
   const marker = sql`('binding-transition:' || ${bindingId}::text)`;
   const cutoff = sql`statement_timestamp() - interval '1 hour'`;
+  const roots = sql`${credentials.enrollmentId} = ${enrollment} AND kind = 'workload' AND ancestors IS NULL AND expires_at > ${cutoff}`;
   const read = {
     code: part(enrollmentCodes, sql`${enrollmentCodes.id} = ${enrollment}`),
     binding: part(bindings, sql`${bindings.id} = ${bindingId}`),
-    roots: part(credentials, sql`${credentials.enrollmentId} = ${enrollment} AND kind = 'workload' AND ancestors IS NULL
-      AND (created_at >= ${cutoff} OR (expires_at > ${cutoff} AND (revoked_at IS NULL OR revoked_at > ${cutoff})))`),
+    roots: part(credentials, roots),
   };
   // The history here is for contention detection. Like other log indexes, a database writer can hide an entry until the signer finds the edit.
   // The pending log follows the signed log. Compare entry ids so a signer moving the fence between the two leaves it intact.
   // The signer indexes only real transitions under this object. Ordinary renewals and no-op lifts never enter this history.
-  // Only lifts need a time. The write dates its receipt after the binding update under the lock.
+  // Among binding transitions, only a lift needs a timestamp. Roots carry receipts for admission and departure.
   // Upkeep retains it beyond the one-hour root window; an older lift only needs its permanent entry id.
-  const beside = { fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', floor(extract(epoch FROM receipt.spent_at) * 1000)) AS row FROM (
+  const beside = {
+    times: sql`SELECT jsonb_build_object('id', ${credentials.id}, 'start', floor(extract(epoch FROM admission.spent_at) * 1000),
+      'end', floor(extract(epoch FROM departure.spent_at) * 1000)) AS row FROM credentials
+      LEFT JOIN spent_id_tokens admission ON admission.hash = ${rootReceipt(sql`${credentials.id}`, 'admitted')}
+      LEFT JOIN spent_id_tokens departure ON departure.hash = ${rootReceipt(sql`${credentials.id}`, 'ended')}
+      WHERE ${roots}`,
+    fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', floor(extract(epoch FROM receipt.spent_at) * 1000)) AS row FROM (
     (SELECT body, 1 AS pending FROM log_pending WHERE kept AND (body::jsonb->'objects') ? ${marker} ORDER BY id DESC LIMIT 1)
     UNION ALL (SELECT body, 0 AS pending FROM log_index i JOIN log l USING (seq) WHERE i.object = ${marker} ORDER BY seq DESC LIMIT 1)
   ) latest LEFT JOIN spent_id_tokens receipt ON receipt.hash = ${sql.raw(leafSql('latest.body'))} ORDER BY pending DESC LIMIT 1` };
@@ -175,7 +188,14 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     const fence = beside?.fence?.[0];
     const id = fence ? String(fence.id) : null;
     if (first === undefined) first = id;
-    const contended = first === id && binding.frozenAt === null && enrollmentContended(seen.roots, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
+    const times = new Map(beside?.times?.map(row => [row.id, row]));
+    const intervals = seen.roots.map(root => {
+      const time = times.get(root.id);
+      // A receipt that aged out predates the entire window. The sealed row still supplies its expiry.
+      return { createdAt: time?.start == null ? root.createdAt : new Date(Number(time.start)), expiresAt: root.expiresAt,
+        revokedAt: time?.end == null ? root.revokedAt : new Date(Number(time.end)) };
+    });
+    const contended = first === id && binding.frozenAt === null && enrollmentContended(intervals, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
     const freeze = contended && policy.onContention !== 'alert';
     const target = `binding:${binding.id}`;
     return { writes: freeze ? [amended(bindings, binding, { frozenAt: new Date(at) })] : [], skipWrite: !freeze,

@@ -10,7 +10,8 @@ import { credentials, enrollmentCodes, grants } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
-import { change, prepare, written, WRITE_MS } from '../src/change.ts';
+import { change, prepare, readParts, written, WRITE_MS } from '../src/change.ts';
+import { rootReceipt } from '../src/credential-time.ts';
 import { openLocalVault } from '../src/local.ts';
 import { OPERATIONS } from '../src/ops/index.ts';
 import { Signer } from '../src/signer.ts';
@@ -140,7 +141,8 @@ test('a stale contention check cannot freeze again after the Owner lifts, even w
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'a')));
   answer(await vault.change(signin('code', 'b')));
-  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
+  await world.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = statement_timestamp() - interval '61 seconds'
+    WHERE hash IN (SELECT ${rootReceipt(sql`id`, 'admitted')} FROM credentials WHERE enrollment_id = ${code.id})`);
   const stale = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
   const prepared = await prepare(world, stale);
   assert.ok(!('refused' in prepared));
@@ -270,7 +272,8 @@ test('the signer keeps a slow Worker’s lift across drains on a fast signer', a
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'first')));
   answer(await vault.change(signin('code', 'second')));
-  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
+  await world.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = statement_timestamp() - interval '61 seconds'
+    WHERE hash IN (SELECT ${rootReceipt(sql`id`, 'admitted')} FROM credentials WHERE enrollment_id = ${code.id})`);
   assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: true });
   await sign();
   answer(await slow.change({ ...shown('owner'), op: 'workload.unfreeze', target: 'binding:' + bindingRow.id }));
@@ -376,4 +379,59 @@ test('an expiring CI grant leaves the scope conferred by its durable grant intac
   await write(world, ...rows('grants', grant(deploy, 'viewer', { project: market }, { expiresAt: new Date(Date.now() + 4000) })));
   const code = answer(await vault.change(mint('ci-code', 'ci')));
   assert.equal(code.scope[0]?.permissions?.normal.includes('secret.read'), true);
+});
+
+test('losing the target’s last grant within the write window ends a developer’s management', async () => {
+  const code = answer(await vault.change(mint('code', 'dev')));
+  await amend(world, 'grants', sql`principal = ${app}`, { expiresAt: new Date(Date.now() + 4000) });
+  assert.deepEqual(await vault.change(mint('late', 'dev')), { refused: 'expired' });
+  assert.deepEqual(await vault.change(promote(code.id, 'dev')), { refused: 'expired' });
+});
+
+test('promotion preserves the alternatives when the selected code cannot outlast the write window', async () => {
+  const old = answer(await vault.change(mint('old')));
+  const current = answer(await vault.change(mint('current')));
+  await amend(world, 'enrollmentCodes', sql`id = ${current.id}`, { expiresAt: new Date(Date.now() + 4000) });
+  assert.deepEqual(await vault.change(promote(current.id)), { refused: 'expired' });
+  assert.equal(answer(await vault.change(signin('old', 'old-root'))).enrollmentId, old.id);
+});
+
+test('a queued admission counts overlap only from the instant its root is admitted', async () => {
+  const code = answer(await vault.change(mint('code')));
+  answer(await vault.change(signin('code', 'first')));
+  const prepared = await prepare(world, OPERATIONS['workload.signin'](signin('code', 'next'), world));
+  assert.ok('statement' in prepared);
+  await wait(1600);
+  assert.equal(await written(world, prepared), 'made');
+  const op = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
+  const read = await readParts(world, op.read, op.beside);
+  const admitted = Number(read.beside.times?.find(row => row.id === prepared.answer.credential)?.start);
+  assert.ok(Number.isFinite(admitted));
+  for (const [elapsed, contended] of [[59_000, false], [61_000, true]] as const) {
+    const plan = op.decide(read.seen, admitted + elapsed, read.unsealed, undefined, read.beside);
+    assert.ok('answer' in plan);
+    assert.deepEqual(plan.answer, { contended, frozen: contended });
+  }
+});
+
+test('a live root can release its slot in the renewal margin', async () => {
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'one')));
+  answer(await vault.change(signin('code', 'two')));
+  await amend(world, 'credentials', sql`id = ${root.credential}`, { expiresAt: new Date(Date.now() + 4000) });
+  assert.deepEqual(await vault.change(renew('one')), { refused: 'expired' });
+  answer(await vault.change({ ...shown('one', key), op: 'credential.end', credential: null, of: null }));
+  answer(await vault.change(signin('code', 'replacement')));
+});
+
+test('a denied enrolled write reaches the signed audit log despite Worker and signer skew', async () => {
+  answer(await vault.change(mint('code')));
+  const root = answer(await vault.change(signin('code', 'root')));
+  const signer = await Signer.open({ db: world.db, keys: world.keys, now: () => Date.now() + 120_000, store: memoryStore(), keepUsesDays: 90 });
+  await signer.run(true);
+  const slow = openLocalVault(world.db, world, { wake: world.wake, now: () => Date.now() - 120_000 });
+  assert.deepEqual(await slow.change({ ...shown('root', key), op: 'secret.write', project: 'market', environment: 'prod', keys: [{ key: 'CHECK', value: 'value' }] }), { refused: 'no_access' });
+  await signer.run(true);
+  assert.deepEqual(await signer.take(), []);
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT body::jsonb->'detail'->>'refused' AS reason FROM log WHERE body::jsonb->>'credential' = ${root.credential} AND body::jsonb->>'action' = 'secret.write'`), [{ reason: 'no_access' }]);
 });

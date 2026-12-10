@@ -83,7 +83,7 @@ function freezing(frozen: boolean) {
             return { writes: [], entry: said(action, caller, shown, objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
           }
           const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
-          return { stampLift: enrollment && !frozen, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
+          return { receipt: enrollment && !frozen ? 'lift' as const : undefined, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
             [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], detail), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 
