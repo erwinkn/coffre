@@ -351,6 +351,14 @@ export function createClient(options: ClientOptions) {
       repositories: () => call('GET /workloads/repositories', {}),
     },
 
+    enrollments: {
+      list: (member: string, id: string) => call('GET /members/:member/bindings/:id/enrollments', { member, id }),
+      mint: (member: string, id: string, input: RouteInput<'POST /members/:member/bindings/:id/enrollments'> = {}) =>
+        call('POST /members/:member/bindings/:id/enrollments', { member, id }, input),
+      promote: (member: string, id: string, enrollment: string) =>
+        call('POST /members/:member/bindings/:id/enrollments/:enrollment/promote', { member, id, enrollment }, {}),
+    },
+
     /**
      * Freezes: every use under a target refused from its next request, its
      * sessions kept, until lifted. A target is `instance`, `service:<name>`,

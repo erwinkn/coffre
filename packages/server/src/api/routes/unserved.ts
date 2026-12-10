@@ -17,9 +17,5 @@ const unserved = <const Key extends string>(key: Key, what: string) =>
   });
 
 export const unservedRoutes = {
-  // A workload's session approved, and a binding's enrollments.
   ...unserved('POST /members/:member/tokens/:id/approve', 'approving a token'),
-  ...unserved('GET /members/:member/bindings/:id/enrollments', "a binding's enrollments"),
-  ...unserved('POST /members/:member/bindings/:id/enrollments', 'enrolling a workload'),
-  ...unserved('POST /members/:member/bindings/:id/enrollments/:enrollment/promote', 'promoting an enrollment'),
 };

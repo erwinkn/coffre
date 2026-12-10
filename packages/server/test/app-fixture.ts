@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 // The app on the 0.16 contract, in process, for the server's tests: the
 // real vault over the suite's database, through JSON as over any transport,
 // and the app's own login for what its pages list. `calls`, `statements`
@@ -69,7 +71,7 @@ export type TestApp = {
 /** A test's transport unless it brings its own: it asks no issuer anything. */
 const FETCHES_NOTHING: WorkloadTransport = { json: (url) => Promise.reject(new FetchRefused(url, "this test fetches nothing")) };
 
-export async function openApp({ database, auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })] }), transport, workloads, passkeys, gates = null, plugins }: { database?: string; auth?: Auth; passkeys?: 'off' | 'required' | 'optional'; transport?: WorkloadTransport; workloads?: { noReads?: boolean; useOnly?: boolean }; gates?: Gates | null; plugins?: readonly CoffrePlugin[] } = {}): Promise<TestApp> {
+export async function openApp({ database, publicUrl = PUBLIC_URL, auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })] }), transport, workloads, passkeys, gates = null, plugins }: { database?: string; publicUrl?: string; auth?: Auth; passkeys?: 'off' | 'required' | 'optional'; transport?: WorkloadTransport; workloads?: { noReads?: boolean; useOnly?: boolean }; gates?: Gates | null; plugins?: readonly CoffrePlugin[] } = {}): Promise<TestApp> {
   const { world, vault } = await openConfiguredVault({ passkeys, kek: { id: 'app-test', key: Buffer.alloc(32, 9).toString('base64') }, owners: ['root@acme.example'], workloads: workloads ?? null });
   const url = new URL(APP_URL);
   if (database !== undefined) url.pathname = `/${database}`;
@@ -117,7 +119,7 @@ export async function openApp({ database, auth = signin({ providers: [github({ c
     },
   });
   const config = resolveConfig({
-    publicUrl: PUBLIC_URL,
+    publicUrl,
     vault: recorded,
     auth,
     auditChainKey: Buffer.alloc(32, 3).toString('base64'),
@@ -140,16 +142,32 @@ export async function openApp({ database, auth = signin({ providers: [github({ c
     tracked,
     sent,
     request(path, init) {
-      const request = new Request(/^https?:\/\//.test(path) ? path : `${PUBLIC_URL}${path}`, init);
+      const request = new Request(/^https?:\/\//.test(path) ? path : `${publicUrl}${path}`, init);
       // As Start answers it: the middleware, then the route it hands the context on to.
       return scope.respond(request, (page) => page.coffre.route(request));
     },
     socket(path, init) {
-      return admitSocket(new Request(`${PUBLIC_URL}${path}`, init), runtime, '192.0.2.7', { track: (work) => tracked.push(work) });
+      return admitSocket(new Request(`${publicUrl}${path}`, init), runtime, '192.0.2.7', { track: (work) => tracked.push(work) });
     },
     render(init, page) {
-      return scope.respond(new Request(`${PUBLIC_URL}/projects`, init), async (context) => Response.json(await page(context)));
+      return scope.respond(new Request(`${publicUrl}/projects`, init), async (context) => Response.json(await page(context)));
     },
     close: async () => void (await Promise.all([app.close(), world.close()])),
   };
+}
+
+/** The app on a port of its own, as a deployment serves it: each request handed to coffre as it came. */
+export async function listening(app: Pick<TestApp, 'request'>): Promise<{ origin: string; close: () => Promise<void> }> {
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
+    const answered = await app.request(req.url!, { method: req.method!, headers, ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }) });
+    res.writeHead(answered.status, Object.fromEntries(answered.headers)).end(Buffer.from(await answered.arrayBuffer()));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address() as { port: number };
+  return { origin: `http://127.0.0.1:${port}`, close: () => new Promise((resolve) => (server.close(() => resolve()), server.closeAllConnections())) };
 }

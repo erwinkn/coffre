@@ -1661,15 +1661,51 @@ export type Api = {
   };
   "GET /members/:member/bindings/:id/enrollments": {
     input: undefined;
-    output: never;
+    output: {
+      enrollments: {
+        createdAt: string;
+        expiresAt: string;
+        supersededAt: string | null;
+        id: string;
+        hint: string;
+        createdBy: string;
+        activeSessions: number;
+      }[];
+    };
   };
   "POST /members/:member/bindings/:id/enrollments": {
-    input: undefined;
-    output: never;
+    input: {
+      expiresInSeconds?: number;
+      expiresAt?: string;
+    };
+    output: {
+      id: string;
+      code: string;
+      hint: string;
+      scope: {
+        projectId: string | null;
+        environmentId: string | null;
+        role: string;
+        permissions?: {
+          normal: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+        };
+        sensitive?: boolean;
+        reads?: "*" | string[];
+      }[];
+      createdAt: string;
+      expiresAt: string;
+    };
   };
   "POST /members/:member/bindings/:id/enrollments/:enrollment/promote": {
-    input: undefined;
-    output: never;
+    input: {
+      [key: string]: never;
+    };
+    output: {
+      promoted: string;
+      superseded: string[];
+      promotedAt: string;
+    };
   };
   "POST /members/:member/tokens/:id/approve": {
     input: undefined;

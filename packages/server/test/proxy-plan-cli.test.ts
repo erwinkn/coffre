@@ -10,7 +10,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -21,7 +20,7 @@ import { credential, emptyDatabase, environment, grant, instance, principal, pro
 import { sql } from 'drizzle-orm';
 
 import { basic, credentialProxy } from '../src/plugins/credential-proxy.ts';
-import { openApp, PUBLIC_URL } from './app-fixture.ts';
+import { listening, openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada@acme.example';
 const SID = 'AC0123456789';
@@ -32,22 +31,6 @@ const proxy = credentialProxy({ credentials: { twilio: { upstream: 'https://api.
 const app = await openApp({ plugins: [proxy] });
 const { world } = app;
 after(() => app.close());
-
-/** The app on a port of its own, as a deployment serves it: each request handed to coffre as it came. */
-async function listening(): Promise<{ origin: string; close: () => Promise<void> }> {
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
-    const answered = await app.request(req.url!, { method: req.method!, headers, ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }) });
-    res.writeHead(answered.status, Object.fromEntries(answered.headers)).end(Buffer.from(await answered.arrayBuffer()));
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const { port } = server.address() as { port: number };
-  return { origin: `http://127.0.0.1:${port}`, close: () => new Promise((resolve) => (server.close(() => resolve()), server.closeAllConnections())) };
-}
 
 test("a person's `coffre run` gets the plan's placeholders and values, and its handle ends with the command", async (t) => {
   await emptyDatabase(world.owner);
@@ -65,7 +48,7 @@ test("a person's `coffre run` gets the plan's placeholders and values, and its h
     ...rows('secrets', value(world, secret(dev, 'TWILIO_SID'), SID, { plain: true }), value(world, secret(dev, 'TWILIO_TOKEN'), TOKEN), value(world, secret(dev, 'WEBHOOK_SECRET'), WEBHOOK), value(world, secret(dev, 'U_PASS'), 'u-pass-0123456789', { sensitive: true })),
     ...rows('credentials', credential(pat, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })),
   );
-  const served = await listening();
+  const served = await listening(app);
   t.after(served.close);
   // Signed in with the personal token, as `coffre login <url> --token` leaves it.
   const home = mkdtempSync(join(tmpdir(), 'coffre-plan-'));
@@ -123,7 +106,7 @@ test("`coffre run` in an environment the deployment generates for makes the pers
     ...rows('secrets', { ...value(world, secret(local, 'SEAL_KEY'), 'shared-seal-key-0123456789', { sensitive: true }), recipe: 'bytes:32:hex' }, value(world, secret(local, 'TYPED'), 'typed-0123456789', { sensitive: true })),
     ...rows('credentials', credential(pat, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })),
   );
-  const served = await listening();
+  const served = await listening(app);
   t.after(served.close);
   const home = mkdtempSync(join(tmpdir(), 'coffre-plan-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

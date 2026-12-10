@@ -181,3 +181,23 @@ export async function issuerBindings(db: Queryable, member: string, issuer: stri
   `);
   return rows.map((row) => ({ id: row.id, profile: row.profile, jwksUri: row.jwks_uri, jwks: row.jwks, claims: row.claims, policy: row.policy, bearer: row.policy === null }));
 }
+
+/** An enrolled or narrowed workload cannot act as another service's designated minter. */
+export async function mayMintFromSession(db: Queryable, id: string): Promise<boolean> {
+  const eligible = await rowsOf(db, sql`SELECT 1 FROM credentials WHERE id = ${id} AND enrollment_id IS NULL AND ancestors IS NULL`);
+  return eligible.length === 1;
+}
+
+/** All outstanding codes and the most recently superseded ones. Only root sessions occupy replica slots. */
+export async function enrollmentList(db: Queryable, binding: string) {
+  const rows = await rowsOf<{ id: string; hint: string; createdAt: string; createdBy: string; expiresAt: string; supersededAt: string | null; activeSessions: number }>(db, sql`
+    SELECT e.id, e.code_hint AS hint, e.created_at AS "createdAt", e.created_by AS "createdBy",
+      e.expires_at AS "expiresAt", e.superseded_at AS "supersededAt",
+      (SELECT count(*)::int FROM credentials c WHERE c.enrollment_id = e.id AND c.kind = 'workload'
+        AND c.ancestors IS NULL AND c.revoked_at IS NULL AND c.expires_at > statement_timestamp()) AS "activeSessions"
+    FROM enrollment_codes e WHERE e.binding_id = ${binding}
+    ORDER BY e.superseded_at DESC NULLS FIRST, e.created_at DESC, e.id LIMIT 64
+  `);
+  return rows.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString(), expiresAt: new Date(row.expiresAt).toISOString(),
+    supersededAt: row.supersededAt === null ? null : new Date(row.supersededAt).toISOString() }));
+}

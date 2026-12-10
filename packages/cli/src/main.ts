@@ -25,6 +25,8 @@ import { generatedLines, generatedPatch, recipeFlag, regeneratedPatch } from './
 import { help, lookup, usage, type Command } from './commands.ts';
 import { clash, environmentPaths, keyNamed, keyPatterns, listOf } from './environments.ts';
 import { listen, type Tunnel } from './tunnels.ts';
+import { workload, type Workload } from '@coffre/client/workload';
+import { enroll } from './enroll.ts';
 import { freeze, unfreeze } from './freeze.ts';
 import * as manage from './manage.ts';
 import { serve } from './serve.ts';
@@ -1831,6 +1833,29 @@ function waysIn(
  * Removal takes every way in away at once. What it cannot take back is what
  * they saw, so the report after it is the list of values to rotate.
  */
+async function enrollCommand(args: string[]): Promise<void> {
+  let session: Workload | undefined;
+  try {
+    await enroll(async () => {
+      const to = target();
+      if (to.credential.kind !== 'workload') return client(to);
+      const proof = await proofOf(undefined, process.env);
+      try {
+        session = await workload({ url: to.origin, service: to.credential.service, proof, fetch: fetching(to.origin) });
+      } catch (error) {
+        // A service with only a bearer CI binding still uses the ordinary CLI exchange.
+        if (error instanceof CoffreError && error.status === 401 && error.reason === 'no_match') return client(to);
+        throw error;
+      }
+      return session.client;
+    }, args);
+  } finally {
+    await session?.close().catch(() => {
+      process.stderr.write('coffre: could not confirm logout of the CI workload session\n');
+    });
+  }
+}
+
 async function trust(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
@@ -2206,6 +2231,7 @@ const COMMANDS: Record<Command, (args: string[]) => unknown> = {
   'tokens issue': (args) => manage.tokensIssue(connect, args),
   'tokens revoke': (args) => manage.tokensRevoke(connect, args),
   trust,
+  enroll: enrollCommand,
   untrust: (args) => manage.untrust(connect, args),
   freeze: (args) => freeze(connect, args),
   unfreeze: (args) => unfreeze(connect, args),

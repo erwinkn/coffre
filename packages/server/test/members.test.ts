@@ -555,9 +555,9 @@ test("a service account made with its grants, and given more, each in one change
   assert.deepEqual(refused(await call('cy-token', 'PUT', '/members/token:pat', { access: { 'market/dev': 'viewer' } })), NO_ACCESS);
 });
 
-test('what is not served yet answers 501', async () => {
+test('the enrollment routes require workloads to be configured', async () => {
   for (const [method, path] of [['GET', `/members/${ci}/bindings/${crypto.randomUUID()}/enrollments`], ['POST', `/members/${ci}/bindings/${crypto.randomUUID()}/enrollments`]] as const) {
-    assert.deepEqual(refused(await call('cy-cli', method, path, method === 'GET' ? undefined : {})), [501, 'not_implemented', undefined], `${method} ${path}`);
+    assert.deepEqual(refused(await call('cy-cli', method, path, method === 'GET' ? undefined : {})), [404, 'not_found', undefined], `${method} ${path}`);
   }
 });
 

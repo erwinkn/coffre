@@ -10,6 +10,8 @@ import {
   OIDC_PROFILES,
   PROFILE_URNS,
   soleAudience,
+  tokenKind,
+  tokenHint,
   verifyProof,
   WorkloadTokenRefused,
   type BindingClaims,
@@ -23,7 +25,7 @@ import { isServiceMember, shownMember } from '@coffre/core/schemas';
 import type { RefusalCode, WorkloadProof } from '@coffre/core/vault';
 import { z } from 'zod';
 
-import { unknownKeyAlert } from './alerts.ts';
+import { deliverAlert, unknownKeyAlert } from './alerts.ts';
 import { ApiError, noteTampered, notFound, refusal, UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 import { presented } from './auth.ts';
 import { issuerBindings, type IssuerBinding } from './db/queries/bindings.ts';
@@ -232,6 +234,7 @@ const SIGNIN_SKEW_SECONDS = 60;
 /** What each of the vault's refusals tells a workload signing in: a CI run's words, and a freeze, as 0.14.7 told it. */
 const SESSION_WORDS: Record<string, string> = {
   ...WORDS,
+  superseded: 'another enrollment code was promoted',
   frozen: 'frozen: a manager stopped this service, its binding or every workload, and no session is made until they lift it',
 };
 
@@ -291,13 +294,16 @@ async function signedIn(request: Request, runtime: CoffreRuntime, workloads: Wor
     if (isServiceMember(service)) logRefusal(SIGNIN, reason, service, sourceIp, {});
     return refuse(reason, message, status);
   };
-  if (kind !== 'oidc' && kind !== 'aws') return said('malformed', 'a proof is oidc or aws, by its kind: { "proof": { "oidc": "<token>" } }');
+  if (kind !== 'oidc' && kind !== 'aws' && kind !== 'enrollment') return said('malformed', 'a proof is oidc, aws or enrollment, by its kind: { "proof": { "oidc": "<token>" } }');
   const unbound = (why = `no workload binding of ${shownMember(service)} takes this proof`) => said('no_match', why);
   if (!isServiceMember(service)) return unbound();
 
   let proof: WorkloadProof;
   let signer: { binding: IssuerBinding; issuer: string; decoded: DecodedToken } | null = null;
-  if (kind === 'oidc') {
+  if (kind === 'enrollment') {
+    if (typeof given !== 'string' || tokenKind(given) !== 'enrollment') return said('malformed', 'expected an enrollment code from coffre enroll');
+    proof = { kind: 'enrollment', codeHash: hashToken(given).toString('hex') };
+  } else if (kind === 'oidc') {
     if (typeof given !== 'string' || given.length > 8 * 1024) return said('malformed', "an oidc proof is the platform's ID token");
     let decoded: DecodedToken;
     try {
@@ -367,12 +373,35 @@ async function signedIn(request: Request, runtime: CoffreRuntime, workloads: Wor
     logRefusal(SIGNIN, reason, service, sourceIp, reason === 'unknown_signer' && signer !== null ? { issuer: signer.issuer, kid: shownKid(signer.decoded.header) } : {});
     if (reason === 'unknown_signer' && signer !== null) await unknownKeyAlert(workloads, runtime.gates, { service, binding: signer.binding, issuer: signer.issuer, kid: shownKid(signer.decoded.header) }, sourceIp, track);
     if (reason === 'no_match') return unbound();
+    if (reason === 'full') return refuse('full', 'all replica slots for this code are occupied', 429, '30');
+    if (reason === 'expired' && kind === 'enrollment') return refuse('expired', 'the enrollment code has expired');
     return vaultRefused(reason, SESSION_WORDS, 'POST /api/auth/workload', requestId);
   }
   const made = answer.answer;
+  if (made.enrollmentId !== undefined && typeof given === 'string') {
+    track(checkContention(runtime, workloads, service, made.binding, made.enrollmentId, requestId, sourceIp));
+    track(deliverAlert(workloads, {
+      kind: 'enrolled', service, binding: made.binding, session: made.credential, ip: sourceIp,
+      text: `${shownMember(service)} enrolled from ${sourceIp ?? 'an unknown address'} with code ${made.enrollmentId} (${tokenHint(given)}) on binding ${made.binding}`,
+    }));
+  }
   const places = await environmentPaths(runtime.db, made.places);
   const nonce = await gateNonce(runtime, service);
   return jsonResponse({ token, tokenType: 'DPoP', expiresAt: made.expiresAt, notAfter: made.notAfter, places }, 200, nonce === null ? {} : { 'dpop-nonce': nonce });
+}
+
+/** Each committed enrollment or renewal checks the binding in a fresh vault call. */
+async function checkContention(runtime: CoffreRuntime, workloads: WorkloadsConfig, service: string, binding: string, enrollment: string, request: string | null, ip: string | null): Promise<void> {
+  try {
+    const checked = await runtime.vault.change<'enrollment.tripwire'>({ op: 'enrollment.tripwire', enrollment, request, ip });
+    if ('refused' in checked) throw refusal(checked.refused);
+    if (checked.answer.contended) await deliverAlert(workloads, {
+      kind: 'contention', service, binding, session: null, ip,
+      text: `${shownMember(service)} has excess replicas using enrollment ${enrollment} on binding ${binding}${checked.answer.frozen ? ', now frozen' : ''}`,
+    });
+  } catch (error) {
+    console.error('enrollment contention check failed', { enrollment, request, error: logged(error) });
+  }
 }
 
 /** The gate's current nonce, for an answer that admits no proof; null when it cannot say, which costs the workload one retry. */
@@ -394,7 +423,7 @@ async function gateNonce(runtime: CoffreRuntime, service: string): Promise<strin
  * the freeze restores it; a narrowed one does not, as it ends with its
  * parent; one within five seconds of its end is `expired`.
  */
-export async function renewWorkload(request: Request, runtime: CoffreRuntime, sourceIp: string | null): Promise<Response> {
+export async function renewWorkload(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> {
   // Behind Access a workload's session is a machine's credential, which the API refuses.
   const token = runtime.auth.mode === 'cloudflare' ? null : dpopToken(request);
   if (token === null) return errorResponse(new ApiError('unauthenticated', "this takes a workload's session, Authorization: DPoP coffre_wl_…, with its key's proof"));
@@ -404,7 +433,13 @@ export async function renewWorkload(request: Request, runtime: CoffreRuntime, so
     nonce = proven.nonce;
     const shown = presented(token, sourceIp, proven.proof);
     const renewed = await runtime.vault.change<'workload.renew'>({ ...shown, op: 'workload.renew' });
-    if (!('refused' in renewed)) return jsonResponse(renewed.answer, 200, { 'dpop-nonce': nonce });
+    if (!('refused' in renewed)) {
+      const { expiresAt, enrollmentId, binding } = renewed.answer;
+      const workloads = runtime.auth.mode === 'signin' ? runtime.auth.signin.workloads : null;
+      if (enrollmentId !== undefined && workloads !== null) track(checkContention(runtime, workloads, proven.principal, binding, enrollmentId, shown.request, sourceIp));
+      return jsonResponse({ expiresAt }, 200, { 'dpop-nonce': nonce });
+    }
+    if (renewed.refused === 'superseded') return withNonce(refuse('superseded', SESSION_WORDS.superseded!), nonce);
     if (renewed.refused === 'expired') return withNonce(refuse('expired', 'this session ends within seconds, or has: sign in again'), nonce);
     const error = refusal(renewed.refused);
     noteTampered(error, 'POST /api/auth/workload/renew', shown.request);
