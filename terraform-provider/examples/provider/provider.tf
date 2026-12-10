@@ -28,3 +28,11 @@ provider "coffre" {
 #   sensitive = true
 #   ephemeral = true
 # }
+
+# As a person, after `coffre login https://secrets.acme.example`: reads the saved session
+# from ~/.coffre/credentials.json. Required for `coffre_service_account` and `coffre_trust`.
+#
+# provider "coffre" {
+#   url     = "https://secrets.acme.example"
+#   session = true
+# }
