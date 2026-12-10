@@ -7,7 +7,7 @@ import { bindings, credentials, environments, grants, mcpApprovals, projects, se
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
-import { endOf, databaseNow, hasEnrollment, rootReceipt, type DatabaseTime } from './credential-time.ts';
+import { endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -219,8 +219,8 @@ type Denial = Refusal & { said?: Denied | null; databaseTime?: DatabaseTime };
  * is written, and one that does not open refuses the change, `unreadable`.
  */
 export type Plan<A> = {
-  /** Date a transition after its rows are written, for the contention window. */
-  receipt?: 'lift' | { root: string; event: 'admitted' | 'ended' };
+  /** Absolute database deadline for a write whose sealed timestamp starts or ends a contention interval. */
+  finishBy?: number;
   skipWrite?: boolean;
   writes: readonly Write[];
   values?: readonly Value[];
@@ -281,7 +281,7 @@ export type Operation<P extends Parts, A, C = undefined> = {
 };
 
 /** A change read and decided, not yet written. */
-export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer } | { answer: A; skipped: true };
+export type Prepared<A> = { answer: A; statement: SQL; hash: Buffer; finishBy?: number } | { answer: A; skipped: true };
 
 /** A proof spent already: the one refusal a write makes, since no read sees the table of them. */
 const REPLAYED: Refusal = { refused: 'replayed' };
@@ -354,13 +354,17 @@ export class Busy extends Error {
  * database's default: the statement sees the database as of when it starts,
  * after whatever `first` waited for.
  */
-export async function bounded<Row>(db: Database, statement: SQL, { first, runMs = WRITE_MS }: { first?: SQL; runMs?: number } = {}): Promise<Row[]> {
+export async function bounded<Row>(db: Database, statement: SQL, { first, runMs = WRITE_MS, finishBy }: { first?: SQL; runMs?: number; finishBy?: number } = {}): Promise<Row[]> {
   let rows!: Promise<Row[]>;
   await db
     .transaction(
       async (tx) => {
         // The bounds are set ahead of the wait they bound: a select list is worked out in order.
         later(tx, sql`SELECT set_config('lock_timeout', ${String(LOCK_WAIT_MS)}, true), set_config('statement_timeout', ${String(runMs)}, true)${first === undefined ? sql`` : sql`, ${first}`}`);
+        // Once the change lock is held, only the remaining write window may be spent waiting
+        // on rows. The write itself also checks the absolute deadline before changing anything.
+        if (finishBy !== undefined) later(tx, sql`SELECT set_config('statement_timeout',
+          greatest(1, least(${runMs}, floor(${finishBy}::float8 - extract(epoch FROM clock_timestamp()) * 1000)))::int::text, true)`);
         rows = laterRows<Row>(tx, statement);
       },
       { isolationLevel: 'read committed' },
@@ -603,7 +607,8 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   if ('refused' in found) return found;
   const { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse } = found;
   if (plan.skipWrite && plan.writes.length === 0) return { answer: plan.answer, skipped: true };
-  const { once, used, until } = plan;
+  const { once, used, finishBy } = plan;
+  const until = finishBy === undefined ? plan.until : Math.min(plan.until ?? Infinity, finishBy);
   const versions: Wire[] = [];
   /** A row of `table` as this change leaves it, by its key: the one it writes, or else the one it read. None for a row it drops. */
   const rowOf = <T extends Sealed>(table: T, key: object): Fresh<T> | undefined => {
@@ -685,7 +690,6 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   // The writes that go first, then the others, which each read how many rows those wrote: none of them can write a row
   // before every one of those has been written, so a unique value given up first is free for them.
   const firsts: string[] = [];
-  const stamped: string[] = [];
   const groups = [...written.values()].sort((a, b) => Number(b.first) - Number(a.first));
   for (const { table, first, inserts, updates, deletes } of groups) {
     const shape = shapeOf(table);
@@ -698,8 +702,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const write = (statement: SQL) => {
       const name = `w${statements.length}`;
       if (first) firsts.push(name);
-      if (plan.receipt) stamped.push(name);
-      statements.push(sql`${sql.raw(name)} AS (${statement}${first || plan.receipt ? sql` RETURNING 1` : sql``})`);
+      statements.push(sql`${sql.raw(name)} AS (${statement}${first ? sql` RETURNING 1` : sql``})`);
     };
     if (inserts.length > 0) write(sql`INSERT INTO ${table} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${from(inserts)}`);
     if (updates.length > 0) write(sql`UPDATE ${table} SET (${list(set)}) = ROW(${list(set, 'j')}) FROM ${from(updates)} AND ${onKey}`);
@@ -717,18 +720,10 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     const stored = shapeOf(secretVersions).columns.filter((column) => !column.generated);
     statements.push(sql`versions AS (INSERT INTO ${secretVersions} (${list(stored)}) SELECT ${list(stored, 'j')} FROM ${fromRows(secretVersions, versions)})`);
   }
-  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made}${plan.receipt ? sql` RETURNING 1` : sql``})`);
-  if (plan.receipt) {
-    // All changed rows and the entry must have been written before this timestamp. In
-    // particular, waiting for a row lock while lifting must not charge the overlap to the new epoch.
-    const hash = plan.receipt === 'lift' ? sql`decode(${entry.hash.toString('hex')}, 'hex')` : rootReceipt(sql`${plan.receipt.root}`, plan.receipt.event);
-    const writes = sql.join(stamped.map(name => sql`(SELECT count(*) FROM ${sql.raw(name)}) > 0`), sql` AND `);
-    statements.push(sql`receipt AS (INSERT INTO spent_id_tokens (hash, spent_at)
-      SELECT ${hash}, clock_timestamp() FROM entry WHERE ${writes})`);
-  }
+  statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made})`);
   // `fresh`: whether the proof was this change's to spend. Null for a change that spends none.
   const fresh = once === undefined ? sql`NULL::boolean` : sql`EXISTS (SELECT 1 FROM spent)`;
-  return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash };
+  return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash, finishBy };
 }
 
 /** A part's name goes into the statement as written, so it is a plain word. */
@@ -759,7 +754,12 @@ export async function commit<A>(vault: Running, prepared: Prepared<A>): Promise<
 export async function written<A>(vault: Running, prepared: Prepared<A>): Promise<'made' | 'moved' | 'spent'> {
   // Were the write's answer lost on its way back, this throws for a write that landed, and the signer finds its entry unannounced, as after a vault that died.
   if ('skipped' in prepared) return 'made';
-  const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, { first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})` });
+  const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, {
+    first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`, finishBy: prepared.finishBy,
+  }).catch((error: unknown) => {
+    if (prepared.finishBy !== undefined && error instanceof Busy && error.code === '57014') return [{ ok: false, fresh: null }];
+    throw error;
+  });
   if (!same!.ok) return 'moved';
   if (same!.fresh === false) return 'spent';
   vault.wake(prepared.hash);

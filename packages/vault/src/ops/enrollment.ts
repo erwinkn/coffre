@@ -9,8 +9,6 @@ import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
 import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
-import { rootReceipt } from '../credential-time.ts';
-import { leafSql } from '../entry.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { asking, said } from './asking.ts';
@@ -176,9 +174,8 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   // If an omitted root reaches the window, all retained ends reach it too: at least
   // 4R+1 retained roots then started inside, proving churn regardless of the excess.
   const roots = sql`credentials.id IN (SELECT c.id FROM credentials c
-    LEFT JOIN spent_id_tokens d ON d.hash = ${rootReceipt(sql`c.id`, 'ended')}
     WHERE c.enrollment_id = ${enrollment} AND c.kind = 'workload' AND c.ancestors IS NULL AND c.expires_at > ${cutoff}
-    ORDER BY least(c.expires_at, coalesce(d.spent_at, c.revoked_at, c.expires_at)) DESC, c.id
+    ORDER BY least(c.expires_at, c.revoked_at) DESC, c.id
     LIMIT ${(2 + 4) * MAX_REPLICAS + 1})`;
   const read = {
     code: part(enrollmentCodes, sql`${enrollmentCodes.id} = ${enrollment}`),
@@ -188,18 +185,11 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   // The history here is for contention detection. Like other log indexes, a database writer can hide an entry until the signer finds the edit.
   // The pending log follows the signed log. Compare entry ids so a signer moving the fence between the two leaves it intact.
   // The signer indexes only real transitions under this object. Ordinary renewals and no-op lifts never enter this history.
-  // Among binding transitions, only a lift needs a timestamp. Roots carry receipts for admission and departure.
-  // Upkeep retains it beyond the one-hour root window; an older lift only needs its permanent entry id.
-  const beside = {
-    times: sql`SELECT jsonb_build_object('id', ${credentials.id}, 'start', floor(extract(epoch FROM admission.spent_at) * 1000),
-      'end', floor(extract(epoch FROM departure.spent_at) * 1000)) AS row FROM credentials
-      LEFT JOIN spent_id_tokens admission ON admission.hash = ${rootReceipt(sql`${credentials.id}`, 'admitted')}
-      LEFT JOIN spent_id_tokens departure ON departure.hash = ${rootReceipt(sql`${credentials.id}`, 'ended')}
-      WHERE ${roots}`,
-    fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', floor(extract(epoch FROM receipt.spent_at) * 1000)) AS row FROM (
+  // The lift's sealed prepare-time timestamp is the cutoff. The transition id fences the write.
+  const beside = { fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', body::jsonb->'detail'->'transitionAt') AS row FROM (
     (SELECT body, 1 AS pending FROM log_pending WHERE kept AND (body::jsonb->'objects') ? ${marker} ORDER BY id DESC LIMIT 1)
     UNION ALL (SELECT body, 0 AS pending FROM log_index i JOIN log l USING (seq) WHERE i.object = ${marker} ORDER BY seq DESC LIMIT 1)
-  ) latest LEFT JOIN spent_id_tokens receipt ON receipt.hash = ${sql.raw(leafSql('latest.body'))} ORDER BY pending DESC LIMIT 1` };
+  ) latest ORDER BY pending DESC LIMIT 1` };
   // All arms of readParts share a statement snapshot. The first count therefore sees exactly this fence.
   // Pin it for this invocation across change's retries, including a freeze followed by a lift of the same row.
   let first: string | null | undefined;
@@ -214,14 +204,7 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     const fence = beside?.fence?.[0];
     const id = fence ? String(fence.id) : null;
     if (first === undefined) first = id;
-    const times = new Map(beside?.times?.map(row => [row.id, row]));
-    const intervals = seen.roots.map(root => {
-      const time = times.get(root.id);
-      // A receipt that aged out predates the entire window. The sealed row still supplies its expiry.
-      return { createdAt: time?.start == null ? root.createdAt : new Date(Number(time.start)), expiresAt: root.expiresAt,
-        revokedAt: time?.end == null ? root.revokedAt : new Date(Number(time.end)) };
-    });
-    const contended = first === id && binding.frozenAt === null && enrollmentContended(intervals, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
+    const contended = first === id && binding.frozenAt === null && enrollmentContended(seen.roots, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
     const freeze = contended && policy.onContention !== 'alert';
     const target = `binding:${binding.id}`;
     return { writes: freeze ? [amended(bindings, binding, { frozenAt: new Date(at) })] : [], skipWrite: !freeze,

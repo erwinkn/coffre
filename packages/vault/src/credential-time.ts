@@ -34,10 +34,3 @@ export type DatabaseTime = { timestamp: number; started: number };
 export function databaseNow(time: DatabaseTime): number {
   return Math.floor(time.timestamp + Math.max(0, performance.now() - time.started));
 }
-
-/** Write-time liveness receipts share the spent-proof table and its two-hour retention.
- * The namespace keeps admissions and departures distinct from each other and from proof hashes.
- */
-export function rootReceipt(root: SQL, event: 'admitted' | 'ended'): SQL {
-  return sql`sha256(convert_to('enrollment-root:' || ${root}::text || ${':' + event}::text, 'UTF8'))`;
-}

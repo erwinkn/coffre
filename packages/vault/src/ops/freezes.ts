@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 
 import { callerParts, refusedTo } from '../caller.ts';
 import { hasEnrollment, targetAncestors } from '../credential-time.ts';
-import { amended, part, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { amended, part, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
 import { managing, ownsAllAsking, said } from './asking.ts';
 import type { Operations } from './index.ts';
@@ -85,8 +85,9 @@ function freezing(frozen: boolean) {
             return { writes: [], entry: said(action, caller, shown, objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
           }
           const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
-          return { receipt: enrollment && !frozen ? 'lift' as const : undefined, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
-            [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], detail), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
+          const lift = enrollment && !frozen;
+          return { finishBy: lift ? at + WRITE_MS : undefined, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
+            [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], { ...detail, ...(lift && { transitionAt: at }) }), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 
         if (kind === 'instance') {

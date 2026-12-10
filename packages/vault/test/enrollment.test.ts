@@ -11,7 +11,6 @@ import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { change, prepare, readParts, written, WRITE_MS } from '../src/change.ts';
-import { rootReceipt } from '../src/credential-time.ts';
 import { openLocalVault } from '../src/local.ts';
 import { OPERATIONS } from '../src/ops/index.ts';
 import { Signer } from '../src/signer.ts';
@@ -141,8 +140,7 @@ test('a stale contention check cannot freeze again after the Owner lifts, even w
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'a')));
   answer(await vault.change(signin('code', 'b')));
-  await world.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = statement_timestamp() - interval '61 seconds'
-    WHERE hash IN (SELECT ${rootReceipt(sql`id`, 'admitted')} FROM credentials WHERE enrollment_id = ${code.id})`);
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
   const stale = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
   const prepared = await prepare(world, stale);
   assert.ok(!('refused' in prepared));
@@ -179,7 +177,6 @@ test('alert-only churn keeps the binding usable and writes no freeze, even beyon
   const op = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
   const snapshot = await readParts(world, op.read, op.beside);
   assert.equal(snapshot.seen.roots?.length, 385);
-  assert.equal(snapshot.beside.times?.length, 385);
   assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: false });
   answer(await vault.change(signin('code', 'new')));
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT id FROM log_pending WHERE body::jsonb->>'action' = 'workload.freeze'`), []);
@@ -319,8 +316,7 @@ test('the signer keeps a slow Worker’s lift across drains on a fast signer', a
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'first')));
   answer(await vault.change(signin('code', 'second')));
-  await world.owner.execute(sql`UPDATE spent_id_tokens SET spent_at = statement_timestamp() - interval '61 seconds'
-    WHERE hash IN (SELECT ${rootReceipt(sql`id`, 'admitted')} FROM credentials WHERE enrollment_id = ${code.id})`);
+  await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 61_000) });
   assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: true, frozen: true });
   await sign();
   answer(await slow.change({ ...shown('owner'), op: 'workload.unfreeze', target: 'binding:' + bindingRow.id }));
@@ -409,29 +405,45 @@ test('a principal shares one exposure window across credentials, and its enrolle
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT body::jsonb->>'credential' AS id FROM log WHERE body::jsonb->>'action' = 'secret.read'`), [{ id: root.credential }]);
 });
 
-test('the cutoff of a delayed lift begins after the binding row changes', async () => {
+test('a lift uses its kept prepare-time cutoff and an overdue lift cannot commit', async () => {
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'first')));
   answer(await vault.change(signin('code', 'second')));
   const target = 'binding:' + bindingRow.id;
   answer(await vault.change({ ...shown('owner'), op: 'workload.freeze', target, reason: 'exercise' }));
-  const lift = await prepare(world, OPERATIONS['workload.unfreeze']({ ...shown('owner'), op: 'workload.unfreeze', target }, world));
-  assert.ok('statement' in lift);
-  await wait(1250);
-  const [before] = await rowsOf<{ ms: number }>(world.owner, sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS ms`);
+  const op = OPERATIONS['workload.unfreeze']({ ...shown('owner'), op: 'workload.unfreeze', target }, world);
+  const old = await prepare(world, op);
+  assert.ok('statement' in old && old.finishBy);
+  await wait(Math.max(0, old.finishBy - Date.now() - 600));
+  await world.owner.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM bindings WHERE id = ${bindingRow.id} FOR UPDATE`);
+    // It may enter the write before its deadline, but cannot outwait the deadline on this row.
+    assert.equal(await written(world, old), 'moved');
+  });
+  assert.equal(await written(world, old), 'moved');
+  const lift = await prepare(world, op);
+  assert.ok('statement' in lift && lift.finishBy);
   assert.equal(await written(world, lift), 'made');
-  const [receipt] = await rowsOf<{ ms: number }>(world.owner, sql`SELECT floor(extract(epoch FROM spent_at) * 1000)::float8 AS ms FROM spent_id_tokens WHERE hash = decode(${lift.hash.toString('hex')}, 'hex')`);
-  assert.ok(receipt!.ms >= before!.ms);
-  const roots = await world.owner.select().from(credentials).where(sql`enrollment_id = ${code.id}`);
-  assert.equal(enrollmentContended(roots, 1, 1, receipt!.ms, before!.ms + 59_000), false);
+  const check = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
+  const read = await readParts(world, check.read, check.beside);
+  assert.equal(read.beside.fence?.[0]?.at, lift.finishBy - WRITE_MS);
   assert.deepEqual(answer(await vault.change(trip(code.id))), { contended: false, frozen: false });
+  answer(await vault.change(renew('first')));
+  answer(await vault.change({ ...shown('first', key), op: 'credential.end', credential: null, of: null }));
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT hash FROM spent_id_tokens`), []);
 });
 
 test('an exchange write is fenced by its 90-second root liveness, even with a multi-day code', async () => {
   answer(await vault.change(mint('code')));
   const prepared = await prepare(world, OPERATIONS['workload.signin'](signin('code', 'root'), world));
   assert.ok('statement' in prepared);
-  assert.ok(new PgDialect().sqlToQuery(prepared.statement).params.includes(Date.parse(prepared.answer.expiresAt) - WRITE_MS));
+  const deadline = prepared.finishBy!;
+  assert.ok(deadline <= Date.parse(prepared.answer.expiresAt) - WRITE_MS);
+  assert.ok(new PgDialect().sqlToQuery(prepared.statement).params.includes(deadline));
+  await amend(world, 'enrollmentCodes', sql`code_hash = decode(${hash('code')}, 'hex')`, { expiresAt: new Date(Date.now() + 8_000) });
+  const short = await prepare(world, OPERATIONS['workload.signin'](signin('code', 'short'), world));
+  assert.ok('statement' in short);
+  assert.ok(new PgDialect().sqlToQuery(short.statement).params.includes(Date.parse(short.answer.expiresAt) - WRITE_MS));
 });
 
 test('an expiring CI grant leaves the scope conferred by its durable grant intact', async () => {
@@ -455,17 +467,18 @@ test('promotion preserves the alternatives when the selected code cannot outlast
   assert.equal(answer(await vault.change(signin('old', 'old-root'))).enrollmentId, old.id);
 });
 
-test('a queued admission counts overlap only from the instant its root is admitted', async () => {
+test('the contention integral uses the sealed root creation time, bounded by the admission write window', async () => {
   const code = answer(await vault.change(mint('code')));
   answer(await vault.change(signin('code', 'first')));
   const prepared = await prepare(world, OPERATIONS['workload.signin'](signin('code', 'next'), world));
   assert.ok('statement' in prepared);
-  await wait(1600);
   assert.equal(await written(world, prepared), 'made');
   const op = OPERATIONS['enrollment.tripwire'](trip(code.id), world);
   const read = await readParts(world, op.read, op.beside);
-  const admitted = Number(read.beside.times?.find(row => row.id === prepared.answer.credential)?.start);
-  assert.ok(Number.isFinite(admitted));
+  const root = read.seen.roots?.find(row => 'id' in row && row.id === prepared.answer.credential);
+  assert.ok(root && 'createdAt' in root && root.createdAt instanceof Date);
+  const admitted = root.createdAt.getTime();
+  assert.equal(prepared.finishBy, admitted + WRITE_MS);
   for (const [elapsed, contended] of [[59_000, false], [61_000, true]] as const) {
     const plan = op.decide(read.seen, admitted + elapsed, read.unsealed, undefined, read.beside);
     assert.ok('answer' in plan);

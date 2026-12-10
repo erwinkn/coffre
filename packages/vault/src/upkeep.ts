@@ -206,10 +206,7 @@ export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now'>, ask: A
   });
   // Expected once committed, whatever fails after: a deletion the signer is not told of, a writer could undo unseen.
   await committed.finally(() => telling);
-  // Spent proofs use the issuing vault's clock. Contention receipts use the database's.
-  // Keep both for the full retention period, even when the signer is ahead of the database.
-  const spentBefore = sql`least(${new Date(at - SPENT_MS).toISOString()}::timestamptz, statement_timestamp() - ${SPENT_MS}::float8 * interval '1 millisecond')`;
-  await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${spentBefore} LIMIT ${DELETE_MOST})),
+  await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${new Date(at - SPENT_MS).toISOString()}::timestamptz LIMIT ${DELETE_MOST})),
     approvals AS (DELETE FROM mcp_approvals WHERE id IN (SELECT id FROM mcp_approvals WHERE expires_at < ${before} LIMIT ${DELETE_MOST}))
     SELECT 1`);
   return telling !== undefined;

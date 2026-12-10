@@ -311,7 +311,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
       const ended = row!;
       const own = ended.principal === caller.principal;
       return {
-        ...(ended.enrollmentId !== null && ended.ancestors === null && { receipt: { root: ended.id, event: 'ended' as const } }),
+        ...(ended.enrollmentId !== null && ended.ancestors === null && { finishBy: at + WRITE_MS }),
         writes: [amended(credentials, ended, { revokedAt: new Date(targetAt), revokedBy: caller.principal })],
         entry: {
           ...by(caller, shown),

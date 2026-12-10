@@ -307,7 +307,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
           jkt: key, notAfter: new Date(notAfter), ancestors: null, constraints: null, enrollmentId: enrollment?.id ?? null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
         })],
         ...(found.spends === null ? {} : { once: found.spends }),
-        ...(enrollment && { until: expiresAt.getTime() - WRITE_MS, receipt: { root: id, event: 'admitted' as const } }),
+        ...(enrollment && { until: expiresAt.getTime() - WRITE_MS, finishBy: at + WRITE_MS }),
         used: binding,
         entry: {
           kept: false,
