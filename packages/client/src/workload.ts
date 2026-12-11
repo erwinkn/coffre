@@ -26,7 +26,7 @@
  *     once if the gate asks for a fresh one;
  *   - logout on `close()`, and on SIGTERM.
  */
-import { hmacBatches } from './hmac-batch.ts';
+import { computeFailure, computeMethods, decodeSignature, signRequest } from './compute.ts';
 import {
   credentialPath,
   type BatchOptions,
@@ -71,7 +71,7 @@ export type {
   Verified,
   VerifyOptions,
 };
-import { base64url, bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, fromBase64url, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
+import { bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError, createClient, type CoffreClient } from './index.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 
@@ -652,92 +652,9 @@ function surface(core: Core): Workload {
         const query = `?sign=${encodeURIComponent(name)}${options.purpose === undefined ? '' : `&purpose=${encodeURIComponent(options.purpose)}`}${options.format === undefined ? '' : `&format=${encodeURIComponent(options.format)}`}`;
         const body = await (bytes.length > JSON_MESSAGE_BYTES
           ? computed(query, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
-          : compute({
-            sign: {
-              credential: name,
-              message: base64url(bytes),
-              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-              ...(options.format === undefined ? {} : { format: options.format }),
-            },
-          }, 'signed'));
+          : compute(signRequest(name, bytes, options), 'signed'));
         if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
-        if (options.details !== true) return body.signature;
-        if (typeof body.version !== 'number' || typeof body.alg !== 'string') throw new Error('coffre signed nothing: missing version metadata');
-        return { signature: body.signature, version: body.version, alg: body.alg as Signed['alg'], ...(typeof body.kid === 'string' ? { kid: body.kid } : {}) };
-      };
-      const verifyImpl = async (message: string | Uint8Array, signature: string, options: VerifyOptions & { details?: boolean } = {}) => {
-        const body = await compute({
-          verify: {
-            credential: name,
-            message: base64url(message),
-            signature,
-            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-            ...(options.version === undefined ? {} : { version: options.version }),
-          },
-        }, 'verified');
-        if (typeof body.valid !== 'boolean') throw new Error('coffre verified nothing');
-        if (options.details !== true) return body.valid;
-        if (!body.valid) return { valid: false as const };
-        if (typeof body.version !== 'number' || typeof body.stale !== 'boolean') throw new Error('coffre verified nothing: missing version metadata');
-        return { valid: true as const, version: body.version, stale: body.stale };
-      };
-      const decryptImpl = async (sealed: Sealed, aadOrOptions?: string | Uint8Array | (DecryptOptions & { details?: boolean })) => {
-        const options: DecryptOptions & { details?: boolean } = aadOrOptions === undefined
-          ? {}
-          : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
-            ? { aad: aadOrOptions }
-            : aadOrOptions;
-        const version = options.version ?? sealed.version;
-        const body = await compute({
-          decrypt: {
-            credential: name,
-            iv: base64url(sealed.iv),
-            ciphertext: base64url(sealed.ciphertext),
-            tag: base64url(sealed.tag),
-            ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
-            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-            ...(version === undefined ? {} : { version }),
-          },
-        }, 'decrypted');
-        if (body.plaintext !== null && typeof body.plaintext !== 'string') throw new Error('coffre decrypted nothing');
-        if (body.plaintext === null) return null;
-        const plaintext = fromBase64url(body.plaintext);
-        if (plaintext === null) throw new Error('coffre decrypted nothing: its answer is no base64url');
-        if (options.details !== true) return plaintext;
-        if (typeof body.version !== 'number' || typeof body.stale !== 'boolean') throw new Error('coffre decrypted nothing: missing version metadata');
-        return { plaintext, version: body.version, stale: body.stale };
-      };
-      const decodeRewrapped = (entry: Record<string, unknown>, what: string): Rewrapped => {
-        const [iv, ciphertext, tag] = [entry.iv, entry.ciphertext, entry.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
-        if (!iv || !ciphertext || !tag || typeof entry.version !== 'number' || entry.alg !== 'a256gcm') throw new Error(`coffre ${what} nothing`);
-        return { iv, ciphertext, tag, version: entry.version, alg: 'a256gcm' };
-      };
-      const decryptBatchImpl = async (items: readonly DecryptBatchItem[], options: BatchOptions & { details?: boolean } = {}) => {
-        const body = await compute({
-          decrypt: {
-            credential: name,
-            ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-            items: items.map((item) => ({
-              iv: base64url(item.iv),
-              ciphertext: base64url(item.ciphertext),
-              tag: base64url(item.tag),
-              ...(item.version === undefined ? {} : { version: item.version }),
-              ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
-              ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-            })),
-          },
-        }, 'decrypted');
-        if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre decrypted nothing');
-        return body.items.map((rawItem) => {
-          const entry = (typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>;
-          if (entry.plaintext === null) return null;
-          if (typeof entry.plaintext !== 'string') throw new Error('coffre decrypted nothing');
-          const plaintext = fromBase64url(entry.plaintext);
-          if (plaintext === null) throw new Error('coffre decrypted nothing: its answer is no base64url');
-          if (options.details !== true) return plaintext;
-          if (typeof entry.version !== 'number' || typeof entry.stale !== 'boolean') throw new Error('coffre decrypted nothing: missing version metadata');
-          return { plaintext, version: entry.version, stale: entry.stale };
-        });
+        return decodeSignature(body.signature, body, options.details);
       };
       return {
         fetch: async (path, init) => {
@@ -745,97 +662,10 @@ function surface(core: Core): Workload {
           return signed(credentialPath(url(name), path, name), init);
         },
         sign: signImpl as UsedCredential['sign'],
-        verify: verifyImpl as UsedCredential['verify'],
-        ...hmacBatches(name, compute),
-        encrypt: async (plaintext, aadOrOptions) => {
-          const options: EncryptOptions = aadOrOptions === undefined
-            ? {}
-            : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
-              ? { aad: aadOrOptions }
-              : aadOrOptions;
-          const body = await compute({
-            encrypt: {
-              credential: name,
-              plaintext: base64url(plaintext),
-              ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
-              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-            },
-          }, 'encrypted');
-          const [iv, ciphertext, tag] = [body.iv, body.ciphertext, body.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
-          if (!iv || !ciphertext || !tag) throw new Error('coffre encrypted nothing');
-          return {
-            iv,
-            ciphertext,
-            tag,
-            ...(typeof body.version === 'number' ? { version: body.version } : {}),
-            ...(body.alg === 'a256gcm' ? { alg: 'a256gcm' as const } : {}),
-          };
-        },
-        decrypt: decryptImpl as UsedCredential['decrypt'],
-        rewrap: async (sealed, aadOrOptions) => {
-          const options: RewrapOptions = aadOrOptions === undefined
-            ? {}
-            : typeof aadOrOptions === 'string' || aadOrOptions instanceof Uint8Array
-              ? { aad: aadOrOptions }
-              : aadOrOptions;
-          const version = options.version ?? sealed.version;
-          const body = await compute({
-            rewrap: {
-              credential: name,
-              iv: base64url(sealed.iv),
-              ciphertext: base64url(sealed.ciphertext),
-              tag: base64url(sealed.tag),
-              ...(version === undefined ? {} : { version }),
-              ...(options.aad === undefined ? {} : { aad: base64url(options.aad) }),
-              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-            },
-          }, 'rewrapped');
-          if (body.ciphertext === null) return null;
-          return decodeRewrapped(body, 'rewrapped');
-        },
-        encryptBatch: async (items, options = {}) => {
-          const body = await compute({
-            encrypt: {
-              credential: name,
-              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-              items: items.map((item) => ({
-                plaintext: base64url(item.plaintext),
-                ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
-                ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-              })),
-            },
-          }, 'encrypted');
-          if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre encrypted nothing');
-          return body.items.map((rawItem) => decodeRewrapped((typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>, 'encrypted'));
-        },
-        decryptBatch: decryptBatchImpl as UsedCredential['decryptBatch'],
-        rewrapBatch: async (items, options = {}) => {
-          const body = await compute({
-            rewrap: {
-              credential: name,
-              ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
-              items: items.map((item) => ({
-                iv: base64url(item.iv),
-                ciphertext: base64url(item.ciphertext),
-                tag: base64url(item.tag),
-                ...(item.version === undefined ? {} : { version: item.version }),
-                ...(item.aad === undefined ? {} : { aad: base64url(item.aad) }),
-                ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-              })),
-            },
-          }, 'rewrapped');
-          if (!Array.isArray(body.items) || body.items.length !== items.length) throw new Error('coffre rewrapped nothing');
-          return body.items.map((rawItem) => {
-            const entry = (typeof rawItem === 'object' && rawItem !== null ? rawItem : {}) as Record<string, unknown>;
-            if (entry.ciphertext === null) return null;
-            return decodeRewrapped(entry, 'rewrapped');
-          });
-        },
-        jwks: async () => {
-          const body = await compute({ jwks: { credential: name } }, 'answered jwks for');
-          if (!Array.isArray(body.keys)) throw new Error('coffre answered no jwks');
-          return { keys: body.keys as JwksKey[] };
-        },
+        ...computeMethods(name, async (asked, what) => ({
+          body: await compute(asked, what),
+          invalid: () => new Error(computeFailure(what)),
+        })),
         presign: async (path, options = {}) => {
           const body = await compute({ presign: { credential: name, path, ...options } }, 'presigned');
           if (typeof body.url !== 'string' || typeof body.expiresAt !== 'string') throw new Error('coffre presigned nothing');
