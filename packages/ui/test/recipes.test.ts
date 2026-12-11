@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { CoffreClient, SecretKey } from '@coffre/client';
 
 import { regenerateSecret, saveSecrets } from '../src/lib/changes.ts';
-import { liveGeneration, regenerateWaits } from '../src/lib/recipes.ts';
+import { indexGenerations, regenerateWaits } from '../src/lib/recipes.ts';
 
 const PAIR = { recipe: 'ecdsa:p-256', pair: { private: 'JWT_PRIVATE_KEY', public: 'JWT_PUBLIC_KEY' } };
 
@@ -19,16 +19,18 @@ function shownAfter(entries: SecretKey[], vars: Parameters<ReturnType<typeof sav
   return saveSecrets({} as CoffreClient, { project: 'market', environment: 'dev' }, 'ada@acme.example').apply(entries, vars);
 }
 
-const regenerable = (entries: SecretKey[]) =>
-  Object.fromEntries(entries.map((entry) => [entry.key, liveGeneration(entry, entries)]));
+function regenerable(entries: SecretKey[]) {
+  const liveGeneration = indexGenerations(entries);
+  return Object.fromEntries(entries.map((entry) => [entry.key, liveGeneration(entry)]));
+}
 
 test('a key pair is regenerable while both its halves are listed, alike', () => {
   assert.deepEqual(regenerable(pair()), { JWT_PRIVATE_KEY: PAIR, JWT_PUBLIC_KEY: PAIR, TOKEN: { recipe: 'bytes:32:base62' } });
   const [privateKey, publicKey, token] = pair();
-  assert.equal(liveGeneration(privateKey!, [privateKey!, token!]), null, 'its other half is gone');
-  assert.equal(liveGeneration(privateKey!, [privateKey!, { ...publicKey!, archived: true }]), null, 'its other half is archived');
-  assert.equal(liveGeneration(privateKey!, [privateKey!, { ...publicKey!, generated: { ...PAIR, recipe: 'ecdsa:p-384' } }]), null, 'its other half is of another recipe');
-  assert.equal(liveGeneration(token!, [token!]), token!.generated);
+  assert.equal(indexGenerations([privateKey!, token!])(privateKey!), null, 'its other half is gone');
+  assert.equal(indexGenerations([privateKey!, { ...publicKey!, archived: true }])(privateKey!), null, 'its other half is archived');
+  assert.equal(indexGenerations([privateKey!, { ...publicKey!, generated: { ...PAIR, recipe: 'ecdsa:p-384' } }])(privateKey!), null, 'its other half is of another recipe');
+  assert.equal(indexGenerations([token!])(token!), token!.generated);
 });
 
 test('a rename shown at once renames the pair in both halves, so Regenerate writes the keys as they are', () => {
@@ -61,8 +63,9 @@ test("a pair's Regenerate waits while a save of either half is on its way, its r
   const saving = new Set(save.targets(vars).map((target) => target.id));
   assert.deepEqual([...saving].sort(), ['JWT_PRIVATE_KEY', 'SIGNING_KEY']);
   const publicKey = shown.find((entry) => entry.key === 'JWT_PUBLIC_KEY')!;
-  assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey, shown)!, (key) => saving.has(key)), true, 'from the untouched half');
-  assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey, shown)!, () => false), false, 'once the rename has landed');
+  const liveGeneration = indexGenerations(shown);
+  assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey)!, (key) => saving.has(key)), true, 'from the untouched half');
+  assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey)!, () => false), false, 'once the rename has landed');
   // A key of its own waits only on its own save.
   const token = shown.find((entry) => entry.key === 'TOKEN')!;
   assert.equal(regenerateWaits('TOKEN', token.generated!, (key) => saving.has(key)), false);
@@ -114,4 +117,31 @@ test('an ed25519 key pair regenerates both halves as one write', async () => {
   assert.deepEqual(patch.AUTH_PRIVATE_KEY!.generated, edPair);
   assert.deepEqual(patch.AUTH_PUBLIC_KEY!.generated, edPair);
   assert.equal(Buffer.from(patch.AUTH_PUBLIC_KEY!.value, 'base64').length, 44);
+});
+
+test('during overlap any live row with the same name, recipe and both pair names counts', () => {
+  const [privateKey, publicKey] = pair();
+  const other = { ...PAIR, pair: { ...PAIR.pair, private: 'OTHER' } };
+  const stale = listed(publicKey!.key, other);
+  const wrongName = listed('OTHER', PAIR);
+  const entries = [privateKey!, stale, wrongName, { ...publicKey!, archived: true }];
+  assert.equal(indexGenerations(entries)(privateKey!), null);
+  const live = indexGenerations([...entries, publicKey!, stale]);
+  assert.equal(live(privateKey!), PAIR);
+  assert.equal(live(publicKey!), PAIR);
+  assert.equal(live(stale), null);
+});
+
+test('a generated pair written after dependent renames already has its final names', () => {
+  const entries = [listed('A', null), listed('B', null)];
+  const shown = shownAfter(entries, {
+    active: entries,
+    drafts: [],
+    changes: {
+      A: { key: 'B', value: 'private', archived: false, recipe: 'ed25519', companion: { key: 'PUB', value: 'public' } },
+      B: { key: 'C', value: null, archived: false },
+    },
+  });
+  const generated = { recipe: 'ed25519', pair: { private: 'B', public: 'PUB' } };
+  assert.deepEqual(regenerable(shown), { PUB: generated, B: generated, C: null });
 });

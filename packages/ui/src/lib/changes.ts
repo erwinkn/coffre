@@ -8,7 +8,7 @@ import type { Change, ListShape, Target, Words } from './optimistic.ts';
 import { affects, keys } from './queries.ts';
 import { regenerateWrite, type Generation } from '@coffre/core/recipe';
 import { regeneratedKeys, renamePairs } from './recipes.ts';
-import { applySecretEditBatch, companionsOf, generationsOf, levelsOf, type SecretChange, type SecretDraft, type SecretEditBatchResult } from './secret-edit-batch.ts';
+import { applySecretEditBatch, companionsOf, patchOf, secretChangeFor, type SecretChange, type SecretDraft, type SecretEditBatchResult } from './secret-edit-batch.ts';
 import type { DirectoryPrincipal, GrantRow, ProjectSummary } from '../shared/models.ts';
 
 /**
@@ -525,7 +525,7 @@ export function saveSecrets(
   const path = `${place.project}/${place.environment}`;
   const edits = (vars: SaveSecretsVars) =>
     vars.active.flatMap((entry) => {
-      const change = vars.changes[entry.key];
+      const change = secretChangeFor(vars.changes, entry.key);
       return change === undefined ? [] : [{ entry, change }];
     });
   // A key pair's public key lands as a new row would, beside its private key.
@@ -549,13 +549,14 @@ export function saveSecrets(
     removing: ARCHIVING,
     apply: (entries, vars) => {
       const now = new Date().toISOString();
-      // A value typed by hand has no recipe; a generated one has the one it was made by. A plain one shows as it is.
-      const generations = generationsOf(vars.active, vars.drafts, vars.changes);
-      const levels = levelsOf(vars.active, vars.drafts, vars.changes);
+      // Read the same metadata as the wire patch, keeping only plain values in the list.
+      const patch = patchOf(vars.active, vars.drafts, vars.changes);
       const bumped = (entry: SecretKey | undefined, key: string): SecretKey => {
         // In a fork, a value written over the parent's is an override, whose own version the list read back says.
         const inherited = entry?.parent != null && entry.parent.state !== 'overridden' && entry.key === key;
-        const level = levels.get(key);
+        const write = patch[key];
+        const sensitivity = write?.sensitivity ?? 'secret';
+        const value = write?.sensitivity === 'plain' && 'value' in write ? write.value : null;
         return {
           key,
           // A rename keeps its folder; a new secret is in none.
@@ -569,35 +570,41 @@ export function saveSecrets(
           secret: null,
           updatedAt: now,
           updatedBy: author,
-          generated: generations.get(key) ?? null,
-          value: level?.value ?? null,
-          sensitivity: level?.sensitivity ?? 'secret',
+          generated: write && 'generated' in write ? write.generated : null,
+          value,
+          sensitivity,
           // Until the list is read back: a plain value as it is listed, a secret over one its writer read here, and nothing else.
-          readable: level?.value != null
-            || ((level?.sensitivity ?? 'secret') === 'secret' && !inherited && entry?.sensitivity === 'secret' && entry.readable),
+          readable: value !== null
+            || (sensitivity === 'secret' && !inherited && entry?.sensitivity === 'secret' && entry.readable),
           parent: entry?.parent == null || entry.key !== key ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
         };
       };
+      // Only the old pairs follow renames. Newly generated pairs already name their final keys.
       const renames = new Map<string, string>();
-      let next = entries.map((entry) => {
-        const change = vars.changes[entry.key];
+      for (const entry of entries) {
+        const change = secretChangeFor(vars.changes, entry.key);
+        if (change && !change.archived && change.key.trim() !== entry.key) renames.set(entry.key, change.key.trim());
+      }
+      const writes = new Set(written(vars).map((draft) => draft.key.trim()));
+      const present = new Set<string>();
+      const next = renamePairs(entries, renames).map((entry) => {
+        const change = secretChangeFor(vars.changes, entry.key);
+        const key = renames.get(entry.key) ?? entry.key;
+        if (writes.has(key)) {
+          // A draft or companion replaces every match, including an archived row.
+          present.add(key);
+          return bumped(key === entry.key ? entry : { ...entry, key }, key);
+        }
         if (change === undefined || change.archived) return entry;
-        const key = change.key.trim();
-        if (key !== entry.key) renames.set(entry.key, key);
         if (change.value !== null) return bumped(entry, key);
         // A mark: the same value, as a new version, stricter, so a plain one no longer listed, nor read until the list says so.
         return change.sensitivity === undefined
           ? { ...entry, key }
           : { ...entry, key, version: (entry.version ?? 0) + 1, versionId: null, updatedAt: now, updatedBy: author, value: null, sensitivity: change.sensitivity, readable: false };
       });
-      // A rename moves no value: a pair it touches names the new key, in both halves.
-      next = renamePairs(next, renames);
-      for (const draft of written(vars)) {
-        const key = draft.key.trim();
-        const existing = next.find((entry) => entry.key === key);
-        next = existing === undefined ? [bumped(undefined, key), ...next] : next.map((entry) => (entry.key === key ? bumped(entry, key) : entry));
-      }
-      return next;
+      // As if each new row had been prepended in turn, drafts then companions.
+      const added = [...writes].filter((key) => !present.has(key)).reverse().map((key) => bumped(undefined, key));
+      return [...added, ...next];
     },
     confirmed: (entries, _vars, archived) =>
       entries.map((entry) => (archived.has(entry.key) ? { ...entry, archived: true } : entry)),

@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import type { CoffreClient, SecretKey } from '@coffre/client';
+import { MutationObserver } from '@tanstack/react-query';
+
+import { saveSecrets, UnsavedEdits, type SaveSecretsVars } from '../src/lib/changes.ts';
+import { changeOptions } from '../src/lib/optimistic.ts';
+import { createQueryClient } from '../src/lib/queries.ts';
+import { indexLedger } from '../src/lib/secret-order.ts';
 import {
   applySecretEditBatch,
   companionsOf,
-  generationsOf,
   hasSecretEditConflict,
-  levelsOf,
+  patchOf,
   madeSensitive,
   valueEdit,
   type SecretChange,
@@ -276,12 +282,7 @@ test('a generated value is written with its recipe, and a key pair names both ke
     B: secret('typed'),
     TOKEN: { value: 'made', generated: { recipe: 'bytes:32:hex' }, sensitivity: 'secret' },
   }]);
-  // And what the list shows until it is read back.
-  assert.deepEqual(generationsOf(active, drafts, changes), new Map([
-    ['TOKEN', { recipe: 'bytes:32:hex' }],
-    ['SIGNING_PRIVATE_KEY', pair],
-    ['SIGNING_PUBLIC_KEY', pair],
-  ]));
+  assert.equal(JSON.stringify(patchOf(active, drafts, changes)), JSON.stringify(writes[0]));
 });
 
 test('a companion stays with its row when the patch after a rename fails', async () => {
@@ -454,9 +455,6 @@ test("a generated pair's public key is written at its own level, not its private
     NEW_PRIVATE: { value: 'private-3', generated: made, sensitivity: 'sensitive' },
     NEW_PUBLIC: { value: 'public-3', generated: made, sensitivity: 'secret' },
   }]);
-  // What the list shows until it is read back, and what the save asks to confirm: only the new private key.
-  assert.equal(levelsOf(listed, drafts, changes).get('PUBLIC_KEY')?.sensitivity, 'secret');
-  assert.equal(levelsOf(listed, drafts, changes).get('NEW_PUBLIC')?.sensitivity, 'secret');
   assert.deepEqual(madeSensitive(listed, drafts, changes), ['NEW_PRIVATE']);
 });
 
@@ -483,4 +481,91 @@ test('a save asks to confirm every key it makes sensitive, a public key made so 
   // Its public key at its own level: a secret, nothing more to confirm than the private key.
   const { sensitivity: _, ...secretPublic } = changes.PRIVATE_KEY!.companion!;
   assert.deepEqual(madeSensitive(listed, [], { PRIVATE_KEY: { ...changes.PRIVATE_KEY!, companion: secretPublic } }), ['PRIVATE_KEY']);
+});
+
+function listed(key: string, more: Partial<SecretKey> = {}): SecretKey {
+  return {
+    key, reference: null, folder: null, archived: false, version: 1, versionId: key + '-1', updatedAt: null, updatedBy: null,
+    generated: null, secret: null, parent: null, sensitivity: 'secret', readable: true, value: null, ...more,
+  };
+}
+
+test('a save prepends only new names in reverse order, and lists only plain values from the patch', async () => {
+  const keys = [
+    listed('OLD', { folder: 'app' }), listed('constructor'), listed('GONE', { archived: true }),
+    listed('HIDE'), listed('INHERITED', { parent: { from: 'dev', state: 'inherited', held: true, changed: false, reset: false } }),
+  ];
+  const vars = {
+    active: keys.filter((row) => !row.archived),
+    drafts: [
+      { id: 1, key: 'GONE', value: 'again', sensitivity: 'sensitive' },
+      { id: 2, key: 'D', value: 'private', sensitivity: 'secret', recipe: 'ed25519', companion: { key: ' P ', value: 'public' } },
+      { id: 3, key: '__proto__', value: 'eu', sensitivity: 'plain' },
+      { id: 4, key: 'NEW', value: 'us', sensitivity: 'plain' },
+      { id: 5, key: 'INHERITED', value: 'local', sensitivity: 'secret' },
+    ],
+    changes: {
+      OLD: { key: 'NEW', value: null, archived: false },
+      HIDE: { key: 'HIDE', value: null, archived: true },
+    },
+  } satisfies SaveSecretsVars;
+  const sent: string[] = [];
+  const client = { secrets: {
+    rename: async () => {},
+    set: async (_path: string, patch: unknown) => sent.push(JSON.stringify(patch)),
+  } } as unknown as CoffreClient;
+  const save = saveSecrets(client, { project: 'market', environment: 'dev' }, null);
+  const shown = save.apply!(keys, vars);
+  const pair = { recipe: 'ed25519', pair: { private: 'D', public: 'P' } };
+  assert.deepEqual(shown.map((row) => [row.key, row.version, row.value, row.generated]), [
+    ['P', 1, null, pair], ['__proto__', 1, 'eu', null], ['D', 1, null, pair],
+    ['NEW', 2, 'us', null], ['constructor', 1, null, null], ['GONE', 2, null, null],
+    ['HIDE', 1, null, null], ['INHERITED', null, null, null],
+  ]);
+  assert.equal(shown[3]!.folder, 'app');
+  assert.equal(shown[4], keys[1]);
+  assert.equal(shown[5]!.sensitivity, 'sensitive');
+  assert.equal(shown[5]!.archived, false);
+  assert.equal(shown[6]!.archived, false);
+  assert.equal(save.confirmed!(shown, vars, new Set(['HIDE']))[6]!.archived, true);
+  assert.equal(shown[7]!.parent?.state, 'overridden');
+  assert.equal(shown[7]!.readable, false);
+  await save.run(vars);
+  assert.deepEqual(sent, [JSON.stringify({
+    HIDE: null, GONE: { value: 'again', sensitivity: 'sensitive' },
+    D: { value: 'private', generated: pair, sensitivity: 'secret' },
+    P: { value: 'public', generated: pair, sensitivity: 'secret' },
+    ['__proto__']: { value: 'eu', sensitivity: 'plain' }, NEW: { value: 'us', sensitivity: 'plain' }, INHERITED: secret('local'),
+  })]);
+});
+
+test('after a rename and a refused patch the ledger reindexes the rolled back list and the remaining edits', async () => {
+  const keys = [listed('OLD'), listed('B')];
+  const drafts: SecretDraft[] = [{ id: 1, key: 'D', value: 'private', sensitivity: 'secret', companion: { key: 'P', value: 'public' } }];
+  const changes = { OLD: change('__proto__', 'pending') };
+  const queryClient = createQueryClient();
+  let preview: string[] = [];
+  const client = { secrets: {
+    rename: async () => {},
+    set: async () => {
+      preview = read().active.map((row) => row.key);
+      throw new Error('refused');
+    },
+  } } as unknown as CoffreClient;
+  const save = saveSecrets(client, { project: 'market', environment: 'dev' }, null);
+  queryClient.setQueryData(save.list.queryKey, { ok: true, keys });
+  const read = (pending: SecretDraft[] = []) => indexLedger(queryClient.getQueryData<{ keys: SecretKey[] }>(save.list.queryKey)!.keys, pending);
+  const mutation = new MutationObserver(queryClient, changeOptions(queryClient, save));
+  await assert.rejects(mutation.mutate({ active: keys, drafts, changes }), (error) => {
+    assert.ok(error instanceof UnsavedEdits);
+    assert.deepEqual(preview, ['P', 'D', '__proto__', 'B']);
+    assert.equal(error.outcome.applied, 1);
+    assert.deepEqual(error.outcome.changes, { ['__proto__']: change('__proto__', 'pending') });
+    const restored = read(error.outcome.drafts);
+    assert.deepEqual(restored.active, keys);
+    assert.equal(restored.ordinals.get(restored.activeByName.get('OLD')!), 1);
+    assert.deepEqual(restored.draftNames, new Set(['D', 'P']));
+    return true;
+  });
+  queryClient.clear();
 });

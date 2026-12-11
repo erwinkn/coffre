@@ -1,5 +1,5 @@
 import type { SecretKey } from '@coffre/client';
-import type { Generation } from '@coffre/core/recipe';
+import type { Generation, KeyPairNames } from '@coffre/core/recipe';
 
 /**
  * A listed key's recipe, as far as the page may act on it: a key pair's
@@ -8,28 +8,30 @@ import type { Generation } from '@coffre/core/recipe';
  * between a change shown at once and the list read back, while a value
  * typed over one half, or an archive, has not reached the other half yet.
  */
-export function liveGeneration(entry: SecretKey, entries: readonly SecretKey[]): Generation | null {
-  const { generated } = entry;
-  if (generated === null || generated.pair === undefined) return generated;
-  const { pair, recipe } = generated;
-  const holds = (key: string) =>
-    entries.some(
-      (each) =>
-        each.key === key &&
-        !each.archived &&
-        each.generated?.recipe === recipe &&
-        each.generated.pair?.private === pair.private &&
-        each.generated.pair.public === pair.public,
-    );
-  return holds(pair.private) && holds(pair.public) ? generated : null;
+export function indexGenerations(entries: readonly SecretKey[]) {
+  // Overlapping saves can show several rows under one name. Any live
+  // match counts, even when the first row describes a different pair.
+  const members = new Set<string>();
+  const member = (key: string, recipe: string, pair: KeyPairNames) =>
+    JSON.stringify([key, recipe, pair.private, pair.public]);
+  for (const { key, generated, archived } of entries) {
+    if (!archived && generated?.pair !== undefined) members.add(member(key, generated.recipe, generated.pair));
+  }
+  return function liveGeneration({ generated }: SecretKey): Generation | null {
+    if (generated === null || generated.pair === undefined) return generated;
+    const { pair, recipe } = generated;
+    return members.has(member(pair.private, recipe, pair)) && members.has(member(pair.public, recipe, pair))
+      ? generated
+      : null;
+  };
 }
 
 /**
  * The list after keys were renamed, `from` to `to`: each pair names its
  * halves as they are now, in both halves, as the server lists them.
  */
-export function renamePairs(entries: readonly SecretKey[], renames: ReadonlyMap<string, string>): SecretKey[] {
-  if (renames.size === 0) return [...entries];
+export function renamePairs(entries: readonly SecretKey[], renames: ReadonlyMap<string, string>): readonly SecretKey[] {
+  if (renames.size === 0) return entries;
   const now = (key: string) => renames.get(key) ?? key;
   return entries.map((entry) =>
     entry.generated?.pair === undefined
