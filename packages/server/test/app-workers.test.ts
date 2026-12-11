@@ -459,6 +459,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
     ['verify', ['hook', body, header, { version: { number: 'NaN' } }]], ['verify', ['hook', body, header, { version: { number: 'Infinity' } }]],
     ['jwks', [42]], ['jwks', ['ed25519', { place: 'market' }]],
     ['encrypt', [42, 'm']], ['decrypt', ['box', 42]], ['rewrap', ['box', { iv: bytes(Buffer.alloc(12)), ciphertext: bytes('x'), tag: bytes(Buffer.alloc(16)) }]],
+    ['verifyBatch', ['mac', [{ message: body, signature: header }], { version: 1 }]],
     ['signBatch', ['mac', []]], ['verifyBatch', ['hook', [{ message: body, signature: 42 }]]],
     ['encryptBatch', ['box', []]], ['decryptBatch', ['box', []]], ['rewrapBatch', ['box', []]],
     ['presign', ['s3', 42]], ['presign', ['s3', '/a', { query: { a: 1 } }]], ['presign', ['s3', '/a', { expiresIn: '600' }]], ['presign', ['s3', '/a', { expiresIn: { number: 'NaN' } }]], ['presign', ['s3', '/a', { expiresIn: { number: 'Infinity' } }]],

@@ -1642,6 +1642,9 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   if (asked === null || operation === undefined) {
     return failure(400, 'send { presign: { credential, path, method, expiresIn } }, { sign: { credential, message, purpose?, format? } }, { verify: { credential, message, signature, version?, purpose? } }, { encrypt: { credential, plaintext, aad?, purpose? } }, { decrypt: { credential, iv, ciphertext, tag, aad?, version?, purpose? } }, { rewrap: { credential, iv, ciphertext, tag, version, aad?, purpose? } } or { jwks: { credential } } as JSON');
   }
+  if ((asked.sign?.items !== undefined || asked.verify?.items !== undefined) && Object.keys(asked).length !== 1) {
+    return failure(400, 'send a single sign or verify operation in a batch request');
+  }
   const given = asked[operation] ?? {};
   const name = typeof given.credential === 'string' ? given.credential : '';
   // A verifier verifies, and an HMAC signer too, which could check a signature by making it: a private key's is no HMAC.

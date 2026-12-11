@@ -140,7 +140,9 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
     async #hmacBatch(operation: 'sign' | 'verify', name: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string }): Promise<unknown[]> {
       const method = `${operation}Batch`;
       if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument(`${method} takes an array of 1 to 256 items`);
-      const { purpose } = plain(options, method);
+      const given = plain(options, method);
+      if (Object.keys(given).some(field => field !== 'purpose' && field !== 'place')) throw argument(`${method} options accept only purpose and place`);
+      const { purpose } = given;
       if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes purpose as a string`);
       let totalBytes = 0;
       const fields = operation === 'sign' ? ['message', 'purpose'] : ['message', 'signature', 'version', 'purpose'];

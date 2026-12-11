@@ -979,6 +979,9 @@ test('HMAC batches validate all items and the total decoded size before opening 
   });
   for (const operation of ['sign', 'verify'] as const) {
     const item = operation === 'sign' ? { message: '' } : { message: '', signature: '?' };
+    for (const extra of [{ version: 1 }, { presign: {} }]) {
+      assert.equal((await post({ [operation]: { credential: 'iframe-token', items: [item] }, ...extra })).status, 400);
+    }
     const ask = (fields: Record<string, unknown>, credential = 'iframe-token') => post({ [operation]: { credential, ...fields } });
     for (const items of [[], Array(257).fill(item), null, {}, [null], [[]], [item, { ...item, typo: 1 }], [{ ...item, message: 'A' }], [{ ...item, message: '+' }]]) {
       assert.equal((await ask({ items })).status, 400);
