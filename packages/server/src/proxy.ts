@@ -67,7 +67,7 @@ import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Upstream } from '@coffre/cor
 import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type UsedVersion, type WorkloadAt, type WorkloadUse } from './plugins.ts';
-import { deriveHkdfKey, parsePurpose } from './plugins/hkdf.ts';
+import { deriveHkdfKey, hkdfDeriver, parsePurpose } from './plugins/hkdf.ts';
 import { hmacParts, hmacSign, hmacVerify, importHmacKey, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
 import { publicKeyFrom, SignatureFormatError, signWithInfo, SigningKeyError, type SignatureFormat } from './plugins/sign.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './plugins/postgres-tunnel.ts';
@@ -1662,7 +1662,8 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
         : operation === 'jwks' ? jwks(coffre, proxy, at, who, name, signer as Extract<Signer, { kind: 'private-key' }>, given)
           : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
             : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
-  return asCaller(request, coffre, path, { place: path, body: await bodyDigest(raw ?? new Uint8Array(0)), ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
+  const proof = coffre.bound === true ? {} : { body: await bodyDigest(raw ?? new Uint8Array(0)) };
+  return asCaller(request, coffre, path, { place: path, ...proof, ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
 }
 
 const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt', 'rewrap', 'jwks'] as const;
@@ -1855,6 +1856,7 @@ type HmacCheck = HmacMessage & { signature: string; version: number | undefined 
 /** Keys, including a failed decode, belong to this vault use alone. A later explicit request for a malformed
  * historical version must report the same error even if an earlier multi-version check skipped it. */
 function hmacKeys(opened: Used, path: string, name: string, hmac: Hmac, usage: 'sign' | 'verify') {
+  const derive = hmac.hkdf === true ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
   const raw = new Map<number, Uint8Array<ArrayBuffer> | CoffreError>();
   const keys = new Map<string, CryptoKey>();
   return async (entry: UsedVersion, purpose: string | undefined) => {
@@ -1867,7 +1869,7 @@ function hmacKeys(opened: Used, path: string, name: string, hmac: Hmac, usage: '
       raw.set(entry.version, bytes);
     }
     if (bytes instanceof CoffreError) throw bytes;
-    const material = await hmacMaterial(bytes, opened.environment.path, name, hmac, purpose);
+    const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
     key = await importHmacKey(material, usage, hmac.hash);
     keys.set(id, key);
     return key;
@@ -1969,6 +1971,16 @@ const BATCH_ITEM_FIELDS = {
   rewrap: new Set(['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose']),
 } as const;
 
+type AesOperation = 'encrypt' | 'decrypt' | 'rewrap';
+type AesItem = {
+  text: Uint8Array<ArrayBuffer>;
+  aad: Uint8Array<ArrayBuffer>;
+  iv: Uint8Array<ArrayBuffer>;
+  tag: Uint8Array<ArrayBuffer>;
+  version: number | undefined;
+  purpose: string | undefined;
+};
+
 /**
  * AES-256-GCM with a cipher's key, every byte string base64url:
  * `{ encrypt: { credential, plaintext, aad?, purpose? } }` answers `{ iv, ciphertext,
@@ -1989,10 +2001,29 @@ async function crypt(
   who: User,
   name: string,
   cipher: Cipher,
-  operation: 'encrypt' | 'decrypt' | 'rewrap',
+  operation: AesOperation,
   asked: Record<string, unknown>,
 ): Promise<Response> {
-  if (asked.items !== undefined) return cryptBatch(coffre, proxy, path, who, name, cipher, operation, asked);
+  const batch = asked.items !== undefined;
+  const items = batch ? aesBatch(cipher, name, operation, asked) : aesScalar(cipher, name, operation, asked);
+  if (items instanceof Response) return items;
+
+  // Scalar decrypt asks for just its version. Every rewrap and batch decrypt
+  // needs the live window plus any explicit pins beyond it, in the same use.
+  const live = operation === 'rewrap' || (batch && operation === 'decrypt');
+  const pins = live ? explicitVersions(items) : [];
+  const version = live ? 'live' : items[0]!.version;
+  let opened: Used;
+  try {
+    opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, version, pins.length ? pins : undefined);
+  } catch (error) {
+    if (!batch && operation === 'decrypt' && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ plaintext: null });
+    throw error;
+  }
+  return executeAes(opened, path, name, cipher, operation, items, batch);
+}
+
+function aesScalar(cipher: Cipher, name: string, operation: AesOperation, asked: Record<string, unknown>): AesItem[] | Response {
   const sealing = operation === 'encrypt';
   const rewrapping = operation === 'rewrap';
   if (sealing && asked.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
@@ -2011,103 +2042,10 @@ async function crypt(
     return failure(400, sealing ? 'encrypt a plaintext, and an aad if any, given as base64url' : `${operation} an iv of 12 bytes, a ciphertext and a tag of 16, and an aad if any, each base64url`);
   }
   if (text.byteLength + aad.byteLength > longest(cipher)) return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
-  if (rewrapping) {
-    const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live', [version!]);
-    const entries = liveEntries(opened, cipher.key);
-    const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
-    const currentVersion = entries[0]?.currentVersion ?? opened.versions?.[cipher.key]?.currentVersion ?? 1;
-    const currentEntry = byVersion.get(currentVersion);
-    if (currentEntry === undefined) return invalidAesKey(path, cipher, name);
-    const currentBytes = aesKeyBytes(currentEntry.value, cipher);
-    if (currentBytes === null) return invalidAesKey(path, cipher, name);
-    const oldEntry = byVersion.get(version!);
-    if (oldEntry === undefined) return answer({ ciphertext: null });
-    const oldBytes = oldEntry.version === currentEntry.version ? currentBytes : aesKeyBytes(oldEntry.value, cipher);
-    if (oldBytes === null) return invalidAesKey(path, cipher, name);
-    const place = placeOf(opened.environment.path);
-    const oldMaterial = cipher.hkdf === true ? await deriveHkdfKey(oldBytes, place.project, place.environment, name, purpose.purpose!) : oldBytes;
-    const oldKey = await crypto.subtle.importKey('raw', oldMaterial, 'AES-GCM', false, ['encrypt', 'decrypt']);
-    let plain: ArrayBuffer;
-    try {
-      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, oldKey, Buffer.concat([text, tag]));
-    } catch {
-      return answer({ ciphertext: null });
-    }
-    const currentKey = oldEntry.version === currentEntry.version
-      ? oldKey
-      : await crypto.subtle.importKey(
-        'raw',
-        cipher.hkdf === true ? await deriveHkdfKey(currentBytes, place.project, place.environment, name, purpose.purpose!) : currentBytes,
-        'AES-GCM',
-        false,
-        ['encrypt'],
-      );
-    return answer(await sealAesGcm(currentKey, plain, aad, currentEntry.version));
-  }
-  let opened: Used;
-  try {
-    opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, version);
-  } catch (error) {
-    if (!sealing && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ plaintext: null });
-    throw error;
-  }
-  const bytes = aesKeyBytes(opened.values[cipher.key]!, cipher);
-  // What is wrong with the value is said, never the value: no other length is AES-256's, and none is made one.
-  if (bytes === null) return invalidAesKey(path, cipher, name);
-  const place = placeOf(opened.environment.path);
-  const material = cipher.hkdf === true ? await deriveHkdfKey(bytes, place.project, place.environment, name, purpose.purpose!) : bytes;
-  const meta = opened.versions?.[cipher.key] ?? { version: 1, currentVersion: 1 };
-  const key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, [operation]);
-  // WebCrypto's ciphertext ends with its tag.
-  if (sealing) {
-    const sealed = Buffer.from(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, text));
-    return answer({ iv: Buffer.from(iv).toString('base64url'), ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'), tag: sealed.subarray(-TAG_BYTES).toString('base64url'), version: meta.version, alg: 'a256gcm' });
-  }
-  try {
-    return answer({ plaintext: Buffer.from(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, Buffer.concat([text, tag]))).toString('base64url'), version: meta.version, stale: meta.version !== meta.currentVersion });
-  } catch {
-    // One answer for every failure, and nothing of WebCrypto's error: which part was wrong is no one's to learn.
-    return answer({ plaintext: null });
-  }
+  return [{ text, aad, iv, tag, version, purpose: purpose.purpose }];
 }
 
-function aesKeyBytes(value: string, cipher: Cipher): Uint8Array<ArrayBuffer> | null {
-  const bytes = keyBytes(value, cipher.keyEncoding);
-  return bytes?.byteLength === 32 ? bytes : null;
-}
-
-function invalidAesKey(path: string, cipher: Cipher, name: string): Response {
-  return failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
-}
-
-async function sealAesGcm(
-  key: CryptoKey,
-  plaintext: BufferSource,
-  aad: Uint8Array<ArrayBuffer>,
-  version: number,
-): Promise<{ iv: string; ciphertext: string; tag: string; version: number; alg: 'a256gcm' }> {
-  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-  const sealed = Buffer.from(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext));
-  return {
-    iv: Buffer.from(iv).toString('base64url'),
-    ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'),
-    tag: sealed.subarray(-TAG_BYTES).toString('base64url'),
-    version,
-    alg: 'a256gcm',
-  };
-}
-
-/** Batched AES-256-GCM encrypt, decrypt, or rewrap (1..256 items) in a single vault `use` call with per-(version, purpose) CryptoKey caching. */
-async function cryptBatch(
-  coffre: PluginContext,
-  proxy: Proxy,
-  path: string,
-  who: User,
-  name: string,
-  cipher: Cipher,
-  operation: 'encrypt' | 'decrypt' | 'rewrap',
-  asked: Record<string, unknown>,
-): Promise<Response> {
+function aesBatch(cipher: Cipher, name: string, operation: AesOperation, asked: Record<string, unknown>): AesItem[] | Response {
   if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
     return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
   }
@@ -2121,15 +2059,7 @@ async function cryptBatch(
   const allowed = BATCH_ITEM_FIELDS[operation];
   const sealing = operation === 'encrypt';
   const rewrapping = operation === 'rewrap';
-  type ParsedItem = {
-    text: Uint8Array<ArrayBuffer>;
-    aad: Uint8Array<ArrayBuffer>;
-    iv: Uint8Array<ArrayBuffer>;
-    tag: Uint8Array<ArrayBuffer>;
-    version: number | undefined;
-    purpose: string | undefined;
-  };
-  const items: ParsedItem[] = [];
+  const items: AesItem[] = [];
   let totalBytes = 0;
   for (let i = 0; i < asked.items.length; i += 1) {
     const rawItem: unknown = asked.items[i];
@@ -2159,104 +2089,104 @@ async function cryptBatch(
   if (totalBytes > longest(cipher)) {
     return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
   }
+  return items;
+}
 
-  if (sealing) {
-    const opened = await used(coffre, proxy, path, who, name, [cipher.key]);
-    const bytes = aesKeyBytes(opened.values[cipher.key]!, cipher);
+function aesKeyBytes(value: string, cipher: Cipher): Uint8Array<ArrayBuffer> | null {
+  const bytes = keyBytes(value, cipher.keyEncoding);
+  return bytes?.byteLength === 32 ? bytes : null;
+}
+
+function invalidAesKey(path: string, cipher: Cipher, name: string): Response {
+  return failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
+}
+
+async function sealAesGcm(
+  key: CryptoKey,
+  plaintext: BufferSource,
+  aad: Uint8Array<ArrayBuffer>,
+  version: number,
+  iv = crypto.getRandomValues(new Uint8Array(IV_BYTES)),
+): Promise<{ iv: string; ciphertext: string; tag: string; version: number; alg: 'a256gcm' }> {
+  const sealed = Buffer.from(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext));
+  return {
+    iv: Buffer.from(iv).toString('base64url'),
+    ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'),
+    tag: sealed.subarray(-TAG_BYTES).toString('base64url'),
+    version,
+    alg: 'a256gcm',
+  };
+}
+
+/** One ordered pass over one vault use. Only authentication failures and missing versions yield null items. */
+async function executeAes(opened: Used, path: string, name: string, cipher: Cipher, operation: AesOperation, items: AesItem[], batch: boolean): Promise<Response> {
+  const entries = liveEntries(opened, cipher.key);
+  const byVersion = new Map(entries.map(entry => [entry.version, entry]));
+  const current = byVersion.get(entries[0]?.currentVersion ?? 1);
+  const derive = cipher.hkdf === true ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
+  const raw = new Map<number, Uint8Array<ArrayBuffer>>();
+  const keys = new Map<string, CryptoKey>();
+
+  // Validate the destination even if every requested source is missing or fails to open.
+  if (operation !== 'decrypt') {
+    if (current === undefined) return invalidAesKey(path, cipher, name);
+    const bytes = aesKeyBytes(current.value, cipher);
     if (bytes === null) return invalidAesKey(path, cipher, name);
-    const place = placeOf(opened.environment.path);
-    const meta = opened.versions?.[cipher.key] ?? { version: 1, currentVersion: 1 };
-    const keyCache = new Map<string, CryptoKey>();
-    const keyFor = async (purpose: string | undefined): Promise<CryptoKey> => {
-      const cacheKey = purpose ?? '';
-      let key = keyCache.get(cacheKey);
-      if (key === undefined) {
-        const material = cipher.hkdf === true ? await deriveHkdfKey(bytes, place.project, place.environment, name, purpose!) : bytes;
-        key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, ['encrypt']);
-        keyCache.set(cacheKey, key);
-      }
-      return key;
-    };
-    const results = [];
-    for (const item of items) {
-      const key = await keyFor(item.purpose);
-      results.push(await sealAesGcm(key, item.text, item.aad, meta.version));
-    }
-    return answer({ items: results });
+    raw.set(current.version, bytes);
   }
 
-  const pins = explicitVersions(items);
-  const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live', pins.length ? pins : undefined);
-  const entries = liveEntries(opened, cipher.key);
-  const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
-  const currentVersion = entries[0]?.currentVersion ?? opened.versions?.[cipher.key]?.currentVersion ?? 1;
-  const place = placeOf(opened.environment.path);
-  const rawCache = new Map<number, Uint8Array<ArrayBuffer>>();
-  const keyCache = new Map<string, CryptoKey>();
-  const usages: KeyUsage[] = rewrapping ? ['encrypt', 'decrypt'] : ['decrypt'];
-  const keyFor = async (entry: UsedVersion, purpose: string | undefined): Promise<CryptoKey | null> => {
-    const cacheKey = `${entry.version}\0${purpose ?? ''}`;
-    let key = keyCache.get(cacheKey);
+  const usages: KeyUsage[] = operation === 'rewrap' ? ['encrypt', 'decrypt'] : [operation];
+  const keyFor = async (entry: UsedVersion, purpose: string | undefined, usage = usages) => {
+    const id = `${entry.version}\0${purpose ?? ''}`;
+    let key = keys.get(id);
     if (key !== undefined) return key;
-    let raw = rawCache.get(entry.version);
-    if (raw === undefined) {
+    let bytes = raw.get(entry.version);
+    if (bytes === undefined) {
       const decoded = aesKeyBytes(entry.value, cipher);
       if (decoded === null) return null;
-      raw = decoded;
-      rawCache.set(entry.version, raw);
+      bytes = decoded;
+      raw.set(entry.version, bytes);
     }
-    const material = cipher.hkdf === true ? await deriveHkdfKey(raw, place.project, place.environment, name, purpose!) : raw;
-    key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, usages);
-    keyCache.set(cacheKey, key);
+    const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
+    key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, usage);
+    keys.set(id, key);
     return key;
   };
 
-  if (rewrapping) {
-    const currentEntry = byVersion.get(currentVersion);
-    if (currentEntry === undefined) return invalidAesKey(path, cipher, name);
-    const currentRaw = aesKeyBytes(currentEntry.value, cipher);
-    if (currentRaw === null) return invalidAesKey(path, cipher, name);
-    rawCache.set(currentEntry.version, currentRaw);
-    const results = [];
-    for (const item of items) {
-      const oldEntry = byVersion.get(item.version!);
-      if (oldEntry === undefined) {
-        results.push({ ciphertext: null });
-        continue;
-      }
-      const oldKey = await keyFor(oldEntry, item.purpose);
-      if (oldKey === null) return invalidAesKey(path, cipher, name);
-      let plain: ArrayBuffer;
-      try {
-        plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: item.iv, additionalData: item.aad, tagLength: TAG_BYTES * 8 }, oldKey, Buffer.concat([item.text, item.tag]));
-      } catch {
-        results.push({ ciphertext: null });
-        continue;
-      }
-      const currentKey = await keyFor(currentEntry, item.purpose);
-      if (currentKey === null) return invalidAesKey(path, cipher, name);
-      results.push(await sealAesGcm(currentKey, plain, item.aad, currentEntry.version));
-    }
-    return answer({ items: results });
-  }
-
   const results = [];
+  const failed = operation === 'rewrap' ? { ciphertext: null } : { plaintext: null };
   for (const item of items) {
-    const entry = byVersion.get(item.version ?? currentVersion);
+    const entry = item.version === undefined ? current : byVersion.get(item.version);
     if (entry === undefined) {
-      results.push({ plaintext: null });
+      results.push(failed);
       continue;
     }
     const key = await keyFor(entry, item.purpose);
     if (key === null) return invalidAesKey(path, cipher, name);
+    if (operation === 'encrypt') {
+      // Only scalar encrypt draws its IV during parsing, before the vault call.
+      results.push(await sealAesGcm(key, item.text, item.aad, entry.version, batch ? undefined : item.iv));
+      continue;
+    }
+
+    const sealed = Buffer.concat([item.text, item.tag]);
+    let plain: ArrayBuffer;
     try {
-      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: item.iv, additionalData: item.aad, tagLength: TAG_BYTES * 8 }, key, Buffer.concat([item.text, item.tag]));
-      results.push({ plaintext: Buffer.from(plain).toString('base64url'), version: entry.version, stale: entry.version !== entry.currentVersion });
+      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: item.iv, additionalData: item.aad, tagLength: TAG_BYTES * 8 }, key, sealed);
     } catch {
-      results.push({ plaintext: null });
+      results.push(failed);
+      continue;
+    }
+    if (operation === 'decrypt') {
+      results.push({ plaintext: Buffer.from(plain).toString('base64url'), version: entry.version, stale: entry.version !== entry.currentVersion });
+    } else {
+      // A distinct scalar destination only encrypts. In a batch it can also decrypt a later item.
+      const destination = await keyFor(current!, item.purpose, batch ? usages : ['encrypt']);
+      if (destination === null) return invalidAesKey(path, cipher, name);
+      results.push(await sealAesGcm(destination, plain, item.aad, current!.version));
     }
   }
-  return answer({ items: results });
+  return answer(batch ? { items: results } : results[0]);
 }
 
 /** How long a raw message's body may take to come once its secret is opened: a handle revoked while it uploads signs nothing past it, and nothing signs past the credential's end. */

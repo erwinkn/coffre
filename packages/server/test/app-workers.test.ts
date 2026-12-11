@@ -267,6 +267,18 @@ test('a request through the credential proxy on Workers: one use of the vault, b
   assert.ok(bySession.headers.get('dpop-nonce') !== null);
   assert.equal(vaultAsked, 1);
 
+  // JSON compute signs the exact bytes too. Even trailing whitespace changes the proof's body line.
+  const body = JSON.stringify({ sign: { credential: 'mac', message: 'aGk' } });
+  const headers = { 'content-type': 'application/json' };
+  const dpop = await createProof(KEY, {
+    method: 'POST', url: 'https://secrets.acme.example/compute', token: WORKLOAD,
+    nonce: bySession.headers.get('dpop-nonce')!, content: { headers, body: await bodyDigest(body) },
+  });
+  const [altered, , none] = await opened(() => ask('/compute', {
+    method: 'POST', headers: { ...headers, authorization: `DPoP ${WORKLOAD}`, dpop }, body: `${body}\n`,
+  }));
+  assert.deepEqual([altered.status, altered.body.reason, none], [401, 'req', 0]);
+
   // `coffre run`'s plan through the handle: the peek, each key's nature through the binding, then one use of what the app
   // is handed, each its own connection; none of the app's.
   const [plan, planApp, planVault] = await opened(() => ask('/use/market/apis', bearer(HANDLE)));

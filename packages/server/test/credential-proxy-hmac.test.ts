@@ -28,6 +28,7 @@ import { propertySettings } from '../../../scripts/property-settings.ts';
 import type { PluginContext, UseAsked } from '../src/plugins.ts';
 import { credentialProxy, form, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
 import { keyBytes } from '../src/plugins/hmac.ts';
+import { deriveHkdfKey } from '../src/plugins/hkdf.ts';
 import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 const SECRETS = {
@@ -907,6 +908,53 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   world.memory.reads.clear();
   assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign', message: ysMsgB64, signature: ysSigV3 })).status, 409);
   assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV3 })).status, 409);
+});
+
+test('only bound JSON compute skips hashing the body, with the same gate and counts', async t => {
+  const proxy = testProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding: 'hex', limit: { perMinute: 4 } }) } });
+  const body = ' { "sign": { "credential": "mac", "message": "aGk" } }\n';
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  for (const bound of [true, false]) {
+    const request = new Request('https://coffre.example/compute/market/dev', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    const context = fake('SECRET', 'test-key');
+    const gate = t.mock.fn(context.workload, async () => ({ path: 'market/dev', principal: 'token:worker', hdr: null, nonce: null }));
+    const response = await proxy.routes!.fetch(request, { ...context, bound, workload: gate });
+    assert.equal(response.status, 200);
+    assert.deepEqual(gate.mock.calls.map(call => call.arguments[1]), [{
+      place: 'market/dev', counts: [{ key: 'mac per minute', windowMs: 60_000, most: 4 }],
+      ...(bound ? {} : { body: createHash('sha256').update(body).digest('hex') }),
+    }]);
+    assert.deepEqual(digest.mock.calls.map(call => new TextDecoder().decode(call.arguments[1])), bound ? [] : [body]);
+  }
+});
+
+test('HMAC uses one salt and one base per request across 256 distinct purposes', async t => {
+  const { env } = await run();
+  const mac = used(env, 'derived-mac-a');
+  const inputs = Array.from({ length: 256 }, (_, i) => ({ message: `event-${i}`, purpose: `purpose-${i}` }));
+  const expected = await Promise.all(inputs.map(async ({ message, purpose }) => {
+    const key = await deriveHkdfKey(Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), 'market', 'dev', 'derived-mac-a', purpose);
+    return { signature: createHmac('sha256', key).update(message).digest('hex'), version: 1, alg: 'hs256' };
+  }));
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  const imported = t.mock.method(crypto.subtle, 'importKey');
+  const derive = t.mock.method(crypto.subtle, 'deriveBits');
+  const check = (usage: string) => {
+    const salts = digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === 'coffre:hkdf:v1\0market\0dev\0derived-mac-a');
+    const imports = imported.mock.calls.map(call => call.arguments);
+    assert.equal(salts.length, 1);
+    assert.equal(imports.filter(args => args[2] === 'HKDF').length, 1);
+    assert.equal(derive.mock.callCount(), 256);
+    assert.deepEqual(imports.filter(args => typeof args[2] === 'object' && args[2].name === 'HMAC').map(args => args[4]), inputs.map(() => [usage]));
+    for (const method of [digest, imported, derive]) method.mock.resetCalls();
+  };
+  assert.deepEqual(await callsOf(async () => assert.deepEqual(await mac.signBatch(inputs), expected)), ['use']);
+  check('sign');
+  const checks = inputs.map((input, i) => ({ ...input, signature: expected[i]!.signature }));
+  assert.deepEqual(await callsOf(async () => {
+    assert.deepEqual(await mac.verifyBatch(checks), inputs.map(() => ({ valid: true, version: 1, stale: false })));
+  }), ['use']);
+  check('verify');
 });
 
 test('HMAC batches sign and verify 256 messages in one use, deriving once for each purpose', async (t) => {

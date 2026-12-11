@@ -162,7 +162,7 @@ export type WorkloadAt = {
   /**
    * `bodyDigest(bytes)` of a buffered body, a sigv4 upload's declared
    * digest, or `UNSIGNED_BODY`: for a request whose proof signs its
-   * content. Left out for one that signs none.
+   * content. A service binding has no proof, so JSON compute omits it.
    */
   body?: string;
   /** The counts, or how to make them for the service, `token:<name>`, which only its row tells (a limit per workload). */
