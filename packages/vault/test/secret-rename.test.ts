@@ -112,6 +112,20 @@ test('a rename carries down to every fork below: overrides, dismissals, and a pe
   assert.deepEqual(await vault.use({ ...shown('ada-cli'), project: 'billing', environment: 'prod', mine: false, keys: ['REF'], purpose: 'reveal', upstream: null }).then((answer) => ('values' in answer ? answer.values.map((item) => ('value' in item ? item.value : item.refused)) : answer)), ['stripe-prod']);
 });
 
+test('rename reuses a restored dismissal and reset logs the override in its fork', async () => {
+  assert.ok('answer' in await rename('ada-cli', 'STRIPE_KEY', 'NEW'));
+  assert.ok('answer' in await rename('ada-cli', 'NEW', 'STRIPE_KEY'));
+  assert.deepEqual(await dismissals(), ['cys/DB_2', 'eu/NEW restored', 'eu/STRIPE_KEY', 'staging/DB', 'staging/EXTRA']);
+  const [override] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM secrets WHERE environment_id = ${places.staging!.id} AND key = 'STRIPE_KEY'`);
+  assert.deepEqual(await vault.change({ ...shown('ada-cli'), op: 'secret.write', project: 'market', environment: 'staging', keys: [{ key: 'STRIPE_KEY', inherit: true }] }),
+    { answer: { keys: {}, outcomes: { STRIPE_KEY: 'archived' } } });
+  const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
+  const reset = entryOf(world.keys, row!)!;
+  assert.deepEqual(reset.objects, [`project:${market.id}`, `environment:${places.staging!.id}`, `principal:${ada}`, `credential:${reset.credential}`, `secret:${override!.id}`]);
+  assert.deepEqual(await given('staging', ['STRIPE_KEY']), ['stripe-prod']);
+  assert.deepEqual(await given('eu', ['STRIPE_KEY']), ['unknown_key']);
+});
+
 test('a fork that dismissed the new name alone reads the key renamed; one written onto a name its own environment dismissed serves there', async () => {
   assert.deepEqual(await given('staging', ['DB']), ['unknown_key']);
   assert.ok('answer' in (await rename('ada-cli', 'DATABASE_URL', 'DB')));

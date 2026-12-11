@@ -6,12 +6,13 @@ import type { Answers, KeyOutcome, KeyWrite, MissingDismiss, Nature, Presented, 
 import { dismissedKeys, environments, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerFrom, callerParts, live, refusedTo, type Asking } from '../caller.ts';
+import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
 import { amended, aside, copying, drop, overweight, part, put, type Operation, type Parts, type Refusal, type Seen, type Value, type Write } from '../change.ts';
 import type { Said } from '../entry.ts';
 import type { Fresh, Row } from '../rows.ts';
 import { natureOf } from '../value.ts';
 import type { Deciding } from '../vault.ts';
+import { asking } from './asking.ts';
 import type { Operations } from './index.ts';
 import { KEY, MOST_KEYS, presented, text } from './input.ts';
 import { chainOf, owns } from './places.ts';
@@ -61,6 +62,28 @@ function keysPlace(token: Buffer, projectSlug: string, environmentSlug: string, 
     environment: part(environments, mine ? sql`${environments.id} = ${named} OR ${environments.id} = ${config}` : sql`${environments.projectId} = ${project} AND ${environments.slug} = ${environmentSlug}`),
   };
 }
+
+// Keep archived configs for the operation to refuse. A deleted one's tombstone no longer names a config.
+function placeOf(projectSlug: string, environmentSlug: string) {
+  return (seen: { project: Row<typeof projects>[]; environment: Row<typeof environments>[] }) => {
+    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
+    const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
+    const config = environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~'));
+    return { place, environment, config };
+  };
+}
+
+/** Index repeated lookups with the same first match as find(). */
+function firstBy<T>(rows: readonly T[], key: (row: T) => string) {
+  const index = new Map<string, T>();
+  for (const row of rows) {
+    const name = key(row);
+    if (!index.has(name)) index.set(name, row);
+  }
+  return index;
+}
+
+const byName = (row: { environmentId: string; key: string }) => `${row.environmentId} ${row.key}`;
 
 /**
  * Whether the caller may do each of `needs` in an environment's keys: by
@@ -113,12 +136,12 @@ const replacing = (replaces: unknown): replaces is Replaces => replaces === null
  * value and no reference; a source: a reference to it, which holds no
  * version of its own; a version: that one, of that very key, and no other.
  */
-function stale(replaces: Replaces, now: Row<typeof secrets> | null, replaced: readonly Row<typeof secretVersions>[]): boolean {
+function stale(replaces: Replaces, now: Row<typeof secrets> | null, replaced: ReadonlyMap<string, Row<typeof secretVersions>>): boolean {
   if (replaces === null || typeof replaces === 'object') {
     const source = replaces?.source ?? null;
     return now === null ? source !== null : now.currentVersion !== null || now.sourceId !== source;
   }
-  const listed = replaced.find((row) => row.id === replaces);
+  const listed = replaced.get(replaces);
   return now === null || listed?.secretId !== now.id || listed.version !== now.currentVersion;
 }
 
@@ -354,12 +377,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     // Each version a value replaces, by its id: the decision holds it to the sealed row of what the key reads now.
     replaced: part(secretVersions, sql`${secretVersions.id} = ANY(${sql.param(replacing)}::uuid[])`),
   };
-  /** The place asked about, as far as it is there: the environment named, and the personal config of it the read found, if any. */
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    return { place, environment, config: environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~')) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   const refused = refusedTo('secret.write', shown, vault, {
     where: { project: projectSlug, environment: environmentSlug },
     objects: (seen: Seen<typeof read>) => {
@@ -377,11 +395,8 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       return said !== null && refusal.refused === 'not_owner' ? { ...said, action: 'secret.loosen' } : said;
     },
     decide(seen: Seen<typeof read>, at: number, unsealed, _checked, beside) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      // A narrowed session uses values, and changes nothing.
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
       const now = new Date(at);
       const { place, environment: named, config: own } = placed(seen);
       // The same answer whether the place is not there, is someone's personal config, or is not theirs to write in: none says which.
@@ -415,14 +430,17 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       // A key's own row edited behind the vault still holds its name: the key is neither made again nor guessed at.
       if (unsealed.secret > 0) return { refused: 'unreadable' };
       // Each reference's source, as its rows say: a live key of a live place, no personal config's, that the caller reads there.
+      const projectsBySlug = firstBy(seen.project.filter(live), (row) => row.slug);
+      const placesBySlug = firstBy(seen.targetPlace.filter(live), (row) => `${row.projectId} ${row.slug}`);
+      const targetRows = firstBy(seen.target, (row) => `${row.projectId} ${byName(row)}`);
       const targets = new Map<string, { row: Row<typeof secrets>; where: Row<typeof environments> }>();
       for (const { key, to } of refs) {
-        const whose = seen.project.find((row) => row.slug === to.project && live(row));
-        const where = whose && seen.targetPlace.find((row) => row.projectId === whose.id && row.slug === to.environment && live(row));
+        const whose = projectsBySlug.get(to.project);
+        const where = whose && placesBySlug.get(`${whose.id} ${to.environment}`);
         // As for the place written: not there, someone's personal config, or not theirs to read are one answer.
         if (where === undefined || where.owner !== null || !caller.may('secret.read', where)) return { refused: 'no_access' };
         // Archived or not: whether it is is asked of what the write leaves, which may bring it back.
-        const row = seen.target.find((found) => found.projectId === where.projectId && found.environmentId === where.id && found.key === to.key);
+        const row = targetRows.get(`${where.projectId} ${where.id} ${to.key}`);
         // A source's row edited behind the vault is not guessed at either.
         if (row === undefined) return { refused: unsealed.target > 0 ? 'unreadable' : 'unknown_key' };
         targets.set(key, { row, where });
@@ -432,7 +450,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       const sources = new Map(seen.source.map((row) => [row.id, row]));
       const parents = new Map(seen.parent.map((row) => [row.id, row]));
       const inherited = new Map(seen.inherited.filter((row) => row.archivedAt === null).map((row) => [`${row.environmentId} ${row.key}`, row]));
-      const dismissed = new Set(seen.dismissed.filter((row) => row.restoredAt === null).map((row) => `${row.environmentId} ${row.key}`));
+      const dismissed = firstBy(seen.dismissed.filter((row) => row.restoredAt === null), byName);
       // A parent, a key or a dismissal edited behind the vault may be what decides a nature: none is guessed.
       const blind = unsealed.parent + unsealed.inherited + unsealed.dismissed > 0;
       /**
@@ -464,6 +482,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       const reactivated = new Set<string>();
       const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
       const current = new Map(seen.marked.map((row) => [`${row.secretId} ${row.version}`, row]));
+      const replaced = firstBy(seen.replaced, (row) => row.id);
       let loosened = false;
       for (const { key, value, nature: asked, generated, replaces, restore, ref, archived, folder, inherit } of items) {
         const was = held.get(key) ?? null;
@@ -473,7 +492,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
           // since it was listed is one whose listed version is no longer read, which a client knows to list again.
           const now = was !== null && was.archivedAt === null ? was : passedDown(key, 'read');
           if (now === undefined) return { refused: 'unreadable' };
-          if (stale(replaces, now, seen.replaced)) return { refused: 'stale' };
+          if (stale(replaces, now, replaced)) return { refused: 'stale' };
         }
         if (value === undefined && asked !== undefined) {
           // A mark, of a value the environment holds: one it inherits, or a reference's, is marked where it is held.
@@ -599,7 +618,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         if (inherit !== undefined && line.archived !== undefined) line.reset = inherit;
         if (secret.folder !== kept.folder) line.folder = secret.folder;
         // A key that holds a value or a reference here again is no longer dismissed here: reset later, it inherits again (0.14's `endRemovals`).
-        const removal = seen.dismissed.find((row) => row.environmentId === environment.id && row.key === key && row.restoredAt === null);
+        const removal = dismissed.get(`${environment.id} ${key}`);
         if (removal !== undefined && secret.archivedAt === null && (line.version !== undefined || line.refers !== undefined || line.archived === false)) {
           writes.push(amended(dismissedKeys, removal, { restoredAt: now, restoredBy: caller.principal }));
           line.dismissed = false;
@@ -622,13 +641,15 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       // archived or deleted reads nothing. A place not found is not known to be one.
       const gone = (row: { slug: string; archivedAt: Date | null } | undefined) => row !== undefined && !live(row);
       const deleted = (row: { slug: string } | undefined) => row !== undefined && row.slug.includes('~');
+      const readerPlaces = firstBy(seen.readerPlace, (row) => row.id);
+      const readerProjects = firstBy(seen.readerProject, (row) => row.id);
       const reading = new Set<string>();
       const crossReferred = new Set<string>();
       for (const row of [...seen.reader, ...leaves.values()]) {
         const reader = leaves.get(row.id) ?? row;
         if (reader.sourceId === null) continue;
-        const readerPlace = seen.readerPlace.find((where) => where.id === reader.environmentId);
-        const readerProject = seen.readerProject.find((whose) => whose.id === reader.projectId);
+        const readerPlace = readerPlaces.get(reader.environmentId);
+        const readerProject = readerProjects.get(reader.projectId);
         if (reader.archivedAt === null && !gone(readerPlace) && !gone(readerProject)) reading.add(reader.sourceId);
         // Any cross-project reference in a standing (non-deleted) place — live or archived, since an archived one
         // can be brought back — counts when restoring a historical sensitive version onto its source.
@@ -767,11 +788,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
     // The version it replaces, by its id, as a write's.
     replaced: part(secretVersions, sql`${secretVersions.id} = ANY(${sql.param(typeof replaces === 'string' ? [replaces] : [])}::uuid[])`),
   };
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    return { place, environment, config: environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~')) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   return {
     read,
     denied: refusedTo('secret.rename', shown, vault, {
@@ -782,10 +799,8 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
       const { place, environment: named, config } = placed(seen);
       // As for a write: not there, someone's personal config, or not theirs to write in, and a personal config's keys, its owner's alone.
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
@@ -798,10 +813,16 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       const environment = mine ? config! : named;
       // An environment edited behind the vault anywhere in the project: its place in the tree is not known, so neither what is below nor above.
       if (unsealed.environments + unsealed.secret + unsealed.dismissed > 0) return { refused: 'unreadable' };
-      const row = seen.secret.find((found) => found.environmentId === environment.id && found.key === key);
+      const keys = new Map<string, Map<string, Row<typeof secrets>>>();
+      for (const found of seen.secret) {
+        const layer = keys.get(found.environmentId);
+        if (layer === undefined) keys.set(found.environmentId, new Map([[found.key, found]]));
+        else if (!layer.has(found.key)) layer.set(found.key, found);
+      }
+      const row = keys.get(environment.id)?.get(key);
       if (row === undefined) return { refused: 'unknown_key' };
       // Held to what its author read, as a write is, before an archived key is refused: an archived key reads nothing here, and is renamed by nobody.
-      if (replaces !== undefined && stale(replaces, row.archivedAt === null ? row : null, seen.replaced)) return { refused: 'stale' };
+      if (replaces !== undefined && stale(replaces, row.archivedAt === null ? row : null, firstBy(seen.replaced, (version) => version.id))) return { refused: 'stale' };
       if (row.archivedAt !== null) return { refused: 'archived' };
       const entry = (lines: Record<string, unknown>[], forks: string[]): Said => ({
         kept: true,
@@ -829,7 +850,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       }
       const forks = tree.filter((layer) => layer.id !== environment.id && under.has(layer.id)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
 
-      const taken = seen.secret.find((found) => found.environmentId === environment.id && found.key === to);
+      const taken = keys.get(environment.id)?.get(to);
       if (taken !== undefined) {
         // Only a live reference to this very key, which never held a value of its own, gives way to it: anything else keeps its name.
         if (taken.sourceId !== row.id || taken.archivedAt !== null || taken.versions > 0 || row.sourceId !== null) return { refused: 'duplicate_key' };
@@ -845,7 +866,9 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       const layers = new Map([environment, ...forks].map((layer) => [layer.id, layer]));
       const writes: Write[] = [amended(secrets, row, { key: to, updatedAt: now })];
       const lines: Record<string, unknown>[] = [{ secret: row.id, environment: environment.id, key, to }];
-      const dismissal = (where: string, name: string) => seen.dismissed.find((found) => found.environmentId === where && found.key === name);
+      // Include restored rows: moving a dismissal onto one updates it in place.
+      const dismissals = firstBy(seen.dismissed, byName);
+      const dismissal = (where: string, name: string) => dismissals.get(`${where} ${name}`);
       // A key live under a name a layer dismissed: the dismissal ends there.
       const revive = (where: string, name: string) => {
         const off = dismissal(where, name);
@@ -858,7 +881,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       const asideIn = (config: Row<typeof environments>): string | undefined => {
         const taken = new Set([to, ...seen.inherited.map((found) => found.key)]);
         for (let layer: Row<typeof environments> | undefined = config; layer !== undefined; layer = layer.id === environment.id || layer.parentId === null ? undefined : layers.get(layer.parentId)) {
-          for (const found of seen.secret) if (found.environmentId === layer.id) taken.add(found.key);
+          for (const name of keys.get(layer.id)?.keys() ?? []) taken.add(name);
         }
         for (let n = 2; `_${n}`.length <= ASIDE_SUFFIX; n++) {
           const name = `${to.slice(0, 128 - `_${n}`.length)}_${n}`;
@@ -868,8 +891,8 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       };
       const touched: string[] = [];
       for (const fork of forks) {
-        const own = seen.secret.find((found) => found.environmentId === fork.id && found.key === key);
-        const taken = seen.secret.find((found) => found.environmentId === fork.id && found.key === to);
+        const own = keys.get(fork.id)?.get(key);
+        const taken = keys.get(fork.id)?.get(to);
         const before = lines.length;
         if (taken !== undefined) {
           if (fork.owner === null) return { refused: 'duplicate_key_below' };
@@ -929,10 +952,7 @@ function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operati
     // Every key of the environment, not those its rows say are in the folder: a row moved out behind the vault says it is not.
     keys: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here}`),
   };
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    return { place, environment: place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row)) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   return {
     read,
     denied: refusedTo('secret.refile', shown, vault, {
@@ -943,16 +963,14 @@ function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operati
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
-      const { place, environment: named } = placed(seen);
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
+      const { place, environment: named, config } = placed(seen);
       // As for a write: not there, someone's personal config, or not theirs to write in, and a personal config's keys, its owner's alone.
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
       const denied = deniedIn(caller, named, mine, ['secret.write']);
       if (denied !== undefined) return denied;
-      const own = mine ? seen.environment.find((row) => row.parentId === named.id && row.owner !== null && !row.slug.includes('~')) : named;
+      const own = mine ? config : named;
       // Found by who holds the token, which its MAC says nothing of; edited behind the vault, it is not guessed at; archived, it is written in no more.
       if (own !== undefined && own.owner !== (mine ? caller.principal : null)) return { refused: 'unreadable' };
       if (own === undefined && unsealed.environment > 0) return { refused: 'unreadable' };
@@ -1009,10 +1027,7 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
     source: part(secrets, sql`${secrets.id} IN ${source}`),
     sourcePlace: part(environments, sql`${environments.id} IN (SELECT s.environment_id FROM secrets s WHERE s.id IN ${source})`),
   };
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    return { place, environment: place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row)) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   return {
     read,
     denied: refusedTo('reference.break', shown, vault, {
@@ -1023,10 +1038,8 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
       const { place, environment } = placed(seen);
       // A personal config holds no reference.
       if (place === undefined || environment === undefined || environment.owner !== null) return { refused: 'no_access' };
@@ -1093,26 +1106,20 @@ function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Ope
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ANY(${names}::text[])`),
     dismissed: part(dismissedKeys, sql`${dismissedKeys.environmentId} = ${here} AND ${dismissedKeys.key} = ANY(${names}::text[])`),
   };
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const named = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    return { place, named, config: named && seen.environment.find((row) => row.parentId === named.id && row.owner !== null && !row.slug.includes('~')) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   return {
     read,
     denied: refusedTo('missing.dismiss', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
-        const { place, named, config } = placed(seen);
+        const { place, environment: named, config } = placed(seen);
         return [...(place === undefined ? [] : [`project:${place.id}`]), ...[named, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
-      const { place, named, config } = placed(seen);
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
+      const { place, environment: named, config } = placed(seen);
       // As for a write: not there, someone's personal config, or not theirs to write in are one answer.
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
       const denied = deniedIn(caller, named, mine, ['secret.write']);
@@ -1189,26 +1196,20 @@ function secretPrune(input: Presented & SecretPrune, vault: Deciding): Operation
     environment,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ${key}`),
   };
-  const placed = (seen: Seen<typeof read>) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const named = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    return { place, named, config: named && seen.environment.find((row) => row.parentId === named.id && row.owner !== null && !row.slug.includes('~')) };
-  };
+  const placed = placeOf(projectSlug, environmentSlug);
   return {
     read,
     denied: refusedTo('secret.prune', shown, vault, {
       where: { project: projectSlug, environment: environmentSlug },
       objects: (seen: Seen<typeof read>) => {
-        const { place, named, config } = placed(seen);
+        const { place, environment: named, config } = placed(seen);
         return [...(place === undefined ? [] : [`project:${place.id}`]), ...[named, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
       },
     }),
     decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = callerFrom(seen, shown, vault, at);
-      if (caller === null) return { refused: 'unauthenticated' };
-      if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-      if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
-      const { place, named, config } = placed(seen);
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
+      const { place, environment: named, config } = placed(seen);
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
       const denied = deniedIn(caller, named, mine, ['secret.write']);
       if (denied !== undefined) return denied;

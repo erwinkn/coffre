@@ -102,6 +102,22 @@ test('a key made a reference reads its source\'s value, as it changes, and its e
   assert.deepEqual(await given('bo-cli', ['NEW']), [[1, 'sk_live']]);
 });
 
+test('a batch resolves identical source names by place and logs both ends in request order', async () => {
+  const local = value(world, secret(prod, 'STRIPE_KEY'), 'local');
+  const staged = value(world, secret(staging, 'STRIPE_KEY'), 'staged');
+  await write(world, ...rows('secrets', local, staged));
+  const refs = { EXTERNAL: 'billing/prod/STRIPE_KEY', STAGED: 'market/staging/STRIPE_KEY', LOCAL: 'market/prod/STRIPE_KEY', ALIAS: 'billing/prod/STRIPE_KEY' };
+  assert.deepEqual(await vault.change(writing('ada-cli', refs)), { answer: { keys: {}, outcomes: { EXTERNAL: 'added', STAGED: 'added', LOCAL: 'added', ALIAS: 'added' } } });
+  assert.deepEqual(await given('ada-cli', Object.keys(refs)), [[1, 'sk_live'], [1, 'staged'], [1, 'local'], [1, 'sk_live']]);
+  const entry = await written();
+  const keys = entry.detail.keys as { key: string; secret: string }[];
+  assert.deepEqual(keys.map((row) => row.key), Object.keys(refs));
+  assert.deepEqual(entry.objects, [
+    `project:${market.id}`, `environment:${prod.id}`, `principal:${ada}`, `credential:${entry.credential}`, ...keys.map((row) => `secret:${row.secret}`),
+    `project:${billing.id}`, `environment:${there.id}`, `secret:${stripe.id}`, `environment:${staging.id}`, `secret:${staged.id}`, `secret:${local.id}`,
+  ]);
+});
+
 test('a key with a value made a reference keeps it as history; re-pointed, the entry says what it read; the same source writes nothing', async () => {
   // Owen owns billing (the sensitive source's project) and writes in market.
   assert.ok('answer' in await vault.change(writing('owen-cli', { DATABASE_URL: 'billing/prod/FLAG', LINK: 'billing/prod/SIGNING' })));
