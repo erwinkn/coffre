@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.19 (2026-12-11)
+
 - `coffre regenerate --recipe` refuses to overwrite an existing public key when converting a standalone key into a pair.
 - AES decrypt and rewrap honor explicit unpruned versions beyond the 32 newest versions, including in batches.
 - A vault lookup that finishes after cache eviction can no longer put stale caller or key data back in memory.
