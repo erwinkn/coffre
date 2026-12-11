@@ -571,7 +571,7 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   await touch(vault, asking.mcp?.connection ?? asking.credential, shown.ip, at);
   // A slow call must not undo an eviction or replace newer rows.
   if (memory.seconds > 0 && generation === memory.callers.generation && (memory.callers.get(key)?.at ?? -Infinity) <= found.at) {
-    memory.callers.put(key, found, (row) => row.at < at - memory.seconds * 1000);
+    memory.callers.replace(key, found, (row) => row.at < at - memory.seconds * 1000);
   }
   const { id, kind, expiresAt, label } = asking.credential;
   const mcp = asking.mcp === null ? {} : { connection: asking.mcp.connection.id, scopes: asking.mcp.scopes };

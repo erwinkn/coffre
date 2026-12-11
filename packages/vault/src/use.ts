@@ -108,7 +108,7 @@ type Seen = { [K in keyof typeof READ]: Row<(typeof READ)[K]>[] };
  * an outage may be answered from them too; a reveal's or a peek's answers
  * none. A null digest means a requested row was missing or had an invalid MAC.
  */
-export type Read = { generation: number; databaseTime?: DatabaseTime; route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
+export type Read = { generation: number; order: number; databaseTime?: DatabaseTime; route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
 
 /**
  * Eviction also invalidates reads still in flight, even when the key is
@@ -127,10 +127,10 @@ class Settled<V> extends Map<string, V> {
     return super.delete(key);
   }
 
-  /** Refresh insertion order without treating the replacement as an eviction. */
-  put(key: string, value: V, expired: (row: V) => boolean): void {
+  /** Replace the previous result without invalidating concurrent refreshes. Sweep even when the new result is uncached. */
+  replace(key: string, value: V | undefined, expired: (row: V) => boolean): void {
     super.delete(key);
-    this.set(key, value);
+    if (value !== undefined) this.set(key, value);
     for (const [old, row] of this) if (this.size > MOST || expired(row)) this.delete(old);
   }
 }
@@ -145,23 +145,25 @@ class Settled<V> extends Map<string, V> {
  * For an outage of the database (`use`): `outageSeconds`, how long the rows
  * a proxied use was answered from are kept, values and all, to answer it
  * while the database cannot be reached (0 for never); `downAt`, when it last
- * could not be; `refusals`, by ask, when it was last refused, kept as long
- * (`refused`); `unlogged`, by credential, the proxied uses answered then
+ * could not be; `retired`, the last refusal or read that superseded an
+ * outage entry without supplying one; `unlogged`, the proxied uses answered then
  * that were due a log entry, which its next proxied use's entry says.
  */
 export type Memory = {
   seconds: number;
+  /** Order reads even when they start in the same millisecond. */
+  readOrder: number;
   reads: Settled<Read>;
   callers: Settled<CallerRead>;
   logged: Map<string, { at: number }>;
   touched: Map<string, { at: number }>;
   outageSeconds: number;
   downAt: number;
-  refusals: Map<string, { at: number }>;
+  retired: Map<string, { at: number; order: number }>;
   unlogged: Map<string, { at: number; uses: number }>;
 };
 
-export const memoryOf = (seconds: number, outageSeconds = 0): Memory => ({ seconds, reads: new Settled(), callers: new Settled(), logged: new Map(), touched: new Map(), outageSeconds, downAt: -Infinity, refusals: new Map(), unlogged: new Map() });
+export const memoryOf = (seconds: number, outageSeconds = 0): Memory => ({ seconds, readOrder: 0, reads: new Settled(), callers: new Settled(), logged: new Map(), touched: new Map(), outageSeconds, downAt: -Infinity, retired: new Map(), unlogged: new Map() });
 
 /** A credential given the same version of a key for the same purpose within the last minute writes no second log entry, wherever it asked. */
 const LOGGED_MS = 60_000;
@@ -253,20 +255,19 @@ function remembered(ask: Ask, found: Read): boolean {
 function remember(memory: Memory, ask: Ask, found: Read, at: number): void {
   const shape = shapeOfAsk(ask);
   const previous = memory.reads.get(shape);
-  if (Math.max(previous?.at ?? -Infinity, memory.refusals.get(shape)?.at ?? -Infinity) > found.at) return;
+  if ((previous?.order ?? 0) > found.order || (memory.retired.get(shape)?.order ?? 0) > found.order) return;
   if (found.generation !== memory.reads.generation) {
-    // An unrelated eviction can also interrupt a refresh. Its older rows must no longer answer an outage.
-    if (previous && previous !== found && previous.generation <= found.generation) memory.reads.delete(shape);
+    // An unrelated eviction can interrupt a refresh. Its predecessor must no longer answer an outage.
+    if (previous && previous.order < found.order) memory.reads.delete(shape);
     return;
   }
-  if (keptMs(memory, found) > 0 && remembered(ask, found)) {
-    memory.reads.put(shape, found, (read) => read.at + keptMs(memory, read) <= at);
-  } else if (previous) {
-    // With only outage memory, retire the old rows before logging. This read can still
-    // settle after that eviction of its own, unless another eviction intervenes.
-    memory.reads.delete(shape);
-    found.generation = memory.reads.generation;
+  const store = keptMs(memory, found) > 0 && remembered(ask, found);
+  if (!store && memory.outageSeconds > 0 && (previous || ask.purpose === 'use')) {
+    // With only outage memory, replace the previous rows with just the read order until
+    // this use has logged. An older use finishing meanwhile cannot restore its rows.
+    keep(memory.retired, shape, { at, order: found.order }, at - memory.outageSeconds * 1000);
   }
+  memory.reads.replace(shape, store ? found : undefined, (read) => read.at + keptMs(memory, read) <= at);
 }
 
 /**
@@ -280,7 +281,7 @@ function remember(memory: Memory, ask: Ask, found: Read, at: number): void {
 function refused(memory: Memory, ask: Ask, at: number): void {
   const shape = shapeOfAsk(ask);
   memory.reads.delete(shape);
-  if (memory.outageSeconds > 0) keep(memory.refusals, shape, { at }, at - memory.outageSeconds * 1000);
+  if (memory.outageSeconds > 0) keep(memory.retired, shape, { at, order: memory.readOrder }, at - memory.outageSeconds * 1000);
 }
 
 /** A use's one read. */
@@ -288,6 +289,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   if ((ask.token === null) === (ask.bound === null) || (ask.token !== null && ask.token.length !== 32) || (ask.keys?.length ?? 0) > 1000) throw new Error('a use names a token by its SHA-256, or the service a binding names, and 1,000 keys at most');
   checkVersion(ask);
   const generation = vault.memory.reads.generation;
+  const order = ++vault.memory.readOrder;
   const at = vault.now();
   const keyed = (key: SQL) => (ask.keys === null ? sql`true` : sql`${key} = ANY(${sql.param(ask.keys)}::text[])`);
   // The database's clock is read with the rows so that no pooler answers from a cache: Hyperdrive caches no
@@ -354,7 +356,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     // A version carries no MAC: its encryption names what it is.
     if (!('mac' in table) || sealedBy(vault.keys, table as Sealed, row as Row<Sealed>) !== undefined) (seen[part] as object[]).push(row);
   }
-  return { generation, at, seen, opened: new Map(),
+  return { generation, order, at, seen, opened: new Map(),
     ...(hasEnrollment(seen.credential, seen.ancestor) && { databaseTime: { timestamp: Number(found[0]!.read_at), started } }),
     ...(asksRoutes(ask) ? { routes: invalidRoute ? null : proxyRoutesDigest(routes) } : {}),
     ...(ask.route === undefined ? {} : { route: routes[0]?.digest ?? null }),

@@ -28,7 +28,7 @@ let signer: Signer;
 
 beforeEach(async () => {
   await emptyDatabase(world.owner);
-  for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.memory.refusals, world.memory.unlogged, world.refused]) kept.clear();
+  for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.memory.retired, world.memory.unlogged, world.refused]) kept.clear();
   world.memory.downAt = -Infinity;
   world.woken.length = 0;
   signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: 90 });

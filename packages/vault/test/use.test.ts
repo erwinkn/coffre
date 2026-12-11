@@ -541,7 +541,7 @@ test('while the database cannot be reached, a proxied use is answered from the r
   await assert.rejects(use(vault, proxied), REFUSED);
   assert.equal(recall(vault, proxied), undefined);
   // Nothing is left but when the expired credential was refused.
-  assert.deepEqual([vault.memory.reads.size, vault.memory.refusals.size], [0, 1]);
+  assert.deepEqual([vault.memory.reads.size, vault.memory.retired.size], [0, 1]);
 
   // The database back, Ada's next proxied use reads and is logged: its entry says her two that were due one and had
   // none, and since when. The one after says nothing of them, nor does Bo's, who had none.
@@ -644,6 +644,57 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   down.back();
 });
 
+test('overlapping refreshes with only outage memory leave the newest successful read available', async (t) => {
+  vault.memory = memoryOf(0, 300);
+  const proxied = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
+  assert.deepEqual(await got(proxied), { DATABASE_URL: 'postgres://prod' });
+
+  // Pause each query after Postgres has answered, so both reads start before either replaces the outage entry.
+  const execute = db.execute.bind(db);
+  const pausedRead = async () => {
+    let ready!: () => void;
+    let resume!: () => void;
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const pause = new Promise<void>((resolve) => { resume = resolve; });
+    t.mock.method(db, 'execute', async (...args: Parameters<typeof execute>) => {
+      const rows = await execute(...args);
+      ready();
+      await pause;
+      return rows;
+    }, { times: 1 });
+    const result = got(proxied);
+    await started;
+    return { resume, result };
+  };
+
+  // Both completion orders, with reads that even share a timestamp.
+  let current = 'postgres://prod';
+  for (const newestFirst of [false, true]) {
+    const next = `postgres://new-${newestFirst}`;
+    const first = await pausedRead();
+    await rewrite(vault, w.database, next);
+    const second = await pausedRead();
+    const pending = [[first, current], [second, next]] as const;
+    for (const [call, expected] of newestFirst ? [...pending].reverse() : pending) {
+      call.resume();
+      assert.deepEqual(await call.result, { DATABASE_URL: expected });
+    }
+    const down = unreachable();
+    assert.deepEqual(await got(proxied), { DATABASE_URL: next });
+    down.back();
+    vault.tick(2000);
+    current = next;
+  }
+});
+
+test('an uncached personal read sweeps expired proxied values', async () => {
+  await got(ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' }));
+  assert.equal(vault.memory.reads.size, 1);
+  vault.tick(2000);
+  assert.deepEqual(await got(ask('ada', 'market/prod', ['FLAG'])), { FLAG: 'on' });
+  assert.equal(vault.memory.reads.size, 0);
+});
+
 test('an eviction during a refresh leaves neither the interrupted read nor its predecessor for an outage', async () => {
   vault.memory = memoryOf(2, 300);
   const proxied = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
@@ -741,7 +792,7 @@ test('with no outage length set, and for a failure that is no outage, a use fail
   // The default: the memory's two seconds, then the failure. And no refusal's date is kept.
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.equal(await got(ask('dee', 'market/prod', ['FLAG'], { purpose: 'use' })), 'no_access');
-  assert.equal(vault.memory.refusals.size, 0);
+  assert.equal(vault.memory.retired.size, 0);
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
   let down = unreachable();
   vault.tick(1999);
