@@ -164,3 +164,24 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
   assert.equal(rewBatch[0]?.version, 2);
   assert.equal(rewBatch[1], null);
 });
+
+test('HMAC batch clients reject incomplete or malformed results', async () => {
+  let reply: unknown;
+  const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async () => Response.json(reply));
+  for (reply of [{}, { items: [] }, { items: [null] }, { items: [{ signature: 'sig', alg: 'ES256', version: 1 }] }]) {
+    await assert.rejects(mac.signBatch([{ message: 'a' }]), /coffre signed nothing/);
+  }
+  for (reply of [{ items: [] }, { items: [{ valid: true, version: 1 }] }]) {
+    await assert.rejects(mac.verifyBatch([{ message: 'a', signature: 'sig' }]), /coffre verified nothing/);
+  }
+});
+
+test('the HMAC batch SDK preserves unexpected item fields for server validation', async () => {
+  const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
+    const { sign } = JSON.parse(String(init?.body));
+    assert.deepEqual(sign.items, [{ message: 'YQ', version: 1 }]);
+    return Response.json({ message: 'unrecognized field "version"' }, { status: 400 });
+  });
+  const pinned = { message: 'a', version: 1 };
+  await assert.rejects(mac.signBatch([pinned]), /unrecognized field/);
+});

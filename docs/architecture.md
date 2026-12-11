@@ -401,7 +401,7 @@ recipe (such as `ecdsa:p-256` to `ed25519`) while preserving historical versions
 `coffre prune <project>/<environment>/<KEY> --before <version>` advances `min_version` and
 retires versions below that floor from versioned uses and rollback. Through `POST /compute`,
 workloads can rotate in place using `rewrap` (re-encrypting ciphertexts in memory under
-`current_version` without exposing plaintext), batched `encrypt`/`decrypt`/`rewrap`
+`current_version` without exposing plaintext), batched `encrypt`/`decrypt`/`rewrap` and HMAC `sign`/`verify`
 (`items[]`, 1 to 256 items in a single vault `use`), opt-in `multiVersion: true`
 constant-time HMAC `verify` (including `hash: 'sha512'`; `current_version` only
 by default), and ES256 `format: 'p1363'` signing.

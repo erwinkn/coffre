@@ -141,7 +141,7 @@ export default {
         if (typeof value !== 'object' || value === null) return value;
         if ('bytes' in value) return new Uint8Array(Buffer.from(value.bytes as string, 'base64'));
         return 'number' in value ? Number(value.number) : value;
-      }) as { method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch'; args: unknown[] };
+      }) as { method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'signBatch' | 'verifyBatch' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch'; args: unknown[] };
       const binding = env[rpc[1] as keyof Env] as CoffreBinding;
       try {
         const value = await (binding[method] as (...args: unknown[]) => Promise<unknown>)(...args);

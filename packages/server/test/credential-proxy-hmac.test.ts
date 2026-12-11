@@ -705,6 +705,26 @@ test('versioned hmac sign, rotate, verify (default currentVersion-only vs opt-in
   // Default hmac() still rejects v1 after rotating to v3.
   assert.deepEqual(await signer.verify('token-payload', sig1.signature, { details: true }), { valid: false });
 
+  const old = { message: 'token-payload', signature: sig1.signature };
+  const recent = { message: old.message, signature: sig2.signature };
+  const invalid = { valid: false };
+  const current = { valid: true, version: 3, stale: false };
+  const v1 = { valid: true, version: 1, stale: true };
+  const v2 = { valid: true, version: 2, stale: true };
+  const mixed = [old, recent, { ...old, version: 1 }, { ...recent, version: 2 }, { ...recent, version: 99 }, { ...old, signature: '?' }];
+  for (const [credential, items, expected, versions] of [
+    [signer, [old, recent], [invalid, current], undefined],
+    [signer, mixed, [invalid, current, v1, v2, invalid, invalid], 'live'],
+    [multi, [old, recent], [v1, current], 'live'],
+    [multi, mixed, [v1, current, v1, v2, invalid, invalid], 'live'],
+  ] as const) {
+    const before = app.inputs.length;
+    assert.deepEqual(await callsOf(async () => {
+      assert.deepEqual(await credential.verifyBatch([...items, ...items]), [...expected, ...expected]);
+    }), ['use']);
+    assert.equal((app.inputs[before] as UseAsked).version, versions);
+  }
+
   // Prune versions below 2 -> verifying v1 (both explicit and multiVersion unversioned) returns oracle-free { valid: false }.
   assert.equal((await api('POST', '/secrets/market/dev/IFRAME_TOKEN_SECRET/prune', { minVersion: 2 })).status, 200);
   world.memory.reads.clear();
@@ -720,6 +740,7 @@ test('versioned hmac sign, rotate, verify (default currentVersion-only vs opt-in
     assert.equal(prunedResp.status, 200);
     assert.deepEqual(await prunedResp.json(), { valid: false });
   }
+  assert.deepEqual(await multi.verifyBatch(mixed), [invalid, current, invalid, v2, invalid, invalid]);
   // v2/v3 still verifies unversioned after pruning v1.
   assert.deepEqual(await multi.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
   assert.deepEqual(await signer.verify('token-payload', sig2.signature, { details: true }), { valid: true, version: 3, stale: false });
@@ -827,6 +848,10 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium', message: msgB64, signature: sigV2, version: 1 })).status, 409);
   assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', message: msgB64, signature: sigV2, version: 1 })).status, 409);
 
+  const checkV2 = { message: msgB64, signature: sigV2 };
+  assert.deepEqual(await moneriumMulti.verifyBatch([{ message: msg, signature: sigV2 }]), [{ valid: true, version: 2, stale: false }]);
+  assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', items: [checkV2, { ...checkV2, version: 1 }] })).status, 409);
+
   // Rotate to valid base64 v3: default rejects v2 and accepts v3; multiVersion matches both current v3 and historical valid v2 while skipping malformed v1.
   const v3Secret = Buffer.alloc(24, 0x42).toString('base64');
   const sigV3 = `v1,${createHmac('sha256', Buffer.from(v3Secret, 'base64')).update(msg).digest('base64')}`;
@@ -842,6 +867,11 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   world.memory.reads.clear();
   assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium', message: msgB64, signature: sigV3 })).status, 409);
   assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential: 'monerium-multi', message: msgB64, signature: sigV3 })).status, 409);
+
+  for (const credential of ['monerium', 'monerium-multi']) {
+    assert.equal((await postVerify('garbled', garbled.env.COFFRE_HANDLE!, { credential, items: [{ ...checkV2, version: 2 }, checkV2] })).status, 409);
+    assert.deepEqual(await used(garbled.env, credential).verifyBatch([{ message: msg, signature: sigV2, version: 2 }]), [{ valid: true, version: 2, stale: true }]);
+  }
 
   // 2. Historical v1 with empty string '' (market/empty).
   const empty = await run('empty');
@@ -877,4 +907,101 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   world.memory.reads.clear();
   assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign', message: ysMsgB64, signature: ysSigV3 })).status, 409);
   assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV3 })).status, 409);
+});
+
+test('HMAC batches sign and verify 256 messages in one use, deriving once for each purpose', async (t) => {
+  const { env } = await run();
+  const inputs = Array.from({ length: 256 }, (_, i) => ({ message: `event-${i}`, purpose: i % 2 ? 'override' : undefined }));
+  const derive = t.mock.method(crypto.subtle, 'deriveBits');
+  const mac = used(env, 'derived-mac-a');
+  const defaults = { purpose: 'shared' };
+  const salt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-mac-a').digest();
+  const expected = inputs.map(({ message, purpose }) => {
+    const key = hkdfSync('sha256', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), salt, purpose ?? defaults.purpose, 32);
+    return { signature: createHmac('sha256', key).update(message).digest('hex'), version: 1, alg: 'hs256' };
+  });
+  const calls = await callsOf(async () => assert.deepEqual(await mac.signBatch(inputs, defaults), expected));
+  assert.deepEqual(calls, ['use']);
+  assert.equal(derive.mock.callCount(), 2);
+  const items = inputs.map((input, i) => ({ ...input, signature: expected[i]!.signature, version: i % 2 ? 1 : undefined }));
+  assert.deepEqual(await callsOf(async () => {
+    assert.deepEqual(await mac.verifyBatch(items, defaults), items.map(() => ({ valid: true, version: 1, stale: false })));
+  }), ['use']);
+  assert.equal(derive.mock.callCount(), 4);
+
+  const plain = used(env, 'sha512-mac');
+  const binary = new Uint8Array([0, 0xff]);
+  const signature = `sha512=${createHmac('sha512', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex')).update(binary).digest('hex')}`;
+  assert.deepEqual(await plain.signBatch([{ message: binary }]), [{ signature, version: 1, alg: 'hs512' }]);
+  assert.deepEqual(await plain.verifyBatch([{ message: binary, signature }]), [{ valid: true, version: 1, stale: false }]);
+});
+
+test('a batch can pin v1 after 32 rotations without widening an unversioned item’s search', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const { env } = await run();
+  const mac = used(env, 'iframe-token-multi');
+  const message = 'old webhook';
+  const signature = await mac.sign(message);
+  for (let version = 2; version <= 33; version++) {
+    const response = await app.request('/api/secrets/market/dev', {
+      method: 'PATCH', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ IFRAME_TOKEN_SECRET: `secret-v${version}` }),
+    });
+    assert.equal(response.status, 200);
+  }
+  world.memory.reads.clear();
+  const item = { message, signature };
+  assert.deepEqual(await mac.verifyBatch([item]), [{ valid: false }]);
+  assert.deepEqual(await callsOf(async () => {
+    assert.deepEqual(await mac.verifyBatch([item, { ...item, version: 1 }]), [{ valid: false }, { valid: true, version: 1, stale: true }]);
+  }), ['use']);
+});
+
+test('a full 1 MiB HMAC batch fits with 256 escaped purposes and signatures', async () => {
+  const { env } = await run();
+  const mac = used(env, 'derived-mac-a');
+  const message = Buffer.alloc(4096);
+  const items = Array.from({ length: 256 }, () => ({ message, purpose: '"'.repeat(128) }));
+  const signed = await mac.signBatch(items);
+  const checks = items.map((item, i) => ({ ...item, signature: signed[i]!.signature }));
+  assert.deepEqual(await mac.verifyBatch(checks), items.map(() => ({ valid: true, version: 1, stale: false })));
+  checks[0]!.message = Buffer.alloc(4097);
+  assert.deepEqual(await callsOf(async () => {
+    await assert.rejects(mac.signBatch(checks.map(({ message, purpose }) => ({ message, purpose }))), /at most 1 MiB/);
+    await assert.rejects(mac.verifyBatch(checks), /at most 1 MiB/);
+  }), []);
+});
+
+test('HMAC batches validate all items and the total decoded size before opening the key', async () => {
+  const post = (body: unknown, place = 'dev') => route(`/compute/market/${place}`, {
+    method: 'POST', headers: { authorization: `Bearer ${handles[place]}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  for (const operation of ['sign', 'verify'] as const) {
+    const item = operation === 'sign' ? { message: '' } : { message: '', signature: '?' };
+    const ask = (fields: Record<string, unknown>, credential = 'iframe-token') => post({ [operation]: { credential, ...fields } });
+    for (const items of [[], Array(257).fill(item), null, {}, [null], [[]], [item, { ...item, typo: 1 }], [{ ...item, message: 'A' }], [{ ...item, message: '+' }]]) {
+      assert.equal((await ask({ items })).status, 400);
+    }
+    for (const field of operation === 'sign' ? ['message', 'version', 'format', 'versions'] : ['message', 'version', 'signature', 'versions']) {
+      assert.equal((await ask({ items: [item], [field]: null })).status, 400);
+    }
+    for (const field of operation === 'sign' ? [{ format: 'der' }, { signature: '' }, { version: 1 }] : [{ version: null }, { version: 0 }, { version: 2 ** 31 }, { signature: 0 }]) {
+      assert.equal((await ask({ items: [item, { ...item, ...field }] })).status, 400);
+    }
+    assert.equal((await ask({ items: [item], purpose: 'extra' })).status, 400);
+    assert.equal((await ask({ items: [item] }, 'derived-mac-a')).status, 400);
+    assert.equal((await ask({ purpose: 'default', items: [{ ...item, purpose: null }] }, 'derived-mac-a')).status, 400);
+    assert.equal((await ask({ purpose: '', items: [{ ...item, purpose: 'ok' }] }, 'derived-mac-a')).status, 400);
+    const message = Buffer.alloc(32769).toString('base64url');
+    assert.equal((await ask({ items: [{ ...item, message }, { ...item, message }] })).status, 413);
+  }
+  const privateKey = await post({ sign: { credential: 'dfns-key', items: [{ message: '' }] } });
+  assert.equal(privateKey.status, 400);
+  assert.match(await privateKey.text(), /HMAC signers/);
+  assert.deepEqual(app.calls, []);
+
+  for (const [place, credential] of [['garbled', 'policy-seal'], ['empty', 'iframe-token']]) {
+    assert.equal((await post({ sign: { credential, items: [{ message: '' }] } }, place)).status, 409);
+  }
 });

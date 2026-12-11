@@ -26,6 +26,7 @@
  *     once if the gate asks for a fresh one;
  *   - logout on `close()`, and on SIGTERM.
  */
+import { hmacBatches } from './hmac-batch.ts';
 import {
   credentialPath,
   type BatchOptions,
@@ -41,8 +42,10 @@ import {
   type RewrapOptions,
   type Sealed,
   type SignatureFormat,
+  type SignBatchItem,
   type Signed,
   type SignOptions,
+  type VerifyBatchItem,
   type Verified,
   type VerifyOptions,
 } from './credential.ts';
@@ -61,8 +64,10 @@ export type {
   RewrapOptions,
   Sealed,
   SignatureFormat,
+  SignBatchItem,
   Signed,
   SignOptions,
+  VerifyBatchItem,
   Verified,
   VerifyOptions,
 };
@@ -157,6 +162,10 @@ export interface UsedCredential {
   /** Whether `signature`, as its header carried it, is a verifier's HMAC of `message`, an inbound webhook's body as it came: checked without reading its secret. */
   verify(message: string | Uint8Array, signature: string, options?: VerifyOptions & { details?: false }): Promise<boolean>;
   verify(message: string | Uint8Array, signature: string, options: VerifyOptions & { details: true }): Promise<Verified>;
+  /** Sign 1 to 256 messages with the current HMAC key in one vault use. */
+  signBatch(items: readonly SignBatchItem[], options?: BatchOptions): Promise<Signed[]>;
+  /** Verify 1 to 256 HMAC signatures, returning each message's verdict in input order. */
+  verifyBatch(items: readonly VerifyBatchItem[], options?: BatchOptions): Promise<Verified[]>;
   /** `plaintext` encrypted with a cipher's AES-256-GCM key, which stays in coffre, under `aad` if given and an IV coffre draws. */
   encrypt(plaintext: string | Uint8Array, aadOrOptions?: string | Uint8Array | EncryptOptions): Promise<Sealed>;
   /** The plaintext `sealed` holds under the cipher's key and `aad`, or null when it does not decrypt. */
@@ -200,6 +209,10 @@ export interface CoffreBinding {
   sign(signer: string, message: string | Uint8Array, options?: { place?: string; purpose?: string; format?: SignatureFormat }): Promise<string>;
   /** Whether `signature`, as its header carried it, is a verifier's HMAC of `message`, the webhook's body as it came. */
   verify(verifier: string, message: string | Uint8Array, signature: string, options?: { place?: string; purpose?: string; version?: number }): Promise<boolean>;
+  /** Sign 1 to 256 messages with the current HMAC key in one vault use. */
+  signBatch(signer: string, items: readonly SignBatchItem[], options?: BatchOptions & { place?: string }): Promise<Signed[]>;
+  /** Verify 1 to 256 HMAC signatures, returning each message's verdict in input order. */
+  verifyBatch(verifier: string, items: readonly VerifyBatchItem[], options?: BatchOptions & { place?: string }): Promise<Verified[]>;
   /** Public JWKS for all live versions of a `privateKey` signer, newest first. */
   jwks(signer: string, options?: { place?: string }): Promise<Jwks>;
   /** A presigned GET or HEAD of `path` under an AWS-signed credential's upstream: the upstream's own URL, for anyone until `expiresAt`. */
@@ -733,6 +746,7 @@ function surface(core: Core): Workload {
         },
         sign: signImpl as UsedCredential['sign'],
         verify: verifyImpl as UsedCredential['verify'],
+        ...hmacBatches(name, compute),
         encrypt: async (plaintext, aadOrOptions) => {
           const options: EncryptOptions = aadOrOptions === undefined
             ? {}
