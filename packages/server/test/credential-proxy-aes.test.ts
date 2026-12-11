@@ -8,7 +8,7 @@
 // minute, `secret.read` with `detail.credential` the cipher's name.
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { after, beforeEach, test } from 'node:test';
+import { after, beforeEach, test, type TestContext } from 'node:test';
 
 import { credential as proxied } from '@coffre/client/credential';
 import { generateToken } from '@coffre/core/identity';
@@ -18,6 +18,7 @@ import { credential, emptyDatabase, environment, grant, instance, principal, pro
 import { sql } from 'drizzle-orm';
 
 import { aesGcm, credentialProxy, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
+import { deriveHkdfKey } from '../src/plugins/hkdf.ts';
 import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
@@ -508,26 +509,30 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   assert.deepEqual(app.calls.slice(before), []);
 });
 
-test('AES decrypt and rewrap, scalar and batch, can still open v1 after 32 rotations until it is pruned', async () => {
+test('AES decrypt and rewrap, scalar and batch, can still open v1 after 34 rotations until it is pruned', async () => {
   const token = generateToken('personal');
   await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   const cipher = used(await run(dev), 'billing-tokens');
   const plaintext = new TextEncoder().encode('first');
   const first = await cipher.encrypt(plaintext);
-  for (let version = 2; version <= 33; version++) {
+  for (let version = 2; version <= 35; version++) {
     const body = JSON.stringify({ BILLING_TOKEN_KEY: Buffer.alloc(32, version).toString('hex') });
     assert.equal((await app.request('/api/secrets/market/dev', { method: 'PATCH', headers, body })).status, 200);
   }
   world.memory.reads.clear();
   assert.deepEqual(await cipher.decrypt(first), plaintext);
   const before = app.inputs.length;
-  assert.deepEqual(await cipher.decryptBatch([first, first]), [plaintext, plaintext]);
-  const rewrapped = [await cipher.rewrap(first), ...await cipher.rewrapBatch([first, first])];
-  assert.deepEqual((app.inputs.slice(before) as UseInput[]).map((input) => input.includeVersions), [[1], [1], [1]]);
+  assert.deepEqual(await cipher.decryptBatch([first]), [plaintext]);
+  const current = await cipher.encrypt('today');
+  assert.deepEqual(await cipher.decryptBatch([current, first, first]), [new TextEncoder().encode('today'), plaintext, plaintext]);
+  const rewrapped = [await cipher.rewrap(first), ...await cipher.rewrapBatch([first])];
+  assert.deepEqual((app.inputs.slice(before) as UseInput[]).map(input => [input.version, input.includeVersions]), [
+    ['live', [1]], [undefined, undefined], ['live', [1, 35]], ['live', [1]], ['live', [1]],
+  ]);
   for (const next of rewrapped) {
     assert.ok(next);
-    assert.equal(next.version, 33);
+    assert.equal(next.version, 35);
     assert.deepEqual(await cipher.decrypt(next), plaintext);
   }
 
@@ -632,7 +637,93 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
   assert.deepEqual(app.calls.slice(beforeRefusal), []);
 });
 
-test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use call, cache CryptoKeys per (version, purpose), and enforce validation & payload caps', async () => {
+test('scalar and singleton AES calls agree on AAD, tampering and fresh IVs', async () => {
+  const cipher = used(await run(), 'derived-a');
+  const purpose = 'row';
+  for (const aad of [undefined, 'row-id']) {
+    const scalar = await cipher.encrypt('value', { aad, purpose });
+    const [batch] = await cipher.encryptBatch([{ plaintext: 'value', aad }], { purpose });
+    assert.ok(batch);
+    assert.notDeepEqual(batch.iv, scalar.iv);
+    for (const sealed of [scalar, batch]) {
+      const expected = { plaintext: new TextEncoder().encode('value'), version: 1, stale: false };
+      assert.deepEqual(await cipher.decrypt(sealed, { aad, purpose, details: true }), expected);
+      assert.deepEqual(await cipher.decryptBatch([{ ...sealed, aad }], { purpose, details: true }), [expected]);
+      const next = await cipher.rewrap(sealed, { aad, purpose });
+      const [other] = await cipher.rewrapBatch([{ ...sealed, aad }], { purpose });
+      assert.ok(next && other);
+      assert.equal(new Set([sealed, next, other].map(item => b64u(item.iv))).size, 3);
+      for (const item of [next, other]) assert.deepEqual(await cipher.decrypt(item, { aad, purpose, details: true }), expected);
+      assert.equal(await cipher.decrypt(sealed, { aad: 'wrong', purpose }), null);
+      assert.deepEqual(await cipher.decryptBatch([{ ...sealed, aad: 'wrong' }], { purpose }), [null]);
+      assert.equal(await cipher.rewrap(sealed, { aad: 'wrong', purpose }), null);
+      assert.deepEqual(await cipher.rewrapBatch([{ ...sealed, aad: 'wrong' }], { purpose }), [null]);
+    }
+  }
+});
+
+test('malformed current and historical AES keys conflict even when authentication would fail', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const env = await run();
+  const rotate = async (value: string) => {
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    assert.equal((await app.request('/api/secrets/market/dev', { method: 'PATCH', headers, body: JSON.stringify({ BILLING_TOKEN_KEY: value }) })).status, 200);
+    world.memory.reads.clear();
+  };
+  const conflict = async (operation: string, version: number) => {
+    const item = { iv: b64u(Buffer.alloc(12)), tag: b64u(Buffer.alloc(16)), ciphertext: '', version };
+    for (const fields of [item, { items: [item] }]) {
+      const [status, text] = await ask(env, { [operation]: { credential: 'billing-tokens', ...fields } });
+      assert.equal(status, 409, text);
+      assert.match(text, /BILLING_TOKEN_KEY is no AES-256 key/);
+    }
+  };
+  await rotate('00');
+  await conflict('decrypt', 2);
+  await conflict('rewrap', 99); // Validate the destination before looking for the source.
+  await rotate(KEYS.BILLING_TOKEN_KEY.toString('hex'));
+  await conflict('decrypt', 2);
+  await conflict('rewrap', 2);
+});
+
+function countAesSetup(t: TestContext) {
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  const imported = t.mock.method(crypto.subtle, 'importKey');
+  const derive = t.mock.method(crypto.subtle, 'deriveBits');
+  return (bases: number, usages: KeyUsage[][]) => {
+    const salts = digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === 'coffre:hkdf:v1\0market\0dev\0derived-a');
+    const imports = imported.mock.calls.map(call => call.arguments);
+    assert.equal(salts.length, 1);
+    assert.equal(imports.filter(args => args[2] === 'HKDF').length, bases);
+    assert.equal(derive.mock.callCount(), usages.length);
+    assert.deepEqual(imports.filter(args => args[2] === 'AES-GCM').map(args => args[4]), usages);
+    for (const method of [digest, imported, derive]) method.mock.resetCalls();
+  };
+}
+
+test('AES shares setup within one use, even for 256 distinct purposes', async t => {
+  const derived = used(await run(), 'derived-a');
+  const check = countAesSetup(t);
+  const inputs = Array.from({ length: 256 }, (_, i) => ({ plaintext: `item-${i}`, aad: `aad-${i}` }));
+  const before = app.calls.length;
+  const shared = await derived.encryptBatch(inputs, { purpose: 'shared' });
+  assert.equal(new Set(shared.map(s => b64u(s.iv))).size, 256);
+  check(1, [['encrypt']]);
+  const opened = await derived.decryptBatch(shared.map((s, i) => ({ ...s, aad: inputs[i]!.aad })), { purpose: 'shared', details: true });
+  assert.deepEqual(opened, inputs.map(({ plaintext }) => ({ plaintext: new TextEncoder().encode(plaintext), version: 1, stale: false })));
+  check(1, [['decrypt']]);
+  const distinct = inputs.map((input, i) => ({ ...input, purpose: `purpose-${i}` }));
+  const sealed = await derived.encryptBatch(distinct);
+  check(1, distinct.map(() => ['encrypt']));
+  assert.deepEqual(app.calls.slice(before), ['use', 'use', 'use']);
+  for (const [i, { purpose, plaintext, aad }] of distinct.entries()) {
+    const key = await deriveHkdfKey(KEYS.BILLING_TOKEN_KEY, 'market', 'dev', 'derived-a', purpose);
+    assert.deepEqual(nodeDecrypt(Buffer.from(key), sealed[i]!, aad), Buffer.from(plaintext));
+  }
+});
+
+test('batch encrypt, decrypt, and rewrap preserve item order across rotations and enforce validation and payload caps', async t => {
   const token = generateToken('personal');
   await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
   const api = (method: string, path: string, body: unknown) =>
@@ -641,55 +732,6 @@ test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use c
   const env = await run(dev);
   const derived = used(env, 'derived-a');
   const small = used(env, 'small');
-
-  // 256 items sharing top-level purpose: 1 vault use call, 1 HKDF deriveBits, 1 AES-GCM importKey!
-  const batchInputs = Array.from({ length: 256 }, (_, i) => ({ plaintext: `item-${i}`, aad: `aad-${i}` }));
-  const origImportKey = crypto.subtle.importKey.bind(crypto.subtle);
-  const origDeriveBits = crypto.subtle.deriveBits.bind(crypto.subtle);
-  let aesImports = 0;
-  let hkdfDerivations = 0;
-  crypto.subtle.importKey = (async (...args: Parameters<typeof origImportKey>) => {
-    const alg = args[2];
-    if (alg === 'AES-GCM' || (typeof alg === 'object' && alg !== null && 'name' in alg && alg.name === 'AES-GCM')) aesImports += 1;
-    return origImportKey(...args);
-  }) as typeof crypto.subtle.importKey;
-  crypto.subtle.deriveBits = (async (...args: Parameters<typeof origDeriveBits>) => {
-    hkdfDerivations += 1;
-    return origDeriveBits(...args);
-  }) as typeof crypto.subtle.deriveBits;
-
-  let sealed256: Awaited<ReturnType<typeof derived.encryptBatch>>;
-  try {
-    const beforeEnc = app.calls.length;
-    sealed256 = await derived.encryptBatch(batchInputs, { purpose: 'shared-purpose' });
-    assert.deepEqual(app.calls.slice(beforeEnc), ['use'], 'batch encrypt makes exactly 1 vault use call');
-    assert.equal(sealed256.length, 256);
-    assert.equal(hkdfDerivations, 1, '256 items sharing purpose run 1 HKDF derivation');
-    assert.equal(aesImports, 1, '256 items sharing purpose run 1 AES-GCM importKey');
-    // Distinct IVs across all 256 items.
-    assert.equal(new Set(sealed256.map((s) => b64u(s.iv))).size, 256);
-
-    // Decrypt all 256 in 1 vault use call, 1 HKDF derivation, 1 AES-GCM importKey.
-    aesImports = 0;
-    hkdfDerivations = 0;
-    const beforeDec = app.calls.length;
-    const opened256 = await derived.decryptBatch(
-      sealed256.map((s, i) => ({ ...s, aad: `aad-${i}` })),
-      { purpose: 'shared-purpose', details: true },
-    );
-    assert.deepEqual(app.calls.slice(beforeDec), ['use'], 'batch decrypt makes exactly 1 vault use call');
-    assert.equal(hkdfDerivations, 1);
-    assert.equal(aesImports, 1);
-    for (let i = 0; i < 256; i += 1) {
-      assert.ok(opened256[i] !== null);
-      assert.equal(Buffer.from(opened256[i]!.plaintext).toString('utf8'), `item-${i}`);
-      assert.equal(opened256[i]!.version, 1);
-      assert.equal(opened256[i]!.stale, false);
-    }
-  } finally {
-    crypto.subtle.importKey = origImportKey;
-    crypto.subtle.deriveBits = origDeriveBits;
-  }
 
   // Shared top-level purpose + per-item purpose override + rotation + mixed valid/invalid/pruned items.
   const v1Mixed = await derived.encryptBatch(
@@ -735,6 +777,7 @@ test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use c
   );
 
   // Mixed batch rewrap: v1 -> v2, v1 override -> v2, tampered -> null, unknown v99 -> null, in 1 vault use call.
+  const check = countAesSetup(t);
   const beforeMixRewrap = app.calls.length;
   const mixRewrap = await derived.rewrapBatch(
     [
@@ -746,6 +789,9 @@ test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use c
     { purpose: 'default-purpose' },
   );
   assert.deepEqual(app.calls.slice(beforeMixRewrap), ['use']);
+  check(2, Array.from({ length: 4 }, () => ['encrypt', 'decrypt'])); // Two versions, two purposes each.
+  await derived.rewrap(v1Mixed[0]!, { aad: 'a0', purpose: 'default-purpose' });
+  check(2, [['encrypt', 'decrypt'], ['encrypt']]);
   assert.equal(mixRewrap[0]?.version, 2);
   assert.equal(mixRewrap[1]?.version, 2);
   assert.equal(mixRewrap[2], null);
@@ -786,6 +832,7 @@ test('batch encrypt, decrypt, and rewrap support 1..256 items in one vault use c
     { decrypt: { credential: 'small', items: [] } },
     { rewrap: { credential: 'small', items: [] } },
     { encrypt: { credential: 'billing-tokens', items: Array.from({ length: 257 }, () => ({ plaintext: '' })) } },
+    ...['decrypt', 'rewrap'].map(operation => ({ [operation]: { credential: 'small', items: Array(257).fill({ iv: b64u(Buffer.alloc(12)), tag: b64u(Buffer.alloc(16)), ciphertext: '', version: 1 }) } })),
     { encrypt: { credential: 'small', items: 'not-array' } },
     { encrypt: { credential: 'small', items: [{ plaintext: '' }], plaintext: '' } },
     { encrypt: { credential: 'small', items: [{ plaintext: '' }], aad: '' } },
