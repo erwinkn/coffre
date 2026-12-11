@@ -129,6 +129,7 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
     async change(input) {
       const result = await change(serving, operation(input));
       if ('answer' in result) {
+        // Both clear and delete advance this cache's generation, even on a miss.
         if (input.op === 'secret.prune') serving.memory.reads.clear();
         // Enrollment and removal can change whether other sessions stand, too.
         if (input.op === 'passkey.add' || input.op === 'passkey.remove' || (input.op === 'signin' && input.passkey && 'add' in input.passkey)) serving.memory.callers.clear();

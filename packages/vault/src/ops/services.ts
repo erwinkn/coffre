@@ -159,14 +159,26 @@ export const MAX_PARENTS = 3;
  * answer tells (`withheldOf`). Read by the projects' and environments'
  * keys, a few rows: one per environment.
  */
-export const sensitiveIn = (projects: SQL): SQL => sql`WITH RECURSIVE lineage (environment, project, at, depth) AS (
-    SELECT e.id, e.project_id, e.id, 0 FROM environments e WHERE e.project_id IN ${projects} AND e.owner IS NULL AND strpos(e.slug, '~') = 0
+export const sensitiveIn = (projects: SQL): SQL => sql`
+  SELECT jsonb_build_object('environment', environment, 'project', project) AS row
+  FROM (${sensitivePlaces(projects)}) places`;
+
+/** Resolve each name before checking its nature. A definition beats a dismissal at the same depth, as in use.ts. */
+export const sensitivePlaces = (projects: SQL): SQL => sql`WITH RECURSIVE lineage (environment, project, at, depth) AS (
+    SELECT e.id, e.project_id, e.id, 0 FROM environments e WHERE e.project_id IN ${projects} AND e.owner IS NULL AND e.slug NOT LIKE '%~%'
     UNION ALL SELECT l.environment, l.project, e.parent_id, l.depth + 1 FROM lineage l JOIN environments e ON e.id = l.at WHERE e.parent_id IS NOT NULL AND l.depth < ${MAX_PARENTS}
+  ), events AS (
+    SELECT l.environment, l.project, l.depth, s.key, s.nature, s.source_id, 0 AS removed
+    FROM lineage l JOIN secrets s ON s.project_id = l.project AND s.environment_id = l.at AND s.archived_at IS NULL
+    UNION ALL
+    SELECT l.environment, l.project, l.depth, d.key, NULL, NULL, 1
+    FROM lineage l JOIN dismissed_keys d ON d.environment_id = l.at AND d.restored_at IS NULL
+  ), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY environment, key ORDER BY depth, removed) AS position FROM events
   )
-  SELECT jsonb_build_object('environment', l.environment, 'project', l.project) AS row
-  FROM lineage l JOIN secrets s ON s.project_id = l.project AND s.environment_id = l.at AND s.archived_at IS NULL LEFT JOIN secrets src ON src.id = s.source_id
-  WHERE (s.source_id IS NULL AND s.nature = 'sensitive') OR src.nature = 'sensitive'
-  GROUP BY l.environment, l.project`;
+  SELECT DISTINCT r.environment, r.project
+  FROM ranked r LEFT JOIN secrets src ON src.id = r.source_id AND src.archived_at IS NULL
+  WHERE r.position = 1 AND (CASE WHEN r.source_id IS NULL THEN r.nature ELSE src.nature END) = 'sensitive'`;
 
 /**
  * The places of a service's scope, by path, whose sensitive values it

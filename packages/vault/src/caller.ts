@@ -545,6 +545,7 @@ export type CallerRead = { at: number; databaseTime?: DatabaseTime; seen: Seen<R
  */
 export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { memory: Memory } & CallerConfig, shown: Shown & { token: Buffer; head?: boolean }): Promise<Called | Refusal> {
   const { memory } = vault;
+  const generation = memory.callers.generation;
   const key = shown.token.toString('hex');
   const now = vault.now();
   let found = memory.callers.get(key);
@@ -568,8 +569,10 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   }
   // An access token's use is its connection's, which Connected apps lists: the token is gone within the hour.
   await touch(vault, asking.mcp?.connection ?? asking.credential, shown.ip, at);
-  // Unless a newer read of the same is there already: a slow call does not put its older rows back over it.
-  if (memory.seconds > 0 && !((memory.callers.get(key)?.at ?? -Infinity) > found.at)) keep(memory.callers, key, found, at - memory.seconds * 1000);
+  // A slow call must not undo an eviction or replace newer rows.
+  if (memory.seconds > 0 && generation === memory.callers.generation && (memory.callers.get(key)?.at ?? -Infinity) <= found.at) {
+    memory.callers.put(key, found, (row) => row.at < at - memory.seconds * 1000);
+  }
   const { id, kind, expiresAt, label } = asking.credential;
   const mcp = asking.mcp === null ? {} : { connection: asking.mcp.connection.id, scopes: asking.mcp.scopes };
   return { passkeys: { policy: vault.passkeys, enrolled: found.seen.principal[0]!.passkeys !== null, confirmedAt: asking.credential.confirmedAt?.toISOString() ?? null }, principal: asking.principal, credential: { id, kind, expiresAt: expiresAt.toISOString(), label, ...mcp }, holds: asking.holds, ...(head === undefined ? {} : { head }) };

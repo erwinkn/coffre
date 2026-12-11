@@ -245,6 +245,37 @@ const unavailable = () => Response.json({ error: 'unavailable', reason: 'migrati
 const replayed = () => Response.json({ error: 'unauthenticated', reason: 'replayed', message: 'this token was exchanged already' }, { status: 401 });
 const WAITING = /is already used; waiting for the next one/;
 
+test('an expired session can enroll again, but an expired enrollment exchange stops retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  const idle = settled(t);
+  const expired = () => Response.json({ error: 'unauthenticated', reason: 'expired' }, { status: 401 });
+  let exchanges = 0;
+  const session = await workload({
+    url: 'https://secrets.acme.example', service: 'api-prod', proof: enrollment('coffre_enr_test'), sigterm: false,
+    fetch: async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/auth/workload/renew') return expired();
+      if (path !== '/api/auth/workload') return Response.json({});
+      if (++exchanges >= 3) return expired();
+      const end = new Date(Date.now() + 90_000).toISOString();
+      return Response.json({ token: `coffre_wl_${exchanges}`, expiresAt: end, notAfter: end, places: [] });
+    },
+  });
+  t.after(() => session.close());
+  for (const expected of [2, 3]) {
+    t.mock.timers.tick(30_000);
+    await idle();
+    assert.equal(exchanges, expected);
+  }
+  t.mock.timers.tick(60_000);
+  await idle();
+  assert.equal(exchanges, 3);
+  await session.close();
+  t.mock.timers.tick(60_000);
+  await idle();
+  assert.equal(exchanges, 3);
+});
+
 test('a rotating OIDC file can still hold the spent token at re-proof and supply a fresh one on retry', async (t) => {
   const answers = [undefined, replayed()];
   const { file, sent, advance } = await sidecar(t, () => answers.shift(), (path) => oidc(() => readFileSync(path, 'utf8').trim()));

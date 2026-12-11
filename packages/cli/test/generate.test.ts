@@ -409,6 +409,23 @@ test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pai
   unseen({ stdout: rotated.stdout + sym.stdout + handPair.stdout, stderr: rotated.stderr + sym.stderr + handPair.stderr }, coffre.writes);
 });
 
+test('regenerate --recipe refuses a public name already held alone or by another pair', async (t) => {
+  const other = { recipe: 'ed25519', pair: { private: 'OTHER', public: 'JWT_PUBLIC_KEY' } };
+  const coffre = await instance(t, {
+    AUTH_PRIVATE_KEY: { version: 1 },
+    AUTH_PUBLIC_KEY: { version: 2 },
+    JWT_PRIVATE_KEY: { version: 1 },
+    JWT_PUBLIC_KEY: { version: 3, generated: other },
+    OTHER: { version: 3, generated: other },
+  });
+  for (const prefix of ['AUTH', 'JWT']) {
+    const run = await coffre.coffre(['regenerate', `app/prod/${prefix}_PRIVATE_KEY`, '--recipe', 'ed25519']);
+    assert.equal(run.code, 1);
+    assert.ok(run.stderr.includes(`app/prod/${prefix}_PUBLIC_KEY already exists`), run.stderr);
+  }
+  assert.deepEqual(coffre.writes, []);
+});
+
 test('prune advances minVersion with --before and rejects invalid version arguments', async (t) => {
   const coffre = await instance(t, { AUTH_SIGNING_PRIVATE_KEY: { version: 3 } });
   const ok = await coffre.coffre(['prune', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--before', '2']);

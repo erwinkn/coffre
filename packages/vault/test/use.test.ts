@@ -642,6 +642,20 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   down.back();
 });
 
+test('an eviction during a refresh leaves neither the interrupted read nor its predecessor for an outage', async () => {
+  vault.memory = memoryOf(2, 300);
+  const proxied = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
+  assert.deepEqual(await got(proxied), { DATABASE_URL: 'postgres://prod' });
+  vault.tick(2000);
+  await rewrite(vault, w.database, 'postgres://new');
+  const fresh = await read(vault, proxied);
+  assert.equal(await got(ask('dee', 'market/prod', ['FLAG'])), 'no_access');
+  assert.ok('values' in await answer(vault, proxied, fresh));
+  const down = unreachable();
+  await assert.rejects(use(vault, proxied), REFUSED);
+  down.back();
+});
+
 test('what answers an outage is looked for when the database fails: rows that aged out meanwhile, or that a refusal took the place of, answer nothing', async () => {
   Object.assign(vault, { memory: memoryOf(2, 300) });
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });

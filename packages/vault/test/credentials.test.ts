@@ -125,6 +125,26 @@ async function forged(table: string, where: SQL): Promise<() => Promise<void>> {
   return async () => void (await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = ${was[0]!.mac} WHERE ${where}`));
 }
 
+test('signing out while a caller records activity prevents that lookup from repopulating the cache', async (t) => {
+  let start!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const paused = new Promise<void>((resolve) => { finish = resolve; });
+  // The lookup itself runs in a transaction. Only its last-used update runs through execute.
+  const execute = world.db.execute.bind(world.db);
+  t.mock.method(world.db, 'execute', async (...args: Parameters<typeof execute>) => {
+    start();
+    await paused;
+    return execute(...args);
+  }, { times: 1 });
+  const pending = vault.caller(shown('ada-web'));
+  await started;
+  assert.ok('answer' in await vault.change(end('ada-web', null)));
+  finish();
+  assert.ok('principal' in await pending);
+  assert.deepEqual(await vault.caller(shown('ada-web')), { refused: 'unauthenticated' });
+});
+
 test('signing out ends the credential the request came in on: one row, an entry that ages out; anything else of theirs stands', async () => {
   const done = await vault.change(end('ada-web', null));
   assert.deepEqual(done, { answer: { credential: ids['ada-web'] } });
