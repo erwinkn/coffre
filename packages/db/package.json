@@ -1,6 +1,6 @@
 {
   "name": "@coffre/db",
-  "version": "0.16.17",
+  "version": "0.16.18",
   "description": "coffre's database: the Postgres schema, its migrations and the connections.",
   "license": "MIT",
   "repository": {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.18 (2026-12-11)
+
 - HMAC signers and verifiers accept 1 to 256 messages in one `POST /compute` vault use. The client and Workers binding expose `signBatch` and `verifyBatch`, with per-item HKDF purposes and verification versions.
 
 ## 0.16.17 (2026-12-10)
