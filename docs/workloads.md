@@ -445,6 +445,8 @@ const { url, expiresAt } = await env.COFFRE.presign('s3', '/uploads/report.pdf',
 |---|---|---|
 | `sign(signer, message, { place?, purpose?, format? })` | `POST /compute[/<project>/<env>]` with `{ sign }`; past 1 MiB, raw, `?sign=` | the signature, a string |
 | `verify(verifier, message, signature, { place?, purpose?, version? })` | the same with `{ verify }` | a boolean |
+| `signBatch(signer, items, { place?, purpose? })` | the same with `{ sign: { …, items } }` (HMAC only) | `{ signature, version, alg }[]` |
+| `verifyBatch(verifier, items, { place?, purpose? })` | the same with `{ verify: { …, items } }` | one `{ valid: true, version, stale }` or `{ valid: false }` per item |
 | `jwks(signer, { place? })` | the same with `{ jwks }` | `{ keys }` |
 | `presign(credential, path, { method?, expiresIn?, query?, place? })` | the same with `{ presign }` | `{ url, expiresAt }` |
 | `encrypt(cipher, plaintext, { place?, aad?, purpose? })` | the same with `{ encrypt }` | `{ iv, ciphertext, tag, version, alg }` |
@@ -819,7 +821,7 @@ on pruned or unknown versions. `verify` checks the named version when `version`
 is provided, or `current_version` alone by default when `version` is omitted
 (so rotating a leaked secret invalidates old versions immediately and opens one
 version); with opt-in `multiVersion: true` on `hmac()`, unversioned `verify`
-checks every valid non-pruned live version in constant time in a single vault
+checks the newest 32 non-pruned versions in constant time in a single vault
 call (skipping malformed non-current historical versions, preferring the newest
 match, and reporting `version` and `stale`). `jwks` similarly skips malformed
 non-current historical versions while failing with `409` if `current_version`
@@ -829,7 +831,14 @@ call without ever returning plaintext, failing closed with `{ ciphertext: null }
 on pruned, unknown, or tampered inputs. `encrypt`, `decrypt`, and `rewrap` also
 accept `items` (1 to 256 items, subject to the cipher's `maxBytes` total payload
 cap) to execute an entire batch in one vault call and cache derived `CryptoKey`s
-per `(version, purpose)` within the request. Opt-in `hkdf: true` on
+per `(version, purpose)` within the request. HMAC `sign` and `verify` also accept
+1 to 256 items in one vault call. Each item carries a base64url `message` and can
+override the batch's `purpose`. A verify item also carries a `signature` and
+can select a `version`. Items without a version follow the verifier's usual
+rotation policy. An explicit version can reach any unpruned version, even outside
+the newest 32. The decoded messages together must fit both `maxBytes` and the
+1 MiB JSON message limit. Results appear in input order under `items`.
+Opt-in `hkdf: true` on
 `aesGcm` or `hmac` requires a 1 to 128 character printable ASCII `purpose` on
 every call and derives a 32-byte subkey with HKDF-SHA256 salted by
 `SHA-256("coffre:hkdf:v1\0" + project + "\0" + environment + "\0" + credentialName)`.

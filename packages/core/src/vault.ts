@@ -125,6 +125,9 @@ export type ForConnection = {
   via?: { connection: string; approval: string; digest: string };
 };
 
+/** Number of newest versions searched by an unversioned multi-version use. */
+export const MAX_LIVE_VERSIONS = 32;
+
 /**
  * A call another Worker made over a Cloudflare service binding, which carries no token:
  * `bound` is the service its binding's `props` name, `token:<name>`. The
@@ -165,6 +168,8 @@ export type UseInput = (Presented | Bound) & {
    * `purpose === 'use'`, `upstream !== null`, and `keys` names exactly one key.
    */
   version?: number | 'live';
+  /** With 'live', also open these explicit versions if unpruned (up to 256). */
+  includeVersions?: number[];
 };
 
 /**

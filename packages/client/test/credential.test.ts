@@ -164,3 +164,42 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
   assert.equal(rewBatch[0]?.version, 2);
   assert.equal(rewBatch[1], null);
 });
+
+test('HMAC batch clients reject incomplete or malformed results', async () => {
+  let reply: unknown;
+  const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async () => Response.json(reply));
+  for (reply of [{}, { items: [] }, { items: [null] }, { items: [{ signature: 'sig', alg: 'ES256', version: 1 }] }]) {
+    await assert.rejects(mac.signBatch([{ message: 'a' }]), /coffre signed nothing/);
+  }
+  for (reply of [{ items: [] }, { items: [{ valid: true, version: 1 }] }]) {
+    await assert.rejects(mac.verifyBatch([{ message: 'a', signature: 'sig' }]), /coffre verified nothing/);
+  }
+});
+
+test('the HMAC batch SDK preserves unexpected item fields for server validation', async () => {
+  const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
+    const { sign } = JSON.parse(String(init?.body));
+    assert.deepEqual(sign.items, [{ message: 'YQ', version: 1 }]);
+    return Response.json({ message: 'unrecognized field "version"' }, { status: 400 });
+  });
+  const pinned = { message: 'a', version: 1 };
+  await assert.rejects(mac.signBatch([pinned]), /unrecognized field/);
+});
+
+test('batch verification preserves version getters and rejects a version supplied in options', async () => {
+  class Pinned {
+    message = 'a';
+    signature = 's';
+    get version() { return 1; }
+    get purpose() { return 'p'; }
+  }
+  const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
+    const { verify } = JSON.parse(String(init?.body));
+    assert.deepEqual(verify.items, [{ message: 'YQ', signature: 's', purpose: 'p', version: 1 }]);
+    return Response.json({ items: [{ valid: true, stale: true, version: 1 }] });
+  });
+  assert.deepEqual(await mac.verifyBatch([new Pinned()]), [{ valid: true, stale: true, version: 1 }]);
+  const options = { purpose: 'p', version: 1 };
+  await assert.rejects(mac.verifyBatch([new Pinned()], options), /options accept only purpose/);
+  await assert.rejects(mac.signBatch([{ message: 'a' }], options), /options accept only purpose/);
+});

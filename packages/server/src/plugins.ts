@@ -188,7 +188,7 @@ export class WorkloadRefused extends CoffreError {
 }
 
 /** What a plugin opens values for (`PluginContext.use`): the keys by name, why, and what they are used for and where they go, which the log says (`Upstream`). */
-export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: number | 'live' };
+export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: number | 'live'; includeVersions?: number[] };
 
 /** One opened version of a key returned by a versioned or live `use`. */
 export type UsedVersion = { value: string; version: number; currentVersion: number; plain: boolean };
@@ -461,7 +461,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     },
     use: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }) });
+      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }), ...(asked.includeVersions === undefined ? {} : { includeVersions: asked.includeVersions }) });
       const word = wording(caller);
       if ('refused' in answer) throw word(refusal(answer.refused, asked.path));
       if (asked.route !== undefined && asked.route !== answer.route) throw word(refusal('route_changed'));

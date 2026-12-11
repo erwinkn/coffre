@@ -42,7 +42,11 @@ import type {
   Rewrapped,
   RewrapOptions,
   Sealed,
+  SignBatchItem,
   SignatureFormat,
+  Signed,
+  VerifyBatchItem,
+  Verified,
 } from '@coffre/client/workload';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
@@ -123,6 +127,42 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
       if (typeof made.valid !== 'boolean') throw new Error('coffre verified nothing');
       return made.valid;
+    }
+
+    async signBatch(signer: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Signed[]> {
+      return await this.#hmacBatch('sign', signer, items, options) as Signed[];
+    }
+
+    async verifyBatch(verifier: string, items: readonly VerifyBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Verified[]> {
+      return await this.#hmacBatch('verify', verifier, items, options) as Verified[];
+    }
+
+    async #hmacBatch(operation: 'sign' | 'verify', name: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string }): Promise<unknown[]> {
+      const method = `${operation}Batch`;
+      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument(`${method} takes an array of 1 to 256 items`);
+      const given = plain(options, method);
+      if (Object.keys(given).some(field => field !== 'purpose' && field !== 'place')) throw argument(`${method} options accept only purpose and place`);
+      const { purpose } = given;
+      if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes purpose as a string`);
+      let totalBytes = 0;
+      const fields = operation === 'sign' ? ['message', 'purpose'] : ['message', 'signature', 'version', 'purpose'];
+      const wireItems = items.map(raw => {
+        const item = plain(raw, `${method} item`);
+        if (Object.keys(item).some(field => !fields.includes(field))) throw argument(`${method} item has an unrecognized field`);
+        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument(`${method} takes item purpose as a string`);
+        if (typeof item.message !== 'string' && !(item.message instanceof Uint8Array)) throw argument(`${method} takes the message as a string or a Uint8Array`);
+        totalBytes += typeof item.message === 'string' ? Buffer.byteLength(item.message) : item.message.byteLength;
+        if (totalBytes > JSON_MESSAGE_BYTES) throw new CoffreError(413, 'credential_proxy', `${method} accepts at most 1 MiB of messages per batch`);
+        const message = base64url(bytesOf(item.message, method));
+        if (operation === 'sign') return { message, purpose: item.purpose };
+        if (typeof item.signature !== 'string') throw argument(`${method} takes item signature as a string`);
+        if (item.version !== undefined && !isVersion(item.version)) throw argument(`${method} takes item version as a positive integer`);
+        return { message, purpose: item.purpose, signature: item.signature, version: item.version };
+      });
+      const asked = { [operation]: { credential: named(name, operation), purpose, items: wireItems } };
+      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
+      if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error(`coffre returned no ${operation} batch`);
+      return made.items;
     }
 
     async jwks(signer: string, options: { place?: string } = {}): Promise<Jwks> {

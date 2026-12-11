@@ -62,13 +62,13 @@ import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY,
 import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
 import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
-import { proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
+import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
 
 import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type UsedVersion, type WorkloadAt, type WorkloadUse } from './plugins.ts';
 import { deriveHkdfKey, parsePurpose } from './plugins/hkdf.ts';
-import { hmacParts, hmacSign, hmacVerify, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
+import { hmacParts, hmacSign, hmacVerify, importHmacKey, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
 import { publicKeyFrom, SignatureFormatError, signWithInfo, SigningKeyError, type SignatureFormat } from './plugins/sign.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './plugins/postgres-tunnel.ts';
 import { presignV4, signV4 } from './plugins/sigv4.ts';
@@ -490,6 +490,7 @@ const MESSAGE_BYTES = 64 * 1024;
  * credential's, and the CPU within a Worker's Free plan.
  */
 const MAX_MESSAGE_BYTES = 1024 * 1024;
+const MAX_BATCH_ITEMS = 256;
 /**
  * The longest message an `hmac()` signer's `maxBytes` may take, raw (`signRaw`): what 20 ms of a request's CPU holds of
  * the signing's own work, two passes of SHA-256 over the message (the HMAC's and a workload's `Content-Digest` check),
@@ -1625,8 +1626,9 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
 async function compute(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
   // A message sent raw, the body itself, which is never read whole: an hmac() signer's (`signRaw`).
   if (isRaw(request)) return signRaw(request, coffre, proxy, path);
-  // Read up to what the longest message takes, as base64url in JSON beside the rest (including batch framing for up to MAX_BATCH_ITEMS items).
-  const raw = await boundedBody(request, Math.ceil(proxy.messageBytes / 3) * 4 + 65536);
+  // Beyond the base64url messages, allow room per item for an escaped 128-character purpose,
+  // a hex SHA-512 signature with its escaped prefix, the version and JSON framing.
+  const raw = await boundedBody(request, Math.ceil(proxy.messageBytes / 3) * 4 + MAX_BATCH_ITEMS * 576);
   if (raw === null) return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
   type Asked = Partial<Record<Operation, Record<string, unknown>>>;
   let asked: Asked | null = null;
@@ -1639,6 +1641,9 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   const operation = OPERATIONS.find((one) => asked?.[one] !== undefined);
   if (asked === null || operation === undefined) {
     return failure(400, 'send { presign: { credential, path, method, expiresIn } }, { sign: { credential, message, purpose?, format? } }, { verify: { credential, message, signature, version?, purpose? } }, { encrypt: { credential, plaintext, aad?, purpose? } }, { decrypt: { credential, iv, ciphertext, tag, aad?, version?, purpose? } }, { rewrap: { credential, iv, ciphertext, tag, version, aad?, purpose? } } or { jwks: { credential } } as JSON');
+  }
+  if ((asked.sign?.items !== undefined || asked.verify?.items !== undefined) && Object.keys(asked).length !== 1) {
+    return failure(400, 'send a single sign or verify operation in a batch request');
   }
   const given = asked[operation] ?? {};
   const name = typeof given.credential === 'string' ? given.credential : '';
@@ -1686,10 +1691,10 @@ async function asCaller(request: Request, coffre: PluginContext, path: string | 
  * to, a narrowed session's methods and paths: with no `request`, one
  * limited to them makes nothing.
  */
-async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }, version?: number | 'live'): Promise<Used> {
+async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }, version?: number | 'live', includeVersions?: number[]): Promise<Used> {
   // A presigned URL's host is where the values' signature goes; a signer's, a verifier's or a cipher's go nowhere.
   const upstream = { credential: name, ...(request === undefined ? {} : { host: request.url.hostname }) };
-  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream, ...(version === undefined ? {} : { version }) });
+  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream, ...(version === undefined ? {} : { version }), ...(includeVersions === undefined ? {} : { includeVersions }) });
   if (!constraintsAllow(opened.workload?.constraints ?? null, { place: path, credential: name, ...(request === undefined ? {} : { request }) })) {
     throw new CoffreError(403, 'forbidden', `this narrowed session may not ${request === undefined ? 'use' : `${request.method} ${request.url.pathname} through`} ${name}`, 'narrowed');
   }
@@ -1735,7 +1740,11 @@ function liveEntries(opened: Used, key: string): UsedVersion[] {
  * secret answers `{ signature, version, alg: 'hs256' | 'hs512' }` as its scheme
  * writes it (`hmacSign`).
  */
-async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: { message?: unknown; purpose?: unknown; version?: unknown; format?: unknown }): Promise<Response> {
+async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: Record<string, unknown>): Promise<Response> {
+  if (asked.items !== undefined) {
+    if (signer.kind !== 'hmac') return failure(400, 'batch sign is only available for HMAC signers');
+    return hmacBatch(coffre, proxy, path, who, name, signer, 'sign', asked);
+  }
   if (asked.version !== undefined) return failure(400, 'sign always uses the current version: omit version');
   if (asked.format !== undefined && asked.format !== 'der' && asked.format !== 'p1363') {
     return failure(400, "sign format must be 'der' or 'p1363'");
@@ -1751,7 +1760,7 @@ async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User
     if (!purpose.ok) return purpose.response;
     const { secret, version } = await hmacSecret(coffre, proxy, path, who, name, signer, purpose.purpose);
     return answer({
-      signature: await hmacSign(secret, message, { encoding: signer.encoding, prefix: signer.prefix ?? '', hash: signer.hash }),
+      signature: await hmacSign(await importHmacKey(secret, 'sign', signer.hash), message, { encoding: signer.encoding, prefix: signer.prefix ?? '', hash: signer.hash }),
       version,
       alg: signer.hash === 'sha512' ? 'hs512' : 'hs256',
     });
@@ -1812,7 +1821,8 @@ async function jwks(
  * `{ valid: false }` on mismatch or unknown version, compared in constant time (`hmacVerify`),
  * and no more.
  */
-async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: { message?: unknown; signature?: unknown; version?: unknown; purpose?: unknown }): Promise<Response> {
+async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: Record<string, unknown>): Promise<Response> {
+  if (asked.items !== undefined) return hmacBatch(coffre, proxy, path, who, name, verifier, 'verify', asked);
   const message = messageOf(asked.message);
   if (message === null) return failure(400, 'verify a message given as base64url: the body as it came, byte for byte');
   // A signer's maxBytes may take a raw message; a message to verify is JSON's, 1 MiB at most.
@@ -1823,41 +1833,130 @@ async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: Us
   if (version === null) return failure(400, 'version must be a positive integer');
   const purpose = checkedPurpose(verifier.hkdf, asked.purpose, name);
   if (!purpose.ok) return purpose.response;
-  const scheme = { encoding: verifier.encoding, prefix: verifier.prefix ?? '', hash: verifier.hash };
-  if (typeof version === 'number' || verifier.multiVersion !== true) {
-    let opened: { secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number; currentVersion: number };
-    try {
-      opened = await hmacSecret(coffre, proxy, path, who, name, verifier, purpose.purpose, version);
-    } catch (error) {
-      if (typeof version === 'number' && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
-      throw error;
-    }
-    const valid = await hmacVerify(opened.secret, message, asked.signature, scheme);
-    return valid ? answer({ valid: true, version: opened.version, stale: opened.version !== opened.currentVersion }) : answer({ valid: false });
+  let opened: Used;
+  try {
+    opened = await used(coffre, proxy, path, who, name, [verifier.key], undefined, version ?? (verifier.multiVersion ? 'live' : undefined));
+  } catch (error) {
+    if (version !== undefined && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
+    throw error;
   }
-  const opened = await used(coffre, proxy, path, who, name, [verifier.key], undefined, 'live');
+  const check = hmacChecker(opened, path, name, verifier);
+  return answer(await check({ message, signature: asked.signature, version, purpose: purpose.purpose }));
+}
+
+type HmacMessage = { message: Uint8Array<ArrayBuffer>; purpose: string | undefined };
+type HmacCheck = HmacMessage & { signature: string; version: number | undefined };
+
+/** Keys, including a failed decode, belong to this vault use alone. A later explicit request for a malformed
+ * historical version must report the same error even if an earlier multi-version check skipped it. */
+function hmacKeys(opened: Used, path: string, name: string, hmac: Hmac, usage: 'sign' | 'verify') {
+  const raw = new Map<number, Uint8Array<ArrayBuffer> | CoffreError>();
+  const keys = new Map<string, CryptoKey>();
+  return async (entry: UsedVersion, purpose: string | undefined) => {
+    const id = `${entry.version}\0${purpose ?? ''}`;
+    let key = keys.get(id);
+    if (key !== undefined) return key;
+    let bytes = raw.get(entry.version);
+    if (bytes === undefined) {
+      bytes = decodeHmacSecret(entry.value, path, name, hmac);
+      raw.set(entry.version, bytes);
+    }
+    if (bytes instanceof CoffreError) throw bytes;
+    const material = await hmacMaterial(bytes, opened.environment.path, name, hmac, purpose);
+    key = await importHmacKey(material, usage, hmac.hash);
+    keys.set(id, key);
+    return key;
+  };
+}
+
+function hmacChecker(opened: Used, path: string, name: string, verifier: Hmac) {
   const entries = liveEntries(opened, verifier.key);
-  let matched: UsedVersion | null = null;
-  for (const entry of entries) {
-    let secret: Uint8Array<ArrayBuffer>;
-    try {
-      secret = await hmacMaterial(entry.value, opened.environment.path, path, name, verifier, purpose.purpose);
-    } catch (error) {
-      if (entry.version !== entry.currentVersion && error instanceof CoffreError && error.status === 409) continue;
-      throw error;
+  const byVersion = new Map(entries.map(entry => [entry.version, entry]));
+  // An explicit pin can add an older version to this use. Unversioned items search
+  // the same newest-first window as a single verify, independent of their neighbors.
+  const newest = entries.slice(0, MAX_LIVE_VERSIONS);
+  const current = entries.find(entry => entry.version === entry.currentVersion);
+  const keyFor = hmacKeys(opened, path, name, verifier, 'verify');
+  const scheme = { ...verifier, prefix: verifier.prefix ?? '' };
+  return async ({ message, signature, version, purpose }: HmacCheck) => {
+    const all = version === undefined && verifier.multiVersion === true;
+    const selected = version === undefined ? current : byVersion.get(version);
+    let matched: UsedVersion | undefined;
+    for (const entry of all ? newest : selected ? [selected] : []) {
+      let key: CryptoKey;
+      try {
+        key = await keyFor(entry, purpose);
+      } catch (error) {
+        if (all && entry.version !== entry.currentVersion && error instanceof CoffreError && error.status === 409) continue;
+        throw error;
+      }
+      const valid = await hmacVerify(key, message, signature, scheme);
+      if (valid && (!matched || entry.version > matched.version)) matched = entry;
     }
-    const ok = await hmacVerify(secret, message, asked.signature, scheme);
-    if (ok && (matched === null || entry.version > matched.version)) matched = entry;
+    return matched ? { valid: true, version: matched.version, stale: matched.version !== matched.currentVersion } : { valid: false };
+  };
+}
+
+async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, hmac: Hmac, operation: 'sign' | 'verify', asked: Record<string, unknown>): Promise<Response> {
+  if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
+    return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
   }
-  return matched !== null
-    ? answer({ valid: true, version: matched.version, stale: matched.version !== matched.currentVersion })
-    : answer({ valid: false });
+  const signing = operation === 'sign';
+  for (const field of Object.keys(asked)) {
+    if (!['credential', 'items', 'purpose'].includes(field)) return failure(400, `${operation} with items must not include top-level ${JSON.stringify(field)}`);
+  }
+  if (asked.purpose !== undefined) {
+    const top = checkedPurpose(hmac.hkdf, asked.purpose, name);
+    if (!top.ok) return top.response;
+  }
+  const allowed = signing ? ['message', 'purpose'] : ['message', 'purpose', 'signature', 'version'];
+  const messages: HmacMessage[] = [];
+  const checks: HmacCheck[] = [];
+  let totalBytes = 0;
+  for (const [i, raw] of asked.items.entries()) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return failure(400, `${operation} items[${i}] must be an object`);
+    const item = raw as Record<string, unknown>;
+    for (const field of Object.keys(item)) {
+      if (!allowed.includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
+    }
+    const purpose = checkedPurpose(hmac.hkdf, item.purpose === undefined ? asked.purpose : item.purpose, name);
+    if (!purpose.ok) return purpose.response;
+    const message = messageOf(item.message);
+    if (message === null) return failure(400, `${operation} items[${i}].message must be base64url`);
+    totalBytes += message.byteLength;
+    if (signing) {
+      messages.push({ message, purpose: purpose.purpose });
+    } else {
+      const version = parseVersion(item.version);
+      if (version === null) return failure(400, `verify items[${i}].version must be a positive integer`);
+      if (typeof item.signature !== 'string') return failure(400, `verify items[${i}].signature must be a string`);
+      checks.push({ message, purpose: purpose.purpose, signature: item.signature, version });
+    }
+  }
+  const most = Math.min(longest(hmac), MAX_MESSAGE_BYTES);
+  if (totalBytes > most) return failure(413, `${name} accepts at most ${sized(most)} of messages per batch`);
+  const pins = [...new Set(checks.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
+  const live = !signing && (hmac.multiVersion || pins.length > 0);
+  const opened = await used(coffre, proxy, path, who, name, [hmac.key], undefined, live ? 'live' : undefined, pins.length ? pins : undefined);
+  const items = [];
+  if (signing) {
+    const entry = liveEntries(opened, hmac.key)[0]!;
+    const keyFor = hmacKeys(opened, path, name, hmac, 'sign');
+    const scheme = { ...hmac, prefix: hmac.prefix ?? '' };
+    for (const { message, purpose } of messages) {
+      const signature = await hmacSign(await keyFor(entry, purpose), message, scheme);
+      items.push({ signature, version: entry.version, alg: hmac.hash === 'sha512' ? 'hs512' : 'hs256' });
+    }
+  } else {
+    const check = hmacChecker(opened, path, name, hmac);
+    for (const item of checks) items.push(await check(item));
+  }
+  return answer({ items });
 }
 
 /** AES-GCM's IV and tag, the only lengths a cipher takes: a random 96-bit IV, the full 128-bit tag. */
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
-const MAX_BATCH_ITEMS = 256;
 const SINGLE_CIPHER_FIELDS = ['plaintext', 'ciphertext', 'iv', 'tag', 'aad', 'version'] as const;
 const BATCH_ITEM_FIELDS = {
   encrypt: new Set(['plaintext', 'aad', 'purpose']),
@@ -2275,25 +2374,21 @@ function messageOf(given: unknown): Uint8Array<ArrayBuffer> | null {
   return Buffer.from(given, 'base64url');
 }
 
-/** Decode and optionally HKDF-derive an HMAC secret's bytes. */
-async function hmacMaterial(
-  value: string,
-  openedPath: string,
-  path: string,
-  name: string,
-  hmac: Hmac,
-  purpose?: string,
-): Promise<Uint8Array<ArrayBuffer>> {
+function decodeHmacSecret(value: string, path: string, name: string, hmac: Hmac): Uint8Array<ArrayBuffer> | CoffreError {
   // WebCrypto takes no empty HMAC key: said as what is wrong with the value, not the platform's error.
-  if (value === '') throw new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is empty, and ${name} signs and checks nothing with an empty secret`);
+  if (value === '') return new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is empty, and ${name} signs and checks nothing with an empty secret`);
   const secret = keyBytes(value, hmac.keyEncoding);
   // What is wrong with the value is said, never the value: no key half read from it signs anything.
-  if (secret === null) throw new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is no ${hmac.keyEncoding} key, which ${name} reads it as: ${hmac.keyEncoding === 'hex' ? 'an even number of hex digits' : `${hmac.keyEncoding}'s alphabet alone, its padding right, no prefix or space`}`);
+  if (secret === null) return new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is no ${hmac.keyEncoding} key, which ${name} reads it as: ${hmac.keyEncoding === 'hex' ? 'an even number of hex digits' : `${hmac.keyEncoding}'s alphabet alone, its padding right, no prefix or space`}`);
+  return secret;
+}
+
+async function hmacMaterial(secret: Uint8Array<ArrayBuffer>, openedPath: string, name: string, hmac: Hmac, purpose?: string): Promise<Uint8Array<ArrayBuffer>> {
   const place = placeOf(openedPath);
   return hmac.hkdf === true ? deriveHkdfKey(secret, place.project, place.environment, name, purpose!) : secret;
 }
 
-/** An HMAC signer's or verifier's secret, opened for the caller by one use (and derived when `hkdf: true`), with its version metadata and credential end. */
+/** The current signing key, with the credential end that bounds a streamed signature. */
 async function hmacSecret(
   coffre: PluginContext,
   proxy: Proxy,
@@ -2302,13 +2397,12 @@ async function hmacSecret(
   name: string,
   hmac: Hmac,
   purpose?: string,
-  version?: number,
-): Promise<{ secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number; currentVersion: number }> {
-  const opened = await used(coffre, proxy, path, who, name, [hmac.key], undefined, version);
-  const { values, expiresAt } = opened;
-  const material = await hmacMaterial(values[hmac.key]!, opened.environment.path, path, name, hmac, purpose);
-  const meta = opened.versions?.[hmac.key] ?? { version: 1, currentVersion: 1 };
-  return { secret: material, expiresAt, version: meta.version, currentVersion: meta.currentVersion };
+): Promise<{ secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number }> {
+  const opened = await used(coffre, proxy, path, who, name, [hmac.key]);
+  const raw = decodeHmacSecret(opened.values[hmac.key]!, path, name, hmac);
+  if (raw instanceof CoffreError) throw raw;
+  const secret = await hmacMaterial(raw, opened.environment.path, name, hmac, purpose);
+  return { secret, expiresAt: opened.expiresAt, version: opened.versions?.[hmac.key]?.version ?? 1 };
 }
 
 /**

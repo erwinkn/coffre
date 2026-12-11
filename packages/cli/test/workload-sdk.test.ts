@@ -746,6 +746,28 @@ test('workload credential(name) supports purpose, version, details, and jwks whi
   assert.equal((await cred.jwks()).keys[0]!.kid, 'v2-0123456789abcdef');
 });
 
+test('workload HMAC batches send one signed compute request and return per-item metadata', async (t) => {
+  const bodies: unknown[] = [];
+  const signed = [{ signature: 's1', version: 2, alg: 'hs512' }, { signature: 's2', version: 2, alg: 'hs512' }];
+  const verified = [{ valid: true, version: 1, stale: true }, { valid: false }];
+  const { session } = await signedIn(t, {
+    upstream(sent) {
+      const body = JSON.parse(sent.body);
+      bodies.push(body);
+      return { status: 200, body: { items: body.sign ? signed : verified } };
+    },
+  });
+  const mac = session.credential('mac');
+  const messages = [{ message: 'hi' }, { message: new Uint8Array([255]), purpose: 'two' }];
+  assert.deepEqual(await mac.signBatch(messages, { purpose: 'one' }), signed);
+  const items = messages.map((item, i) => ({ ...item, signature: signed[i]!.signature, version: i === 0 ? 1 : undefined }));
+  assert.deepEqual(await mac.verifyBatch(items, { purpose: 'one' }), verified);
+  assert.deepEqual(bodies, [
+    { sign: { credential: 'mac', purpose: 'one', items: [{ message: 'aGk' }, { message: '_w', purpose: 'two' }] } },
+    { verify: { credential: 'mac', purpose: 'one', items: [{ message: 'aGk', signature: 's1', version: 1 }, { message: '_w', signature: 's2', purpose: 'two' }] } },
+  ]);
+});
+
 test('workload credential(name) supports sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch', async (t) => {
   const bodies: Record<string, unknown>[] = [];
   const { session } = await signedIn(t, {

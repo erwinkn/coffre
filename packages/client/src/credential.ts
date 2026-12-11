@@ -12,6 +12,7 @@
  * `COFFRE_HANDLE`, the handle that stands in for the environment's values;
  * the proxy injects the key, and the app never holds it.
  */
+import { hmacBatches } from './hmac-batch.ts';
 import { base64url, fromBase64url, JSON_MESSAGE_BYTES } from './dpop.ts';
 
 /** What a cipher's encrypt gives: the IV coffre drew, 12 bytes, the ciphertext, and the 16-byte tag, plus key version and algorithm metadata when returned by the server. */
@@ -29,8 +30,11 @@ export type DecryptOptions = { aad?: Uint8Array | string; purpose?: string; vers
 /** Options for `rewrap`: optional AAD, explicit source key `version` (defaults to `sealed.version`), and `purpose` for `hkdf: true` ciphers. */
 export type RewrapOptions = { aad?: Uint8Array | string; purpose?: string; version?: number };
 
-/** Shared options for batch cipher operations (`encryptBatch`, `decryptBatch`, `rewrapBatch`). */
+/** Default HKDF purpose for batch operations. An item can supply its own purpose. */
 export type BatchOptions = { purpose?: string };
+
+export type SignBatchItem = { message: Uint8Array | string; purpose?: string };
+export type VerifyBatchItem = SignBatchItem & { signature: string; version?: number };
 
 /** One item passed to `encryptBatch`. */
 export type EncryptBatchItem = { plaintext: Uint8Array | string; aad?: Uint8Array | string; purpose?: string };
@@ -111,6 +115,10 @@ export type ProxiedCredential = {
    */
   verify(message: Uint8Array | string, signature: string, options?: VerifyOptions & { details?: false }): Promise<boolean>;
   verify(message: Uint8Array | string, signature: string, options: VerifyOptions & { details: true }): Promise<Verified>;
+  /** Sign 1 to 256 messages with the current HMAC key in one vault use. */
+  signBatch(items: readonly SignBatchItem[], options?: BatchOptions): Promise<Signed[]>;
+  /** Verify 1 to 256 HMAC signatures, returning each message's verdict in input order. */
+  verifyBatch(items: readonly VerifyBatchItem[], options?: BatchOptions): Promise<Verified[]>;
   /**
    * `plaintext` (a string as its UTF-8) encrypted with a cipher's AES-256-GCM key, which stays in coffre, under `aad`
    * if given: under an IV coffre draws for each, never the app's.
@@ -310,6 +318,11 @@ export function credential(
     },
     sign: signImpl as ProxiedCredential['sign'],
     verify: verifyImpl as ProxiedCredential['verify'],
+    ...hmacBatches(name, async (asked, what) => {
+      const { answer, body } = await compute(asked);
+      if (!answer.ok) throw new Error(`coffre ${what} nothing: ${body.message ?? answer.status}`);
+      return body;
+    }),
     encrypt: async (plaintext, aadOrOptions) => {
       const options: EncryptOptions = aadOrOptions === undefined
         ? {}

@@ -11,7 +11,7 @@ import { OPERATIONS } from './ops/index.ts';
 import { bound, HASH, presented, text } from './ops/input.ts';
 import { through } from './ops/via.ts';
 import { keyOf } from './rows.ts';
-import { memoryOf, peek, use, type Ask, type Serving } from './use.ts';
+import { checkVersion, memoryOf, peek, use, type Ask, type Serving } from './use.ts';
 
 /**
  * The vault behind its contract (`Vault` in @coffre/core/vault): each call is the engine's, a use
@@ -55,15 +55,12 @@ function asked(input: UseInput): Ask {
     throw new TypeError('a use names a place by its slugs, 1,000 keys at most, a purpose the contract has, and its upstream as { credential, host?, egress?: true }');
   }
   if (route !== undefined && (purpose !== 'use' || !to || !text(route) || !HASH.test(route))) throw new TypeError('a stored route needs its upstream name and definition digest');
-  if (version !== undefined) {
-    const validVersion = version === 'live' || (typeof version === 'number' && Number.isSafeInteger(version) && version >= 1 && version <= 2_147_483_647);
-    if (!validVersion || purpose !== 'use' || to === null || !Array.isArray(keys) || keys.length !== 1) {
-      throw new TypeError("versioned use requires purpose 'use', an upstream, exactly one key, and a positive integer version or 'live'");
-    }
-  }
   // A call over a service binding names its service in place of a token; never both.
   const who = 'bound' in input ? { token: null, proof: null, ...bound(input) } : { ...presented(input), bound: null };
-  return { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, ...(version === undefined ? {} : { version }), fresh };
+  const ask = { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, version, fresh, includeVersions: input.includeVersions };
+  checkVersion(ask);
+  if (ask.includeVersions !== undefined) ask.includeVersions = [...ask.includeVersions];
+  return ask;
 }
 
 /** A host exactly as a URL's `hostname` spells it, 253 characters at most: no port, lower case, IPv6 bracketed, a name in punycode. */

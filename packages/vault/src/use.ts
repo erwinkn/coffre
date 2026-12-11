@@ -1,5 +1,5 @@
 import type { PasskeyPolicy } from '@coffre/core/passkeys';
-import { proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
+import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Permission, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
@@ -67,6 +67,7 @@ export type Ask = {
   fresh?: boolean;
   /** Historical version (`>= 1`) or `'live'` (newest 32 versions `>= min_version`). Only for `purpose: 'use'`, `upstream !== null`, single key. */
   version?: number | 'live';
+  includeVersions?: number[];
   route?: string;
   /** A proxy plan reads every route with its keys. */
   allRoutes?: boolean;
@@ -148,17 +149,20 @@ const LOGGED_MS = 60_000;
 const DOWN_MS = 2000;
 /** Parents an environment may have above it, as in 0.14. */
 const MAX_PARENTS = 3;
-/** Most live versions returned by a `version: 'live'` use. */
-const MAX_LIVE_VERSIONS = 32;
 /** Largest Postgres integer version number. */
 const MOST_VERSION = 2 ** 31 - 1;
 const asksRoutes = (ask: Ask) => ask.allRoutes === true || ask.purpose === 'expose';
 const matchesRoute = (ask: Ask, read: Read) => ask.route === undefined || read.route === ask.route;
-const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask), ask.version ?? null]);
+const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask), ask.version ?? null, ask.includeVersions ?? null]);
 
-function checkVersion(ask: Ask): void {
+const isVersion = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MOST_VERSION;
+
+export function checkVersion(ask: Ask): void {
+  if (ask.includeVersions !== undefined && (ask.version !== 'live' || !Array.isArray(ask.includeVersions) || ask.includeVersions.length > 256 || ![...ask.includeVersions].every(isVersion))) {
+    throw new TypeError("only a live use can include up to 256 explicit positive integer versions");
+  }
   if (ask.version === undefined) return;
-  const validVersion = ask.version === 'live' || (typeof ask.version === 'number' && Number.isSafeInteger(ask.version) && ask.version >= 1 && ask.version <= MOST_VERSION);
+  const validVersion = ask.version === 'live' || isVersion(ask.version);
   if (!validVersion || ask.purpose !== 'use' || ask.upstream === null || !Array.isArray(ask.keys) || ask.keys.length !== 1) {
     throw new TypeError("versioned use requires purpose 'use', an upstream, exactly one key, and a positive integer version or 'live'");
   }
@@ -259,11 +263,14 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
   const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
   const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
+  const include = ask.includeVersions === undefined ? sql`` : sql`UNION
+    SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND v.version = ANY(${sql.param(ask.includeVersions)}::integer[])
+      AND v.version BETWEEN coalesce(held.min_version, 1) AND held.current_version`;
   const versionPart = ask.version === undefined
     ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = held.current_version`
     : typeof ask.version === 'number'
       ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = ${ask.version}`
-      : sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL (SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND held.current_version IS NOT NULL AND v.version >= coalesce(held.min_version, 1) AND v.version <= held.current_version ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}) t`;
+      : sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL ((SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND held.current_version IS NOT NULL AND v.version >= coalesce(held.min_version, 1) AND v.version <= held.current_version ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}) ${include}) t`;
   const started = performance.now();
   const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
     WITH RECURSIVE
@@ -422,7 +429,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
       const liveVersions = seen.version
         .filter((row) => row.secretId === held.id && row.version >= floor && row.version <= held.currentVersion!)
         .sort((a, b) => b.version - a.version)
-        .slice(0, MAX_LIVE_VERSIONS);
+        .filter((row, i) => i < MAX_LIVE_VERSIONS || ask.includeVersions?.includes(row.version));
       if (liveVersions.length === 0) return [{ key, refused: 'unreadable' }];
       return liveVersions.map((version) => (version.version === held.currentVersion && natureOf(version) !== held.nature
         ? { key, refused: 'unreadable' }

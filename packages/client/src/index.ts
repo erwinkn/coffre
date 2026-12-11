@@ -13,6 +13,8 @@
 import type { Api, AuthInfo, PendingPasskeyInfo, BindingPlan, DeletionResult, DryRunOutcome, DryRunResult, KeysPlan, RoleImpact, SetResult, TokenPlan } from './api.ts';
 import { Unreachable } from './reach.ts';
 
+export type { SignBatchItem, VerifyBatchItem } from './credential.ts';
+
 export type {
   AccessValue,
   Api,

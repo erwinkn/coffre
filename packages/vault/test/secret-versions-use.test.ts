@@ -364,6 +364,12 @@ test('versioned use input validation rejects invalid purpose, upstream, keys, ve
     { version: Number.NaN },
     { version: 2 ** 31 },
     { version: 'all' as unknown as 'live' },
+    { version: undefined, includeVersions: [1] },
+    { version: 1, includeVersions: [1] },
+    { version: 'live', includeVersions: Array(257).fill(1) },
+    { version: 'live', includeVersions: [0] },
+    { version: 'live', includeVersions: Array(1) },
+    { version: 'live', includeVersions: [2 ** 31] },
   ];
   for (const overrides of bad) {
     await assert.rejects(vault.use(useVersion('bo-cli', ['KEK'], 1, overrides)), TypeError, JSON.stringify(overrides));

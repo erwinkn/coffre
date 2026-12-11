@@ -340,7 +340,7 @@ test("a Worker bound to coffre: its props name its service, which uses a credent
 /** A method of coffre's, called over `binding` as a bound Worker calls it: what it answered, or what it threw. */
 async function call(
   binding: string,
-  method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch',
+  method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'signBatch' | 'verifyBatch' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch',
   ...args: unknown[]
 ): Promise<{ value?: unknown; thrown?: { name: string; message: string; status: number; code: string; reason?: string } }> {
   const response = await worker.fetch(`/rpc/${binding}`, { method: 'POST', body: JSON.stringify({ method, args }), signal: AbortSignal.timeout(20_000) } as never);
@@ -380,6 +380,13 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   assert.deepEqual(await call('COFFRE_KEYS', 'verify', 'hook', bytes(body), header), { value: true });
   assert.deepEqual(await call('COFFRE_KEYS', 'verify', 'hook', '{"event":"refunded"}', header), { value: false });
   assert.deepEqual(await call('COFFRE_KEYS', 'verify', 'mac', 'héllo', mac('héllo')), { value: true });
+
+  assert.deepEqual(await call('COFFRE_KEYS', 'signBatch', 'mac', [{ message: 'héllo' }, { message: bytes(body) }]), {
+    value: ['héllo', body].map(message => ({ signature: mac(message), alg: 'hs256', version: 1 })),
+  });
+  assert.deepEqual(await call('COFFRE_KEYS', 'verifyBatch', 'hook', [{ message: bytes(body), signature: header, version: 1 }, { message: body, signature: '?' }]), {
+    value: [{ valid: true, version: 1, stale: false }, { valid: false }],
+  });
 
   // A presigned GET of the bucket's object: the access key's ID and a signature, never the secret, for as long as asked.
   const before = Date.now();
@@ -423,7 +430,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   assert.equal(batchDec[1], null);
 
   // Each refusal the HTTP form makes, thrown with its status, code and reason.
-  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch', args: unknown[], status: number, reason?: string) => {
+  const refused = async (binding: string, method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'signBatch' | 'verifyBatch' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch', args: unknown[], status: number, reason?: string) => {
     const { thrown } = await call(binding, method, ...args);
     assert.equal(thrown?.name, 'CoffreError', `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
     assert.equal(thrown.status, status, `${method} ${JSON.stringify(args)}: ${JSON.stringify(thrown)}`);
@@ -442,6 +449,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   await refused('COFFRE_KEYS', 'presign', ['s3', '/../other/a'], 400);
   await refused('COFFRE_KEYS', 'sign', ['ed25519', 'm', { format: 'p1363' }], 400);
   await refused('COFFRE_KEYS', 'verify', ['hook', bytes(randomBytes(64 * 1024 + 1)), header], 413);
+  await refused('COFFRE_KEYS', 'signBatch', ['mac', [{ message: 'é'.repeat(262145) }, { message: 'é'.repeat(262145) }]], 413);
   // What RPC carries that the operation could not read.
   for (const [method, args] of [
     ['sign', [42, 'm']], ['sign', ['mac', 42]], ['sign', ['mac', 'm', { place: 'market' }]], ['sign', ['mac', 'm', 'market/keys']], ['sign', ['mac', 'm', { purpose: 42 }]], ['sign', ['es256', 'm', { format: 'raw' }]],
@@ -451,6 +459,8 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
     ['verify', ['hook', body, header, { version: { number: 'NaN' } }]], ['verify', ['hook', body, header, { version: { number: 'Infinity' } }]],
     ['jwks', [42]], ['jwks', ['ed25519', { place: 'market' }]],
     ['encrypt', [42, 'm']], ['decrypt', ['box', 42]], ['rewrap', ['box', { iv: bytes(Buffer.alloc(12)), ciphertext: bytes('x'), tag: bytes(Buffer.alloc(16)) }]],
+    ['verifyBatch', ['mac', [{ message: body, signature: header }], { version: 1 }]],
+    ['signBatch', ['mac', []]], ['verifyBatch', ['hook', [{ message: body, signature: 42 }]]],
     ['encryptBatch', ['box', []]], ['decryptBatch', ['box', []]], ['rewrapBatch', ['box', []]],
     ['presign', ['s3', 42]], ['presign', ['s3', '/a', { query: { a: 1 } }]], ['presign', ['s3', '/a', { expiresIn: '600' }]], ['presign', ['s3', '/a', { expiresIn: { number: 'NaN' } }]], ['presign', ['s3', '/a', { expiresIn: { number: 'Infinity' } }]],
   ] as const) {

@@ -28,8 +28,8 @@ export type HmacHash = 'sha256' | 'sha512';
 export type Scheme = { encoding: Encoding; prefix: string; hash?: HmacHash };
 
 /** The signature of `message`, as the scheme writes it. */
-export async function hmacSign(secret: Uint8Array<ArrayBuffer>, message: Uint8Array<ArrayBuffer>, scheme: Scheme): Promise<string> {
-  const mac = await crypto.subtle.sign('HMAC', await keyOf(secret, 'sign', scheme.hash), message);
+export async function hmacSign(key: CryptoKey, message: Uint8Array<ArrayBuffer>, scheme: Scheme): Promise<string> {
+  const mac = await crypto.subtle.sign('HMAC', key, message);
   return `${scheme.prefix}${Buffer.from(mac).toString(scheme.encoding)}`;
 }
 
@@ -47,12 +47,12 @@ export function hmacParts(secret: Uint8Array<ArrayBuffer>, scheme: Scheme): { up
 }
 
 /** Whether `signature`, as received, is the scheme's for `message`. */
-export async function hmacVerify(secret: Uint8Array<ArrayBuffer>, message: Uint8Array<ArrayBuffer>, signature: string, scheme: Scheme): Promise<boolean> {
+export async function hmacVerify(key: CryptoKey, message: Uint8Array<ArrayBuffer>, signature: string, scheme: Scheme): Promise<boolean> {
   if (!signature.startsWith(scheme.prefix)) return false;
   const written = signature.slice(scheme.prefix.length);
   const macBytes = scheme.hash === 'sha512' ? 64 : 32;
   const mac = written.length > 2 * macBytes ? null : decode(written, scheme.encoding);
-  return mac !== null && crypto.subtle.verify('HMAC', await keyOf(secret, 'verify', scheme.hash), mac, message);
+  return mac !== null && crypto.subtle.verify('HMAC', key, mac, message);
 }
 
 /**
@@ -63,7 +63,7 @@ export function keyBytes(value: string, encoding: Encoding | undefined): Uint8Ar
   return encoding === undefined ? new TextEncoder().encode(value) : decode(value, encoding);
 }
 
-function keyOf(secret: Uint8Array<ArrayBuffer>, usage: 'sign' | 'verify', hash?: HmacHash): Promise<CryptoKey> {
+export function importHmacKey(secret: Uint8Array<ArrayBuffer>, usage: 'sign' | 'verify', hash?: HmacHash): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: hash === 'sha512' ? 'SHA-512' : 'SHA-256' }, false, [usage]);
 }
 
