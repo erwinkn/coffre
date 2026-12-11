@@ -405,7 +405,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
         const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.singleUse === true;
         if (spent) log(`coffre: ${options.service}'s ${options.proof.name} proof was spent, and it gives no fresh one: the session ends at its expiry`);
         // A renewal can lose a session without losing its code. An exchange refusal here is for the code itself.
-        const expired = enrolled && error instanceof CoffreError && error.reason === 'expired';
+        const expired = enrolled && options.proof.fixedCode === true && error instanceof CoffreError && error.reason === 'expired';
         if (spent || expired || (error instanceof CoffreError && error.reason === 'superseded')) final = error;
         // At least what coffre said, spread past it as the backoff is, so that a fleet refused together does not come back together.
         else if (!closed) at('retry', Date.now() + Math.max(backoff(tries++), toldToWait * (1 + Math.random() / 2)), () => prove().catch(() => undefined));

@@ -626,6 +626,8 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   // place of the rows kept for an outage.
   Object.assign(vault, { memory: memoryOf(0, 300) });
   assert.deepEqual(await got(other), { FLAG: 'on' });
+  // Replacing an outage-only entry must still leave the second successful read available.
+  assert.deepEqual(await got(other), { FLAG: 'on' });
   down = unreachable();
   assert.deepEqual([await got(other), await got(other), down.tried], [{ FLAG: 'on' }, { FLAG: 'on' }, 1]);
   vault.tick(1999);

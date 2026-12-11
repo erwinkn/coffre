@@ -261,7 +261,12 @@ function remember(memory: Memory, ask: Ask, found: Read, at: number): void {
   }
   if (keptMs(memory, found) > 0 && remembered(ask, found)) {
     memory.reads.put(shape, found, (read) => read.at + keptMs(memory, read) <= at);
-  } else if (previous) memory.reads.delete(shape);
+  } else if (previous) {
+    // With only outage memory, retire the old rows before logging. This read can still
+    // settle after that eviction of its own, unless another eviction intervenes.
+    memory.reads.delete(shape);
+    found.generation = memory.reads.generation;
+  }
 }
 
 /**

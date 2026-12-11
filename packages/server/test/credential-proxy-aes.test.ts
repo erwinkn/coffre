@@ -521,8 +521,11 @@ test('AES decrypt and rewrap, scalar and batch, can still open v1 after 32 rotat
   }
   world.memory.reads.clear();
   assert.deepEqual(await cipher.decrypt(first), plaintext);
+  const before = app.inputs.length;
   assert.deepEqual(await cipher.decryptBatch([first, first]), [plaintext, plaintext]);
-  for (const next of [await cipher.rewrap(first), ...await cipher.rewrapBatch([first])]) {
+  const rewrapped = [await cipher.rewrap(first), ...await cipher.rewrapBatch([first, first])];
+  assert.deepEqual((app.inputs.slice(before) as UseInput[]).map((input) => input.includeVersions), [[1], [1], [1]]);
+  for (const next of rewrapped) {
     assert.ok(next);
     assert.equal(next.version, 33);
     assert.deepEqual(await cipher.decrypt(next), plaintext);
