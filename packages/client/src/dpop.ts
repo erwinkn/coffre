@@ -62,6 +62,7 @@ export const UNSIGNED_HEADERS: ReadonlySet<string> = new Set([
 ]);
 
 const ENCODER = new TextEncoder();
+const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
 /** Bytes (or a string's UTF-8) as base64url, without padding. */
 export function base64url(input: Uint8Array | string): string {
@@ -78,9 +79,16 @@ export function base64url(input: Uint8Array | string): string {
  */
 export function fromBase64url(text: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
+  // In a partial group, the last sextet has four or two unused low bits.
+  const remainder = text.length % 4;
+  if (remainder !== 0) {
+    const last = BASE64URL.indexOf(text.at(-1)!);
+    if ((last & (remainder === 2 ? 15 : 3)) !== 0) return null;
+  }
   const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return base64url(bytes) === text ? bytes : null;
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 async function sha256(data: Uint8Array | string): Promise<Uint8Array> {
