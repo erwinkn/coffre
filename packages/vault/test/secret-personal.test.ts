@@ -84,7 +84,7 @@ test("a person's first value in their config of an environment makes it, in the 
   const [config] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE owner = ${bo} AND parent_id = ${prod.id}`);
   assert.deepEqual([entry.action, entry.actor, (entry.detail as { personal: string }).personal, (entry.detail as { made: string }).made], ['secret.write', bo, 'prod', made!.slug]);
   // Found from the config's page, and from its environment's.
-  assert.ok(entry.objects.includes(`environment:${config!.id}`) && entry.objects.includes(`environment:${prod.id}`), entry.objects.join());
+  assert.deepEqual(entry.objects, [`project:${prod.projectId}`, `environment:${config!.id}`, `environment:${prod.id}`, `principal:${bo}`, `credential:${entry.credential}`, `secret:${await idOf('LOCAL')}`, `secret:${await idOf('DATABASE_URL')}`]);
   assert.ok(entry.rows.some(({ row, was }) => (JSON.parse(row) as string[])[0] === 'environments' && was === null), 'the config is a row the change made');
   // Bo reads his own over prod's, and prod's where he holds none; nobody else reads his, an Owner of the project neither.
   assert.deepEqual(await given('bo-cli', ['LOCAL', 'DATABASE_URL', 'FLAG']), ['mine', 'postgres://bo', 'on']);

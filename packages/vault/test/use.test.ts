@@ -279,6 +279,70 @@ test('a personal config is its owner\'s alone, over the environment it is a conf
   assert.deepEqual(await got(ask('ada', 'market/staging-ada', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://ada' });
 });
 
+test('one permission check per decision for 1, 100 or 1,000 aliases on one layer', async (t) => {
+  const aliases = Array.from({ length: 1000 }, (_, i) => secret(w.prod, `LINK_${i}`, { sourceId: w.token.id }));
+  await write(vault, ...rows('secrets', ...aliases));
+  const asked = ask('ada', 'market/prod', aliases.map((row) => row.key), { purpose: 'run' });
+  const found = await read(vault, asked);
+  // Ada's sole grant covers the whole project. Each allows() consults this column once.
+  const viewer = found.seen.role.find((row) => row.id === 'viewer')!;
+  const checks = t.mock.fn(viewer.permissions.includes);
+  viewer.permissions.includes = checks;
+  const counts = [];
+  for (const count of [1, 100, 1000]) {
+    vault.memory.logged.clear();
+    const result = await answer(vault, { ...asked, keys: asked.keys!.slice(0, count) }, found);
+    assert.ok('values' in result);
+    assert.equal(result.values.length, count);
+    assert.ok(result.values.every((item, i) => 'value' in item && item.key === aliases[i]!.key && item.value.toString() === 'billing-token'));
+    counts.push(checks.mock.callCount());
+    checks.mock.resetCalls();
+  }
+  assert.deepEqual(counts, [1, 1, 1]);
+  const source = (await logged()).at(-1)!;
+  assert.deepEqual(source.detail.keys, aliases.map(({ id }) => ({ key: 'API_TOKEN', secret: w.token.id, version: 1, through: id })));
+});
+
+test('a protected parent decides separately from its fork, even for repeated keys', async (t) => {
+  await amend(vault, 'environments', sql`id = ${w.prod.id}`, { protected: true });
+  const asked = ask('ada', 'market/staging', ['LINK', 'DATABASE_URL', 'LINK', 'DATABASE_URL'], { purpose: 'expose' });
+  const found = await read(vault, asked);
+  const viewer = found.seen.role.find((row) => row.id === 'viewer')!;
+  const child = t.mock.fn(viewer.permissions.includes);
+  viewer.permissions.includes = child;
+  const parent = t.mock.fn(viewer.protected.includes);
+  viewer.protected.includes = parent;
+  const result = await answer(vault, asked, found);
+  assert.ok('values' in result);
+  assert.deepEqual(result.values.map((item) => 'refused' in item ? item.refused : item.value.toString()), ['use_only', 'postgres://staging', 'use_only', 'postgres://staging']);
+  const entries = (await logged()).filter((row) => row.action === 'secret.read');
+  assert.deepEqual(entries.map((row) => row.objects), [[`project:${w.market.id}`, `environment:${w.staging.id}`, `principal:${ada}`, `credential:${result.credential}`, `secret:${w.forked.id}`]]);
+  for (const checks of [child, parent]) assert.deepEqual(checks.mock.calls.map((call) => call.arguments[0]), ['secret.use', 'secret.read']);
+});
+
+test('a personal read logs aliases and duplicate asks in encounter order in the holder and each source', async () => {
+  const alias = secret(w.staging, 'ALIAS', { sourceId: w.token.id });
+  const other = secret(w.staging, 'OTHER', { sourceId: w.database.id });
+  await write(vault, ...rows('secrets', alias, other));
+  const result = await use(vault, ask('ada', 'market/staging', ['LINK', 'OTHER', 'DATABASE_URL', 'ALIAS', 'LINK'], { mine: true }));
+  assert.ok('values' in result);
+  const values = result.values.map((item) => {
+    assert.ok('value' in item);
+    return item.value;
+  });
+  assert.deepEqual(values.map(String), ['billing-token', 'postgres://prod', 'postgres://ada', 'billing-token', 'billing-token']);
+  values[0]!.fill(0);
+  assert.deepEqual(values.slice(3).map(String), ['billing-token', 'billing-token']);
+  const who = [`principal:${ada}`, `credential:${result.credential}`];
+  const entries = (await logged()).filter((row) => row.action === 'secret.read');
+  assert.deepEqual(entries.map((row) => row.objects), [
+    [`project:${w.market.id}`, `environment:${w.adas.id}`, ...who, `secret:${w.token.id}`, `secret:${w.link.id}`, `secret:${w.database.id}`, `secret:${other.id}`, `secret:${w.own.id}`, `secret:${alias.id}`],
+    [`project:${w.billing.id}`, `environment:${w.billed.id}`, ...who, `secret:${w.token.id}`],
+    [`project:${w.market.id}`, `environment:${w.prod.id}`, ...who, `secret:${w.database.id}`],
+  ]);
+  assert.deepEqual(entries[1]!.detail.keys, [w.link, alias, w.link].map(({ id }) => ({ key: 'API_TOKEN', secret: w.token.id, version: 1, through: id })));
+});
+
 test('a reference is read where it lives and counted where its value is held; one whose source is gone is not read', async () => {
   assert.deepEqual(await got(ask('ada', 'market/prod', ['LINK'])), { LINK: 'billing-token' });
   assert.deepEqual(await exposed(), [{ principal: ada, secret_id: w.token.id }]);

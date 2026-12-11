@@ -1,6 +1,6 @@
 import type { PasskeyPolicy } from '@coffre/core/passkeys';
 import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
-import { allows, readsSensitive, useOnly, withinCredential, type Permission, type Place } from '@coffre/core/access';
+import { allows, readsSensitive, useOnly, withinCredential, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
 import { isUnreachable, rowsOf } from '@coffre/db/dialect';
@@ -398,23 +398,31 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   const within = (list: readonly string[] | undefined, name: string | null) => list === undefined || (name !== null && list.includes(name));
   if (workload?.narrowed === true && (handed || !within(workload.constraints?.places, `${ask.project}/${ask.environment}${ask.mine ? '@me' : ''}`) || !within(workload.constraints?.credentials, ask.upstream?.credential ?? null))) return { refused: 'narrowed' };
   if (!matchesRoute(ask, found) || found.routes === null) return { refused: 'route_changed' };
-  // A use needs `secret.use`, and a value handed back `secret.read`. But `expose`, values for the caller's own app, whoever
-  // uses the place may ask: a key they do not read where it lives is refused it (`given`), so all it adds is a plain value.
-  const admits: readonly Permission[] = !handed ? ['secret.use'] : ask.purpose === 'expose' ? ['secret.use', 'secret.read'] : ['secret.read'];
   const environment = new Map(seen.environment.map((row) => [row.id, row]));
   const place = (row: Row<typeof environments>): Place => ({ projectId: row.projectId, environmentId: row.id, environmentSlug: row.slug });
-  /**
-   * Whether the caller reads, or uses, the keys an environment holds: by
-   * what they hold there; or, in a personal config, as its owner alone,
-   * while they read or use the environment it is a config of, within their
-   * credential's scope.
-   */
-  const may = (row: Row<typeof environments>, permissions = admits): boolean => {
-    if (row.owner === null) return permissions.some((permission) => allows(caller.holds, permission, place(row)));
-    const parent = row.parentId === null ? undefined : environment.get(row.parentId);
-    if (row.owner !== caller.principal || parent === undefined || !live(parent)) return false;
-    const there = place(parent);
-    return (allows(caller.holds, 'secret.use', there) || allows(caller.holds, 'secret.read', there)) && withinCredential(caller.holds, 'secret.use', there);
+
+  // One decision only, even when the rows themselves came from memory. A layer we inherit no keys from needs no check.
+  const layerOf = (row: Row<typeof environments>) => {
+    const { id, owner } = row;
+    let admitted: boolean | undefined;
+    // In a personal config the owner alone reads and uses, while they read or use its parent within their credential's scope.
+    if (owner !== null) {
+      const own = () => {
+        const parent = row.parentId === null ? undefined : environment.get(row.parentId);
+        if (owner !== caller.principal || parent === undefined || !live(parent)) return false;
+        const there = place(parent);
+        return (allows(caller.holds, 'secret.use', there) || allows(caller.holds, 'secret.read', there)) && withinCredential(caller.holds, 'secret.use', there);
+      };
+      const admits = () => admitted ??= own();
+      return { id, owner, admits, reads: admits };
+    }
+    const here = place(row);
+    let readable: boolean | undefined;
+    const reads = () => readable ??= allows(caller.holds, 'secret.read', here);
+    if (handed && ask.purpose !== 'expose') return { id, owner, admits: reads, reads };
+    // For their own app (expose), whoever uses the place may ask. Only plain values can be handed back without read.
+    const admits = () => admitted ??= (allows(caller.holds, 'secret.use', here) || (ask.purpose === 'expose' && reads()));
+    return { id, owner, admits, reads };
   };
 
   const project = seen.project.find((row) => row.slug === ask.project && live(row));
@@ -422,33 +430,34 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   if (project === undefined || base === undefined) return NO_ACCESS;
   // `@me` with no config of one's own is the environment itself.
   const first = (ask.mine ? seen.environment.find((row) => row.parentId === base.id && row.owner === caller.principal && live(row)) : undefined) ?? base;
-  if (!may(first)) return NO_ACCESS;
+  const layers = [layerOf(first)];
+  if (!layers[0]!.admits()) return NO_ACCESS;
   // An upstream credential frozen in this environment is used by nobody, until an Owner of the project lifts it.
   if (ask.upstream !== null && base.frozenCredentials.includes(ask.upstream.credential)) return { refused: 'frozen' };
 
   // The environment, then what it inherits from, nearest first: a key is the nearest one's.
-  const layers = [first];
-  for (let last = first; last.parentId !== null; layers.push(last)) {
+  for (let last = first; last.parentId !== null; layers.push(layerOf(last))) {
     const parent = environment.get(last.parentId);
     if (parent === undefined || !live(parent) || parent.projectId !== project.id || layers.length > MAX_PARENTS + (first === base ? 0 : 1)) return { refused: 'broken_chain' };
     last = parent;
   }
 
   // By id, and the live ones by where they are: a batch is a thousand keys, decided again at every use from memory.
+  const projectsById = new Map(seen.project.map((row) => [row.id, row]));
   const secret = new Map(seen.secret.map((row) => [row.id, row]));
   const keyed = new Map(seen.secret.filter((row) => row.archivedAt === null).map((row) => [`${row.environmentId} ${row.key}`, row]));
   const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
   const dismissed = new Set(seen.dismissed.filter((row) => row.restoredAt === null).map((row) => `${row.environmentId} ${row.key}`));
-  const given = (key: string, asked: Row<typeof secrets>, layer: Row<typeof environments>): Decided['items'] => {
+  const given = (key: string, asked: Row<typeof secrets>, layer: ReturnType<typeof layerOf>): Decided['items'] => {
     // An inherited key is read where it is: the fork's reader reads its parent too, or is not given it.
-    if (!may(layer)) return [{ key, refused: 'parent_unreadable' }];
+    if (!layer.admits()) return [{ key, refused: 'parent_unreadable' }];
     let held = asked;
     if (asked.sourceId !== null) {
       // A reference takes its value and nature from its source, and its permissions from where it lives. Never through
       // another reference, nor into or out of a personal config, whose values are their owner's alone.
       const source = secret.get(asked.sourceId);
       const where = source && environment.get(source.environmentId);
-      const whose = source && seen.project.find((row) => row.id === source.projectId);
+      const whose = source && projectsById.get(source.projectId);
       if (source === undefined || source.archivedAt !== null || source.sourceId !== null || layer.owner !== null) return [{ key, refused: 'unreadable' }];
       if (where === undefined || !live(where) || where.owner !== null || whose === undefined || !live(whose)) return [{ key, refused: 'unreadable' }];
       held = source;
@@ -482,7 +491,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
     // A person is handed no sensitive value, ever; a service account one, on a credential an Owner of the key's project
     // issued (creating a cross-project reference to a sensitive value already took an Owner of its source project).
     // A plain value is no secret, use-only to nobody: and it opens as plain, or not at all (`answer`).
-    const reads = () => may(layer, ['secret.read']) && !useOnly(caller.holds, { projectId: held.projectId, environmentId: held.environmentId, secretId: held.id });
+    const reads = () => layer.reads() && !useOnly(caller.holds, { projectId: held.projectId, environmentId: held.environmentId, secretId: held.id });
     if (handed && version.plaintext === null && !reads()) return [{ key, refused: 'use_only' }];
     if (handed && version.sensitive && caller.holds.service !== true) return [{ key, refused: 'sensitive' }];
     if (handed && version.sensitive && !readsSensitive(caller.holds, asked.projectId)) return [{ key, refused: 'not_owner_issued' }];
@@ -587,7 +596,12 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
     // environment, which whoever reads that environment's log reads, whatever they read of the holder's. It names
     // the source and the reference alone: not the holder's places, nor the upstream the holder used it for.
     const sources = new Map<string, Given[]>();
-    for (const item of fresh) if (item.asked !== item.held && item.held.environmentId !== environment.id) sources.set(item.held.environmentId, [...(sources.get(item.held.environmentId) ?? []), item]);
+    for (const item of fresh) {
+      if (item.asked === item.held || item.held.environmentId === environment.id) continue;
+      const bucket = sources.get(item.held.environmentId);
+      if (bucket === undefined) sources.set(item.held.environmentId, [item]);
+      else bucket.push(item);
+    }
     const entries = [entry, ...[...sources.values()].map((items) => said([`project:${items[0]!.held.projectId}`, `environment:${items[0]!.held.environmentId}`, ...who, ...items.map((item) => `secret:${item.held.id}`)], items, (item) => item.held.key))];
     // Exposure timestamps use the vault clock for every credential, as do the bulk cutoff and offboarding report.
     const time = sql`${new Date(loggedAt).toISOString()}::timestamptz`;
