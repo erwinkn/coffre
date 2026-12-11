@@ -127,43 +127,37 @@ function companionLevel(companion: Companion, now: ReadonlyMap<string, Sensitivi
 }
 
 /**
- * What a row writes under each key: its value, and its companion's beside
- * it, each saying who sees it, as every write does: over a sensitive key,
- * one that said nothing would stay sensitive.
- */
-function rowPatch(key: string, value: string, edit: ValueEdit, now: ReadonlyMap<string, Sensitivity | null>): SecretPatch {
-  const generated = generationOf(key, edit);
-  const entry = (each: string, sensitivity: Sensitivity) => (generated === undefined || sensitivity === 'plain'
-    ? { value: each, sensitivity }
-    : { value: each, generated, sensitivity });
-  const patch: SecretPatch = Object.create(null);
-  patch[key] = entry(value, levelOf(edit));
-  if (edit.companion !== undefined) patch[edit.companion.key.trim()] = entry(edit.companion.value, companionLevel(edit.companion, now));
-  return patch;
-}
-
-/**
  * The one merge patch a save writes, by each key's name after its renames:
  * every value with its companion, every mark and every archive. An edit
  * whose key went from the list writes nothing.
  */
-function patchOf(
+export function patchOf(
   active: readonly ActiveSecret[],
   drafts: readonly SecretDraft[],
   changes: Readonly<Record<string, SecretChange>>,
+  now = levelsNow(active, changes),
 ): SecretPatch {
-  const now = levelsNow(active, changes);
   // A key named `__proto__` is a key like any other.
   const patch: SecretPatch = Object.create(null);
+  function write(key: string, value: string, edit: ValueEdit) {
+    const generated = generationOf(key, edit);
+    const entry = (each: string, sensitivity: Sensitivity) => (generated === undefined || sensitivity === 'plain'
+      ? { value: each, sensitivity }
+      : { value: each, generated, sensitivity });
+    patch[key] = entry(value, levelOf(edit));
+    const { companion } = edit;
+    if (companion !== undefined) patch[companion.key.trim()] = entry(companion.value, companionLevel(companion, now));
+  }
+
   for (const entry of active) {
     const change = secretChangeFor(changes, entry.key);
     if (change === undefined) continue;
     const key = change.key.trim();
     if (change.archived) patch[entry.key] = null;
-    else if (change.value !== null) Object.assign(patch, rowPatch(key, change.value, change, now));
+    else if (change.value !== null) write(key, change.value, change);
     else if (change.sensitivity !== undefined) patch[key] = { sensitivity: change.sensitivity };
   }
-  for (const draft of drafts) Object.assign(patch, rowPatch(draft.key.trim(), draft.value, draft, now));
+  for (const draft of drafts) write(draft.key.trim(), draft.value, draft);
   return patch;
 }
 
@@ -178,49 +172,9 @@ export function madeSensitive(
   changes: Readonly<Record<string, SecretChange>>,
 ): string[] {
   const now = levelsNow(active, changes);
-  return Object.entries(patchOf(active, drafts, changes))
+  return Object.entries(patchOf(active, drafts, changes, now))
     .filter(([key, write]) => write !== null && write.sensitivity === 'sensitive' && now.get(key) !== 'sensitive')
     .map(([key]) => key);
-}
-
-/**
- * The recipe each key a save writes will hold, by its name after the save:
- * what the list shows of it until it is read back.
- */
-export function generationsOf(
-  active: readonly ActiveSecret[],
-  drafts: readonly SecretDraft[],
-  changes: Readonly<Record<string, SecretChange>>,
-): Map<string, Generation> {
-  const out = new Map<string, Generation>();
-  const add = (key: string, edit: { recipe?: string; companion?: Companion }) => {
-    const generated = generationOf(key, edit);
-    if (generated === undefined) return;
-    out.set(key, generated);
-    if (edit.companion !== undefined) out.set(edit.companion.key.trim(), generated);
-  };
-  for (const draft of drafts) add(draft.key.trim(), draft);
-  for (const entry of active) {
-    const change = secretChangeFor(changes, entry.key);
-    if (change !== undefined && !change.archived && change.value !== null) add(change.key.trim(), change);
-  }
-  return out;
-}
-
-/**
- * Who sees each value a save writes, and a plain one's value, by its key's
- * name after the save: what the list shows of it until it is read back.
- */
-export function levelsOf(
-  active: readonly ActiveSecret[],
-  drafts: readonly SecretDraft[],
-  changes: Readonly<Record<string, SecretChange>>,
-): Map<string, { sensitivity: Sensitivity; value: string | null }> {
-  const out = new Map<string, { sensitivity: Sensitivity; value: string | null }>();
-  for (const [key, write] of Object.entries(patchOf(active, drafts, changes))) {
-    if (write !== null && 'value' in write) out.set(key, { sensitivity: write.sensitivity, value: write.sensitivity === 'plain' ? write.value : null });
-  }
-  return out;
 }
 
 type SecretEditOperations = {
@@ -320,12 +274,12 @@ export async function applySecretEditBatch({
   changes: Readonly<Record<string, SecretChange>>;
   operations: SecretEditOperations;
 }): Promise<SecretEditBatchResult> {
-  const remainingChanges = { ...changes };
   const plan = planEdits(active, drafts, changes);
   if (plan instanceof Error) {
-    return { applied: 0, drafts: [...drafts], changes: remainingChanges, error: plan };
+    return { applied: 0, drafts: [...drafts], changes: { ...changes }, error: plan };
   }
 
+  const remainingChanges: Record<string, SecretChange> = Object.assign(Object.create(null), changes);
   let applied = 0;
   const patch = patchOf(active, drafts, changes);
   try {
@@ -342,7 +296,7 @@ export async function applySecretEditBatch({
     if (written > 0) await operations.write({ ...patch });
     return { applied: applied + written, drafts: [], changes: {}, error: null };
   } catch (error) {
-    return { applied, drafts: [...drafts], changes: remainingChanges, error };
+    return { applied, drafts: [...drafts], changes: { ...remainingChanges }, error };
   }
 }
 

@@ -37,7 +37,7 @@ import {
 import { createCopier } from '../lib/copy-attempts';
 import { revealIsCurrent, stampedRead, type Read, type Reveal } from '../lib/reveal';
 import { noReads, revealToggleDisabled, rowReads, valueToEdit } from '../lib/row-reads';
-import { sortKeys, type Sort } from '../lib/secret-order';
+import { indexLedger, sortKeys, type Sort } from '../lib/secret-order';
 import { inDialog } from '../lib/shortcuts';
 import { folderProblem, secretKeyProblem } from '../lib/validation';
 import {
@@ -59,7 +59,7 @@ import { Protection } from '../components/protected';
 import { SecretReadOnly } from '../components/affordances';
 import { GenerateValue, type GeneratedUse } from '../components/generate-value';
 import { RecipeMark, RegenerateSecret } from '../components/regenerate';
-import { liveGeneration, regeneratedKeys, regenerateWaits } from '../lib/recipes';
+import { regeneratedKeys, regenerateWaits } from '../lib/recipes';
 import { MaskedInput, MaskedTextarea } from '../components/masked';
 import { FolderMenu, FolderRow, MoveToFolder } from '../components/folders';
 import { MissingKeys } from '../components/missing';
@@ -245,7 +245,7 @@ function EnvironmentLedger({
   const canList = canReveal || permissions.includes('secret.use');
 
   // Listed by folder: those in none first, then each folder by name.
-  const active = byFolder(keys.filter((entry) => !entry.archived)).flatMap(([, entries]) => entries);
+  const { active, ordinals, versions, activeByName, draftNames, liveGeneration } = indexLedger(keys, drafts);
   const folders = foldersOf(active);
   // In a fork, an inherited key is filed where its parent files it: only the keys held here are filed here.
   const heldHere = (entry: SecretKey) => entry.parent === null || entry.parent.state === 'overridden';
@@ -276,10 +276,9 @@ function EnvironmentLedger({
       />
     );
   const archived = keys.filter((entry) => entry.archived);
-  const existing = new Set(keys.map((entry) => entry.key));
-  const versionOf = (key: string) => keys.find((entry) => entry.key === key.trim())?.version ?? null;
+  const versionOf = (key: string) => versions.get(key.trim()) ?? null;
   /** The listed version id of each key, those with one: what a regenerate replaces. */
-  const versionIdOf = (name: string) => active.find((entry) => entry.key === name)?.versionId ?? null;
+  const versionIdOf = (name: string) => activeByName.get(name)?.versionId ?? null;
   const versionsOf = (names: readonly string[]) =>
     Object.fromEntries(names.flatMap((name) => {
       const version = versionIdOf(name);
@@ -345,17 +344,27 @@ function EnvironmentLedger({
   }
 
   /** Whether one row's change could go alone: named, well named, and clashing with nothing. */
-  function readyAlone(drafts: SecretDraft[], changes: Record<string, SecretChange>): boolean {
+  function readyAlone(edit: SecretDraft | { entry: SecretKey; change: SecretChange }): boolean {
+    const drafts = 'entry' in edit ? [] : [edit];
+    const changes = 'entry' in edit ? { [edit.entry.key]: edit.change } : {};
+    // Only a rename can clash with another listed key. With overlapping
+    // names, let the full conflict check account for every occurrence.
+    let rows: SecretKey[] = [];
+    if (activeByName.size !== active.length) rows = active;
+    else if ('entry' in edit) {
+      rows.push(edit.entry);
+      const destination = activeByName.get(edit.change.key.trim());
+      if (destination && destination !== edit.entry) rows.push(destination);
+    }
     const names = [
       ...drafts.map((row) => row.key.trim()),
       ...Object.values(changes).flatMap((change) => (change.archived ? [] : [change.key.trim()])),
-      ...companionsOf(active, drafts, changes).map((companion) => companion.key.trim()),
+      ...companionsOf(rows, drafts, changes).map((companion) => companion.key.trim()),
     ];
     return (
-      (drafts.length > 0 || Object.keys(changes).length > 0) &&
       names.every((name) => name !== '' && secretKeyProblem(name) === null) &&
-      !hasSecretEditConflict(active, drafts, changes) &&
-      !active.some((entry) => waitsForValue(entry, secretChangeFor(changes, entry.key)))
+      !hasSecretEditConflict(rows, drafts, changes) &&
+      !rows.some((entry) => waitsForValue(entry, secretChangeFor(changes, entry.key)))
     );
   }
 
@@ -500,7 +509,7 @@ function EnvironmentLedger({
   const pending: Pending[] = [
     ...drafts.map((draft) => ({
       key: draft.key.trim() || 'unnamed',
-      what: withCompanion(existing.has(draft.key.trim()) ? 'new version' : 'added', draft.companion),
+      what: withCompanion(versions.has(draft.key.trim()) ? 'new version' : 'added', draft.companion),
     })),
     ...changedEntries.map((entry) => {
       const change = secretChangeFor(changes, entry.key)!;
@@ -664,18 +673,18 @@ function EnvironmentLedger({
                   return (
                     <SecretRow
                       key={entry.key}
-                      number={active.indexOf(entry) + 1}
+                      number={ordinals.get(entry)!}
                       project={project}
                       environment={environment}
                       entry={entry}
-                      generated={liveGeneration(entry, active)}
+                      generated={liveGeneration(entry)}
                       // Being edited, written by a new row or its companion, or with a save on its way:
                       // a key pair's Regenerate waits for both halves.
                       busy={(key) =>
                         status(key).state === 'pending' ||
                         editing.has(key) ||
                         secretChangeFor(changes, key) !== undefined ||
-                        drafts.some((draft) => draft.key.trim() === key || draft.companion?.key.trim() === key) ||
+                        draftNames.has(key) ||
                         // Written here and not yet read back: no version to say it replaces.
                         versionIdOf(key) === null
                       }
@@ -714,7 +723,7 @@ function EnvironmentLedger({
                       onSave={() => saveRow(entry.key)}
                       versionOf={versionOf}
                       saveReady={
-                        change === undefined || readyAlone([], { [entry.key]: change })
+                        change === undefined || readyAlone({ entry, change })
                       }
                       onMarkArchive={() => {
                         setEditing((current) => {
@@ -755,7 +764,7 @@ function EnvironmentLedger({
                     onRemove={() => setDrafts((rows) => rows.filter((row) => row.id !== draft.id))}
                     onSave={() => saveDraft(draft)}
                     versionOf={versionOf}
-                    saveReady={readyAlone([draft], {})}
+                    saveReady={readyAlone(draft)}
                   />
                 ))}
               </tbody>
