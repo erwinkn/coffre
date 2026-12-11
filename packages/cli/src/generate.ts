@@ -75,6 +75,9 @@ export async function regeneratedPatch(path: string, key: string, listed: readon
   const pair = existingPair ?? { private: key, public: publicKeyName(key) };
   if (!KEY_NAME.test(pair.public)) throw new Error(`"${pair.public}" is no key name: letters, digits and underscores, 128 characters at most`);
   if (pair.private === pair.public) throw new Error(`a key pair's two keys need different names`);
+  if (existingPair === undefined && listed.some((each) => each.key === pair.public)) {
+    throw new Error(`${path}/${pair.public} already exists: cannot create it as the public key for ${key}`);
+  }
   const write = await generateWrite(pair.private, recipe, pair.public);
   for (const [name, written] of Object.entries(write)) {
     const found = listed.find((each) => each.key === name);
@@ -84,7 +87,8 @@ export async function regeneratedPatch(path: string, key: string, listed: readon
       if (version === null) throw new Error(`${name} is not listed with a version to regenerate`);
       written.replaces = version;
     } else {
-      written.replaces = found?.versionId ?? null;
+      // A companion created after the listing must also stop the write.
+      written.replaces = null;
     }
   }
   return write;

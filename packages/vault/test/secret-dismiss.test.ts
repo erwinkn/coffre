@@ -14,6 +14,7 @@ import { sql } from 'drizzle-orm';
 import { commit, prepare, type Prepared } from '../src/change.ts';
 import { entryOf } from '../src/entry.ts';
 import { openLocalVault } from '../src/local.ts';
+import { sensitiveIn, withheldOf } from '../src/ops/services.ts';
 import { OPERATIONS } from '../src/ops/index.ts';
 import { MOST_KEYS } from '../src/ops/input.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
@@ -79,6 +80,33 @@ const logged = async () => {
   return { action: entry.action, detail: entry.detail };
 };
 const entries = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM log_pending WHERE kept`))[0]!.n;
+
+for (const reference of [false, true]) {
+  test(`withheld follows dismissals and overrides of an inherited sensitive ${reference ? 'reference' : 'value'}`, async () => {
+    const { prod, staging, canary } = places;
+    const source = value(world, secret(reference ? staging! : prod!, 'PRIVATE'), 'parent', { sensitive: true });
+    await write(world, ...rows('secrets', source, ...(reference ? [secret(prod!, 'PRIVATE', { sourceId: source.id })] : [])));
+    const path = 'market/canary';
+    const grant = { projectId: canary!.projectId, environmentId: canary!.id, role: 'viewer' };
+    const check = async (result: string) => {
+      const rows = await rowsOf<{ row: { environment: string; project: string } }>(world.db, sensitiveIn(sql`(${grant.projectId})`));
+      assert.deepEqual(withheldOf([{ path, grant }], rows.map(({ row }) => row)), result === 'sensitive' ? [path] : []);
+      assert.deepEqual(await given('canary', ['PRIVATE']), [result]);
+    };
+    // A live definition wins over a dismissal on the root. A nearer dismissal hides it from descendants.
+    assert.ok('answer' in await dismiss('prod', { PRIVATE: true }));
+    await check('sensitive');
+    assert.ok('answer' in await dismiss('eu', { PRIVATE: true }));
+    await check('unknown_key');
+    assert.ok('answer' in await dismiss('eu', { PRIVATE: false }));
+    await check('sensitive');
+
+    await write(world, ...rows('secrets', value(world, secret(places.eu!, 'PRIVATE'), 'override')));
+    await check('override');
+    assert.ok('answer' in await vault.change({ ...shown('ada-cli'), op: 'secret.write', project: 'market', environment: 'eu', keys: [{ key: 'PRIVATE', inherit: true }] }));
+    await check('sensitive');
+  });
+}
 
 test('dismissals are the team\'s: one change for several keys, stored, logged once, and undone; dismissing one already dismissed changes nothing', async () => {
   assert.deepEqual(await dismiss('staging', { SENTRY_DSN: true, STRIPE_KEY: true }), { answer: { keys: { SENTRY_DSN: 'dismissed', STRIPE_KEY: 'dismissed' } } });

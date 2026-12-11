@@ -508,6 +508,37 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   assert.deepEqual(app.calls.slice(before), []);
 });
 
+test('AES decrypt and rewrap, scalar and batch, can still open v1 after 32 rotations until it is pruned', async () => {
+  const token = generateToken('personal');
+  await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const cipher = used(await run(dev), 'billing-tokens');
+  const plaintext = new TextEncoder().encode('first');
+  const first = await cipher.encrypt(plaintext);
+  for (let version = 2; version <= 33; version++) {
+    const body = JSON.stringify({ BILLING_TOKEN_KEY: Buffer.alloc(32, version).toString('hex') });
+    assert.equal((await app.request('/api/secrets/market/dev', { method: 'PATCH', headers, body })).status, 200);
+  }
+  world.memory.reads.clear();
+  assert.deepEqual(await cipher.decrypt(first), plaintext);
+  const before = app.inputs.length;
+  assert.deepEqual(await cipher.decryptBatch([first, first]), [plaintext, plaintext]);
+  const rewrapped = [await cipher.rewrap(first), ...await cipher.rewrapBatch([first, first])];
+  assert.deepEqual((app.inputs.slice(before) as UseInput[]).map((input) => input.includeVersions), [[1], [1], [1]]);
+  for (const next of rewrapped) {
+    assert.ok(next);
+    assert.equal(next.version, 33);
+    assert.deepEqual(await cipher.decrypt(next), plaintext);
+  }
+
+  const pruned = await app.request('/api/secrets/market/dev/BILLING_TOKEN_KEY/prune', { method: 'POST', headers, body: JSON.stringify({ minVersion: 2 }) });
+  assert.equal(pruned.status, 200);
+  assert.equal(await cipher.decrypt(first), null);
+  assert.equal(await cipher.rewrap(first), null);
+  assert.deepEqual(await cipher.decryptBatch([first]), [null]);
+  assert.deepEqual(await cipher.rewrapBatch([first]), [null]);
+});
+
 test('rewrap re-encrypts live ciphertexts under current version in one vault call without ever returning plaintext, and fails closed with { ciphertext: null }', async () => {
   const token = generateToken('personal');
   await write(world, ...rows('credentials', credential(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));

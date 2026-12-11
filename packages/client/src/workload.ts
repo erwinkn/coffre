@@ -255,8 +255,6 @@ const FULL_MS = 5 * 60_000;
 const PENDING_MS = 10 * 60_000;
 /** An enrollment session renews every 30 seconds: its expiry, 90 seconds past its last renewal, is its liveness. */
 const ENROLLMENT_RENEW_MS = 30_000;
-/** Refusals no new proof can change: the code was superseded by a newer deploy's. */
-const FINAL = new Set(['superseded']);
 
 /** How long a logout may take: a process stopping waits no longer for it. */
 const LOGOUT_MS = 3000;
@@ -406,7 +404,9 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
         // A proof spent, from a platform that gives no fresh one (a token given once), is as final as a superseded code.
         const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.singleUse === true;
         if (spent) log(`coffre: ${options.service}'s ${options.proof.name} proof was spent, and it gives no fresh one: the session ends at its expiry`);
-        if (spent || (error instanceof CoffreError && FINAL.has(error.reason ?? ''))) final = error;
+        // A renewal can lose a session without losing its code. An exchange refusal here is for the code itself.
+        const expired = enrolled && options.proof.fixedCode === true && error instanceof CoffreError && error.reason === 'expired';
+        if (spent || expired || (error instanceof CoffreError && error.reason === 'superseded')) final = error;
         // At least what coffre said, spread past it as the backoff is, so that a fleet refused together does not come back together.
         else if (!closed) at('retry', Date.now() + Math.max(backoff(tries++), toldToWait * (1 + Math.random() / 2)), () => prove().catch(() => undefined));
         throw error;

@@ -45,6 +45,8 @@ export interface Proof {
   readonly kind: 'oidc' | 'aws' | 'enrollment';
   /** Set true when the proof always supplies the same token. Otherwise re-proof retries after replay so the provider can supply a fresh token. */
   readonly singleUse?: boolean;
+  /** True when every enrollment exchange uses one fixed code. A rotating provider can retry after expiry. */
+  readonly fixedCode?: boolean;
   /** A fresh proof, for this key at this instance. */
   prove(context: ProofContext): Promise<PlatformProof>;
   /**
@@ -381,7 +383,7 @@ export function enrollment(code: string | undefined): Proof {
   if (code === undefined || !code.startsWith('coffre_enr_')) throw new Error('enrollment(): no enrollment code supplied from coffre enroll');
   const vars = (globalThis as { process?: { env: Env } }).process?.env;
   for (const [name, value] of Object.entries(vars ?? {})) if (value === code) delete vars![name];
-  return { name: 'enrollment', kind: 'enrollment', prove: async () => ({ enrollment: code }) };
+  return { name: 'enrollment', kind: 'enrollment', fixedCode: true, prove: async () => ({ enrollment: code }) };
 }
 
 /** A wait that `signal` ends early, rejecting. */

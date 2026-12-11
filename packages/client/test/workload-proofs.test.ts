@@ -245,6 +245,44 @@ const unavailable = () => Response.json({ error: 'unavailable', reason: 'migrati
 const replayed = () => Response.json({ error: 'unauthenticated', reason: 'replayed', message: 'this token was exchanged already' }, { status: 401 });
 const WAITING = /is already used; waiting for the next one/;
 
+for (const fixed of [true, false]) {
+  test(`an expired session can enroll again, then an expired ${fixed ? 'fixed code ends retries' : 'rotating code can be replaced'}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    const idle = settled(t);
+    const expired = () => Response.json({ error: 'unauthenticated', reason: 'expired' }, { status: 401 });
+    let exchanges = 0;
+    let code = 'coffre_enr_first';
+    const session = await workload({
+      url: 'https://secrets.acme.example', service: 'api-prod', sigterm: false,
+      proof: fixed ? enrollment(code) : { name: 'rotating', kind: 'enrollment', prove: async () => ({ enrollment: code }) },
+      fetch: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/api/auth/workload/renew') return expired();
+        if (path !== '/api/auth/workload') return Response.json({});
+        const { proof } = JSON.parse(String(init?.body)) as { proof: { enrollment: string } };
+        if (++exchanges >= 3 && proof.enrollment === 'coffre_enr_first') return expired();
+        const end = new Date(Date.now() + 90_000).toISOString();
+        return Response.json({ token: `coffre_wl_${exchanges}`, expiresAt: end, notAfter: end, places: [`app/deploy-${exchanges}`] });
+      },
+    });
+    t.after(() => session.close());
+    for (const expected of [2, 3]) {
+      t.mock.timers.tick(30_000);
+      await idle();
+      assert.equal(exchanges, expected);
+    }
+    code = 'coffre_enr_next';
+    t.mock.timers.tick(60_000);
+    await idle();
+    assert.equal(exchanges, fixed ? 3 : 4);
+    assert.deepEqual(session.places, [fixed ? 'app/deploy-2' : 'app/deploy-4']);
+    await session.close();
+    t.mock.timers.tick(60_000);
+    await idle();
+    assert.equal(exchanges, fixed ? 3 : 4);
+  });
+}
+
 test('a rotating OIDC file can still hold the spent token at re-proof and supply a fresh one on retry', async (t) => {
   const answers = [undefined, replayed()];
   const { file, sent, advance } = await sidecar(t, () => answers.shift(), (path) => oidc(() => readFileSync(path, 'utf8').trim()));

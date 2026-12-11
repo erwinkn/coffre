@@ -11,9 +11,9 @@ import { sql } from 'drizzle-orm';
 import { entryOf } from '../src/entry.ts';
 import { openLocalVault } from '../src/local.ts';
 import { Signer } from '../src/signer.ts';
-import { peek } from '../src/use.ts';
+import { answer, peek, read } from '../src/use.ts';
 import { emptyDatabase, memoryStore, openTestVault } from './database.ts';
-import { credential, environment, grant, instance, principal, project, rewrite, role, rows, secret, tokenOf, user, value, write } from './world.ts';
+import { ask, credential, environment, grant, instance, principal, project, rewrite, role, rows, secret, tokenOf, user, value, write } from './world.ts';
 
 const world = await openTestVault();
 const vault = openLocalVault(world.db, world, { wake: world.wake, now: world.now });
@@ -28,7 +28,7 @@ let signer: Signer;
 
 beforeEach(async () => {
   await emptyDatabase(world.owner);
-  for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.memory.refusals, world.memory.unlogged, world.refused]) kept.clear();
+  for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.memory.retired, world.memory.unlogged, world.refused]) kept.clear();
   world.memory.downAt = -Infinity;
   world.woken.length = 0;
   signer = await Signer.open({ db: world.db, keys: world.keys, now: world.now, store: memoryStore(), keepUsesDays: 90 });
@@ -110,6 +110,16 @@ const lastKeptEntry = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, row!)!;
 };
+
+test('a use that finishes after a prune cannot put the old version back in memory', async () => {
+  const request = ask('bo-cli', 'market/prod', ['KEK'], { purpose: 'use', upstream: UPSTREAM, version: 1 });
+  const old = await read(world, request);
+  assert.ok('answer' in await vault.change(prune('ada-cli', 'KEK', 2)));
+  assert.ok('values' in await answer(world, request, old));
+  const next = await vault.use(useVersion('bo-cli', ['KEK'], 1));
+  assert.ok('values' in next);
+  assert.deepEqual(next.values, [{ key: 'KEK', refused: 'unknown_version' }]);
+});
 
 test('secret.prune advances min_version monotonically, refuses lowering or invalid states, and keeps signer mirror clean', async () => {
   // Pruning to minVersion: 1 on an unpruned secret (min_version IS NULL) is an idempotent no-op without mutating the row.

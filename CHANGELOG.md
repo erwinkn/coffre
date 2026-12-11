@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `coffre regenerate --recipe` refuses to overwrite an existing public key when converting a standalone key into a pair.
+- AES decrypt and rewrap honor explicit unpruned versions beyond the 32 newest versions, including in batches.
+- A vault lookup that finishes after cache eviction can no longer put stale caller or key data back in memory.
+- Running workloads stop retrying an expired enrollment code. An expired session can still be replaced while its code is valid.
+- Service token and binding previews omit inherited sensitive keys that a fork dismisses or overrides with an ordinary value.
+
+No database migrations.
+
 ## 0.16.18 (2026-12-11)
 
 - HMAC signers and verifiers accept 1 to 256 messages in one `POST /compute` vault use. The client and Workers binding expose `signBatch` and `verifyBatch`, with per-item HKDF purposes and verification versions.

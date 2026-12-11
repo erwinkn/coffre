@@ -1710,6 +1710,11 @@ function parseVersion(given: unknown): number | undefined | null {
   return typeof given === 'number' && Number.isSafeInteger(given) && given >= 1 && given <= MOST_VERSION ? given : null;
 }
 
+/** Equivalent batches share the same vault cache key regardless of item order. */
+function explicitVersions(items: readonly { version: number | undefined }[]): number[] {
+  return [...new Set(items.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
+}
+
 /** Validate `purpose` against whether HKDF is enabled on `name`: fail closed in both directions. */
 function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string): { ok: true; purpose: string | undefined } | { ok: false; response: Response } {
   if (hkdf === true) {
@@ -1935,7 +1940,7 @@ async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who:
   }
   const most = Math.min(longest(hmac), MAX_MESSAGE_BYTES);
   if (totalBytes > most) return failure(413, `${name} accepts at most ${sized(most)} of messages per batch`);
-  const pins = [...new Set(checks.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
+  const pins = explicitVersions(checks);
   const live = !signing && (hmac.multiVersion || pins.length > 0);
   const opened = await used(coffre, proxy, path, who, name, [hmac.key], undefined, live ? 'live' : undefined, pins.length ? pins : undefined);
   const items = [];
@@ -2007,7 +2012,7 @@ async function crypt(
   }
   if (text.byteLength + aad.byteLength > longest(cipher)) return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
   if (rewrapping) {
-    const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live');
+    const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live', [version!]);
     const entries = liveEntries(opened, cipher.key);
     const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
     const currentVersion = entries[0]?.currentVersion ?? opened.versions?.[cipher.key]?.currentVersion ?? 1;
@@ -2180,7 +2185,8 @@ async function cryptBatch(
     return answer({ items: results });
   }
 
-  const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live');
+  const pins = explicitVersions(items);
+  const opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, 'live', pins.length ? pins : undefined);
   const entries = liveEntries(opened, cipher.key);
   const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
   const currentVersion = entries[0]?.currentVersion ?? opened.versions?.[cipher.key]?.currentVersion ?? 1;
