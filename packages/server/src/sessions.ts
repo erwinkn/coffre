@@ -7,7 +7,7 @@
 //   2. one statement: the session's row by the token's hash, for its
 //      service and its key (`routedSession`), unchecked;
 //   3. the proof against the request: signed by that key, for this method,
-//      URL and token (`verifyProof`);
+//      URL and token (`verifySessionProof`);
 //   4. the service's gate: the nonce it gave, the proof's `jti` once.
 //
 // Only then is the key's thumbprint the request's `proof`, and the vault
@@ -16,7 +16,7 @@
 // no vault call; a proof replayed is refused before it can make a change
 // twice. A row edited behind the vault can send a proof to the wrong gate,
 // which never issued its nonce, or name a key the vault's row does not.
-import { hashToken, parseProof, tokenKind, verifyProof, type GateAdmission, type GateCount, type ParsedProof, type ProofReason } from '@coffre/core/identity';
+import { hashToken, parseProof, tokenKind, verifySessionProof, type GateAdmission, type GateCount, type ParsedProof, type ProofReason } from '@coffre/core/identity';
 
 import { limitAlert, sendAlert } from './alerts.ts';
 import { ApiError } from './api/errors.ts';
@@ -98,9 +98,10 @@ export type ProvenSession = { proof: string; nonce: string };
  */
 export async function provenSession(request: Request, runtime: Pick<CoffreRuntime, 'db' | 'auth' | 'publicUrl' | 'gates'>, token: string): Promise<ProvenSession & { principal: string }> {
   const parsed = sessionProof(request, runtime, token);
-  const row = await routedSession(runtime.db, hashToken(token));
+  const tokenHash = hashToken(token);
+  const row = await routedSession(runtime.db, tokenHash);
   if (row === null) throw unknown();
-  return { ...(await gated(request, runtime, token, parsed, row)).proven, principal: row.principal };
+  return { ...(await gated(request, runtime, tokenHash, parsed, row)).proven, principal: row.principal };
 }
 
 /**
@@ -132,12 +133,12 @@ export function sessionProof(request: Request, runtime: Pick<CoffreRuntime, 'aut
 export async function gated(
   request: Request,
   runtime: Pick<CoffreRuntime, 'publicUrl' | 'gates' | 'auth'>,
-  token: string,
+  tokenHash: Buffer,
   parsed: ParsedProof,
   row: RoutedSession,
   more: { content?: { headers: Headers; body: string }; counts?: readonly GateCount[]; sourceIp?: string | null; track?: (work: Promise<unknown>) => void } = {},
 ): Promise<{ proven: ProvenSession; hdr: readonly string[] | null }> {
-  const verified = await verifyProof(parsed, { method: request.method, url: signedUrl(request, runtime.publicUrl), jkt: row.jkt, token, ...(more.content === undefined ? {} : { content: more.content }) });
+  const verified = await verifySessionProof(parsed, { method: request.method, url: signedUrl(request, runtime.publicUrl), jkt: row.jkt, tokenHash, ...(more.content === undefined ? {} : { content: more.content }) });
   if (!verified.ok) throw proofRefused(verified.reason, verified.message);
 
   try {

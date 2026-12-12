@@ -6,9 +6,10 @@
 // request costs, that nothing is kept, that an edited row opens nothing, and
 // what an upstream's answer gives back.
 import assert from 'node:assert/strict';
+import { Hash } from 'node:crypto';
 import { after, mock, beforeEach, test } from 'node:test';
 
-import { bodyDigest, createProof, generateProofKey, thumbprint, UNSIGNED_BODY, type ProofKey } from '@coffre/client/dpop';
+import { bodyDigest, contentDigest, createProof, generateProofKey, thumbprint, UNSIGNED_BODY, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, hashToken, signin, type WorkloadAlert } from '@coffre/core/identity';
 import { amend, binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
@@ -266,6 +267,53 @@ test("a row that is not what its token's shape says routes nothing: a handle-sha
   assert.deepEqual([...(await failed(asSession)), sessionCalls], [401, undefined, []]);
 });
 
+test('implicit routes follow renames and never pick a surviving place out of several', async () => {
+  const path = '/use/twilio/Accounts.json';
+  await amend(world, 'environments', sql`id = ${prod.id}`, { slug: 'renamed' });
+  assert.equal((await throughTwilio(path)).status, 200);
+  assert.equal((app.inputs.at(-1) as { environment: string }).environment, 'renamed');
+  await amend(world, 'environments', sql`id = ${staging.id}`, { slug: 'staging~deleted' });
+  const live = { environmentId: prod.id };
+  const removed = { environmentId: staging.id };
+  for (const places of [[], [removed], [live, removed]]) {
+    await world.owner.execute(sql`UPDATE credentials SET places = ${JSON.stringify(places)} WHERE id IN (${handleId}, ${deploy.id})`);
+    for (const run of [() => throughTwilio(path), () => asDeploy(path)]) {
+      const [response, calls, statements] = await cost(run);
+      assert.deepEqual([response.status, calls, statements], [409, [], 1]);
+    }
+  }
+});
+
+test('one token hash per request binds the lookup, ath and the vault input for the original IP', async t => {
+  const path = '/use/market/prod/stripe/charges';
+  const nonce = await held(DEPLOY).nonce();
+  const proof = async (token: string) => createProof(deploy.key, {
+    method: 'GET', url: PUBLIC_URL + path, token, nonce, content: { headers: {}, body: await bodyDigest('') },
+  });
+  const send = (dpop: string) => app.request(path, { headers: { authorization: `DPoP ${deploy.token}`, dpop } });
+  const right = await proof(deploy.token);
+  const wrong = await proof(generateToken('workload'));
+  const expected = hashToken(deploy.token).toString('hex');
+  const update = t.mock.method(Hash.prototype, 'update');
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  const hashes = (token: string) => update.mock.calls.filter(call => call.arguments[0] === token).length
+    + digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === token).length;
+
+  const [mismatch, noUse, lookup, noGate] = await cost(() => send(wrong));
+  assert.deepEqual([await failed(mismatch), noUse, lookup, noGate], [[401, 'ath'], [], 1, []]);
+  assert.equal(hashes(deploy.token), 1);
+  const [ok, calls, statements, gates] = await cost(() => send(right));
+  assert.deepEqual([ok.status, calls, statements, gates], [200, ['use'], 1, [DEPLOY]]);
+  assert.equal(hashes(deploy.token), 2);
+  const input = app.inputs.at(-1) as { ip: string; token: string; proof: string };
+  assert.deepEqual([input.ip, input.token, input.proof], ['192.0.2.7', expected, await thumbprint(deploy.key.jwk)]);
+  const [again, replayCalls] = await cost(() => send(right));
+  assert.deepEqual([await failed(again), replayCalls], [[401, 'replayed'], []]);
+  assert.equal(hashes(deploy.token), 3);
+  assert.equal((await throughTwilio('/use/twilio/Accounts.json')).status, 200);
+  assert.equal(hashes(handle), 1);
+});
+
 test("a session made for several places names one: the stable URL does not choose", async () => {
   await world.owner.execute(sql`UPDATE credentials SET places = ${JSON.stringify([{ environmentId: prod.id }, { environmentId: staging.id }])} WHERE id = ${deploy.id}`);
   const [several, calls] = await cost(() => asDeploy('/use/stripe/charges'));
@@ -318,11 +366,29 @@ function routingConfig(plugins: readonly CoffrePlugin[] = []) {
   return resolveConfig({ publicUrl: PUBLIC_URL, vault: app.vault, auth, auditChainKey: Buffer.alloc(32, 3).toString('base64'), plugins });
 }
 
-function routingRuntime(db: { execute(): Promise<unknown[]> }, config = routingConfig()) {
+function routingRuntime(db: { execute(): Promise<unknown[]> } | CoffreRuntime['db'], config = routingConfig()) {
   return createRuntime(config, db as unknown as CoffreRuntime['db'], app.vault, {
     transport: { json: async () => { throw new Error('unexpected fetch'); } }, gates: null,
   });
 }
+
+test('bound forwarding skips only the proof digest and still checks declared payloads', async t => {
+  const trust = binding(DEPLOY, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: ON_PROD });
+  await write(world, ...rows('bindings', trust));
+  const runtime = routingRuntime(world.owner, routingConfig([proxy]));
+  const body = 'a bound request';
+  const wrong = await bodyDigest('another request');
+  const post = (name: string, headers = {}) => bindingRoute(new Request(`${PUBLIC_URL}/use/market/prod/${name}/pay`, { method: 'POST', headers, body }), runtime, DEPLOY)!;
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  const hashes = () => digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === body).length;
+  assert.equal((await post('twilio')).status, 200);
+  assert.equal(hashes(), 0);
+  assert.equal((await post('twilio', { 'content-digest': contentDigest(wrong) })).status, 400);
+  assert.equal(hashes(), 1);
+  assert.equal((await post('s3', { 'x-amz-content-sha256': wrong })).status, 400);
+  assert.equal(hashes(), 2);
+  assert.equal(sent.length, 1);
+});
 
 test('through an outage of the database, a credential is routed by the row read last for it, and only then; a failure is remembered two seconds', async () => {
   const row = { id: 'c1', kind: 'handle', principal: ADA, jkt: null, expires_at: new Date(Date.now() + 60_000).toISOString(), places: [{ path: 'market/prod', personal: false }] };

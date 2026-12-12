@@ -400,6 +400,22 @@ and the host in the URL is ignored: the binding is the route. Only
 answer, along with `POST /compute` and `POST /compute/<project>/<env>` for computations;
 the API, a plan and a tunnel do not.
 
+If the Worker always uses `market/prod`, name it in the call.
+
+```ts
+const sealed = await env.COFFRE.encrypt('box', bytes, { place: 'market/prod' });
+const response = await env.COFFRE.fetch('https://coffre/use/market/prod/openai/v1/models');
+```
+
+With `place` or `/use/<project>/<env>/<credential>/…`, the app Worker
+can ask the vault directly, skipping the database lookup that finds the
+environment. The vault still checks access. The same shortcut applies to
+a handle at a qualified URL. A DPoP session still needs its session lookup
+to check the proof and find its gate, even with an explicit place.
+
+Omit the place to follow the binding's single environment through a rename.
+An explicit place keeps naming the old path until you update the caller.
+
 What a call reaches:
 
 - **The service its `props` name**, `edge-api` or `token:edge-api`,
@@ -409,11 +425,12 @@ What a call reaches:
 - **Where its `cloudflare` bindings' scopes reach, within its grants.** The
   service needs a live binding of profile `cloudflare`; with several, a call
   reaches what any of them does. `/use/<credential>` works when they name
-  exactly one environment; otherwise the URL names it. That route is read
-  from the database on each call, so during an outage only the named URL,
-  `/use/<project>/<env>/<credential>`, rides on the vault's memory: a
-  Worker that must keep working through one names its environment. Its other bindings
-  (GitHub, Kubernetes) give a call over the binding nothing.
+  exactly one live environment. An empty scope, a whole project, several
+  environments or a deleted one require an explicit place. The app reads
+  the implicit route on every healthy call. During a database outage it
+  can reuse a route it read in the last hour. An explicit place needs no
+  remembered route. In either case the vault must still be able to serve
+  the use. Other bindings (GitHub, Kubernetes) give this call nothing.
 - **Use, never a value.** Each call is one `use` of the vault, purpose
   `use`. A plan (`GET /use/<project>/<env>`) is 403 `bound`, `reads` are
   never handed back, and a value the upstream echoes is redacted as for

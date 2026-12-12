@@ -162,7 +162,7 @@ export type WorkloadAt = {
   /**
    * `bodyDigest(bytes)` of a buffered body, a sigv4 upload's declared
    * digest, or `UNSIGNED_BODY`: for a request whose proof signs its
-   * content. A service binding has no proof, so JSON compute omits it.
+   * content. A service binding or handle needs no proof.
    */
   body?: string;
   /** The counts, or how to make them for the service, `token:<name>`, which only its row tells (a limit per workload). */
@@ -387,7 +387,7 @@ export function bindingRoute(request: Request, runtime: CoffreRuntime, principal
 }
 
 /** What a workload caller stands on, kept by the context of the request it was made for: `use` takes back only those. */
-type Standing = { token: string; proof: string; sourceIp: string | null } | { bound: string };
+type Standing = { tokenHash: Buffer; proof: string } | { bound: string };
 
 /**
  * `track`: work the response must not cut short, a limit's alert (`gated`). `bound`: the service a call over a service
@@ -396,6 +396,12 @@ type Standing = { token: string; proof: string; sourceIp: string | null } | { bo
 function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}, bound: string | null = null): PluginContext {
   // The workload callers this request's context made: the only ones its `use` takes.
   const standings = new WeakMap<WorkloadUse, Standing>();
+  // A handle may be presented for routing, a peek and a use. Reuse its digest only for that same handle.
+  let last: { handle: string; hash: Buffer } | undefined;
+  function handleHash(handle: string) {
+    if (last?.handle !== handle) last = { handle, hash: hashToken(handle) };
+    return last.hash;
+  }
   // What takes a handle or a token, which a call over a service binding never names: it is the service its binding says.
   const unbound = <A extends unknown[], R>(run: (...args: A) => Promise<R>) => (bound === null ? run : async (..._: A): Promise<R> => {
     throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
@@ -414,7 +420,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       await answered(await logout(ending, runtime, sourceIp, track, undefined));
     }),
     handle: unbound(async (handle: string) => {
-      const row = await routed(runtime, hashToken(handle));
+      const row = await routed(runtime, handleHash(handle));
       if (row === null || row.kind !== 'handle') throw thrown(new ApiError('unauthenticated', 'that handle is unknown, expired or revoked'));
       return { expiresAt: row.expiresAt.toISOString(), paths: (row.places ?? []).map((place) => (place === null ? null : `${place.path}${place.personal ? '@me' : ''}`)) };
     }),
@@ -440,19 +446,19 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       if (token === null) return null;
       try {
         const parsed = sessionProof(asked, runtime, token);
-        const row = await routed(runtime, hashToken(token));
+        const tokenHash = hashToken(token);
+        const row = await routed(runtime, tokenHash);
         if (row === null || row.kind !== 'workload' || row.jkt === null) throw unknown();
         const counts = typeof at.counts === 'function' ? at.counts(row.principal) : at.counts;
-        const { proven, hdr } = await gated(asked, runtime, token, parsed, { id: row.id, principal: row.principal, jkt: row.jkt }, {
+        const { proven, hdr } = await gated(asked, runtime, tokenHash, parsed, { id: row.id, principal: row.principal, jkt: row.jkt }, {
           ...(at.body === undefined ? {} : { content: { headers: asked.headers, body: at.body } }),
           ...(counts === undefined ? {} : { counts }),
           sourceIp,
           track,
         });
-        const live = (row.places ?? []).filter((place) => place !== null);
-        const path = at.place ?? (live.length === 1 && (row.places ?? []).length === 1 ? live[0]!.path : null);
+        const path = at.place ?? (row.places?.length === 1 ? row.places[0]?.path ?? null : null);
         const caller: WorkloadUse = { principal: row.principal, hdr, nonce: proven.nonce, path };
-        standings.set(caller, { token, proof: proven.proof, sourceIp });
+        standings.set(caller, { tokenHash, proof: proven.proof });
         return caller;
       } catch (error) {
         if (error instanceof SessionRefused) throw await workloadRefused(error.response);
@@ -502,12 +508,12 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     const place = placeOf(path);
     if (place === null) throw thrown(new ApiError('bad_request', 'an environment is named by its path, project/environment'));
     if (typeof caller === 'string' && bound !== null) throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
-    if (typeof caller === 'string') return [place, { token: hashToken(caller).toString('hex'), proof: null, request: crypto.randomUUID(), ip: sourceIp }];
+    if (typeof caller === 'string') return [place, { token: handleHash(caller).toString('hex'), proof: null, request: crypto.randomUUID(), ip: sourceIp }];
     // A workload caller `workload` made for this request, and no other: one a plugin built itself is no one.
     const standing = standings.get(caller);
     if (standing === undefined) throw thrown(new ApiError('unauthenticated', 'that workload is no caller coffre authenticated'));
     if ('bound' in standing) return [place, { bound: standing.bound, request: crypto.randomUUID(), ip: null }];
-    return [place, { token: hashToken(standing.token).toString('hex'), proof: standing.proof, request: crypto.randomUUID(), ip: standing.sourceIp }];
+    return [place, { token: standing.tokenHash.toString('hex'), proof: standing.proof, request: crypto.randomUUID(), ip: sourceIp }];
   }
 
   /** A workload's stop worded as 0.14.7 did (`sessionStopped`); any other refusal as the API words it. */

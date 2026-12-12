@@ -910,21 +910,23 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   assert.equal((await postVerify('empty', empty.env.COFFRE_HANDLE!, { credential: 'yousign-multi', message: ysMsgB64, signature: ysSigV3 })).status, 409);
 });
 
-test('only bound JSON compute skips hashing the body, with the same gate and counts', async t => {
+test('bound and handle JSON compute skip the proof digest, keeping the same gate and counts', async t => {
   const proxy = testProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding: 'hex', limit: { perMinute: 4 } }) } });
   const body = ' { "sign": { "credential": "mac", "message": "aGk" } }\n';
   const digest = t.mock.method(crypto.subtle, 'digest');
-  for (const bound of [true, false]) {
-    const request = new Request('https://coffre.example/compute/market/dev', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  for (const via of ['bound', 'handle', 'session']) {
+    const bound = via === 'bound';
+    const authorization = via === 'handle' ? `Bearer coffre_use_${'x'.repeat(43)}` : 'DPoP coffre_wl_test';
+    const request = new Request('https://coffre.example/compute/market/dev', { method: 'POST', headers: { 'content-type': 'application/json', authorization }, body });
     const context = fake('SECRET', 'test-key');
-    const gate = t.mock.fn(context.workload, async () => ({ path: 'market/dev', principal: 'token:worker', hdr: null, nonce: null }));
+    const gate = t.mock.fn(context.workload, async () => via === 'handle' ? null : ({ path: 'market/dev', principal: 'token:worker', hdr: null, nonce: null }));
     const response = await proxy.routes!.fetch(request, { ...context, bound, workload: gate });
     assert.equal(response.status, 200);
     assert.deepEqual(gate.mock.calls.map(call => call.arguments[1]), [{
       place: 'market/dev', counts: [{ key: 'mac per minute', windowMs: 60_000, most: 4 }],
-      ...(bound ? {} : { body: createHash('sha256').update(body).digest('hex') }),
+      ...(via === 'session' ? { body: createHash('sha256').update(body).digest('hex') } : {}),
     }]);
-    assert.deepEqual(digest.mock.calls.map(call => new TextDecoder().decode(call.arguments[1])), bound ? [] : [body]);
+    assert.deepEqual(digest.mock.calls.map(call => new TextDecoder().decode(call.arguments[1])), via === 'session' ? [body] : []);
   }
 });
 

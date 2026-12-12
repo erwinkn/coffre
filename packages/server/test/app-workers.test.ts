@@ -5,21 +5,17 @@
 // way, and what it costs in connections.
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, randomBytes, verify as verifySignature } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test, { after, before } from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { bodyDigest, createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { generateToken } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
 import { amend, APP_URL, binding, credential, emptyDatabase, environment, grant, identity, instance, openConfiguredVault, principal, project, role, rows, secret, session, slowPostgres, user, value, VAULT_URL, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
-import { unstable_dev, type Unstable_DevWorker } from 'wrangler';
 
 import { appClient, tunnelListener } from './tunnel-listener.ts';
+import { startAppWorker } from './workers/start-app.ts';
 
 const VAULT_KEY = randomBytes(32).toString('base64');
 // The instance's rows are written here as the Worker's vault would write them: under its keys.
@@ -53,8 +49,7 @@ const P256 = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const BOX_KEY = Buffer.alloc(32, 0x55).toString('hex');
 const AWS_SECRET = 'aws/secret+0123456789';
 
-let worker: Unstable_DevWorker;
-let dir: string;
+let worker: Awaited<ReturnType<typeof startAppWorker>>;
 /** Each Worker's Postgres, a few milliseconds away as Hyperdrive's is, counting the connections made to it. */
 let app: Awaited<ReturnType<typeof slowPostgres>>;
 let vault: Awaited<ReturnType<typeof slowPostgres>>;
@@ -104,45 +99,11 @@ before(async () => {
   );
 
   [app, vault] = await Promise.all([slowPostgres(3, APP_URL), slowPostgres(3, VAULT_URL)]);
-  dir = mkdtempSync(join(tmpdir(), 'coffre-app-worker-'));
-  const name = 'coffre-app-workers-test';
-  writeFileSync(
-    join(dir, 'wrangler.json'),
-    JSON.stringify({
-      name,
-      compatibility_date: '2026-08-06',
-      compatibility_flags: ['nodejs_compat'],
-      vars: { VAULT_KEY, APP_KEY: randomBytes(32).toString('base64') },
-      hyperdrive: [
-        { binding: 'HYPERDRIVE', id: 'app-workers-test', localConnectionString: app.url },
-        { binding: 'VAULT_HYPERDRIVE', id: 'app-workers-test-vault', localConnectionString: vault.url },
-      ],
-      // As a deployment's two Workers: the app binds the vault's entrypoint, and the vault its signer.
-      services: [
-        { binding: 'VAULT', service: name, entrypoint: 'Vault' },
-        // As another Worker of the account binds coffre: the entrypoint, with props naming its service.
-        { binding: 'COFFRE_EDGE', service: name, entrypoint: 'CoffreWorkload', props: { service: 'edge' } },
-        { binding: 'COFFRE_TOKEN_EDGE', service: name, entrypoint: 'CoffreWorkload', props: { service: 'token:edge' } },
-        { binding: 'COFFRE_KEYS', service: name, entrypoint: 'CoffreWorkload', props: { service: 'keys' } },
-        { binding: 'COFFRE_GHOST', service: name, entrypoint: 'CoffreWorkload', props: { service: 'ghost' } },
-        { binding: 'COFFRE_NO_PROPS', service: name, entrypoint: 'CoffreWorkload' },
-      ],
-      durable_objects: { bindings: [{ name: 'SIGNER', class_name: 'CoffreSigner' }, { name: 'GATES', class_name: 'CoffreGates' }, { name: 'SOCKETS', class_name: 'CoffreSockets' }] },
-      migrations: [{ tag: 'signer', new_sqlite_classes: ['CoffreSigner'] }, { tag: 'gates', new_sqlite_classes: ['CoffreGates'] }, { tag: 'sockets', new_sqlite_classes: ['CoffreSockets'] }],
-    }),
-  );
-  // Bundled from the packages' sources, as the tests read them.
-  process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
-  worker = await unstable_dev(fileURLToPath(new URL('./workers/app-worker.ts', import.meta.url)), {
-    config: join(dir, 'wrangler.json'),
-    local: true, ip: '127.0.0.1', port: 0, inspectorPort: 0, persist: false, logLevel: 'error',
-    experimental: { disableExperimentalWarning: true, disableDevRegistry: true },
-  });
+  worker = await startAppWorker(VAULT_KEY, app.url, vault.url);
 }, { timeout: 120_000 });
 
 after(async () => {
   await worker?.stop();
-  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
   await Promise.all([app?.close(), vault?.close(), world.close()]);
 });
 
@@ -252,6 +213,9 @@ test('a request through the credential proxy on Workers: one use of the vault, b
   assert.deepEqual(byHandle.body, ECHOED);
   assert.deepEqual([appOpened, vaultOpened], [1, 1]);
 
+  const [qualified, namedConnections] = await opened(() => ask('/use/market/apis/echo/ping', bearer(HANDLE)));
+  assert.deepEqual([qualified.status, qualified.body, namedConnections], [200, ECHOED, 0]);
+
   // A session: its proof signs the request whole, under its gate's nonce.
   const url = 'https://secrets.acme.example/use/echo/ping';
   const asSession = async (nonce?: string) => {
@@ -261,11 +225,11 @@ test('a request through the credential proxy on Workers: one use of the vault, b
   };
   const first = await ask('/use/echo/ping', await asSession());
   assert.deepEqual([first.status, first.body.reason], [401, 'use_dpop_nonce']);
-  const [bySession, , vaultAsked] = await opened(async () => ask('/use/echo/ping', await asSession(first.headers.get('dpop-nonce')!)));
+  const [bySession, sessionConnections, vaultAsked] = await opened(async () => ask('/use/echo/ping', await asSession(first.headers.get('dpop-nonce')!)));
   assert.equal(bySession.status, 200, JSON.stringify(bySession.body));
   assert.deepEqual(bySession.body, ECHOED);
   assert.ok(bySession.headers.get('dpop-nonce') !== null);
-  assert.equal(vaultAsked, 1);
+  assert.deepEqual([sessionConnections, vaultAsked], [1, 1]);
 
   // JSON compute signs the exact bytes too. Even trailing whitespace changes the proof's body line.
   const body = JSON.stringify({ sign: { credential: 'mac', message: 'aGk' } });
@@ -290,13 +254,15 @@ test('a request through the credential proxy on Workers: one use of the vault, b
 test("a Worker bound to coffre: its props name its service, which uses a credential within its binding's scope and rules, never handed its value nor another's", { timeout: 120_000 }, async () => {
   // The stable URL, the binding naming one environment; and that environment by name. The Worker sends no token.
   for (const via of ['COFFRE_EDGE', 'COFFRE_TOKEN_EDGE']) {
-    const used = await ask(`/as/${via}/use/echo/ping`);
+    const [used, connections] = await opened(() => ask(`/as/${via}/use/echo/ping`));
+    assert.equal(connections, 1);
     assert.equal(used.status, 200, JSON.stringify(used.body));
     assert.deepEqual(used.body, ECHOED);
   }
-  const [named, , vaultAsked] = await opened(() => ask('/as/COFFRE_EDGE/use/market/apis/echo/ping', { headers: { 'x-request': 'one' } }));
+  const [named, connections, vaultAsked] = await opened(() => ask('/as/COFFRE_EDGE/use/market/apis/echo/ping', { headers: { 'x-request': 'one' } }));
   assert.equal(named.status, 200, JSON.stringify(named.body));
   assert.deepEqual(named.body, ECHOED);
+  assert.equal(connections, 0);
   assert.ok(vaultAsked <= 1);
 
   // Where its grants reach and its binding does not: market/prod. A handle of ada's for market/apis, sent along, changes
@@ -364,12 +330,13 @@ const mac = (message: Uint8Array | string) => createHmac('sha256', MAC_KEY).upda
 
 test("a Worker bound to coffre calls sign, verify and presign over RPC: each the HTTP form's operation, as its service, answering what it made and refusing as it does", { timeout: 120_000 }, async () => {
   // An HMAC signer's signature of a string, its UTF-8, and of bytes: one use of the vault, then within its memory.
-  const [signed, , vaultAsked] = await opened(() => call('COFFRE_KEYS', 'sign', 'mac', 'héllo'));
-  assert.deepEqual([signed, vaultAsked], [{ value: mac('héllo') }, 1]);
+  const [signed, appAsked, vaultAsked] = await opened(() => call('COFFRE_KEYS', 'sign', 'mac', 'héllo'));
+  assert.deepEqual([signed, appAsked, vaultAsked], [{ value: mac('héllo') }, 1, 1]);
   const binary = randomBytes(64);
   assert.deepEqual(await call('COFFRE_KEYS', 'sign', 'mac', bytes(binary)), { value: mac(binary) });
   // The environment by name gives the same; one past JSON's 1 MiB goes raw, as the SDK sends it.
-  assert.deepEqual(await call('COFFRE_KEYS', 'sign', 'mac', 'héllo', { place: 'market/keys' }), { value: mac('héllo') });
+  const [named, connections] = await opened(() => call('COFFRE_KEYS', 'sign', 'mac', 'héllo', { place: 'market/keys' }));
+  assert.deepEqual([named, connections], [{ value: mac('héllo') }, 0]);
   const long = randomBytes(1024 * 1024 + 7);
   assert.deepEqual(await call('COFFRE_KEYS', 'sign', 'mac', bytes(long)), { value: mac(long) });
   // A private key's, base64url, which its public key checks.

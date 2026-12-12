@@ -1551,9 +1551,9 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
   const declared = content.digest ?? amz;
   const length = content.streamed ? Number(content.declared) : (content.body?.byteLength ?? 0);
   const declaring = declared === null || length === 0 ? null : content.digest !== null ? 'content-digest' : 'x-amz-content-sha256';
-  const body = await bodyLine({ declared, length, bytes: content.body ?? null });
+  // Only a proof or a SigV4 payload needs the body line. carried/scanned still check Content-Digest.
+  const body = coffre.bound && credential.inject.kind !== 'sigv4' ? undefined : await bodyLine({ declared, length, bytes: content.body ?? null });
   if (amz !== null && length !== 0 && !content.streamed && body !== UNSIGNED_BODY && body !== (await bodyDigest(content.body!))) return failure(400, 'the body is not what its x-amz-content-sha256 says');
-  const payload = body === UNSIGNED_BODY ? 'UNSIGNED-PAYLOAD' : body;
   const caller = await workloadOf(request, coffre, { place: path, body, ...countsOf(credential.name, credential.limit) });
   if (caller === null || caller instanceof Response) return caller;
   return answering(caller, async () => {
@@ -1598,7 +1598,7 @@ async function workloadForward(request: Request, coffre: PluginContext, proxy: P
     const secret = token === null
       ? { pattern: COFFRE_TOKEN, length: HANDLE_LENGTH, what: 'a coffre token' }
       : { pattern: new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), length: token.length, what: 'the session token' };
-    return send(request, bound, { ...aimed, ...content, body: going, opened: { values: used.values, plain: used.plain }, headers, proxied, back: null, field, secret, payload });
+    return send(request, bound, { ...aimed, ...content, body: going, opened: { values: used.values, plain: used.plain }, headers, proxied, back: null, field, secret, payload: body });
   });
 }
 
@@ -1662,7 +1662,7 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
         : operation === 'jwks' ? jwks(coffre, proxy, at, who, name, signer as Extract<Signer, { kind: 'private-key' }>, given)
           : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
             : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
-  const proof = coffre.bound === true ? {} : { body: await bodyDigest(raw ?? new Uint8Array(0)) };
+  const proof = coffre.bound || WHOLE_HANDLE.test(bearer(request) ?? '') ? {} : { body: await bodyDigest(raw ?? new Uint8Array(0)) };
   return asCaller(request, coffre, path, { place: path, ...proof, ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
 }
 
