@@ -33,6 +33,8 @@ export const definitionSchema = z.discriminatedUnion('kind', [
 ]);
 
 export type Definition = z.infer<typeof definitionSchema>;
+export type HmacDefinition = z.infer<typeof hmac>;
+export type CipherDefinition = Extract<Definition, { kind: 'cipher' }>['cipher'];
 
 export function parseDefinition(input: unknown): Definition {
   const parsed = definitionSchema.safeParse(input);

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { CoffreError, type CoffreClient } from '@coffre/client';
 import { hashToken, type BindingPolicy, type Constraints, type GateCount } from '@coffre/core/identity';
-import type { Bound, Peeked, Presented, Upstream, Used as VaultUsed } from '@coffre/core/vault';
+import type { Bound, Peeked, Presented, Upstream, VersionSelector, Used as VaultUsed } from '@coffre/core/vault';
 import { isUnreachable } from '@coffre/db/dialect';
 
 import { storedProxyRoutes, proxyReader, type ProxyRow } from './db/queries/proxy.ts';
@@ -10,6 +10,7 @@ import { stopOf } from './api/routes/secrets.ts';
 import { routedBinding, routedCredential, type RoutedCredential } from './db/queries/sessions.ts';
 import { exchangeToken } from './exchange.ts';
 import { tokenClient } from './fetch-api.ts';
+import type { ByteCall, Computed } from './proxy.ts';
 import type { CoffreRuntime } from './runtime.ts';
 import { boundGated, dpopToken, gated, SessionRefused, sessionProof, sessionStopped, unknown } from './sessions.ts';
 import { logout } from './signin.ts';
@@ -64,7 +65,7 @@ export class WorkloadRefused extends CoffreError {
   }
 }
 
-export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: number | 'live'; includeVersions?: number[] };
+export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: VersionSelector; includeVersions?: number[] };
 
 export type UsedVersion = { value: string; version: number; currentVersion: number; plain: boolean };
 
@@ -115,12 +116,12 @@ function routesAt(plugins: readonly CoffrePlugin[], pathname: string) {
 export function pluginRoute(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> | null {
   const { pathname } = new URL(request.url);
   const routes = routesAt(runtime.plugins, pathname);
-  return routes === undefined ? null : routes.fetch(request, pluginContext(request, runtime, sourceIp, track));
+  return routes === undefined ? null : routes.fetch(request, context(request, runtime, sourceIp, track).coffre);
 }
 
 export function pluginSocket(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}): Promise<Response | SocketSession> | null {
   const routes = socketRoutes(request, runtime.plugins);
-  return routes === undefined ? null : routes.socket!(request, pluginContext(request, runtime, sourceIp, track));
+  return routes === undefined ? null : routes.socket!(request, context(request, runtime, sourceIp, track).coffre);
 }
 
 export function takesSocket(request: Request, plugins: readonly CoffrePlugin[]): boolean {
@@ -216,12 +217,24 @@ function placeOf(path: string): { project: string; environment: string; mine: bo
 export function bindingRoute(request: Request, runtime: CoffreRuntime, principal: string, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> | null {
   const { pathname } = new URL(request.url);
   const routes = routesAt(runtime.plugins, pathname);
-  return routes === undefined ? null : routes.fetch(request, pluginContext(request, runtime, null, track, principal));
+  return routes === undefined ? null : routes.fetch(request, context(request, runtime, null, track, principal).coffre);
 }
 
 type Standing = { tokenHash: Buffer; proof: string } | { bound: string };
 
-function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}, bound: string | null = null): PluginContext {
+type Fetch = NonNullable<CoffrePlugin['routes']>['fetch'];
+type BoundCompute = (context: PluginContext, caller: (at: WorkloadAt) => Promise<WorkloadUse>, call: ByteCall) => Promise<Computed | Response>;
+export const boundComputations = new WeakMap<Fetch, BoundCompute>();
+
+export function bindingCompute(call: ByteCall, runtime: CoffreRuntime, principal: string, track: (work: Promise<unknown>) => void) {
+  const routes = routesAt(runtime.plugins, '/compute');
+  const compute = routes && boundComputations.get(routes.fetch);
+  if (!compute) return null;
+  const { coffre, caller } = context(null, runtime, null, track, principal);
+  return compute(coffre, caller, call);
+}
+
+function context(request: Request | null, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void, bound: string | null = null) {
   const standings = new WeakMap<WorkloadUse, Standing>();
   let last: { handle: string; hash: Buffer } | undefined;
   function handleHash(handle: string) {
@@ -231,7 +244,21 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
   const unbound = <A extends unknown[], R>(run: (...args: A) => Promise<R>) => (bound === null ? run : async (..._: A): Promise<R> => {
     throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
   });
-  return {
+  async function caller(at: WorkloadAt): Promise<WorkloadUse> {
+    if (bound === null || runtime.auth.mode !== 'signin' || runtime.auth.signin.workloads === null) throw await workloadRefused(unknown().response);
+    try {
+      await boundGated(runtime, bound, { ...(at.counts === undefined ? {} : { counts: typeof at.counts === 'function' ? at.counts(bound) : at.counts }), track });
+    } catch (error) {
+      if (error instanceof SessionRefused) throw await workloadRefused(error.response);
+      throw error;
+    }
+    const path = at.place ?? (await bindingPath(runtime, bound));
+    if (path === undefined) throw await workloadRefused(unknown().response);
+    const caller: WorkloadUse = { principal: bound, hdr: null, nonce: null, path };
+    standings.set(caller, { bound });
+    return caller;
+  }
+  const coffre: PluginContext = {
     [proxyReader]: { scope: runtime.plugins, read: () => storedProxyRoutes(runtime.db), track },
     publicUrl: runtime.publicUrl,
     bound: bound !== null,
@@ -239,7 +266,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       if (bound !== null) throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
       return tokenClient(token, runtime, sourceIp);
     },
-    exchange: unbound(async (asked: Parameters<PluginContext['exchange']>[0]) => (await answered(await exchangeToken(request, runtime, sourceIp, track, asked))) as { token: string; expiresAt: string }),
+    exchange: unbound(async (asked: Parameters<PluginContext['exchange']>[0]) => (await answered(await exchangeToken(request!, runtime, sourceIp, track, asked))) as { token: string; expiresAt: string }),
     signOut: unbound(async (token: string) => {
       const ending = new Request(`${runtime.publicUrl}/api/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
       await answered(await logout(ending, runtime, sourceIp, track, undefined));
@@ -250,20 +277,7 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
       return { expiresAt: row.expiresAt.toISOString(), paths: (row.places ?? []).map((place) => (place === null ? null : `${place.path}${place.personal ? '@me' : ''}`)) };
     }),
     workload: async (asked, at) => {
-      if (bound !== null) {
-        if (runtime.auth.mode !== 'signin' || runtime.auth.signin.workloads === null) throw await workloadRefused(unknown().response);
-        try {
-          await boundGated(runtime, bound, { ...(at.counts === undefined ? {} : { counts: typeof at.counts === 'function' ? at.counts(bound) : at.counts }), track });
-        } catch (error) {
-          if (error instanceof SessionRefused) throw await workloadRefused(error.response);
-          throw error;
-        }
-        const path = at.place ?? (await bindingPath(runtime, bound));
-        if (path === undefined) throw await workloadRefused(unknown().response);
-        const caller: WorkloadUse = { principal: bound, hdr: null, nonce: null, path };
-        standings.set(caller, { bound });
-        return caller;
-      }
+      if (bound !== null) return caller(at);
       const token = dpopToken(asked);
       if (token === null) return null;
       try {
@@ -323,6 +337,8 @@ function pluginContext(request: Request, runtime: CoffreRuntime, sourceIp: strin
     },
   };
 
+  return { coffre, caller };
+
   function askedAs(caller: string | WorkloadUse, path: string): [NonNullable<ReturnType<typeof placeOf>>, Presented | Bound] {
     const place = placeOf(path);
     if (place === null) throw thrown(new ApiError('bad_request', 'an environment is named by its path, project/environment'));
@@ -345,6 +361,7 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
   const values: Record<string, string> = Object.create(null);
   const versions: Record<string, { version: number; currentVersion: number }> = Object.create(null);
   const live: Record<string, UsedVersion[]> = Object.create(null);
+  if (typeof asked.version === 'object') live[asked.keys[0]!] = [];
   const plain: string[] = [];
   const missing: string[] = [];
   for (const item of answer.values) {

@@ -1,19 +1,20 @@
-import { keyReference, parseDefinition, type Definition } from './plugins/definition.ts';
+import { keyReference, parseDefinition, type Definition, type HmacDefinition, type CipherDefinition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
+import type { Decrypted, Jwks, Rewrapped, Signed, Verified } from '@coffre/client/workload';
 import { CoffreError, parseJson, type JsonObject } from '@coffre/client';
 import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_BODY } from '@coffre/client/dpop';
 import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
 import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
-import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
+import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Upstream, type VersionSelector } from '@coffre/core/vault';
 
 import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
-import { WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type UsedVersion, type WorkloadAt, type WorkloadUse } from './plugins.ts';
-import { deriveHkdfKey, hkdfDeriver, parsePurpose } from './plugins/hkdf.ts';
-import { hmacParts, hmacSign, hmacVerify, importHmacKey, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
+import { boundComputations, WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type UsedVersion, type WorkloadAt, type WorkloadUse } from './plugins.ts';
+import { hkdfDeriver, parsePurpose } from './plugins/hkdf.ts';
+import { hmacParts, hmacSign, signatureBytes, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
 import { publicKeyFrom, SignatureFormatError, signWithInfo, SigningKeyError, type SignatureFormat } from './plugins/sign.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './plugins/postgres-tunnel.ts';
 import { presignV4, signV4 } from './plugins/sigv4.ts';
@@ -122,15 +123,15 @@ export function privateKey(key: string, options: { limit?: Limits } = {}): Signe
 
 export type { Encoding, HmacHash };
 
-export type Hmac = { kind: 'hmac'; key: string; encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; multiVersion?: boolean; limit?: Limits };
+export type Hmac = Omit<HmacDefinition, 'limit'> & { limit?: Limits };
 
-export function hmac(key: string, options: { encoding: Encoding; hash?: HmacHash; prefix?: string; keyEncoding?: Encoding; maxBytes?: number; hkdf?: boolean; multiVersion?: boolean; limit?: Limits }): Hmac {
+export function hmac(key: string, options: Omit<Hmac, 'kind' | 'key'>): Hmac {
   return { kind: 'hmac', key, ...options };
 }
 
-export type Cipher = { kind: 'aes-gcm'; key: string; keyEncoding: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits };
+export type Cipher = Omit<CipherDefinition, 'limit'> & { limit?: Limits };
 
-export function aesGcm(key: string, options: { keyEncoding: Encoding; maxBytes?: number; hkdf?: boolean; limit?: Limits }): Cipher {
+export function aesGcm(key: string, options: Omit<Cipher, 'kind' | 'key'>): Cipher {
   return { kind: 'aes-gcm', key, ...options };
 }
 
@@ -162,7 +163,6 @@ const MAX_MESSAGE_BYTES = 1024 * 1024;
 const MAX_BATCH_ITEMS = 256;
 const MAX_RAW_MESSAGE_BYTES = 12 * 1024 * 1024;
 const RAW_PART_BYTES = 64 * 1024;
-const UTF16 = new TextDecoder('utf-16le');
 const UNSIGNED = base64url(new TextEncoder().encode('{"alg":"none","typ":"JWT"}'));
 const MIN_REDACTED = 8;
 const REDACTED = '[redacted by coffre]';
@@ -438,6 +438,17 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       },
     },
   };
+  boundComputations.set(plugin.routes!.fetch, async (context, caller, call) => {
+    try {
+      const { coffre, proxy } = await current(context);
+      if (wireSize(call) > wireLimit(proxy)) return tooLarge(proxy);
+      return await dispatch(coffre, proxy, call.path, call.operation, call.given, { caller });
+    } catch (error) {
+      if (error instanceof WorkloadRefused) return error.response;
+      if (error instanceof CoffreError) return relayed(error);
+      throw error;
+    }
+  });
   return Object.assign(plugin, { [proxyPlugin]: config });
 }
 
@@ -473,7 +484,7 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
   const rawSign = raw.length === 2 && request.method === 'POST' && isRaw(request);
   const named = stable === undefined && raw.length >= 3 ? proxy.credentials.get(place[2]!) : undefined;
   if (stable !== undefined || named !== undefined) {
-    const used = await workloadForward(request, coffre, proxy, stable !== undefined ? null : `${place[0]}/${place[1]}`, (stable ?? named)!, raw.slice(stable !== undefined ? 1 : 3), url.search);
+    const used = await workloadForward(request, coffre, stable !== undefined ? null : `${place[0]}/${place[1]}`, (stable ?? named)!, raw.slice(stable !== undefined ? 1 : 3), url.search);
     if (used !== null) return used;
   }
   const peeked = new Map<Resolved, Fillable>();
@@ -637,7 +648,7 @@ function carriesHandle(inject: Inject, plain: ReadonlySet<string>): boolean {
 }
 
 function base64url(bytes: Uint8Array): string {
-  return btoa(binary(bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64url');
 }
 
 function readOf(proxy: Proxy, path: string): string {
@@ -860,12 +871,7 @@ async function forward(request: Request, coffre: PluginContext, proxy: Proxy, pa
     : credential.placeholder === undefined ? handle : render(inject.template, { [credential.keys[0]!]: credential.placeholder.kind === 'prefix' ? `${credential.placeholder.prefix}${handle}` : `${UNSIGNED}.e30.${handle}` });
   const carrying = early?.content ?? (await carried(request, credential, aimed.checks));
   if (carrying instanceof Response) return carrying;
-  const body = aimed.checks === null ? carrying.body : checkedBody(request, credential, relative, aimed.checks, carrying.body, path);
-  if (body instanceof Response) return body;
-  if (aimed.checks !== null) headers.set('content-type', JSON_TYPE);
-  const content = { ...carrying, body };
-  const opened = await valuesFor(coffre, proxy, handle, path, credential, target);
-  return send(request, credential, { ...aimed, ...content, opened, headers, proxied: `${coffre.publicUrl}/use/${path}/${credential.name}`, back, field, secret: { pattern: HANDLE, length: HANDLE_LENGTH, what: 'the handle' } });
+  return forwardTo(request, coffre, credential, aimed, carrying, path, path, { handle, headers, back, field, read: readOf(proxy, path) });
 }
 
 const sent = (name: string) => !DROPPED.has(name) && !name.startsWith('cf-') && !name.startsWith('x-forwarded-');
@@ -919,7 +925,7 @@ async function refused<T>(asking: Promise<T>): Promise<T | Response> {
   }
 }
 
-async function workloadForward(request: Request, coffre: PluginContext, _proxy: Proxy, path: string | null, credential: Resolved, rest: string[], search: string): Promise<Response | null> {
+async function workloadForward(request: Request, coffre: PluginContext, path: string | null, credential: Resolved, rest: string[], search: string): Promise<Response | null> {
   if (!coffre.bound && sessionToken(request) === null) return null;
   const checked = aim(request, credential, rest, search);
   if (checked instanceof Response) return checked;
@@ -944,31 +950,47 @@ async function workloadForward(request: Request, coffre: PluginContext, _proxy: 
     if (bound instanceof Response) return bound;
     const aimed = targetOf(bound.base, checked, rest.length !== 0, search);
     if (aimed instanceof Response) return aimed;
-    const going = aimed.checks === null ? content.body : checkedBody(request, credential, aimed.relative, aimed.checks, content.body, caller.path);
-    if (going instanceof Response) return going;
-    const field = inBody(credential.inject) ? fieldIn(request, content.body, credential.name, credential.inject) : null;
-    if (field instanceof Response) return field;
-    const headers = outbound(request, caller.hdr);
-    if (aimed.checks !== null) headers.set('content-type', JSON_TYPE);
-    const override = overrideRefused(methodLimit(credential), credential.name, headers, aimed.target.search);
-    if (override !== null) return override;
-    const used = await coffre.use(caller, { path: caller.path, keys: credential.keys, purpose: 'use', upstream: sentTo(bound, aimed.target) });
-    const constraints = used.workload?.constraints ?? null;
-    if (!constraintsAllow(constraints, { place: caller.path, credential: credential.name, request: { method: request.method, url: aimed.target } })) {
-      return failure(403, `this narrowed session may not ${request.method} ${aimed.relative} through ${credential.name}`, 'narrowed');
-    }
-    const narrowed = overrideRefused(takes(constraints?.methods), 'this narrowed session', headers, aimed.target.search, true);
-    if (narrowed !== null) return narrowed;
-    if (!coffre.bound && body === UNSIGNED_BODY && used.workload?.policy.unsignedUploads !== true) {
-      return failure(403, "an unsigned upload (UNSIGNED-PAYLOAD) binds no body to its proof, and this workload's binding does not say unsignedUploads: send x-amz-content-sha256 as the body's SHA-256", 'unsigned_upload');
-    }
-    const proxied = `${coffre.publicUrl}/use/${path === null ? '' : `${path}/`}${credential.name}`;
-    const token = coffre.bound ? null : sessionToken(request)!;
-    const secret = token === null
-      ? { pattern: COFFRE_TOKEN, length: HANDLE_LENGTH, what: 'a coffre token' }
-      : { pattern: new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), length: token.length, what: 'the session token' };
-    return send(request, bound, { ...aimed, ...content, body: going, opened: { values: used.values, plain: used.plain }, headers, proxied, back: null, field, secret, payload: body });
+    return forwardTo(request, coffre, bound, aimed, content, caller.path, path, { caller, payload: body });
   });
+}
+
+type Admission =
+  | { handle: string; headers: Headers; back: string | null; field: Field | null; read: string }
+  | { caller: WorkloadUse; payload: string | undefined };
+
+async function forwardTo(request: Request, coffre: PluginContext, credential: Located, aimed: Aim, content: Carried, path: string, prefix: string | null, admission: Admission): Promise<Response> {
+  const { target, checks, relative } = aimed;
+  const body = checks === null ? content.body : checkedBody(request, credential, relative, checks, content.body, path);
+  if (body instanceof Response) return body;
+  const workload = 'caller' in admission;
+  const field = workload ? (inBody(credential.inject) ? fieldIn(request, content.body, credential.name, credential.inject) : null) : admission.field;
+  if (field instanceof Response) return field;
+  const headers = workload ? outbound(request, admission.caller.hdr) : admission.headers;
+  if (checks !== null) headers.set('content-type', JSON_TYPE);
+  if (workload) {
+    const override = overrideRefused(methodLimit(credential), credential.name, headers, target.search);
+    if (override !== null) return override;
+  }
+  const opened = await coffre.use(workload ? admission.caller : admission.handle, {
+    path: workload ? path : admission.read, keys: credential.keys, purpose: 'use', upstream: sentTo(credential, target),
+  });
+  const proxied = `${coffre.publicUrl}/use/${prefix === null ? '' : `${prefix}/`}${credential.name}`;
+  const out = { ...aimed, ...content, body, opened, headers, proxied, field };
+  if (!workload) return send(request, credential, { ...out, back: admission.back, secret: { pattern: HANDLE, length: HANDLE_LENGTH, what: 'the handle' } });
+  const constraints = opened.workload?.constraints ?? null;
+  if (!constraintsAllow(constraints, { place: path, credential: credential.name, request: { method: request.method, url: aimed.target } })) {
+    return failure(403, `this narrowed session may not ${request.method} ${aimed.relative} through ${credential.name}`, 'narrowed');
+  }
+  const narrowed = overrideRefused(takes(constraints?.methods), 'this narrowed session', headers, aimed.target.search, true);
+  if (narrowed !== null) return narrowed;
+  if (!coffre.bound && admission.payload === UNSIGNED_BODY && opened.workload?.policy.unsignedUploads !== true) {
+    return failure(403, "an unsigned upload (UNSIGNED-PAYLOAD) binds no body to its proof, and this workload's binding does not say unsignedUploads: send x-amz-content-sha256 as the body's SHA-256", 'unsigned_upload');
+  }
+  const token = coffre.bound ? null : sessionToken(request)!;
+  const secret = token === null
+    ? { pattern: COFFRE_TOKEN, length: HANDLE_LENGTH, what: 'a coffre token' }
+    : { pattern: new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), length: token.length, what: 'the session token' };
+  return send(request, credential, { ...out, back: null, secret, payload: admission.payload });
 }
 
 async function answering(caller: WorkloadUse, work: () => Promise<Response>): Promise<Response> {
@@ -980,10 +1002,55 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
   }
 }
 
+type Fields = JsonObject | Partial<ByteCall['given']>;
+type Bytes = Uint8Array<ArrayBuffer>;
+type ByteItem = {
+  purpose?: string; version?: number; message?: Bytes; signature?: string;
+  plaintext?: Bytes; ciphertext?: Bytes; iv?: Bytes; tag?: Bytes; aad?: Bytes;
+};
+export type ByteCall = {
+  path: string | null;
+  operation: Operation;
+  given: ByteItem & { credential: string; items?: ByteItem[]; format?: SignatureFormat; path?: string; method?: string; expiresIn?: number; query?: Record<string, string> };
+};
+
+type AesResult = Rewrapped | Decrypted | { plaintext: null } | { ciphertext: null };
+type ItemResult = Signed | Verified | AesResult;
+export type Computed = ItemResult | { items: ItemResult[] } | Jwks | { url: string; expiresAt: string };
+type Via = { request: Request; raw: Uint8Array<ArrayBuffer> } | { caller(at: WorkloadAt): Promise<WorkloadUse> };
+
+const wireLimit = (proxy: Proxy) => Math.ceil(proxy.messageBytes / 3) * 4 + MAX_BATCH_ITEMS * 576;
+
+function tooLarge(proxy: Proxy): Response {
+  return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
+}
+
+function wireSize({ operation, given }: ByteCall): number {
+  let encoded = 0;
+  const envelope = JSON.stringify({ [operation]: given }, (_, field: unknown) => {
+    if (!(field instanceof Uint8Array)) return field;
+    encoded += Math.ceil(field.byteLength * 4 / 3);
+    return '';
+  });
+  return Buffer.byteLength(envelope) + encoded;
+}
+
+function wireItem(item: ItemResult) {
+  if ('plaintext' in item && item.plaintext !== null) return { ...item, plaintext: base64url(item.plaintext) };
+  if ('ciphertext' in item && item.ciphertext !== null) return { ...item, iv: base64url(item.iv), ciphertext: base64url(item.ciphertext), tag: base64url(item.tag) };
+  return item;
+}
+
+function response(result: Computed | Response): Response {
+  if (result instanceof Response) return result;
+  if ('items' in result) return answer({ items: result.items.map(wireItem) });
+  return answer('keys' in result || 'url' in result ? result : wireItem(result));
+}
+
 async function compute(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
   if (isRaw(request)) return signRaw(request, coffre, proxy, path);
-  const raw = await boundedBody(request, Math.ceil(proxy.messageBytes / 3) * 4 + MAX_BATCH_ITEMS * 576);
-  if (raw === null) return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
+  const raw = await boundedBody(request, wireLimit(proxy));
+  if (raw === null) return tooLarge(proxy);
   type Asked = Partial<Record<Operation, JsonObject>>;
   let asked: Asked | null = null;
   try {
@@ -999,35 +1066,73 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   if ((asked.sign?.items !== undefined || asked.verify?.items !== undefined) && Object.keys(asked).length !== 1) {
     return failure(400, 'send a single sign or verify operation in a batch request');
   }
-  const given = asked[operation] ?? {};
-  const name = typeof given.credential === 'string' ? given.credential : '';
-  const signer = operation === 'sign' || operation === 'jwks' ? proxy.signers.get(name) : operation === 'verify' ? (proxy.verifiers.get(name) ?? proxy.signers.get(name)) : undefined;
-  const credential = operation === 'presign' ? proxy.credentials.get(name) : undefined;
-  const cipher = operation === 'encrypt' || operation === 'decrypt' || operation === 'rewrap' ? proxy.ciphers.get(name) : undefined;
-  if (operation === 'sign' && signer === undefined) return failure(404, `sign names a signer of this instance's: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
-  if (operation === 'jwks' && signer?.kind !== 'private-key') return failure(404, `jwks names a privateKey() signer of this instance's: its deployment's credentialProxy names them, signers: { … }${signer?.kind === 'hmac' ? `; ${name} is an hmac() signer, which has no public key` : heldAs(proxy, name)}`);
-  if (operation === 'verify' && signer?.kind !== 'hmac') return failure(404, `verify names a verifier of this instance's, or a signer of its that is hmac(…): its deployment's credentialProxy names them, verifiers: { … }${proxy.ciphers.has(name) ? heldAs(proxy, name) : ''}`);
-  if ((operation === 'encrypt' || operation === 'decrypt' || operation === 'rewrap') && cipher === undefined) return failure(404, `${operation} names a cipher of this instance's: its deployment's credentialProxy names them, ciphers: { … }${heldAs(proxy, name)}`);
-  if (operation === 'presign' && credential?.inject.kind !== 'sigv4') return failure(404, 'presign names a credential of this instance\'s that signs with sigv4()');
-  const run = (who: User, at: string) =>
-    operation === 'presign' ? presign(coffre, proxy, at, who, credential!, given)
-      : operation === 'sign' ? sign(coffre, proxy, at, who, name, signer!, given)
-        : operation === 'jwks' ? jwks(coffre, proxy, at, who, name, signer as Extract<Signer, { kind: 'private-key' }>, given)
-          : operation === 'verify' ? verify(coffre, proxy, at, who, name, signer as Hmac, given)
-            : crypt(coffre, proxy, at, who, name, cipher!, operation, given);
-  const proof = coffre.bound || WHOLE_HANDLE.test(bearer(request) ?? '') ? {} : { body: await bodyDigest(raw ?? new Uint8Array(0)) };
-  return asCaller(request, coffre, path, { place: path, ...proof, ...countsOf(name, (signer ?? cipher ?? credential!).limit) }, run);
+  return response(await dispatch(coffre, proxy, path, operation, asked[operation] ?? {}, { request, raw: raw ?? new Uint8Array() }));
 }
+
+async function dispatch(coffre: PluginContext, proxy: Proxy, path: string | null, operation: Operation, given: Fields, via: Via): Promise<Computed | Response> {
+  const name = typeof given.credential === 'string' ? given.credential : '';
+  const route = computeRoute(proxy, operation, name);
+  if (route instanceof Response) return route;
+  const run = (who: User, at: string) => {
+    if (route.operation === 'presign') return presign(coffre, proxy, at, who, route.key, given);
+    if (route.operation === 'jwks') return jwks(coffre, proxy, at, who, name, route.key, given);
+    return execute(coffre, proxy, at, who, name, route, given);
+  };
+  const counts = countsOf(name, route.key.limit);
+  if ('caller' in via) {
+    const caller = await via.caller({ place: path, ...counts });
+    return caller.path === null ? noPlace() : run(caller, caller.path);
+  }
+  const { request, raw } = via;
+  const proof = coffre.bound || WHOLE_HANDLE.test(bearer(request) ?? '') ? {} : { body: await bodyDigest(raw) };
+  return asCaller(request, coffre, path, { place: path, ...proof, ...counts }, async (who, at) => response(await run(who, at)));
+}
+
+const noPlace = () => failure(409, 'name the environment, POST /compute/<project>/<environment>: this session reaches none, or several, or one gone');
 
 const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt', 'rewrap', 'jwks'] as const;
 type Operation = (typeof OPERATIONS)[number];
+
+type ComputeRoute =
+  | { operation: 'presign'; key: Resolved }
+  | { operation: 'jwks'; key: Extract<Signer, { kind: 'private-key' }> }
+  | { operation: 'sign'; key: Signer }
+  | { operation: 'verify'; key: Hmac }
+  | { operation: AesOperation; key: Cipher };
+
+function computeRoute(proxy: Proxy, operation: Operation, name: string): ComputeRoute | Response {
+  switch (operation) {
+    case 'presign': {
+      const key = proxy.credentials.get(name);
+      return key?.inject.kind === 'sigv4' ? { operation, key } : failure(404, 'presign names a credential of this instance\'s that signs with sigv4()');
+    }
+    case 'sign': {
+      const key = proxy.signers.get(name);
+      return key ? { operation, key } : failure(404, `sign names a signer of this instance's: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
+    }
+    case 'verify': {
+      const key = proxy.verifiers.get(name) ?? proxy.signers.get(name);
+      return key?.kind === 'hmac' ? { operation, key } : failure(404, `verify names a verifier of this instance's, or a signer of its that is hmac(…): its deployment's credentialProxy names them, verifiers: { … }${proxy.ciphers.has(name) ? heldAs(proxy, name) : ''}`);
+    }
+    case 'jwks': {
+      const key = proxy.signers.get(name);
+      return key?.kind === 'private-key' ? { operation, key } : failure(404, `jwks names a privateKey() signer of this instance's: its deployment's credentialProxy names them, signers: { … }${key?.kind === 'hmac' ? `; ${name} is an hmac() signer, which has no public key` : heldAs(proxy, name)}`);
+    }
+    case 'encrypt':
+    case 'decrypt':
+    case 'rewrap': {
+      const key = proxy.ciphers.get(name);
+      return key ? { operation, key } : failure(404, `${operation} names a cipher of this instance's: its deployment's credentialProxy names them, ciphers: { … }${heldAs(proxy, name)}`);
+    }
+  }
+}
 
 type User = string | WorkloadUse;
 
 async function asCaller(request: Request, coffre: PluginContext, path: string | null, at: WorkloadAt, run: (who: User, at: string) => Promise<Response>): Promise<Response> {
   const caller = await workloadOf(request, coffre, at);
   if (caller instanceof Response) return caller;
-  if (caller !== null) return answering(caller, async () => (caller.path === null ? failure(409, 'name the environment, POST /compute/<project>/<environment>: this session reaches none, or several, or one gone') : run(caller, caller.path)));
+  if (caller !== null) return answering(caller, async () => (caller.path === null ? noPlace() : run(caller, caller.path)));
   const handle = bearer(request);
   if (handle === null || !WHOLE_HANDLE.test(handle)) return failure(401, 'send the handle `coffre run` made as a bearer token');
   if (path !== null) return run(handle, path);
@@ -1036,9 +1141,9 @@ async function asCaller(request: Request, coffre: PluginContext, path: string | 
   return run(handle, paths[0]);
 }
 
-async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }, version?: number | 'live', includeVersions?: number[]): Promise<Used> {
+async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, keys: string[], request?: { method: string; url: URL }, selection: { version?: VersionSelector; includeVersions?: number[] } = {}): Promise<Used> {
   const upstream = { credential: name, ...(request === undefined ? {} : { host: request.url.hostname }) };
-  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream, ...(version === undefined ? {} : { version }), ...(includeVersions === undefined ? {} : { includeVersions }) });
+  const opened = await coffre.use(who, { path: typeof who === 'string' ? readOf(proxy, path) : path, keys, purpose: 'use', upstream, ...selection });
   if (!constraintsAllow(opened.workload?.constraints ?? null, { place: path, credential: name, ...(request === undefined ? {} : { request }) })) {
     throw new CoffreError(403, 'forbidden', `this narrowed session may not ${request === undefined ? 'use' : `${request.method} ${request.url.pathname} through`} ${name}`, 'narrowed');
   }
@@ -1052,8 +1157,12 @@ function parseVersion(given: unknown): number | undefined | null {
   return typeof given === 'number' && Number.isSafeInteger(given) && given >= 1 && given <= MOST_VERSION ? given : null;
 }
 
-function explicitVersions(items: readonly { version: number | undefined }[]): number[] {
-  return [...new Set(items.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
+function selection(items: readonly { version?: number }[], current: boolean, search: boolean) {
+  const versions = [...new Set(items.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
+  const unpinned = items.some(item => item.version === undefined);
+  if (search && unpinned) return { version: 'live' as const, ...(versions.length ? { includeVersions: versions } : {}) };
+  if (!versions.length) return {};
+  return { version: { kind: 'exact' as const, current: current || unpinned, versions } };
 }
 
 function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string): { ok: true; purpose: string | undefined } | { ok: false; response: Response } {
@@ -1067,7 +1176,9 @@ function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string)
 }
 
 function liveEntries(opened: Used, key: string): UsedVersion[] {
-  return opened.live?.[key] ?? [{
+  if (opened.live?.[key]) return opened.live[key];
+  if (opened.values[key] === undefined) return [];
+  return [{
     value: opened.values[key]!,
     version: opened.versions?.[key]?.version ?? 1,
     currentVersion: opened.versions?.[key]?.currentVersion ?? 1,
@@ -1075,37 +1186,11 @@ function liveEntries(opened: Used, key: string): UsedVersion[] {
   }];
 }
 
-async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: JsonObject): Promise<Response> {
-  if (asked.items !== undefined) {
-    if (signer.kind !== 'hmac') return failure(400, 'batch sign is only available for HMAC signers');
-    return hmacBatch(coffre, proxy, path, who, name, signer, 'sign', asked);
-  }
-  if (asked.version !== undefined) return failure(400, 'sign always uses the current version: omit version');
-  if (asked.format !== undefined && asked.format !== 'der' && asked.format !== 'p1363') {
-    return failure(400, "sign format must be 'der' or 'p1363'");
-  }
-  const format = asked.format as SignatureFormat | undefined;
-  const message = messageOf(asked.message);
-  if (message === null) return failure(400, 'sign a message given as base64url');
-  if (message.byteLength > MAX_MESSAGE_BYTES) return failure(413, `a message to sign as JSON is ${sized(MAX_MESSAGE_BYTES)} at most; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=${name}, Content-Type: application/octet-stream`);
-  if (message.byteLength > longest(signer)) return failure(413, `${name} signs a message of ${sized(longest(signer))} at most${signer.kind === 'hmac' ? ': its hmac()\'s maxBytes takes a longer one' : ''}`);
-  if (signer.kind === 'hmac') {
-    if (format !== undefined) return failure(400, `${name} signs with HMAC and does not take format`);
-    const purpose = checkedPurpose(signer.hkdf, asked.purpose, name);
-    if (!purpose.ok) return purpose.response;
-    const { secret, version } = await hmacSecret(coffre, proxy, path, who, name, signer, purpose.purpose);
-    return answer({
-      signature: await hmacSign(await importHmacKey(secret, 'sign', signer.hash), message, { encoding: signer.encoding, prefix: signer.prefix ?? '', hash: signer.hash }),
-      version,
-      alg: signer.hash === 'sha512' ? 'hs512' : 'hs256',
-    });
-  }
-  if (asked.purpose !== undefined) return failure(400, `${name} signs with a private key and does not take purpose`);
-  const opened = await used(coffre, proxy, path, who, name, [signer.key]);
+async function privateSign(opened: Used, name: string, signer: Signer, message: Bytes, format?: SignatureFormat): Promise<Signed | Response> {
   const version = opened.versions?.[signer.key]?.version ?? 1;
   try {
     const { signature, alg, kid } = await signWithInfo(opened.values[signer.key]!, version, message, format);
-    return answer({ signature: base64url(signature), version, alg, kid });
+    return { signature: base64url(signature), version, alg, kid };
   } catch (error) {
     if (error instanceof SignatureFormatError) return failure(400, `${name}: ${error.message}`);
     return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
@@ -1118,11 +1203,11 @@ async function jwks(
   path: string,
   who: User,
   name: string,
-  signer: Extract<Signer, { kind: 'private-key' }>,
+  signer: Signer,
   asked: { version?: unknown; purpose?: unknown },
-): Promise<Response> {
+): Promise<Jwks | Response> {
   if (asked.version !== undefined || asked.purpose !== undefined) return failure(400, 'jwks takes only { credential }');
-  const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, 'live');
+  const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, { version: 'live' });
   const entries = liveEntries(opened, signer.key);
   const keys = [];
   for (const entry of entries) {
@@ -1134,260 +1219,197 @@ async function jwks(
       return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
     }
   }
-  return answer({ keys });
+  return { keys };
 }
 
-async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: JsonObject): Promise<Response> {
-  if (asked.items !== undefined) return hmacBatch(coffre, proxy, path, who, name, verifier, 'verify', asked);
-  const message = messageOf(asked.message);
-  if (message === null) return failure(400, 'verify a message given as base64url: the body as it came, byte for byte');
-  const most = Math.min(longest(verifier), MAX_MESSAGE_BYTES);
-  if (message.byteLength > most) return failure(413, `${name} checks a message of ${sized(most)} at most${most < MAX_MESSAGE_BYTES ? ": its hmac()'s maxBytes takes a longer one" : ''}`);
-  if (typeof asked.signature !== 'string') return failure(400, 'verify a signature given as a string, as its header carried it');
-  const version = parseVersion(asked.version);
-  if (version === null) return failure(400, 'version must be a positive integer');
-  const purpose = checkedPurpose(verifier.hkdf, asked.purpose, name);
-  if (!purpose.ok) return purpose.response;
-  let opened: Used;
-  try {
-    opened = await used(coffre, proxy, path, who, name, [verifier.key], undefined, version ?? (verifier.multiVersion ? 'live' : undefined));
-  } catch (error) {
-    if (version !== undefined && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ valid: false });
-    throw error;
-  }
-  const check = hmacChecker(opened, path, name, verifier);
-  return answer(await check({ message, signature: asked.signature, version, purpose: purpose.purpose }));
-}
+type MacItem = { message: Bytes; purpose?: string; version?: number; signature?: string; format?: SignatureFormat };
 
-type HmacMessage = { message: Uint8Array<ArrayBuffer>; purpose: string | undefined };
-type HmacCheck = HmacMessage & { signature: string; version: number | undefined };
-
-function hmacKeys(opened: Used, path: string, name: string, hmac: Hmac, usage: 'sign' | 'verify') {
-  const derive = hmac.hkdf === true ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
-  const raw = new Map<number, Uint8Array<ArrayBuffer> | CoffreError>();
+function keysFor(opened: Used, name: string, key: Hmac | Cipher, decode: (entry: UsedVersion) => Bytes | Response, usages: KeyUsage[]) {
+  const derive = key.hkdf ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
+  const raw = new Map<number, Bytes | Response>();
   const keys = new Map<string, CryptoKey>();
-  return async (entry: UsedVersion, purpose: string | undefined) => {
+  const algorithm = key.kind === 'aes-gcm' ? 'AES-GCM' : { name: 'HMAC', hash: key.hash === 'sha512' ? 'SHA-512' : 'SHA-256' };
+  return async (entry: UsedVersion, purpose: string | undefined, usage = usages) => {
     const id = `${entry.version}\0${purpose ?? ''}`;
-    let key = keys.get(id);
-    if (key !== undefined) return key;
+    const cached = keys.get(id);
+    if (cached) return cached;
     let bytes = raw.get(entry.version);
-    if (bytes === undefined) {
-      bytes = decodeHmacSecret(entry.value, path, name, hmac);
+    if (!bytes) {
+      bytes = decode(entry);
       raw.set(entry.version, bytes);
     }
-    if (bytes instanceof CoffreError) throw bytes;
+    if (bytes instanceof Response) return bytes;
     const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
-    key = await importHmacKey(material, usage, hmac.hash);
-    keys.set(id, key);
-    return key;
+    const imported = await crypto.subtle.importKey('raw', material, algorithm, false, usage);
+    keys.set(id, imported);
+    return imported;
   };
 }
 
-function hmacChecker(opened: Used, path: string, name: string, verifier: Hmac) {
+function macFor(opened: Used, path: string, name: string, verifier: Hmac, operation: 'sign' | 'verify') {
   const entries = liveEntries(opened, verifier.key);
   const byVersion = new Map(entries.map(entry => [entry.version, entry]));
   const newest = entries.slice(0, MAX_LIVE_VERSIONS);
   const current = entries.find(entry => entry.version === entry.currentVersion);
-  const keyFor = hmacKeys(opened, path, name, verifier, 'verify');
+  const keyFor = keysFor(opened, name, verifier, entry => decodeHmacSecret(entry.value, path, name, verifier), [operation]);
   const scheme = { ...verifier, prefix: verifier.prefix ?? '' };
-  return async ({ message, signature, version, purpose }: HmacCheck) => {
+  return async ({ message, signature, version, purpose }: MacItem): Promise<Signed | Verified | Response> => {
+    if (operation === 'sign') {
+      const key = await keyFor(current!, purpose);
+      if (key instanceof Response) return key;
+      return { signature: await hmacSign(key, message, scheme), version: current!.version, alg: verifier.hash === 'sha512' ? 'hs512' : 'hs256' };
+    }
+    const supplied = signatureBytes(signature!, scheme);
     const all = version === undefined && verifier.multiVersion === true;
     const selected = version === undefined ? current : byVersion.get(version);
     let matched: UsedVersion | undefined;
     for (const entry of all ? newest : selected ? [selected] : []) {
-      let key: CryptoKey;
-      try {
-        key = await keyFor(entry, purpose);
-      } catch (error) {
-        if (all && entry.version !== entry.currentVersion && error instanceof CoffreError && error.status === 409) continue;
-        throw error;
+      const key = await keyFor(entry, purpose);
+      if (key instanceof Response) {
+        if (all && entry.version !== entry.currentVersion) continue;
+        return key;
       }
-      const valid = await hmacVerify(key, message, signature, scheme);
+      const valid = supplied !== null && await crypto.subtle.verify('HMAC', key, supplied, message);
       if (valid && (!matched || entry.version > matched.version)) matched = entry;
     }
     return matched ? { valid: true, version: matched.version, stale: matched.version !== matched.currentVersion } : { valid: false };
   };
 }
 
-async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, hmac: Hmac, operation: 'sign' | 'verify', asked: JsonObject): Promise<Response> {
-  if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
-    return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
-  }
-  const signing = operation === 'sign';
-  for (const field of Object.keys(asked)) {
-    if (!['credential', 'items', 'purpose'].includes(field)) return failure(400, `${operation} with items must not include top-level ${JSON.stringify(field)}`);
-  }
-  if (asked.purpose !== undefined) {
-    const top = checkedPurpose(hmac.hkdf, asked.purpose, name);
-    if (!top.ok) return top.response;
-  }
-  const allowed = signing ? ['message', 'purpose'] : ['message', 'purpose', 'signature', 'version'];
-  const messages: HmacMessage[] = [];
-  const checks: HmacCheck[] = [];
-  let totalBytes = 0;
-  for (const [i, raw] of asked.items.entries()) {
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return failure(400, `${operation} items[${i}] must be an object`);
-    const item = raw as JsonObject;
-    for (const field of Object.keys(item)) {
-      if (!allowed.includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
-    }
-    const purpose = checkedPurpose(hmac.hkdf, item.purpose === undefined ? asked.purpose : item.purpose, name);
-    if (!purpose.ok) return purpose.response;
-    const message = messageOf(item.message);
-    if (message === null) return failure(400, `${operation} items[${i}].message must be base64url`);
-    totalBytes += message.byteLength;
-    if (signing) {
-      messages.push({ message, purpose: purpose.purpose });
-    } else {
-      const version = parseVersion(item.version);
-      if (version === null) return failure(400, `verify items[${i}].version must be a positive integer`);
-      if (typeof item.signature !== 'string') return failure(400, `verify items[${i}].signature must be a string`);
-      checks.push({ message, purpose: purpose.purpose, signature: item.signature, version });
-    }
-  }
-  const most = Math.min(longest(hmac), MAX_MESSAGE_BYTES);
-  if (totalBytes > most) return failure(413, `${name} accepts at most ${sized(most)} of messages per batch`);
-  const pins = explicitVersions(checks);
-  const live = !signing && (hmac.multiVersion || pins.length > 0);
-  const opened = await used(coffre, proxy, path, who, name, [hmac.key], undefined, live ? 'live' : undefined, pins.length ? pins : undefined);
-  const items = [];
-  if (signing) {
-    const entry = liveEntries(opened, hmac.key)[0]!;
-    const keyFor = hmacKeys(opened, path, name, hmac, 'sign');
-    const scheme = { ...hmac, prefix: hmac.prefix ?? '' };
-    for (const { message, purpose } of messages) {
-      const signature = await hmacSign(await keyFor(entry, purpose), message, scheme);
-      items.push({ signature, version: entry.version, alg: hmac.hash === 'sha512' ? 'hs512' : 'hs256' });
-    }
-  } else {
-    const check = hmacChecker(opened, path, name, hmac);
-    for (const item of checks) items.push(await check(item));
-  }
-  return answer({ items });
-}
-
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const SINGLE_CIPHER_FIELDS = ['plaintext', 'ciphertext', 'iv', 'tag', 'aad', 'version'] as const;
-const BATCH_ITEM_FIELDS = {
-  encrypt: new Set(['plaintext', 'aad', 'purpose']),
-  decrypt: new Set(['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose']),
-  rewrap: new Set(['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose']),
-} as const;
-
-type AesOperation = 'encrypt' | 'decrypt' | 'rewrap';
-type AesItem = {
-  text: Uint8Array<ArrayBuffer>;
-  aad: Uint8Array<ArrayBuffer>;
-  iv: Uint8Array<ArrayBuffer>;
-  tag: Uint8Array<ArrayBuffer>;
-  version: number | undefined;
-  purpose: string | undefined;
+const BATCH_FIELDS = {
+  sign: ['message', 'purpose'],
+  verify: ['message', 'purpose', 'signature', 'version'],
+  encrypt: ['plaintext', 'aad', 'purpose'],
+  decrypt: ['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose'],
+  rewrap: ['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose'],
 };
 
-async function crypt(
-  coffre: PluginContext,
-  proxy: Proxy,
-  path: string,
-  who: User,
-  name: string,
-  cipher: Cipher,
-  operation: AesOperation,
-  asked: JsonObject,
-): Promise<Response> {
+type AesOperation = 'encrypt' | 'decrypt' | 'rewrap';
+type Action = keyof typeof BATCH_FIELDS;
+type AesItem = { text: Bytes; aad: Bytes; iv: Bytes; tag: Bytes; version?: number; purpose?: string };
+
+function inputs<T extends MacItem | AesItem>(
+  key: Signer | Cipher, name: string, operation: Action, asked: Fields,
+  parse: (item: Fields, index?: number) => T | Response,
+): T[] | Response {
   const batch = asked.items !== undefined;
-  const items = batch ? aesBatch(cipher, name, operation, asked) : aesScalar(cipher, name, operation, asked);
-  if (items instanceof Response) return items;
-
-  const live = operation === 'rewrap' || (batch && operation === 'decrypt');
-  const pins = live ? explicitVersions(items) : [];
-  const version = live ? 'live' : items[0]!.version;
-  let opened: Used;
-  try {
-    opened = await used(coffre, proxy, path, who, name, [cipher.key], undefined, version, pins.length ? pins : undefined);
-  } catch (error) {
-    if (!batch && operation === 'decrypt' && error instanceof CoffreError && error.reason === 'unknown_version') return answer({ plaintext: null });
-    throw error;
-  }
-  return executeAes(opened, path, name, cipher, operation, items, batch);
-}
-
-function aesScalar(cipher: Cipher, name: string, operation: AesOperation, asked: JsonObject): AesItem[] | Response {
-  const sealing = operation === 'encrypt';
-  const rewrapping = operation === 'rewrap';
-  if (sealing && asked.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
-  if (sealing && asked.version !== undefined) return failure(400, 'encrypt always uses the current version: omit version');
-  const version = sealing ? undefined : parseVersion(asked.version);
-  if (version === null || (rewrapping && typeof version !== 'number')) {
-    return failure(400, rewrapping ? 'rewrap requires a positive integer version' : 'version must be a positive integer');
-  }
-  const purpose = checkedPurpose(cipher.hkdf, asked.purpose, name);
-  if (!purpose.ok) return purpose.response;
-  const text = messageOf(sealing ? asked.plaintext : asked.ciphertext);
-  const aad = asked.aad === undefined ? new Uint8Array(0) : messageOf(asked.aad);
-  const iv = sealing ? crypto.getRandomValues(new Uint8Array(IV_BYTES)) : messageOf(asked.iv);
-  const tag = sealing ? new Uint8Array(TAG_BYTES) : messageOf(asked.tag);
-  if (text === null || aad === null || iv?.byteLength !== IV_BYTES || tag?.byteLength !== TAG_BYTES) {
-    return failure(400, sealing ? 'encrypt a plaintext, and an aad if any, given as base64url' : `${operation} an iv of 12 bytes, a ciphertext and a tag of 16, and an aad if any, each base64url`);
-  }
-  if (text.byteLength + aad.byteLength > longest(cipher)) return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
-  return [{ text, aad, iv, tag, version, purpose: purpose.purpose }];
-}
-
-function aesBatch(cipher: Cipher, name: string, operation: AesOperation, asked: JsonObject): AesItem[] | Response {
-  if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
-    return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
-  }
-  if (SINGLE_CIPHER_FIELDS.some((field) => asked[field] !== undefined)) {
-    return failure(400, `${operation} with items must not include top-level plaintext, ciphertext, iv, tag, aad, or version`);
-  }
-  if (asked.purpose !== undefined) {
-    const topPurpose = checkedPurpose(cipher.hkdf, asked.purpose, name);
-    if (!topPurpose.ok) return topPurpose.response;
-  }
-  const allowed = BATCH_ITEM_FIELDS[operation];
-  const sealing = operation === 'encrypt';
-  const rewrapping = operation === 'rewrap';
-  const items: AesItem[] = [];
-  let totalBytes = 0;
-  for (let i = 0; i < asked.items.length; i += 1) {
-    const rawItem: unknown = asked.items[i];
-    if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) {
-      return failure(400, `${operation} items[${i}] must be an object`);
+  const aes = key.kind === 'aes-gcm';
+  const items: T[] = [];
+  if (!batch) {
+    const item = parse(asked);
+    if (item instanceof Response) return item;
+    items.push(item);
+  } else {
+    if (key.kind === 'private-key') return failure(400, 'batch sign is only available for HMAC signers');
+    if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
+    if (aes) {
+      if (SINGLE_CIPHER_FIELDS.some(field => asked[field] !== undefined)) return failure(400, `${operation} with items must not include top-level plaintext, ciphertext, iv, tag, aad, or version`);
+    } else {
+      for (const field of Object.keys(asked)) {
+        if (!['credential', 'items', 'purpose'].includes(field)) return failure(400, `${operation} with items must not include top-level ${JSON.stringify(field)}`);
+      }
     }
-    const item = rawItem as JsonObject;
-    for (const key of Object.keys(item)) {
-      if (!allowed.has(key)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(key)}`);
+    if (asked.purpose !== undefined) {
+      const top = checkedPurpose(key.hkdf, asked.purpose, name);
+      if (!top.ok) return top.response;
     }
-    const version = sealing ? undefined : parseVersion(item.version);
-    if (version === null || (rewrapping && typeof version !== 'number')) {
-      return failure(400, rewrapping ? `${operation} items[${i}] requires a positive integer version` : `${operation} items[${i}].version must be a positive integer`);
+    for (const [i, raw] of asked.items.entries()) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return failure(400, `${operation} items[${i}] must be an object`);
+      for (const field of Object.keys(raw)) {
+        if (!BATCH_FIELDS[operation].includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
+      }
+      const item = parse(raw as Fields, i);
+      if (item instanceof Response) return item;
+      items.push(item);
     }
-    const purpose = checkedPurpose(cipher.hkdf, item.purpose !== undefined ? item.purpose : asked.purpose, name);
-    if (!purpose.ok) return purpose.response;
-    const text = messageOf(sealing ? item.plaintext : item.ciphertext);
-    const aad = item.aad === undefined ? new Uint8Array(0) : messageOf(item.aad);
-    const iv = sealing ? new Uint8Array(IV_BYTES) : messageOf(item.iv);
-    const tag = sealing ? new Uint8Array(TAG_BYTES) : messageOf(item.tag);
-    if (text === null || aad === null || iv?.byteLength !== IV_BYTES || tag?.byteLength !== TAG_BYTES) {
-      return failure(400, sealing ? `${operation} items[${i}] requires plaintext, and aad if any, as base64url` : `${operation} items[${i}] requires iv of 12 bytes, ciphertext, tag of 16 bytes, and aad if any, as base64url`);
-    }
-    totalBytes += text.byteLength + aad.byteLength;
-    items.push({ text, aad, iv, tag, version, purpose: purpose.purpose });
   }
-  if (totalBytes > longest(cipher)) {
-    return failure(413, `${name} ${operation}s ${sized(longest(cipher))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
-  }
+  const total = items.reduce((sum, item) => sum + ('message' in item ? item.message.byteLength : item.text.byteLength + item.aad.byteLength), 0);
+  const most = Math.min(longest(key), MAX_MESSAGE_BYTES);
+  if (aes && total > longest(key)) return failure(413, `${name} ${operation}s ${sized(longest(key))} at most, with its AAD: its aesGcm()'s maxBytes takes more`);
+  if (!aes && batch && total > most) return failure(413, `${name} accepts at most ${sized(most)} of messages per batch`);
   return items;
 }
 
-function aesKeyBytes(value: string, cipher: Cipher): Uint8Array<ArrayBuffer> | null {
-  const bytes = keyBytes(value, cipher.keyEncoding);
-  return bytes?.byteLength === 32 ? bytes : null;
+function macItem(signer: Signer, name: string, operation: 'sign' | 'verify', asked: Fields, item: Fields, i?: number): MacItem | Response {
+  const sign = operation === 'sign';
+  const batch = i !== undefined;
+  if (sign && item.version !== undefined) return failure(400, 'sign always uses the current version: omit version');
+  const format = sign ? item.format : undefined;
+  if (format !== undefined && format !== 'der' && format !== 'p1363') return failure(400, "sign format must be 'der' or 'p1363'");
+  const purpose = checkedPurpose(signer.kind === 'hmac' && signer.hkdf, item.purpose === undefined ? asked.purpose : item.purpose, name);
+  if (batch && !purpose.ok) return purpose.response;
+  const message = messageOf(item.message);
+  if (message === null) return failure(400, batch ? `${operation} items[${i}].message must be base64url` : sign ? 'sign a message given as base64url' : 'verify a message given as base64url: the body as it came, byte for byte');
+  if (!batch) {
+    const most = Math.min(longest(signer), MAX_MESSAGE_BYTES);
+    if (sign && message.byteLength > MAX_MESSAGE_BYTES) return failure(413, `a message to sign as JSON is ${sized(MAX_MESSAGE_BYTES)} at most; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=${name}, Content-Type: application/octet-stream`);
+    if (sign && message.byteLength > most) return failure(413, `${name} signs a message of ${sized(most)} at most${signer.kind === 'hmac' ? ": its hmac()'s maxBytes takes a longer one" : ''}`);
+    if (message.byteLength > most) return failure(413, `${name} checks a message of ${sized(most)} at most${most < MAX_MESSAGE_BYTES ? ": its hmac()'s maxBytes takes a longer one" : ''}`);
+    if (signer.kind === 'hmac' && format !== undefined) return failure(400, `${name} signs with HMAC and does not take format`);
+    if (signer.kind === 'private-key' && asked.purpose !== undefined) return failure(400, `${name} signs with a private key and does not take purpose`);
+    if (!sign && typeof item.signature !== 'string') return failure(400, 'verify a signature given as a string, as its header carried it');
+  }
+  const version = parseVersion(item.version);
+  if (version === null) return failure(400, batch ? `verify items[${i}].version must be a positive integer` : 'version must be a positive integer');
+  if (!purpose.ok) return purpose.response;
+  if (sign) return { message, purpose: purpose.purpose, format };
+  if (typeof item.signature !== 'string') return failure(400, `verify items[${i}].signature must be a string`);
+  return { message, purpose: purpose.purpose, signature: item.signature, version };
 }
 
-function invalidAesKey(path: string, cipher: Cipher, name: string): Response {
-  return failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
+function aesItem(cipher: Cipher, name: string, operation: AesOperation, asked: Fields, item: Fields, i?: number): AesItem | Response {
+  const sealing = operation === 'encrypt';
+  const where = i === undefined ? operation : `${operation} items[${i}]`;
+  if (sealing && item.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
+  if (sealing && item.version !== undefined) return failure(400, 'encrypt always uses the current version: omit version');
+  const version = parseVersion(item.version);
+  if (operation === 'rewrap' && typeof version !== 'number') return failure(400, `${where} requires a positive integer version`);
+  if (version === null) return failure(400, i === undefined ? 'version must be a positive integer' : `${where}.version must be a positive integer`);
+  const purpose = checkedPurpose(cipher.hkdf, item.purpose === undefined ? asked.purpose : item.purpose, name);
+  if (!purpose.ok) return purpose.response;
+  const text = messageOf(sealing ? item.plaintext : item.ciphertext);
+  const aad = item.aad === undefined ? EMPTY : messageOf(item.aad);
+  const iv = sealing ? EMPTY : messageOf(item.iv);
+  const tag = sealing ? EMPTY : messageOf(item.tag);
+  if (text === null || aad === null || iv === null || tag === null || (!sealing && (iv.byteLength !== IV_BYTES || tag.byteLength !== TAG_BYTES))) {
+    if (i !== undefined) return failure(400, sealing ? `${where} requires plaintext, and aad if any, as base64url` : `${where} requires iv of 12 bytes, ciphertext, tag of 16 bytes, and aad if any, as base64url`);
+    return failure(400, sealing ? 'encrypt a plaintext, and an aad if any, given as base64url' : `${operation} an iv of 12 bytes, a ciphertext and a tag of 16, and an aad if any, each base64url`);
+  }
+  return { text, aad, iv, tag, version, purpose: purpose.purpose };
+}
+
+const EMPTY = new Uint8Array();
+
+async function execute(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, route: Extract<ComputeRoute, { operation: Action }>, asked: Fields): Promise<Computed | Response> {
+  const { operation, key } = route;
+  const batch = asked.items !== undefined;
+  const search = operation === 'verify' && key.kind === 'hmac' && key.multiVersion === true;
+  const open = (items: (MacItem | AesItem)[]) => used(coffre, proxy, path, who, name, [key.key], undefined, selection(items, operation === 'rewrap', search));
+  if (operation === 'sign' || operation === 'verify') {
+    const messages = inputs(key, name, operation, asked, (item, i) => macItem(key, name, operation, asked, item, i));
+    if (messages instanceof Response) return messages;
+    const opened = await open(messages);
+    if (key.kind === 'private-key') return privateSign(opened, name, key, messages[0]!.message, messages[0]!.format);
+    return applyItems(messages, batch, macFor(opened, path, name, key, operation));
+  }
+  const items = inputs(key, name, operation, asked, (item, i) => aesItem(key, name, operation, asked, item, i));
+  if (items instanceof Response) return items;
+  const aes = aesFor(await open(items), path, name, key, operation, batch);
+  return aes instanceof Response ? aes : applyItems(items, batch, aes);
+}
+
+async function applyItems<T>(inputs: T[], batch: boolean, apply: (item: T) => Promise<ItemResult | Response>): Promise<Computed | Response> {
+  if (!batch) return apply(inputs[0]!);
+  const items = [];
+  for (const input of inputs) {
+    const result = await apply(input);
+    if (result instanceof Response) return result;
+    items.push(result);
+  }
+  return { items };
 }
 
 async function sealAesGcm(
@@ -1396,82 +1418,42 @@ async function sealAesGcm(
   aad: Uint8Array<ArrayBuffer>,
   version: number,
   iv = crypto.getRandomValues(new Uint8Array(IV_BYTES)),
-): Promise<{ iv: string; ciphertext: string; tag: string; version: number; alg: 'a256gcm' }> {
-  const sealed = Buffer.from(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext));
-  return {
-    iv: Buffer.from(iv).toString('base64url'),
-    ciphertext: sealed.subarray(0, -TAG_BYTES).toString('base64url'),
-    tag: sealed.subarray(-TAG_BYTES).toString('base64url'),
-    version,
-    alg: 'a256gcm',
-  };
+): Promise<Rewrapped> {
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext));
+  return { iv, ciphertext: sealed.subarray(0, -TAG_BYTES), tag: sealed.subarray(-TAG_BYTES), version, alg: 'a256gcm' };
 }
 
-async function executeAes(opened: Used, path: string, name: string, cipher: Cipher, operation: AesOperation, items: AesItem[], batch: boolean): Promise<Response> {
+function aesFor(opened: Used, path: string, name: string, cipher: Cipher, operation: AesOperation, batch: boolean) {
   const entries = liveEntries(opened, cipher.key);
   const byVersion = new Map(entries.map(entry => [entry.version, entry]));
-  const current = byVersion.get(entries[0]?.currentVersion ?? 1);
-  const derive = cipher.hkdf === true ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
-  const raw = new Map<number, Uint8Array<ArrayBuffer>>();
-  const keys = new Map<string, CryptoKey>();
-
-  if (operation !== 'decrypt') {
-    if (current === undefined) return invalidAesKey(path, cipher, name);
-    const bytes = aesKeyBytes(current.value, cipher);
-    if (bytes === null) return invalidAesKey(path, cipher, name);
-    raw.set(current.version, bytes);
-  }
-
+  const current = entries.find(entry => entry.version === entry.currentVersion);
+  const invalid = () => failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
+  const decode = (entry: UsedVersion) => keyBytes(entry.value, cipher.keyEncoding);
+  const destination = operation !== 'decrypt' && current ? decode(current) : null;
+  if (operation !== 'decrypt' && destination?.byteLength !== 32) return invalid();
   const usages: KeyUsage[] = operation === 'rewrap' ? ['encrypt', 'decrypt'] : [operation];
-  const keyFor = async (entry: UsedVersion, purpose: string | undefined, usage = usages) => {
-    const id = `${entry.version}\0${purpose ?? ''}`;
-    let key = keys.get(id);
-    if (key !== undefined) return key;
-    let bytes = raw.get(entry.version);
-    if (bytes === undefined) {
-      const decoded = aesKeyBytes(entry.value, cipher);
-      if (decoded === null) return null;
-      bytes = decoded;
-      raw.set(entry.version, bytes);
-    }
-    const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
-    key = await crypto.subtle.importKey('raw', material, 'AES-GCM', false, usage);
-    keys.set(id, key);
-    return key;
-  };
-
-  const results = [];
+  const keyFor = keysFor(opened, name, cipher, entry => {
+    const bytes = entry === current && destination ? destination : decode(entry);
+    return bytes?.byteLength === 32 ? bytes : invalid();
+  }, usages);
   const failed = operation === 'rewrap' ? { ciphertext: null } : { plaintext: null };
-  for (const item of items) {
+  return async (item: AesItem): Promise<AesResult | Response> => {
     const entry = item.version === undefined ? current : byVersion.get(item.version);
-    if (entry === undefined) {
-      results.push(failed);
-      continue;
-    }
+    if (entry === undefined) return failed;
     const key = await keyFor(entry, item.purpose);
-    if (key === null) return invalidAesKey(path, cipher, name);
-    if (operation === 'encrypt') {
-      results.push(await sealAesGcm(key, item.text, item.aad, entry.version, batch ? undefined : item.iv));
-      continue;
-    }
-
-    const sealed = Buffer.concat([item.text, item.tag]);
+    if (key instanceof Response) return key;
+    if (operation === 'encrypt') return sealAesGcm(key, item.text, item.aad, entry.version);
     let plain: ArrayBuffer;
     try {
-      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: item.iv, additionalData: item.aad, tagLength: TAG_BYTES * 8 }, key, sealed);
+      plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: item.iv, additionalData: item.aad, tagLength: TAG_BYTES * 8 }, key, Buffer.concat([item.text, item.tag]));
     } catch {
-      results.push(failed);
-      continue;
+      return failed;
     }
-    if (operation === 'decrypt') {
-      results.push({ plaintext: Buffer.from(plain).toString('base64url'), version: entry.version, stale: entry.version !== entry.currentVersion });
-    } else {
-      const destination = await keyFor(current!, item.purpose, batch ? usages : ['encrypt']);
-      if (destination === null) return invalidAesKey(path, cipher, name);
-      results.push(await sealAesGcm(destination, plain, item.aad, current!.version));
-    }
-  }
-  return answer(batch ? { items: results } : results[0]);
+    if (operation === 'decrypt') return { plaintext: new Uint8Array(plain), version: entry.version, stale: entry.version !== entry.currentVersion };
+    const next = await keyFor(current!, item.purpose, batch ? usages : ['encrypt']);
+    if (next instanceof Response) return next;
+    return sealAesGcm(next, plain, item.aad, current!.version);
+  };
 }
 
 const RAW_LATE_MS = 60_000;
@@ -1505,8 +1487,12 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
   const body = session ? { body: await bodyLine({ declared: digest, length }) } : {};
   return asCaller(request, coffre, path, { place: path, ...body, ...countsOf(name, signer.limit) }, async (who, at) => {
     if (typeof who !== 'string' && digest !== null && length > 0 && who.hdr !== null && !who.hdr.includes('content-digest')) return failure(400, 'content-digest says what binds the body, so the proof signs it: name it in hdr');
-    const { secret, expiresAt, version } = await hmacSecret(coffre, proxy, at, who, name, signer, purpose.purpose);
-    const by = Math.min(Date.now() + RAW_LATE_MS, Date.parse(expiresAt));
+    const opened = await used(coffre, proxy, at, who, name, [signer.key]);
+    const raw = decodeHmacSecret(opened.values[signer.key]!, at, name, signer);
+    if (raw instanceof Response) return raw;
+    const version = opened.versions?.[signer.key]?.version ?? 1;
+    const secret = signer.hkdf ? await hkdfDeriver(placeOf(opened.environment.path), name)(version, raw, purpose.purpose!) : raw;
+    const by = Math.min(Date.now() + RAW_LATE_MS, Date.parse(opened.expiresAt));
     const mac = hmacParts(secret, { encoding: signer.encoding, prefix: signer.prefix ?? '', hash: signer.hash });
     const refused = await fed(request.body, length, digest, (part) => mac.update(part));
     if (refused !== null) return failure(400, refused);
@@ -1570,39 +1556,19 @@ function partsOf(body: ReadableStream<Uint8Array>): { read(): Promise<ReadableSt
 }
 
 function messageOf(given: unknown): Uint8Array<ArrayBuffer> | null {
+  if (given instanceof Uint8Array && given.buffer instanceof ArrayBuffer) return new Uint8Array(given.buffer, given.byteOffset, given.byteLength);
   if (typeof given !== 'string' || !/^[A-Za-z0-9_-]*$/.test(given) || given.length % 4 === 1) return null;
   return Buffer.from(given, 'base64url');
 }
 
-function decodeHmacSecret(value: string, path: string, name: string, hmac: Hmac): Uint8Array<ArrayBuffer> | CoffreError {
-  if (value === '') return new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is empty, and ${name} signs and checks nothing with an empty secret`);
+function decodeHmacSecret(value: string, path: string, name: string, hmac: Hmac): Bytes | Response {
+  if (value === '') return proxyRefusal(409, `${path}'s ${hmac.key} is empty, and ${name} signs and checks nothing with an empty secret`, 'conflict');
   const secret = keyBytes(value, hmac.keyEncoding);
-  if (secret === null) return new CoffreError(409, 'conflict', `${path}'s ${hmac.key} is no ${hmac.keyEncoding} key, which ${name} reads it as: ${hmac.keyEncoding === 'hex' ? 'an even number of hex digits' : `${hmac.keyEncoding}'s alphabet alone, its padding right, no prefix or space`}`);
+  if (secret === null) return proxyRefusal(409, `${path}'s ${hmac.key} is no ${hmac.keyEncoding} key, which ${name} reads it as: ${hmac.keyEncoding === 'hex' ? 'an even number of hex digits' : `${hmac.keyEncoding}'s alphabet alone, its padding right, no prefix or space`}`, 'conflict');
   return secret;
 }
 
-async function hmacMaterial(secret: Uint8Array<ArrayBuffer>, openedPath: string, name: string, hmac: Hmac, purpose?: string): Promise<Uint8Array<ArrayBuffer>> {
-  const place = placeOf(openedPath);
-  return hmac.hkdf === true ? deriveHkdfKey(secret, place.project, place.environment, name, purpose!) : secret;
-}
-
-async function hmacSecret(
-  coffre: PluginContext,
-  proxy: Proxy,
-  path: string,
-  who: User,
-  name: string,
-  hmac: Hmac,
-  purpose?: string,
-): Promise<{ secret: Uint8Array<ArrayBuffer>; expiresAt: string; version: number }> {
-  const opened = await used(coffre, proxy, path, who, name, [hmac.key]);
-  const raw = decodeHmacSecret(opened.values[hmac.key]!, path, name, hmac);
-  if (raw instanceof CoffreError) throw raw;
-  const secret = await hmacMaterial(raw, opened.environment.path, name, hmac, purpose);
-  return { secret, expiresAt: opened.expiresAt, version: opened.versions?.[hmac.key]?.version ?? 1 };
-}
-
-async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: User, named: Resolved, asked: { path?: unknown; method?: unknown; query?: unknown; expiresIn?: unknown }): Promise<Response> {
+async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: User, named: Resolved, asked: { path?: unknown; method?: unknown; query?: unknown; expiresIn?: unknown }): Promise<Computed | Response> {
   const credential = forEnvironment(named, path);
   if (credential instanceof Response) return credential;
   const inject = credential.inject as { kind: 'sigv4' } & SigV4;
@@ -1649,7 +1615,7 @@ async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: U
   } catch {
     return failure(409, `${credential.name}'s values sign no URL`);
   }
-  return answer({ url: url.href, expiresAt: new Date(signedAt.getTime() + lasts * 1000).toISOString() });
+  return { url: url.href, expiresAt: new Date(signedAt.getTime() + lasts * 1000).toISOString() };
 }
 
 function heldAs(proxy: Proxy, name: string): string {
@@ -1712,7 +1678,7 @@ async function send(request: Request, credential: Located, out: Sending): Promis
   }
   if (secret !== null) {
     const leaked = [...headers].find(([, value]) => carries(value, secret.pattern)) ?? (carries(bytesOf(target.href), secret.pattern) ? ['URL'] : undefined)
-      ?? ((body !== undefined && secret.pattern.test(LATIN1.decode(body))) || (out.field !== null && secret.pattern.test(out.field.rest)) ? ['body'] : undefined);
+      ?? ((body !== undefined && secret.pattern.test(binary(body))) || (out.field !== null && secret.pattern.test(out.field.rest)) ? ['body'] : undefined);
     if (leaked !== undefined) {
       return failure(400, `${secret.what} is somewhere ${credential.name} does not take its key: ${leaked[0] === 'URL' || leaked[0] === 'body' ? `the ${leaked[0]}` : `the ${leaked[0]} header`}`);
     }
@@ -1724,7 +1690,8 @@ async function send(request: Request, credential: Located, out: Sending): Promis
   const secrets = Object.entries(values).filter(([key]) => !plain.includes(key)).map(([, value]) => value);
   const made = credential.keys.some((key) => !plain.includes(key)) ? injected : [];
   const known = [...secrets.flatMap((value) => [value, value.trim()]), ...made];
-  const redact = redactor(known.flatMap(echoed));
+  const echoes = [...new Set([...new Set(known)].flatMap(echoed))];
+  const redact = redactor(echoes);
 
   const upload = streamed ? scanned(request.body!, Number(declared), secret, digest) : null;
   let upstream: Response;
@@ -1740,7 +1707,7 @@ async function send(request: Request, credential: Located, out: Sending): Promis
     const refused = upload?.refused() ?? null;
     if (refused !== null) return failure(400, refused);
     const said = binary(new TextEncoder().encode(error instanceof Error ? error.message : String(error)));
-    const message = new TextDecoder().decode(Uint8Array.from(redact.whole(said), (char) => char.charCodeAt(0)));
+    const message = new TextDecoder().decode(Buffer.from(redact.whole(said), 'latin1'));
     return failure(502, `${target.host} did not answer${credential.egress === undefined ? '' : ` through ${credential.name}'s egress`}: ${message}`);
   }
   const raw = upstream.headers.get('location');
@@ -1759,7 +1726,7 @@ async function send(request: Request, credential: Located, out: Sending): Promis
     } else at = redact.whole(raw!);
     if (swap !== null && at !== null) {
       const read = readAsURL(at);
-      if (redactor(known.flatMap(echoed).flatMap((form) => [form, readAsURL(form)])).whole(read) !== read) {
+      if (redactor(echoes.flatMap((form) => [form, readAsURL(form)])).whole(read) !== read) {
         await upstream.body?.cancel();
         return failure(502, `the upstream's Location quoted what ${credential.name} sent, in a form coffre does not mask`);
       }
@@ -1802,16 +1769,10 @@ function echoed(value: string): string[] {
 }
 
 function binary(bytes: Uint8Array): string {
-  return UTF16.decode(Uint16Array.from(bytes));
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
 }
 
-const LATIN1 = new TextDecoder('latin1');
-
-function binaryBytes(text: string): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(text.length);
-  for (let at = 0; at < text.length; at++) bytes[at] = text.charCodeAt(at);
-  return bytes;
-}
+const binaryBytes = (text: string) => Buffer.from(text, 'latin1');
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
@@ -1832,7 +1793,7 @@ function scanned(body: ReadableStream<Uint8Array>, length: number, secret: Sendi
         const window = new Uint8Array(held.length + chunk.length);
         window.set(held);
         window.set(chunk, held.length);
-        if (secret?.pattern.test(LATIN1.decode(window))) refuse(`${secret.what} is in the body`);
+        if (secret?.pattern.test(binary(window))) refuse(`${secret.what} is in the body`);
         const kept = Math.min(window.length, keep);
         if (window.length > kept) out.enqueue(window.slice(0, window.length - kept));
         held = window.slice(window.length - kept);
@@ -1879,11 +1840,6 @@ function bytesOf(text: string): string {
 
 function sentTo(credential: Resolved, target: URL): Upstream {
   return { credential: credential.name, host: target.hostname, ...(credential.egress === undefined ? {} : { egress: true }) };
-}
-
-async function valuesFor(coffre: PluginContext, proxy: Proxy, handle: string, path: string, credential: Resolved, target: URL): Promise<Opened> {
-  const used = await coffre.use(handle, { path: readOf(proxy, path), keys: credential.keys, purpose: 'use', upstream: sentTo(credential, target) });
-  return { values: used.values, plain: used.plain };
 }
 
 function handleIn(request: Request, credential: Resolved, target: URL, relative: string | null, field: string | null = null): string | null {
@@ -2073,7 +2029,7 @@ type Redactor = { scrub: (text: string, final: boolean) => { done: string; rest:
 
 function redactor(values: string[]): Redactor {
   const forms = values.filter((value) => value.length >= MIN_REDACTED).flatMap((value) => {
-    const utf8 = binary(new TextEncoder().encode(value));
+    const utf8 = Buffer.from(value).toString('latin1');
     return /^[\u0000-\u00ff]*$/.test(value) && value !== utf8 ? [utf8, value] : [utf8];
   });
   const secrets = [...new Set(forms)].sort((a, b) => b.length - a.length);

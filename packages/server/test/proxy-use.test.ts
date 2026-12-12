@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { Hash } from 'node:crypto';
+import { createHash, Hash } from 'node:crypto';
 import { after, mock, beforeEach, test } from 'node:test';
 
 import { bodyDigest, contentDigest, createProof, generateProofKey, thumbprint, UNSIGNED_BODY, type ProofKey } from '@coffre/client/dpop';
+import { proxyRoutesDigest } from '@coffre/core/vault';
 import { generateToken, github, hashToken, signin, type WorkloadAlert } from '@coffre/core/identity';
 import { amend, binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
@@ -10,7 +11,7 @@ import { sql } from 'drizzle-orm';
 import { processGates, type Gates } from '../src/gate.ts';
 import { basic, header, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
 import { routedCredential } from '../src/db/queries/sessions.ts';
-import { bindingRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
+import { bindingCompute, bindingRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
 import { createRuntime, type CoffreRuntime } from '../src/runtime.ts';
 import { resolveConfig } from '../src/config.ts';
 import { processLimits } from '../src/workloads/limits.ts';
@@ -345,6 +346,45 @@ function routingRuntime(db: { execute(): Promise<unknown[]> } | CoffreRuntime['d
     transport: { json: async () => { throw new Error('unexpected fetch'); } }, gates: null,
   });
 }
+
+test('bound bytes and HTTP use the same stored route, wire limit and revision check', async t => {
+  const trust = binding(DEPLOY, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: ON_PROD });
+  const owner = 'user:proxy-owner';
+  await write(world, ...rows('bindings', trust), ...rows('principals', principal(owner, { role: 'owner' })), ...rows('credentials', credential('editor', owner)));
+  const runtime = routingRuntime(world.owner, routingConfig([testProxy({ credentials: {} })]));
+  const name = 'stored-mac';
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const ask = { op: 'proxy.save', token: hash('editor'), name, proof: null, ip: null } as const;
+  const definition = JSON.stringify({ kind: 'signer', name, signer: { kind: 'hmac', key: 'TWILIO_TOKEN', encoding: 'hex' } });
+  assert.ok('answer' in await app.vault.change({ ...ask, request: crypto.randomUUID(), definition, routes: proxyRoutesDigest([]) }));
+  const use = t.mock.method(runtime.vault, 'use');
+  const message = new Uint8Array([0, 0x80, 0xff, 42]);
+  const compute = (signature: string) => bindingCompute({
+    path: 'market/prod', operation: 'verify', given: { credential: name, message, signature },
+  }, runtime, DEPLOY, () => {})!;
+  const wire = (signature: string) => JSON.stringify({ verify: { credential: name, message: Buffer.from(message).toString('base64url'), signature } });
+  const limit = Math.ceil(65536 / 3) * 4 + 256 * 576;
+  const prefix = 'é"';
+  const full = prefix + 'x'.repeat(limit - Buffer.byteLength(wire(prefix)));
+  for (const signature of [full, full + 'x']) {
+    const direct = await compute(signature);
+    const http = await bindingRoute(new Request(`${PUBLIC_URL}/compute/market/prod`, { method: 'POST', body: wire(signature) }), runtime, DEPLOY)!;
+    assert.equal(http.status, signature === full ? 200 : 413);
+    assert.deepEqual(direct instanceof Response ? await direct.json() : direct, await http.json());
+  }
+  assert.equal(use.mock.callCount(), 2);
+  for (const { arguments: [input] } of use.mock.calls) {
+    assert.ok('bound' in input && input.bound === DEPLOY && !('proof' in input));
+    assert.equal(input.route, hash(definition));
+  }
+  assert.ok('answer' in await app.vault.change({ ...ask, request: crypto.randomUUID(), definition: null, routes: proxyRoutesDigest([{ name, digest: hash(definition) }]) }));
+  world.memory.reads.clear();
+  const changed = await compute('x');
+  assert.ok(changed instanceof Response);
+  assert.deepEqual(await failed(changed), [503, 'route_changed']);
+  const gone = await compute('x');
+  assert.ok(gone instanceof Response && gone.status === 404);
+});
 
 test('bound forwarding skips only the proof digest and still checks declared payloads', async t => {
   const trust = binding(DEPLOY, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope: ON_PROD });

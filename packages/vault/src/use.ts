@@ -1,6 +1,6 @@
 import type { JsonObject } from '@coffre/core/schemas';
 import type { PasskeyPolicy } from '@coffre/core/passkeys';
-import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
+import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream, type VersionSelector } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
@@ -29,7 +29,7 @@ export type Ask = {
   request: string | null;
   ip: string | null;
   fresh?: boolean;
-  version?: number | 'live';
+  version?: VersionSelector;
   includeVersions?: number[];
   route?: string;
   allRoutes?: boolean;
@@ -104,15 +104,48 @@ const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `
 
 const isVersion = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MOST_VERSION;
 
-export function checkVersion(ask: Ask): void {
-  if (ask.includeVersions !== undefined && (ask.version !== 'live' || !Array.isArray(ask.includeVersions) || ask.includeVersions.length > 256 || ![...ask.includeVersions].every(isVersion))) {
-    throw new TypeError("only a live use can include up to 256 explicit positive integer versions");
+function pins(values: readonly number[]): number[] {
+  if (!Array.isArray(values) || values.length > 256) throw new TypeError('a use takes at most 256 versions');
+  const copy = [...values];
+  if (!copy.every(isVersion)) throw new TypeError('versions must be positive integers');
+  return [...new Set(copy)].sort((a, b) => a - b);
+}
+
+export function checkVersion(ask: Ask): Ask {
+  const { version, includeVersions } = ask;
+  if (includeVersions !== undefined && version !== 'live') throw new TypeError('only a live use can include additional versions');
+  if (version === undefined) return ask;
+  if (ask.purpose !== 'use' || ask.upstream === null || ask.keys?.length !== 1) {
+    throw new TypeError("versioned use requires purpose 'use', an upstream and exactly one key");
   }
-  if (ask.version === undefined) return;
-  const validVersion = ask.version === 'live' || isVersion(ask.version);
-  if (!validVersion || ask.purpose !== 'use' || ask.upstream === null || !Array.isArray(ask.keys) || ask.keys.length !== 1) {
-    throw new TypeError("versioned use requires purpose 'use', an upstream, exactly one key, and a positive integer version or 'live'");
+  if (version === 'live') return includeVersions === undefined ? ask : { ...ask, includeVersions: pins(includeVersions) };
+  if (isVersion(version)) return ask;
+  if (typeof version === 'object' && version !== null && !Array.isArray(version)) {
+    const { kind, current, versions, ...extra } = version;
+    const selected = pins(versions);
+    if (kind === 'exact' && typeof current === 'boolean' && (current || selected.length > 0) && selected.length === versions.length && Object.keys(extra).length === 0) {
+      return { ...ask, version: { kind, current, versions: selected } };
+    }
   }
+  throw new TypeError("version must be a positive integer, 'live', or an exact selection of distinct versions");
+}
+
+function versionRows({ version, includeVersions }: Ask): SQL {
+  if (version === undefined || typeof version === 'number') {
+    return sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = ${version ?? sql`held.current_version`}`;
+  }
+  const range = sql`BETWEEN coalesce(held.min_version, 1) AND held.current_version`;
+  if (version !== 'live') {
+    const asked = sql`${sql.param(version.versions)}::integer[]`;
+    const selected = version.current ? sql`array_append(${asked}, held.current_version)` : asked;
+    return sql`SELECT 'version', to_jsonb(t) FROM held JOIN secret_versions t
+      ON t.secret_id = held.id AND t.version = ANY(${selected}) AND t.version ${range}`;
+  }
+  const window = sql`FROM secret_versions v WHERE v.secret_id = held.id AND v.version ${range} ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}`;
+  if (!includeVersions?.length) return sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL (SELECT v.* ${window}) t`;
+  return sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL (
+    (SELECT v.version ${window}) UNION SELECT pin FROM unnest(${sql.param(includeVersions)}::integer[]) pin WHERE pin ${range}
+  ) wanted JOIN secret_versions t ON t.secret_id = held.id AND t.version = wanted.version`;
 }
 
 const BOUND_MS = 3_600_000;
@@ -163,7 +196,6 @@ function refused(memory: Memory, shape: string, at: number): void {
 
 export async function read(vault: Serving, ask: Ask): Promise<Read> {
   if ((ask.token === null) === (ask.bound === null) || (ask.token !== null && ask.token.length !== 32) || (ask.keys?.length ?? 0) > 1000) throw new Error('a use names a token by its SHA-256, or the service a binding names, and 1,000 keys at most');
-  checkVersion(ask);
   const generation = vault.memory.reads.generation;
   const order = ++vault.memory.readOrder;
   const at = vault.now();
@@ -172,14 +204,6 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
   const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
   const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
-  const include = ask.includeVersions === undefined ? sql`` : sql`UNION
-    SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND v.version = ANY(${sql.param(ask.includeVersions)}::integer[])
-      AND v.version BETWEEN coalesce(held.min_version, 1) AND held.current_version`;
-  const versionPart = ask.version === undefined
-    ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = held.current_version`
-    : typeof ask.version === 'number'
-      ? sql`SELECT 'version', to_jsonb(t) FROM secret_versions t JOIN held ON t.secret_id = held.id AND t.version = ${ask.version}`
-      : sql`SELECT 'version', to_jsonb(t) FROM held CROSS JOIN LATERAL ((SELECT v.* FROM secret_versions v WHERE v.secret_id = held.id AND held.current_version IS NOT NULL AND v.version >= coalesce(held.min_version, 1) AND v.version <= held.current_version ORDER BY v.version DESC LIMIT ${sql.raw(String(MAX_LIVE_VERSIONS))}) ${include}) t`;
   const started = performance.now();
   const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
     WITH RECURSIVE
@@ -212,7 +236,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'environment', to_jsonb(t) FROM environments t WHERE t.id IN (SELECT environment_id FROM held UNION ALL SELECT id FROM chain)
     UNION ALL SELECT 'secret', to_jsonb(t) FROM held t
     UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE t.environment_id IN (SELECT id FROM chain) AND t.restored_at IS NULL AND ${keyed(sql`t.key`)}
-    UNION ALL ${versionPart}) parts`, { prepare: true });
+    UNION ALL ${versionRows(ask)}) parts`, { prepare: true });
   const seen: Seen = { credential: [], principal: [], identity: [], grant: [], role: [], binding: [], ancestor: [], policy: [], project: [], environment: [], secret: [], dismissed: [], version: [] };
   const routes: { name: string; digest: string }[] = [];
   let invalidRoute = false;
@@ -240,7 +264,6 @@ type Decided = { caller: Caller | BoundCaller; project: Row<typeof projects>; en
 const NO_ACCESS: Refusal = { refused: 'no_access' };
 
 function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Refusal {
-  checkVersion(ask);
   const { seen } = found;
   const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
   const caller = ask.bound === null ? callerOf(rows, ask, vault, at) : boundCallerOf(rows, ask.bound, vault.workloads, at);
@@ -311,24 +334,25 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
     }
     if (held.currentVersion === null) return [{ key, refused: held === asked ? 'no_value' : 'unreadable' }];
     const owner = asked === held ? layer.owner : null;
-    if (typeof ask.version === 'number') {
+    if (ask.version !== undefined) {
+      const current = held.currentVersion;
       const floor = held.minVersion ?? 1;
-      if (ask.version < floor || ask.version > held.currentVersion) return [{ key, refused: 'unknown_version' }];
-      const version = versions.get(`${held.id} ${ask.version}`);
-      if (version === undefined) return [{ key, refused: 'unreadable' }];
-      if (version.version === held.currentVersion && natureOf(version) !== held.nature) return [{ key, refused: 'unreadable' }];
-      return [{ key, held, asked, version, owner }];
-    }
-    if (ask.version === 'live') {
-      const floor = held.minVersion ?? 1;
-      const liveVersions = seen.version
-        .filter((row) => row.secretId === held.id && row.version >= floor && row.version <= held.currentVersion!)
-        .sort((a, b) => b.version - a.version)
-        .filter((row, i) => i < MAX_LIVE_VERSIONS || ask.includeVersions?.includes(row.version));
-      if (liveVersions.length === 0) return [{ key, refused: 'unreadable' }];
-      return liveVersions.map((version) => (version.version === held.currentVersion && natureOf(version) !== held.nature
-        ? { key, refused: 'unreadable' }
-        : { key, held, asked, version, owner }));
+      const selected = new Set<number>();
+      if (typeof ask.version === 'number') {
+        if (ask.version < floor || ask.version > current) return [{ key, refused: 'unknown_version' }];
+        selected.add(ask.version);
+      } else {
+        const selector = ask.version;
+        const count = selector === 'live' ? MAX_LIVE_VERSIONS : selector.current ? 1 : 0;
+        for (let i = 0; i < count && current - i >= floor; i++) selected.add(current - i);
+        const pins = selector === 'live' ? ask.includeVersions ?? [] : selector.versions;
+        for (const pin of pins) if (pin >= floor && pin <= current) selected.add(pin);
+      }
+      return [...selected].sort((a, b) => b - a).map((number) => {
+        const version = versions.get(`${held.id} ${number}`);
+        if (!version || (number === current && natureOf(version) !== held.nature)) return { key, refused: 'unreadable' };
+        return { key, held, asked, version, owner };
+      });
     }
     const version = versions.get(`${held.id} ${held.currentVersion}`);
     if (version === undefined || natureOf(version) !== held.nature) return [{ key, refused: 'unreadable' }];

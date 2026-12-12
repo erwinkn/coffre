@@ -39,9 +39,7 @@ function asked(input: UseInput): Ask {
   if (route !== undefined && (purpose !== 'use' || !to || !text(route) || !HASH.test(route))) throw new TypeError('a stored route needs its upstream name and definition digest');
   const who = 'bound' in input ? { token: null, proof: null, ...bound(input) } : { ...presented(input), bound: null };
   const ask = { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, version, fresh, includeVersions: input.includeVersions };
-  checkVersion(ask);
-  if (ask.includeVersions !== undefined) ask.includeVersions = [...ask.includeVersions];
-  return ask;
+  return checkVersion(ask);
 }
 
 function hostname(value: unknown): value is string {
