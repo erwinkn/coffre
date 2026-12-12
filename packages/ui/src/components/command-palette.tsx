@@ -23,6 +23,25 @@ import {
   Users,
 } from './icons';
 
+export function sections(capabilities: UiCapabilities, denials = false) {
+  const page = <P extends '/projects' | '/users' | '/service-accounts' | '/audit' | '/settings'>(
+    path: P, label: string, icon: typeof Folder, value: string, denied = false,
+  ) => ({ path, label, icon, value, denied });
+  type Page = ReturnType<typeof page>;
+  return [
+    page('/projects', 'Projects', Folder, 'projects all'),
+    ...administrationEntries<Page>(capabilities, {
+      users: [page('/users', 'Users', Users, 'users people members directory')],
+      services: [page('/service-accounts', 'Service accounts', Key, 'service accounts tokens machines ci oidc directory')],
+      audit: [
+        page('/audit', 'Audit', Ledger, 'audit log history reads'),
+        ...(denials ? [page('/audit', 'Audit, denials', SlashCircle, 'audit denials denied refused', true)] : []),
+      ],
+    }),
+    page('/settings', 'Settings', Settings, 'settings instance sign-in'),
+  ];
+}
+
 type Command = {
   value: string;
   icon: ReactNode;
@@ -111,87 +130,28 @@ export function CommandPalette({
     {
       value: 'Pages',
       items: [
-        {
-          value: 'projects all',
-          icon: <Folder size={15} />,
-          label: 'Projects',
-          path: '/projects',
-          run: closing(() => navigate({ to: '/projects' })),
-        },
-        ...administrationEntries<Command>(capabilities, {
-          users: [
-            {
-              value: 'users people members directory',
-              icon: <Users size={15} />,
-              label: 'Users',
-              path: '/users',
-              run: closing(() => navigate({ to: '/users' })),
-            },
-          ],
-          services: [
-            {
-              value: 'service accounts tokens machines ci oidc directory',
-              icon: <Key size={15} />,
-              label: 'Service accounts',
-              path: '/service-accounts',
-              run: closing(() => navigate({ to: '/service-accounts' })),
-            },
-          ],
-          audit: [
-            {
-              value: 'audit log history reads',
-              icon: <Ledger size={15} />,
-              label: 'Audit',
-              path: '/audit',
-              run: closing(() => navigate({ to: '/audit', search: {} })),
-            },
-            {
-              value: 'audit denials denied refused',
-              icon: <SlashCircle size={15} />,
-              label: 'Audit, denials',
-              path: '/audit',
-              run: closing(() => navigate({ to: '/audit', search: { decision: 'deny', detail: '1' } })),
-            },
-          ],
-        }),
-        {
-          value: 'settings instance sign-in',
-          icon: <Settings size={15} />,
-          label: 'Settings',
-          path: '/settings',
-          run: closing(() => navigate({ to: '/settings' })),
-        },
+        ...sections(capabilities, true).map(({ path, label, icon: Icon, value, denied }) => ({
+          path, label, value, icon: <Icon size={15} />,
+          run: closing(() => path === '/audit'
+            ? navigate({ to: path, search: denied ? { decision: 'deny', detail: '1' } : {} })
+            : navigate({ to: path })),
+        })),
         {
           value: 'account preferences appearance identity profile me',
-          icon: <UserCog size={15} />,
-          label: 'Account',
-          path: '/account',
+          icon: <UserCog size={15} />, label: 'Account', path: '/account',
           run: closing(() => navigate({ to: '/account' })),
         },
       ],
     },
     {
       value: 'Appearance',
-      items: [
-        {
-          value: 'theme system automatic',
-          icon: <Monitor size={15} />,
-          label: 'Match system colours',
-          run: closing(() => setTheme('system')),
-        },
-        {
-          value: 'theme light paper',
-          icon: <Sun size={15} />,
-          label: 'Light',
-          run: closing(() => setTheme('light')),
-        },
-        {
-          value: 'theme dark night',
-          icon: <Moon size={15} />,
-          label: 'Dark',
-          run: closing(() => setTheme('dark')),
-        },
-      ],
+      items: ([
+        ['system', 'Match system colours', Monitor, 'automatic'],
+        ['light', 'Light', Sun, 'paper'],
+        ['dark', 'Dark', Moon, 'night'],
+      ] as const).map(([theme, label, Icon, alias]) => ({
+        value: `theme ${theme} ${alias}`, icon: <Icon size={15} />, label, run: closing(() => setTheme(theme)),
+      })),
     },
   ];
   const groups = commands

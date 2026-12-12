@@ -1,4 +1,6 @@
-import { Fragment, useState } from 'react';
+import { Column, Table } from './table';
+import { useForm } from '../lib/form';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu } from '@base-ui/react/menu';
 import { EVERYWHERE, scopeInWords, unscoped } from '@coffre/core/access';
@@ -12,11 +14,11 @@ import { useRoles } from '../lib/use-roles';
 import { useChange, useChangeStatus } from '../lib/use-change';
 import type { DirectoryPrincipal } from '../shared/models';
 import { setByDeployment } from './affordances';
-import { RowFailure, RowPending, rowClass } from './row-state';
-import { ConfirmDialog, EmptyState, MenuPopup, Modal, Spinner, Timestamp, Toggletip } from './ui';
+import { ActionCell, ResourceRow, RowFailure } from './row-state';
+import { AddDialog, ConfirmDialog, EmptyState, Form, FormActions, MenuAction, MenuPopup, Modal, Spinner, TextField, Timestamp, Toggletip } from './ui';
 import { PrincipalLink } from './principal';
 import { RoleField } from './role-field';
-import { Clock, Folder, GitHub, Key, Link, Lock, MoreHorizontal, Pencil, Plus, ShieldCheck, User, X } from './icons';
+import { Clock, Folder, GitHub, Key, Link, Lock, MoreHorizontal, Pencil, ShieldCheck, User, X } from './icons';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 
@@ -66,102 +68,63 @@ export function DirectoryTable({
           </EmptyState>
         ) : (
           <div className="dt-wrap">
-            <table className={`dt directory directory-${principalType} stacks${users ? '' : ' stacks-inline'}`}>
-              <thead>
-                <tr>
-                  <th className="n">#</th>
-                  <th className="col-principal">
-                    <span className="th">
-                      {users ? <User size={14} /> : <Key size={14} />}
-                      {users ? 'Email' : 'Name'}
-                    </span>
-                  </th>
-                  {users ? (
-                    <th className="col-role">
-                      <span className="th">
-                        <ShieldCheck size={14} />
-                        Role
-                      </span>
-                    </th>
-                  ) : (
-                    <>
-                      <th className="col-signin">
-                        <span className="th">
-                          <Link size={14} />
-                          Signs in with
-                        </span>
-                      </th>
-                      <th className="col-access">
-                        <span className="th">
-                          <Folder size={14} />
-                          Access
-                        </span>
-                      </th>
-                      <th className="col-used">
-                        <span className="th">
-                          <Clock size={14} />
-                          Last used
-                        </span>
-                      </th>
-                    </>
-                  )}
-                  <th className="col-actions">
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {principals.map((principal, index) => {
-                  const state = status(memberOf(principal));
-                  return (
-                    <Fragment key={principal.principalId}>
-                      <tr className={`row-link ${rowClass(state)}`}>
-                        <td className="n">{index + 1}</td>
-                        <td
-                          className="col-lead"
-                          data-label={principal.principalType === 'user' ? 'Email' : 'Name'}
-                        >
-                          <PrincipalLink
-                            type={principal.principalType}
-                            id={principal.principalId}
-                            stretch
-                          />
-                        </td>
-                        {users ? (
-                          <td className="col-role" data-label="Role">
-                            <InstanceRole principal={principal} />
-                          </td>
-                        ) : (
-                          <ServiceCells principal={principal} adding={state.state === 'pending' && state.kind === 'saving'} />
-                        )}
-                        <td className="col-actions">
-                          {state.state === 'pending' ? (
-                            <RowPending status={state} />
-                          ) : (
-                            <PrincipalActions principal={principal} />
-                          )}
-                        </td>
-                      </tr>
-                      <RowFailure
-                        status={state}
-                        columns={columns}
-                        onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
+            <Table className={`dt directory directory-${principalType} stacks${users ? '' : ' stacks-inline'}`} actions="Actions" headings={<>
+              <th className="n">#</th>
+              <th className="col-principal">
+                <span className="th">
+                  {users ? <User size={14} /> : <Key size={14} />}
+                  {users ? 'Email' : 'Name'}
+                </span>
+              </th>
+              {users ? (
+                <Column className="col-role" icon={ShieldCheck}>Role</Column>
+              ) : (
+                <>
+                  <Column className="col-signin" icon={Link}>Signs in with</Column>
+                  <Column className="col-access" icon={Folder}>Access</Column>
+                  <Column className="col-used" icon={Clock}>Last used</Column>
+                </>
+              )}
+            </>}>
+              {principals.map((principal, index) => {
+                const state = status(memberOf(principal));
+                return (
+                  <ResourceRow key={principal.principalId} status={state} columns={columns} dismiss={dismiss} link>
+                    <td className="n">{index + 1}</td>
+                    <td
+                      className="col-lead"
+                      data-label={principal.principalType === 'user' ? 'Email' : 'Name'}
+                    >
+                      <PrincipalLink
+                        type={principal.principalType}
+                        id={principal.principalId}
+                        stretch
                       />
-                    </Fragment>
-                  );
-                })}
-                {refused.map(({ mutationId, vars, status: failed }) => (
-                  <RowFailure
-                    key={mutationId}
-                    status={failed}
-                    columns={columns}
-                    onDismiss={() => dismiss(mutationId)}
-                  >
-                    {vars.principalId} was not added.
-                  </RowFailure>
-                ))}
-              </tbody>
-            </table>
+                    </td>
+                    {users ? (
+                      <td className="col-role" data-label="Role">
+                        <InstanceRole principal={principal} />
+                      </td>
+                    ) : (
+                      <ServiceCells principal={principal} adding={state.state === 'pending' && state.kind === 'saving'} />
+                    )}
+                    <ActionCell status={state}>
+                      <PrincipalActions principal={principal} />
+                    </ActionCell>
+                  </ResourceRow>
+                );
+              })}
+              {refused.map(({ mutationId, vars, status: failed }) => (
+                <RowFailure
+                  key={mutationId}
+                  status={failed}
+                  columns={columns}
+                  onDismiss={() => dismiss(mutationId)}
+                >
+                  {vars.principalId} was not added.
+                </RowFailure>
+              ))}
+            </Table>
           </div>
         )}
       </section>
@@ -300,9 +263,11 @@ export function PrincipalActions({
   principal: DirectoryPrincipal;
   trigger?: string;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [role, setRole] = useState<RoleVars>(roleOf(principal));
+  type Dialog = { kind: 'role'; role: RoleVars } | { kind: 'remove' } | null;
+  const [dialog, show] = useState<Dialog>(null);
+  const close = () => show(null);
+  const role = dialog?.kind === 'role' ? dialog.role : roleOf(principal);
+  const confirming = dialog?.kind === 'remove';
   const { capabilities, principal: me } = useShell();
   const coffre = useCoffre();
   const saveRole = useChange(changeRole(coffre));
@@ -346,63 +311,39 @@ export function PrincipalActions({
         <MenuPopup align="end">
           {principal.principalType === 'user' && (!self || capabilities.ownsInstance) && capabilities.runsInstance && (
             <>
-              <Menu.Item
-                className="menu-item"
-                onClick={() => {
-                  setRole(roleOf(principal));
-                  setEditing(true);
-                }}
-              >
-                <Pencil size={14} />
-                Change role
-              </Menu.Item>
+              <MenuAction icon={Pencil} onClick={() => {
+                  show({ kind: 'role', role: roleOf(principal) });
+                }}>Change role</MenuAction>
               <Menu.Separator className="menu-sep" />
             </>
           )}
-          <Menu.Item
-            className="menu-item menu-item-danger"
-            onClick={() => setConfirming(true)}
-          >
-            <X size={14} />
-            Remove {kind}…
-          </Menu.Item>
+          <MenuAction icon={X} danger onClick={() => show({ kind: 'remove' })}>Remove {kind}…</MenuAction>
         </MenuPopup>
       </Menu.Root>
 
       {principal.principalType === 'user' && (
         <Modal
-          open={editing}
-          onOpenChange={setEditing}
+          open={dialog?.kind === 'role'}
+          onOpenChange={close}
           title={
             <>
               Role of <span className="mono">{principal.principalId}</span>
             </>
           }
         >
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              saveRole({ principalId: principal.principalId, ...role });
-              setEditing(false);
-            }}
-          >
-            <RoleField value={role} onChange={setRole} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={() => setEditing(false)}>
-                Cancel
-              </button>
-              <button className="btn btn-primary" type="submit" disabled={!scopeComplete(role)}>
-                Save
-              </button>
-            </div>
-          </form>
+          <Form onSubmit={() => {
+            saveRole({ principalId: principal.principalId, ...role });
+            close();
+          }}>
+            <RoleField value={role} onChange={(role) => show({ kind: 'role', role })} />
+            <FormActions cancel={close} disabled={!scopeComplete(role)}>Save</FormActions>
+          </Form>
         </Modal>
       )}
 
       <ConfirmDialog
         open={confirming}
-        onOpenChange={setConfirming}
+        onOpenChange={close}
         title={
           <>
             Remove <span className="mono">{principal.principalId}</span>?
@@ -463,73 +404,32 @@ function RemovalPreview({ principal, open }: { principal: DirectoryPrincipal; op
   );
 }
 
+export function PrincipalField({ principalType, value, onChange, hint }: {
+  principalType: PrincipalType; value: string; onChange: (value: string) => void; hint?: string;
+}) {
+  const user = principalType === 'user';
+  return (
+    <TextField label={user ? 'Email' : 'Service account name'} className="input input-mono"
+      autoFocus spellCheck={false} autoComplete="off" placeholder={user ? 'someone@acme.example' : 'ci-deploy'}
+      value={value} onChange={onChange} hint={hint} />
+  );
+}
+
 export function AddPrincipal({ principalType }: { principalType: PrincipalType }) {
-  const [open, setOpen] = useState(false);
-  const [principalId, setPrincipalId] = useState('');
-  const [role, setRole] = useState<RoleVars>(MEMBER);
+  const [{ principalId, role }, edit] = useForm({ principalId: '', role: MEMBER });
   const add = useChange(invite(useCoffre()));
   const kind = KIND[principalType];
 
-  function close() {
-    setOpen(false);
-    setPrincipalId('');
-    setRole(MEMBER);
-  }
-
   return (
-    <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}>
-        <Plus size={14} />
-        Add {kind}
-      </button>
-
-      <Modal
-        open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
-        title={`Add a ${kind}`}
-        description={
-          principalType === 'user'
-            ? undefined
-            : 'This gives the service account no project access. Grant it afterwards, from its page or a project\'s.'
-        }
-      >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            add({ principalType, principalId: principalId.trim(), ...role });
-            close();
-          }}
-        >
-          <label className="field">
-            <span className="label">
-              {principalType === 'user' ? 'Email' : 'Service account name'}
-            </span>
-            <input
-              className="input input-mono"
-              autoFocus
-              spellCheck={false}
-              autoComplete="off"
-              value={principalId}
-              placeholder={
-                principalType === 'user' ? 'someone@acme.example' : 'ci-deploy'
-              }
-              onChange={(event) => setPrincipalId(event.target.value)}
-            />
-          </label>
-
-          {principalType === 'user' && <RoleField value={role} onChange={setRole} />}
-
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={close}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" type="submit" disabled={principalId.trim() === '' || !scopeComplete(role)}>
-              Add {kind}
-            </button>
-          </div>
-        </form>
-      </Modal>
-    </>
+    <AddDialog trigger={`Add ${kind}`} action={`Add ${kind}`} title={`Add a ${kind}`}
+      description={principalType === 'user' ? undefined
+        : "This gives the service account no project access. Grant it afterwards, from its page or a project's."}
+      reset={() => edit({ principalId: '', role: MEMBER })}
+      disabled={principalId.trim() === '' || !scopeComplete(role)} submit={() => {
+        add({ principalType, principalId: principalId.trim(), ...role });
+      }}>
+      <PrincipalField principalType={principalType} value={principalId} onChange={(principalId) => edit({ principalId })} />
+      {principalType === 'user' && <RoleField value={role} onChange={(role) => edit({ role })} />}
+    </AddDialog>
   );
 }

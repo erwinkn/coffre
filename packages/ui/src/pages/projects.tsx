@@ -1,3 +1,4 @@
+import { Column, Table } from '../components/table';
 import { useState } from 'react';
 import { byFolder } from '@coffre/client';
 import { useSuspenseQuery } from '@tanstack/react-query';
@@ -12,14 +13,14 @@ import type { ProjectSummary } from '../shared/models';
 import { isActiveAccessibleEnvironment } from '../lib/project-environments';
 import { slugProblem } from '../lib/validation';
 import { RowFailure, RowPending, rowClass } from '../components/row-state';
-import { EmptyState, ErrorLine, Modal } from '../components/ui';
+import { AddDialog, EmptyState, ErrorLine, TextField } from '../components/ui';
 import { FolderMenu, FolderRow } from '../components/folders';
 import { toast } from 'sonner';
 import { affects } from '../lib/queries';
 import { useAction } from '../lib/use-action';
 import { ClosedDoor, PageHeader } from '../components/page';
 import { Tile } from '../components/tile';
-import { AlertTriangle, Folder, Hash, Layers, Lock, Plus } from '../components/icons';
+import { AlertTriangle, Folder, Hash, Layers, Lock } from '../components/icons';
 import { PasskeyPrompt } from '../components/passkeys';
 import {
   ProjectEmptyStateCopy,
@@ -99,10 +100,11 @@ export function ProjectsPage() {
 
 function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[]; refused?: boolean }) {
   const { status, failedAdds, dismiss } = useChangeStatus(projectsList.queryKey);
-  const numbers = new Map(byFolder(projects).flatMap(([, inFolder]) => inFolder).map((project, index) => [project.slug, index]));
+  const groups = byFolder(projects);
+  const numbers = new Map(groups.flatMap(([, inFolder]) => inFolder).map((project, index) => [project.slug, index]));
   const coffre = useCoffre();
   const refile = useAction();
-  const folders = byFolder(projects).flatMap(([folder]) => (folder === null ? [] : [folder]));
+  const folders = groups.flatMap(([folder]) => (folder === null ? [] : [folder]));
   const folderMenu = (folder: string, inFolder: ProjectSummary[]) =>
     inFolder.every((project) => project.permissions.includes('project.manage')) && (
       <FolderMenu
@@ -125,53 +127,33 @@ function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[
   return (
     <div className="dt-wrap">
       {refile.error !== null && <ErrorLine error={refile.error} />}
-      <table className="dt projects stacks">
-        <thead>
-          <tr>
-            <th className="n">#</th>
-            <th className="col-project">
-              <span className="th">
-                <Folder size={14} />
-                Project
-              </span>
-            </th>
-            <th>
-              <span className="th">
-                <Layers size={14} />
-                Environments
-              </span>
-            </th>
-            <th className="col-shrink col-secrets">
-              <span className="th">
-                <Hash size={14} />
-                Secrets
-              </span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {byFolder(projects).flatMap(([folder, inFolder]) => [
-            ...(folder === null ? [] : [<FolderRow key={`folder:${folder}`} folder={folder} count={inFolder.length} columns={4} actions={folderMenu(folder, inFolder)} />]),
-            ...inFolder.map((project) => (
-              <ProjectRow
-                key={project.slug}
-                number={(numbers.get(project.slug) ?? 0) + 1}
-                project={project}
-                status={status(project.slug)}
-                onDismiss={dismiss}
-              />
-            )),
-          ])}
-          {refused &&
-            failedAdds<{ slug: string }>(projects.map((project) => project.slug)).map(
-              ({ mutationId, vars, status: failed }) => (
-                <RowFailure key={mutationId} status={failed} columns={4} onDismiss={() => dismiss(mutationId)}>
-                  Project {vars.slug} was not created.
-                </RowFailure>
-              ),
-            )}
-        </tbody>
-      </table>
+      <Table className="dt projects stacks" headings={<>
+        <th className="n">#</th>
+        <Column className="col-project" icon={Folder}>Project</Column>
+        <Column icon={Layers}>Environments</Column>
+        <Column className="col-shrink col-secrets" icon={Hash}>Secrets</Column>
+      </>}>
+        {groups.flatMap(([folder, inFolder]) => [
+          ...(folder === null ? [] : [<FolderRow key={`folder:${folder}`} folder={folder} count={inFolder.length} columns={4} actions={folderMenu(folder, inFolder)} />]),
+          ...inFolder.map((project) => (
+            <ProjectRow
+              key={project.slug}
+              number={(numbers.get(project.slug) ?? 0) + 1}
+              project={project}
+              status={status(project.slug)}
+              onDismiss={dismiss}
+            />
+          )),
+        ])}
+        {refused &&
+          failedAdds<{ slug: string }>(projects.map((project) => project.slug)).map(
+            ({ mutationId, vars, status: failed }) => (
+              <RowFailure key={mutationId} status={failed} columns={4} onDismiss={() => dismiss(mutationId)}>
+                Project {vars.slug} was not created.
+              </RowFailure>
+            ),
+          )}
+      </Table>
     </div>
   );
 }
@@ -274,68 +256,18 @@ function ProjectRow({
 
 function NewProject() {
   const [slug, setSlug] = useState('');
-  const [open, setOpen] = useState(false);
   const create = useChange(createProject(useCoffre()));
   const slugError = slug === '' ? null : slugProblem(slug);
 
-  function close() {
-    setOpen(false);
-  }
-
   return (
-    <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}>
-        <Plus size={14} />
-        New project
-      </button>
-
-      <Modal
-        open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
-        title="New project"
-        description="A project holds environments."
-      >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            create({ slug });
-            setSlug('');
-            close();
-          }}
-        >
-          <label className="field">
-            <span className="label">Slug</span>
-            <input
-              className="input input-mono"
-              autoFocus
-              spellCheck={false}
-              autoComplete="off"
-              placeholder="market"
-              value={slug}
-              aria-invalid={slugError !== null}
-              aria-describedby="new-project-slug-hint"
-              onChange={(event) => setSlug(event.target.value)}
-            />
-            <span className={`hint${slugError !== null ? ' edit-note-error' : ''}`} id="new-project-slug-hint">
-              {slugError ?? 'Used in paths, as in market/prod.'}
-            </span>
-          </label>
-
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={close}>
-              Cancel
-            </button>
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={slug === '' || slugError !== null}
-            >
-              Create project
-            </button>
-          </div>
-        </form>
-      </Modal>
-    </>
+    <AddDialog trigger="New project" action="Create project" description="A project holds environments."
+      disabled={slug === '' || slugError !== null} submit={() => {
+        create({ slug });
+        setSlug('');
+      }}>
+      <TextField label="Slug" className="input input-mono" autoFocus spellCheck={false} autoComplete="off"
+        placeholder="market" value={slug} onChange={setSlug} problem={slugError}
+        hintId="new-project-slug-hint" hint="Used in paths, as in market/prod." />
+    </AddDialog>
   );
 }

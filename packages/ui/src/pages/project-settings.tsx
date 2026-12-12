@@ -1,15 +1,14 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { useRouter } from '@tanstack/react-router';
 import { useShell } from '../lib/use-shell';
 import { toast } from 'sonner';
 import { useCoffre } from '../lib/coffre';
-import { affects, queries } from '../lib/queries';
+import { affects } from '../lib/queries';
 import { useAction } from '../lib/use-action';
 import type { ProjectSummary } from '../shared/models';
-import { ArchiveBlocked, archiveBlockers } from '../components/references';
+import { ArchivePlace } from '../components/references';
 import { folderProblem, slugProblem } from '../lib/validation';
-import { ConfirmDialog, ErrorLine, Spinner } from '../components/ui';
+import { ErrorLine, Spinner, TextField } from '../components/ui';
 import { Card } from '../components/page';
 import { DeletePlaceDialog } from '../components/delete-place';
 import { Archive, RotateBack, Trash } from '../components/icons';
@@ -68,33 +67,10 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
         }}
       >
         <div className="form-row">
-          <label className="field">
-            <span className="label">Slug</span>
-            <input
-              className="input input-mono"
-              spellCheck={false}
-              value={slug}
-              aria-invalid={slugError !== null}
-              onChange={(event) => setSlug(event.target.value)}
-            />
-            <span className={`hint${slugError !== null ? ' edit-note-error' : ''}`}>
-              {slugError ?? 'Scripts that name the old slug will need the new one.'}
-            </span>
-          </label>
-          <label className="field">
-            <span className="label">Folder</span>
-            <input
-              className="input"
-              spellCheck={false}
-              placeholder="No folder"
-              value={folder}
-              aria-invalid={folderError !== null}
-              onChange={(event) => setFolder(event.target.value)}
-            />
-            <span className={`hint${folderError !== null ? ' edit-note-error' : ''}`}>
-              {folderError ?? 'Where Projects lists it. Changes nothing else.'}
-            </span>
-          </label>
+          <TextField label="Slug" value={slug} onChange={setSlug} className="input input-mono" spellCheck={false}
+            problem={slugError} hint="Scripts that name the old slug will need the new one." />
+          <TextField label="Folder" value={folder} onChange={setFolder} spellCheck={false} placeholder="No folder"
+            problem={folderError} hint="Where Projects lists it. Changes nothing else." />
         </div>
         <div className="form-actions">
           <button
@@ -117,17 +93,13 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
 }
 
 function DangerZone({ project }: { project: ProjectSummary }) {
-  const [confirming, setConfirming] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [dialog, show] = useState<'archive' | 'delete' | null>(null);
+  const close = () => show(null);
   const coffre = useCoffre();
   const router = useRouter();
   const { capabilities } = useShell();
   const { pending, error, run } = useAction();
   const isArchived = project.archivedAt !== null;
-  const archiving = confirming && !isArchived;
-  const { data: lent } = useQuery({ ...queries.references(coffre, project.slug), enabled: archiving });
-  const blockers = archiving && lent?.ok === true ? archiveBlockers(project.slug, lent.references) : [];
-  const asking = archiving && lent === undefined;
   const canDelete = isArchived && capabilities.runsInstance;
 
   return (
@@ -146,7 +118,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
         </div>
         <button
           className={`btn ${isArchived ? '' : 'btn-danger-outline'}`}
-          onClick={() => setConfirming(true)}
+          onClick={() => show('archive')}
           disabled={pending}
         >
           {pending ? (
@@ -168,7 +140,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
               Erases its values for good and frees its name. The audit log keeps the names.
             </p>
           </div>
-          <button className="btn btn-danger-outline" onClick={() => setDeleting(true)}>
+          <button className="btn btn-danger-outline" onClick={() => show('delete')}>
             <Trash size={14} />
             {`Delete ${project.slug}…`}
           </button>
@@ -177,8 +149,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
       {canDelete && (
         <DeletePlaceDialog
           path={project.slug}
-          open={deleting}
-          onOpenChange={setDeleting}
+          open={dialog === 'delete'} onOpenChange={close}
           onDeleted={async () => {
             toast.success(`${project.slug} deleted`);
             await router.navigate({ to: '/projects' });
@@ -186,45 +157,18 @@ function DangerZone({ project }: { project: ProjectSummary }) {
         />
       )}
 
-      <ConfirmDialog
-        open={confirming}
-        onOpenChange={setConfirming}
-        title={
+      <ArchivePlace path={project.slug} open={dialog === 'archive'} close={close} archived={isArchived}
+        onConfirm={() => run(() => coffre.projects.update(project.slug, { archived: !isArchived }), {
+          affects: affects.places(),
+          onSuccess: () => toast.success(isArchived ? `${project.slug} restored` : `${project.slug} archived`),
+        })}>
+        {isArchived ? 'Its environments serve reads again, to everyone with a grant on it.' : (
           <>
-            {isArchived ? 'Restore' : 'Archive'} <span className="mono">{project.slug}</span>?
+            Every environment in <span className="mono">{project.slug}</span> stops serving
+            reads, to machines already running too. Nothing is deleted, and you can restore it here at any time.
           </>
-        }
-        body={
-          isArchived ? (
-            <>
-              Its environments serve reads again, to everyone with a grant on it.
-            </>
-          ) : (
-            <>
-              Every environment in <span className="mono">{project.slug}</span> stops serving
-              reads, to machines already running too. Nothing is deleted, and you can restore it
-              here at any time.
-            </>
-          )
-        }
-        detail={<ArchiveBlocked references={blockers} />}
-        confirmLabel={isArchived ? `Restore ${project.slug}` : `Archive ${project.slug}`}
-        confirmDisabled={asking || blockers.length > 0}
-        destructive={!isArchived}
-        onConfirm={() =>
-          run(
-            () =>
-              coffre.projects.update(project.slug, { archived: !isArchived }),
-            {
-              affects: affects.places(),
-              onSuccess: () =>
-                toast.success(
-                  isArchived ? `${project.slug} restored` : `${project.slug} archived`,
-                ),
-            },
-          )
-        }
-      />
+        )}
+      </ArchivePlace>
     </Card>
   );
 }

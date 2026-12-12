@@ -11,7 +11,7 @@ import { useShell } from '../lib/use-shell';
 import { Card, Fact, PageHeader } from '../components/page';
 import { ScopeField } from '../components/role-field';
 import { RolesSettings } from '../components/role-editor';
-import { ErrorLine, Modal, Spinner, Toggletip } from '../components/ui';
+import { ErrorLine, Form, FormActions, Modal, Toggletip } from '../components/ui';
 import { Info, Pencil } from '../components/icons';
 
 export function SettingsPage() {
@@ -110,32 +110,20 @@ function ServiceSetup({ scope }: { scope: Scope }) {
         title="Who sets up service accounts"
         description="People set up service accounts, and give them what they hold, in these projects and environments. All except prod keeps prod's to Admins."
       >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            run(() => client.settings.set({ serviceAccounts: draft }), {
-              affects: affects.settings(),
-              onSuccess: () => {
-                toast.success('Saved where people set up service accounts');
-                setOpen(false);
-                setError(null);
-              },
-            });
-          }}
-        >
+        <Form onSubmit={() => {
+          run(() => client.settings.set({ serviceAccounts: draft }), {
+            affects: affects.settings(),
+            onSuccess: () => {
+              toast.success('Saved where people set up service accounts');
+              setOpen(false);
+              setError(null);
+            },
+          });
+        }}>
           <ScopeField legend="Where" scope={draft} onChange={setDraft} />
           <ErrorLine error={error} />
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={close}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" type="submit" disabled={pending}>
-              {pending && <Spinner />}
-              Save
-            </button>
-          </div>
-        </form>
+          <FormActions cancel={close} pending={pending}>Save</FormActions>
+        </Form>
       </Modal>
     </Card>
   );

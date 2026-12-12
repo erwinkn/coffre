@@ -1,8 +1,9 @@
+import { Table } from '../components/table';
 import type { IdentityRow, SessionRow } from '@coffre/client';
 import { Link, Outlet } from '@tanstack/react-router';
 import { useSuspenseQuery } from '@tanstack/react-query';
 
-import { Fragment, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { isFresh } from '@coffre/core/passkey-policy';
 import { useShell } from '../lib/use-shell';
@@ -11,7 +12,7 @@ import { PageTabs } from '../components/tabs';
 import { ThemeCards } from '../components/theme';
 import { InstanceRole } from '../components/directory';
 import { ConfirmButton, CopyButton, EmptyState, ErrorLine, Notice, Timestamp } from '../components/ui';
-import { Link as LinkIcon, Monitor, Passkey, ProviderMark, SignOut, Sun, Terminal, User, X } from '../components/icons';
+import { Link as LinkIcon, Monitor, Passkey, ProviderMark, SignOut, Sun, Terminal, User } from '../components/icons';
 import { PasskeysCard } from '../components/passkeys';
 import { freshBeforehand } from '../lib/step-up';
 import { signinErrorMessage } from '../lib/signin-errors';
@@ -21,7 +22,7 @@ import { useMounted } from '../lib/mounted';
 import { disconnectApp, endSession, revokeCredential, unlinkIdentity } from '../lib/changes';
 import { queries } from '../lib/queries';
 import { useChange, useChangeStatus } from '../lib/use-change';
-import { RowFailure, RowPending, rowClass } from '../components/row-state';
+import { ActionCell, ResourceRow, RowPending } from '../components/row-state';
 import { ConnectedAppsCard } from '../components/connected-apps';
 import { PersonalTokensCard } from '../components/personal-tokens';
 import { pageRoute } from '../lib/page-route';
@@ -225,87 +226,63 @@ function SigninAccountsCard({
           </EmptyState>
         ) : (
           <div className="dt-wrap">
-            <table className="dt stacks stacks-inline">
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th className="col-shrink">Linked (UTC)</th>
-                  <th className="col-shrink">Last sign-in</th>
-                  <th className="col-actions">
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {identities.map((identity) => {
-                  const label = providerLabel(providers, identity.provider);
-                  const brand = providers.find((p) => p.id === identity.provider)?.brand ?? 'oidc';
-                  const state = status(identity.id);
-                  return (
-                    <Fragment key={identity.id}>
-                      <tr className={rowClass(state)}>
-                        <td>
-                          <span className="cell-account">
-                            <ProviderMark brand={brand} />
-                            <span className="cell-stack">
-                              <span>{label}</span>
-                              {identity.email !== null && <small className="mono">{identity.email}</small>}
-                            </span>
-                          </span>
-                        </td>
-                        <td className="nowrap" data-label="Linked (UTC)">
-                          <Timestamp iso={identity.createdAt} />
-                        </td>
-                        <td className="nowrap cell-muted" data-label="Last sign-in">
-                          {identity.lastSignInAt === null ? (
-                            'Never'
+            <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
+              <th>Account</th>
+              <th className="col-shrink">Linked (UTC)</th>
+              <th className="col-shrink">Last sign-in</th>
+            </>}>
+              {identities.map((identity) => {
+                const label = providerLabel(providers, identity.provider);
+                const brand = providers.find((p) => p.id === identity.provider)?.brand ?? 'oidc';
+                const state = status(identity.id);
+                return (
+                  <ResourceRow key={identity.id} status={state} columns={4} dismiss={dismiss}>
+                    <td>
+                      <span className="cell-account">
+                        <ProviderMark brand={brand} />
+                        <span className="cell-stack">
+                          <span>{label}</span>
+                          {identity.email !== null && <small className="mono">{identity.email}</small>}
+                        </span>
+                      </span>
+                    </td>
+                    <td className="nowrap" data-label="Linked (UTC)">
+                      <Timestamp iso={identity.createdAt} />
+                    </td>
+                    <td className="nowrap cell-muted" data-label="Last sign-in">
+                      {identity.lastSignInAt === null ? (
+                        'Never'
+                      ) : (
+                        <Timestamp iso={identity.lastSignInAt} display="relative" />
+                      )}
+                    </td>
+                    <ActionCell status={state}>
+                      <ConfirmButton
+                        trigger="Unlink"
+                        title={`Unlink this ${label} account?`}
+                        body={
+                          identities.length === 1 ? (
+                            <>
+                              It stops signing you in, and every session it opened ends now,
+                              this one included if you signed in with it. Your next sign-in
+                              with any account whose verified email is{' '}
+                              <span className="mono">{email}</span> links that account instead.
+                            </>
                           ) : (
-                            <Timestamp iso={identity.lastSignInAt} display="relative" />
-                          )}
-                        </td>
-                        <td className="col-actions">
-                          {state.state === 'pending' ? (
-                            <RowPending status={state} />
-                          ) : (
-                            <ConfirmButton
-                              trigger={
-                                <button className="act">
-                                  <X size={13} />
-                                  Unlink
-                                </button>
-                              }
-                              title={`Unlink this ${label} account?`}
-                              body={
-                                identities.length === 1 ? (
-                                  <>
-                                    It stops signing you in, and every session it opened ends now,
-                                    this one included if you signed in with it. Your next sign-in
-                                    with any account whose verified email is{' '}
-                                    <span className="mono">{email}</span> links that account instead.
-                                  </>
-                                ) : (
-                                  <>
-                                    It stops signing you in, and every session it opened ends now,
-                                    this one included if you signed in with it.
-                                  </>
-                                )
-                              }
-                              confirmLabel="Unlink"
-                              onConfirm={() => unlink({ ...identity, label })}
-                            />
-                          )}
-                        </td>
-                      </tr>
-                      <RowFailure
-                        status={state}
-                        columns={4}
-                        onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
+                            <>
+                              It stops signing you in, and every session it opened ends now,
+                              this one included if you signed in with it.
+                            </>
+                          )
+                        }
+                        confirmLabel="Unlink"
+                        onConfirm={() => unlink({ ...identity, label })}
                       />
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                    </ActionCell>
+                  </ResourceRow>
+                );
+              })}
+            </Table>
           </div>
         )}
       </Card>
@@ -356,100 +333,80 @@ function Sessions({
         <EmptyState title="No sessions">Nothing is signed in as you right now.</EmptyState>
       ) : (
         <div className="dt-wrap">
-          <table className="dt stacks stacks-inline">
-            <thead>
-              <tr>
-                <th>Where</th>
-                <th className="col-shrink">Last active</th>
-                <th className="col-shrink">Expires</th>
-                <th className="col-actions">
-                  <span className="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {sessions.map((session) => {
-                const state = status(session.id);
-                return (
-                  <Fragment key={session.id}>
-                    <tr className={rowClass(state)}>
-                      <td>
-                        <span className="cell-account">
-                          {session.kind === 'cli' ? <Terminal size={15} /> : <Monitor size={15} />}
-                          <span className="cell-stack">
-                            <span>
-                              {session.label ?? (session.kind === 'cli' ? 'Command line' : 'Browser')}{' '}
-                              {session.current && <span className="tag tag-blue">This browser</span>}
-                            </span>
-                            <small>
-                              {session.kind === 'cli'
-                                ? 'coffre login'
-                                : `via ${providerLabel(providers, session.provider)}`}
-                              {passkeys && session.kind === 'browser' && <PasskeyConfirmation confirmedAt={session.confirmedAt} />}
-                              {session.lastUsedIp !== null && (
-                                <>
-                                  {' · '}
-                                  <span className="mono">{session.lastUsedIp}</span>
-                                </>
-                              )}
-                            </small>
-                          </span>
+          <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
+            <th>Where</th>
+            <th className="col-shrink">Last active</th>
+            <th className="col-shrink">Expires</th>
+          </>}>
+            {sessions.map((session) => {
+              const state = status(session.id);
+              return (
+                <ResourceRow key={session.id} status={state} columns={4} dismiss={dismiss}>
+                  <td>
+                    <span className="cell-account">
+                      {session.kind === 'cli' ? <Terminal size={15} /> : <Monitor size={15} />}
+                      <span className="cell-stack">
+                        <span>
+                          {session.label ?? (session.kind === 'cli' ? 'Command line' : 'Browser')}{' '}
+                          {session.current && <span className="tag tag-blue">This browser</span>}
                         </span>
-                      </td>
-                      <td className="nowrap cell-muted" data-label="Last active">
-                        <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />
-                      </td>
-                      <td className="nowrap cell-muted" data-label="Expires">
-                        <Timestamp iso={session.expiresAt} display="relative" />
-                      </td>
-                      <td className="col-actions">
-                        {session.current ? (
-                          <form method="post" action="/auth/signout">
-                            <button className="act" type="submit">
-                              <SignOut size={13} />
-                              Sign out
-                            </button>
-                          </form>
-                        ) : state.state === 'pending' ? (
-                          <RowPending status={state} />
-                        ) : (
-                          <ConfirmButton
-                            trigger={
-                              <button className="act">
-                                <X size={13} />
-                                End
-                              </button>
-                            }
-                            title={`End this ${session.kind === 'cli' ? 'command line' : 'browser'} session?`}
-                            body={
+                        <small>
+                          {session.kind === 'cli'
+                            ? 'coffre login'
+                            : `via ${providerLabel(providers, session.provider)}`}
+                          {passkeys && session.kind === 'browser' && <PasskeyConfirmation confirmedAt={session.confirmedAt} />}
+                          {session.lastUsedIp !== null && (
+                            <>
+                              {' · '}
+                              <span className="mono">{session.lastUsedIp}</span>
+                            </>
+                          )}
+                        </small>
+                      </span>
+                    </span>
+                  </td>
+                  <td className="nowrap cell-muted" data-label="Last active">
+                    <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />
+                  </td>
+                  <td className="nowrap cell-muted" data-label="Expires">
+                    <Timestamp iso={session.expiresAt} display="relative" />
+                  </td>
+                  <td className="col-actions">
+                    {session.current ? (
+                      <form method="post" action="/auth/signout">
+                        <button className="act" type="submit">
+                          <SignOut size={13} />
+                          Sign out
+                        </button>
+                      </form>
+                    ) : state.state === 'pending' ? (
+                      <RowPending status={state} />
+                    ) : (
+                      <ConfirmButton
+                        trigger="End"
+                        title={`End this ${session.kind === 'cli' ? 'command line' : 'browser'} session?`}
+                        body={
+                          <>
+                            {session.label ?? (session.kind === 'cli' ? 'The command line' : 'The browser')}
+                            {session.lastUsedIp !== null && (
                               <>
-                                {session.label ?? (session.kind === 'cli' ? 'The command line' : 'The browser')}
-                                {session.lastUsedIp !== null && (
-                                  <>
-                                    {' '}at <span className="mono">{session.lastUsedIp}</span>
-                                  </>
-                                )}
-                                , last active{' '}
-                                <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />, will be
-                                signed out.
+                                {' '}at <span className="mono">{session.lastUsedIp}</span>
                               </>
-                            }
-                            confirmLabel="End session"
-                            onConfirm={() => end(session)}
-                          />
-                        )}
-                      </td>
-                    </tr>
-                    <RowFailure
-                      status={state}
-                      columns={4}
-                      onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
-                    />
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
+                            )}
+                            , last active{' '}
+                            <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />, will be
+                            signed out.
+                          </>
+                        }
+                        confirmLabel="End session"
+                        onConfirm={() => end(session)}
+                      />
+                    )}
+                  </td>
+                </ResourceRow>
+              );
+            })}
+          </Table>
         </div>
       )}
     </Card>

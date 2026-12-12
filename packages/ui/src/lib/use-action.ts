@@ -1,12 +1,12 @@
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useReducer, useState } from 'react';
 
 import { failureMessage } from './coffre';
 import { refresh } from './queries';
 
 export function useAction() {
   const queryClient = useQueryClient();
-  const [pending, setPending] = useState(false);
+  const [active, count] = useReducer((current: number, event: 'start' | 'finish') => current + (event === 'start' ? 1 : -1), 0);
   const [error, setError] = useState<string | null>(null);
 
   async function run<T>(
@@ -19,25 +19,20 @@ export function useAction() {
       onSuccess?: (result: T) => void;
     },
   ): Promise<void> {
-    setPending(true);
-    let result: T;
+    count('start');
+    let saved = false;
     try {
-      result = await fn();
-    } catch (failure) {
-      setError(failureMessage(failure));
-      setPending(false);
-      return;
-    }
-
-    setError(null);
-    try {
+      const result = await fn();
+      saved = true;
+      setError(null);
       await refresh(queryClient, typeof affects === 'function' ? affects(result) : affects);
       await onSuccess?.(result);
-    } catch {
-      setError('The change was saved, but the page could not refresh. Reload before you retry.');
+    } catch (failure) {
+      setError(saved ? 'The change was saved, but the page could not refresh. Reload before you retry.' : failureMessage(failure));
+    } finally {
+      count('finish');
     }
-    setPending(false);
   }
 
-  return { pending, error, setError, run };
+  return { pending: active > 0, error, setError, run };
 }

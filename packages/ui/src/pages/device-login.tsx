@@ -1,9 +1,10 @@
+import { SignInError, DecisionActions, SignInCard, useDecision } from '../components/consent';
 import { useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { failureMessage, statusOf, useCoffre } from '../lib/coffre';
+import { useCoffre } from '../lib/coffre';
 
-import { ClosedDoor } from '../components/page';
-import { ErrorLine, Spinner, Timestamp } from '../components/ui';
+import { ClosedDoor, Fact } from '../components/page';
+import { Form, TextField, Timestamp } from '../components/ui';
 import { CheckCircle, SlashCircle, Terminal } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import type { deviceLogin } from '../options';
@@ -44,46 +45,21 @@ function CodeEntry({ error = null }: { error?: string | null }) {
   const navigate = useNavigate();
   const [code, setCode] = useState('');
   return (
-    <section className="card signin" aria-labelledby="device-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="device-title">
-          Sign in the coffre CLI
-        </h1>
-        <p className="signin-lede">
-          Enter the code your terminal shows after <span className="mono">coffre login</span>.
-        </p>
-      </div>
-      <form
-        className="signin-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void navigate({ to: '/auth/device', search: { code: code.trim() } });
-        }}
-      >
-        <label className="field">
-          <span className="label">Code</span>
-          <input
-            className="input mono device-code-input"
-            name="code"
-            autoComplete="off"
-            autoCapitalize="characters"
-            spellCheck={false}
-            placeholder="XXXX-XXXX"
-            maxLength={16}
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-          />
-        </label>
+    <SignInCard id="device-title" title="Sign in the coffre CLI"
+      lead={<>
+        Enter the code your terminal shows after <span className="mono">coffre login</span>.
+      </>}>
+      <Form className="signin-form" onSubmit={() => {
+        void navigate({ to: '/auth/device', search: { code: code.trim() } });
+      }}>
+        <TextField label="Code" className="input mono device-code-input" name="code" autoComplete="off"
+          autoCapitalize="characters" spellCheck={false} placeholder="XXXX-XXXX" maxLength={16} value={code} onChange={setCode} />
         <button className="btn btn-primary" type="submit" style={{ height: '2.125rem' }} disabled={code.trim() === ''}>
           Continue
         </button>
-      </form>
-      {error !== null && (
-        <div className="signin-error">
-          <ErrorLine error={error} />
-        </div>
-      )}
-    </section>
+      </Form>
+      <SignInError error={error} />
+    </SignInCard>
   );
 }
 
@@ -97,84 +73,38 @@ function Approve({
   onDecided: (decision: 'approved' | 'denied') => void;
 }) {
   const coffre = useCoffre();
-  const [pending, setPending] = useState<'approve' | 'deny' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  async function decide(approve: boolean) {
-    setPending(approve ? 'approve' : 'deny');
-    try {
-      await coffre.deviceLogins.decide(request.userCode, approve);
-      onDecided(approve ? 'approved' : 'denied');
-    } catch (error) {
-      setError(
-        statusOf(error) === 404
-          ? 'That code is unknown, already used, or expired. Run coffre login again.'
-          : statusOf(error) === undefined
-            ? 'The decision could not be sent. Nothing was approved.'
-            : failureMessage(error),
-      );
-    } finally {
-      setPending(null);
-    }
-  }
+  const answer = useDecision(async (approve) => {
+    await coffre.deviceLogins.decide(request.userCode, approve);
+    onDecided(approve ? 'approved' : 'denied');
+  }, 'The decision could not be sent. Nothing was approved.', 'That code is unknown, already used, or expired. Run coffre login again.');
 
   return (
-    <section className="card signin" aria-labelledby="device-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="device-title">
-          Approve this terminal?
-        </h1>
-        <p className="signin-lede">
-          Only if you just ran <span className="mono">coffre login</span> yourself and it shows
-          this code. It gets your access for {sessionDays} days.
-        </p>
-      </div>
+    <SignInCard id="device-title" title="Approve this terminal?"
+      lead={<>
+        Only if you just ran <span className="mono">coffre login</span> yourself and it shows
+        this code. It gets your access for {sessionDays} days.
+      </>}>
 
       <p className="device-code" aria-label="Code">
         {request.userCode}
       </p>
 
       <dl className="facts device-facts">
-        <div className="fact">
-          <dt>Client</dt>
-          <dd>
-            <span className="cell-account">
-              <Terminal size={14} />
-              {request.clientLabel ?? 'coffre CLI'}
-            </span>
-          </dd>
-        </div>
-        <div className="fact">
-          <dt>Requested from</dt>
-          <dd className="mono">{request.clientIp ?? 'an unknown address'}</dd>
-        </div>
-        <div className="fact">
-          <dt>Requested (UTC)</dt>
-          <dd>
-            <Timestamp iso={request.createdAt} />
-          </dd>
-        </div>
+        <Fact label="Client">
+          <span className="cell-account">
+            <Terminal size={14} />
+            {request.clientLabel ?? 'coffre CLI'}
+          </span>
+        </Fact>
+        <Fact label="Requested from" className="mono">{request.clientIp ?? 'an unknown address'}</Fact>
+        <Fact label="Requested (UTC)"><Timestamp iso={request.createdAt} /></Fact>
       </dl>
 
-      {error !== null && (
-        <div className="signin-error">
-          <ErrorLine error={error} />
-        </div>
-      )}
+      <SignInError error={answer.error} />
 
-      <div className="device-actions">
-        <Link className="btn btn-quiet" to="/projects">
-          Cancel
-        </Link>
-        <button className="btn" disabled={pending !== null} onClick={() => void decide(false)}>
-          {pending === 'deny' && <Spinner />}
-          Deny
-        </button>
-        <button className="btn btn-primary" disabled={pending !== null} onClick={() => void decide(true)}>
-          {pending === 'approve' && <Spinner />}
-          Approve
-        </button>
-      </div>
-    </section>
+      <DecisionActions answer={answer}>
+        <Link className="btn btn-quiet" to="/projects">Cancel</Link>
+      </DecisionActions>
+    </SignInCard>
   );
 }

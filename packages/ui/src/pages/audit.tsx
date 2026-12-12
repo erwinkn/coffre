@@ -1,3 +1,4 @@
+import { Column, Table } from '../components/table';
 import { type AuditEntryView } from '@coffre/client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
@@ -12,7 +13,6 @@ import {
   perSecret,
   runLabel,
   who,
-  type Part,
 } from '../lib/audit-sentences';
 import { absolute, EmptyState, Notice, Timestamp, Toggletip } from '../components/ui';
 import { memberName, Sentence } from '../components/audit-sentence';
@@ -158,44 +158,19 @@ export function AuditPage() {
           </EmptyState>
         ) : (
           <div className="dt-wrap">
-            <table className="dt audit events stacks">
-              <thead>
-                <tr>
-                  <th className="n" title="Sequence number in the log">
-                    #
-                  </th>
-                  <th className="col-shrink">
-                    <span className="th">
-                      <Clock size={14} />
-                      When (UTC)
-                    </span>
-                  </th>
-                  <th className="col-shrink">
-                    <span className="th">
-                      <User size={14} />
-                      Who
-                    </span>
-                  </th>
-                  <th>
-                    <span className="th">
-                      <Activity size={14} />
-                      What they did
-                    </span>
-                  </th>
-                  <th className="col-shrink">
-                    <span className="th">
-                      <ShieldCheck size={14} />
-                      Decided by
-                    </span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((batch) => (
-                  <Line key={batch[0]!.seq} batch={batch} filters={filters} detail={search.detail} proof={proof} />
-                ))}
-              </tbody>
-            </table>
+            <Table className="dt audit events stacks" headings={<>
+              <th className="n" title="Sequence number in the log">
+                #
+              </th>
+              <Column className="col-shrink" icon={Clock}>When (UTC)</Column>
+              <Column className="col-shrink" icon={User}>Who</Column>
+              <Column icon={Activity}>What they did</Column>
+              <Column className="col-shrink" icon={ShieldCheck}>Decided by</Column>
+            </>}>
+              {shown.map((batch) => (
+                <Line key={batch[0]!.seq} batch={batch} filters={filters} detail={search.detail} proof={proof} />
+              ))}
+            </Table>
           </div>
         )}
       </section>
@@ -207,22 +182,12 @@ export function AuditPage() {
 type Entry = AuditEntryView;
 type Filters = { decision?: 'deny'; actorId?: string };
 
-function Line({
-  batch,
-  filters,
-  detail,
-  proof,
-}: {
-  batch: Entry[];
-  filters: Filters;
-  detail: '1' | undefined;
-  proof: (entry: Entry) => Proof;
-}) {
+type AuditContext = { filters: Filters; detail?: '1' };
+
+function Line({ batch, proof, ...context }: AuditContext & { batch: Entry[]; proof: (entry: Entry) => Proof }) {
   const proofs = batch.map(proof);
   const shown = proofOf(proofs);
   const [open, setOpen] = useState(shown === 'failed');
-  const lead = batch[0]!;
-  const sentence = describe(batch);
   const seqs = batch.map((entry) => entry.seq);
   const each = batch.flatMap(perSecret);
   const grouped = each.length > 1;
@@ -232,13 +197,9 @@ function Line({
   return (
     <>
       <Row
-        entry={lead}
+        {...context}
+        batch={batch}
         seq={first === last ? String(first) : `${first}–${last}`}
-        parts={sentence.parts}
-        refused={sentence.refused}
-        decided={decidedBy(batch)}
-        filters={filters}
-        detail={detail}
         proof={shown}
         toggle={
           grouped ? (
@@ -254,52 +215,18 @@ function Line({
           ) : undefined
         }
       />
-      {grouped &&
-        open &&
-        each.map((entry, i) => {
-          const one = describe([entry]);
-          return (
-            <Row
-              key={`${entry.seq}:${i}`}
-              entry={entry}
-              seq={String(entry.seq)}
-              parts={one.parts}
-              refused={one.refused}
-              decided={decidedBy([entry])}
-              filters={filters}
-              detail={detail}
-              proof={proof(entry)}
-              child
-            />
-          );
-        })}
+      {grouped && open && each.map((entry, i) => (
+        <Row key={`${entry.seq}:${i}`} {...context} batch={[entry]} seq={String(entry.seq)} proof={proof(entry)} child />
+      ))}
     </>
   );
 }
 
-function Row({
-  entry,
-  seq,
-  parts,
-  refused,
-  decided,
-  filters,
-  detail,
-  proof,
-  toggle,
-  child = false,
-}: {
-  entry: Entry;
-  seq: string;
-  parts: Part[];
-  refused: boolean;
-  decided: string;
-  filters: Filters;
-  detail: '1' | undefined;
-  proof: Proof;
-  toggle?: ReactNode;
-  child?: boolean;
+function Row({ batch, seq, filters, detail, proof, toggle, child }: AuditContext & {
+  batch: Entry[]; seq: string; proof: Proof; toggle?: ReactNode; child?: boolean;
 }) {
+  const entry = batch[0]!;
+  const { parts, refused } = describe(batch);
   const actor = who(entry);
   const classes = [
     refused && 'is-denied',
@@ -318,15 +245,9 @@ function Row({
       </td>
       <td data-label="Who">
         <span className="actor">
-          {typeof actor === 'string' ? (
-            <Link to="/audit" search={{ ...filters, actorId: entry.actorId, detail }}>
-              {actor}
-            </Link>
-          ) : (
-            <Link to="/audit" search={{ ...filters, actorId: entry.actorId, detail }}>
-              {memberName(actor.member)}
-            </Link>
-          )}
+          <Link to="/audit" search={{ ...filters, actorId: entry.actorId, detail }}>
+            {typeof actor === 'string' ? actor : memberName(actor.member)}
+          </Link>
         </span>
         {entry.run !== null && (
           <small className="actor-run" title={`Exchanged in entry ${entry.run.exchangeSeq}`}>
@@ -351,7 +272,7 @@ function Row({
       <td className="nowrap" data-label="Decided by">
         <span className={refused ? 'decided decided-refused' : 'decided'}>
           {refused && <SlashCircle size={13} />}
-          {decided}
+          {decidedBy(batch)}
           {refused && ', refused'}
         </span>
       </td>

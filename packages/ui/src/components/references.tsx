@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from 'react';
+import { Table } from './table';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { ListedReference, ReferenceView, SecretKey } from '@coffre/client';
@@ -9,7 +10,7 @@ import { useAction } from '../lib/use-action';
 import { secretKeyProblem } from '../lib/validation';
 import { ArrowRight } from './icons';
 import { Card } from './page';
-import { ConfirmDialog, ErrorLine, Modal, Notice, Timestamp } from './ui';
+import { ConfirmDialog, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
 
 export function referenceProblem(state: ReferenceView['state']): string | null {
   switch (state) {
@@ -109,10 +110,6 @@ export function MakeReference({
   onMake: (source: string) => void;
 }) {
   const [source, setSource] = useState('');
-  const listId = useId();
-  useEffect(() => {
-    if (open) setSource('');
-  }, [open]);
   const [project, environment, key] = source.split('/');
   const problem =
     source === '' ? null
@@ -127,46 +124,17 @@ export function MakeReference({
       title={`Make ${holder.split('/')[2]} a reference`}
       description={`Whoever can read ${holderEnvironment} will read the secret you name, as it changes, even without access to its project. You need read access to that secret.`}
     >
-      <form
-        className="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (problem !== null || source === '') return;
-          onMake(source);
-          onOpenChange(false);
-        }}
-      >
-        <label className="field">
-          <span className="label">Secret to read</span>
-          <input
-            className="input input-mono"
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            list={listId}
-            placeholder="market/prod/DATABASE_URL"
-            value={source}
-            aria-invalid={problem !== null}
-            onChange={(event) => setSource(event.target.value)}
-          />
-          <datalist id={listId}>
-            {environments.map((each) => (
-              <option key={each} value={`${each}/`} />
-            ))}
-          </datalist>
-          <span className={`hint${problem !== null ? ' edit-note-error' : ''}`}>
-            {problem ?? 'A reference cannot point at a reference: name the secret it reads.'}
-          </span>
-        </label>
-        <div className="dialog-actions">
-          <button className="btn" type="button" onClick={() => onOpenChange(false)}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" type="submit" disabled={source === '' || problem !== null}>
-            Make reference
-          </button>
-        </div>
-      </form>
+      <Form onSubmit={() => {
+        if (problem !== null || source === '') return;
+        onMake(source);
+        onOpenChange(false);
+      }}>
+        <TextField label="Secret to read" value={source} onChange={setSource} className="input input-mono"
+          autoFocus spellCheck={false} autoComplete="off" options={environments.map((each) => `${each}/`)}
+          placeholder="market/prod/DATABASE_URL" problem={problem}
+          hint="A reference cannot point at a reference: name the secret it reads." />
+        <FormActions cancel={() => onOpenChange(false)} disabled={source === '' || problem !== null}>Make reference</FormActions>
+      </Form>
     </Modal>
   );
 }
@@ -185,49 +153,41 @@ export function ReferencesInto({ project }: { project: string }) {
       description={`Secrets of ${project} that references elsewhere read. Whoever reads a reference's environment reads its source, with no grant here.`}
     >
       <div className="dt-wrap">
-        <table className="dt stacks">
-          <thead>
-            <tr>
-              <th>Secret</th>
-              <th>Read through</th>
-              <th>Readers</th>
-              <th className="col-actions">
-                <span className="visually-hidden">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {into.map((reference) => (
-              <tr key={reference.id}>
-                <td className="mono" data-label="Secret">{reference.source}</td>
-                <td data-label="Read through">
-                  <span className="cell-stack">
-                    <span className="mono">{reference.holder}</span>
-                    {reference.createdBy !== null && (
-                      <small className="cell-muted">
-                        <MadeBy reference={reference} lead="Made by " />
-                      </small>
-                    )}
-                  </span>
-                </td>
-                <td data-label="Readers">
-                  {reference.readers === null
-                    ? '—'
-                    : reference.readers.length === 0
-                      ? <span className="cell-muted">No one, by a grant</span>
-                      : reference.readers.map((reader) => reader.replace(/^user:/, '').replace(/^token:/, 'service:')).join(', ')}
-                </td>
-                <td className="col-actions">
-                  {reference.canBreak && (
-                    <button type="button" className="btn btn-sm btn-danger-outline" onClick={() => setBreaking(reference)}>
-                      Break
-                    </button>
+        <Table className="dt stacks" actions="Actions" headings={<>
+          <th>Secret</th>
+          <th>Read through</th>
+          <th>Readers</th>
+        </>}>
+          {into.map((reference) => (
+            <tr key={reference.id}>
+              <td className="mono" data-label="Secret">{reference.source}</td>
+              <td data-label="Read through">
+                <span className="cell-stack">
+                  <span className="mono">{reference.holder}</span>
+                  {reference.createdBy !== null && (
+                    <small className="cell-muted">
+                      <MadeBy reference={reference} lead="Made by " />
+                    </small>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                </span>
+              </td>
+              <td data-label="Readers">
+                {reference.readers === null
+                  ? '—'
+                  : reference.readers.length === 0
+                    ? <span className="cell-muted">No one, by a grant</span>
+                    : reference.readers.map((reader) => reader.replace(/^user:/, '').replace(/^token:/, 'service:')).join(', ')}
+              </td>
+              <td className="col-actions">
+                {reference.canBreak && (
+                  <button type="button" className="btn btn-sm btn-danger-outline" onClick={() => setBreaking(reference)}>
+                    Break
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </Table>
       </div>
       {error !== null && <ErrorLine error={error} />}
       <ConfirmDialog
@@ -248,6 +208,23 @@ export function ReferencesInto({ project }: { project: string }) {
 export function archiveBlockers(path: string, references: readonly ListedReference[]): ListedReference[] {
   const within = (secret: string) => secret === path || secret.startsWith(`${path}/`);
   return references.filter((reference) => reference.state === 'live' && !reference.holderArchived && within(reference.source) && !within(reference.holder));
+}
+
+export function ArchivePlace({ path, open, close, archived, onConfirm, children }: {
+  path: string; open: boolean; close: () => void; archived: boolean; onConfirm: () => void; children: React.ReactNode;
+}) {
+  const checking = open && !archived;
+  const { data } = useQuery({ ...queries.references(useCoffre(), path), enabled: checking });
+  const blockers = checking && data?.ok === true ? archiveBlockers(path, data.references) : [];
+  const verb = archived ? 'Restore' : 'Archive';
+  return (
+    <ConfirmDialog open={open} onOpenChange={close}
+      title={<>{verb} <span className="mono">{path}</span>?</>}
+      body={children} detail={<ArchiveBlocked references={blockers} />}
+      confirmLabel={`${verb} ${path.includes('/') ? 'environment' : path}`}
+      confirmDisabled={(checking && data === undefined) || blockers.length > 0}
+      destructive={!archived} onConfirm={onConfirm} />
+  );
 }
 
 export function ArchiveBlocked({ references }: { references: readonly ListedReference[] }) {

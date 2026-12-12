@@ -6,7 +6,7 @@ import { useCoffre } from '../lib/coffre';
 import { affects, queries } from '../lib/queries';
 import { useAction } from '../lib/use-action';
 import { Trash } from './icons';
-import { ErrorLine, Modal, Notice, Spinner } from './ui';
+import { ErrorLine, Form, Modal, Notice, Spinner } from './ui';
 
 export function DeletePlaceDialog({
   path,
@@ -57,23 +57,19 @@ export function DeletePlaceDialog({
           Nothing brings it back, except a database backup from before now, with the vault key.
         </Notice>
       </div>
-      <form
-        className="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (typed !== path || deletion === null) return;
-          run(
-            () => (what === 'project' ? coffre.projects.delete(path) : coffre.environments.delete(path)),
-            {
-              affects: affects.places(),
-              onSuccess: (result) => {
-                onOpenChange(false);
-                return onDeleted(result.deletion);
-              },
+      <Form onSubmit={() => {
+        if (typed !== path || deletion === null) return;
+        run(
+          () => (what === 'project' ? coffre.projects.delete(path) : coffre.environments.delete(path)),
+          {
+            affects: affects.places(),
+            onSuccess: (result) => {
+              onOpenChange(false);
+              return onDeleted(result.deletion);
             },
-          );
-        }}
-      >
+          },
+        );
+      }}>
         <label className="field">
           <span className="label">
             Type <span className="mono">{path}</span> to confirm
@@ -101,7 +97,7 @@ export function DeletePlaceDialog({
             Delete {what}
           </button>
         </div>
-      </form>
+      </Form>
     </Modal>
   );
 }

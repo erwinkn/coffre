@@ -1,11 +1,12 @@
+import { ConsentClient, DecisionActions, SignInCard, useDecision } from '../components/consent';
 import { useState } from 'react';
 import type { AuthorizationView, RouteInput } from '@coffre/client';
 import { MCP_SCOPE_INFO, MCP_SCOPES, supersedes, type McpScope } from '@coffre/core/mcp';
 
-import { failureMessage, statusOf, useCoffre } from '../lib/coffre';
-import { ClosedDoor } from '../components/page';
-import { ErrorLine, Notice, Spinner } from '../components/ui';
-import { ArrowRight, Link as LinkIcon, SlashCircle } from '../components/icons';
+import { useCoffre } from '../lib/coffre';
+import { ClosedDoor, Fact } from '../components/page';
+import { ErrorLine, Notice } from '../components/ui';
+import { ArrowRight, SlashCircle } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import type { oauthAuthorize } from '../options';
 
@@ -16,6 +17,11 @@ type Ready = Extract<AuthorizationView, { status: 'ready' }>;
 export function OauthAuthorizePage() {
   const loaded = Route.useLoaderData();
   const [leaving, setLeaving] = useState(false);
+
+  function leave(redirect: string) {
+    setLeaving(true);
+    location.assign(redirect);
+  }
 
   if (leaving) {
     return (
@@ -34,13 +40,7 @@ export function OauthAuthorizePage() {
         label="Connect an app"
         title="This request can't be approved"
         actions={
-          <button
-            className="btn"
-            onClick={() => {
-              setLeaving(true);
-              location.assign(view.redirect);
-            }}
-          >
+          <button className="btn" onClick={() => leave(view.redirect)}>
             Back to the app
           </button>
         }
@@ -49,17 +49,7 @@ export function OauthAuthorizePage() {
       </ClosedDoor>
     );
   }
-  return (
-    <Approve
-      view={view}
-      email={loaded.email}
-      request={loaded.request}
-      onLeave={(redirect) => {
-        setLeaving(true);
-        location.assign(redirect);
-      }}
-    />
-  );
+  return <Approve view={view} email={loaded.email} request={loaded.request} onLeave={leave} />;
 }
 
 function CannotConnect({ message }: { message: string }) {
@@ -84,26 +74,15 @@ function Approve({
 }) {
   const coffre = useCoffre();
   const [chosen, setChosen] = useState<ReadonlySet<McpScope>>(() => new Set(view.scopes));
-  const [pending, setPending] = useState<'approve' | 'deny' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const { client } = view;
-  const unverified = client.registration === 'dcr';
   const granted = MCP_SCOPES.filter((scope) => chosen.has(scope));
   const replaced = view.connections.filter((held) => supersedes(granted, held)).length;
   const kept = view.connections.length - replaced;
 
-  async function decide(approve: boolean) {
-    setPending(approve ? 'approve' : 'deny');
-    try {
-      const { redirect } = await coffre.oauth.decide({ request, approve, scopes: [...chosen] });
-      onLeave(redirect);
-    } catch (error) {
-      setError(
-        statusOf(error) === undefined ? 'The answer could not be sent. Nothing was approved.' : failureMessage(error),
-      );
-      setPending(null);
-    }
-  }
+  const answer = useDecision(async (approve) => {
+    const { redirect } = await coffre.oauth.decide({ request, approve, scopes: [...chosen] });
+    onLeave(redirect);
+  }, 'The answer could not be sent. Nothing was approved.');
 
   function toggle(scope: McpScope, on: boolean) {
     const next = new Set(chosen);
@@ -113,42 +92,14 @@ function Approve({
   }
 
   return (
-    <section className="card signin" aria-labelledby="consent-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="consent-title">
-          Connect {client.name} to coffre?
-        </h1>
-      </div>
+    <SignInCard id="consent-title" title={<>Connect {client.name} to coffre?</>}>
 
-      <div className="consent-client">
-        <LinkIcon size={16} />
-        <span className="cell-stack">
-          {client.host !== null ? (
-            <span className="consent-host mono">{client.host}</span>
-          ) : (
-            <span className="consent-host">{client.name}</span>
-          )}
-          <span>
-            {client.host !== null && <>{client.name} </>}
-            {unverified && <span className="tag tag-amber">Unverified</span>}
-            {unverified && <small> It registered itself: its name is its own claim.</small>}
-          </span>
-        </span>
-      </div>
+      <ConsentClient client={client} explain />
 
       <dl className="facts device-facts">
-        <div className="fact">
-          <dt>As</dt>
-          <dd className="mono">{email}</dd>
-        </div>
-        <div className="fact">
-          <dt>Answer goes to</dt>
-          <dd className="mono">{view.redirectHost}</dd>
-        </div>
-        <div className="fact">
-          <dt>For</dt>
-          <dd>{view.days} days</dd>
-        </div>
+        <Fact label="As" className="mono">{email}</Fact>
+        <Fact label="Answer goes to" className="mono">{view.redirectHost}</Fact>
+        <Fact label="For">{view.days} days</Fact>
       </dl>
 
       <fieldset className="consent-scopes">
@@ -163,7 +114,7 @@ function Approve({
               <input
                 type="checkbox"
                 checked={chosen.has(scope)}
-                disabled={locked || pending !== null}
+                disabled={locked || answer.pending !== null}
                 onChange={(event) => toggle(scope, event.target.checked)}
               />
               <span className="cell-stack">
@@ -202,19 +153,10 @@ function Approve({
             This adds another connection.
           </Notice>
         )}
-        <ErrorLine error={error} />
+        <ErrorLine error={answer.error} />
       </div>
 
-      <div className="device-actions">
-        <button className="btn" disabled={pending !== null} onClick={() => void decide(false)}>
-          {pending === 'deny' && <Spinner />}
-          Deny
-        </button>
-        <button className="btn btn-primary" disabled={pending !== null} onClick={() => void decide(true)}>
-          {pending === 'approve' && <Spinner />}
-          Approve
-        </button>
-      </div>
-    </section>
+      <DecisionActions answer={answer} />
+    </SignInCard>
   );
 }

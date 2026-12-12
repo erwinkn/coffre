@@ -11,6 +11,21 @@ export function rowClass(status: ItemStatus): string {
   return '';
 }
 
+export function ResourceRow({ status, columns, dismiss, children, link }: {
+  status: ItemStatus; columns: number; dismiss: (id: number) => void; children: ReactNode; link?: boolean;
+}) {
+  return (
+    <>
+      <tr className={link ? `row-link ${rowClass(status)}` : rowClass(status)}>{children}</tr>
+      {status.state === 'failed' && <RowFailure status={status} columns={columns} onDismiss={() => dismiss(status.mutationId)} />}
+    </>
+  );
+}
+
+export function ActionCell({ status, children }: { status: ItemStatus; children: ReactNode }) {
+  return <td className="col-actions">{status.state === 'pending' ? <RowPending status={status} /> : children}</td>;
+}
+
 export function RowPending({ status }: { status: ItemStatus }) {
   if (status.state !== 'pending') return null;
   return (

@@ -105,6 +105,17 @@ export type AuditSearch = { decision?: 'deny'; actorId?: string; detail?: '1' };
 
 export const AUDIT_PAGE_SIZE = 200;
 
+function resource<T extends object, K extends QueryKey>(queryKey: K, read: () => Promise<T>) {
+  return queryOptions({ queryKey, queryFn: () => uiResult(read) });
+}
+
+function restricted<T extends object>(key: QueryKey, allowed: boolean, read: () => Promise<T>) {
+  return queryOptions({
+    queryKey: [...key, { allowed }],
+    queryFn: () => allowed ? uiResult(read) : Promise.resolve(null),
+  });
+}
+
 export const queries = {
   me: (client: CoffreClient) =>
     queryOptions({
@@ -146,34 +157,19 @@ export const queries = {
     }),
 
   grants: (client: CoffreClient, project: string) =>
-    queryOptions({
-      queryKey: keys.grants(project),
-      queryFn: () => uiResult(async () => ({ grants: grantRows((await client.members.list(project)).members) })),
-    }),
+    resource(keys.grants(project), async () => ({ grants: grantRows((await client.members.list(project)).members) })),
 
   secrets: (client: CoffreClient, place: Place) =>
-    queryOptions({
-      queryKey: keys.secrets(place),
-      queryFn: () => uiResult(() => client.secrets.list(`${place.project}/${place.environment}`)),
-    }),
+    resource(keys.secrets(place), () => client.secrets.list(`${place.project}/${place.environment}`)),
 
   missing: (client: CoffreClient, place: Place) =>
-    queryOptions({
-      queryKey: keys.missing(place),
-      queryFn: () => uiResult(() => client.environments.missing(`${place.project}/${place.environment}`)),
-    }),
+    resource(keys.missing(place), () => client.environments.missing(`${place.project}/${place.environment}`)),
 
   personal: (client: CoffreClient, project: string) =>
-    queryOptions({
-      queryKey: keys.personal(project),
-      queryFn: () => uiResult(() => client.environments.personal(project)),
-    }),
+    resource(keys.personal(project), () => client.environments.personal(project)),
 
   references: (client: CoffreClient, path: string) =>
-    queryOptions({
-      queryKey: keys.references(path),
-      queryFn: () => uiResult(() => client.references.list(path)),
-    }),
+    resource(keys.references(path), () => client.references.list(path)),
 
   directory: (client: CoffreClient, owner: boolean) =>
     queryOptions({
@@ -189,10 +185,7 @@ export const queries = {
     }),
 
   memberAccess: (client: CoffreClient, member: string, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.memberAccess(member), { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.members.access(member)) : Promise.resolve(null)),
-    }),
+    restricted(keys.memberAccess(member), allowed, () => client.members.access(member)),
 
   report: (client: CoffreClient, member: string, owner: boolean) =>
     queryOptions({
@@ -211,46 +204,31 @@ export const queries = {
     }),
 
   credentials: (client: CoffreClient, member: string, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.credentials(member), { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.tokens.list(member)) : Promise.resolve(null)),
-    }),
+    restricted(keys.credentials(member), allowed, () => client.tokens.list(member)),
 
   bindings: (client: CoffreClient, member: string, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.bindings(member), { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.bindings.list(member)) : Promise.resolve(null)),
-    }),
+    restricted(keys.bindings(member), allowed, () => client.bindings.list(member)),
 
   identities: (client: CoffreClient) =>
-    queryOptions({ queryKey: keys.identities, queryFn: () => uiResult(() => client.identities.list()) }),
+    resource(keys.identities, () => client.identities.list()),
 
   sessions: (client: CoffreClient) =>
-    queryOptions({ queryKey: keys.sessions, queryFn: () => uiResult(() => client.sessions.list()) }),
+    resource(keys.sessions, () => client.sessions.list()),
 
   passkeys: (client: CoffreClient, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.passkeys, { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.passkeys.list()) : Promise.resolve(null)),
-    }),
+    restricted(keys.passkeys, allowed, () => client.passkeys.list()),
 
   apps: (client: CoffreClient) =>
-    queryOptions({ queryKey: keys.apps, queryFn: () => uiResult(() => client.apps.list()) }),
+    resource(keys.apps, () => client.apps.list()),
 
   auditKeys: (client: CoffreClient, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.auditKeys, { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.audit.keys()) : Promise.resolve(null)),
-    }),
+    restricted(keys.auditKeys, allowed, () => client.audit.keys()),
 
   settings: (client: CoffreClient, allowed: boolean) =>
-    queryOptions({
-      queryKey: [...keys.settings, { allowed }],
-      queryFn: () => (allowed ? uiResult(() => client.settings.get()) : Promise.resolve(null)),
-    }),
+    restricted(keys.settings, allowed, () => client.settings.get()),
 
   roles: (client: CoffreClient) =>
-    queryOptions({ queryKey: keys.roles, queryFn: () => uiResult(() => client.roles.list()) }),
+    resource(keys.roles, () => client.roles.list()),
 
   auditEntries: (client: CoffreClient, search: AuditSearch) =>
     queryOptions({
@@ -369,7 +347,7 @@ export async function loadDirectory(queryClient: QueryClient, client: CoffreClie
 export async function loadSettings(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   await Promise.all([
-    loadDirectory(queryClient, client),
+    queryClient.fetchQuery(queries.directory(client, shell.capabilities.canManageGrants)),
     queryClient.fetchQuery(queries.settings(client, shell.capabilities.runsInstance)),
     queryClient.fetchQuery(queries.auditKeys(client, shell.capabilities.runsInstance)),
     queryClient.fetchQuery(queries.roles(client)),

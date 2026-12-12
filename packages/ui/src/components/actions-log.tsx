@@ -1,3 +1,4 @@
+import { Column, Table } from './table';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { uiResult, useCoffre } from '../lib/coffre';
 import { keys } from '../lib/queries';
@@ -39,58 +40,38 @@ export function ActionsLog({ member }: { member: string }) {
           <EmptyState title="Nothing yet" />
         ) : (
           <div className="dt-wrap">
-            <table className="dt actions-log stacks stacks-inline">
-              <thead>
-                <tr>
-                  <th className="col-shrink">
-                    <span className="th">
-                      <Clock size={14} />
-                      When
-                    </span>
-                  </th>
-                  <th>
-                    <span className="th">
-                      <Activity size={14} />
-                      Action
-                    </span>
-                  </th>
-                  <th className="col-shrink">
-                    <span className="th">
-                      <ShieldCheck size={14} />
-                      Outcome
-                    </span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((batch) => {
-                  const lead = batch[0]!;
-                  const sentence = describe(batch);
-                  return (
-                    <tr key={lead.seq} className={sentence.refused ? 'is-denied' : undefined}>
-                      <td className="nowrap cell-muted" title={lead.occurredAt}>
-                        <Timestamp iso={lead.occurredAt} display="relative" />
-                      </td>
-                      <td className="cell-sentence">
-                        <span className="sentence">
-                          <Sentence parts={sentence.parts} />
+            <Table className="dt actions-log stacks stacks-inline" headings={<>
+              <Column className="col-shrink" icon={Clock}>When</Column>
+              <Column icon={Activity}>Action</Column>
+              <Column className="col-shrink" icon={ShieldCheck}>Outcome</Column>
+            </>}>
+              {shown.map((batch) => {
+                const lead = batch[0]!;
+                const sentence = describe(batch);
+                return (
+                  <tr key={lead.seq} className={sentence.refused ? 'is-denied' : undefined}>
+                    <td className="nowrap cell-muted" title={lead.occurredAt}>
+                      <Timestamp iso={lead.occurredAt} display="relative" />
+                    </td>
+                    <td className="cell-sentence">
+                      <span className="sentence">
+                        <Sentence parts={sentence.parts} />
+                      </span>
+                    </td>
+                    <td className="nowrap" data-label="Outcome">
+                      {sentence.refused ? (
+                        <span className="decided decided-refused">
+                          <SlashCircle size={13} />
+                          Refused
                         </span>
-                      </td>
-                      <td className="nowrap" data-label="Outcome">
-                        {sentence.refused ? (
-                          <span className="decided decided-refused">
-                            <SlashCircle size={13} />
-                            Refused
-                          </span>
-                        ) : (
-                          <span className="cell-muted">Allowed</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      ) : (
+                        <span className="cell-muted">Allowed</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </Table>
           </div>
         )}
       </section>
