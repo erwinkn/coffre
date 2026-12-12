@@ -1,11 +1,11 @@
-import { parseJson, type JsonObject } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseErrorCode } from 'jsonc-parser';
 
-import { isEmpty, type Kind } from './init.ts';
+import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
 export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   if (isEmpty(dir)) return 'empty';
@@ -100,10 +100,10 @@ export function buildApp(dir: string): Promise<void> {
 }
 
 export function coffrePins(dir: string): Record<string, string> {
-  const manifest = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const manifest = parseManifest(readFileSync(join(dir, 'package.json'), 'utf8'));
   const pins: Record<string, string> = {};
-  for (const field of ['dependencies', 'devDependencies']) {
-    for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+  for (const deps of [manifest.dependencies, manifest.devDependencies]) {
+    for (const [name, version] of Object.entries(deps ?? {})) {
       if (name.startsWith('@coffre/')) pins[name] = version;
     }
   }
@@ -112,12 +112,8 @@ export function coffrePins(dir: string): Record<string, string> {
 
 export function bumpPins(dir: string, version: string): void {
   const path = join(dir, 'package.json');
-  const manifest = parseJson(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
-  for (const field of ['dependencies', 'devDependencies']) {
-    for (const name of Object.keys(manifest[field] ?? {})) {
-      if (name.startsWith('@coffre/')) manifest[field]![name] = version;
-    }
-  }
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
+  setCoffrePins(manifest, version);
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -181,7 +177,7 @@ export function removeCleared(dir: string, now: Date): string[] {
 
 export function pinPackageManager(dir: string, wanted: string): string | undefined | null {
   const path = join(dir, 'package.json');
-  const manifest = parseJson(readFileSync(path, 'utf8')) as { packageManager?: string } & JsonObject;
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
   if (manifest.packageManager === wanted) return null;
   const was = manifest.packageManager;
   let next: JsonObject;
@@ -301,7 +297,7 @@ export type PinMove = { name: string; from: string; to: string };
 
 export function startPinMoves(dir: string, template: string): PinMove[] {
   const pins = (path: string) => {
-    const manifest = parseJson(readFileSync(join(path, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    const manifest = parseManifest(readFileSync(join(path, 'package.json'), 'utf8'));
     return { ...manifest.dependencies, ...manifest.devDependencies };
   };
   const [have, wanted] = [pins(dir), pins(template)];
@@ -314,9 +310,9 @@ export function startPinMoves(dir: string, template: string): PinMove[] {
 
 export function movePins(dir: string, moves: readonly PinMove[]): void {
   const path = join(dir, 'package.json');
-  const manifest = parseJson(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
   for (const { name, to } of moves) {
-    for (const field of ['dependencies', 'devDependencies']) if (manifest[field]?.[name] !== undefined) manifest[field]![name] = to;
+    for (const deps of [manifest.dependencies, manifest.devDependencies]) if (deps?.[name] !== undefined) deps[name] = to;
   }
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }

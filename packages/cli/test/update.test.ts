@@ -37,6 +37,17 @@ import { cliVersion } from '../src/version.ts';
 
 const examples = fileURLToPath(new URL('../../../examples/', import.meta.url));
 
+test('update refuses malformed package manifests before changing any pins', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coffre-update-invalid-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'package.json');
+  for (const source of ['{', '[]', '{"dependencies":[]}', '{"packageManager":1}', '{"dependencies":{"@coffre/ui":"1"},"devDependencies":{"vite":null}}']) {
+    writeFileSync(path, source);
+    assert.throws(() => bumpPins(dir, '9.9.9'), /invalid package\.json/);
+    assert.equal(readFileSync(path, 'utf8'), source);
+  }
+});
+
 test('update moves every @coffre/* pin of a deployment, and nothing else', () => {
   for (const kind of ['workers', 'node']) {
     const dir = mkdtempSync(join(tmpdir(), `coffre-update-${kind}-`));

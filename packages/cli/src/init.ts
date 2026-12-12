@@ -1,4 +1,4 @@
-import { parseJsonObject } from '@coffre/client';
+import type { JsonObject, JsonValue } from '@coffre/client';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,15 +49,50 @@ function packageName(dir: string): string {
   return name === '' ? 'coffre' : name;
 }
 
-function manifest(source: string, name: string, version: string): string {
-  const pkg = parseJsonObject(source);
-  pkg.name = name;
-  for (const field of ['dependencies', 'devDependencies']) {
-    const deps = pkg[field] as Record<string, string> | undefined;
-    for (const dep of Object.keys(deps ?? {})) {
-      if (dep.startsWith('@coffre/')) deps![dep] = version;
+type PackageManifest = JsonObject & {
+  packageManager?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+};
+
+function isObject(value: JsonValue): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isManifest(value: JsonValue): value is PackageManifest {
+  if (!isObject(value)) return false;
+  if ('packageManager' in value && typeof value.packageManager !== 'string') return false;
+  for (const deps of [value.dependencies, value.devDependencies]) {
+    if (deps === undefined) continue;
+    if (!isObject(deps) || Object.values(deps).some((pin) => typeof pin !== 'string')) return false;
+  }
+  return true;
+}
+
+export function parseManifest(source: string): PackageManifest {
+  let value: JsonValue;
+  try {
+    value = JSON.parse(source);
+  } catch (cause) {
+    throw new SyntaxError('invalid package.json', { cause });
+  }
+  if (!isManifest(value)) throw new TypeError('invalid package.json');
+  return value;
+}
+
+export function setCoffrePins(pkg: PackageManifest, version: string): void {
+  for (const deps of [pkg.dependencies, pkg.devDependencies]) {
+    if (!deps) continue;
+    for (const name of Object.keys(deps)) {
+      if (name.startsWith('@coffre/')) deps[name] = version;
     }
   }
+}
+
+function manifest(source: string, name: string, version: string): string {
+  const pkg = parseManifest(source);
+  pkg.name = name;
+  setCoffrePins(pkg, version);
   return `${JSON.stringify(pkg, null, 2)}\n`;
 }
 
