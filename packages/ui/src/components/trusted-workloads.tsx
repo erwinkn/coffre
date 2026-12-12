@@ -1,8 +1,9 @@
+import { Table } from './table';
 import type { BindingPlan, BindingView, CoffreClient, KeysPlan } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
 import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES } from '@coffre/core/workloads';
 import { useQuery } from '@tanstack/react-query';
-import { Fragment, useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   askedScope,
   bindingOf,
@@ -16,7 +17,7 @@ import {
   planned,
   reached,
   summary,
-  type Form,
+  type Form as BindingForm,
   type GitHubLookup,
   type KeySet,
   type RefKind,
@@ -28,15 +29,16 @@ import { removeBinding } from '../lib/changes';
 import { memberRef, statusOf, useCoffre } from '../lib/coffre';
 import { affects, queries } from '../lib/queries';
 import { withheldInWords } from '../lib/service-setup';
+import { useReview } from '../lib/review';
 import { useAction } from '../lib/use-action';
 import { useChange, useChangeStatus } from '../lib/use-change';
 import { useGitHubLookup } from '../lib/use-github-lookup';
 import { GitHubPicker, type Listed } from './github-picker';
 import { MultiCombobox } from './multi-combobox';
-import { RowFailure, RowPending, rowClass } from './row-state';
+import { ActionCell, ResourceRow } from './row-state';
 import { Card } from './page';
 import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
-import { ConfirmButton, EmptyState, ErrorLine, Modal, Notice, Spinner, Timestamp } from './ui';
+import { Choice, ConfirmButton, EmptyState, ErrorLine, Form, FormActions, Modal, Notice, Spinner, TextField, Timestamp } from './ui';
 import { CheckCircle, GitHub, Key, Link, Plus, X } from './icons';
 
 export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: string; bindings: BindingView[]; grants: HeldGrant[] }) {
@@ -51,95 +53,75 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
           <EmptyState title="No trust bindings" />
         ) : (
           <div className="dt-wrap">
-            <table className="dt">
-              <thead>
-                <tr>
-                  <th>Workload</th>
-                  <th>Reaches</th>
-                  <th className="col-shrink">Added (UTC)</th>
-                  <th className="col-shrink">Last used</th>
-                  <th className="col-actions">
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {bindings.map((binding) => {
-                  const state = status(binding.id);
-                  const { title, detail } = summary(binding);
-                  return (
-                    <Fragment key={binding.id}>
-                      <tr className={rowClass(state)}>
-                        <td>
-                          <span className="cell-account">
-                            {binding.profile.startsWith('github') ? <GitHub size={15} /> : <Link size={15} />}
-                            <span className="cell-stack">
-                              <span>
-                                {binding.label ?? title}
-                                {binding.policy?.repeats === true && (
-                                  <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>
-                                    repeating tokens
-                                  </span>
-                                )}
+            <Table actions="Actions" headings={<>
+              <th>Workload</th>
+              <th>Reaches</th>
+              <th className="col-shrink">Added (UTC)</th>
+              <th className="col-shrink">Last used</th>
+            </>}>
+              {bindings.map((binding) => {
+                const state = status(binding.id);
+                const { title, detail } = summary(binding);
+                return (
+                  <ResourceRow key={binding.id} status={state} columns={5} dismiss={dismiss}>
+                    <td>
+                      <span className="cell-account">
+                        {binding.profile.startsWith('github') ? <GitHub size={15} /> : <Link size={15} />}
+                        <span className="cell-stack">
+                          <span>
+                            {binding.label ?? title}
+                            {binding.policy?.repeats === true && (
+                              <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>
+                                repeating tokens
                               </span>
-                              <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
-                              <details className="claims">
-                                <summary>Claims</summary>
-                                <Claims binding={binding} />
-                                {binding.keys !== null && <ReplaceKeys serviceId={serviceId} issuer={binding.issuer} bindings={bindings} />}
-                              </details>
-                            </span>
+                            )}
                           </span>
-                        </td>
-                        <td>{reached(binding.scope)}</td>
-                        <td className="nowrap">
-                          <span className="cell-stack">
-                            <Timestamp iso={binding.createdAt} />
-                            <small>by {binding.createdBy}</small>
-                          </span>
-                        </td>
-                        <td className="nowrap cell-muted">
-                          {binding.lastUsedAt === null ? 'Never' : <Timestamp iso={binding.lastUsedAt} display="relative" />}
-                        </td>
-                        <td className="col-actions">
-                          {state.state === 'pending' ? (
-                            <RowPending status={state} />
-                          ) : (
-                            <ConfirmButton
-                              trigger={
-                                <button className="act">
-                                  <X size={13} />
-                                  Remove
-                                </button>
-                              }
-                              title={<>Stop trusting {binding.label ?? title}?</>}
-                              body={
-                                <>
-                                  Runs of <strong>{title}</strong> ({detail}) can no longer sign in as{' '}
-                                  <span className="mono">service:{serviceId}</span>, and credentials they hold stop
-                                  working at once.{' '}
-                                  {binding.lastUsedAt === null ? (
-                                    'It was never used.'
-                                  ) : (
-                                    <>
-                                      It was last used <Timestamp iso={binding.lastUsedAt} display="relative" />.
-                                    </>
-                                  )}{' '}
-                                  To trust these runs again, add a new binding.
-                                </>
-                              }
-                              confirmLabel="Remove binding"
-                              onConfirm={() => remove(binding)}
-                            />
-                          )}
-                        </td>
-                      </tr>
-                      <RowFailure status={state} columns={5} onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)} />
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                          <small className="verbatim">{binding.label === null ? detail : `${title} · ${detail}`}</small>
+                          <details className="claims">
+                            <summary>Claims</summary>
+                            <Claims binding={binding} />
+                            {binding.keys !== null && <ReplaceKeys serviceId={serviceId} issuer={binding.issuer} bindings={bindings} />}
+                          </details>
+                        </span>
+                      </span>
+                    </td>
+                    <td>{reached(binding.scope)}</td>
+                    <td className="nowrap">
+                      <span className="cell-stack">
+                        <Timestamp iso={binding.createdAt} />
+                        <small>by {binding.createdBy}</small>
+                      </span>
+                    </td>
+                    <td className="nowrap cell-muted">
+                      {binding.lastUsedAt === null ? 'Never' : <Timestamp iso={binding.lastUsedAt} display="relative" />}
+                    </td>
+                    <ActionCell status={state}>
+                      <ConfirmButton
+                        trigger="Remove"
+                        title={<>Stop trusting {binding.label ?? title}?</>}
+                        body={
+                          <>
+                            Runs of <strong>{title}</strong> ({detail}) can no longer sign in as{' '}
+                            <span className="mono">service:{serviceId}</span>, and credentials they hold stop
+                            working at once.{' '}
+                            {binding.lastUsedAt === null ? (
+                              'It was never used.'
+                            ) : (
+                              <>
+                                It was last used <Timestamp iso={binding.lastUsedAt} display="relative" />.
+                              </>
+                            )}{' '}
+                            To trust these runs again, add a new binding.
+                          </>
+                        }
+                        confirmLabel="Remove binding"
+                        onConfirm={() => remove(binding)}
+                      />
+                    </ActionCell>
+                  </ResourceRow>
+                );
+              })}
+            </Table>
           </div>
         )}
       </Card>
@@ -174,8 +156,8 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
 
 function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issuer: string; bindings: BindingView[] }) {
   const [open, setOpen] = useState(false);
-  const [text, setText] = useState('');
-  const [preview, setPreview] = useState<{ plan: KeysPlan; jwks: KeySet } | null>(null);
+  const { draft: { text }, preview, edit, reviewed, reset } =
+    useReview<{ text: string }, { plan: KeysPlan; jwks: KeySet }>({ text: '' });
   const plan = preview?.plan ?? null;
   const unread = withheldInWords(plan?.withheld, 'binding');
   const coffre = useCoffre();
@@ -185,8 +167,7 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
 
   function close() {
     setOpen(false);
-    setText('');
-    setPreview(null);
+    reset();
     setError(null);
   }
 
@@ -200,7 +181,7 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
       setError((problem as Error).message);
       return;
     }
-    void run(() => coffre.bindings.previewKeys(member, { issuer, jwks }), { affects: [], onSuccess: (next) => setPreview({ plan: next, jwks }) });
+    void run(() => coffre.bindings.previewKeys(member, { issuer, jwks }), { affects: [], onSuccess: (next) => reviewed({ plan: next, jwks }) });
   }
 
   return (
@@ -211,13 +192,7 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
       </button>
       <Modal open={open} onOpenChange={(next) => (next ? setOpen(true) : close())} title={preview === null ? 'Replace keys' : 'Review the keys'}>
         {preview === null || plan === null ? (
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              review();
-            }}
-          >
+          <Form onSubmit={review}>
             <p>
               The {on === 1 ? 'binding' : `${on} bindings`} of <span className="mono">service:{serviceId}</span> on{' '}
               <span className="mono">{issuer}</span> will verify tokens with these keys alone. While the issuer rotates, paste a set that
@@ -232,7 +207,7 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
                 spellCheck={false}
                 placeholder='{ "keys": [ … ] }'
                 onChange={(event) => {
-                  setText(event.target.value);
+                  edit({ text: event.target.value });
                   setError(null);
                 }}
               />
@@ -241,16 +216,8 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
               </span>
             </label>
             <ErrorLine error={error} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={close}>
-                Cancel
-              </button>
-              <button className="btn btn-primary" type="submit" disabled={pending}>
-                {pending && <Spinner />}
-                Review
-              </button>
-            </div>
-          </form>
+            <FormActions cancel={close} pending={pending}>Review</FormActions>
+          </Form>
         ) : (
           <div className="form">
             <p>
@@ -270,20 +237,10 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
             </table>
             {unread !== null && <Notice tone="warn">{unread}</Notice>}
             <ErrorLine error={error} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={() => setPreview(null)}>
-                Back
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={pending}
-                onClick={() => void run(() => coffre.bindings.replaceKeys(member, { issuer, jwks: preview.jwks }), { affects: affects.bindings(member), onSuccess: close })}
-              >
-                {pending && <Spinner />}
-                Save keys
-              </button>
-            </div>
+            <FormActions cancel={() => edit({})} cancelLabel="Back" pending={pending}
+              submit={() => void run(() => coffre.bindings.replaceKeys(member, { issuer, jwks: preview.jwks }), { affects: affects.bindings(member), onSuccess: close })}>
+              Save keys
+            </FormActions>
           </div>
         )}
       </Modal>
@@ -374,12 +331,15 @@ function Reached({ plan, bindings }: { plan: BindingPlan; bindings: BindingView[
 
 function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; grants: HeldGrant[]; bindings: BindingView[] }) {
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<Form>(EMPTY_FORM);
-  const whole = (): ScopeChoice => ({ scope: wholeScope(grants), chosen: false });
-  const [choice, setChoice] = useState(whole);
-  const [plan, setPlan] = useState<BindingPlan | null>(null);
+  type Draft = BindingForm & { choice: ScopeChoice };
+  type Request = Parameters<CoffreClient['bindings']['preview']>[1];
+  const { draft: form, edit: set, preview, reset, reviewed, found: applyIds } =
+    useReview<Draft, { plan: BindingPlan; request: Request }>({
+      ...EMPTY_FORM, choice: { scope: wholeScope(grants), chosen: false },
+    });
+  const { choice } = form;
+  const plan = preview?.plan ?? null;
   const unread = withheldInWords(plan?.withheld, 'binding');
-  const [reviewed, setReviewed] = useState<ReturnType<typeof input> | null>(null);
   const coffre = useCoffre();
   const member = memberRef('service', serviceId);
   const { pending, error, setError, run } = useAction();
@@ -392,17 +352,11 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   useEffect(() => {
     if (listed !== null) github.remember(...listedIds(listed.repositories));
   }, [listed]);
-  const set = (changes: Partial<Form>) => {
-    setForm((current) => ({ ...current, ...changes }));
-    setPlan(null);
-  };
   const input = () => ({ ...bindingOf(form, found), ...askedScope(choice), label: form.label.trim() === '' ? null : form.label.trim(), replaces: [] });
 
   function close() {
     setOpen(false);
-    setForm(EMPTY_FORM);
-    setChoice(whole());
-    setPlan(null);
+    reset();
     setError(null);
     lookup.setError(null);
   }
@@ -417,11 +371,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     }
     void run(() => coffre.bindings.preview(member, request), {
       affects: [],
-      onSuccess: (next) => {
-        setPlan(next);
-        setReviewed(request);
-        setChoice((current) => planned(current, next));
-      },
+      onSuccess: (plan) => reviewed({ plan, request }),
     });
   }
 
@@ -437,19 +387,10 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     setError(`Not pasted: ${refused}.`);
   };
 
-  const field = (label: string, key: keyof Form, props: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
-    <label className="field">
-      <span className="label">{label}</span>
-      <input
-        className={`input${props.mono ? ' mono' : ''}`}
-        value={form[key] as string}
-        placeholder={props.placeholder}
-        spellCheck={props.mono ? false : undefined}
-        onChange={(event) => set({ [key]: event.target.value } as Partial<Form>)}
-        onBlur={props.onBlur}
-      />
-      {props.hint !== undefined && <span className="hint">{props.hint}</span>}
-    </label>
+  type TextKey = { [K in keyof BindingForm]: BindingForm[K] extends string ? K : never }[keyof BindingForm];
+  const field = (label: string, key: TextKey, { mono, ...props }: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
+    <TextField label={label} value={form[key]} {...props} className={mono ? 'input mono' : 'input'}
+      spellCheck={mono ? false : undefined} onChange={(value) => set({ [key]: value })} />
   );
 
   const owner = target.kind === 'owner';
@@ -499,20 +440,9 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
 
   const ref = (
     <div className="form-row">
-      <label className="field" style={{ flex: '0 0 8rem' }}>
-        <span className="label">At</span>
-        <select
-          className="select"
-          value={form.refKind}
-          onChange={(event) => {
-            const refKind = event.target.value as RefKind;
-            set({ refKind, events: form.events.filter((each) => githubEventsAt(refKind).includes(each)) });
-          }}
-        >
-          <option value="branch">Branch</option>
-          <option value="tag">Tag</option>
-        </select>
-      </label>
+      <Choice<RefKind> label="At" style={{ flex: '0 0 8rem' }} value={form.refKind}
+        options={[{ id: 'branch', name: 'Branch' }, { id: 'tag', name: 'Tag' }]}
+        onChange={(refKind) => set({ refKind, events: form.events.filter((each) => githubEventsAt(refKind).includes(each)) })} />
       {field(form.refKind === 'branch' ? 'Branch' : 'Tag', 'refName', { mono: true })}
     </div>
   );
@@ -524,14 +454,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
         Trust a workload
       </button>
       <Modal open={open} onOpenChange={(next) => (next ? setOpen(true) : close())} title={plan === null ? 'Trust a workload' : 'Review the binding'}>
-        {plan === null ? (
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              review();
-            }}
-          >
+        {preview === null || plan === null ? (
+          <Form onSubmit={review}>
             <nav className="segmented" aria-label="Platform">
               {(['github', 'gitlab', 'other'] as const).map((platform) => (
                 <button key={platform} type="button" aria-pressed={form.platform === platform} onClick={() => set({ platform })}>
@@ -601,7 +525,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                       onClick={() =>
                         void lookup.run(
                           () => coffre.bindings.lookup({ gitlab: form.project.trim(), ...(form.gitlabUrl.trim() === '' ? {} : { gitlabUrl: form.gitlabUrl.trim() }) }),
-                          { affects: [], onSuccess: (ids) => 'projectId' in ids && set({ projectId: ids.projectId, namespaceId: ids.namespaceId }) },
+                          { affects: [], onSuccess: (ids) => 'projectId' in ids && applyIds({ projectId: ids.projectId, namespaceId: ids.namespaceId }) },
                         )
                       }
                     >
@@ -732,23 +656,12 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
             <ScopePicker
               grants={grants}
               value={choice.scope}
-              onChange={(next) => {
-                setChoice({ scope: next, chosen: true });
-                setPlan(null);
-              }}
+              onChange={(scope) => set({ choice: { scope, chosen: true } })}
             />
             {field('Label (optional)', 'label', { placeholder: 'Deploys to production' })}
             <ErrorLine error={error} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={close}>
-                Cancel
-              </button>
-              <button className="btn btn-primary" type="submit" disabled={pending || Object.keys(choice.scope).length === 0}>
-                {pending && <Spinner />}
-                Review
-              </button>
-            </div>
-          </form>
+            <FormActions cancel={close} pending={pending} disabled={Object.keys(choice.scope).length === 0}>Review</FormActions>
+          </Form>
         ) : (
           <div className="form">
             <p>
@@ -766,20 +679,10 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
               </Notice>
             )}
             <ErrorLine error={error} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={() => setPlan(null)}>
-                Back
-              </button>
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={pending}
-                onClick={() => void run(() => coffre.bindings.create(member, { ...reviewed!, scope: plan.scope }), { affects: affects.bindings(member), onSuccess: close })}
-              >
-                {pending && <Spinner />}
-                Save binding
-              </button>
-            </div>
+            <FormActions cancel={() => set({ choice: planned(choice, plan) })} cancelLabel="Back" pending={pending}
+              submit={() => void run(() => coffre.bindings.create(member, { ...preview.request, scope: plan.scope }), { affects: affects.bindings(member), onSuccess: close })}>
+              Save binding
+            </FormActions>
           </div>
         )}
       </Modal>

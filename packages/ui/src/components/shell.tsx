@@ -15,26 +15,20 @@ import type { UiCapabilities } from '../lib/capabilities';
 import { isActiveAccessibleEnvironment } from '../lib/project-environments';
 import { useMounted } from '../lib/mounted';
 import { usePreferences } from '../lib/preferences';
-import { AdministrationItems } from './affordances';
-import { CommandPalette } from './command-palette';
+import { CommandPalette, sections } from './command-palette';
 import { ThemeMenuItems } from './theme';
 import { Tile } from './tile';
-import { MenuPopup, Tip } from './ui';
+import { MenuAction, MenuPopup, Tip } from './ui';
 import {
   Check,
   ChevronsUpDown,
-  Folder,
   GitHub,
-  Key,
-  Ledger,
   Lock,
   Mark,
   Menu as MenuIcon,
   PanelLeft,
-  Settings,
   SignOut,
   UserCog,
-  Users,
   X,
 } from './icons';
 
@@ -213,26 +207,14 @@ function Sidebar({
       </div>
 
       <nav className="sidebar-nav" aria-label="Sections">
-        <NavLink
-          to="/projects"
-          label="Projects"
-          icon={<Folder size={16} />}
-          collapsed={collapsed}
-        />
-        <AdministrationItems
-          capabilities={capabilities}
-          users={<NavLink to="/users" label="Users" icon={<Users size={16} />} collapsed={collapsed} />}
-          services={<NavLink to="/service-accounts" label="Service accounts" icon={<Key size={16} />} collapsed={collapsed} />}
-          audit={
-            <NavLink to="/audit" label="Audit" icon={<Ledger size={16} />} collapsed={collapsed} />
-          }
-        />
-        <NavLink
-          to="/settings"
-          label="Settings"
-          icon={<Settings size={16} />}
-          collapsed={collapsed}
-        />
+        {sections(capabilities).filter(({ path }) => mounted(path)).map(({ path, label, icon: Icon }) => (
+          <CollapsedTip key={path} collapsed={collapsed} label={label}>
+            <Link className="nav-link" to={path} activeProps={CURRENT}>
+              <Icon size={16} />
+              <span className="nav-label">{label}</span>
+            </Link>
+          </CollapsedTip>
+        ))}
       </nav>
 
       {principal !== null && (
@@ -274,29 +256,6 @@ function CollapsedTip({
   );
 }
 
-function NavLink({
-  to,
-  label,
-  icon,
-  collapsed,
-}: {
-  to: '/projects' | '/users' | '/service-accounts' | '/audit' | '/settings';
-  label: string;
-  icon: ReactNode;
-  collapsed: boolean;
-}) {
-  const mounted = useMounted();
-  if (!mounted(to)) return null;
-  return (
-    <CollapsedTip collapsed={collapsed} label={label}>
-      <Link className="nav-link" to={to} activeProps={CURRENT}>
-        {icon}
-        <span className="nav-label">{label}</span>
-      </Link>
-    </CollapsedTip>
-  );
-}
-
 function signOut() {
   const form = document.createElement('form');
   form.method = 'post';
@@ -331,10 +290,7 @@ function AccountMenu({
         <ThemeMenuItems />
 
         <Menu.Separator className="menu-sep" />
-        <Menu.Item className="menu-item" onClick={signOut}>
-          <SignOut size={14} />
-          Sign out
-        </Menu.Item>
+        <MenuAction icon={SignOut} onClick={signOut}>Sign out</MenuAction>
       </MenuPopup>
     </Menu.Root>
   );
@@ -392,118 +348,52 @@ function Breadcrumbs({
       <span className="crumb-sep" aria-hidden>
         /
       </span>
-      <ProjectCrumb slug={projectSlug} current={environmentSlug === undefined} projects={listed} />
-
+      <Crumb slug={projectSlug} current={environmentSlug === undefined} items={listed} />
       {environmentSlug !== undefined && (
         <>
-          <span className="crumb-sep" aria-hidden>
-            /
-          </span>
-          <EnvironmentCrumb
-            projectSlug={projectSlug}
-            slug={environmentSlug}
-            environments={project?.environments.filter(isActiveAccessibleEnvironment) ?? []}
-          />
+          <span className="crumb-sep" aria-hidden>/</span>
+          <Crumb slug={environmentSlug} project={projectSlug} current items={project?.environments.filter(isActiveAccessibleEnvironment) ?? []} />
         </>
       )}
     </nav>
   );
 }
 
-function ProjectCrumb({
-  slug,
-  current,
-  projects,
-}: {
-  slug: string;
-  current: boolean;
-  projects: ProjectSummary[];
+function Crumb({ slug, current, project, items }: {
+  slug: string; current: boolean; project?: string; items: { slug: string; protected?: boolean; details?: { secretCount: number } | null }[];
 }) {
-  return (
-    <Menu.Root>
-      <Menu.Trigger
-        className="crumb-link crumb-switch crumb-project"
-        aria-label={`${slug}, switch project`}
-        aria-current={current ? 'page' : undefined}
-      >
-        <Tile name={slug} />
-        <span className="crumb-name crumb-project-name">{slug}</span>
-        <ChevronsUpDown size={14} className="crumb-chevron" />
-      </Menu.Trigger>
-      <MenuPopup align="start">
-        <Menu.Group>
-          <Menu.GroupLabel className="menu-label">Projects</Menu.GroupLabel>
-          {projects.map((project) => (
-            <Menu.LinkItem
-              key={project.slug}
-              className="menu-item"
-              closeOnClick
-              render={<Link to="/projects/$project" params={{ project: project.slug }} />}
-            >
-              <Tile name={project.slug} />
-              {project.slug}
-              {project.slug === slug && <Check size={14} className="menu-check" />}
-            </Menu.LinkItem>
-          ))}
-        </Menu.Group>
-      </MenuPopup>
-    </Menu.Root>
-  );
-}
-
-function EnvironmentCrumb({
-  projectSlug,
-  slug,
-  environments,
-}: {
-  projectSlug: string;
-  slug: string;
-  environments: ProjectSummary['environments'];
-}) {
-  const guarded = environments.some((environment) => environment.slug === slug && environment.protected);
-  const lock = <Lock size={12} className="crumb-lock" label="protected" />;
-  if (environments.length === 0) {
-    return (
-      <span className="crumb-link" aria-current="page">
-        <span className="crumb-name">{slug}</span>
-      </span>
-    );
+  const environment = project !== undefined;
+  const guarded = environment && items.some((item) => item.slug === slug && item.protected);
+  if (environment && items.length === 0) {
+    return <span className="crumb-link" aria-current="page"><span className="crumb-name">{slug}</span></span>;
   }
   return (
     <Menu.Root>
       <Menu.Trigger
-        className="crumb-link crumb-switch"
-        aria-label={`${slug}${guarded ? ', protected' : ''}, switch environment`}
-        aria-current="page"
+        className={`crumb-link crumb-switch${environment ? '' : ' crumb-project'}`}
+        aria-label={`${slug}${guarded ? ', protected' : ''}, switch ${environment ? 'environment' : 'project'}`}
+        aria-current={current ? 'page' : undefined}
       >
-        <span className="crumb-name">{slug}</span>
+        {!environment && <Tile name={slug} />}
+        <span className={environment ? 'crumb-name' : 'crumb-name crumb-project-name'}>{slug}</span>
         {guarded && <Lock size={12} className="crumb-lock" />}
         <ChevronsUpDown size={14} className="crumb-chevron" />
       </Menu.Trigger>
       <MenuPopup align="start">
         <Menu.Group>
-          <Menu.GroupLabel className="menu-label">
-            Environments in {projectSlug}
-          </Menu.GroupLabel>
-          {environments.map((environment) => (
-            <Menu.LinkItem
-              key={environment.slug}
-              className="menu-item"
-              closeOnClick
-              render={
-                <Link
-                  to="/projects/$project/$environment"
-                  params={{ project: projectSlug, environment: environment.slug }}
-                />
-              }
-            >
-              <span className="mono">{environment.slug}</span>
-              {environment.protected && lock}
-              <span className="menu-hint">
-                {environment.details?.secretCount ?? 0} secret
-                {environment.details?.secretCount === 1 ? '' : 's'}
-              </span>
-              {environment.slug === slug && <Check size={14} className="menu-check" />}
+          <Menu.GroupLabel className="menu-label">{environment ? `Environments in ${project}` : 'Projects'}</Menu.GroupLabel>
+          {items.map((item) => (
+            <Menu.LinkItem key={item.slug} className="menu-item" closeOnClick render={environment
+              ? <Link to="/projects/$project/$environment" params={{ project, environment: item.slug }} />
+              : <Link to="/projects/$project" params={{ project: item.slug }} />}>
+              {environment ? (
+                <>
+                  <span className="mono">{item.slug}</span>
+                  {item.protected && <Lock size={12} className="crumb-lock" label="protected" />}
+                  <span className="menu-hint">{item.details?.secretCount ?? 0} secret{item.details?.secretCount === 1 ? '' : 's'}</span>
+                </>
+              ) : <><Tile name={item.slug} />{item.slug}</>}
+              {item.slug === slug && <Check size={14} className="menu-check" />}
             </Menu.LinkItem>
           ))}
         </Menu.Group>

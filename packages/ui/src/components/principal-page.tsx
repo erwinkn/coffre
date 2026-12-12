@@ -29,7 +29,7 @@ import {
 import type { MemberAccess, TokenRow } from '@coffre/client';
 import type { DirectoryPrincipal, ProjectSummary } from '../shared/models';
 import { ClosedDoor, PageHeader } from './page';
-import { EmptyState, ErrorLine, Modal, Notice, Spinner } from './ui';
+import { EmptyState, ErrorLine, Form, FormActions, Modal, Notice, Spinner } from './ui';
 import { GrantRowView, GrantsTable } from './grants';
 import { ExpiryField } from './expiry-field';
 import { InstanceRole, KIND, PrincipalActions } from './directory';
@@ -422,30 +422,26 @@ function EditAccess({
         description={`Set what this ${kind} can reach on each project you ${principalType === 'service' ? 'may give it access to' : 'manage'}, and until when.`}
         wide
       >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            run(
-              () =>
-                coffre.access.set(
-                  memberRef(principalType, principalId),
-                  Object.assign({}, ...changed.map(({ project, changes }) => accessPatch(project.slug, changes))),
-                ),
-              {
-                affects: changed.flatMap(({ project }) =>
-                  affects.access(project.slug, memberRef(principalType, principalId)),
-                ),
-                onSuccess: () => {
-                  toast.success(
-                    `Updated ${principalId}’s access on ${changed.length} project${changed.length === 1 ? '' : 's'}`,
-                  );
-                  close();
-                },
+        <Form onSubmit={() => {
+          run(
+            () =>
+              coffre.access.set(
+                memberRef(principalType, principalId),
+                Object.assign({}, ...changed.map(({ project, changes }) => accessPatch(project.slug, changes))),
+              ),
+            {
+              affects: changed.flatMap(({ project }) =>
+                affects.access(project.slug, memberRef(principalType, principalId)),
+              ),
+              onSuccess: () => {
+                toast.success(
+                  `Updated ${principalId}’s access on ${changed.length} project${changed.length === 1 ? '' : 's'}`,
+                );
+                close();
               },
-            );
-          }}
-        >
+            },
+          );
+        }}>
           <ul className="plan-list">
             <li className="plan-head" aria-hidden="true">
               <span>Project</span>
@@ -570,20 +566,8 @@ function EditAccess({
 
           <ErrorLine error={error} />
 
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={close}>
-              Cancel
-            </button>
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={pending || changed.length === 0}
-            >
-              {pending && <Spinner />}
-              Save changes
-            </button>
-          </div>
-        </form>
+          <FormActions cancel={close} pending={pending} disabled={changed.length === 0}>Save changes</FormActions>
+        </Form>
       </Modal>
     </>
   );

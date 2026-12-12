@@ -5,7 +5,7 @@ import { useCoffre } from '../lib/coffre';
 import { queries } from '../lib/queries';
 import { projectAccessLabel } from '../lib/project-access';
 import type { DirectoryPrincipal, GrantRow } from '../shared/models';
-import { KIND } from './directory';
+import { KIND, PrincipalField } from './directory';
 import { PrincipalAvatar } from './principal';
 import { Spinner } from './ui';
 import { Check, Plus, Search } from './icons';
@@ -40,23 +40,8 @@ export function PrincipalPicker({
 
   if (!canList || directory?.ok === false) {
     return (
-      <label className="field">
-        <span className="label">
-          {principalType === 'user' ? 'Email' : 'Service account name'}
-        </span>
-        <input
-          className="input input-mono"
-          autoFocus
-          spellCheck={false}
-          autoComplete="off"
-          placeholder={principalType === 'user' ? 'someone@acme.example' : 'ci-deploy'}
-          value={value}
-          onChange={(event) => onChange(event.target.value, false)}
-        />
-        <span className="hint">
-          The {kind} must already be registered under {principalType === 'user' ? 'Users' : 'Service accounts'}.
-        </span>
-      </label>
+      <PrincipalField principalType={principalType} value={value} onChange={(next) => onChange(next, false)}
+        hint={`The ${kind} must already be registered under ${principalType === 'user' ? 'Users' : 'Service accounts'}.`} />
     );
   }
 

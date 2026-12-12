@@ -1,11 +1,12 @@
+import { ConsentClient, DecisionActions, SignInCard, useDecision } from '../components/consent';
 import { useState } from 'react';
 import type { ApprovalView, Decision } from '@coffre/client';
 
 import { settled } from '../lib/approval';
-import { failureMessage, statusOf, useCoffre } from '../lib/coffre';
-import { ClosedDoor } from '../components/page';
-import { CopyButton, ErrorLine, Notice, Spinner, Timestamp } from '../components/ui';
-import { CheckCircle, Link as LinkIcon, SlashCircle } from '../components/icons';
+import { useCoffre } from '../lib/coffre';
+import { ClosedDoor, Fact } from '../components/page';
+import { CopyButton, ErrorLine, Notice, Timestamp } from '../components/ui';
+import { CheckCircle, SlashCircle } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import type { approval } from '../options';
 
@@ -57,13 +58,10 @@ function Decided({ decision, reveal }: { decision: Decision; reveal: boolean }) 
           <Notice tone="warn">{reveal ? 'Shown only to you, here. The app does not get it.' : 'Shown once, here only: copy it now. The app does not get it.'}</Notice>
           <dl className="facts device-facts">
             {decision.shown.map((line) => (
-              <div className="fact" key={line.label}>
-                <dt>{line.label}</dt>
-                <dd className="cell-account">
-                  <span className="mono approval-shown">{line.value}</span>
-                  <CopyButton value={line.value} label={`Copy ${line.label.toLowerCase()}`} />
-                </dd>
-              </div>
+              <Fact key={line.label} label={line.label} className="cell-account">
+                <span className="mono approval-shown">{line.value}</span>
+                <CopyButton value={line.value} label={`Copy ${line.label.toLowerCase()}`} />
+              </Fact>
             ))}
           </dl>
         </>
@@ -76,74 +74,39 @@ function Decided({ decision, reveal }: { decision: Decision; reveal: boolean }) 
 function Approve({ view, onDecided }: { view: ApprovalView; onDecided: (decision: Decision) => void }) {
   const coffre = useCoffre();
   const [value, setValue] = useState('');
-  const [pending, setPending] = useState<'approve' | 'deny' | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const { client } = view;
   const asksValue = view.asks?.value ?? null;
   const reveal = view.kind === 'reveal';
 
-  async function decide(approve: boolean) {
-    setPending(approve ? 'approve' : 'deny');
-    try {
-      onDecided(
-        await coffre.approvals.decide(view.id, {
-          approve,
-          digest: view.digest,
-          basis: view.basis,
-          ...(approve && asksValue !== null ? { value } : {}),
-        }),
-      );
-    } catch (error) {
-      setError(statusOf(error) === undefined ? 'The answer could not be sent. Nothing changed.' : failureMessage(error));
-      setPending(null);
-    }
-  }
+  const answer = useDecision(async (approve) => {
+    onDecided(await coffre.approvals.decide(view.id, {
+      approve, digest: view.digest, basis: view.basis,
+      ...(approve && asksValue !== null ? { value } : {}),
+    }));
+  }, 'The answer could not be sent. Nothing changed.');
 
   return (
-    <section className="card signin" aria-labelledby="approval-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="approval-title">
-          {reveal ? 'Show this value?' : 'Approve this change?'}
-        </h1>
-        <p className="signin-lede">
-          {client.name} asks to <strong>{view.summary}</strong>.{' '}
-          {reveal
-            ? view.reveals
-              ? 'Reveal shows it to you, here. The app holds Reveal values, so it can read it too.'
-              : 'Reveal shows it only to you, here. The app never gets it.'
-            : 'Nothing changes until you approve.'}
-        </p>
-      </div>
-
-      <div className="consent-client">
-        <LinkIcon size={16} />
-        <span className="cell-stack">
-          {client.host !== null ? <span className="consent-host mono">{client.host}</span> : <span className="consent-host">{client.name}</span>}
-          <span>
-            {client.host !== null && <>{client.name} </>}
-            {client.registration === 'dcr' && <span className="tag tag-amber">Unverified</span>}
-          </span>
-        </span>
-      </div>
+    <SignInCard id="approval-title" title={reveal ? 'Show this value?' : 'Approve this change?'}
+      lead={<>
+        {client.name} asks to <strong>{view.summary}</strong>.{' '}
+        {reveal
+          ? view.reveals
+            ? 'Reveal shows it to you, here. The app holds Reveal values, so it can read it too.'
+            : 'Reveal shows it only to you, here. The app never gets it.'
+          : 'Nothing changes until you approve.'}
+      </>}>
+      <ConsentClient client={client} />
 
       <dl className="facts device-facts">
         {view.details.map((line) => (
-          <div className="fact" key={line.label}>
-            <dt>{line.label}</dt>
-            <dd>
-              <span className={line.kind === 'mono' ? 'mono' : undefined}>
-                {line.kind === 'time' ? <Timestamp iso={line.value} /> : line.value}
-              </span>
-              {line.note !== undefined && <small className={line.warn === true ? 'approval-note approval-warn' : 'approval-note'}>{line.note}</small>}
-            </dd>
-          </div>
+          <Fact key={line.label} label={line.label}>
+            <span className={line.kind === 'mono' ? 'mono' : undefined}>
+              {line.kind === 'time' ? <Timestamp iso={line.value} /> : line.value}
+            </span>
+            {line.note !== undefined && <small className={line.warn === true ? 'approval-note approval-warn' : 'approval-note'}>{line.note}</small>}
+          </Fact>
         ))}
-        <div className="fact">
-          <dt>Expires (UTC)</dt>
-          <dd>
-            <Timestamp iso={view.expiresAt} />
-          </dd>
-        </div>
+        <Fact label="Expires (UTC)"><Timestamp iso={view.expiresAt} /></Fact>
       </dl>
 
       {asksValue !== null && (
@@ -156,7 +119,7 @@ function Approve({ view, onDecided }: { view: ApprovalView; onDecided: (decision
             autoComplete="off"
             spellCheck={false}
             value={value}
-            disabled={pending !== null}
+            disabled={answer.pending !== null}
             onChange={(event) => setValue(event.target.value)}
           />
           <small>{asksValue.note}</small>
@@ -170,23 +133,10 @@ function Approve({ view, onDecided }: { view: ApprovalView; onDecided: (decision
         {client.registration === 'dcr' && (
           <Notice tone="warn">This app registered itself: its name is its own claim. Approve only what you asked it to do.</Notice>
         )}
-        <ErrorLine error={error} />
+        <ErrorLine error={answer.error} />
       </div>
 
-      <div className="device-actions">
-        <button className="btn" disabled={pending !== null} onClick={() => void decide(false)}>
-          {pending === 'deny' && <Spinner />}
-          Deny
-        </button>
-        <button
-          className="btn btn-primary"
-          disabled={pending !== null || !view.ready || (asksValue !== null && value === '')}
-          onClick={() => void decide(true)}
-        >
-          {pending === 'approve' && <Spinner />}
-          {reveal ? 'Reveal' : 'Approve'}
-        </button>
-      </div>
-    </section>
+      <DecisionActions answer={answer} label={reveal ? 'Reveal' : 'Approve'} disabled={!view.ready || (asksValue !== null && value === '')} />
+    </SignInCard>
   );
 }

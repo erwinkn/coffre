@@ -1,9 +1,9 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Menu } from '@base-ui/react/menu';
 
 import { folderProblem } from '../lib/validation';
 import { Folder, MoreHorizontal, Pencil, X } from './icons';
-import { ConfirmDialog, MenuPopup, Modal } from './ui';
+import { ConfirmDialog, Form, FormActions, MenuAction, MenuPopup, Modal, TextField } from './ui';
 
 export function FolderRow({ folder, count, columns, actions }: { folder: string; count: number; columns: number; actions?: ReactNode }) {
   return (
@@ -37,13 +37,10 @@ export function FolderMenu({
   onRename: (name: string) => void;
   onRemove: () => void;
 }) {
-  const [renaming, setRenaming] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const [name, setName] = useState(folder);
-  const listId = useId();
-  useEffect(() => {
-    if (renaming) setName(folder);
-  }, [renaming, folder]);
+  type Dialog = { kind: 'rename'; name: string } | { kind: 'remove' } | null;
+  const [dialog, show] = useState<Dialog>(null);
+  const close = () => show(null);
+  const name = dialog?.kind === 'rename' ? dialog.name : folder;
   const problem = folderProblem(name);
   const merges = name !== folder && folders.includes(name);
   const items = `${count} ${what}${count === 1 ? '' : 's'}`;
@@ -55,67 +52,32 @@ export function FolderMenu({
           <MoreHorizontal size={16} />
         </Menu.Trigger>
         <MenuPopup align="end">
-          <Menu.Item className="menu-item" onClick={() => setRenaming(true)}>
-            <Pencil size={14} />
-            Rename folder…
-          </Menu.Item>
-          <Menu.Item className="menu-item menu-item-danger" onClick={() => setRemoving(true)}>
-            <X size={14} />
-            Remove folder…
-          </Menu.Item>
+          <MenuAction icon={Pencil} onClick={() => show({ kind: 'rename', name: folder })}>Rename folder…</MenuAction>
+          <MenuAction icon={X} danger onClick={() => show({ kind: 'remove' })}>Remove folder…</MenuAction>
         </MenuPopup>
       </Menu.Root>
 
       <Modal
-        open={renaming}
-        onOpenChange={setRenaming}
+        open={dialog?.kind === 'rename'}
+        onOpenChange={close}
         title={`Rename ${folder}`}
         description={`Its ${items} move with it. Nothing else changes.`}
       >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (problem !== null || name === '' || name === folder) return;
-            onRename(name);
-            setRenaming(false);
-          }}
-        >
-          <label className="field">
-            <span className="label">Name</span>
-            <input
-              className="input"
-              autoFocus
-              spellCheck={false}
-              autoComplete="off"
-              list={listId}
-              value={name}
-              aria-invalid={problem !== null}
-              onChange={(event) => setName(event.target.value)}
-            />
-            <datalist id={listId}>
-              {folders.filter((each) => each !== folder).map((each) => (
-                <option key={each} value={each} />
-              ))}
-            </datalist>
-            <span className={`hint${problem !== null ? ' edit-note-error' : ''}`}>
-              {problem ?? (merges ? `${name} is in use: the two become one folder.` : 'One level: no slash.')}
-            </span>
-          </label>
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={() => setRenaming(false)}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" type="submit" disabled={problem !== null || name === '' || name === folder}>
-              {merges ? 'Merge' : 'Rename'}
-            </button>
-          </div>
-        </form>
+        <Form onSubmit={() => {
+          if (problem !== null || name === '' || name === folder) return;
+          onRename(name);
+          close();
+        }}>
+          <TextField label="Name" value={name} autoFocus spellCheck={false} autoComplete="off"
+            options={folders.filter((each) => each !== folder)} onChange={(name) => show({ kind: 'rename', name })}
+            problem={problem} hint={merges ? `${name} is in use: the two become one folder.` : 'One level: no slash.'} />
+          <FormActions cancel={close} disabled={problem !== null || name === '' || name === folder}>{merges ? 'Merge' : 'Rename'}</FormActions>
+        </Form>
       </Modal>
 
       <ConfirmDialog
-        open={removing}
-        onOpenChange={setRemoving}
+        open={dialog?.kind === 'remove'}
+        onOpenChange={close}
         title={`Remove the folder ${folder}?`}
         body={`Its ${items} stay where they are, in no folder. Nothing else changes.`}
         confirmLabel="Remove folder"
@@ -141,7 +103,6 @@ export function MoveToFolder({
   onMove: (folder: string | null) => void;
 }) {
   const [name, setName] = useState(current ?? '');
-  const listId = useId();
   useEffect(() => {
     if (open) setName(current ?? '');
   }, [open, current]);
@@ -155,46 +116,15 @@ export function MoveToFolder({
       title={`Move ${what} to a folder`}
       description="Folders only arrange the list: names, values and access stay as they are."
     >
-      <form
-        className="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (problem !== null) return;
-          if (folder !== current) onMove(folder);
-          onOpenChange(false);
-        }}
-      >
-        <label className="field">
-          <span className="label">Folder</span>
-          <input
-            className="input"
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            list={listId}
-            placeholder="No folder"
-            value={name}
-            aria-invalid={problem !== null}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <datalist id={listId}>
-            {folders.map((each) => (
-              <option key={each} value={each} />
-            ))}
-          </datalist>
-          <span className={`hint${problem !== null ? ' edit-note-error' : ''}`}>
-            {problem ?? 'Pick one in use, or name a new one. Empty for no folder.'}
-          </span>
-        </label>
-        <div className="dialog-actions">
-          <button className="btn" type="button" onClick={() => onOpenChange(false)}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" type="submit" disabled={problem !== null || folder === current}>
-            {folder === null && current !== null ? 'Take out of its folder' : 'Move'}
-          </button>
-        </div>
-      </form>
+      <Form onSubmit={() => {
+        if (problem !== null) return;
+        if (folder !== current) onMove(folder);
+        onOpenChange(false);
+      }}>
+        <TextField label="Folder" value={name} autoFocus spellCheck={false} autoComplete="off" placeholder="No folder"
+          options={folders} onChange={setName} problem={problem} hint="Pick one in use, or name a new one. Empty for no folder." />
+        <FormActions cancel={() => onOpenChange(false)} disabled={problem !== null || folder === current}>{folder === null && current !== null ? 'Take out of its folder' : 'Move'}</FormActions>
+      </Form>
     </Modal>
   );
 }

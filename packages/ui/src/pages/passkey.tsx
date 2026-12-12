@@ -1,11 +1,12 @@
+import { SignInCard, SignInError } from '../components/consent';
 import { CoffreError, type PendingPasskeyInfo } from '@coffre/client';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useReducer, useState } from 'react';
 
 import { ClosedDoor } from '../components/page';
 import { Clock, Passkey } from '../components/icons';
-import { ErrorLine, Spinner } from '../components/ui';
+import { Form, Spinner, TextField } from '../components/ui';
 import { failureMessage, statusOf, useCoffre } from '../lib/coffre';
 import { pageRoute } from '../lib/page-route';
 import { queries } from '../lib/queries';
@@ -58,13 +59,14 @@ function PasskeyStep({ pending }: { pending: Pending }) {
   const client = useCoffre();
   const provider = useSuspenseQuery(queries.auth(client)).data.signin?.providers.find((entry) => entry.id === pending.provider)?.label ?? pending.provider;
   const [name, setName] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ message: string; final: boolean } | null>(null);
+  type Attempt = { kind: 'ready' | 'pending' } | { kind: 'failed'; message: string; final: boolean };
+  const [attempt, transition] = useReducer((_: Attempt, action: Attempt) => action, { kind: 'ready' });
+  const busy = attempt.kind === 'pending';
+  const error = attempt.kind === 'failed' ? attempt : null;
   const enroll = pending.step === 'enroll';
 
   async function finish() {
-    setBusy(true);
-    setError(null);
+    transition({ kind: 'pending' });
     try {
       const { next } = enroll
         ? await client.passkeys.signin({ passkey: await createPasskey({ ...pending, name }) })
@@ -72,69 +74,40 @@ function PasskeyStep({ pending }: { pending: Pending }) {
       window.location.assign(sameOrigin(next));
     } catch (failure) {
       const kept = failure instanceof CoffreError ? failure.reason === 'touch_failed' || failure.status === 503 : true;
-      setError({ message: statusOf(failure) === 400 ? 'This sign-in expired. Start again from the sign-in page.' : failureMessage(failure), final: !kept });
-      setBusy(false);
+      transition({ kind: 'failed', message: statusOf(failure) === 400 ? 'This sign-in expired. Start again from the sign-in page.' : failureMessage(failure), final: !kept });
     }
   }
 
   return (
-    <section className="card signin" aria-labelledby="passkey-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="passkey-title">
-          {enroll ? 'Add a passkey to finish signing in' : 'Confirm with your passkey'}
-        </h1>
-        <p className="signin-lede">
-          {enroll ? (
-            <>
-              This coffre asks for a passkey as well as your {provider} account. Add one now, unlocked by your fingerprint, face
-              or PIN: it stays on this device or in your password manager, signs you in beside {provider}, and confirms sensitive
-              changes.
-            </>
-          ) : (
-            <>
-              {provider} says you are <span className="mono">{pending.userName}</span>. Touch your passkey to finish signing in.
-            </>
-          )}
-        </p>
-      </div>
+    <SignInCard id="passkey-title" title={enroll ? 'Add a passkey to finish signing in' : 'Confirm with your passkey'}
+      lead={<>
+        {enroll ? (
+          <>
+            This coffre asks for a passkey as well as your {provider} account. Add one now, unlocked by your fingerprint, face
+            or PIN: it stays on this device or in your password manager, signs you in beside {provider}, and confirms sensitive
+            changes.
+          </>
+        ) : (
+          <>
+            {provider} says you are <span className="mono">{pending.userName}</span>. Touch your passkey to finish signing in.
+          </>
+        )}
+      </>}>
 
-      <form
-        className="signin-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void finish();
-        }}
-      >
+      <Form className="signin-form" onSubmit={finish}>
         {enroll && (
-          <label className="field">
-            <span className="label">Name (optional)</span>
-            <input
-              className="input"
-              name="name"
-              autoComplete="off"
-              maxLength={64}
-              placeholder="Named after your device"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </label>
+          <TextField label="Name (optional)" name="name" autoComplete="off" maxLength={64}
+            placeholder="Named after your device" value={name} onChange={setName} />
         )}
         <button className="btn btn-primary" type="submit" style={{ height: '2.125rem' }} disabled={busy || error?.final === true}>
           {busy ? <Spinner /> : <Passkey size={14} />}
           {enroll ? 'Add passkey' : 'Use passkey'}
         </button>
-      </form>
+      </Form>
 
-      {error !== null && (
-        <div className="signin-error">
-          <ErrorLine error={error.message} />
-          {error.final && (
-            <p>
-              <Link to="/login">Start again</Link>
-            </p>
-          )}
-        </div>
-      )}
-    </section>
+      <SignInError error={error?.message ?? null}>
+        {error?.final && <p><Link to="/login">Start again</Link></p>}
+      </SignInError>
+    </SignInCard>
   );
 }

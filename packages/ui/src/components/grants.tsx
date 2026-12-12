@@ -1,3 +1,4 @@
+import { Column, Table } from './table';
 import type { ReactNode } from 'react';
 import { grantId, revokeGrant, type GrantVars } from '../lib/changes';
 import type { FailedAdd } from '../lib/optimistic';
@@ -13,30 +14,14 @@ import { Clock, ShieldCheck } from './icons';
 export function GrantsTable({ lead, children }: { lead: ReactNode; children: ReactNode }) {
   return (
     <div className="dt-wrap">
-      <table className="dt grants stacks">
-        <thead>
-          <tr>
-            <th className="n">#</th>
-            <th className="col-principal">{lead}</th>
-            <th>
-              <span className="th">
-                <ShieldCheck size={14} />
-                Permissions
-              </span>
-            </th>
-            <th className="col-expires">
-              <span className="th">
-                <Clock size={14} />
-                Expires
-              </span>
-            </th>
-            <th className="col-actions">
-              <span className="visually-hidden">Actions</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
+      <Table className="dt grants stacks" actions="Actions" headings={<>
+        <th className="n">#</th>
+        <th className="col-principal">{lead}</th>
+        <Column icon={ShieldCheck}>Permissions</Column>
+        <Column className="col-expires" icon={Clock}>Expires</Column>
+      </>}>
+        {children}
+      </Table>
     </div>
   );
 }

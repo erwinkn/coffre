@@ -35,6 +35,13 @@ const REGENERATING: Words = { pending: 'Regenerating…', done: 'regenerated', f
 const saving = (id: string): Target => ({ id, kind: 'saving' });
 const removing = (id: string): Target => ({ id, kind: 'removing' });
 
+function removeFrom<D, I, V extends I = I>(
+  list: ListShape<D, I>, label: (item: V) => string, run: Change<D, I, V, unknown>['run'],
+  affects: (item: V) => QueryKey[], words?: Words,
+): Change<D, I, V, unknown> {
+  return { list, label, run, affects, removing: words, targets: (item) => [removing(list.id(item))] };
+}
+
 type Grants = ({ ok: true; grants: GrantRow[] } | Failure);
 
 export function grantId(grant: Pick<GrantRow, 'principalType' | 'principalId' | 'environmentSlug'> & { scope?: GrantRow['scope'] }): string {
@@ -99,17 +106,14 @@ export function grantAccess(client: CoffreClient, project: string): Change<Grant
 }
 
 export function revokeGrant(client: CoffreClient, project: string): Change<Grants, GrantRow, GrantRow, unknown> {
-  return {
-    list: grantsList(project),
-    label: (grant) => `${projectAccessLabel(grant)} for ${grant.principalId}`,
-    targets: (grant) => [removing(grantId(grant))],
-    removing: REVOKING,
-    affects: (grant) => affects.access(project, memberRef(grant.principalType, grant.principalId)),
-    run: (grant) =>
-      client.access.set(memberRef(grant.principalType, grant.principalId), {
-        [grantPlace(project, grant.environmentSlug)]: null,
-      }),
-  };
+  return removeFrom(
+    grantsList(project),
+    (grant) => `${projectAccessLabel(grant)} for ${grant.principalId}`,
+    (grant) => client.access.set(memberRef(grant.principalType, grant.principalId), {
+      [grantPlace(project, grant.environmentSlug)]: null,
+    }),
+    (grant) => affects.access(project, memberRef(grant.principalType, grant.principalId)), REVOKING,
+  );
 }
 
 type Directory = ({ ok: true; principals: DirectoryPrincipal[] } | Failure);
@@ -168,26 +172,21 @@ export function changeRole(client: CoffreClient): Change<Directory, DirectoryPri
 }
 
 export function removeMember(client: CoffreClient): Change<Directory, DirectoryPrincipal, DirectoryPrincipal, unknown> {
-  return {
-    list: directoryList,
-    label: (principal) => principal.principalId,
-    targets: (principal) => [removing(principalId(principal))],
-    affects: (principal) => affects.removal(principalId(principal)),
-    run: (principal) => client.members.remove(principalId(principal)),
-  };
+  return removeFrom(
+    directoryList,
+    (principal) => principal.principalId, (principal) => client.members.remove(principalId(principal)),
+    (principal) => affects.removal(principalId(principal)),
+  );
 }
 
 type Credentials = ({ ok: true; tokens: TokenRow[] } | Failure) | null;
 
 export function revokeCredential(client: CoffreClient, member: string): Change<Credentials, TokenRow, TokenRow, unknown> {
-  return {
-    list: listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
-    label: (token) => `token ${token.hint}`,
-    targets: (token) => [removing(token.id)],
-    removing: REVOKING,
-    affects: () => affects.credentials(member),
-    run: (token) => client.tokens.revoke(member, token.id),
-  };
+  return removeFrom(
+    listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
+    (token) => `token ${token.hint}`, (token) => client.tokens.revoke(member, token.id),
+    () => affects.credentials(member), REVOKING,
+  );
 }
 
 type Binding = { id: string; label: string | null };
@@ -195,87 +194,69 @@ type Bindings = ({ ok: true; bindings: Binding[] } | Failure) | null;
 
 export function removeBinding(client: CoffreClient, serviceId: string): Change<Bindings, Binding, Binding, unknown> {
   const member = memberRef('service', serviceId);
-  return {
-    list: listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
-    label: (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`),
-    targets: (binding) => [removing(binding.id)],
-    removing: { pending: 'Removing…', done: 'removed', failed: 'Not removed.' },
-    affects: () => affects.bindings(member),
-    run: (binding) => client.bindings.remove(member, binding.id),
-  };
+  return removeFrom(
+    listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
+    (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`), (binding) => client.bindings.remove(member, binding.id),
+    () => affects.bindings(member),
+  );
 }
 
 type Sessions = ({ ok: true; sessions: SessionRow[] } | Failure);
 
 export function endSession(client: CoffreClient): Change<Sessions, SessionRow, SessionRow, unknown> {
-  return {
-    list: listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', (session) => session.id),
-    label: () => 'the session',
-    targets: (session) => [removing(session.id)],
-    removing: { pending: 'Ending…', done: 'ended', failed: 'Not ended.' },
-    affects: () => affects.sessions(),
-    run: (session) => client.sessions.revoke(session.id),
-  };
+  return removeFrom(
+    listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', (session) => session.id),
+    () => 'the session', (session) => client.sessions.revoke(session.id),
+    () => affects.sessions(), { pending: 'Ending…', done: 'ended', failed: 'Not ended.' },
+  );
 }
 
 type Apps = ({ ok: true; apps: ConnectedApp[] } | Failure);
 
 export function disconnectApp(client: CoffreClient): Change<Apps, ConnectedApp, ConnectedApp, unknown> {
-  return {
-    list: listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', (app) => app.id),
-    label: (app) => app.name,
-    targets: (app) => [removing(app.id)],
-    removing: DISCONNECTING,
-    affects: () => affects.apps(),
-    run: (app) => client.apps.disconnect(app.id),
-  };
+  return removeFrom(
+    listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', (app) => app.id),
+    (app) => app.name, (app) => client.apps.disconnect(app.id),
+    () => affects.apps(), DISCONNECTING,
+  );
 }
 
 type Report = { ok: true; report: OffboardingReport | null } | Failure | null;
 
 export function revokeMemberToken(client: CoffreClient, member: string): Change<Report, TokenRow, TokenRow, unknown> {
   return {
+    ...revokeCredential(client, member),
     list: {
       queryKey: [...keys.report(member), { owner: true }],
       items: (data) => (data?.ok === true ? (data.report?.personalTokens ?? []) : []),
       withItems: (data, personalTokens) => (data?.ok === true && data.report !== null ? { ...data, report: { ...data.report, personalTokens } } : data),
       id: (token) => token.id,
     },
-    label: (token) => `token ${token.hint}`,
-    targets: (token) => [removing(token.id)],
-    removing: REVOKING,
     affects: () => [keys.report(member), keys.credentials(member)],
-    run: (token) => client.tokens.revoke(member, token.id),
   };
 }
 
 export function disconnectMemberApp(client: CoffreClient, member: string): Change<Report, ConnectedApp, ConnectedApp, unknown> {
   return {
+    ...disconnectApp(client),
     list: {
       queryKey: [...keys.report(member), { owner: true }],
       items: (data) => (data?.ok === true ? (data.report?.apps ?? []) : []),
       withItems: (data, apps) => (data?.ok === true && data.report !== null ? { ...data, report: { ...data.report, apps } } : data),
       id: (app) => app.id,
     },
-    label: (app) => app.name,
-    targets: (app) => [removing(app.id)],
-    removing: DISCONNECTING,
     affects: () => [keys.report(member), ...affects.apps()],
-    run: (app) => client.apps.disconnect(app.id),
   };
 }
 
 type Identities = ({ ok: true; identities: IdentityRow[] } | Failure);
 
 export function unlinkIdentity(client: CoffreClient): Change<Identities, IdentityRow, IdentityRow & { label: string }, unknown> {
-  return {
-    list: listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', (identity) => identity.id),
-    label: (identity) => `the ${identity.label} account`,
-    targets: (identity) => [removing(identity.id)],
-    removing: { pending: 'Unlinking…', done: 'unlinked', failed: 'Not unlinked.' },
-    affects: () => affects.identities(),
-    run: (identity) => client.identities.unlink(identity.id),
-  };
+  return removeFrom(
+    listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', (identity) => identity.id),
+    (identity: IdentityRow & { label: string }) => `the ${identity.label} account`, (identity) => client.identities.unlink(identity.id),
+    () => affects.identities(), { pending: 'Unlinking…', done: 'unlinked', failed: 'Not unlinked.' },
+  );
 }
 
 type Projects = ({ ok: true; projects: ProjectSummary[] } | Failure);

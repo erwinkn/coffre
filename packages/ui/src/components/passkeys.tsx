@@ -1,3 +1,4 @@
+import { Table } from './table';
 import { MAX_PASSKEYS, isPasskeyAlgorithm } from '@coffre/core/passkey-policy';
 import type { Me, RouteOutput } from '@coffre/client';
 import { Link } from '@tanstack/react-router';
@@ -13,7 +14,7 @@ import { useAction } from '../lib/use-action';
 import { ALGORITHM_NAMES } from '../lib/webauthn';
 import { Card } from './page';
 import { Passkey, Pencil, Plus, X } from './icons';
-import { ConfirmButton, EmptyState, ErrorLine, Modal, Notice, Spinner, Timestamp } from './ui';
+import { ConfirmButton, EmptyState, ErrorLine, Form, FormActions, Modal, Notice, Spinner, Timestamp } from './ui';
 
 type Passkeys = NonNullable<Me['passkeys']>;
 type Listed = RouteOutput<'GET /passkeys'>;
@@ -110,43 +111,35 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
         </EmptyState>
       ) : (
         <div className="dt-wrap">
-          <table className="dt stacks stacks-inline">
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th className="col-shrink">Added (UTC)</th>
-                <th className="col-shrink">Last used</th>
-                <th className="col-actions">
-                  <span className="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {listed.passkeys.map((key) => (
-                <tr key={key.id}>
-                  <td>
-                    <span className="cell-account">
-                      <Passkey size={15} />
-                      <span className="cell-stack">
-                        <span>{key.name}</span>
-                        <small>{isPasskeyAlgorithm(key.algorithm) ? ALGORITHM_NAMES[key.algorithm] : `algorithm ${key.algorithm}`}</small>
-                      </span>
+          <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
+            <th>Name</th>
+            <th className="col-shrink">Added (UTC)</th>
+            <th className="col-shrink">Last used</th>
+          </>}>
+            {listed.passkeys.map((key) => (
+              <tr key={key.id}>
+                <td>
+                  <span className="cell-account">
+                    <Passkey size={15} />
+                    <span className="cell-stack">
+                      <span>{key.name}</span>
+                      <small>{isPasskeyAlgorithm(key.algorithm) ? ALGORITHM_NAMES[key.algorithm] : `algorithm ${key.algorithm}`}</small>
                     </span>
-                  </td>
-                  <td className="nowrap" data-label="Added (UTC)">
-                    <Timestamp iso={key.createdAt} />
-                  </td>
-                  <td className="nowrap cell-muted" data-label="Last used">
-                    {key.lastTouchedAt === null ? 'Never' : <Timestamp iso={key.lastTouchedAt} display="relative" />}
-                  </td>
-                  <td className="col-actions">
-                    <RenamePasskey id={key.id} name={key.name} />
-                    <RemovePasskey name={key.name} last={last} pending={removing === key.id} disabled={removing !== null} onRemove={() => remove(key)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </span>
+                </td>
+                <td className="nowrap" data-label="Added (UTC)">
+                  <Timestamp iso={key.createdAt} />
+                </td>
+                <td className="nowrap cell-muted" data-label="Last used">
+                  {key.lastTouchedAt === null ? 'Never' : <Timestamp iso={key.lastTouchedAt} display="relative" />}
+                </td>
+                <td className="col-actions">
+                  <RenamePasskey id={key.id} name={key.name} />
+                  <RemovePasskey name={key.name} last={last} pending={removing === key.id} disabled={removing !== null} onRemove={() => remove(key)} />
+                </td>
+              </tr>
+            ))}
+          </Table>
         </div>
       )}
     </Card>
@@ -174,28 +167,16 @@ function RenamePasskey({ id, name }: { id: string; name: string }) {
         Rename
       </button>
       <Modal open={open} onOpenChange={setOpen} title="Rename passkey" description="A name you will recognize it by, such as the device it is on.">
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void run(() => client.passkeys.rename(id, trimmed), { affects: [keys.passkeys], onSuccess: () => setOpen(false) });
-          }}
-        >
+        <Form onSubmit={() => {
+          void run(() => client.passkeys.rename(id, trimmed), { affects: [keys.passkeys], onSuccess: () => setOpen(false) });
+        }}>
           <label className="field">
             <span className="label">Name</span>
             <input className="input" name="name" autoComplete="off" maxLength={64} value={value} onChange={(event) => setValue(event.target.value)} />
           </label>
           <ErrorLine error={error} />
-          <div className="dialog-actions">
-            <button type="button" className="btn" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={pending || trimmed === '' || trimmed === name}>
-              {pending && <Spinner />}
-              Rename
-            </button>
-          </div>
-        </form>
+          <FormActions cancel={() => setOpen(false)} pending={pending} disabled={trimmed === '' || trimmed === name}>Rename</FormActions>
+        </Form>
       </Modal>
     </>
   );

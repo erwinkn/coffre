@@ -1,3 +1,4 @@
+import { Table } from './table';
 import { Link } from '@tanstack/react-router';
 import { credentialScopeInWords } from '@coffre/core/access';
 import type { PrincipalReport, RemovedPrincipal } from '../shared/models';
@@ -59,43 +60,35 @@ export function RemovedList({
       <h2 className="section-title">Removed</h2>
       <section className="card" aria-label={users ? 'Removed users' : 'Removed service accounts'}>
         <div className="dt-wrap">
-          <table className="dt directory stacks">
-            <thead>
-              <tr>
-                <th className="n">#</th>
-                <th className="col-principal">
-                  <span className="th">
-                    {users ? <User size={14} /> : <Key size={14} />}
-                    {users ? 'Email' : 'Name'}
-                  </span>
-                </th>
-                <th className="col-role">Consider rotating</th>
-                <th className="col-actions">
-                  <span className="visually-hidden">Report</span>
-                </th>
+          <Table className="dt directory stacks" actions="Report" headings={<>
+            <th className="n">#</th>
+            <th className="col-principal">
+              <span className="th">
+                {users ? <User size={14} /> : <Key size={14} />}
+                {users ? 'Email' : 'Name'}
+              </span>
+            </th>
+            <th className="col-role">Consider rotating</th>
+          </>}>
+            {rows.map((principal, index) => (
+              <tr key={principal.principalId} className="row-link">
+                <td className="n">{index + 1}</td>
+                <td className="col-lead" data-label={users ? 'Email' : 'Name'}>
+                  <PrincipalLink type={principal.principalType} id={principal.principalId} stretch />
+                </td>
+                <td className="col-role" data-label="Consider rotating">
+                  {principal.toRotate === 0 ? (
+                    <span className="cell-muted">Nothing</span>
+                  ) : (
+                    `${principal.toRotate} ${principal.toRotate === 1 ? 'value' : 'values'}`
+                  )}
+                </td>
+                <td className="col-actions col-open cell-muted" aria-hidden="true">
+                  <ChevronRight size={16} />
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {rows.map((principal, index) => (
-                <tr key={principal.principalId} className="row-link">
-                  <td className="n">{index + 1}</td>
-                  <td className="col-lead" data-label={users ? 'Email' : 'Name'}>
-                    <PrincipalLink type={principal.principalType} id={principal.principalId} stretch />
-                  </td>
-                  <td className="col-role" data-label="Consider rotating">
-                    {principal.toRotate === 0 ? (
-                      <span className="cell-muted">Nothing</span>
-                    ) : (
-                      `${principal.toRotate} ${principal.toRotate === 1 ? 'value' : 'values'}`
-                    )}
-                  </td>
-                  <td className="col-actions col-open cell-muted" aria-hidden="true">
-                    <ChevronRight size={16} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            ))}
+          </Table>
         </div>
       </section>
     </>
@@ -123,39 +116,34 @@ function ConsiderRotating({ report, person }: { report: PrincipalReport; person:
         </EmptyState>
       ) : (
         <div className="dt-wrap">
-          <table className="dt report-values">
-            <thead>
-              <tr>
-                <th>Secret</th>
-                <th className="col-shrink">Version</th>
-                <th className="col-shrink">Last seen</th>
+          <Table className="dt report-values" headings={<>
+            <th>Secret</th>
+            <th className="col-shrink">Version</th>
+            <th className="col-shrink">Last seen</th>
+          </>}>
+            {report.exposed.map((secret) => (
+              <tr key={`${secret.project}/${secret.environment}/${secret.key}`}>
+                <td>
+                  <Link
+                    className="cell-link mono"
+                    to="/projects/$project/$environment"
+                    params={{ project: secret.project, environment: secret.environment }}
+                    search={{ filter: secret.key }}
+                  >
+                    <span className="report-path">
+                      {secret.project}/{secret.environment}/
+                    </span>
+                    {secret.key}
+                  </Link>
+                </td>
+                <td className="col-shrink cell-mono cell-muted">v{secret.version}</td>
+                <td className="col-shrink nowrap">
+                  {secret.how === 'wrote' ? 'Wrote' : 'Read'}{' '}
+                  <Timestamp iso={secret.at} display="relative" />
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {report.exposed.map((secret) => (
-                <tr key={`${secret.project}/${secret.environment}/${secret.key}`}>
-                  <td>
-                    <Link
-                      className="cell-link mono"
-                      to="/projects/$project/$environment"
-                      params={{ project: secret.project, environment: secret.environment }}
-                      search={{ filter: secret.key }}
-                    >
-                      <span className="report-path">
-                        {secret.project}/{secret.environment}/
-                      </span>
-                      {secret.key}
-                    </Link>
-                  </td>
-                  <td className="col-shrink cell-mono cell-muted">v{secret.version}</td>
-                  <td className="col-shrink nowrap">
-                    {secret.how === 'wrote' ? 'Wrote' : 'Read'}{' '}
-                    <Timestamp iso={secret.at} display="relative" />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            ))}
+          </Table>
         </div>
       )}
     </Card>
@@ -170,29 +158,24 @@ function MadeReferences({ references, total }: { references: NonNullable<Princip
       description="These stay after they leave, and whoever reads a reference's environment reads its source through it. Review them: the source's access managers, or whoever writes where one is held, can break it."
     >
       <div className="dt-wrap">
-        <table className="dt stacks">
-          <thead>
-            <tr>
-              <th>Reference</th>
-              <th>Reads</th>
-              <th className="col-shrink">Made</th>
+        <Table className="dt stacks" headings={<>
+          <th>Reference</th>
+          <th>Reads</th>
+          <th className="col-shrink">Made</th>
+        </>}>
+          {references.map((reference) => (
+            <tr key={reference.id}>
+              <td className="mono" data-label="Reference">{reference.holder}</td>
+              <td data-label="Reads">
+                <span className="mono">{reference.source}</span>
+                {reference.state !== 'live' && <span className="cell-muted"> · {referenceProblem(reference.state)}</span>}
+              </td>
+              <td className="col-shrink nowrap" data-label="Made">
+                <Timestamp iso={reference.createdAt} display="relative" />
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {references.map((reference) => (
-              <tr key={reference.id}>
-                <td className="mono" data-label="Reference">{reference.holder}</td>
-                <td data-label="Reads">
-                  <span className="mono">{reference.source}</span>
-                  {reference.state !== 'live' && <span className="cell-muted"> · {referenceProblem(reference.state)}</span>}
-                </td>
-                <td className="col-shrink nowrap" data-label="Made">
-                  <Timestamp iso={reference.createdAt} display="relative" />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          ))}
+        </Table>
       </div>
     </Card>
   );
@@ -206,42 +189,37 @@ function IssuedTokens({ tokens, total }: { tokens: NonNullable<PrincipalReport['
       description="These still work, and they saw each one when it was issued. Revoke any they may have kept."
     >
       <div className="dt-wrap">
-        <table className="dt report-tokens">
-          <thead>
-            <tr>
-              <th>Token</th>
-              <th className="col-shrink">Expires</th>
-              <th className="col-shrink col-hide-narrow">Last used</th>
+        <Table className="dt report-tokens" headings={<>
+          <th>Token</th>
+          <th className="col-shrink">Expires</th>
+          <th className="col-shrink col-hide-narrow">Last used</th>
+        </>}>
+          {tokens.map((token) => (
+            <tr key={token.id}>
+              <td>
+                <span className="cell-stack">
+                  <Link className="cell-link mono" to="/service-accounts/$account" params={{ account: serviceName(token.service) }}>
+                    service:{serviceName(token.service)}
+                  </Link>
+                  <small>
+                    {token.label ?? 'No label'} · <span className="mono">{token.hint}</span> · reaches{' '}
+                    {token.scope === null ? 'all its account holds' : credentialScopeInWords(token.scope)}
+                  </small>
+                </span>
+              </td>
+              <td className="col-shrink nowrap">
+                <Timestamp iso={token.expiresAt} display="relative" />
+              </td>
+              <td className="col-shrink col-hide-narrow nowrap">
+                {token.lastUsedAt === null ? (
+                  <span className="cell-muted">Never</span>
+                ) : (
+                  <Timestamp iso={token.lastUsedAt} display="relative" />
+                )}
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {tokens.map((token) => (
-              <tr key={token.id}>
-                <td>
-                  <span className="cell-stack">
-                    <Link className="cell-link mono" to="/service-accounts/$account" params={{ account: serviceName(token.service) }}>
-                      service:{serviceName(token.service)}
-                    </Link>
-                    <small>
-                      {token.label ?? 'No label'} · <span className="mono">{token.hint}</span> · reaches{' '}
-                      {token.scope === null ? 'all its account holds' : credentialScopeInWords(token.scope)}
-                    </small>
-                  </span>
-                </td>
-                <td className="col-shrink nowrap">
-                  <Timestamp iso={token.expiresAt} display="relative" />
-                </td>
-                <td className="col-shrink col-hide-narrow nowrap">
-                  {token.lastUsedAt === null ? (
-                    <span className="cell-muted">Never</span>
-                  ) : (
-                    <Timestamp iso={token.lastUsedAt} display="relative" />
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+          ))}
+        </Table>
       </div>
     </Card>
   );

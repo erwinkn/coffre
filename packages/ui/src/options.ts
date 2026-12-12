@@ -23,7 +23,6 @@ import {
   type AuditSearch,
   type Freshness,
 } from './lib/queries';
-import type { Permission } from './shared/models';
 import { loginSearch } from './lib/signin-errors';
 
 export type CoffreContext = { coffre: CoffreClient; queryClient: QueryClient };
@@ -32,13 +31,23 @@ const coffreOf = (context: unknown) => context as CoffreContext;
 
 type Loader<TParams = object> = { context: unknown; params: TParams; location: ParsedLocation };
 
+function loader<T>(load: (queryClient: QueryClient, client: CoffreClient) => T) {
+  return ({ context }: Loader) => {
+    const { queryClient, coffre } = coffreOf(context);
+    return load(queryClient, coffre);
+  };
+}
+
+async function signedIn({ context, location }: Loader) {
+  const { coffre, queryClient } = coffreOf(context);
+  const shell = await loadShell(queryClient, coffre);
+  if (shell.registrationRequired) throw redirect({ to: '/unregistered' });
+  if (shell.principal === null) throw redirect({ to: '/login', search: { next: location.href } });
+  return { coffre, principal: shell.principal, signin: shell.auth.signin };
+}
+
 export const shell = {
-  loader: async ({ context, location }: Loader) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const shell = await loadShell(queryClient, coffre);
-    if (shell.registrationRequired) throw redirect({ to: '/unregistered' });
-    if (shell.principal === null) throw redirect({ to: '/login', search: { next: location.href } });
-  },
+  loader: async (args: Loader) => { await signedIn(args); },
   component: ShellLayout,
 };
 
@@ -50,19 +59,8 @@ export const home = {
   },
 };
 
-export const projects = {
-  loader: ({ context }: Loader) => {
-    const { coffre, queryClient } = coffreOf(context);
-    return queryClient.fetchQuery(queries.projects(coffre));
-  },
-};
-
-export const project = {
-  loader: ({ context }: Loader<{ project: string }>) => {
-    const { coffre, queryClient } = coffreOf(context);
-    return queryClient.fetchQuery(queries.projects(coffre));
-  },
-};
+export const projects = { loader: loader((cache, client) => cache.fetchQuery(queries.projects(client))) };
+export const project = { loader: (args: Loader<{ project: string }>) => projects.loader(args) };
 
 export const projectEnvironments = {
   loader: ({ context, params }: Loader<{ project: string }>) => {
@@ -71,37 +69,25 @@ export const projectEnvironments = {
   },
 };
 
-export const projectUsers = {
-  loader: async ({ context, params }: Loader<{ project: string }>) => {
+function projectTab(tab: 'users' | 'services' | 'settings') {
+  const permission = tab === 'settings' ? 'project.manage' : 'grant.manage';
+  return async ({ context, params: { project } }: Loader<{ project: string }>) => {
     const { coffre, queryClient } = coffreOf(context);
-    if (!(await projectTab(context, params.project, 'grant.manage'))) return;
-    await Promise.all([
-      queryClient.fetchQuery(queries.grants(coffre, params.project)),
-      queryClient.fetchQuery(queries.references(coffre, params.project)),
-    ]);
-  },
-};
-
-export const projectServiceAccounts = {
-  loader: async ({ context, params }: Loader<{ project: string }>) => {
-    const { coffre, queryClient } = coffreOf(context);
-    if (await projectTab(context, params.project, 'grant.manage')) await queryClient.fetchQuery(queries.grants(coffre, params.project));
-  },
-};
-
-export const projectSettings = {
-  loader: async ({ context, params }: Loader<{ project: string }>) => {
-    await projectTab(context, params.project, 'project.manage');
-  },
-};
-
-async function projectTab(context: unknown, slug: string, permission: Permission): Promise<boolean> {
-  const { coffre, queryClient } = coffreOf(context);
-  const found = projectOf(await queryClient.fetchQuery(queries.projects(coffre)), slug);
-  if (!found.ok) return false;
-  if (!found.project.permissions.includes(permission)) throw redirect({ to: '/projects/$project', params: { project: slug } });
-  return true;
+    const found = projectOf(await queryClient.fetchQuery(queries.projects(coffre)), project);
+    if (!found.ok) return;
+    if (!found.project.permissions.includes(permission)) throw redirect({ to: '/projects/$project', params: { project } });
+    if (tab !== 'settings') {
+      await Promise.all([
+        queryClient.fetchQuery(queries.grants(coffre, project)),
+        tab === 'users' && queryClient.fetchQuery(queries.references(coffre, project)),
+      ]);
+    }
+  };
 }
+
+export const projectUsers = { loader: projectTab('users') };
+export const projectServiceAccounts = { loader: projectTab('services') };
+export const projectSettings = { loader: projectTab('settings') };
 
 export const environment = {
   validateSearch: (search: JsonObject): { filter?: string } => ({
@@ -126,12 +112,7 @@ export const audit = {
   },
 };
 
-export const users = {
-  loader: ({ context }: Loader) => {
-    const { coffre, queryClient } = coffreOf(context);
-    return loadDirectory(queryClient, coffre);
-  },
-};
+export const users = { loader: loader(loadDirectory) };
 
 export const user = {
   loader: ({ context, params }: Loader<{ user: string }>) => {
@@ -142,13 +123,15 @@ export const user = {
 
 export const userAccess = {};
 
-export const userActivity = {
-  loader: async ({ context, params }: Loader<{ user: string }>) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const reads = async (freshness: Freshness) => (await loadShell(queryClient, coffre, freshness)).capabilities.canReadAudit;
-    if (!(await tabOpens(reads))) throw redirect({ to: '/users/$user', params });
-  },
-};
+async function activity<T extends { user: string } | { account: string }>({ context, params }: Loader<T>) {
+  const { coffre, queryClient } = coffreOf(context);
+  const allowed = await tabOpens(async (freshness) => (await loadShell(queryClient, coffre, freshness)).capabilities.canReadAudit);
+  if (allowed) return;
+  if ('user' in params) throw redirect({ to: '/users/$user', params });
+  throw redirect({ to: '/service-accounts/$account', params });
+}
+
+export const userActivity = { loader: activity<{ user: string }> };
 
 export const userApps = {
   loader: async ({ context, params }: Loader<{ user: string }>) => {
@@ -164,12 +147,7 @@ export const userApps = {
   },
 };
 
-export const serviceAccounts = {
-  loader: ({ context }: Loader) => {
-    const { coffre, queryClient } = coffreOf(context);
-    return loadServiceDirectory(queryClient, coffre);
-  },
-};
+export const serviceAccounts = { loader: loader(loadServiceDirectory) };
 
 export const serviceAccount = {
   loader: ({ context, params }: Loader<{ account: string }>) => {
@@ -188,20 +166,9 @@ export const serviceAccountSignIn = {
 
 export const serviceAccountAccess = {};
 
-export const serviceAccountActivity = {
-  loader: async ({ context, params }: Loader<{ account: string }>) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const reads = async (freshness: Freshness) => (await loadShell(queryClient, coffre, freshness)).capabilities.canReadAudit;
-    if (!(await tabOpens(reads))) throw redirect({ to: '/service-accounts/$account', params });
-  },
-};
+export const serviceAccountActivity = { loader: activity<{ account: string }> };
 
-export const settings = {
-  loader: ({ context }: Loader) => {
-    const { coffre, queryClient } = coffreOf(context);
-    return loadSettings(queryClient, coffre);
-  },
-};
+export const settings = { loader: loader(loadSettings) };
 
 export const account = {};
 
@@ -225,11 +192,11 @@ export const accountProfile = {
 export const accountSessions = {
   loader: async ({ context }: Loader) => {
     const { coffre, queryClient } = coffreOf(context);
-    if (!(await ownSignIn(context))) throw redirect({ to: '/account' });
-    const { principal } = await loadShell(queryClient, coffre);
+    const principal = await ownSignIn(context);
+    if (!principal) throw redirect({ to: '/account' });
     await Promise.all([
       queryClient.fetchQuery(queries.sessions(coffre)),
-      ...(principal?.type === 'user' ? [queryClient.fetchQuery(queries.credentials(coffre, memberRef('user', principal.id), true))] : []),
+      queryClient.fetchQuery(queries.credentials(coffre, memberRef('user', principal.id), true)),
     ]);
   },
 };
@@ -254,10 +221,10 @@ export const accountApps = {
 
 export const accountAppearance = {};
 
-async function ownSignIn(context: unknown): Promise<boolean> {
+async function ownSignIn(context: unknown) {
   const { coffre, queryClient } = coffreOf(context);
   const shell = await loadShell(queryClient, coffre);
-  return shell.auth.signin !== null && shell.principal?.type === 'user';
+  return shell.auth.signin !== null && shell.principal?.type === 'user' ? shell.principal : null;
 }
 
 export const login = {
@@ -286,14 +253,11 @@ export const deviceLogin = {
     return typeof code === 'string' && code.length <= 16 ? { code } : {};
   },
   loaderDeps: ({ search }: { search: { code?: string } }) => ({ code: search.code }),
-  loader: async ({ context, deps, location }: Loader & { deps: { code?: string } }) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const shell = await loadShell(queryClient, coffre);
-    if (shell.registrationRequired) throw redirect({ to: '/unregistered' });
-    if (shell.principal === null) throw redirect({ to: '/login', search: { next: location.href } });
-    if (deps.code === undefined) return null;
-    if (!shell.auth.signin) return { ok: false as const, error: 'This instance has no CLI sign-in.' };
-    const code = deps.code;
+  loader: async (args: Loader & { deps: { code?: string } }) => {
+    const { coffre, signin } = await signedIn(args);
+    const { code } = args.deps;
+    if (code === undefined) return null;
+    if (!signin) return { ok: false as const, error: 'This instance has no CLI sign-in.' };
     return uiResult(() => coffre.deviceLogins.get(code));
   },
 };
@@ -307,12 +271,9 @@ export const passkeySignin = {
 };
 
 export const approval = {
-  loader: async ({ context, params, location }: Loader<{ approval: string }>) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const shell = await loadShell(queryClient, coffre);
-    if (shell.registrationRequired) throw redirect({ to: '/unregistered' });
-    if (shell.principal === null) throw redirect({ to: '/login', search: { next: location.href } });
-    return uiResult(() => coffre.approvals.get(params.approval));
+  loader: async (args: Loader<{ approval: string }>) => {
+    const { coffre } = await signedIn(args);
+    return uiResult(() => coffre.approvals.get(args.params.approval));
   },
 };
 
@@ -321,12 +282,9 @@ type AuthorizationSearch = RouteInput<'GET /oauth/authorizations'>;
 export const oauthAuthorize = {
   validateSearch: (search: JsonObject): AuthorizationSearch => stringsOf(search),
   loaderDeps: ({ search }: { search: AuthorizationSearch }) => ({ request: search }),
-  loader: async ({ context, deps, location }: Loader & { deps: { request: AuthorizationSearch } }) => {
-    const { coffre, queryClient } = coffreOf(context);
-    const shell = await loadShell(queryClient, coffre);
-    if (shell.registrationRequired) throw redirect({ to: '/unregistered' });
-    if (shell.principal === null) throw redirect({ to: '/login', search: { next: location.href } });
-    const { request } = deps;
-    return { request, email: shell.principal.id, result: await uiResult(() => coffre.oauth.describe(request)) };
+  loader: async (args: Loader & { deps: { request: AuthorizationSearch } }) => {
+    const { coffre, principal } = await signedIn(args);
+    const { request } = args.deps;
+    return { request, email: principal.id, result: await uiResult(() => coffre.oauth.describe(request)) };
   },
 };

@@ -1,3 +1,4 @@
+import { Choice } from './ui';
 import { useId, useState } from 'react';
 import { INSTANCE_ROLE_NAMES, type Filter, type InstanceRole, type Scope } from '@coffre/core/access';
 import type { RoleVars } from '../lib/changes';
@@ -13,24 +14,12 @@ export function RoleField({ value, onChange }: { value: RoleVars; onChange: (val
   const shown = (name: InstanceRole) => instanceRoles.find((each) => each.id === name);
   return (
     <>
-      <label className="field">
-        <span className="label">Role</span>
-        <select
-          className="select"
-          value={role}
-          onChange={(event) => onChange({ role: event.target.value as InstanceRole, scope })}
-        >
-          {INSTANCE_ROLE_NAMES.filter((name) => owners || name !== 'owner').map((name) => (
-            <option key={name} value={name}>
-              {shown(name)?.name ?? name}
-            </option>
-          ))}
-        </select>
-        <span className="hint">
+      <Choice label="Role" value={role} onChange={(role) => onChange({ role, scope })}
+        options={INSTANCE_ROLE_NAMES.filter((name) => owners || name !== 'owner').map((id) => ({ id, name: shown(id)?.name ?? id }))}
+        hint={<>
           Default permissions: {shown(role)?.description} Project grants add more.
           {!owners && ' Only an Owner makes someone an Owner.'}
-        </span>
-      </label>
+        </>} />
       {role !== 'member' && <ScopeField scope={scope} onChange={(next) => onChange({ role, scope: next })} />}
     </>
   );

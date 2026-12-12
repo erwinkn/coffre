@@ -273,11 +273,27 @@ const writeSentence: Template = {
   unchanged: ({ entry }) => empty(entry),
 };
 
-const TEMPLATES: Record<LogAction, Template> = {
-  'secret.read': { did: ({ entry }) => READ_VERBS[text(entry.metadata.purpose) ?? 'reveal'] ?? READ_VERBS.reveal!, what: secrets },
-  'secret.write': writeSentence,
-  'secret.loosen': writeSentence,
-  'secret.prune': {
+const membership = (entry: AuditEntry) => [...subject(entry), ...asRole(entry)];
+const upstream = (entry: AuditEntry) => [`${text(entry.metadata.upstream) ?? ''} in `, ...environmentOf(entry)];
+const provider = (entry: AuditEntry) => [`a ${text(entry.metadata.provider) ?? 'sign-in'} account`];
+
+function phrase(did: string, object?: string | ((entry: AuditEntry) => Part[]), then?: Template['then']): Template {
+  return { did, what: ({ entry }) => typeof object === 'string' ? [object] : object?.(entry) ?? [], then };
+}
+
+function action(tried: string, template: Template) {
+  return { tried, ...template };
+}
+
+function templateFor(name: string) {
+  return Object.hasOwn(TEMPLATES, name) ? TEMPLATES[name as LogAction] : undefined;
+}
+
+const TEMPLATES: Record<LogAction, ReturnType<typeof action>> = {
+  'secret.read': action('read secrets', { did: ({ entry }) => READ_VERBS[text(entry.metadata.purpose) ?? 'reveal'] ?? READ_VERBS.reveal!, what: secrets }),
+  'secret.write': action('write secrets', writeSentence),
+  'secret.loosen': action('make a sensitive value secret in place', writeSentence),
+  'secret.prune': action('prune older versions of a key', {
     did: 'pruned older versions of',
     what: ({ entry }) => {
       const [here, mine] = asPersonal(entry);
@@ -285,8 +301,8 @@ const TEMPLATES: Record<LogAction, Template> = {
     },
     then: ({ entry }) => (number(entry.metadata.minVersion) === null ? [] : [`, minimum version now ${number(entry.metadata.minVersion)}`]),
     unchanged: ({ entry }) => number(entry.metadata.from) !== null && number(entry.metadata.from) === number(entry.metadata.minVersion),
-  },
-  'secret.rename': {
+  }),
+  'secret.rename': action('rename a key', {
     did: 'renamed',
     what: ({ entry }) => {
       const [here, mine] = asPersonal(entry);
@@ -299,10 +315,10 @@ const TEMPLATES: Record<LogAction, Template> = {
       return forks === 0 ? [] : [`, and in ${plural(forks, 'fork')}`];
     },
     unchanged: ({ entry }) => text(entry.metadata.to) === text(entry.metadata.key),
-  },
-  'secret.refile': { did: 'moved', what: ({ entry }) => keysIn(entry, list(entry.metadata.keys)), then: ({ entry }) => intoFolder(entry.metadata.to), unchanged: sameFolder },
-  'reference.break': { did: 'broke', what: ({ entry }) => ['the reference ', ...place(entry)] },
-  'missing.dismiss': {
+  }),
+  'secret.refile': action('move keys between folders', { did: 'moved', what: ({ entry }) => keysIn(entry, list(entry.metadata.keys)), then: ({ entry }) => intoFolder(entry.metadata.to), unchanged: sameFolder }),
+  'reference.break': action('break a reference', { did: 'broke', what: ({ entry }) => ['the reference ', ...place(entry)] }),
+  'missing.dismiss': action('change which missing keys are dismissed', {
     did: ({ entry }) => (list(entry.metadata.dismissed).length > 0 ? 'dismissed' : list(entry.metadata.restored).length > 0 ? 'restored' : 'set which missing keys are dismissed in'),
     what: ({ entry }) => {
       const dismissed = list(entry.metadata.dismissed);
@@ -317,113 +333,113 @@ const TEMPLATES: Record<LogAction, Template> = {
       return [' as not needed', ...(restored.length === 0 ? [] : [`, and restored ${restored.length > 3 ? plural(restored.length, 'key') : restored.join(', ')} to the missing keys`])];
     },
     unchanged: ({ entry }) => list(entry.metadata.dismissed).length === 0 && list(entry.metadata.restored).length === 0,
-  },
-  'passkey.confirm': { did: () => 'confirmed', what: () => ['a browser session with a passkey'] },
-  'passkey.extend': { did: () => 'extended', what: () => ['a browser session’s passkey confirmation'] },
-  'passkey.add': { did: () => 'added', what: () => ['a passkey'] },
-  'passkey.remove': { did: () => 'removed', what: () => ['a passkey'] },
-  'passkey.rename': { did: () => 'renamed', what: () => ['a passkey'] },
-  'passkey.reset': { did: () => 'reset', what: () => ['a member’s passkeys'] },
-  'proxy.save': {
+  }),
+  'passkey.confirm': action('confirm a browser session with a passkey', phrase('confirmed', 'a browser session with a passkey')),
+  'passkey.extend': action('extend a browser session’s passkey confirmation', phrase('extended', 'a browser session’s passkey confirmation')),
+  'passkey.add': action('add a passkey', phrase('added', 'a passkey')),
+  'passkey.remove': action('remove a passkey', phrase('removed', 'a passkey')),
+  'passkey.rename': action('rename a passkey', phrase('renamed', 'a passkey')),
+  'passkey.reset': action('reset a member’s passkeys', phrase('reset', 'a member’s passkeys')),
+  'proxy.save': action('edit a proxy route', {
     did: ({ entry }) => entry.metadata.definition === null ? 'deleted' : 'saved',
     what: ({ entry }) => [`proxy route ${text(entry.metadata.name) ?? ''}`],
-  },
-  'project.create': created('project'),
-  'project.update': updated('project'),
-  'project.archive': plainly('project', 'archived'),
-  'project.restore': plainly('project', 'restored'),
-  'project.delete': plainly('project', 'deleted'),
-  'project.move': { ...plainly('project', 'moved'), then: ({ entry }) => intoFolder(entry.metadata.to), unchanged: ({ entry }) => entry.metadata.from === entry.metadata.to },
-  'folder.refile': {
+  }),
+  'project.create': action('create a project', created('project')),
+  'project.update': action('change a project', updated('project')),
+  'project.archive': action('archive a project', plainly('project', 'archived')),
+  'project.restore': action('restore a project', plainly('project', 'restored')),
+  'project.delete': action('delete a project', plainly('project', 'deleted')),
+  'project.move': action('move a project between folders', { ...plainly('project', 'moved'), then: ({ entry }) => intoFolder(entry.metadata.to), unchanged: ({ entry }) => entry.metadata.from === entry.metadata.to }),
+  'folder.refile': action('change a folder', {
     did: ({ entry }) => (text(entry.metadata.to) === null ? 'emptied' : 'renamed'),
     what: ({ entry }) => [text(entry.metadata.folder) === null ? 'a folder' : `the folder ${text(entry.metadata.folder)}`],
     then: ({ entry }) => [...(text(entry.metadata.to) === null ? [] : [` to ${text(entry.metadata.to)}`]), `, ${plural(list(entry.metadata.projects).length, 'project')}`],
     unchanged: sameFolder,
-  },
-  'environment.create': created('environment'),
-  'environment.update': updated('environment'),
-  'environment.archive': plainly('environment', 'archived'),
-  'environment.restore': plainly('environment', 'restored'),
-  'environment.delete': plainly('environment', 'deleted'),
-  'environment.protect': { did: 'protected', what: ({ entry }) => environmentOf(entry) },
-  'environment.unprotect': { did: 'unprotected', what: ({ entry }) => environmentOf(entry) },
-  'upstream.freeze': { did: 'froze the upstream credential', what: ({ entry }) => [`${text(entry.metadata.upstream) ?? ''} in `, ...environmentOf(entry)] },
-  'upstream.thaw': { did: 'unfroze the upstream credential', what: ({ entry }) => [`${text(entry.metadata.upstream) ?? ''} in `, ...environmentOf(entry)] },
-  'access.grant': accessSentence,
-  'access.revoke': accessSentence,
-  'member.add': { did: 'added', what: ({ entry }) => [...subject(entry), ...asRole(entry)] },
-  'member.restore': { did: 'brought back', what: ({ entry }) => [...subject(entry), ...asRole(entry)] },
-  'member.remove': {
+  }),
+  'environment.create': action('create an environment', created('environment')),
+  'environment.update': action('change an environment', updated('environment')),
+  'environment.archive': action('archive an environment', plainly('environment', 'archived')),
+  'environment.restore': action('restore an environment', plainly('environment', 'restored')),
+  'environment.delete': action('delete an environment', plainly('environment', 'deleted')),
+  'environment.protect': action('protect an environment', phrase('protected', environmentOf)),
+  'environment.unprotect': action('unprotect an environment', phrase('unprotected', environmentOf)),
+  'upstream.freeze': action('freeze an upstream credential', phrase('froze the upstream credential', upstream)),
+  'upstream.thaw': action('unfreeze an upstream credential', phrase('unfroze the upstream credential', upstream)),
+  'access.grant': action('change access', accessSentence),
+  'access.revoke': action('take away access', accessSentence),
+  'member.add': action('change a membership', phrase('added', membership)),
+  'member.restore': action('change a membership', phrase('brought back', membership)),
+  'member.remove': action('remove a member', {
     did: 'removed',
     what: (facts) => subject(facts.entry),
     then: ({ entry }) => (Array.isArray(entry.metadata.revoked) && entry.metadata.revoked.length > 0 ? [`, who held ${plural(entry.metadata.revoked.length, 'grant')}`] : []),
-  },
-  'member.role': {
+  }),
+  'member.role': action("change a member's instance role", {
     did: 'made',
     what: ({ entry }) => [...subject(entry), ` ${article(roleName(text(entry.metadata.role) ?? 'member') ?? 'Member')}`, ...scoped(entry)],
-  },
-  'settings.change': {
+  }),
+  'settings.change': action('change where people set up service accounts', {
     did: 'set',
     what: ({ entry }) => ['where people set up service accounts', ...setting(entry.metadata.serviceAccounts).map((words) => `: ${words}`)],
     then: ({ entry }) => setting(entry.metadata.was).map((words) => `, was ${words}`),
-  },
-  'policy.change': {
+  }),
+  'policy.change': action('change a role', {
     did: ({ entry }) => policyOf(entry).verb,
     what: ({ entry }) => policyOf(entry).what,
-  },
-  'token.bind': {
+  }),
+  'token.bind': action('change a trust binding', {
     did: (facts) => (rekeyed(facts) ? 'replaced the keys of' : `trusted ${trusted(facts.entry)} to sign in as`),
     what: (facts) => [...(rekeyed(facts) ? [`${plural(Array.isArray(facts.entry.metadata.bindings) ? facts.entry.metadata.bindings.length : 0, 'trust binding')} of `] : []), ...subject(facts.entry)],
     then: (facts) => (rekeyed(facts) ? [] : [...inGitHubEnvironment(facts.entry), ...reaching(facts.entry)]),
-  },
-  'token.unbind': { did: 'removed a trust binding of', what: (facts) => subject(facts.entry) },
-  'enrollment.mint': { did: 'minted an enrollment code for', what: (facts) => subject(facts.entry) },
-  'enrollment.promote': { did: 'promoted an enrollment code for', what: (facts) => subject(facts.entry) },
-  'workload.freeze': { did: 'froze', what: frozen, then: ({ entry }) => (text(entry.metadata.reason) === null ? [] : [`: ${text(entry.metadata.reason)}`]) },
-  'workload.unfreeze': { did: 'unfroze', what: frozen },
-  'mcp.connect': { did: 'connected', what: ({ entry }) => app(entry) },
-  'mcp.ask': { did: 'was asked by an MCP client for', what: ({ entry }) => tool(entry) },
-  'mcp.approve': { did: 'approved', what: ({ entry }) => tool(entry) },
-  'mcp.deny': { did: 'turned down', what: ({ entry }) => tool(entry) },
-  'mcp.disconnect': {
+  }),
+  'token.unbind': action('remove a trust binding', phrase('removed a trust binding of', subject)),
+  'enrollment.mint': action('mint an enrollment code', phrase('minted an enrollment code for', subject)),
+  'enrollment.promote': action('promote an enrollment code', phrase('promoted an enrollment code for', subject)),
+  'workload.freeze': action('freeze workloads', { did: 'froze', what: frozen, then: ({ entry }) => (text(entry.metadata.reason) === null ? [] : [`: ${text(entry.metadata.reason)}`]) }),
+  'workload.unfreeze': action('unfreeze workloads', { did: 'unfroze', what: frozen }),
+  'mcp.connect': action('connect an MCP client', phrase('connected', app)),
+  'mcp.ask': action('ask for a change through MCP', phrase('was asked by an MCP client for', tool)),
+  'mcp.approve': action('approve a change asked through MCP', phrase('approved', tool)),
+  'mcp.deny': action('turn down a change asked through MCP', phrase('turned down', tool)),
+  'mcp.disconnect': action('disconnect an MCP client', {
     did: 'disconnected',
     what: ({ entry }) => [...app(entry), ...(entry.actorType === 'system' && text(entry.metadata.principal) !== null ? [' of ', ...subject(entry)] : [])],
     then: ({ entry }) => [DISCONNECTED[text(entry.metadata.reason) ?? ''] ?? ''],
-  },
-  'upkeep.expire': { did: 'removed what had lapsed', what: () => [] },
-  'vault.adopt': {
+  }),
+  'upkeep.expire': action('remove what had lapsed', phrase('removed what had lapsed')),
+  'vault.adopt': action('take over the database', {
     did: ({ entry }) => (entry.metadata.archive == null ? 'started the log' : 'took over the 0.14 database'),
     what: () => [],
     then: ({ entry }) => (number(record(entry.metadata.archive).seq) === null ? [] : [`, its log archived through entry ${number(record(entry.metadata.archive).seq)}`]),
-  },
+  }),
 
-  sign_in: {
+  sign_in: action('sign in', {
     did: ({ entry }) => (entry.metadata.kind === 'cli' ? 'signed in to the CLI' : 'signed in'),
     what: ({ entry }) => (text(entry.metadata.provider) === null ? [] : [`with ${text(entry.metadata.provider)}`]),
     then: ({ entry }) => (entry.metadata.owner === 'made' ? [', made an Owner: the deployment names them one'] : entry.metadata.owner === 'restored' ? [', brought back as an Owner: the deployment names them one'] : []),
-  },
-  sign_out: { did: 'signed out', what: () => [] },
-  'token.create': {
+  }),
+  sign_out: action('sign out', phrase('signed out')),
+  'token.create': action('issue a credential', {
     did: ({ entry }) => (entry.metadata.kind === 'handle' ? 'made a handle' : entry.metadata.kind === 'personal' ? 'made a personal token' : 'issued a bearer token to'),
     what: ({ entry }) => (entry.metadata.kind === 'handle' || entry.metadata.kind === 'personal' ? [] : subject(entry)),
     then: ({ entry }) => reaching(entry),
-  },
-  'token.revoke': { did: ({ entry }) => REVOKED[text(entry.metadata.kind) ?? ''] ?? 'revoked a token of', what: ({ entry }) => (own(entry) ? ['their own'] : subject(entry)) },
-  'device.start': { did: 'was asked for a CLI sign-in', what: () => [], then: labelled },
-  'device.approve': { did: 'approved a CLI sign-in', what: () => [], then: labelled },
-  'device.deny': { did: 'turned down a CLI sign-in', what: () => [], then: labelled },
-  'token.exchange': {
+  }),
+  'token.revoke': action('end a credential', { did: ({ entry }) => REVOKED[text(entry.metadata.kind) ?? ''] ?? 'revoked a token of', what: ({ entry }) => (own(entry) ? ['their own'] : subject(entry)) }),
+  'device.start': action('start a CLI sign-in', phrase('was asked for a CLI sign-in', undefined, labelled)),
+  'device.approve': action('approve a CLI sign-in', phrase('approved a CLI sign-in', undefined, labelled)),
+  'device.deny': action('turn down a CLI sign-in', phrase('turned down a CLI sign-in', undefined, labelled)),
+  'token.exchange': action('start a session from a CI run or a workload', {
     did: ({ entry }) => (entry.metadata.kind === 'workload' ? 'started a workload session' : 'signed in for a CI run'),
     what: () => [],
-  },
-  'workload.renew': { did: 'renewed its workload session', what: () => [] },
-  'oauth.register': { did: 'registered an MCP client', what: () => [] },
-  'mcp.token': {
+  }),
+  'workload.renew': action('renew a workload session', phrase('renewed its workload session')),
+  'oauth.register': action('register an MCP client', phrase('registered an MCP client')),
+  'mcp.token': action('get tokens for an MCP client', {
     did: ({ entry }) => (entry.metadata.grant === 'refresh_token' ? 'refreshed the tokens of' : 'gave its first tokens to'),
     what: ({ entry }) => app(entry),
-  },
-  'account.link': { did: 'linked', what: ({ entry }) => [`a ${text(entry.metadata.provider) ?? 'sign-in'} account`] },
-  'account.unlink': { did: 'unlinked', what: ({ entry }) => [`a ${text(entry.metadata.provider) ?? 'sign-in'} account`] },
+  }),
+  'account.link': action('link a sign-in account', phrase('linked', provider)),
+  'account.unlink': action('unlink a sign-in account', phrase('unlinked', provider)),
 };
 
 function roleName(role: string): string | null {
@@ -484,76 +500,8 @@ function asRole(entry: AuditEntry): Part[] {
   return role === null || role === 'Member' ? [] : [` as ${article(role)}`, ...scoped(entry)];
 }
 
-const TRIED: Record<LogAction, string> = {
-  'secret.read': 'read secrets',
-  'secret.write': 'write secrets',
-  'secret.loosen': 'make a sensitive value secret in place',
-  'secret.prune': 'prune older versions of a key',
-  'secret.rename': 'rename a key',
-  'secret.refile': 'move keys between folders',
-  'reference.break': 'break a reference',
-  'missing.dismiss': 'change which missing keys are dismissed',
-  'passkey.confirm': 'confirm a browser session with a passkey',
-  'passkey.extend': 'extend a browser session’s passkey confirmation',
-  'passkey.add': 'add a passkey',
-  'passkey.remove': 'remove a passkey',
-  'passkey.rename': 'rename a passkey',
-  'passkey.reset': 'reset a member’s passkeys',
-  'proxy.save': 'edit a proxy route',
-  'project.create': 'create a project',
-  'project.update': 'change a project',
-  'project.archive': 'archive a project',
-  'project.restore': 'restore a project',
-  'project.move': 'move a project between folders',
-  'project.delete': 'delete a project',
-  'folder.refile': 'change a folder',
-  'environment.create': 'create an environment',
-  'environment.update': 'change an environment',
-  'environment.archive': 'archive an environment',
-  'environment.restore': 'restore an environment',
-  'environment.delete': 'delete an environment',
-  'environment.protect': 'protect an environment',
-  'environment.unprotect': 'unprotect an environment',
-  'upstream.freeze': 'freeze an upstream credential',
-  'upstream.thaw': 'unfreeze an upstream credential',
-  'member.add': 'change a membership',
-  'member.restore': 'change a membership',
-  'member.role': "change a member's instance role",
-  'member.remove': 'remove a member',
-  'access.grant': 'change access',
-  'access.revoke': 'take away access',
-  'policy.change': 'change a role',
-  'settings.change': 'change where people set up service accounts',
-  sign_in: 'sign in',
-  sign_out: 'sign out',
-  'token.create': 'issue a credential',
-  'token.revoke': 'end a credential',
-  'account.link': 'link a sign-in account',
-  'account.unlink': 'unlink a sign-in account',
-  'device.start': 'start a CLI sign-in',
-  'device.approve': 'approve a CLI sign-in',
-  'device.deny': 'turn down a CLI sign-in',
-  'token.exchange': 'start a session from a CI run or a workload',
-  'workload.renew': 'renew a workload session',
-  'token.bind': 'change a trust binding',
-  'token.unbind': 'remove a trust binding',
-  'enrollment.mint': 'mint an enrollment code',
-  'enrollment.promote': 'promote an enrollment code',
-  'workload.freeze': 'freeze workloads',
-  'workload.unfreeze': 'unfreeze workloads',
-  'mcp.connect': 'connect an MCP client',
-  'mcp.token': 'get tokens for an MCP client',
-  'mcp.disconnect': 'disconnect an MCP client',
-  'oauth.register': 'register an MCP client',
-  'mcp.ask': 'ask for a change through MCP',
-  'mcp.approve': 'approve a change asked through MCP',
-  'mcp.deny': 'turn down a change asked through MCP',
-  'upkeep.expire': 'remove what had lapsed',
-  'vault.adopt': 'take over the database',
-};
-
 function refusal(entry: AuditEntry): Part[] {
-  const kind = Object.hasOwn(TRIED, entry.action) ? TRIED[entry.action as LogAction] : entry.action;
+  const kind = templateFor(entry.action)?.tried ?? entry.action;
   const at = entry.project === null ? [] : [' at ', { place: [entry.project, entry.environment].filter((part) => part !== null).join('/') }];
   const why = entry.action === 'secret.prune' && entry.reason === 'looser' ? 'minimum version cannot be lowered' : reasonInWords(entry.reason);
   return ['tried to ', kind, ...at, `: ${why}`];
@@ -664,7 +612,7 @@ function describeAction(batch: AuditEntry[]): Sentence {
   if (refused) return { parts: refusal(lead), refused };
   const entry = allowed[0]!;
   const facts: Facts = { entry, batch: allowed, count: new Set(allowed.map((other) => `${other.project}/${other.environment}/${other.key}`)).size };
-  const template = Object.hasOwn(TEMPLATES, entry.action) ? TEMPLATES[entry.action as LogAction] : undefined;
+  const template = templateFor(entry.action);
   if (template === undefined) return { parts: [entry.action, ' ', ...place(entry)], refused };
   const what = template.what(facts);
   const gap = what.length === 0 ? [] : [' '];

@@ -105,17 +105,17 @@ export function revert<TData, TItem>(
   previous: TData,
   targets: string[],
 ): TData {
-  const before = list.items(previous);
-  let items = list.items(current).filter((item) => !targets.includes(list.id(item)));
-  for (const id of targets) {
-    const index = before.findIndex((item) => list.id(item) === id);
-    if (index === -1) continue;
-    const after = before
-      .slice(0, index)
-      .filter((item) => items.some((kept) => list.id(kept) === list.id(item))).length;
-    items = [...items.slice(0, after), before[index]!, ...items.slice(after)];
+  const restore = new Set(targets);
+  const kept = list.items(current).filter((item) => !restore.has(list.id(item)));
+  const present = new Set(kept.map(list.id));
+  const items: TItem[] = [];
+  let cursor = 0;
+  for (const prior of list.items(previous)) {
+    const id = list.id(prior);
+    if (restore.has(id)) items.push(prior);
+    else if (present.delete(id)) items.push(kept[cursor++]!);
   }
-  return list.withItems(current, items);
+  return list.withItems(current, items.concat(kept.slice(cursor)));
 }
 
 function mainKind(targets: Target[]): Pending {
@@ -129,15 +129,27 @@ export type ItemStatus =
 
 type Tracked = Pick<Mutation<unknown, unknown, unknown, ChangeContext>, 'mutationId' | 'state'>;
 
-export function itemStatus(changes: readonly Tracked[], id: string): ItemStatus {
-  let latest: Tracked | undefined;
+export function statusIndex(changes: readonly Tracked[]) {
+  const latest = new Map<string, { change: Tracked; kind: Pending }>();
   for (const change of changes) {
-    if (change.state.context?.targets.some((target) => target.id === id) !== true) continue;
-    if (latest === undefined || change.state.submittedAt >= latest.state.submittedAt) latest = change;
+    for (const { id, kind } of change.state.context?.targets ?? []) {
+      const prior = latest.get(id)?.change;
+      if (!prior || (prior !== change && change.state.submittedAt >= prior.state.submittedAt)) latest.set(id, { change, kind });
+    }
   }
-  const context = latest?.state.context;
-  if (latest === undefined || context === undefined) return { state: 'idle' };
-  const kind = context.targets.find((target) => target.id === id)!.kind;
+  return (id: string): ItemStatus => {
+    const target = latest.get(id);
+    return target ? statusOf(target.change, target.kind) : { state: 'idle' };
+  };
+}
+
+export function itemStatus(changes: readonly Tracked[], id: string): ItemStatus {
+  return statusIndex(changes)(id);
+}
+
+function statusOf(latest: Tracked, kind: Pending): ItemStatus {
+  const context = latest.state.context;
+  if (context === undefined) return { state: 'idle' };
   const words = context.words[kind];
   if (latest.state.status === 'pending') return { state: 'pending', kind, words };
   if (latest.state.status === 'error') {
@@ -154,13 +166,14 @@ export type FailedAdd<TVars> = {
   status: Extract<ItemStatus, { state: 'failed' }>;
 };
 
-export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly string[]): FailedAdd<TVars>[] {
+export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly string[], lookup = statusIndex(changes)): FailedAdd<TVars>[] {
+  const listed = new Set(present);
   return changes.flatMap((change) => {
     const context = change.state.context;
     if (change.state.status !== 'error' || context === undefined) return [];
-    const added = context.targets.filter((target) => target.kind === 'saving' && !present.includes(target.id));
+    const added = context.targets.filter((target) => target.kind === 'saving' && !listed.has(target.id));
     if (added.length === 0 || added.length < context.targets.length) return [];
-    const status = itemStatus(changes, added[0]!.id);
+    const status = lookup(added[0]!.id);
     if (status.state !== 'failed' || status.mutationId !== change.mutationId) return [];
     const ids = added.map((target) => target.id);
     return [{ mutationId: change.mutationId, vars: change.state.variables as TVars, ids, status }];

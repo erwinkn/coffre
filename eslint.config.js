@@ -186,12 +186,7 @@ export default defineConfig([
   {
     name: 'coffre/ui-state',
     files: ['packages/ui/src/**/*.{ts,tsx}'],
-    // Wave 3 will consolidate the independent state in these existing components.
-    ignores: [
-      'packages/ui/src/routeTree.gen.ts',
-      'packages/ui/src/components/{directory,folders,generate-value,role-editor,service-tokens,trusted-workloads}.tsx',
-      'packages/ui/src/pages/{approval,environment,oauth-authorize,passkey,project-access,project-environments}.tsx',
-    ],
+    ignores: ['packages/ui/src/routeTree.gen.ts'],
     rules: { 'plain/max-use-state': 'error' },
   },
   // These public wire types accept arbitrary extension fields. The generated aliases mirror the route schemas.

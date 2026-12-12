@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
+import { useId, useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
 import { Popover } from '@base-ui/react/popover';
 import { Tooltip } from '@base-ui/react/tooltip';
-import { AlertCircle, AlertTriangle, Check, Copy, Info, Loader, X } from './icons';
+import { AlertCircle, AlertTriangle, Check, Copy, Info, Loader, Plus, X } from './icons';
 import { createCopier, type Copier } from '../lib/copy-attempts';
 import { usePreferences } from '../lib/preferences';
 import { stepUp } from '../lib/step-up';
@@ -96,6 +96,16 @@ export function Toggletip({
   );
 }
 
+export function MenuAction({ icon: Icon, onClick, danger, disabled, children }: {
+  icon: React.ComponentType<{ size: number }>; onClick: () => void; danger?: boolean; disabled?: boolean; children: ReactNode;
+}) {
+  return (
+    <Menu.Item className={danger ? 'menu-item menu-item-danger' : 'menu-item'} onClick={onClick} disabled={disabled}>
+      <Icon size={14} />{children}
+    </Menu.Item>
+  );
+}
+
 export function MenuPopup({
   side,
   align,
@@ -121,6 +131,92 @@ export function MenuPopup({
 
 export function Spinner({ size = 14 }: { size?: number }) {
   return <Loader size={size} className="spinner" />;
+}
+
+export function TextField({ label, value, onChange, hint, problem, options, hintId, ...props }: {
+  label: ReactNode; value: string; onChange: (value: string) => void; hint?: ReactNode; problem?: string | null;
+  options?: readonly string[]; hintId?: string;
+} & Omit<React.ComponentProps<'input'>, 'onChange' | 'value'>) {
+  const id = useId();
+  return (
+    <label className="field" htmlFor={props.id}>
+      <span className="label">{label}</span>
+      <input className="input" {...props} list={options ? id : undefined} value={value}
+        aria-invalid={problem === undefined ? undefined : problem !== null} aria-describedby={hintId}
+        onChange={(event) => onChange(event.target.value)} />
+      {options && <datalist id={id}>{options.map((name) => <option key={name} value={name} />)}</datalist>}
+      {(hint !== undefined || problem != null) && (
+        <span id={hintId} className={problem == null ? 'hint' : 'hint edit-note-error'}>{problem ?? hint}</span>
+      )}
+    </label>
+  );
+}
+
+export function Choice<T extends string | number>({ label, value, options, onChange, hint, style }: {
+  label: string; value: T; options: readonly { id: T; name: string }[];
+  onChange: (value: T) => void; hint?: ReactNode; style?: React.CSSProperties;
+}) {
+  return (
+    <label className="field" style={style}>
+      <span className="label">{label}</span>
+      <select className="select" value={value} onChange={(event) => {
+        const picked = options.find((option) => String(option.id) === event.target.value);
+        if (picked) onChange(picked.id);
+      }}>
+        {options.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+      </select>
+      {hint && <span className="hint">{hint}</span>}
+    </label>
+  );
+}
+
+export function Form({ onSubmit, children, className = 'form' }: {
+  onSubmit: () => void; children: ReactNode; className?: string;
+}) {
+  return (
+    <form className={className} onSubmit={(event) => {
+      event.preventDefault();
+      onSubmit();
+    }}>
+      {children}
+    </form>
+  );
+}
+
+export function AddDialog({ trigger, title = trigger, description, wide, action, disabled, submit, reset, children }: {
+  trigger: string; title?: ReactNode; description?: ReactNode; wide?: boolean; action: string; disabled: boolean;
+  submit: () => void; reset?: () => void; children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  function close() {
+    setOpen(false);
+    reset?.();
+  }
+  return (
+    <>
+      <button className="btn btn-primary" onClick={() => setOpen(true)}><Plus size={14} />{trigger}</button>
+      <Modal open={open} onOpenChange={(next) => !next && close()} title={title} description={description} wide={wide}>
+        <Form onSubmit={() => { submit(); close(); }}>
+          {children}
+          <FormActions cancel={close} disabled={disabled}>{action}</FormActions>
+        </Form>
+      </Modal>
+    </>
+  );
+}
+
+export function FormActions({ cancel, cancelLabel = 'Cancel', pending, disabled, submit, children }: {
+  cancel: () => void; cancelLabel?: string; pending?: boolean; disabled?: boolean;
+  submit?: () => void; children: ReactNode;
+}) {
+  return (
+    <div className="dialog-actions">
+      <button className="btn" type="button" onClick={cancel}>{cancelLabel}</button>
+      <button className="btn btn-primary" type={submit ? 'button' : 'submit'} disabled={pending || disabled} onClick={submit}>
+        {pending && <Spinner />}{children}
+      </button>
+    </div>
+  );
 }
 
 export function ErrorLine({ error }: { error: string | null }) {
@@ -266,10 +362,12 @@ export function ConfirmButton({
   trigger,
   disabled,
   ...confirm
-}: ConfirmProps & { trigger: ReactElement; disabled?: boolean }) {
+}: ConfirmProps & { trigger: ReactElement | string; disabled?: boolean }) {
   return (
     <AlertDialog.Root onOpenChange={underPrompt}>
-      <AlertDialog.Trigger render={trigger} disabled={disabled} />
+      <AlertDialog.Trigger disabled={disabled} render={typeof trigger === 'string'
+        ? <button className="act"><X size={13} />{trigger}</button>
+        : trigger} />
       <ConfirmContent {...confirm} />
     </AlertDialog.Root>
   );

@@ -1,4 +1,6 @@
-import { useId, useState, type ReactNode } from 'react';
+import { expiryFromDate } from '../lib/access-plan';
+import { useForm } from '../lib/form';
+import { useId, type ReactNode } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { useShell } from '../lib/use-shell';
 import { useCoffre } from '../lib/coffre';
@@ -7,14 +9,14 @@ import { listsServices, queries } from '../lib/queries';
 import { useChange } from '../lib/use-change';
 import type { GrantRow, ProjectSummary } from '../shared/models';
 import { ReferencesInto } from '../components/references';
-import { EmptyState, Modal, Notice } from '../components/ui';
+import { AddDialog, Choice, EmptyState, Notice, TextField } from '../components/ui';
 import { GrantRowView, GrantsTable, RefusedGrants, useRefusedGrants } from '../components/grants';
 import { KIND } from '../components/directory';
 import { PrincipalLink } from '../components/principal';
 import { PrincipalPicker } from '../components/principal-picker';
 import { roleNameOf } from '../lib/roles';
 import { useRoles } from '../lib/use-roles';
-import { Key, Plus, User } from '../components/icons';
+import { Key, User } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import { useProject } from '../lib/project-page';
 import type { projectServiceAccounts, projectUsers } from '../options';
@@ -114,12 +116,8 @@ function NewGrant({
   grants: GrantRow[];
 }) {
   const shell = useShell();
-  const [open, setOpen] = useState(false);
-  const [principalId, setPrincipalId] = useState('');
-  const [admit, setAdmit] = useState(false);
-  const [role, setRole] = useState('viewer');
-  const [where, setWhere] = useState('');
-  const [expiresAt, setExpiresAt] = useState('');
+  const initial = { principalId: '', admit: false, role: 'viewer', where: '', expiresAt: '' };
+  const [{ principalId, admit, role, where, expiresAt }, edit] = useForm(initial);
   const grant = useChange(grantAccess(useCoffre(), project));
   const { roles } = useRoles();
   const hint = useId();
@@ -129,122 +127,64 @@ function NewGrant({
   const kind = KIND[principalType];
   const service = principalType === 'service';
 
-  function close() {
-    setOpen(false);
-    setPrincipalId('');
-    setAdmit(false);
-    setExpiresAt('');
-    setRole('viewer');
-    setWhere('');
-  }
-
   return (
-    <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}>
-        <Plus size={14} />
-        Add {kind}
-      </button>
+    <AddDialog trigger={`Add ${kind}`} action={admit ? 'Create and grant access' : 'Grant access'} wide
+      title={<>Give a {kind} access to <span className="mono">{project}</span></>}
+      description="A role on the whole project, or on one of its environments. Owners manage the whole project and its access."
+      reset={() => edit(initial)}
+      disabled={principalId.trim() === '' || chosen === undefined} submit={() => {
+        grant({
+          principalType,
+          principalId: principalId.trim(),
+          role,
+          roleName: roleNameOf(roles, role),
+          environmentSlug: onProjectOnly || where === '' ? null : where,
+          expiresAt: expiryFromDate(expiresAt),
+          admit,
+        });
+      }}>
+      <PrincipalPicker
+        principalType={principalType}
+        canList={service ? listsServices(shell) : shell.capabilities.canManageGrants}
+        canCreate={service && shell.capabilities.setsUpServices}
+        grants={grants}
+        value={principalId}
+        admit={admit}
+        onChange={(next, isNew) => {
+          edit({ principalId: next, admit: isNew });
+        }}
+      />
 
-      <Modal
-        open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
-        title={
-          <>
-            Give a {kind} access to <span className="mono">{project}</span>
-          </>
-        }
-        wide
-        description="A role on the whole project, or on one of its environments. Owners manage the whole project and its access."
-      >
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            grant({
-              principalType,
-              principalId: principalId.trim(),
-              role,
-              roleName: roleNameOf(roles, role),
-              environmentSlug: onProjectOnly || where === '' ? null : where,
-              expiresAt: expiresAt === '' ? null : new Date(`${expiresAt}T23:59:59Z`).toISOString(),
-              admit,
-            });
-            close();
-          }}
-        >
-          <PrincipalPicker
-            principalType={principalType}
-            canList={service ? listsServices(shell) : shell.capabilities.canManageGrants}
-            canCreate={service && shell.capabilities.setsUpServices}
-            grants={grants}
-            value={principalId}
-            admit={admit}
-            onChange={(next, isNew) => {
-              setPrincipalId(next);
-              setAdmit(isNew);
-            }}
-          />
+      <div className="form-row">
+        <Choice label="Role" value={role} options={roles} onChange={(role) => edit({ role })} />
+        <label className="field">
+          <span className="label">On</span>
+          <select
+            className="select"
+            value={onProjectOnly ? '' : where}
+            disabled={onProjectOnly}
+            aria-describedby={hint}
+            onChange={(event) => edit({ where: event.target.value })}
+          >
+            <option value="">The whole project</option>
+            {live.map((environment) => (
+              <option key={environment.slug} value={environment.slug}>
+                {environment.slug}
+                {environment.protected ? ' (protected)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <TextField label={<>Expires <span className="hint">(optional)</span></>} type="date"
+          value={expiresAt} onChange={(expiresAt) => edit({ expiresAt })} />
+      </div>
 
-          <div className="form-row">
-            <label className="field">
-              <span className="label">Role</span>
-              <select className="select" value={role} onChange={(event) => setRole(event.target.value)}>
-                {roles.map((each) => (
-                  <option key={each.id} value={each.id}>
-                    {each.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="field">
-              <span className="label">On</span>
-              <select
-                className="select"
-                value={onProjectOnly ? '' : where}
-                disabled={onProjectOnly}
-                aria-describedby={hint}
-                onChange={(event) => setWhere(event.target.value)}
-              >
-                <option value="">The whole project</option>
-                {live.map((environment) => (
-                  <option key={environment.slug} value={environment.slug}>
-                    {environment.slug}
-                    {environment.protected ? ' (protected)' : ''}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span className="label">
-                Expires <span className="hint">(optional)</span>
-              </span>
-              <input
-                className="input"
-                type="date"
-                value={expiresAt}
-                onChange={(event) => setExpiresAt(event.target.value)}
-              />
-            </label>
-          </div>
-
-          {chosen !== undefined && (
-            <p className="hint" id={hint}>
-              {chosen.description}
-              {onProjectOnly && ' It holds something project-wide, so it is granted on the whole project.'}
-            </p>
-          )}
-
-          <div className="dialog-actions">
-            <button className="btn" type="button" onClick={close}>
-              Cancel
-            </button>
-            <button className="btn btn-primary" type="submit" disabled={principalId.trim() === '' || chosen === undefined}>
-              {admit ? 'Create and grant access' : 'Grant access'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-    </>
+      {chosen !== undefined && (
+        <p className="hint" id={hint}>
+          {chosen.description}
+          {onProjectOnly && ' It holds something project-wide, so it is granted on the whole project.'}
+        </p>
+      )}
+    </AddDialog>
   );
 }

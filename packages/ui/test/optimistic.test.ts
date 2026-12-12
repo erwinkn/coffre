@@ -7,7 +7,7 @@ import { MutationObserver, QueryObserver, type QueryClient } from '@tanstack/rea
 import { announcements } from '../src/lib/announce.ts';
 import { failureMessage } from '../src/lib/coffre.ts';
 import { grantAccess, grantId, invite, revokeGrant, type GrantVars } from '../src/lib/changes.ts';
-import { changeKey, changeOptions, failedAdds, itemStatus, type ChangeContext } from '../src/lib/optimistic.ts';
+import { changeKey, changeOptions, failedAdds, itemStatus, revert, type ChangeContext } from '../src/lib/optimistic.ts';
 import { createQueryClient, keys, queries } from '../src/lib/queries.ts';
 import type { GrantRow } from '../src/shared/models.ts';
 
@@ -298,4 +298,17 @@ test('a service account added is read again once made: what was asked of it befo
   const after = await queryClient.fetchQuery(queries.bindings(client, 'token:ci-new', true));
   assert.deepEqual(after, { ok: true, bindings: [] });
   assert.deepEqual(asked, ['token:ci-new', 'token:ci-new']);
+});
+
+test('rollback preserves concurrent changes when a pending rename and a creation overlap', () => {
+  const list = {
+    queryKey: ['rows'],
+    items: (rows: string[]) => rows,
+    withItems: (_rows: string[], next: string[]) => next,
+    id: (row: string) => row,
+  };
+  const before = ['A', 'B', 'C', 'D'];
+  const current = ['B2', 'C', 'E'];
+  assert.deepEqual(revert(list, current, before, ['D', 'B2', 'B']), ['B', 'C', 'D', 'E']);
+  assert.deepEqual(revert(list, ['A', 'C'], ['A', 'A', 'B', 'C'], ['B']), ['A', 'B', 'C']);
 });

@@ -21,10 +21,11 @@ import {
   type Column,
   type Columns,
 } from '../lib/roles';
+import { useReview } from '../lib/review';
 import { useAction } from '../lib/use-action';
 import { Card } from './page';
 import { Check, Lock, Pencil, Plus, RotateBack, Trash } from './icons';
-import { ConfirmDialog, ErrorLine, Modal, Notice, Spinner } from './ui';
+import { ConfirmDialog, ErrorLine, Form, Modal, Notice, Spinner, TextField } from './ui';
 
 type Kind = 'role' | 'instance-role';
 
@@ -163,14 +164,11 @@ function RoleEditor({
 }) {
   const coffre = useCoffre();
   const instance = kind === 'instance-role';
-  const [draft, setDraft] = useState<Draft>(() =>
+  const { draft, edit, preview: pending, reviewed } = useReview<Draft & { idTyped?: boolean }, Pending>(
     role === null
       ? { id: '', name: '', description: '', permissions: [], protected: [] }
       : { id: role.id, name: role.name, description: role.description, ...ordered(role) },
   );
-  const [idTyped, setIdTyped] = useState(false);
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [asking, setAsking] = useState(false);
   const weigh = useAction();
   const apply = useAction();
   const ids = { name: useId(), id: useId(), description: useId(), start: useId() };
@@ -181,29 +179,21 @@ function RoleEditor({
   const definitionError = draft.name.trim() === '' ? 'A role needs a name.' : definitionProblem(draft);
   const changed = role === null || !sameDefinition(draft, role);
   const definition = { name: draft.name.trim(), description: draft.description, permissions: draft.permissions, protected: draft.protected };
-  const latest = useRef({ id: draft.id, definition });
-  latest.current = { id: draft.id, definition };
+  const latest = useRef(ask);
+  latest.current = ask;
   const busy = weigh.pending || apply.pending;
 
-  const set = (permission: Permission, column: Column, on: boolean) => setDraft((current) => ({ ...current, ...toggle(current, permission, column, on) }));
+  const set = (permission: Permission, column: Column, on: boolean) => edit(toggle(draft, permission, column, on));
   const startFrom = (id: string) => {
     const source = roles.find((each) => each.id === id);
-    setDraft((current) => ({ ...current, ...(source === undefined ? { permissions: [], protected: [] } : ordered(source)) }));
+    edit(source === undefined ? { permissions: [], protected: [] } : ordered(source));
   };
 
   function ask(action: Pending['action'], again = false): Promise<void> {
-    const asked = latest.current;
+    const { id } = draft;
     return weigh.run(
-      () => (action === 'save' ? coffre.roles.preview(asked.id, asked.definition, { instance }) : coffre.roles.previewReset(asked.id, { instance })),
-      {
-        affects: [],
-        onSuccess: (impact) => {
-          if (JSON.stringify(latest.current) !== JSON.stringify(asked)) return ask(action, again);
-          setPending({ action, ...asked, impact, again });
-          setAsking(true);
-          return undefined;
-        },
-      },
+      () => action === 'save' ? coffre.roles.preview(id, definition, { instance }) : coffre.roles.previewReset(id, { instance }),
+      { affects: [], onSuccess: (impact) => reviewed({ action, id, definition, impact, again }) },
     );
   }
 
@@ -223,7 +213,7 @@ function RoleEditor({
       {
         affects: affects.roles(),
         onSuccess: (saved) => {
-          if (!saved) return ask(action, true);
+          if (!saved) return latest.current(action, true);
           toast.success(
             action === 'delete'
               ? `Deleted the ${name} role`
@@ -259,70 +249,25 @@ function RoleEditor({
             : undefined
       }
     >
-      <form
-        className="form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void ask('save');
-        }}
-      >
+      <Form onSubmit={() => {
+        void ask('save');
+      }}>
         {editable && (
           <div className="form-row">
-            <label className="field" htmlFor={ids.name}>
-              <span className="label">Name</span>
-              <input
-                id={ids.name}
-                className="input"
-                autoFocus={made}
-                maxLength={40}
-                autoComplete="off"
-                placeholder={made ? 'Release manager' : undefined}
-                value={draft.name}
-                onChange={(event) => {
-                  const name = event.target.value;
-                  setDraft((current) => ({ ...current, name, ...(made && !idTyped ? { id: roleIdFrom(name) } : {}) }));
-                }}
-              />
-            </label>
+            <TextField id={ids.name} label="Name" autoFocus={made} maxLength={40} autoComplete="off"
+              placeholder={made ? 'Release manager' : undefined} value={draft.name}
+              onChange={(name) => edit({ name, ...(made && !draft.idTyped ? { id: roleIdFrom(name) } : {}) })} />
             {made && (
-              <label className="field" htmlFor={ids.id}>
-                <span className="label">Id</span>
-                <input
-                  id={ids.id}
-                  className="input input-mono"
-                  spellCheck={false}
-                  autoComplete="off"
-                  maxLength={32}
-                  placeholder="release-manager"
-                  value={draft.id}
-                  aria-invalid={draft.id !== '' && idError !== null}
-                  aria-describedby={`${ids.id}-hint`}
-                  onChange={(event) => {
-                    setIdTyped(true);
-                    setDraft((current) => ({ ...current, id: event.target.value }));
-                  }}
-                />
-                <span id={`${ids.id}-hint`} className={`hint${draft.id !== '' && idError !== null ? ' edit-note-error' : ''}`}>
-                  {draft.id !== '' && idError !== null ? idError : 'What the CLI and grants name it. It never changes.'}
-                </span>
-              </label>
+              <TextField id={ids.id} label="Id" className="input input-mono" spellCheck={false} autoComplete="off"
+                maxLength={32} placeholder="release-manager" value={draft.id} problem={draft.id === '' ? null : idError}
+                hintId={`${ids.id}-hint`} hint="What the CLI and grants name it. It never changes."
+                onChange={(id) => edit({ idTyped: true, id })} />
             )}
           </div>
         )}
         {editable && (
-          <label className="field" htmlFor={ids.description}>
-            <span className="label">
-              Description <span className="hint">(optional)</span>
-            </span>
-            <input
-              id={ids.description}
-              className="input"
-              maxLength={200}
-              autoComplete="off"
-              value={draft.description}
-              onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))}
-            />
-          </label>
+          <TextField id={ids.description} label={<>Description <span className="hint">(optional)</span></>}
+            maxLength={200} autoComplete="off" value={draft.description} onChange={(description) => edit({ description })} />
         )}
         {made && (
           <label className="field" htmlFor={ids.start}>
@@ -393,11 +338,11 @@ function RoleEditor({
             </button>
           )}
         </div>
-      </form>
+      </Form>
 
       <ConfirmDialog
-        open={asking}
-        onOpenChange={setAsking}
+        open={pending !== null}
+        onOpenChange={(open) => !open && edit({})}
         title={
           pending?.action === 'delete'
             ? `Delete the ${label} role?`

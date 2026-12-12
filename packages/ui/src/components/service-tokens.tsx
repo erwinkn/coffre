@@ -1,129 +1,29 @@
 import type { TokenRow } from '@coffre/client';
-import { credentialScopeInWords } from '@coffre/core/access';
+import { TokenTable } from './personal-tokens';
+import { useForm } from '../lib/form';
 import { useQuery } from '@tanstack/react-query';
-import { Fragment, useState } from 'react';
+import { useState } from 'react';
 import { revokeCredential } from '../lib/changes';
 import { memberRef, useCoffre } from '../lib/coffre';
 import { affects, queries } from '../lib/queries';
 import { withheldInWords } from '../lib/service-setup';
 import { useAction } from '../lib/use-action';
-import { useChange, useChangeStatus } from '../lib/use-change';
-import { RowFailure, RowPending, rowClass } from './row-state';
 import { Card } from './page';
 import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
-import { ConfirmButton, CopyButton, EmptyState, ErrorLine, Modal, Notice, Spinner, Timestamp } from './ui';
-import { Key, Plus, X } from './icons';
+import { Choice, CopyButton, EmptyState, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
+import { Plus } from './icons';
 
 const LIFETIMES = [30, 90, 180, 365] as const;
 
 export function ServiceTokens({ serviceId, tokens, grants }: { serviceId: string; tokens: TokenRow[]; grants: HeldGrant[] }) {
   const change = revokeCredential(useCoffre(), memberRef('service', serviceId));
-  const revoke = useChange(change);
-  const { status, dismiss } = useChangeStatus(change.list.queryKey);
-
   return (
     <>
       <Card labelledBy="service-tokens" title="Bearer tokens">
         {tokens.length === 0 ? (
           <EmptyState title="No bearer tokens" />
         ) : (
-          <div className="dt-wrap">
-            <table className="dt">
-              <thead>
-                <tr>
-                  <th>Token</th>
-                  <th>Reaches</th>
-                  <th className="col-shrink">Issued (UTC)</th>
-                  <th className="col-shrink">Last used</th>
-                  <th className="col-shrink">Expires</th>
-                  <th className="col-actions">
-                    <span className="visually-hidden">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {tokens.map((token) => {
-                  const state = status(token.id);
-                  return (
-                    <Fragment key={token.id}>
-                      <tr className={rowClass(state)}>
-                        <td>
-                          <span className="cell-account">
-                            <Key size={15} />
-                            <span className="cell-stack">
-                              <span>{token.label ?? 'Unlabelled'}</span>
-                              <small className="mono">{token.hint}</small>
-                            </span>
-                          </span>
-                        </td>
-                        <td>{token.scope === null ? 'All its account holds' : credentialScopeInWords(token.scope)}</td>
-                        <td className="nowrap">
-                          <span className="cell-stack">
-                            <Timestamp iso={token.createdAt} />
-                            <small>by {token.createdBy}</small>
-                          </span>
-                        </td>
-                        <td className="nowrap cell-muted">
-                          {token.lastUsedAt === null ? (
-                            'Never'
-                          ) : (
-                            <span className="cell-stack">
-                              <Timestamp iso={token.lastUsedAt} display="relative" />
-                              {token.lastUsedIp !== null && <small className="mono">{token.lastUsedIp}</small>}
-                            </span>
-                          )}
-                        </td>
-                        <td className="nowrap cell-muted">
-                          <Timestamp iso={token.expiresAt} display="relative" />
-                        </td>
-                        <td className="col-actions">
-                          {state.state === 'pending' ? (
-                            <RowPending status={state} />
-                          ) : (
-                            <ConfirmButton
-                              trigger={
-                                <button className="act">
-                                  <X size={13} />
-                                  Revoke
-                                </button>
-                              }
-                              title={
-                                <>
-                                  Revoke <span className="mono">{token.hint}</span>?
-                                </>
-                              }
-                              body={
-                                <>
-                                  {token.label ?? 'Unlabelled'},{' '}
-                                  {token.lastUsedAt === null ? (
-                                    'never used'
-                                  ) : (
-                                    <>
-                                      last used <Timestamp iso={token.lastUsedAt} display="relative" />
-                                    </>
-                                  )}
-                                  .{' '}
-                                  Whatever uses it is refused at once. Issue a new token first if the
-                                  service account should keep working.
-                                </>
-                              }
-                              confirmLabel="Revoke token"
-                              onConfirm={() => revoke(token)}
-                            />
-                          )}
-                        </td>
-                      </tr>
-                      <RowFailure
-                        status={state}
-                        columns={6}
-                        onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
-                      />
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <TokenTable tokens={tokens} change={change} service />
         )}
       </Card>
       <div className="table-actions">
@@ -134,11 +34,11 @@ export function ServiceTokens({ serviceId, tokens, grants }: { serviceId: string
 }
 
 function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGrant[] }) {
-  const [open, setOpen] = useState(false);
-  const [label, setLabel] = useState('');
-  const [days, setDays] = useState<number>(90);
-  const [scope, setScope] = useState(() => wholeScope(grants));
-  const [issued, setIssued] = useState<{ token: string; expiresAt: string } | null>(null);
+  type Stage = { kind: 'closed' | 'editing' } | { kind: 'issued'; token: string; expiresAt: string };
+  const [stage, show] = useState<Stage>({ kind: 'closed' });
+  const issued = stage.kind === 'issued' ? stage : null;
+  const open = stage.kind !== 'closed';
+  const [{ label, days, scope }, edit] = useForm({ label: '', days: 90, scope: wholeScope(grants) });
   const coffre = useCoffre();
   const { pending, error, setError, run } = useAction();
   const member = memberRef('service', serviceId);
@@ -146,79 +46,48 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
   const unread = withheldInWords(plan.data?.withheld, 'token');
 
   function close() {
-    setOpen(false);
-    setIssued(null);
-    setLabel('');
-    setScope(wholeScope(grants));
+    show({ kind: 'closed' });
+    edit({ label: '', scope: wholeScope(grants) });
     setError(null);
   }
 
   return (
     <>
-      <button className="btn" onClick={() => setOpen(true)}>
+      <button className="btn" onClick={() => show({ kind: 'editing' })}>
         <Plus size={14} />
         Issue token
       </button>
       <Modal
         open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
+        onOpenChange={(next) => (next ? show({ kind: 'editing' }) : close())}
         title={issued === null ? 'Issue a token' : 'Copy the token now'}
       >
         {issued === null ? (
-          <form
-            className="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              run(
-                () =>
-                  coffre.tokens.issue(memberRef('service', serviceId), {
-                    label: label.trim() === '' ? null : label.trim(),
-                    expiresInDays: days,
-                    scope,
-                  }),
-                {
-                  affects: affects.credentials(memberRef('service', serviceId)),
-                  onSuccess: (credential) => setIssued(credential),
-                },
-              );
-            }}
-          >
+          <Form onSubmit={() => {
+            run(
+              () =>
+                coffre.tokens.issue(member, {
+                  label: label.trim() === '' ? null : label.trim(),
+                  expiresInDays: days,
+                  scope,
+                }),
+              {
+                affects: affects.credentials(member),
+                onSuccess: (credential) => show({ kind: 'issued', token: credential.token, expiresAt: credential.expiresAt }),
+              },
+            );
+          }}>
             <div className="form-row">
-              <label className="field">
-                <span className="label">Label</span>
-                <input
-                  className="input"
-                  value={label}
-                  maxLength={120}
-                  placeholder="GitHub Actions deploy"
-                  onChange={(event) => setLabel(event.target.value)}
-                />
-              </label>
-              <label className="field" style={{ flex: '0 0 9rem' }}>
-                <span className="label">Expires after</span>
-                <select className="select" value={days} onChange={(event) => setDays(Number(event.target.value))}>
-                  {LIFETIMES.map((lifetime) => (
-                    <option key={lifetime} value={lifetime}>
-                      {lifetime} days
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <TextField label="Label" value={label} maxLength={120} placeholder="GitHub Actions deploy" onChange={(label) => edit({ label })} />
+              <Choice label="Expires after" style={{ flex: '0 0 9rem' }} value={days} onChange={(days) => edit({ days })}
+                options={LIFETIMES.map((id) => ({ id, name: `${id} days` }))} />
             </div>
-            <ScopePicker grants={grants} value={scope} onChange={setScope} />
+            <ScopePicker grants={grants} value={scope} onChange={(scope) => edit({ scope })} />
             {unread !== null && <Notice tone="warn">{unread}</Notice>}
             {plan.isError && <Notice tone="warn">Coffre could not check which sensitive values this token would read.</Notice>}
             <ErrorLine error={error} />
-            <div className="dialog-actions">
-              <button className="btn" type="button" onClick={close}>
-                Cancel
-              </button>
-              <button className="btn btn-primary" type="submit" disabled={pending || Object.keys(scope).length === 0}>
-                {pending && <Spinner />}
-                Issue token
-              </button>
-            </div>
-          </form>
+            <FormActions cancel={close} pending={pending} disabled={Object.keys(scope).length === 0}>Issue token</FormActions>
+          </Form>
         ) : (
           <div className="form">
             <Notice tone="info">
