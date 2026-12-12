@@ -2,9 +2,8 @@ import { urlComponent } from '@coffre/client';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { AuthorizationServer, Flavor } from './authorize.ts';
-import { authorizationToken, readParams, repeatedParam, sendJson, type Route } from './http.ts';
+import { authorizationToken, basicCredentials, get, post, readParams, repeatedParam, sendJson, type Route } from './http.ts';
 import type { DevIdp, RegisteredClient } from './idp.ts';
-import { displayName } from './people.ts';
 
 const ACCESS_TOKEN_TTL = 3600;
 
@@ -42,14 +41,10 @@ export class OidcProvider {
 
   routes(): Route[] {
     return [
-      {
-        method: 'GET',
-        path: '/.well-known/openid-configuration',
-        handler: async (_req, res) => sendJson(res, 200, this.#discovery()),
-      },
+      get('/.well-known/openid-configuration', async (_req, res) => sendJson(res, 200, this.#discovery())),
       ...this.#authz.routes(this.flavor),
-      { method: 'POST', path: '/oauth/token', handler: (req, res) => this.#token(req, res) },
-      { method: 'GET', path: '/oauth/userinfo', handler: async (req, res) => this.#userinfo(req, res) },
+      post('/oauth/token', (req, res) => this.#token(req, res)),
+      get('/oauth/userinfo', async (req, res) => this.#userinfo(req, res)),
     ];
   }
 
@@ -117,31 +112,17 @@ export class OidcProvider {
     }
 
     const { grant } = result;
-    const idToken = await this.#idp.mintIdToken({
-      clientId: grant.clientId,
-      email: grant.email,
-      nonce: grant.nonce,
-      authTime: grant.authTime,
-    });
-    sendJson(
-      res,
-      200,
-      {
-        access_token: result.accessToken,
-        token_type: 'Bearer',
-        expires_in: result.expiresIn,
-        id_token: idToken,
-        scope: grant.scope.join(' '),
-      },
-      { 'cache-control': 'no-store', pragma: 'no-cache' },
-    );
+    const idToken = await this.#idp.mintIdToken(grant);
+    sendJson(res, 200, {
+      access_token: result.accessToken, token_type: 'Bearer', expires_in: result.expiresIn, id_token: idToken, scope: grant.scope.join(' '),
+    }, { 'cache-control': 'no-store', pragma: 'no-cache' });
   }
 
   #authenticate(
     req: IncomingMessage,
     params: URLSearchParams,
   ): { client: RegisteredClient } | { error: string; description: string } {
-    const basic = authorizationToken(req, ['basic']);
+    const basic = basicCredentials(req);
     let clientId: string | null;
     let clientSecret: string | null;
 
@@ -149,13 +130,11 @@ export class OidcProvider {
       if (params.has('client_secret')) {
         return { error: 'invalid_request', description: 'use one client authentication method' };
       }
-      const decoded = Buffer.from(basic, 'base64').toString('utf8');
-      const colon = decoded.indexOf(':');
-      if (colon < 0) return { error: 'invalid_client', description: 'malformed Basic credentials' };
+      if (basic.malformed) return { error: 'invalid_client', description: 'malformed Basic credentials' };
       try {
         const formDecode = (s: string) => urlComponent(s.replaceAll('+', ' '));
-        clientId = formDecode(decoded.slice(0, colon));
-        clientSecret = formDecode(decoded.slice(colon + 1));
+        clientId = formDecode(basic.id);
+        clientSecret = formDecode(basic.secret);
       } catch {
         return { error: 'invalid_client', description: 'malformed Basic credentials' };
       }
@@ -187,16 +166,6 @@ export class OidcProvider {
         'www-authenticate': 'Bearer realm="dev-idp", error="invalid_token"',
       });
     }
-    sendJson(
-      res,
-      200,
-      {
-        sub: this.#idp.subjectFor(grant.email),
-        email: grant.email,
-        email_verified: true,
-        name: displayName(grant.email),
-      },
-      { 'cache-control': 'no-store' },
-    );
+    sendJson(res, 200, this.#idp.userInfo(grant.email), { 'cache-control': 'no-store' });
   }
 }

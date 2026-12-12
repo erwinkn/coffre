@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 
 import { jwtVerify } from 'jose';
 
-import { authorizationToken, sendJson, type Route } from './http.ts';
+import { authorizationToken, get, post, sendJson, type Route } from './http.ts';
 
 const API = '/github/api';
 const DOCS = 'https://docs.github.com/rest';
@@ -101,38 +101,20 @@ export class FakeGitHubApp {
 
   routes(): Route[] {
     const repo = '([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)';
+    const app = (answer: (url: URL) => Answer): Route['handler'] => async (req, res, url) => this.#asApp(req, res, () => answer(url));
+    const installation = (answer: (installed: FakeInstallation, url: URL) => Answer): Route['handler'] =>
+      async (req, res, url) => this.#asInstallation(req, res, (installed) => answer(installed, url));
     return [
-      { method: 'GET', path: `${API}/app`, handler: async (req, res) => this.#asApp(req, res, () => this.#app()) },
-      {
-        method: 'GET',
-        path: `${API}/app/installations`,
-        handler: async (req, res, url) => this.#asApp(req, res, () => [200, this.#installations(url)]),
-      },
-      {
-        method: 'POST',
-        path: new RegExp(`^${API}/app/installations/[0-9]+/access_tokens$`),
-        handler: async (req, res, url) => this.#asApp(req, res, () => this.#issue(Number(url.pathname.split('/').at(-2)))),
-      },
-      {
-        method: 'GET',
-        path: new RegExp(`^${API}/repos/${repo}/installation$`),
-        handler: async (req, res, url) => this.#asApp(req, res, () => this.#installationOf(url.pathname.split('/').slice(-3, -1).join('/'))),
-      },
-      {
-        method: 'GET',
-        path: `${API}/installation/repositories`,
-        handler: async (req, res, url) => this.#asInstallation(req, res, (installation) => [200, this.#page(installation, url)]),
-      },
-      {
-        method: 'GET',
-        path: new RegExp(`^${API}/repos/${repo}$`),
-        handler: async (req, res, url) =>
-          this.#asInstallation(req, res, (installation) => {
-            const name = url.pathname.split('/').slice(-2).join('/');
-            const found = installation.repositories.find((each) => `${installation.account.login}/${each.name}`.toLowerCase() === name.toLowerCase());
-            return found === undefined ? notFound() : [200, this.#repository(installation, found)];
-          }),
-      },
+      get(`${API}/app`, app(() => this.#app())),
+      get(`${API}/app/installations`, app((url) => [200, this.#installations(url)])),
+      post(new RegExp(`^${API}/app/installations/[0-9]+/access_tokens$`), app((url) => this.#issue(Number(url.pathname.split('/').at(-2))))),
+      get(new RegExp(`^${API}/repos/${repo}/installation$`), app((url) => this.#installationOf(url.pathname.split('/').slice(-3, -1).join('/')))),
+      get(`${API}/installation/repositories`, installation((installed, url) => [200, this.#page(installed, url)])),
+      get(new RegExp(`^${API}/repos/${repo}$`), installation((installed, url) => {
+        const name = url.pathname.split('/').slice(-2).join('/').toLowerCase();
+        const found = installed.repositories.find((each) => `${installed.account.login}/${each.name}`.toLowerCase() === name);
+        return found === undefined ? notFound() : [200, this.#repository(installed, found)];
+      })),
     ];
   }
 

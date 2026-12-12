@@ -162,12 +162,18 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
   }
 
   try {
-    const deployment =
-      kind === 'workers'
-        ? await startWorkers()
-        : await startNode();
-    await until(`${origin}/livez`, async () => (await fetch(`${origin}/livez`)).ok, 120, alive);
-    return deployment;
+    const database = await ownDatabase();
+    const host = kind === 'workers' ? await startWorkers(database) : await startNode(database);
+    await ready();
+    return {
+      kind, origin, idp, owner: OWNER, fresh: kind === 'workers', ...host,
+      passkeys: (policy) => withPasskeys(policy, host.restart),
+      database: () => postgres(database.owner),
+      runtime: () => postgres(database.runtime),
+      vaultRuntime: () => postgres(database.vaultRuntime),
+      clientDir: join(dir, 'app/dist/client'),
+      output, stop,
+    };
   } catch (error) {
     const seen = logs();
     await stop();
@@ -194,8 +200,14 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     return { owner, runtime: withDatabase(options.runtime!, name), vaultRuntime: withDatabase(options.vaultRuntime!, name) };
   }
 
-  async function startWorkers(): Promise<Deployment> {
-    const { owner, runtime, vaultRuntime } = await ownDatabase();
+  type Database = Awaited<ReturnType<typeof ownDatabase>>;
+  type Host = Pick<Deployment, 'scheduled' | 'restart' | 'serving'>;
+
+  function ready(name = `${origin}/livez`, seconds = 120) {
+    return until(name, async () => (await fetch(`${origin}/livez`)).ok, seconds, alive);
+  }
+
+  async function startWorkers({ runtime, vaultRuntime }: Database): Promise<Host> {
     await run(bin('vite'), ['build', 'app']);
     const state = join(scratch, 'state');
     const startWrangler = () => start('wrangler', bin('wrangler'), [
@@ -222,32 +234,19 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     async function restart() {
       await halt(wrangler);
       wrangler = startWrangler();
-      await until(`${origin}/livez`, async () => (await fetch(`${origin}/livez`)).ok, 120, alive);
+      await ready();
     }
     return {
-      kind,
-      origin,
-      idp,
-      owner: OWNER,
-      fresh: true,
       async scheduled(options = {}) {
         const response = await fetch(`${origin}/cdn-cgi/local/scheduled?cron=*/5+*+*+*+*`);
         if (!response.ok && !options.allowFailure) throw new Failure(`the scheduled handler answered ${response.status}`, `${await response.text()}\n${logs()}`);
       },
       restart,
-      passkeys: (policy) => withPasskeys(policy, restart),
       serving: () => ({ wrangler: wrangler.child.pid! }),
-      database: () => postgres(owner),
-      runtime: () => postgres(runtime),
-      vaultRuntime: () => postgres(vaultRuntime),
-      clientDir: join(dir, 'app/dist/client'),
-      output,
-      stop,
     };
   }
 
-  async function startNode(): Promise<Deployment> {
-    const { owner, runtime, vaultRuntime } = await ownDatabase();
+  async function startNode({ runtime, vaultRuntime }: Database): Promise<Host> {
     const socket = join(scratch, 'vault.sock');
     const startVault = async () => {
       rmSync(socket, { force: true });
@@ -275,33 +274,19 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         ...github,
       });
     let server = startServer();
-    async function restart() {
+    async function restart(withVault = true) {
       await halt(server);
-      await halt(vault);
-      vault = await startVault();
+      if (withVault) {
+        await halt(vault);
+        vault = await startVault();
+      }
       server = startServer();
-      await until('the restarted server', async () => (await fetch(`${origin}/livez`)).ok, 30, alive);
+      await ready('the restarted server', 30);
     }
     return {
-      kind,
-      origin,
-      idp,
-      owner: OWNER,
-      fresh: false,
-      async scheduled() {
-        await halt(server);
-        server = startServer();
-        await until('the restarted server', async () => (await fetch(`${origin}/livez`)).ok, 30, alive);
-      },
-      restart,
-      passkeys: (policy) => withPasskeys(policy, restart),
+      scheduled: () => restart(false),
+      restart: () => restart(),
       serving: () => ({ vault: vault.child.pid!, server: server.child.pid! }),
-      database: () => postgres(owner),
-      runtime: () => postgres(runtime),
-      vaultRuntime: () => postgres(vaultRuntime),
-      clientDir: join(dir, 'app/dist/client'),
-      output,
-      stop,
     };
   }
 }

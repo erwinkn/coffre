@@ -3,12 +3,12 @@ import { join } from 'node:path';
 
 import type { AuditEntryView, JsonObject } from '@coffre/client';
 
-import { bearer } from '../browser.ts';
+import { bearer, jsonRequest } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
 import { GITHUB_RUN } from '../idp/index.ts';
 import { expect, Skip, until, PUBLISHED_SECONDS } from '../report.ts';
 import { Cli } from './cli.ts';
-import { DEV, type Canaries, type Person } from './people.ts';
+import { admit, DEV, type Canaries, type Person } from './people.ts';
 
 export const RUNNER = 'token:conformance-run';
 
@@ -31,11 +31,7 @@ async function mint(deployment: Deployment, claims: JsonObject = {}, options: { 
 type Answer = { status: number; reason?: string; message?: string; retryAfter: string | null };
 
 async function exchange(deployment: Deployment, token: string, service = RUNNER): Promise<Answer & { token?: string; expiresAt?: string }> {
-  const response = await fetch(`${deployment.origin}/api/auth/oidc`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ service, token }),
-  });
+  const response = await fetch(`${deployment.origin}/api/auth/oidc`, jsonRequest('POST', { service, token }));
   const body = (await response.json().catch(() => ({}))) as { token?: string; expiresAt?: string; reason?: string; message?: string };
   if (body.token !== undefined) sent.push(body.token);
   return { ...body, status: response.status, retryAfter: response.headers.get('retry-after') };
@@ -54,8 +50,7 @@ function twin(jwt: string): string {
 
 export async function trustRun(deployment: Deployment, admin: Person) {
   if (!(await admin.api.me()).features.workloads) throw new Skip("this deployment trusts no workloads: its signin({ workloads }) is off");
-  await admin.api.members.add(RUNNER);
-  await admin.api.access.set(RUNNER, { [DEV]: 'viewer' });
+  await admit(admin, RUNNER, { [DEV]: 'viewer' });
   const made = await admin.api.bindings.create(RUNNER, { profile: 'github', issuer: deployment.idp.workloads.issuer, claims: DEPLOY, label: 'conformance' });
   return { detail: `${RUNNER}, viewer on ${DEV}, trusts deploy.yml pushed to main of acme/api, from the dev IdP`, value: made.binding.id };
 }
@@ -161,8 +156,7 @@ const CLUSTER = 'https://kubernetes.default.svc.cluster.local';
 const POD_ACCOUNT = { sub: 'system:serviceaccount:ci:deploy', uid: '4f1c8d2a-7b3e-4c1d-9a2f-0e6b5c4d3a21' };
 
 export async function keysUploaded(deployment: Deployment, admin: Person, canaries: Canaries): Promise<string> {
-  await admin.api.members.add(POD);
-  await admin.api.access.set(POD, { [DEV]: 'viewer' });
+  await admit(admin, POD, { [DEV]: 'viewer' });
   const { keys } = (await (await fetch(deployment.idp.workloads.jwksUrl)).json()) as { keys: JsonObject[] };
   const claims = { sub: POD_ACCOUNT.sub, 'kubernetes.io.serviceaccount.uid': POD_ACCOUNT.uid };
   const made = await admin.api.bindings.create(POD, { profile: 'custom', issuer: CLUSTER, claims, jwks: { keys }, label: 'conformance pod' });

@@ -67,6 +67,15 @@ export class Chrome {
     });
   }
 
+  static async using<T>(executable: string, run: (chrome: Chrome) => Promise<T>): Promise<T> {
+    const chrome = await Chrome.open(executable);
+    try {
+      return await run(chrome);
+    } finally {
+      await chrome.close();
+    }
+  }
+
   static async open(executable: string): Promise<Chrome> {
     const profile = mkdtempSync(join(tmpdir(), 'coffre-chrome-'));
     const child = spawn(

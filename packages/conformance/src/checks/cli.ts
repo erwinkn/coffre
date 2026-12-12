@@ -99,13 +99,18 @@ function marks(output: string): Record<string, string> {
   return Object.fromEntries(lines.map(([, mark, name]) => [name!.trim(), mark!]));
 }
 
+async function verification(cli: Cli, as: string, expected: number, args: string[] = [], input?: string) {
+  const { code, output } = await cli.run(['verify', 'instance', ...args], {}, input);
+  expect(code === expected, `coffre verify instance ${as} exited ${code}${expected === 0 ? '' : `, not ${expected}`}`, output);
+  return { output, seen: marks(output) };
+}
+
 export async function verifyWithToken(cli: Cli, live: { token: string; canary: Canary }): Promise<string> {
   const { canary } = live;
   const login = await cli.run(['login', cli.origin, '--token'], {}, `${live.token}\n`);
   expect(login.code === 0, `coffre login --token exited ${login.code}`, login.output);
-  const run = await cli.run(['verify', 'instance', cli.origin, '--canary', `${canary.project}/${canary.environment}/${canary.key}`], {}, `${canary.value}\n`);
-  const seen = marks(run.output);
-  expect(run.code === 0, `coffre verify instance with a token exited ${run.code}`, run.output);
+  const run = await verification(cli, 'with a token', 0, [cli.origin, '--canary', `${canary.project}/${canary.environment}/${canary.key}`], `${canary.value}\n`);
+  const { seen } = run;
   expect(!('owner log proofs' in seen), "a token's run held the log to its head, which only an owner's reads whole", run.output);
   expect(!run.output.includes(live.token) && !run.output.includes(canary.value), 'the run printed its token or its canary', run.output);
   const ok = Object.values(seen).filter((mark) => mark === '✓').length;
@@ -123,9 +128,8 @@ async function everythingElse(api: CoffreClient): Promise<string> {
 
 export async function verifyAsUser(cli: Cli, user: Person, admin: Person): Promise<{ detail: string; value: string }> {
   const before = await everythingElse(admin.api);
-  const run = await cli.run(['verify', 'instance']);
-  expect(run.code === 1, `coffre verify instance as a user exited ${run.code}, not 1`, run.output);
-  expect(marks(run.output).owner === '✗', 'the run went on past a user', run.output);
+  const run = await verification(cli, 'as a user', 1);
+  expect(run.seen.owner === '✗', 'the run went on past a user', run.output);
   expect(/is not an admin or owner of all of \S+: nothing was made/.test(run.output), 'the run did not say plainly why it stopped', run.output);
   const service = await admin.api.members.get(PROBE.service).then(
     () => 'there',
@@ -139,9 +143,8 @@ export async function verifyAsUser(cli: Cli, user: Person, admin: Person): Promi
 
 export async function verifyAsOwner(cli: Cli): Promise<{ detail: string; value: string }> {
   const session = cli.session();
-  const run = await cli.run(['verify', 'instance']);
-  const seen = marks(run.output);
-  expect(run.code === 0, `coffre verify instance as the admin exited ${run.code}`, run.output);
+  const run = await verification(cli, 'as the admin', 0);
+  const { seen } = run;
   expect(seen['owner log proofs'] === '✓', "the run did not hold the log's newest entries to the head the vault signed", run.output);
   const skipped = Object.entries(seen).filter(([, mark]) => mark !== '✓').map(([name]) => name);
   expect(skipped.length === 0, `the run skipped ${skipped.join(', ')}`, run.output);

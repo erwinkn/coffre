@@ -1,9 +1,8 @@
-import { bearer } from '../browser.ts';
+import { bearer, jsonRequest } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, refused, until } from '../report.ts';
-import { BULK, canary, DEV, PROD, PROJECT, signIn, valuesIn, type Canaries, type People } from './people.ts';
+import { admit, pollDevice, startDevice, BULK, canary, DEV, PROD, PROJECT, signIn, valuesIn, type Canaries, type People } from './people.ts';
 import { connectedApp, discovers } from './mcp.ts';
-import { pollDevice, startDevice } from './signin.ts';
 
 export async function membersOnly(deployment: Deployment, { stranger }: People): Promise<string> {
   const attempt = await signIn(deployment, stranger.browser, stranger.email);
@@ -19,11 +18,7 @@ export async function membersOnly(deployment: Deployment, { stranger }: People):
     ['PATCH', `/api/secrets/${DEV}`, { API_KEY: 'from nobody' }],
     ['GET', '/api/audit', undefined],
   ] as const) {
-    const response = await fetch(`${deployment.origin}${path}`, {
-      method,
-      headers: { origin: deployment.origin, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const response = await fetch(`${deployment.origin}${path}`, jsonRequest(method, body, { origin: deployment.origin }));
     expect(response.status === 401, `${method} ${path} answered ${response.status} to no one`);
   }
   return `a stranger's sign-in is ${attempt.ok ? 'let' : attempt.error}; no one and a made-up token get 401`;
@@ -65,11 +60,7 @@ export async function crossSite({ admin }: People, canaries: Canaries): Promise<
       ['PUT', '/api/members/user:mallory@attacker.example', {}],
       ['POST', '/auth/signout', undefined],
     ] as const) {
-      const response = await admin.browser.fetch(path, {
-        method,
-        headers: { ...headers, 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
+      const response = await admin.browser.fetch(path, jsonRequest(method, body, headers));
       const text = await response.text();
       expect(response.status === 403, `${method} ${path} with ${JSON.stringify(headers)} answered ${response.status}`, text);
       expect(!Object.values(canaries).some((value) => text.includes(value)), `${method} ${path} from another site carried a value`);
@@ -106,10 +97,8 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   await admin.api.members.remove(service.member);
   await until("the refusal of a removed service's token", () => service.api.secrets.reveal(DEV).then(() => false, () => true), 5);
   await refused("a removed service's token read secrets", service.api.secrets.reveal(DEV));
-  await admin.api.members.add(leaver.member);
-  await admin.api.access.set(leaver.member, { [DEV]: 'developer' });
-  await admin.api.members.add(service.member);
-  await admin.api.access.set(service.member, { [DEV]: 'viewer' });
+  await admit(admin, leaver.member, { [DEV]: 'developer' });
+  await admit(admin, service.member, { [DEV]: 'viewer' });
   expect((await leaver.browser.fetch('/api/me')).status === 401, 're-admission revived the browser session');
   await refused('re-admission revived the CLI session', leaver.cli.secrets.reveal(DEV));
   await refused('re-admission revived the service token', service.api.secrets.reveal(DEV));

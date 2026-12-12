@@ -1,5 +1,9 @@
 import { createClient, type CoffreClient } from '@coffre/client';
 
+export function jsonRequest(method: string, body?: unknown, headers: Record<string, string> = {}): RequestInit {
+  return { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) };
+}
+
 export class Browser {
   readonly origin: string;
   readonly #jar = new Map<string, string>();
@@ -36,11 +40,7 @@ export class Browser {
   }
 
   send(method: string, path: string, body?: unknown): Promise<Response> {
-    return this.fetch(path, {
-      method,
-      headers: { origin: this.origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    return this.fetch(path, jsonRequest(method, body, { origin: this.origin, 'sec-fetch-site': 'same-origin' }));
   }
 
   client(): CoffreClient {

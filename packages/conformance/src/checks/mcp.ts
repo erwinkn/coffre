@@ -7,7 +7,7 @@ import type { Deployment } from '../harness.ts';
 import { expect, until, PUBLISHED_SECONDS } from '../report.ts';
 import { logBodies } from './storage.ts';
 
-import { bearer } from '../browser.ts';
+import { bearer, jsonRequest } from '../browser.ts';
 import { canary, deviceLogin, DEV, personaOn, PROD, PROJECT, valuesIn, type Canaries, type People, type Person } from './people.ts';
 
 const NAME = 'Conformance MCP client';
@@ -30,11 +30,8 @@ async function json(response: Response): Promise<JsonObject> {
 }
 
 function mcp(deployment: Deployment, headers: Record<string, string>, method = 'server/discover', params: JsonObject = {}): Promise<Response> {
-  return fetch(`${deployment.origin}/mcp`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
+  const request = jsonRequest('POST', { jsonrpc: '2.0', id: 1, method, params }, { accept: 'application/json, text/event-stream', ...headers });
+  return fetch(`${deployment.origin}/mcp`, request);
 }
 
 function token(deployment: Deployment, fields: Record<string, string>): Promise<Response> {
@@ -102,6 +99,12 @@ export async function discovers(deployment: Deployment, access: string): Promise
   return true;
 }
 
+async function crossSiteApproval(person: Person, path: string, body: JsonObject): Promise<void> {
+  const foreign = { origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site' };
+  const response = await person.browser.fetch(path, jsonRequest('POST', body, foreign));
+  expect(response.status === 403, `another site's approval answered ${response.status}, not 403`);
+}
+
 export async function mcpConnect(deployment: Deployment, people: People): Promise<string> {
   const { origin } = deployment;
 
@@ -124,11 +127,9 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   }
   expect(server.client_id_metadata_document_supported === true, 'the authorization server metadata does not offer metadata documents', server);
 
-  const registered = await fetch(`${origin}/api/oauth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: NAME, redirect_uris: [REDIRECT, 'conformance-app://callback'], token_endpoint_auth_method: 'none' }),
-  });
+  const registered = await fetch(`${origin}/api/oauth/register`, jsonRequest('POST', {
+    client_name: NAME, redirect_uris: [REDIRECT, 'conformance-app://callback'], token_endpoint_auth_method: 'none',
+  }));
   const client = await json(registered);
   expect(registered.status === 201 && typeof client.client_id === 'string', `registering answered ${registered.status}`, client);
   expect(JSON.stringify(client.redirect_uris) === JSON.stringify([REDIRECT]), 'the registration kept a redirect it should have left out', client);
@@ -136,12 +137,7 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
 
   const page = await people.reader.browser.fetch(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT })}`);
   expect(page.status === 200, `the consent page answered ${page.status}`);
-  const forged = await people.reader.browser.fetch('/api/oauth/authorizations', {
-    method: 'POST',
-    headers: { origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' },
-    body: JSON.stringify({ request: { client_id: clientId, redirect_uri: REDIRECT }, approve: true }),
-  });
-  expect(forged.status === 403, `another site's approval answered ${forged.status}, not 403`);
+  await crossSiteApproval(people.reader, '/api/oauth/authorizations', { request: { client_id: clientId, redirect_uri: REDIRECT }, approve: true });
 
   const first = await redeem(deployment, clientId, await connect(deployment, people.reader, clientId));
   expect(first.access_token.startsWith('coffre_mcp_') && first.refresh_token.startsWith('coffre_mcr_') && first.scope === 'read',
@@ -152,11 +148,7 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   expect(atApi.status === 401, `an MCP token at /api answered ${atApi.status}, not 401`);
   const cli = await mcp(deployment, { authorization: `Bearer ${people.leaver.cliToken}` });
   expect(cli.status === 401, `a CLI session at /mcp answered ${cli.status}, not 401`);
-  const browser = await people.reader.browser.fetch('/mcp', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover' }),
-  });
+  const browser = await people.reader.browser.fetch('/mcp', jsonRequest('POST', { jsonrpc: '2.0', id: 1, method: 'server/discover' }, { origin }));
   expect(browser.status === 401, `a browser's cookie at /mcp answered ${browser.status}, not 401`);
   const foreign = await mcp(deployment, { authorization: `Bearer ${first.access_token}`, origin: 'https://attacker.example' });
   expect(foreign.status === 403, `/mcp answered ${foreign.status} to another site's page, not 403`);
@@ -224,11 +216,7 @@ async function modern(deployment: Deployment, access: string, method: string, pa
 }
 
 async function register(deployment: Deployment): Promise<string> {
-  const registered = await json(await fetch(`${deployment.origin}/api/oauth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: NAME, redirect_uris: [REDIRECT] }),
-  }));
+  const registered = await json(await fetch(`${deployment.origin}/api/oauth/register`, jsonRequest('POST', { client_name: NAME, redirect_uris: [REDIRECT] })));
   return registered.client_id as string;
 }
 
@@ -240,7 +228,7 @@ export async function connectedApp(deployment: Deployment, person: Person): Prom
 export async function mcpRead(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const clientId = await register(deployment);
   const { access_token: access } = await redeem(deployment, clientId, await connect(deployment, people.reader, clientId));
-  const answers: string[] = [];
+  const { answers, call, checkAnswers } = tools(deployment, canaries);
 
   const discovered = await modern(deployment, access, 'server/discover');
   answers.push(JSON.stringify(discovered.body));
@@ -251,13 +239,12 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   expect(names.includes('list_secrets') && !names.includes('run_with_secrets') && !names.includes('create_project') && !names.includes('read_audit_log') && result?.cacheScope === 'private' && typeof result.ttlMs === 'number' && result.ttlMs <= 600_000,
     "tools/list does not list the reader's tools alone, cached for them only and briefly", listed.body);
   const callTool = async (tool: string, args: JsonObject) => {
-    const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args }, tool);
-    answers.push(JSON.stringify(body));
-    expect(response.status === 200, `tools/call ${tool} answered ${response.status}`, body);
-    return body.result as { structuredContent?: JsonObject; content?: { text?: string }[]; isError?: boolean };
+    const { status, body, result } = await call(access, tool, args);
+    expect(status === 200, `tools/call ${tool} answered ${status}`, body);
+    return result!;
   };
   const dev = await callTool('list_secrets', { environment: DEV });
-  const keys = ((dev.structuredContent?.keys ?? []) as { key: string }[]).map((key) => key.key);
+  const keys = (dev.structuredContent?.keys ?? []).map((key) => key.key);
   expect(['API_KEY', 'DATABASE_URL'].every((key) => keys.includes(key)), `list_secrets on ${DEV} does not list its keys`, keys);
   const prod = await callTool('list_secrets', { environment: PROD });
   expect(prod.isError === true, `the reader listed ${PROD}'s keys through MCP, which they cannot`, prod);
@@ -282,8 +269,7 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   answers.push(JSON.stringify(legacyBody));
   expect(legacy.status === 200 && (legacyBody.result as { isError?: boolean } | undefined)?.isError !== true, `a 2025-11-25 tools/call answered ${legacy.status}`, legacyBody);
 
-  const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
-  expect(leaked.length === 0, 'a Read tool answered with a secret value', leaked);
+  checkAnswers('a Read tool answered with a secret value');
 
   let entries: AuditEntryView[] = [];
   const connections = new Set<unknown>();
@@ -304,12 +290,26 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
 
 type ToolAnswer = {
   resultType?: string;
-  structuredContent?: { status?: string; approval?: { id: string; url: string } };
+  structuredContent?: { keys?: { key: string }[]; values?: Record<string, string>; status?: string; approval?: { id: string; url: string } };
   content?: { text?: string }[];
   isError?: boolean;
   inputRequests?: { approve?: { method: string; params: { mode: string; url: string; message: string } } };
   requestState?: string;
 };
+
+function tools(deployment: Deployment, canaries: Canaries) {
+  const answers: string[] = [];
+  const call = async (access: string, tool: string, args: JsonObject, more: JsonObject = {}, capabilities: JsonObject = {}) => {
+    const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args, ...more }, tool, capabilities);
+    answers.push(JSON.stringify(body));
+    return { body, status: response.status, challenge: response.headers.get('www-authenticate') ?? '', result: body.result as ToolAnswer | undefined, error: body.error as { code?: number } | undefined };
+  };
+  function checkAnswers(message: string): void {
+    const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
+    expect(leaked.length === 0, message, leaked);
+  }
+  return { answers, call, checkAnswers };
+}
 
 export async function mcpChanges(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const { admin } = people;
@@ -321,12 +321,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   await admin.api.secrets.set(place, values);
   const changer = await personaOn(deployment, admin, 'changer', { [`${PROJECT}-mcp`]: 'maintainer' });
   const clientId = await register(deployment);
-  const answers: string[] = [];
-  const call = async (access: string, tool: string, args: JsonObject, more: JsonObject = {}, capabilities: JsonObject = {}) => {
-    const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args, ...more }, tool, capabilities);
-    answers.push(JSON.stringify(body));
-    return { status: response.status, challenge: response.headers.get('www-authenticate') ?? '', result: body.result as ToolAnswer | undefined, error: body.error as { code?: number } | undefined };
-  };
+  const { call, checkAnswers } = tools(deployment, canaries);
   const archived = async (key: string) => (await admin.api.secrets.history(`${place}/${key}`)).archived;
 
   const reading = (await redeem(deployment, clientId, await connect(deployment, changer, clientId))).access_token;
@@ -356,12 +351,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(shown.status === 'pending' && shown.summary === `archive ${place}/OLD` && shown.client.name === NAME, 'the approval page does not show the change asked for', shown);
   const forgedDigest = await changer.api.approvals.decide(approval!.id, { approve: true, digest: '0'.repeat(64) }).then(() => null, (error: unknown) => error);
   expect(forgedDigest instanceof CoffreError && forgedDigest.status === 409, 'a decision on a change the page did not show was taken', forgedDigest);
-  const forgedSite = await changer.browser.fetch(`/api/approvals/${approval!.id}`, {
-    method: 'POST',
-    headers: { origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site', 'content-type': 'application/json' },
-    body: JSON.stringify({ approve: true, digest: shown.digest }),
-  });
-  expect(forgedSite.status === 403, `another site's approval answered ${forgedSite.status}, not 403`);
+  await crossSiteApproval(changer, `/api/approvals/${approval!.id}`, { approve: true, digest: shown.digest });
   const cli = bearer(deployment.origin, await deviceLogin(deployment, changer.browser));
   const fromCli = await cli.approvals.get(approval!.id).then(() => null, (error: unknown) => error);
   const decidedFromCli = await cli.approvals.decide(approval!.id, { approve: true, digest: shown.digest }).then(() => null, (error: unknown) => error);
@@ -410,8 +400,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(/^[0-9a-f]{64}$/.test(made) && generated.shown.length === 0 && !JSON.stringify(generated).includes(made), 'generate_secret_value did not make a 64-character hex value, shown to no one');
   await call(write, 'generate_secret_value', { secret: `${place}/GENERATED`, alphabet: 'hex' });
 
-  const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
-  expect(leaked.length === 0, 'a change tool answered with a secret value', leaked);
+  checkAnswers('a change tool answered with a secret value');
   let entries: AuditEntryView[] = [];
   let once = {};
   const changed = () => {
@@ -435,12 +424,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
 export async function mcpValues(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const { reader } = people;
   const clientId = await register(deployment);
-  const answers: string[] = [];
-  const call = async (access: string, tool: string, args: JsonObject) => {
-    const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args }, tool);
-    answers.push(JSON.stringify(body));
-    return { status: response.status, challenge: response.headers.get('www-authenticate') ?? '', result: body.result as ToolAnswer & { structuredContent?: { values?: Record<string, string> } } | undefined };
-  };
+  const { call, checkAnswers } = tools(deployment, canaries);
   const dev = valuesIn(canaries, DEV);
 
   const reading = (await redeem(deployment, clientId, await connect(deployment, reader, clientId))).access_token;
@@ -455,8 +439,7 @@ export async function mcpValues(deployment: Deployment, people: People, canaries
   expect(shown.shown.some((line) => line.value === dev.API_KEY), 'Reveal did not show the person the value');
   const told = await call(reading, 'show_secret_value', { secret: `${DEV}/API_KEY`, approval: id });
   expect(told.result?.structuredContent?.status === 'approved', 'show_secret_value does not report the value as shown', told.result);
-  const readLeaks = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
-  expect(readLeaks.length === 0, 'a Read answer held a value', readLeaks);
+  checkAnswers('a Read answer held a value');
 
   const revealing = (await redeem(deployment, clientId, await connect(deployment, reader, clientId, 'read reveal'))).access_token;
   const read = await call(revealing, 'reveal_secret_values', { path: DEV });
