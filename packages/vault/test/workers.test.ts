@@ -270,10 +270,12 @@ test('a vault Worker that binds no signer answers no call, and says why', { time
 
 test('a fresh isolate answers a burst of first calls, each on one connection: on Cloudflare, a call that opened several at once was cancelled as hung', { timeout: 120_000 }, async () => {
   await instance();
+  await write(world, ...rows('roles', ...Array.from({ length: 300 }, (_, i) => role(false, `unrelated-${i}`, ['secret.write']))));
   const database = await slowPostgres(20);
   const vault = await freshVault(database.url);
   try {
-    const answers = await Promise.all(KEYS.map((key) => vault.reveal('ada-cli', 'market/prod', [key])));
+    // Both grantees get the same values through different roles, even in a large catalogue.
+    const answers = await Promise.all(KEYS.map((key, i) => vault.reveal(i % 2 ? 'ada-cli' : 'bo-cli', 'market/prod', [key])));
     assert.deepEqual(answers.map((answer) => [answer.status, answer.body.error]), KEYS.map(() => [200, undefined]), 'every call answered, none cancelled as hung');
     assert.deepEqual(answers.flatMap(given), KEYS.map((key) => ({ key, value: `value of ${key}` })));
     // One a call, its read and its write on it, and the signer's own: its runs a second apart share one.

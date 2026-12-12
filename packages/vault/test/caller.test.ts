@@ -6,12 +6,13 @@ import { after, beforeEach, test } from 'node:test';
 
 import { allows, runsInstance } from '@coffre/core/access';
 import { rowsOf } from '@coffre/db/dialect';
+import { credentials } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import type { Called } from '@coffre/core/vault';
 
 import { caller } from '../src/caller.ts';
-import { keyOf, macOf, type Key } from '../src/rows.ts';
+import { keyOf, macOf, seal, sealedBy, type Key } from '../src/rows.ts';
 import { headText } from '../src/signer.ts';
 import { memoryOf } from '../src/use.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
@@ -84,6 +85,15 @@ const refused = async (label: string, more: Parameters<typeof shown>[1] = {}) =>
   return 'refused' in answer ? answer.refused : 'answered';
 };
 const at = (environment: { id: string; projectId: string; slug: string }) => ({ projectId: environment.projectId, environmentId: environment.id, environmentSlug: environment.slug });
+
+test('a credential sealed by 0.16.19 keeps its exact MAC after use', () => {
+  const key = keyOf(Buffer.alloc(32));
+  const row = credential('legacy', ada, { id: '00000000-0000-4000-8000-000000000001', createdAt: new Date(123456789) });
+  // The token hash as hex, milliseconds, no null fields. The two last-use columns never enter the MAC.
+  const mac = Buffer.from('4c0ae15892ffb5dfed14e86337f49169fd38e74542df53790cae5e028c3052ca50878e00', 'hex');
+  assert.deepEqual(seal(key, credentials, row), mac);
+  assert.equal(sealedBy([key], credentials, { ...row, mac, lastUsedAt: far, lastUsedIp: '192.0.2.1' }), key);
+});
 
 test('who a request is, in one statement: its principal, its credential, and what it holds wherever it holds it', async () => {
   const answer = await who('ada');

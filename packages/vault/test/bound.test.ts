@@ -8,7 +8,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
 import { entryOf, type Entry } from '../src/entry.ts';
-import { memoryOf, use, type Ask } from '../src/use.ts';
+import { memoryOf, read, use, type Ask } from '../src/use.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
 import { amend, ask, binding, environment, grant, instance, principal, project, role, rows, secret, value, write } from './world.ts';
 
@@ -84,6 +84,22 @@ test("a binding call uses a key where a cloudflare binding of its service reache
   assert.equal((entry!.detail as { purpose: string }).purpose, 'use');
   // Its bindings' scopes, all of them: staging too, through the other binding.
   assert.deepEqual(await got(bound(EDGE, 'market/staging', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://staging' });
+});
+
+test("a service binding uses its service's current grants, even when its scope names a different role", async () => {
+  vault.memory = memoryOf(2);
+  const request = bound(EDGE, 'market/prod', ['DATABASE_URL']);
+  const before = await got(request);
+  assert.deepEqual(before, { DATABASE_URL: 'postgres://prod' });
+  await write(vault, ...rows('roles', role(false, 'edge-reader', ['secret.use'], [])));
+  await amend(vault, 'environments', sql`id = ${w.prod.id}`, { protected: true });
+  await amend(vault, 'grants', sql`principal = ${EDGE}`, { role: 'edge-reader', expiresAt: new Date(vault.now() + 1000) });
+  // The old scopes still name viewer. Only ghost has a grant of it.
+  const { seen } = await read(vault, request);
+  assert.deepEqual(seen.role.map((row) => row.id).sort(), ['edge-reader', 'member']);
+  assert.deepEqual(await got({ ...request, fresh: true }), before);
+  vault.tick(1000);
+  assert.equal(await got(request), 'no_access');
 });
 
 test("nowhere a cloudflare binding does not reach, whatever the service's grants or its other bindings", async () => {

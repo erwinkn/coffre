@@ -79,7 +79,7 @@ type Column = {
 };
 
 /** What the vault needs to know of a table, worked out once. */
-export type Shape = { name: string; columns: readonly Column[]; key: readonly Column[] };
+export type Shape = { name: string; columns: readonly Column[]; key: readonly Column[]; sealed: readonly Column[] };
 
 const shapes = new WeakMap<PgTable, Shape>();
 
@@ -101,7 +101,9 @@ export function shapeOf(table: PgTable): Shape {
         sealed: !generated && column.name !== 'mac' && !LAST_SEEN.has(column.name),
       };
     });
-    shape = { name: config.name, columns, key: columns.filter((column) => column.primary) };
+    // The MAC orders fields by database name. Reads and writes keep the table's column order.
+    const sealed = columns.filter((column) => column.sealed).sort((a, b) => a.name < b.name ? -1 : 1);
+    shape = { name: config.name, columns, key: columns.filter((column) => column.primary), sealed };
     if (shape.key.length === 0) throw new Error(`${shape.name} has no primary key`);
     shapes.set(table, shape);
   }
@@ -183,12 +185,11 @@ export function checked(keys: readonly Key[], secret: (key: Key) => Buffer, data
 function sealedText(table: PgTable, row: object): string {
   const shape = shapeOf(table);
   const fields: [string, unknown][] = [];
-  for (const column of shape.columns) {
+  for (const column of shape.sealed) {
     const value: unknown = (row as Record<string, unknown>)[column.key] ?? null;
-    if (!column.sealed || value === null) continue;
+    if (value === null) continue;
     fields.push([column.name, column.kind === 'time' ? (value as Date).getTime() : column.kind === 'bytes' ? (value as Buffer).toString('hex') : value]);
   }
-  fields.sort(([a], [b]) => (a < b ? -1 : 1));
   return JSON.stringify([shape.name, ...fields]);
 }
 
