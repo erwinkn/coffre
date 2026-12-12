@@ -174,7 +174,7 @@ after(async () => {
 const api = (label: string, method: string, path: string, body?: unknown) =>
   app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 /** A computation through the proxy, as `credential(name)` asks it: the handle as a bearer token, the ask as JSON. */
-const computed = (body: unknown) => app.request('/use/market/dev', { method: 'POST', headers: { authorization: `Bearer ${handleToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const computed = (body: unknown, path = '/use/market/dev') => app.request(path, { method: 'POST', headers: { authorization: `Bearer ${handleToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const reveal = (label: string, path: string, keys?: string[]) => api(label, 'POST', '/reveals', keys === undefined ? { path } : { path, keys });
 /** Cy's browser, on one of coffre's own pages. */
 const asCy = { cookie: `${SESSION}=cy-web`, 'sec-fetch-site': 'same-origin' };
@@ -550,6 +550,7 @@ const requests: Record<string, Entry> = {
     fixed: true,
   },
   'POST /use/:project/:environment, a signature checked': { request: () => computed({ verify: { credential: 'hook', message: 'aGVsbG8', signature: '00' } }), calls: ['use'], statements: 0, fixed: true },
+  'POST /compute, handle with one place': { request: () => computed({ encrypt: { credential: 'box', plaintext: 'aGVsbG8' } }, '/compute'), calls: ['use'], statements: 1, fixed: true },
   'POST /use/:project/:environment, encrypted': { request: () => computed({ encrypt: { credential: 'box', plaintext: 'aGVsbG8' } }), calls: ['use'], statements: 0, fixed: true },
   'POST /use/:project/:environment, decrypted': { request: () => computed({ decrypt: { credential: 'box', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'aGVsbG8', tag: 'AAAAAAAAAAAAAAAAAAAAAA' } }), calls: ['use'], statements: 0, fixed: true },
   'POST /use/:project/:environment, rewrapped': { request: () => computed({ rewrap: { credential: 'box', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'aGVsbG8', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 1 } }), calls: ['use'], statements: 0, fixed: true },

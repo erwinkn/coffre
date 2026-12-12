@@ -55,7 +55,7 @@ export async function routedCredential(db: Queryable, tokenHash: Buffer): Promis
       ) END AS places
     FROM credentials c
     WHERE c.token_hash = ${tokenHash} AND c.kind IN ('handle', 'workload')
-  `);
+  `, { prepare: true });
   return row === undefined ? null : { ...row, expiresAt: new Date(row.expiresAt) };
 }
 

@@ -151,7 +151,16 @@ function isCoordinate(value: unknown): value is string {
  * given a string. Nothing here reads a store, so the gate (step 7) still
  * decides whether this `jti` was seen.
  */
-export async function verifyProof(proof: string | ParsedProof, expect: ProofExpectation): Promise<VerifiedProof | ProofRefusal> {
+export function verifyProof(proof: string | ParsedProof, expect: ProofExpectation): Promise<VerifiedProof | ProofRefusal> {
+  return checkProof(proof, expect);
+}
+
+/** @internal The server already hashed the presented token to find this session. Use those same bytes for ath. */
+export function verifySessionProof(proof: ParsedProof, expect: Omit<ProofExpectation, 'token'> & { jkt: string; tokenHash: Buffer }): Promise<VerifiedProof | ProofRefusal> {
+  return checkProof(proof, expect, expect.tokenHash);
+}
+
+async function checkProof(proof: string | ParsedProof, expect: ProofExpectation, tokenHash?: Buffer): Promise<VerifiedProof | ProofRefusal> {
   const parsed = typeof proof === 'string' ? parseProof(proof) : proof;
   if (!parsed.ok) return parsed;
   const { jwk, claims, hdr } = parsed;
@@ -174,10 +183,14 @@ export async function verifyProof(proof: string | ParsedProof, expect: ProofExpe
     return refuse('htu', 'the request\'s URL cannot be signed');
   }
   if (claims.htu !== htu) return refuse('htu', 'the proof signs another URL');
-  if ((expect.token === undefined) !== (claims.ath === undefined)) {
-    return refuse('ath', expect.token === undefined ? 'this proof signs no token' : 'the proof signs no token: ath');
+  const signsToken = tokenHash !== undefined || expect.token !== undefined;
+  if (signsToken !== (claims.ath !== undefined)) {
+    return refuse('ath', !signsToken ? 'this proof signs no token' : 'the proof signs no token: ath');
   }
-  if (expect.token !== undefined && claims.ath !== (await tokenDigest(expect.token))) return refuse('ath', 'the proof signs another token');
+  if (signsToken) {
+    const ath = tokenHash === undefined ? await tokenDigest(expect.token!) : tokenHash.toString('base64url');
+    if (claims.ath !== ath) return refuse('ath', 'the proof signs another token');
+  }
   if ((expect.content === undefined) !== (hdr === null)) {
     return refuse('req', expect.content === undefined ? 'this proof signs no request content' : 'the proof signs no request content: hdr and req');
   }

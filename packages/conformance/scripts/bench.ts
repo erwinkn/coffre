@@ -10,18 +10,26 @@
 //   pnpm build, then
 //   pnpm bench:workers [--entries 10000] [--members 200] [--marks 2000]
 //   pnpm bench:node [--entries 10000]
+//   pnpm bench:workers --hot [--warm 12] [--only 'AES']
+//   pnpm bench:node --hot  (the local server fixture, even while Node does not ship)
+import { execFileSync, fork } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { generateProofKey, thumbprint } from '@coffre/client/dpop';
 import type { CoffreClient } from '@coffre/client';
 
+import { hotPaths, type Fixture } from './hot.ts';
 import { bearer, Browser } from '../src/browser.ts';
 import { deviceLogin, personaOn, signIn, signInAdmin } from '../src/checks/people.ts';
 import { boot, type Deployment, type Kind } from '../src/harness.ts';
 
 const USAGE = `usage: bench.ts workers|node <dir> [--entries <n>] [--members <n>] [--keys <n>] [--marks <n>] [--warm <n>] [--cold <n>] [--port <n>]
+  --hot [--warm <n>] [--only <substring>]  local compute and proxy fixtures, warm requests only
   --postgres <url> --runtime <url> --vault-runtime <url>   as coffre-conformance takes them`;
 
 const { values, positionals } = parseArgs({
@@ -35,6 +43,7 @@ const { values, positionals } = parseArgs({
     warm: { type: 'string', default: '8' },
     cold: { type: 'string', default: '3' },
     only: { type: 'string' },
+    hot: { type: 'boolean' },
     port: { type: 'string', default: '3182' },
     postgres: { type: 'string' },
     runtime: { type: 'string' },
@@ -60,7 +69,7 @@ for (const name of ['entries', 'members', 'keys', 'marks', 'warm', 'cold', 'port
 // The environment's reveals read every key, each sample as the same reader and the same service account, and the
 // examples' vault keeps its default bulk limit: 1000 keys per principal in 15 minutes, which a restart does not reset.
 const released = count('keys') * (count('cold') + 1 + count('warm'));
-if (released > 1000) {
+if (!values.hot && released > 1000) {
   console.error(`--keys ${count('keys')} over ${count('cold')} cold and ${count('warm') + 1} warm samples reads ${released} keys as one reader, past the vault's bulk limit of 1000 in 15 minutes: lower one of them`);
   process.exit(2);
 }
@@ -161,8 +170,8 @@ type Who = { browser: Browser; api: CoffreClient };
 type Path = { name: string; request: () => Promise<unknown>; workersOnly?: boolean };
 
 async function ok(response: Response): Promise<void> {
-  const body = await response.text();
-  if (!response.ok && response.status !== 307) throw new Error(`${response.url} answered ${response.status}: ${body.slice(0, 300)}`);
+  await response.text();
+  if (!response.ok && response.status !== 307) throw new Error(`request answered ${response.status}`);
 }
 
 function paths(deployment: Deployment, people: { admin: Who; reader: Who; service: string; cli: string }): Path[] {
@@ -246,6 +255,64 @@ async function populate(deployment: Deployment) {
   // The scheduled handler, as the Cron trigger would have run it by now.
   await deployment.scheduled();
   return { admin, reader, service: token, cli, entries: written };
+}
+
+// --hot uses the server's test fixtures so a binding is real RPC and the upstream is local.
+// Fork into a separate process group to exclude the driver and its proof signing from CPU.
+async function hot() {
+  if (count('warm') === 0) throw new Error('--hot needs at least one warm sample');
+  const database = `coffre_bench_${randomBytes(8).toString('hex')}`;
+  const env = { ...process.env, COFFRE_TEST_DATABASE: database };
+  const key = await generateProofKey();
+  try {
+    execFileSync('./scripts/setup-test-database.sh', { env, stdio: 'ignore' });
+    const script = new URL('../../server/test/workload-bench.ts', import.meta.url);
+    const child = fork(script, [kind, values.port!, await thumbprint(key.jwk)], {
+      env, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    const exited = once(child, 'exit');
+    try {
+      const [fixture] = await Promise.race([once(child, 'message'), exited.then(() => { throw new Error('workload fixture failed to start'); })]);
+      const paths = await hotPaths(fixture as Fixture, key, kind);
+      const selected = paths.filter(path => path.name.includes(values.only ?? ''));
+      if (!selected.length) throw new Error('no matching hot paths');
+      const of = processes({ server: child.pid! });
+      if (of.get('server')!.length !== 1) throw new Error('expected one serving process');
+      const read = () => cpu(of).server!;
+      const percentile = (samples: number[], p: number) => samples.sort((a, b) => a - b)[Math.ceil(samples.length * p) - 1]!.toFixed(2);
+      console.log(`${kind} fixture, ${count('warm')} requests after three warmups. Milliseconds to JSON consumption, CPU across the serving process.\n`);
+      console.log('| path | wall p50 | wall p95 | CPU p50 |\n|---|---:|---:|---:|');
+      for (const path of selected) {
+        const wall: number[] = [];
+        const cost: number[] = [];
+        for (let i = -3; i < count('warm'); i++) {
+          const run = await path.prepare();
+          const before = read();
+          const start = performance.now();
+          const result = await run();
+          const elapsed = performance.now() - start;
+          const spent = read() - before;
+          if (!path.valid(result)) throw new Error(`${path.name} returned an invalid answer`);
+          if (i >= 0) {
+            if (spent < 0) throw new Error('serving CPU counter went backwards');
+            wall.push(elapsed);
+            cost.push(spent);
+          }
+        }
+        console.log(`| ${path.name} | ${percentile(wall, 0.5)} | ${percentile(wall, 0.95)} | ${percentile(cost, 0.5)} |`);
+      }
+    } finally {
+      if (child.connected) child.disconnect();
+      await exited;
+    }
+  } finally {
+    execFileSync(process.execPath, ['--conditions=coffre:source', 'scripts/test-databases.mjs', 'cleanup', database], { env });
+  }
+}
+
+if (values.hot) {
+  await hot();
+  process.exit(0);
 }
 
 const deployment = await boot(kind, resolve(dir), {
