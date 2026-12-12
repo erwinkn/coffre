@@ -54,6 +54,7 @@ export type {
   SecretVersion,
   SessionRow,
   SetResult,
+  SettingsView,
   TokenPlan,
   TokenRow,
   WorkloadIds,

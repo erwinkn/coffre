@@ -14,43 +14,7 @@ export type Api = {
       limit?: unknown;
     };
     output: {
-      entries: {
-        seq: number;
-        author: "app" | "vault";
-        occurredAt: string;
-        actorType: "service" | "system" | "user";
-        actorId: string;
-        action: string;
-        decision: "allow" | "deny";
-        reason: string | null;
-        detail: boolean;
-        subject: string | null;
-        project: string | null;
-        environment: string | null;
-        key: string | null;
-        version: number | null;
-        secrets: null | {
-          key: string | null;
-          version: number | null;
-        }[];
-        operationId: string | null;
-        relatedSeq: number | null;
-        requestId: string | null;
-        run: null | {
-          exchangeSeq: number;
-          claims: {
-            [key: string]: string | number;
-          };
-        };
-        token: null | {
-          id: string;
-          label: string;
-        };
-        metadata: {
-          [key: string]: unknown;
-        };
-        proof: "failed" | "proven" | "unproven";
-      }[];
+      entries: AuditEntryView[];
       more: boolean;
       next: number | null;
       hidden?: {
@@ -76,15 +40,11 @@ export type Api = {
     };
     output: {
       operationId: string | null;
-      values: {
-        [key: string]: string;
-      };
+      values: WireValues;
       versions: {
         [key: string]: number;
       };
-      secrets: {
-        [key: string]: string;
-      };
+      secrets: WireValues;
       sensitive: string[];
       useOnly: string[];
       version: string | null;
@@ -94,13 +54,7 @@ export type Api = {
     input: {
       [key: string]: string | null | {
         value: string;
-        generated: {
-          recipe: string;
-          pair?: {
-            private: string;
-            public: string;
-          };
-        };
+        generated: Generation;
         replaces?: string | null;
         sensitivity?: "secret" | "sensitive";
       } | {
@@ -113,24 +67,7 @@ export type Api = {
         sensitivity: "plain" | "secret" | "sensitive";
       };
     };
-    output: {
-      dryRun: true;
-      keys: {
-        [key: string]: "added" | "archived" | "changed" | "unchanged";
-      };
-    } | {
-      operationId: string | null;
-      keys: {
-        [key: string]: {
-          version: number;
-          sensitivity: "plain" | "secret" | "sensitive";
-        } | {
-          archived: true;
-        } | {
-          reference: string;
-        };
-      };
-    };
+    output: DryRunResult | SetResult;
   };
   "PATCH /secrets/:project/:environment/:key": {
     input: {
@@ -139,13 +76,7 @@ export type Api = {
       folder?: string | null;
       inherit?: boolean;
     };
-    output: {
-      inherit?: boolean;
-      folder?: string | null;
-      archived?: boolean;
-      operationId: string | null;
-      key: string;
-    };
+    output: InheritResult;
   };
   "POST /secrets/:project/:environment/:key/restore": {
     input: {
@@ -159,9 +90,7 @@ export type Api = {
     };
   };
   "PATCH /folders/:project/:environment/:folder": {
-    input: {
-      name: string;
-    };
+    input: WireName;
     output: {
       operationId: string | null;
       folder: string;
@@ -202,46 +131,7 @@ export type Api = {
     input: undefined;
     output: {
       permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      keys: {
-        key: string;
-        reference: null | {
-          id: string;
-          holder: string;
-          source: string;
-          state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
-          version: number | null;
-          createdBy: string | null;
-          createdAt: string | null;
-          endedBy: null;
-          endedAt: null;
-          sourceId: string;
-          canOpenSource: boolean;
-        };
-        folder: string | null;
-        archived: boolean;
-        version: number | null;
-        versionId: string | null;
-        secret: string | null;
-        updatedAt: string | null;
-        updatedBy: string | null;
-        generated: null | {
-          recipe: string;
-          pair?: {
-            private: string;
-            public: string;
-          };
-        };
-        value: string | null;
-        sensitivity: "plain" | "secret" | "sensitive" | null;
-        readable: boolean;
-        parent: null | {
-          from: string;
-          state: "inherited" | "overridden" | "removed";
-          changed: boolean;
-          reset: boolean;
-          held: boolean;
-        };
-      }[];
+      keys: SecretKey[];
       parents: string[];
       personal: null | {
         of: string;
@@ -260,16 +150,7 @@ export type Api = {
     output: {
       key: string;
       archived: boolean;
-      versions: {
-        version: number;
-        createdAt: string;
-        createdBy: string;
-        current: boolean;
-        kek: string;
-        recipe: string | null;
-        plain: boolean;
-        sensitivity: "plain" | "secret" | "sensitive";
-      }[];
+      versions: SecretVersion[];
       more: boolean;
     };
   };
@@ -278,37 +159,14 @@ export type Api = {
       path: string;
     };
     output: {
-      references: {
-        readers: null | string[];
-        canBreak: boolean;
-        holderArchived: boolean;
-        id: string;
-        holder: string;
-        source: string;
-        state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
-        version: number | null;
-        createdBy: string | null;
-        createdAt: string | null;
-        endedBy: null;
-        endedAt: null;
-      }[];
+      references: ListedReference[];
     };
   };
   "GET /projects/:project/:environment/missing": {
     input: undefined;
     output: {
-      missing: {
-        key: string;
-        in: string[];
-        folder: string | null;
-      }[];
-      dismissed: {
-        dismissedBy: string;
-        dismissedAt: string;
-        key: string;
-        in: string[];
-        folder: string | null;
-      }[];
+      missing: MissingKey[];
+      dismissed: DismissedKey[];
     };
   };
   "GET /projects/:project/:environment/version": {
@@ -320,149 +178,33 @@ export type Api = {
   "GET /members/:member/bindings": {
     input: undefined;
     output: {
-      bindings: {
-        id: string;
-        profile: "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
-        issuer: string;
-        jwksUri: string;
-        keys: null | {
-          kid: string | null;
-          alg: "ES256" | "RS256";
-          thumbprint: string;
-        }[];
-        claims: {
-          [key: string]: string | string[] | {
-            prefix: string;
-          };
-        };
-        scope: null | {
-          [key: string]: string;
-        };
-        policy: null | {
-          sources?: string[];
-          audience?: string;
-          keyAudience?: true;
-          sessionHours?: number;
-          replicas?: number;
-          sessionDays?: number;
-          overlapMinutes?: number;
-          mintedBy?: string;
-          approve?: true;
-          onContention?: "alert";
-          unsignedUploads?: true;
-          repeats?: true;
-          tokenMinutes?: number;
-          reads?: {
-            [key: string]: "*" | string[];
-          };
-        };
-        label: string | null;
-        createdAt: string;
-        createdBy: string;
-        lastUsedAt: string | null;
-      }[];
+      bindings: BindingView[];
       useOnly: boolean;
     };
   };
   "POST /members/:member/bindings": {
     input: {
       profile: string;
-      claims: {
-        [key: string]: unknown;
-      };
+      claims: WireUnknownMap;
       issuer?: string | null;
-      scope?: {
-        [key: string]: string;
-      };
+      scope?: WireValues;
       label?: string | null;
       replaces?: string[];
-      jwks?: {
-        [key: string]: unknown;
-        keys: {
-          [key: string]: unknown;
-        }[];
-      };
-      policy?: {
-        [key: string]: unknown;
-      };
+      jwks?: WireJwks;
+      policy?: WireUnknownMap;
     };
     output: {
-      binding: {
-        id: string;
-        scope: {
-          [key: string]: string;
-        };
-      };
+      binding: BindingMade;
       replaced: string[];
-    } | {
-      profile: "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
-      issuer: string;
-      jwksUri: string;
-      keys: null | {
-        kid: string | null;
-        alg: "ES256" | "RS256";
-        thumbprint: string;
-      }[];
-      claims: {
-        [key: string]: string | string[] | {
-          prefix: string;
-        };
-      };
-      scope: {
-        [key: string]: string;
-      };
-      policy: null | {
-        sources?: string[];
-        audience?: string;
-        keyAudience?: true;
-        sessionHours?: number;
-        replicas?: number;
-        sessionDays?: number;
-        overlapMinutes?: number;
-        mintedBy?: string;
-        approve?: true;
-        onContention?: "alert";
-        unsignedUploads?: true;
-        repeats?: true;
-        tokenMinutes?: number;
-        reads?: {
-          [key: string]: "*" | string[];
-        };
-      };
-      withheld: string[];
-      replaces: {
-        id: string;
-        why: "asked" | "keys_moved";
-      }[];
-    };
+    } | BindingPlan;
   };
   "POST /members/:member/bindings/keys": {
     input: {
       issuer: string;
-      jwks: {
-        [key: string]: unknown;
-        keys: {
-          [key: string]: unknown;
-        }[];
-      };
+      jwks: WireJwks;
     };
-    output: {
-      issuer: string;
-      jwksUri: string;
-      keys: {
-        kid: string | null;
-        alg: "ES256" | "RS256";
-        thumbprint: string;
-      }[];
-      replaces: string[];
-      withheld: string[];
-    } | {
-      bindings: {
-        id: string;
-        scope: {
-          [key: string]: string;
-        };
-      }[];
+    output: KeysPlan | {
+      bindings: BindingMade[];
       replaced: string[];
     };
   };
@@ -475,22 +217,7 @@ export type Api = {
   "GET /members/:member/tokens": {
     input: undefined;
     output: {
-      tokens: {
-        id: string;
-        label: string | null;
-        hint: string;
-        createdAt: string;
-        createdBy: string;
-        expiresAt: string;
-        lastUsedAt: string | null;
-        lastUsedIp: string | null;
-        scope: null | {
-          [key: string]: string;
-        };
-        session?: {
-          bindingId: string | null;
-        };
-      }[];
+      tokens: TokenRow[];
     };
   };
   "POST /members/:member/tokens": {
@@ -498,30 +225,13 @@ export type Api = {
       label?: string | null;
       expiresInDays?: number;
       expiresInMinutes?: number;
-      scope?: {
-        [key: string]: string;
-      };
+      scope?: WireValues;
     };
-    output: {
-      id: string;
-      token: string;
-      expiresAt: string;
-      scope: {
-        [key: string]: string;
-      };
-      withheld?: string[];
-    } | {
-      scope: {
-        [key: string]: string;
-      };
-      withheld?: string[];
-    };
+    output: IssuedToken | TokenPlan;
   };
   "DELETE /members/:member/tokens/:id": {
     input: undefined;
-    output: {
-      revoked: true;
-    };
+    output: WireRevoked;
   };
   "POST /handles": {
     input: {
@@ -529,379 +239,57 @@ export type Api = {
       paths: string[];
       expiresInMinutes?: number;
     };
-    output: {
-      id: string;
-      token: string;
-      expiresAt: string;
-      scope: {
-        [key: string]: string;
-      };
-      withheld?: string[];
-    };
+    output: IssuedToken;
   };
   "DELETE /handles/:id": {
     input: undefined;
-    output: {
-      revoked: true;
-    };
+    output: WireRevoked;
   };
   "DELETE /sessions/:id": {
     input: undefined;
-    output: {
-      revoked: true;
-    };
+    output: WireRevoked;
   };
   "GET /members": {
-    input: {
-      path?: string;
-    };
+    input: WirePath;
     output: {
-      members: {
-        passkeyCount?: number;
-        member: string;
-        principalType: "service" | "user";
-        principalId: string;
-        instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-        scope: null | {
-          projects: "all" | {
-            only: string[];
-          } | {
-            except: string[];
-          };
-          environments: "all" | {
-            only: string[];
-          } | {
-            except: string[];
-          };
-        };
-        reachesByRole: boolean;
-        managed: boolean;
-        tampered: boolean;
-        declared: boolean;
-        grants: {
-          id: string;
-          project: string;
-          environment: string | null;
-          role: string;
-          roleName: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          expiresAt: string | null;
-        }[];
-      }[];
-      removed: {
-        principalType: "service" | "user";
-        principalId: string;
-        toRotate: number;
-      }[];
+      members: Member[];
+      removed: RemovedMember[];
     };
   };
   "GET /members/:member": {
     input: undefined;
-    output: {
-      passkeyCount?: number;
-      principalType: "service" | "user";
-      principalId: string;
-      status: "active" | "removed" | "tampered";
-      instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-      scope: {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-      declared: boolean;
-      removedAt: string | null;
-      removedBy: string | null;
-      live: {
-        grants: number;
-        sessions: number;
-        tokens: number;
-        identities: number;
-        apps: number;
-      };
-      exposed: {
-        project: string;
-        environment: string;
-        key: string;
-        version: number;
-        how: "read" | "wrote";
-        at: string;
-      }[];
-      rotated: number;
-      issuedTokens: null | {
-        id: string;
-        service: string;
-        label: string | null;
-        hint: string;
-        expiresAt: string;
-        lastUsedAt: string | null;
-        scope: null | {
-          [key: string]: string;
-        };
-      }[];
-      apps: null | {
-        id: string;
-        name: string;
-        host: string | null;
-        registration: "cimd" | "dcr";
-        scopes: ("manage-access" | "read" | "reveal" | "write")[];
-        createdAt: string;
-        lastUsedAt: string | null;
-        lastUsedIp: string | null;
-        expiresAt: string;
-      }[];
-      personalTokens: null | {
-        id: string;
-        label: string | null;
-        hint: string;
-        createdAt: string;
-        createdBy: string;
-        expiresAt: string;
-        lastUsedAt: string | null;
-        lastUsedIp: string | null;
-        scope: null | {
-          [key: string]: string;
-        };
-        session?: {
-          bindingId: string | null;
-        };
-      }[];
-      references: null | {
-        id: string;
-        version: number | null;
-        source: string;
-        state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
-        holder: string;
-        endedBy: null;
-        endedAt: null;
-        createdBy: string;
-        createdAt: string;
-      }[];
-      totals: {
-        issuedTokens: number | null;
-        personalTokens: number | null;
-        references: number | null;
-      };
-      personal: {
-        project: string;
-        of: string;
-        slug: string;
-      }[];
-    };
+    output: OffboardingReport;
   };
   "GET /members/:member/access": {
-    input: undefined | {
-      path?: string;
-    };
-    output: {
-      member: string;
-      principalType: "service" | "user";
-      principalId: string;
-      status: "active" | "removed" | "tampered";
-      instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-      scope: null | {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-      pathVisible?: boolean;
-      managed: boolean;
-      grants: {
-        id: string;
-        project: string;
-        environment: string | null;
-        role: string;
-        roleName: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        expiresAt: string | null;
-      }[];
-    };
+    input: undefined | WirePath;
+    output: MemberAccess;
   };
   "PUT /members/:member": {
     input: {
       role?: "admin" | "auditor" | "developer" | "member" | "owner";
-      scope?: {
-        projects?: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments?: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
+      scope?: WireScope;
       createOnly?: true;
-      access?: {
-        [key: string]: string | null | {
-          role: string;
-          until: string | null;
-          was?: null | {
-            role: string;
-            until: string | null;
-          };
-        };
-      };
+      access?: WireAccess;
     };
     output: {
       member: string;
       instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-      scope: {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
+      scope: Scope;
       created: boolean;
-      changes?: {
-        [key: string]: "created" | "revoked" | "unchanged" | "updated";
-      };
+      changes?: WireChanges;
     };
   };
   "DELETE /members/:member": {
     input: undefined;
     output: {
-      revoked: {
-        grants: number;
-        sessions: number;
-        tokens: number;
-        identities: number;
-        apps: number;
-      };
-      report: null | {
-        passkeyCount?: number;
-        principalType: "service" | "user";
-        principalId: string;
-        status: "active" | "removed" | "tampered";
-        instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-        scope: {
-          projects: "all" | {
-            only: string[];
-          } | {
-            except: string[];
-          };
-          environments: "all" | {
-            only: string[];
-          } | {
-            except: string[];
-          };
-        };
-        declared: boolean;
-        removedAt: string | null;
-        removedBy: string | null;
-        live: {
-          grants: number;
-          sessions: number;
-          tokens: number;
-          identities: number;
-          apps: number;
-        };
-        exposed: {
-          project: string;
-          environment: string;
-          key: string;
-          version: number;
-          how: "read" | "wrote";
-          at: string;
-        }[];
-        rotated: number;
-        issuedTokens: null | {
-          id: string;
-          service: string;
-          label: string | null;
-          hint: string;
-          expiresAt: string;
-          lastUsedAt: string | null;
-          scope: null | {
-            [key: string]: string;
-          };
-        }[];
-        apps: null | {
-          id: string;
-          name: string;
-          host: string | null;
-          registration: "cimd" | "dcr";
-          scopes: ("manage-access" | "read" | "reveal" | "write")[];
-          createdAt: string;
-          lastUsedAt: string | null;
-          lastUsedIp: string | null;
-          expiresAt: string;
-        }[];
-        personalTokens: null | {
-          id: string;
-          label: string | null;
-          hint: string;
-          createdAt: string;
-          createdBy: string;
-          expiresAt: string;
-          lastUsedAt: string | null;
-          lastUsedIp: string | null;
-          scope: null | {
-            [key: string]: string;
-          };
-          session?: {
-            bindingId: string | null;
-          };
-        }[];
-        references: null | {
-          id: string;
-          version: number | null;
-          source: string;
-          state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
-          holder: string;
-          endedBy: null;
-          endedAt: null;
-          createdBy: string;
-          createdAt: string;
-        }[];
-        totals: {
-          issuedTokens: number | null;
-          personalTokens: number | null;
-          references: number | null;
-        };
-        personal: {
-          project: string;
-          of: string;
-          slug: string;
-        }[];
-      };
+      revoked: WaysIn;
+      report: null | OffboardingReport;
     };
   };
   "PATCH /access/:member": {
-    input: {
-      [key: string]: string | null | {
-        role: string;
-        until: string | null;
-        was?: null | {
-          role: string;
-          until: string | null;
-        };
-      };
-    };
+    input: WireAccess;
     output: {
-      changes: {
-        [key: string]: "created" | "revoked" | "unchanged" | "updated";
-      };
+      changes: WireChanges;
     };
   };
   "GET /freezes": {
@@ -919,104 +307,20 @@ export type Api = {
       target: string;
       reason: string;
     };
-    output: {
-      target: string;
-      frozenAt: string | null;
-    };
+    output: Frozen;
   };
   "DELETE /freezes/:target": {
     input: undefined;
-    output: {
-      target: string;
-      frozenAt: string | null;
-    };
+    output: Frozen;
   };
   "GET /me": {
     input: undefined;
-    output: {
-      principal: {
-        type: "service" | "user";
-        id: string;
-      };
-      registered: boolean;
-      tampered: boolean;
-      instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-      scope: {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-      runsInstance: boolean;
-      canReadAudit: boolean;
-      setsUpServices: boolean;
-      serviceSetup: null | {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-      features: {
-        mcp: string | null;
-        workloads: boolean;
-      };
-      personalToken: null | {
-        id: string;
-        label: string;
-        expiresAt: string;
-        scope: {
-          [key: string]: string;
-        };
-      };
-      credentialExpiresAt: string | null;
-      environments: {
-        project: string;
-        environment: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      }[];
-      passkeys: null | {
-        policy: "off" | "optional" | "required";
-        enrolled: boolean;
-        confirmedAt: string | null;
-      };
-    };
+    output: Me;
   };
   "GET /projects": {
     input: undefined;
     output: {
-      projects: {
-        slug: string;
-        name: string;
-        archivedAt: string | null;
-        folder: string | null;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        environments: {
-          slug: string;
-          name: string;
-          accessible: boolean;
-          parent: string | null;
-          protected: boolean;
-          unprotectable: boolean;
-          personal: boolean;
-          details: null | {
-            archivedAt: string | null;
-            secretCount: number | null;
-          };
-        }[];
-        secretCount: number | null;
-      }[];
+      projects: ProjectSummary[];
     };
   };
   "PUT /projects/:project": {
@@ -1050,26 +354,7 @@ export type Api = {
   };
   "DELETE /projects/:project": {
     input: undefined;
-    output: {
-      dryRun: boolean;
-      deletion: {
-        path: string;
-        tombstone: string;
-        environments: string[];
-        keys: number;
-        versions: number;
-        grants: {
-          member: string;
-          place: string;
-          role: string;
-        }[];
-        references: {
-          holder: string;
-          source: string;
-        }[];
-        stranded: string[];
-      };
-    };
+    output: DeletionResult;
   };
   "PUT /projects/:project/:environment": {
     input: {
@@ -1079,12 +364,7 @@ export type Api = {
       inherit?: boolean;
     };
     output: {
-      environment: {
-        slug: string;
-        name: string;
-        archivedAt: string | null;
-        protected: boolean;
-      };
+      environment: EnvironmentView;
       created: boolean;
       forked: null | {
         keys: number;
@@ -1103,41 +383,15 @@ export type Api = {
       protected?: boolean;
     };
     output: {
-      environment: {
-        slug: string;
-        name: string;
-        archivedAt: string | null;
-        protected: boolean;
-      };
+      environment: EnvironmentView;
     };
   };
   "DELETE /projects/:project/:environment": {
     input: undefined;
-    output: {
-      dryRun: boolean;
-      deletion: {
-        path: string;
-        tombstone: string;
-        environments: string[];
-        keys: number;
-        versions: number;
-        grants: {
-          member: string;
-          place: string;
-          role: string;
-        }[];
-        references: {
-          holder: string;
-          source: string;
-        }[];
-        stranded: string[];
-      };
-    };
+    output: DeletionResult;
   };
   "PATCH /folders/:folder": {
-    input: {
-      name: string;
-    };
+    input: WireName;
     output: {
       folder: string;
       moved: string[];
@@ -1156,48 +410,19 @@ export type Api = {
       gitlab?: string;
       gitlabUrl?: string;
     };
-    output: {
-      github: string;
-      repositoryId: string;
-      ownerId: string;
-    } | {
-      github: string;
-      ownerId: string;
-    } | {
-      gitlab: string;
-      projectId: string;
-      namespaceId: string;
-    };
+    output: WorkloadIds;
   };
   "GET /sessions": {
     input: undefined;
     output: {
-      sessions: {
-        id: string;
-        kind: "browser" | "cli";
-        label: string | null;
-        hint: string;
-        provider: string | null;
-        createdAt: string;
-        expiresAt: string;
-        lastUsedAt: string | null;
-        lastUsedIp: string | null;
-        confirmedAt: string | null;
-        current: boolean;
-      }[];
+      sessions: SessionRow[];
       more: boolean;
     };
   };
   "GET /identities": {
     input: undefined;
     output: {
-      identities: {
-        id: string;
-        provider: string;
-        email: string | null;
-        createdAt: string;
-        lastSignInAt: string | null;
-      }[];
+      identities: IdentityRow[];
       more: boolean;
     };
   };
@@ -1229,50 +454,12 @@ export type Api = {
     };
   };
   "GET /oauth/authorizations": {
-    input: {
-      client_id?: string;
-      redirect_uri?: string;
-      response_type?: string;
-      code_challenge?: string;
-      code_challenge_method?: string;
-      state?: string;
-      scope?: string;
-      resource?: string;
-    };
-    output: {
-      status: "invalid";
-      message: string;
-    } | {
-      status: "refused";
-      message: string;
-      redirect: string;
-    } | {
-      status: "ready";
-      client: {
-        id: string;
-        name: string;
-        host: string | null;
-        registration: "cimd" | "dcr";
-      };
-      redirectHost: string;
-      loopbackOnly: boolean;
-      scopes: ("manage-access" | "read" | "reveal" | "write")[];
-      connections: ("manage-access" | "read" | "reveal" | "write")[][];
-      days: number;
-    };
+    input: WireClientId;
+    output: AuthorizationView;
   };
   "POST /oauth/authorizations": {
     input: {
-      request: {
-        client_id?: string;
-        redirect_uri?: string;
-        response_type?: string;
-        code_challenge?: string;
-        code_challenge_method?: string;
-        state?: string;
-        scope?: string;
-        resource?: string;
-      };
+      request: WireClientId;
       approve: boolean;
       scopes?: string[];
     };
@@ -1283,17 +470,7 @@ export type Api = {
   "GET /apps": {
     input: undefined;
     output: {
-      apps: {
-        id: string;
-        name: string;
-        host: string | null;
-        registration: "cimd" | "dcr";
-        scopes: ("manage-access" | "read" | "reveal" | "write")[];
-        createdAt: string;
-        lastUsedAt: string | null;
-        lastUsedIp: string | null;
-        expiresAt: string;
-      }[];
+      apps: ConnectedApp[];
     };
   };
   "DELETE /apps/:id": {
@@ -1305,58 +482,15 @@ export type Api = {
   "GET /audit/keys": {
     input: undefined;
     output: {
-      kek: {
-        provider: string;
-        id: string;
-      };
-      previous: {
-        provider: string;
-        id: string;
-      }[];
+      kek: WireKek;
+      previous: WireKek[];
       checks: string[];
     };
   };
   "GET /approvals/:id": {
     input: undefined;
     output: {
-      approval: {
-        id: string;
-        status: "approved" | "cancelled" | "denied" | "expired" | "failed" | "pending";
-        client: {
-          name: string;
-          host: string | null;
-          registration: "cimd" | "dcr";
-        };
-        tool: string;
-        summary: string;
-        details: {
-          label: string;
-          value: string;
-          kind?: "mono" | "time";
-          note?: string;
-          warn?: true;
-        }[];
-        asks: null | {
-          value: {
-            label: string;
-            note: string;
-          };
-        };
-        kind: "change" | "reveal";
-        reveals: boolean;
-        digest: string;
-        basis: string | null;
-        ready: boolean;
-        createdAt: string;
-        expiresAt: string;
-        outcome: null | {
-          text: string;
-          result?: {
-            [key: string]: unknown;
-          };
-          error?: string;
-        };
-      };
+      approval: ApprovalView;
     };
   };
   "POST /approvals/:id": {
@@ -1366,70 +500,17 @@ export type Api = {
       basis?: string | null;
       value?: string;
     };
-    output: {
-      status: "approved" | "cancelled" | "denied" | "expired" | "failed" | "pending";
-      outcome: {
-        text: string;
-        result?: {
-          [key: string]: unknown;
-        };
-        error?: string;
-      };
-      shown: {
-        label: string;
-        value: string;
-        kind?: "mono" | "time";
-        note?: string;
-        warn?: true;
-      }[];
-    };
+    output: Decision;
   };
   "PUT /settings": {
     input: {
-      serviceAccounts: {
-        projects?: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments?: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
+      serviceAccounts: WireScope;
     };
-    output: {
-      serviceAccounts: {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-    };
+    output: SettingsView;
   };
   "GET /settings": {
     input: undefined;
-    output: {
-      serviceAccounts: {
-        projects: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-        environments: "all" | {
-          only: string[];
-        } | {
-          except: string[];
-        };
-      };
-    };
+    output: SettingsView;
   };
   "GET /workloads/repositories": {
     input: undefined;
@@ -1453,211 +534,28 @@ export type Api = {
   "GET /personal/:project": {
     input: undefined;
     output: {
-      configs: {
-        of: string;
-        owner: string;
-        slug: string;
-        keys: string[];
-        archived: boolean;
-        createdAt: string;
-      }[];
+      configs: PersonalConfig[];
     };
   };
   "GET /roles": {
     input: undefined;
-    output: {
-      roles: {
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        builtin: boolean;
-        edited: boolean;
-        fixed: boolean;
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        assignableToEnvironment: boolean;
-        grants: number;
-      }[];
-      instanceRoles: {
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        builtin: boolean;
-        edited: boolean;
-        fixed: boolean;
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        assignableToEnvironment: boolean;
-        grants: number;
-      }[];
-      editable: boolean;
-    };
+    output: RolesView;
   };
   "PUT /roles/:role": {
-    input: {
-      name: string;
-      description: string;
-      permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    };
-    output: {
-      impact: {
-        change: "narrows" | "widens";
-        permission: "audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write";
-        protected: boolean;
-        people: number;
-        services: number;
-        environments: number;
-        projects: number;
-        examples: string[];
-      }[];
-      sentence: string;
-      revision: string;
-    } | {
-      role: null | {
-        fixed: boolean;
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        builtin: boolean;
-        edited: boolean;
-        assignableToEnvironment: boolean;
-        grants: number | null;
-      };
-    };
+    input: RoleDefinition;
+    output: WireImpact;
   };
   "DELETE /roles/:role": {
     input: undefined;
-    output: {
-      impact: {
-        change: "narrows" | "widens";
-        permission: "audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write";
-        protected: boolean;
-        people: number;
-        services: number;
-        environments: number;
-        projects: number;
-        examples: string[];
-      }[];
-      sentence: string;
-      revision: string;
-    } | {
-      role: null | {
-        fixed: boolean;
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        builtin: boolean;
-        edited: boolean;
-        assignableToEnvironment: boolean;
-        grants: number | null;
-      };
-    };
+    output: WireImpact;
   };
   "PUT /instance-roles/:role": {
-    input: {
-      name: string;
-      description: string;
-      permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    };
-    output: {
-      impact: {
-        change: "narrows" | "widens";
-        permission: "audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write";
-        protected: boolean;
-        people: number;
-        services: number;
-        environments: number;
-        projects: number;
-        examples: string[];
-      }[];
-      sentence: string;
-      revision: string;
-    } | {
-      role: null | {
-        fixed: boolean;
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        builtin: boolean;
-        edited: boolean;
-        assignableToEnvironment: boolean;
-        grants: number | null;
-      };
-    };
+    input: RoleDefinition;
+    output: WireImpact;
   };
   "DELETE /instance-roles/:role": {
     input: undefined;
-    output: {
-      impact: {
-        change: "narrows" | "widens";
-        permission: "audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write";
-        protected: boolean;
-        people: number;
-        services: number;
-        environments: number;
-        projects: number;
-        examples: string[];
-      }[];
-      sentence: string;
-      revision: string;
-    } | {
-      role: null | {
-        fixed: boolean;
-        name: string;
-        description: string;
-        permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        id: string;
-        protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        default: null | {
-          name: string;
-          description: string;
-          permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-          protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-        };
-        builtin: boolean;
-        edited: boolean;
-        assignableToEnvironment: boolean;
-        grants: number | null;
-      };
-    };
+    output: WireImpact;
   };
   "GET /members/:member/bindings/:id/enrollments": {
     input: undefined;
@@ -1714,116 +612,7 @@ export type Api = {
   "PUT /proxy/:name": {
     input: {
       digest: string;
-      definition: {
-        kind: "credential";
-        name: string;
-        upstream: string | {
-          [key: string]: string;
-        };
-        inject: {
-          kind: "header";
-          name: string;
-          template: string;
-        } | {
-          kind: "form" | "json" | "query";
-          name: string;
-          template: string;
-        } | {
-          kind: "path";
-          template: string;
-        } | {
-          kind: "basic";
-          user: string;
-          password: string;
-        } | {
-          kind: "sigv4";
-          accessKeyId: string;
-          secretAccessKey: string;
-          region: string;
-          service: string;
-          sessionToken?: string;
-        };
-        placeholder?: {
-          kind: "jwt";
-          claims: string[];
-        } | {
-          kind: "prefix";
-          prefix: string;
-        };
-        methods?: string[];
-        paths?: string[];
-        rules?: {
-          verdict: "allow" | "deny";
-          methods: "*" | string[];
-          path: string;
-        }[];
-        limit?: {
-          perMinute?: number;
-          perDay?: number;
-        };
-      } | {
-        kind: "tunnel";
-        name: string;
-        key: string;
-        hosts?: string[];
-      } | {
-        kind: "signer";
-        name: string;
-        signer: {
-          encoding: "base64" | "base64url" | "hex";
-          key: string;
-          kind: "hmac";
-          keyEncoding?: "base64" | "base64url" | "hex";
-          hash?: "sha256" | "sha512";
-          prefix?: string;
-          maxBytes?: number;
-          hkdf?: boolean;
-          multiVersion?: boolean;
-          limit?: {
-            perMinute?: number;
-            perDay?: number;
-          };
-        } | {
-          key: string;
-          kind: "private-key";
-          limit?: {
-            perMinute?: number;
-            perDay?: number;
-          };
-        };
-      } | {
-        kind: "verifier";
-        name: string;
-        verifier: {
-          encoding: "base64" | "base64url" | "hex";
-          key: string;
-          kind: "hmac";
-          keyEncoding?: "base64" | "base64url" | "hex";
-          hash?: "sha256" | "sha512";
-          prefix?: string;
-          maxBytes?: number;
-          hkdf?: boolean;
-          multiVersion?: boolean;
-          limit?: {
-            perMinute?: number;
-            perDay?: number;
-          };
-        };
-      } | {
-        kind: "cipher";
-        name: string;
-        cipher: {
-          keyEncoding: "base64" | "base64url" | "hex";
-          key: string;
-          kind: "aes-gcm";
-          maxBytes?: number;
-          hkdf?: boolean;
-          limit?: {
-            perMinute?: number;
-            perDay?: number;
-          };
-        };
-      };
+      definition: WireDefinition;
     };
     output: {
       routeDigest: string;
@@ -1849,116 +638,7 @@ export type Api = {
       routes: {
         name: string;
         kind: "cipher" | "credential" | "signer" | "tunnel" | "verifier";
-        definition: {
-          kind: "credential";
-          name: string;
-          upstream: string | {
-            [key: string]: string;
-          };
-          inject: {
-            kind: "header";
-            name: string;
-            template: string;
-          } | {
-            kind: "form" | "json" | "query";
-            name: string;
-            template: string;
-          } | {
-            kind: "path";
-            template: string;
-          } | {
-            kind: "basic";
-            user: string;
-            password: string;
-          } | {
-            kind: "sigv4";
-            accessKeyId: string;
-            secretAccessKey: string;
-            region: string;
-            service: string;
-            sessionToken?: string;
-          };
-          placeholder?: {
-            kind: "jwt";
-            claims: string[];
-          } | {
-            kind: "prefix";
-            prefix: string;
-          };
-          methods?: string[];
-          paths?: string[];
-          rules?: {
-            verdict: "allow" | "deny";
-            methods: "*" | string[];
-            path: string;
-          }[];
-          limit?: {
-            perMinute?: number;
-            perDay?: number;
-          };
-        } | {
-          kind: "tunnel";
-          name: string;
-          key: string;
-          hosts?: string[];
-        } | {
-          kind: "signer";
-          name: string;
-          signer: {
-            encoding: "base64" | "base64url" | "hex";
-            key: string;
-            kind: "hmac";
-            keyEncoding?: "base64" | "base64url" | "hex";
-            hash?: "sha256" | "sha512";
-            prefix?: string;
-            maxBytes?: number;
-            hkdf?: boolean;
-            multiVersion?: boolean;
-            limit?: {
-              perMinute?: number;
-              perDay?: number;
-            };
-          } | {
-            key: string;
-            kind: "private-key";
-            limit?: {
-              perMinute?: number;
-              perDay?: number;
-            };
-          };
-        } | {
-          kind: "verifier";
-          name: string;
-          verifier: {
-            encoding: "base64" | "base64url" | "hex";
-            key: string;
-            kind: "hmac";
-            keyEncoding?: "base64" | "base64url" | "hex";
-            hash?: "sha256" | "sha512";
-            prefix?: string;
-            maxBytes?: number;
-            hkdf?: boolean;
-            multiVersion?: boolean;
-            limit?: {
-              perMinute?: number;
-              perDay?: number;
-            };
-          };
-        } | {
-          kind: "cipher";
-          name: string;
-          cipher: {
-            keyEncoding: "base64" | "base64url" | "hex";
-            key: string;
-            kind: "aes-gcm";
-            maxBytes?: number;
-            hkdf?: boolean;
-            limit?: {
-              perMinute?: number;
-              perDay?: number;
-            };
-          };
-        };
+        definition: WireDefinition;
         source: "code" | "database";
         digest: string | null;
         savedBy: string | null;
@@ -2028,9 +708,7 @@ export type Api = {
     };
   };
   "PATCH /passkeys/:id": {
-    input: {
-      name: string;
-    };
+    input: WireName;
     output: {
       id: string;
       name: string;
@@ -2038,15 +716,11 @@ export type Api = {
   };
   "DELETE /passkeys/:id": {
     input: undefined;
-    output: {
-      remaining: number;
-    };
+    output: WireRemaining;
   };
   "DELETE /members/:member/passkeys": {
     input: undefined;
-    output: {
-      remaining: number;
-    };
+    output: WireRemaining;
   };
   "POST /secrets/:project/:environment/:key/prune": {
     input: {
@@ -2080,13 +754,7 @@ export type ApprovalView = {
   };
   tool: string;
   summary: string;
-  details: {
-    label: string;
-    value: string;
-    kind?: "mono" | "time";
-    note?: string;
-    warn?: true;
-  }[];
+  details: Detail[];
   asks: null | {
     value: {
       label: string;
@@ -2100,13 +768,7 @@ export type ApprovalView = {
   ready: boolean;
   createdAt: string;
   expiresAt: string;
-  outcome: null | {
-    text: string;
-    result?: {
-      [key: string]: unknown;
-    };
-    error?: string;
-  };
+  outcome: null | Outcome;
 };
 
 export type AuditEntryView = {
@@ -2141,9 +803,7 @@ export type AuditEntryView = {
     id: string;
     label: string;
   };
-  metadata: {
-    [key: string]: unknown;
-  };
+  metadata: WireUnknownMap;
   proof: "failed" | "proven" | "unproven";
 };
 
@@ -2200,37 +860,10 @@ export type BindingPlan = {
   profile: "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
   issuer: string;
   jwksUri: string;
-  keys: null | {
-    kid: string | null;
-    alg: "ES256" | "RS256";
-    thumbprint: string;
-  }[];
-  claims: {
-    [key: string]: string | string[] | {
-      prefix: string;
-    };
-  };
-  scope: {
-    [key: string]: string;
-  };
-  policy: null | {
-    sources?: string[];
-    audience?: string;
-    keyAudience?: true;
-    sessionHours?: number;
-    replicas?: number;
-    sessionDays?: number;
-    overlapMinutes?: number;
-    mintedBy?: string;
-    approve?: true;
-    onContention?: "alert";
-    unsignedUploads?: true;
-    repeats?: true;
-    tokenMinutes?: number;
-    reads?: {
-      [key: string]: "*" | string[];
-    };
-  };
+  keys: null | KeySummary[];
+  claims: BindingClaims;
+  scope: WireValues;
+  policy: WirePolicy;
   withheld: string[];
   replaces: {
     id: string;
@@ -2243,37 +876,10 @@ export type BindingView = {
   profile: "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
   issuer: string;
   jwksUri: string;
-  keys: null | {
-    kid: string | null;
-    alg: "ES256" | "RS256";
-    thumbprint: string;
-  }[];
-  claims: {
-    [key: string]: string | string[] | {
-      prefix: string;
-    };
-  };
-  scope: null | {
-    [key: string]: string;
-  };
-  policy: null | {
-    sources?: string[];
-    audience?: string;
-    keyAudience?: true;
-    sessionHours?: number;
-    replicas?: number;
-    sessionDays?: number;
-    overlapMinutes?: number;
-    mintedBy?: string;
-    approve?: true;
-    onContention?: "alert";
-    unsignedUploads?: true;
-    repeats?: true;
-    tokenMinutes?: number;
-    reads?: {
-      [key: string]: "*" | string[];
-    };
-  };
+  keys: null | KeySummary[];
+  claims: BindingClaims;
+  scope: null | WireValues;
+  policy: WirePolicy;
   label: string | null;
   createdAt: string;
   createdBy: string;
@@ -2294,20 +900,8 @@ export type ConnectedApp = {
 
 export type Decision = {
   status: "approved" | "cancelled" | "denied" | "expired" | "failed" | "pending";
-  outcome: {
-    text: string;
-    result?: {
-      [key: string]: unknown;
-    };
-    error?: string;
-  };
-  shown: {
-    label: string;
-    value: string;
-    kind?: "mono" | "time";
-    note?: string;
-    warn?: true;
-  }[];
+  outcome: Outcome;
+  shown: Detail[];
 };
 
 export type Deletion = {
@@ -2330,23 +924,7 @@ export type Deletion = {
 
 export type DeletionResult = {
   dryRun: boolean;
-  deletion: {
-    path: string;
-    tombstone: string;
-    environments: string[];
-    keys: number;
-    versions: number;
-    grants: {
-      member: string;
-      place: string;
-      role: string;
-    }[];
-    references: {
-      holder: string;
-      source: string;
-    }[];
-    stranded: string[];
-  };
+  deletion: Deletion;
 };
 
 export type DismissedKey = {
@@ -2362,7 +940,7 @@ export type DryRunOutcome = "added" | "archived" | "changed" | "unchanged";
 export type DryRunResult = {
   dryRun: true;
   keys: {
-    [key: string]: "added" | "archived" | "changed" | "unchanged";
+    [key: string]: DryRunOutcome;
   };
 };
 
@@ -2403,11 +981,7 @@ export type InheritResult = {
 export type KeysPlan = {
   issuer: string;
   jwksUri: string;
-  keys: {
-    kid: string | null;
-    alg: "ES256" | "RS256";
-    thumbprint: string;
-  }[];
+  keys: KeySummary[];
   replaces: string[];
   withheld: string[];
 };
@@ -2435,33 +1009,11 @@ export type Me = {
   registered: boolean;
   tampered: boolean;
   instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-  scope: {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  scope: Scope;
   runsInstance: boolean;
   canReadAudit: boolean;
   setsUpServices: boolean;
-  serviceSetup: null | {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  serviceSetup: null | Scope;
   features: {
     mcp: string | null;
     workloads: boolean;
@@ -2470,9 +1022,7 @@ export type Me = {
     id: string;
     label: string;
     expiresAt: string;
-    scope: {
-      [key: string]: string;
-    };
+    scope: WireValues;
   };
   credentialExpiresAt: string | null;
   environments: {
@@ -2493,31 +1043,12 @@ export type Member = {
   principalType: "service" | "user";
   principalId: string;
   instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-  scope: null | {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  scope: null | Scope;
   reachesByRole: boolean;
   managed: boolean;
   tampered: boolean;
   declared: boolean;
-  grants: {
-    id: string;
-    project: string;
-    environment: string | null;
-    role: string;
-    roleName: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    expiresAt: string | null;
-  }[];
+  grants: MemberGrant[];
 };
 
 export type MemberAccess = {
@@ -2526,29 +1057,10 @@ export type MemberAccess = {
   principalId: string;
   status: "active" | "removed" | "tampered";
   instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-  scope: null | {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  scope: null | Scope;
   pathVisible?: boolean;
   managed: boolean;
-  grants: {
-    id: string;
-    project: string;
-    environment: string | null;
-    role: string;
-    roleName: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    expiresAt: string | null;
-  }[];
+  grants: MemberGrant[];
 };
 
 export type MissingKey = {
@@ -2563,28 +1075,11 @@ export type OffboardingReport = {
   principalId: string;
   status: "active" | "removed" | "tampered";
   instanceRole: "admin" | "auditor" | "developer" | "member" | "owner";
-  scope: {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  scope: Scope;
   declared: boolean;
   removedAt: string | null;
   removedBy: string | null;
-  live: {
-    grants: number;
-    sessions: number;
-    tokens: number;
-    identities: number;
-    apps: number;
-  };
+  live: WaysIn;
   exposed: {
     project: string;
     environment: string;
@@ -2601,37 +1096,10 @@ export type OffboardingReport = {
     hint: string;
     expiresAt: string;
     lastUsedAt: string | null;
-    scope: null | {
-      [key: string]: string;
-    };
+    scope: null | WireValues;
   }[];
-  apps: null | {
-    id: string;
-    name: string;
-    host: string | null;
-    registration: "cimd" | "dcr";
-    scopes: ("manage-access" | "read" | "reveal" | "write")[];
-    createdAt: string;
-    lastUsedAt: string | null;
-    lastUsedIp: string | null;
-    expiresAt: string;
-  }[];
-  personalTokens: null | {
-    id: string;
-    label: string | null;
-    hint: string;
-    createdAt: string;
-    createdBy: string;
-    expiresAt: string;
-    lastUsedAt: string | null;
-    lastUsedIp: string | null;
-    scope: null | {
-      [key: string]: string;
-    };
-    session?: {
-      bindingId: string | null;
-    };
-  }[];
+  apps: null | ConnectedApp[];
+  personalTokens: null | TokenRow[];
   references: null | {
     id: string;
     version: number | null;
@@ -2705,16 +1173,7 @@ export type RemovedMember = {
 };
 
 export type RoleImpact = {
-  impact: {
-    change: "narrows" | "widens";
-    permission: "audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write";
-    protected: boolean;
-    people: number;
-    services: number;
-    environments: number;
-    projects: number;
-    examples: string[];
-  }[];
+  impact: ImpactLine[];
   sentence: string;
   revision: string;
 };
@@ -2728,53 +1187,14 @@ export type RoleView = {
   builtin: boolean;
   edited: boolean;
   fixed: boolean;
-  default: null | {
-    name: string;
-    description: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-  };
+  default: null | RoleDefinition;
   assignableToEnvironment: boolean;
   grants: number;
 };
 
 export type RolesView = {
-  roles: {
-    name: string;
-    description: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    id: string;
-    builtin: boolean;
-    edited: boolean;
-    fixed: boolean;
-    default: null | {
-      name: string;
-      description: string;
-      permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    };
-    assignableToEnvironment: boolean;
-    grants: number;
-  }[];
-  instanceRoles: {
-    name: string;
-    description: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    id: string;
-    builtin: boolean;
-    edited: boolean;
-    fixed: boolean;
-    default: null | {
-      name: string;
-      description: string;
-      permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-      protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
-    };
-    assignableToEnvironment: boolean;
-    grants: number;
-  }[];
+  roles: RoleView[];
+  instanceRoles: RoleView[];
   editable: boolean;
 };
 
@@ -2800,13 +1220,7 @@ export type SecretKey = {
   secret: string | null;
   updatedAt: string | null;
   updatedBy: string | null;
-  generated: null | {
-    recipe: string;
-    pair?: {
-      private: string;
-      public: string;
-    };
-  };
+  generated: null | Generation;
   value: string | null;
   sensitivity: "plain" | "secret" | "sensitive" | null;
   readable: boolean;
@@ -2859,24 +1273,11 @@ export type SetResult = {
 };
 
 export type SettingsView = {
-  serviceAccounts: {
-    projects: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-    environments: "all" | {
-      only: string[];
-    } | {
-      except: string[];
-    };
-  };
+  serviceAccounts: Scope;
 };
 
 export type TokenPlan = {
-  scope: {
-    [key: string]: string;
-  };
+  scope: WireValues;
   withheld?: string[];
 };
 
@@ -2889,9 +1290,7 @@ export type TokenRow = {
   expiresAt: string;
   lastUsedAt: string | null;
   lastUsedIp: string | null;
-  scope: null | {
-    [key: string]: string;
-  };
+  scope: null | WireValues;
   session?: {
     bindingId: string | null;
   };
@@ -2908,4 +1307,275 @@ export type WorkloadIds = {
   gitlab: string;
   projectId: string;
   namespaceId: string;
+};
+
+type BindingClaims = {
+  [key: string]: string | string[] | {
+    prefix: string;
+  };
+};
+
+type BindingMade = {
+  id: string;
+  scope: WireValues;
+};
+
+type Detail = {
+  label: string;
+  value: string;
+  kind?: "mono" | "time";
+  note?: string;
+  warn?: true;
+};
+
+type Filter = "all" | {
+  only: string[];
+} | {
+  except: string[];
+};
+
+type Frozen = {
+  target: string;
+  frozenAt: string | null;
+};
+
+type Generation = {
+  recipe: string;
+  pair?: {
+    private: string;
+    public: string;
+  };
+};
+
+type IssuedToken = {
+  id: string;
+  token: string;
+  expiresAt: string;
+  scope: WireValues;
+  withheld?: string[];
+};
+
+type KeySummary = {
+  kid: string | null;
+  alg: "ES256" | "RS256";
+  thumbprint: string;
+};
+
+type MemberGrant = {
+  id: string;
+  project: string;
+  environment: string | null;
+  role: string;
+  roleName: string;
+  permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+  expiresAt: string | null;
+};
+
+type Outcome = {
+  text: string;
+  result?: WireUnknownMap;
+  error?: string;
+};
+
+type RoleDefinition = {
+  name: string;
+  description: string;
+  permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+  protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+};
+
+type Scope = {
+  projects: Filter;
+  environments: Filter;
+};
+
+type WaysIn = {
+  grants: number;
+  sessions: number;
+  tokens: number;
+  identities: number;
+  apps: number;
+};
+
+type WireAccess = {
+  [key: string]: AccessValue;
+};
+
+type WireChanges = {
+  [key: string]: "created" | "revoked" | "unchanged" | "updated";
+};
+
+type WireClientId = {
+  client_id?: string;
+  redirect_uri?: string;
+  response_type?: string;
+  code_challenge?: string;
+  code_challenge_method?: string;
+  state?: string;
+  scope?: string;
+  resource?: string;
+};
+
+type WireDefinition = {
+  kind: "credential";
+  name: string;
+  upstream: string | WireValues;
+  inject: {
+    kind: "header";
+    name: string;
+    template: string;
+  } | {
+    kind: "form" | "json" | "query";
+    name: string;
+    template: string;
+  } | {
+    kind: "path";
+    template: string;
+  } | {
+    kind: "basic";
+    user: string;
+    password: string;
+  } | {
+    kind: "sigv4";
+    accessKeyId: string;
+    secretAccessKey: string;
+    region: string;
+    service: string;
+    sessionToken?: string;
+  };
+  placeholder?: {
+    kind: "jwt";
+    claims: string[];
+  } | {
+    kind: "prefix";
+    prefix: string;
+  };
+  methods?: string[];
+  paths?: string[];
+  rules?: {
+    verdict: "allow" | "deny";
+    methods: "*" | string[];
+    path: string;
+  }[];
+  limit?: WireLimit;
+} | {
+  kind: "tunnel";
+  name: string;
+  key: string;
+  hosts?: string[];
+} | {
+  kind: "signer";
+  name: string;
+  signer: WireEncoding | {
+    key: string;
+    kind: "private-key";
+    limit?: WireLimit;
+  };
+} | {
+  kind: "verifier";
+  name: string;
+  verifier: WireEncoding;
+} | {
+  kind: "cipher";
+  name: string;
+  cipher: {
+    keyEncoding: "base64" | "base64url" | "hex";
+    key: string;
+    kind: "aes-gcm";
+    maxBytes?: number;
+    hkdf?: boolean;
+    limit?: WireLimit;
+  };
+};
+
+type WireEncoding = {
+  encoding: "base64" | "base64url" | "hex";
+  key: string;
+  kind: "hmac";
+  keyEncoding?: "base64" | "base64url" | "hex";
+  hash?: "sha256" | "sha512";
+  prefix?: string;
+  maxBytes?: number;
+  hkdf?: boolean;
+  multiVersion?: boolean;
+  limit?: WireLimit;
+};
+
+type WireImpact = RoleImpact | {
+  role: null | {
+    fixed: boolean;
+    name: string;
+    description: string;
+    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+    id: string;
+    protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+    default: null | RoleDefinition;
+    builtin: boolean;
+    edited: boolean;
+    assignableToEnvironment: boolean;
+    grants: number | null;
+  };
+};
+
+type WireJwks = {
+  [key: string]: unknown;
+  keys: WireUnknownMap[];
+};
+
+type WireKek = {
+  provider: string;
+  id: string;
+};
+
+type WireLimit = {
+  perMinute?: number;
+  perDay?: number;
+};
+
+type WireName = {
+  name: string;
+};
+
+type WirePath = {
+  path?: string;
+};
+
+type WirePolicy = null | {
+  sources?: string[];
+  audience?: string;
+  keyAudience?: true;
+  sessionHours?: number;
+  replicas?: number;
+  sessionDays?: number;
+  overlapMinutes?: number;
+  mintedBy?: string;
+  approve?: true;
+  onContention?: "alert";
+  unsignedUploads?: true;
+  repeats?: true;
+  tokenMinutes?: number;
+  reads?: {
+    [key: string]: "*" | string[];
+  };
+};
+
+type WireRemaining = {
+  remaining: number;
+};
+
+type WireRevoked = {
+  revoked: true;
+};
+
+type WireScope = {
+  projects?: Filter;
+  environments?: Filter;
+};
+
+type WireUnknownMap = {
+  [key: string]: unknown;
+};
+
+type WireValues = {
+  [key: string]: string;
 };
