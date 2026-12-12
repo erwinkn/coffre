@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -157,7 +156,7 @@ async function loggedFor(name: string): Promise<{ action: string; purpose?: stri
     .map((entry) => ({ action: entry.action, purpose: entry.detail.purpose, keys: (entry.detail.keys ?? []).map((key) => key.key) }));
 }
 
-async function callsOf(run: () => Promise<unknown>): Promise<string[]> {
+async function callsOf<T>(run: () => Promise<T>): Promise<string[]> {
   const before = app.calls.length;
   await run();
   return app.calls.slice(before);

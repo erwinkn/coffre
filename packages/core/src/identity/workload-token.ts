@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJsonObject, type JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import { createLocalJWKSet, errors, importJWK, jwtVerify, type JSONWebKeySet, type JWK, type JWTPayload } from 'jose';
@@ -207,7 +206,9 @@ export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
 }
 
 export function keySummaries(jwks: string): KeySummary[] {
-  return (parseJson(jwks) as JSONWebKeySet).keys.map((key) => ({
+  const { keys } = parseJsonObject(jwks);
+  if (!Array.isArray(keys)) throw new KeysInvalid('expected a key set');
+  return keys.map((key: JWK) => ({
     kid: key.kid ?? null,
     alg: key.kty === 'RSA' ? 'RS256' : 'ES256',
     thumbprint: thumbprint(key),

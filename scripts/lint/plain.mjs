@@ -20,21 +20,26 @@ const OBJECT_TRAPS = new Set([
   'setPrototypeOf',
 ]);
 
+const names = { type: 'array', items: { type: 'string' }, uniqueItems: true };
+
 const noMetaprogramming = {
   meta: {
     type: 'problem',
+    schema: [{ type: 'object', properties: { allow: names }, additionalProperties: false }],
     messages: {
       refused:
         '{{what}} rewrites how objects or code behave behind the type checker. Write the behaviour out: a plain object, a function, a class field, a Map.',
     },
   },
   create(context) {
-    const report = (node, what) =>
+    const report = (node, what) => {
+      if (context.options[0]?.allow?.includes(what)) return;
       context.report({
         node: callOf(node),
         messageId: 'refused',
         data: { what },
       });
+    };
     const isGlobal = (node, name) =>
       node.type === 'Identifier' &&
       node.name === name &&
@@ -77,6 +82,7 @@ const ERROR_NAME = /(?:Error|Exception)$/;
 const plainClasses = {
   meta: {
     type: 'problem',
+    schema: [{ type: 'object', properties: { bases: names, getters: names }, additionalProperties: false }],
     messages: {
       extends:
         'No class inheritance: compose, pass the collaborator in, or share a plain function. Only errors (Error, *Error, *Exception, TaggedError), a React error boundary and Cloudflare WorkerEntrypoint or DurableObject classes extend a base.',
@@ -85,6 +91,7 @@ const plainClasses = {
     },
   },
   create(context) {
+    const { bases = [], getters = [] } = context.options[0] ?? {};
     const checkClass = (node) => {
       let base = node.superClass;
       while (base?.type === 'CallExpression') base = base.callee;
@@ -92,7 +99,8 @@ const plainClasses = {
       if (
         node.superClass &&
         !ERROR_NAME.test(name) &&
-        !ALLOWED_BASES.has(name)
+        !ALLOWED_BASES.has(name) &&
+        !bases.includes(name)
       ) {
         const member = staticMember(node.superClass);
         const binding = member ? node.superClass.object : node.superClass;
@@ -114,6 +122,8 @@ const plainClasses = {
                 (member.kind === 'get' || member.kind === 'set')
               ? member.kind
               : undefined;
+        const property = member.computed ? context.sourceCode.getText(member.key) : keyName(member.key);
+        if (kind === 'get' && getters.includes(`${node.id?.name}.${property}`)) continue;
         if (kind)
           context.report({
             node: member,

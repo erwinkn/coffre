@@ -180,7 +180,7 @@ test("the other issuer's claims match exactly, or by a prefix of whole segments,
   for (const match of ['exact', 'prefix'] as const) {
     assert.throws(() => bindingOf(form({ platform: 'other', issuer: CAPY, claims: rows(['sub', 'x'], ['__proto__', 'team/', match]) })), /^Error: "__proto__" is not a claim name a binding can match$/);
   }
-  assert.equal(JSON.parse('{"__proto__":"x"}').__proto__, 'x');
+  assert.deepEqual(Object.entries(JSON.parse('{"__proto__":"x"}')), [['__proto__', 'x']]);
   assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: JSON.parse('{"sub":"x","__proto__":"x"}') }), /"__proto__" is not a claim name/);
   assert.equal(notAscii(' worker/west ~!'), null);
   for (const [text, code] of [['worker\nwest', 'U+000A'], ['project_\r\nid', 'U+000D'], ['a\tb', 'U+0009'], ['caf\u00e9', 'U+00E9'], ['a1\u05d0/', 'U+05D0'], ['x\u{1f600}', 'U+1F600'], ['\x7f', 'U+007F']]) {

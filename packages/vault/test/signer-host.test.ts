@@ -38,7 +38,7 @@ const start = (alone: Hosting['alone'] = (run) => run(), seeds = [seed]) =>
     db: new Proxy(vault.db, {
       get(db, key) {
         if (down.database) throw new Error('the database is out of reach');
-        return Reflect.get(db, key) as unknown;
+        return db[key as keyof typeof db] as unknown;
       },
     }),
     now: vault.now,
@@ -567,7 +567,7 @@ function serially(): <T>(run: () => Promise<T>) => Promise<T> {
   let last: Promise<unknown> = Promise.resolve();
   return (run) => {
     const next = last.then(run);
-    last = next.catch(() => {});
+    last = Promise.allSettled([next]);
     return next;
   };
 }

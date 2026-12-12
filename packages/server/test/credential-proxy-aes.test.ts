@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { after, beforeEach, test, type TestContext } from 'node:test';

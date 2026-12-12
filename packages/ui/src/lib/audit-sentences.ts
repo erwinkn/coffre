@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { shownMember, type AuditEntryView } from '@coffre/client';
+import { shownMember, type AuditEntryView, type JsonObject } from '@coffre/client';
 import { INSTANCE_ROLES, isBuiltinRole, isInstanceRole, isScope, normalDefinition, ROLES, scopeInWords, type Scope } from '@coffre/core/access';
 import type { LogAction } from '@coffre/core/vault';
 

@@ -233,7 +233,7 @@ async function inspect(administrator: URL, workers: boolean, out: Output, clean:
     }
   } finally {
     steps.end();
-    await client.end().catch(() => {});
+    await Promise.allSettled([client.end()]);
   }
   return inspected;
 }
@@ -365,7 +365,7 @@ async function run(
     return { keys: fresh ? generateKeys() : null, ...logins, version, connections };
   } finally {
     steps.end();
-    await client.end().catch(() => {});
+    await Promise.allSettled([client.end()]);
   }
 }
 
@@ -456,7 +456,7 @@ async function activate(administrator: URL, backup: Login, out: Output, clean: (
     });
   } finally {
     steps.end();
-    await client.end().catch(() => {});
+    await Promise.allSettled([client.end()]);
   }
 }
 

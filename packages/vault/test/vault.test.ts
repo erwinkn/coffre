@@ -1,5 +1,4 @@
-import type { JsonValue } from '@coffre/core/schemas';
-import type { JsonObject } from '@coffre/core/schemas';
+import type { JsonObject, JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -191,7 +190,7 @@ test('a wake-up that fails costs the caller nothing: the entry is written, and t
 
 test("what the vault logs of a failure quotes no value: not a query's parameter, a cast it could not make, or a row a constraint refused", async (t) => {
   const canary = 'coffre-canary-not-for-the-log';
-  const failed = (work: () => Promise<unknown>) => work().then(() => assert.fail('the query ran'), (thrown: unknown) => thrown);
+  const failed = <T>(work: () => Promise<T>) => work().then(() => assert.fail('the query ran'), (thrown: unknown) => thrown);
   const errors = [
     await failed(() => world.owner.select({ v: sql`${canary}` }).from(sql`no_such_table`)),
     await failed(() => world.owner.execute(sql`SELECT ${canary}::uuid`)),

@@ -118,6 +118,15 @@ export function stopTool(tool: ChildProcess): void {
   try {
     process.kill(-tool.pid, 'SIGKILL');
   } catch {
+    return;
+  }
+}
+
+function restoreTerminal() {
+  try {
+    if (process.stdin.isRaw) process.stdin.setRawMode(false);
+  } catch {
+    return;
   }
 }
 
@@ -132,10 +141,7 @@ export function guard(): void {
   });
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(signal, () => {
-      try {
-        if (process.stdin.isRaw) process.stdin.setRawMode(false);
-      } catch {
-      }
+      restoreTerminal();
       const running = [...live.tools];
       for (const tool of running) stopTool(tool);
       void Promise.all(running.map((tool) => (tool.pid !== undefined && tool.exitCode === null && tool.signalCode === null ? new Promise((resolve) => tool.once('exit', resolve)) : null))).then(() =>

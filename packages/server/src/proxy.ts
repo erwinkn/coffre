@@ -1,10 +1,8 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
 import { keyReference, parseDefinition, type Definition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
-import { CoffreError } from '@coffre/client';
+import { CoffreError, parseJson, type JsonObject } from '@coffre/client';
 import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_BODY } from '@coffre/client/dpop';
 import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
 import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
@@ -301,6 +299,7 @@ function collecting() {
       case 'signer': signers.set(name, entry.value); break;
       case 'verifier': verifiers.set(name, entry.value); break;
       case 'cipher': ciphers.set(name, entry.value); break;
+      default: entry satisfies never;
     }
   }
   function maps() {
@@ -1546,16 +1545,17 @@ async function fed(body: ReadableStream<Uint8Array> | null, length: number, dige
 type AtLeast = ReadableStreamBYOBReader & { readAtLeast?(min: number, view: Uint8Array<ArrayBuffer>): Promise<ReadableStreamReadResult<Uint8Array<ArrayBuffer>>> };
 
 function partsOf(body: ReadableStream<Uint8Array>): { read(): Promise<ReadableStreamReadResult<Uint8Array>>; cancel(): void } {
-  let byob: AtLeast | null = null;
+  let byob: AtLeast | null;
   try {
     byob = body.getReader({ mode: 'byob' }) as AtLeast;
   } catch {
+    byob = null;
   }
   const fill = byob?.readAtLeast?.bind(byob);
   if (byob === null || fill === undefined) {
     byob?.releaseLock();
     const reader = body.getReader();
-    return { read: () => reader.read(), cancel: () => void reader.cancel().catch(() => undefined) };
+    return { read: () => reader.read(), cancel: () => void Promise.allSettled([reader.cancel()]) };
   }
   const own = byob;
   let buffer = new ArrayBuffer(RAW_PART_BYTES);
@@ -1565,7 +1565,7 @@ function partsOf(body: ReadableStream<Uint8Array>): { read(): Promise<ReadableSt
       if (read.value !== undefined) buffer = read.value.buffer;
       return read;
     },
-    cancel: () => void own.cancel().catch(() => undefined),
+    cancel: () => void Promise.allSettled([own.cancel()]),
   };
 }
 
@@ -2036,7 +2036,7 @@ async function peekField(request: Request, credential: Resolved): Promise<Fillab
   try {
     return await fillable(copy, credential, inject);
   } finally {
-    if (!copy.bodyUsed) void copy.body?.cancel().catch(() => undefined);
+    if (!copy.bodyUsed) void Promise.allSettled([copy.body?.cancel()]);
   }
 }
 
@@ -2051,7 +2051,7 @@ async function boundedBody(request: Request, max = MAX_BODY_BYTES): Promise<Uint
     if (done) break;
     size += value.byteLength;
     if (size > max) {
-      void reader.cancel().catch(() => undefined);
+      void Promise.allSettled([reader.cancel()]);
       return null;
     }
     chunks.push(value);

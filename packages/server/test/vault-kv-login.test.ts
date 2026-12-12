@@ -1,4 +1,4 @@
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -97,7 +97,7 @@ async function vault(method: string, path: string, init: { token?: string; body?
   const body = init.body === undefined ? undefined : typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
   const response = await app.request(`/v1/${path}`, { method, headers, body });
   const text = await response.text();
-  return { status: response.status, body: text === '' ? null : (JSON.parse(text) as VaultResponse) };
+  return { status: response.status, body: text === '' ? null : (parseJson(text) as VaultResponse) };
 }
 const login = (jwt: string, role = SERVICE, mount = 'kubernetes', method = 'PUT') => vault(method, `auth/${mount}/login`, { body: { role, jwt } });
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {

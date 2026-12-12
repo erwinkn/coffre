@@ -1,9 +1,8 @@
-import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
-import { CoffreError, createClient, planImport } from '@coffre/client';
+import { CoffreError, createClient, planImport, type JsonObject } from '@coffre/client';
 import { DEFAULT_POLICY } from '@coffre/core/access';
 import { cloudflareAccess } from '@coffre/core/identity';
 import { generateWrite, parseRecipe, regenerateWrite, type Generation } from '@coffre/core/recipe';

@@ -1,15 +1,14 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test } from 'node:test';
 
-import { CoffreError } from '@coffre/client';
+import { CoffreError, parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import { credential as proxied } from '@coffre/client/credential';
 import { generateToken } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
 import { amend, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
+import { pluginContext } from './plugin-context.ts';
 import type { PluginContext } from '../src/plugins.ts';
 import { basic, credentialProxy, header, jwt, prefix, query, sigv4, type Credential, type CredentialProxyOptions, type Egress } from '../src/plugins/credential-proxy.ts';
 import { setSecurityHeaders } from '../src/security-headers.ts';
@@ -312,7 +311,7 @@ test('the configuration is checked: HTTPS, no private address however written, r
 
 test('a shaped placeholder fills exactly its slot, a query\'s and a header\'s: the handle anywhere else is refused, a redirect gets the shape back, and the real token echoed is redacted', async () => {
   const { env } = (await (await planOf(handle)).json()) as { env: Record<string, string> };
-  assert.deepEqual([env.STRIPE_KEY, env.DFNS_TOKEN!.split('.')[2], parseJson(Buffer.from(env.DFNS_TOKEN!.split('.')[1]!, 'base64url').toString()).org], [`sk_test_${handle}`, handle, 'or-sandbox']);
+  assert.deepEqual([env.STRIPE_KEY, env.DFNS_TOKEN!.split('.')[2], parseJsonObject(Buffer.from(env.DFNS_TOKEN!.split('.')[1]!, 'base64url').toString()).org], [`sk_test_${handle}`, handle, 'or-sandbox']);
   assert.equal((await app.request('/use/stripe/charges', { headers: { authorization: `Bearer ${env.STRIPE_KEY}` } })).status, 200);
   assert.equal(sent.at(-1)!.headers.get('authorization'), `Bearer ${STRIPE}`);
   for (const token of [env.DFNS_TOKEN!, `e30.e30.${handle}`]) {
@@ -381,13 +380,10 @@ test("credential(name).fetch, the app's helper, sends the handle as x-coffre-han
 });
 
 test("the proxy's own 503 says when to ask again, and only when coffre could not answer for a moment", async () => {
-  const failing = (error: CoffreError) => new Proxy({} as PluginContext, {
-    get: (_target, name) => {
-      if (name === 'workload') return async () => null;
-      if (name === 'use') return async () => Promise.reject(error);
-      if (name === 'publicUrl') return PUBLIC_URL;
-      return undefined;
-    },
+  const failing = (error: CoffreError) => pluginContext({
+    publicUrl: PUBLIC_URL,
+    workload: async () => null,
+    use: async () => { throw error; },
   });
   const answer = (context: PluginContext) => proxy.routes!.fetch(new Request(`${PUBLIC_URL}/use/market/dev/schumann/companies`, { headers: { 'x-api-key': handle } }), context);
   const moment = await answer(failing(new CoffreError(503, 'unavailable', 'coffre cannot check who you are right now')));

@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, randomBytes, verify as verifySignature } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';

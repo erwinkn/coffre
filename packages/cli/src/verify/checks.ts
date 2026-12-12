@@ -62,11 +62,11 @@ export class Checks {
     this.#out = out;
   }
 
-  get results(): readonly { name: string; status: Status; line: string }[] {
+  results(): readonly { name: string; status: Status; line: string }[] {
     return this.#results;
   }
 
-  get failed(): string[] {
+  failed(): string[] {
     return this.#results.filter(({ status }) => status === 'fail').map(({ name }) => name);
   }
 

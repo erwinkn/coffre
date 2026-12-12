@@ -1,7 +1,6 @@
-import type { JsonObject } from '@coffre/client';
 import { redirect, type ParsedLocation } from '@tanstack/react-router';
 import type { QueryClient } from '@tanstack/react-query';
-import type { CoffreClient, RouteInput } from '@coffre/client';
+import type { CoffreClient, JsonObject, RouteInput } from '@coffre/client';
 
 import { ShellLayout, SoloLayout } from './layout';
 import { memberRef, uiResult } from './lib/coffre';

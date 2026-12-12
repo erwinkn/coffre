@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJsonObject, type JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -90,7 +89,7 @@ function editIdToken(edit: (claims: JsonObject) => void): typeof fetch {
     if (url.pathname !== '/oauth/token' || !response.ok) return response;
     const body = (await response.json()) as { id_token: string };
     const [header, payload, signature] = body.id_token.split('.');
-    const claims = parseJson(Buffer.from(payload, 'base64url').toString('utf8'));
+    const claims = parseJsonObject(Buffer.from(payload, 'base64url').toString('utf8'));
     edit(claims);
     body.id_token = [header, Buffer.from(JSON.stringify(claims)).toString('base64url'), signature].join('.');
     return new Response(JSON.stringify(body), { status: 200, headers: response.headers });

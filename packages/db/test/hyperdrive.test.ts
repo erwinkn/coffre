@@ -243,7 +243,7 @@ test('a query on the database from inside its own transaction is refused at once
   const transaction = db.transaction(async (tx) => {
     await tx.execute(sql`insert into turns values ('committed')`);
     left = held.then(() => new Promise((resolve) => setTimeout(resolve, 20))).then(() => db.execute(sql`select count(*)::int as n from turns`));
-    left.catch(() => {});
+    void Promise.allSettled([left]);
     await held;
   });
   const elsewhere = db.execute(sql`select 1 as n`).then(n);

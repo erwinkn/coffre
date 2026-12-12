@@ -130,6 +130,14 @@ const strict = {
   'valid-typeof': 'error',
 };
 
+function classes(files, bases, getters = []) {
+  return { files, rules: { 'plain/plain-classes': ['error', { bases, getters }] } };
+}
+
+function traps(files, ...allow) {
+  return { files, rules: { 'plain/no-metaprogramming': ['error', { allow }] } };
+}
+
 export default defineConfig([
   {
     name: 'coffre/package-imports',
@@ -172,8 +180,63 @@ export default defineConfig([
     ignores: ['packages/ui/src/routeTree.gen.ts'],
     ...parsing,
     rules: {
-      'plain/max-use-state': 'error',
       'no-restricted-imports': ['error', uiBoundaries],
     },
   },
+  {
+    name: 'coffre/ui-state',
+    files: ['packages/ui/src/**/*.{ts,tsx}'],
+    // Wave 3 will consolidate the independent state in these existing components.
+    ignores: [
+      'packages/ui/src/routeTree.gen.ts',
+      'packages/ui/src/components/{directory,folders,generate-value,role-editor,service-tokens,trusted-workloads}.tsx',
+      'packages/ui/src/pages/{approval,environment,oauth-authorize,passkey,project-access,project-environments}.tsx',
+    ],
+    rules: { 'plain/max-use-state': 'error' },
+  },
+  // These public wire types accept arbitrary extension fields. The generated aliases mirror the route schemas.
+  {
+    files: ['packages/client/src/{api,credential}.ts'],
+    rules: { 'anti-slop/no-unsafe-dictionary-type': ['error', ['WireUnknownMap', 'WireJwks', 'JwksKey']] },
+  },
+  // These public properties compute live values, some of which must stay out of JSON and object spreads.
+  classes(['packages/core/src/kek/registry.ts'], [], ['KekRegistry.primary', 'KekRegistry.all']),
+  classes(['packages/conformance/src/idp/*.ts'], [], [
+    'DevIdp.origin', 'DevIdp.issuer', 'DevIdp.jwksUrl', 'FakeGitHubApp.privateKey', 'FakeGitHubApp.options',
+    'WorkloadIssuer.issuer', 'WorkloadIssuer.jwksUrl', 'WorkloadIssuer.requestUrl',
+  ]),
+  classes(['packages/server/src/api/errors.ts'], [], ['ApiError.status']),
+  classes(['packages/vault/src/signer.ts'], [], ['Signer.checked', 'Signer.blank', 'Signer.adopted', 'Signer.standing', 'Signer.dead']),
+  classes(['packages/vault/src/use.ts'], ['Map']),
+  classes(['packages/ui/src/lib/{changes,webauthn}.ts'], ['Refusal']),
+  // Node streams, Drizzle sessions and Workers entrypoints must implement their host's class protocol.
+  classes(['packages/client/src/workload-postgres.ts'], ['Duplex'], ['TunnelStream.readyState']),
+  classes(['packages/db/src/database.ts'], ['PostgresJsSession']),
+  classes(['packages/vault/test/workers/{signer,vault}-worker.ts'], ['Signer', 'signerObject']),
+  classes(['packages/cli/test/tunnel-properties.test.ts'], ['EventEmitter']),
+  classes(['packages/client/test/credential.test.ts'], [], ['Pinned.version', 'Pinned.purpose']),
+  // Guard every driver operation, including nested transactions and reserved connections.
+  traps(['packages/db/src/{database,postgres}.ts'], 'Proxy'),
+  // Test probes count or fail calls across the entire database and key-provider interfaces.
+  traps([
+    'packages/server/test/{app-fixture,db/postgres-pool}.ts',
+    'packages/vault/test/{about,adopt,secret-write,signer-host,upkeep,use}.test.ts',
+  ], 'Proxy'),
+  // Replace read-only host globals and construct own properties for arbitrary claim names in property tests.
+  traps(['packages/cli/test/libpq.test.ts', 'packages/ui/test/passkeys.test.ts', 'packages/core/test/workload-token-properties.test.ts'], 'Object.defineProperty'),
+  // The postgres-js wire driver decodes arbitrary OIDs and returns caller-selected column names and types.
+  {
+    files: ['packages/db/src/postgres-js/{types,result}.ts'],
+    rules: { 'anti-slop/no-unknown-returns': 'off' },
+  },
+  {
+    files: ['packages/db/src/postgres-js/{connection,index}.ts'],
+    rules: { 'anti-slop/no-unsafe-dictionary-type': 'off' },
+  },
+  // Driver queries are lazy promises. Array results and errors carry non-enumerable protocol metadata.
+  traps(['packages/db/src/postgres-js/{connection,result}.ts'], 'Object.defineProperty', 'Object.defineProperties'),
+  classes(['packages/db/src/postgres-js/platform.workerd.ts'], ['EventEmitter']),
+  classes(['packages/db/src/postgres-js/queue.ts'], [], ['Queue.length']),
+  classes(['packages/db/src/postgres-js/query.ts'], ['Promise'], ['Query.origin', 'Query.Symbol.species']),
+  classes(['packages/db/src/postgres-js/result.ts'], ['Array'], ['Result.Symbol.species']),
 ]);

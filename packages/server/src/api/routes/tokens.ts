@@ -141,6 +141,7 @@ function manages(who: Called, read: MemberTokens): boolean {
     const parsed: unknown = read.setting === null ? null : JSON.parse(read.setting);
     if (isScope(parsed)) setting = parsed;
   } catch {
+    return false;
   }
   if (setting === null || read.member.grants.some((grant) => !grant.found)) return false;
   const kept = read.member.grants.filter((grant) => !grant.tombstone);

@@ -44,6 +44,7 @@ export async function serveVault(config: NodeVaultConfig & { socket: string }, o
     try {
       const args = argumentsOf(await readBody(req));
       if (args === undefined) return reply(400, { error: 'the arguments must be a JSON array' });
+      // Safety: METHOD_NAMES enumerates the Vault contract. Each method validates its incoming arguments.
       const result = await (vault[name as keyof Vault] as (...args: unknown[]) => ReturnType<Vault[keyof Vault]>)(...args);
       reply(200, result === undefined ? {} : { result });
     } catch (error) {
@@ -106,12 +107,12 @@ export function connectVault(socket: string): Vault {
       req.end(body);
     });
   return {
-    use: (input) => call('use', input),
-    peek: (input) => call('peek', input),
-    caller: (input) => call('caller', input),
-    change: (input) => call('change', input),
-    weigh: (input) => call('weigh', input),
-    about: () => call('about'),
+    use: (...args) => call('use', ...args),
+    peek: (...args) => call('peek', ...args),
+    caller: (...args) => call('caller', ...args),
+    change: (...args) => call('change', ...args),
+    weigh: (...args) => call('weigh', ...args),
+    about: (...args) => call('about', ...args),
   };
 }
 

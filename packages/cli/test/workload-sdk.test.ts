@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -603,7 +602,7 @@ test("narrow's body is signed with its proof: a copy of the request carrying ano
   await session.narrow({ credentials: ['stripe'] });
   const [asked] = seen;
   const { jwk } = await generateProofKey();
-  const forged = JSON.stringify({ ...parseJson(asked!.body), key: jwk, constraints: {} });
+  const forged = JSON.stringify({ ...parseJsonObject(asked!.body), key: jwk, constraints: {} });
   const replayed = await fetch(asked!.url, { method: 'POST', headers: asked!.headers, body: forged });
   assert.equal(replayed.status, 401);
   assert.equal(((await replayed.json()) as { reason: string }).reason, 'req');
@@ -702,7 +701,7 @@ test('workload HMAC batches send one signed compute request and return per-item 
   const verified = [{ valid: true, version: 1, stale: true }, { valid: false }];
   const { session } = await signedIn(t, {
     upstream(sent) {
-      const body = parseJson(sent.body);
+      const body = parseJsonObject(sent.body);
       bodies.push(body);
       return { status: 200, body: { items: body.sign ? signed : verified } };
     },

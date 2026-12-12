@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -201,7 +200,7 @@ export async function fakeCloudflare(token: string) {
         return send(200, listed);
       }
       if (id === undefined && request.method === 'POST') {
-        const made = { id: `hd-${randomBytes(4).toString('hex')}`, caching: { disabled: false }, origin_connection_limit: 60, ...parseJson(text) } as FakeConfig;
+        const made = { id: `hd-${randomBytes(4).toString('hex')}`, caching: { disabled: false }, origin_connection_limit: 60, ...parseJsonObject(text) } as FakeConfig;
         configs.push(made);
         return send(200, visible(made));
       }
@@ -455,7 +454,7 @@ export function fakeOpener(dir: string): void {
 export async function settle(keys: PassThrough, task: Promise<unknown>, steps?: { end(): void }): Promise<void> {
   keys.write('\x03');
   stopWranglers();
-  await Promise.race([task.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
+  await Promise.race([Promise.allSettled([task]), new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
   steps?.end();
 }
 

@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonObject } from '@coffre/core/schemas';
+import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 import { definitionProblem, EVERYWHERE, INSTANCE_ROLES, isInstanceRole, isScope, ROLES, type RoleDefinition } from '@coffre/core/access';

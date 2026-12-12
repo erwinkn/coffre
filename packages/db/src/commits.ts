@@ -1,6 +1,8 @@
-type Pending = (() => void)[];
+import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 
-type Transactional = { transaction: (...args: never[]) => PromiseLike<unknown> };
+import type { Database, Transaction } from './database.ts';
+
+type Pending = (() => void)[];
 
 const pending = new WeakMap<object, Pending>();
 
@@ -11,9 +13,9 @@ export function afterCommit(tx: object, then: () => void): boolean {
   return true;
 }
 
-export function trackCommits<T extends Transactional>(db: T, outer: Pending | null = null): T {
-  const run = db.transaction.bind(db) as <R>(work: (tx: Transactional) => Promise<R>, ...rest: unknown[]) => Promise<R>;
-  const transaction = async <R>(work: (tx: Transactional) => Promise<R>, ...rest: unknown[]) => {
+export function trackCommits<T extends Database>(db: T, outer: Pending | null = null): T {
+  const run = db.transaction.bind(db);
+  const transaction = async <R>(work: (tx: Transaction) => Promise<R>, ...rest: [config?: PgTransactionConfig]) => {
     const list: Pending = [];
     const result = await run((tx) => {
       pending.set(tx, list);
@@ -23,6 +25,6 @@ export function trackCommits<T extends Transactional>(db: T, outer: Pending | nu
     else for (const then of list) then();
     return result;
   };
-  db.transaction = transaction as T['transaction'];
+  db.transaction = transaction;
   return db;
 }

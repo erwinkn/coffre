@@ -1,7 +1,9 @@
-import type { JsonObject } from '@coffre/core/schemas';
 import type { Query } from 'drizzle-orm';
+import type { PgPreparedQuery, PreparedQueryConfig } from 'drizzle-orm/pg-core';
 
 import { tablesOf, type Queryable } from './database.ts';
+
+type Bindings = Parameters<PgPreparedQuery<PreparedQueryConfig>['execute']>[0];
 
 type Built = { query: Query; fields: unknown; joinsNotNullableMap: unknown };
 
@@ -9,13 +11,14 @@ type Select = PromiseLike<unknown> & { toSQL(): Query; prepare(...name: never[])
 
 export function prepared<Q extends Select>(
   build: (db: Queryable) => Q,
-): (db: Queryable, values?: JsonObject) => Promise<Awaited<Q>> {
+): (db: Queryable, values?: Bindings) => Promise<Awaited<Q>> {
   const builds = new WeakMap<object, Built>();
   return (db, values = {}) => {
     const tables = tablesOf(db);
     let built = builds.get(tables);
     if (built === undefined) {
       const builder = build(db);
+      // Safety: Drizzle’s prepared select stores these two mappings for decoding rows.
       const { fields, joinsNotNullableMap } = (builder as { prepare(): { fields: unknown; joinsNotNullableMap: unknown } }).prepare();
       built = { query: builder.toSQL(), fields, joinsNotNullableMap };
       builds.set(tables, built);
@@ -32,6 +35,6 @@ export function prepared<Q extends Select>(
 type Session<T> = {
   prepareQuery(query: Query, fields: unknown, nameOrMethod: string | undefined, isResponseInArrayMode: boolean): {
     joinsNotNullableMap: unknown;
-    execute(values: JsonObject): Promise<T>;
+    execute(values: Bindings): Promise<T>;
   };
 };

@@ -1,4 +1,4 @@
-import type { JsonObject } from '@coffre/core/schemas';
+import type { JsonValue } from '@coffre/core/schemas';
 import type { SQLWrapper } from 'drizzle-orm';
 import type { PgDialect } from 'drizzle-orm/pg-core';
 
@@ -8,17 +8,23 @@ export function later(tx: Transaction, statement: SQLWrapper): void {
   void laterRows(tx, statement);
 }
 
-export function laterRows<Row = JsonObject>(tx: Transaction, statement: SQLWrapper): Promise<Row[]> {
+type Deferred<Row> = Promise<Row[]> & { later: boolean; execute(): void };
+type Internals<Row> = {
+  dialect: PgDialect;
+  session: { client: { unsafe(text: string, values: unknown[]): Deferred<Row> } };
+};
+
+export function laterRows<Row = Record<string, JsonValue | Buffer | Date | bigint>>(tx: Transaction, statement: SQLWrapper): Promise<Row[]> {
   const transaction: object = tx;
   // Safety: Drizzle attaches both to every PgTransaction but declares them protected.
-  const { dialect, session } = transaction as { dialect: PgDialect; session: { client: object } };
+  const { dialect, session } = transaction as Internals<Row>;
   const { sql, params } = dialect.sqlToQuery(statement.getSQL());
-  const query = (session.client as { unsafe(text: string, values: unknown[]): Promise<Row[]> & { later: boolean; execute(): void } }).unsafe(sql, params);
+  const query = session.client.unsafe(sql, params);
   query.later = true;
   void Promise.resolve().then(() => {
     query.execute();
   });
   const answer = new Promise<Row[]>((resolve, reject) => void Promise.prototype.then.call(query, (rows) => resolve([...(rows as Row[])]), reject));
-  answer.catch(() => {});
+  void Promise.allSettled([answer]);
   return answer;
 }

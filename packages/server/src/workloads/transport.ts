@@ -49,13 +49,13 @@ export function fetchTransport(fetchImpl: typeof fetch = fetch): WorkloadTranspo
         throw FetchRefused.unreached(url, error);
       }
       if (response.status !== 200) {
-        await response.body?.cancel().catch(() => {});
+        await Promise.allSettled([response.body?.cancel()]);
         throw FetchRefused.answered(url, response.status);
       }
       try {
         claimsJSON(url, response.headers.get('content-type'));
       } catch (error) {
-        await response.body?.cancel().catch(() => {});
+        await Promise.allSettled([response.body?.cancel()]);
         throw error;
       }
       cacheControl?.(response.headers.get('cache-control'));
@@ -75,7 +75,7 @@ export async function capped(url: URL, body: ReadableStream<Uint8Array> | null):
       if (done) break;
       size += value.byteLength;
       if (size > MAX_BODY_BYTES) {
-        await reader.cancel().catch(() => {});
+        await Promise.allSettled([reader.cancel()]);
         throw new FetchRefused(url, `is larger than ${MAX_BODY_BYTES} bytes`);
       }
       chunks.push(value);

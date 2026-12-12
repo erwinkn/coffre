@@ -17,6 +17,16 @@ export function parseJson(text: string): JsonValue {
   return decoded.value;
 }
 
+export function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseJsonObject(text: string): JsonObject {
+  const value = parseJson(text);
+  if (!isJsonObject(value)) throw new TypeError('expected a JSON object');
+  return value;
+}
+
 export function fromBase64(text: string): string {
   try {
     return atob(text);

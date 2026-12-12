@@ -101,9 +101,7 @@ export class WorkerdSocket extends EventEmitter {
 
   abort(): void {
     const raw = this.raw!;
-    void (this.writer ?? raw.writable).abort().catch(() => {});
-    void (this.reader ?? raw.readable).cancel().catch(() => {});
-    void raw.close().catch(() => {});
+    void Promise.allSettled([(this.writer ?? raw.writable).abort(), (this.reader ?? raw.readable).cancel(), raw.close()]);
   }
 
   async read(): Promise<void> {

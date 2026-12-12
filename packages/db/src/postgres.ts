@@ -43,14 +43,14 @@ export function postgresSession(url: string, options: Omit<ClientOptions, 'max'>
   const client = postgresClient(url, { ...options, max: 1, onclose: (id) => ((lost = true), options.onclose?.(id)) });
   const refused = () => {
     const answer = Promise.reject(new SessionLost());
-    answer.catch(() => {});
+    void Promise.allSettled([answer]);
     return Object.assign(answer, { values: () => answer, execute: () => answer });
   };
   return new Proxy(client, {
     get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
+      const value: unknown = target[key as keyof typeof target];
       if (typeof value !== 'function' || !ASKED.has(key)) return value;
-      return (...args: unknown[]) => (lost ? refused() : (value as (...args: unknown[]) => unknown).apply(target, args));
+      return (...args: unknown[]) => (lost ? refused() : value.apply(target, args));
     },
   });
 }
@@ -58,20 +58,21 @@ export function postgresSession(url: string, options: Omit<ClientOptions, 'max'>
 function asPgSends<T extends object>(client: T): T {
   return new Proxy(client, {
     get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
+      const value: unknown = target[key as keyof typeof target];
+      if (typeof value !== 'function') return value;
       if (key === 'unsafe') {
         return (text: string, values?: unknown[], ...rest: unknown[]) =>
-          (value as (...args: unknown[]) => unknown).call(target, text, Array.isArray(values) ? values.map(sent) : values, ...rest);
+          value.call(target, text, Array.isArray(values) ? values.map(sent) : values, ...rest);
       }
       if (key === 'group') {
         return (statements: { query: string; parameters?: unknown[]; arrays?: boolean }[]) =>
-          (value as (...args: unknown[]) => unknown).call(target, statements.map((statement) => ({ ...statement, parameters: statement.parameters?.map(sent) })));
+          value.call(target, statements.map((statement) => ({ ...statement, parameters: statement.parameters?.map(sent) })));
       }
       if (key === 'begin' || key === 'savepoint' || key === 'reserve') {
         return (...args: unknown[]) => {
           const work = args.at(-1);
           if (typeof work !== 'function') return (value as (...args: unknown[]) => Promise<object>).apply(target, args).then(asPgSends);
-          return (value as (...args: unknown[]) => unknown).apply(target, [...args.slice(0, -1), (tx: object) => work(asPgSends(tx))]);
+          return value.apply(target, [...args.slice(0, -1), (tx: object) => work(asPgSends(tx))]);
         };
       }
       return value;

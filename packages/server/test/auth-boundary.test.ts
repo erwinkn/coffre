@@ -101,7 +101,7 @@ test("on Workers the caller's address is Cloudflare's header, when it is an addr
   assert.equal(cloudflareSourceIp(new Request('https://coffre.test/api/me')), null);
 });
 
-const page = (ask: (client: Parameters<Parameters<typeof app.render>[1]>[0]['client']) => Promise<unknown>) =>
+const page = <T>(ask: (client: Parameters<Parameters<typeof app.render>[1]>[0]['client']) => Promise<T>) =>
   app.render({ headers: { cookie: `${SESSION}=bo-web` } }, async ({ client }) => {
     try {
       return { shown: await ask(client) };

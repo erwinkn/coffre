@@ -236,7 +236,7 @@ test("a session the vault stops is answered as 0.14.7 answered it, at its caller
   const noReads = await openApp({ auth, workloads: { noReads: true }, gates });
   try {
     const of = sql`principal = ${DEPLOY}`;
-    const stops: [string, () => Promise<unknown>, number, string, RegExp, typeof app][] = [
+    const stops: [string, () => ReturnType<typeof amend>, number, string, RegExp, typeof app][] = [
       ['pending', () => amend(world, 'bindings', of, { policy: '{"approve":true}' }), 401, 'unauthenticated', /waits for a manager/, app],
       ['source', () => amend(world, 'bindings', of, { policy: '{"sources":["198.51.100.0/24"]}' }), 401, 'unauthenticated', /^192\.0\.2\.7 is outside the binding's sources$/, app],
       ['frozen', () => amend(world, 'credentials', sql`token_hash = ${tokenOf(deploy.token)}`, { frozenAt: new Date() }), 403, 'forbidden', /^frozen: a manager stopped this use/, app],

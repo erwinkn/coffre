@@ -81,7 +81,6 @@ test("wrangler's login prints the link setup reads, and its listener takes the a
   try {
     const links: string[] = [];
     signing = steps.run(0, async (step) => (await cloudflareToken(deploymentWrangler(dir), step, (_label, address) => links.push(address)), 'Signed in'));
-    signing.catch(() => {});
     const refused = assert.rejects(signing);
     for (let tries = 0; links.length === 0; tries += 1) {
       assert.ok(tries < 600, 'no link from wrangler login');

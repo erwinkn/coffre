@@ -110,7 +110,7 @@ function cpu(of: Map<string, number[]>): Record<string, number> {
   return Object.fromEntries([...of].map(([name, pids]) => [name, pids.reduce((sum, pid) => sum + total(pid), 0)]));
 }
 
-async function measure(deployment: Deployment, request: () => Promise<unknown>): Promise<Record<string, number>> {
+async function measure<T>(deployment: Deployment, request: () => Promise<T>): Promise<Record<string, number>> {
   const of = processes(deployment.serving());
   const before = cpu(of);
   await request();
@@ -133,7 +133,7 @@ const marked = Array.from({ length: Number(values.marks) }, (_, i) => `MARK_${i}
 let sensitive = false;
 
 type Who = { browser: Browser; api: CoffreClient };
-type Path = { name: string; request: () => Promise<unknown>; workersOnly?: boolean };
+type Path = { name: string; request: () => Promise<void>; workersOnly?: boolean };
 
 async function ok(response: Response): Promise<void> {
   await response.text();

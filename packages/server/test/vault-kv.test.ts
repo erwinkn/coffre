@@ -1,9 +1,7 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
-import { CoffreError } from '@coffre/client';
+import { CoffreError, parseJson, type JsonObject } from '@coffre/client';
 import { cloudflareAccess } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
 import { credential, emptyDatabase, environment, grant, identity, instance, principal, project, rewrite, role, rows, secret, user, value, write } from '@coffre/vault/testing';

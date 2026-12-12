@@ -12,7 +12,7 @@ export function testPostgresPool(connectionString: string, allowExitOnIdle = fal
 
 export type Sent = { text: string; values: unknown[]; rows: number; count: number; held: boolean; ms: number };
 
-type Answer = PromiseLike<unknown> & { then: PromiseLike<unknown>['then']; execute?: () => unknown };
+type Answer = PromiseLike<unknown> & { then: PromiseLike<unknown>['then']; execute?: () => Answer };
 
 const TRANSACTION = /^\s*(begin|commit|rollback|savepoint|release\s+savepoint|prepare\s+transaction)\b/i;
 
@@ -30,7 +30,7 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
   const watch = <T extends object>(target: T, held: boolean, first?: () => void): T =>
     new Proxy(target, {
       get(on, key) {
-        const value: unknown = Reflect.get(on, key, on);
+        const value: unknown = on[key as keyof typeof on];
         if (typeof value !== 'function') return value;
         if (key === 'unsafe') {
           return (text: string, values: unknown[] = [], ...rest: unknown[]) => {
@@ -61,7 +61,7 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
             if (execute !== undefined) {
               query.execute = () => {
                 execute();
-                void query.then(() => {}, () => {});
+                void Promise.allSettled([query]);
                 return query;
               };
             }
@@ -70,7 +70,8 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
         }
         if (key === 'begin' || key === 'savepoint') {
           return (...args: unknown[]) => {
-            const work = args.pop() as (tx: object) => unknown;
+            const work = args.pop();
+            if (typeof work !== 'function') throw new TypeError('expected a transaction callback');
             const options = typeof args[0] === 'string' ? args[0] : '';
             let asked = false;
             const begun = hooked ? undefined : key === 'begin'
@@ -84,7 +85,7 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
               begun?.();
               statement('savepoint');
             }
-            const run = (value as (...beginArgs: unknown[]) => Promise<unknown>).call(on, ...args, (tx: object) => work(watch(tx, true, begun)));
+            const run = (value as (...beginArgs: unknown[]) => ReturnType<PostgresClient['begin']>).call(on, ...args, (tx: object) => work(watch(tx, true, begun)));
             if (hooked) return run;
             return run.then(
               (result) => {
@@ -98,7 +99,7 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
             );
           };
         }
-        return (value as (...args: unknown[]) => unknown).bind(on);
+        return value.bind(on);
       },
     });
   return watch(client, false);
@@ -112,13 +113,13 @@ export function answering(answer: (text: string, values: unknown[]) => JsonObjec
         asArrays = true;
         return statement;
       },
-      then: (resolve: (rows: unknown) => unknown, reject: (error: unknown) => unknown) =>
+      then: (...handlers: Parameters<Answer['then']>) =>
         Promise.resolve()
           .then(() => {
             const rows = answer(text, values);
             return Object.assign(asArrays ? rows.map((row) => Object.values(row)) : rows, { count: rows.length });
           })
-          .then(resolve, reject),
+          .then(...handlers),
     };
     return statement;
   };

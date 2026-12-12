@@ -1,5 +1,4 @@
-import { parseJson, urlComponent } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, urlComponent, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';

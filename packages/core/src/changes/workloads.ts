@@ -1,6 +1,7 @@
 import type { CredentialScope } from '../access.ts';
 import type { CallerIdentity } from '../identity/aws.ts';
 import type { VerifiedUnder } from '../identity/proofs.ts';
+import type { BindingFields } from '../schemas.ts';
 import type { Issued } from './signin.ts';
 
 export type WorkloadChanges = EnrollmentChanges | TokenExchange | WorkloadSignin | WorkloadRenew | TokenBind | TokenUnbind;
@@ -40,9 +41,9 @@ export type Renewed = { expiresAt: string } & ({ enrollmentId: string; binding: 
 export type NewBinding = {
   profile: string;
   issuer: string | null;
-  claims: object;
+  claims: BindingFields;
   keys: { uri: string } | { jwks: unknown };
-  policy: object | null;
+  policy: BindingFields | null;
   scope: Record<string, string> | null;
   label: string | null;
   replaces: string[];

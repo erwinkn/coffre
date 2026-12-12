@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
@@ -105,9 +104,9 @@ async function run(mode: Mode, args: string[]): Promise<void> {
     out.write(`  ${s.green('✓')} ${'restored'.padEnd(19)} into ${database}, ${mode === 'restore' ? 'as its owner, with its grants' : 'without owners or grants'}\n`);
     const log = await checkRestored(report, url, manifest, keys);
 
-    if (report.failed.length > 0) {
+    if (report.failed().length > 0) {
       const stays = mode === 'restore' ? ` What was restored stays in ${database}: drop it, and create it again, to restore once more.` : '';
-      out.write(`\n${s.red('✗')} ${s.bold(`The backup does not hold up: ${listed(report.failed, 'and')} failed.`)}${stays}\n`);
+      out.write(`\n${s.red('✗')} ${s.bold(`The backup does not hold up: ${listed(report.failed(), 'and')} failed.`)}${stays}\n`);
       process.exitCode = 1;
       return;
     }
@@ -116,7 +115,7 @@ async function run(mode: Mode, args: string[]): Promise<void> {
         ? " Without keys: the head's MAC, the sealed rows and the values are not checked."
         : log === 'none'
           ?
-            ` Under the keys given, values: ${report.results.find(({ name }) => name === 'values')?.line ?? 'not checked'}. ` +
+            ` Under the keys given, values: ${report.results().find(({ name }) => name === 'values')?.line ?? 'not checked'}. ` +
             'The vault seals its rows and signs its first head as it adopts the database.'
           : log === 'adopted'
             ? ' Under the keys given, its rows and the entry that waits are the vault’s: a vault deployed with them signs that entry, its first, and goes on.'
@@ -334,8 +333,10 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   const failed = !ok(ran) && (ok(written) || stopped || brokenPipe) ? ran.stderr || failure('psql', ran) : failure('pg_restore', written);
   const found = /coffre: not empty: (\[.*\])/.exec(failed)?.[1];
   if (found !== undefined) {
-    const names = (parseJson(found) as string[]).slice(0, 3);
-    const more = (parseJson(found) as string[]).length - names.length;
+    // Safety: The restore query emits a JSON array of table names after this marker.
+    const all = parseJson(found) as string[];
+    const names = all.slice(0, 3);
+    const more = all.length - names.length;
     throw new BackupError(`${libpq.database} is not empty: it holds ${listed(more > 0 ? [...names, `${more} more`] : names, 'and')}. Restore into a new database: createdb, as the owner`);
   }
   if (!ok(written) && /(?:unrecognized|unknown|illegal) option.*restrict-key/i.test(written.stderr)) {
@@ -425,7 +426,7 @@ async function checkRestored(report: Checks, url: URL, manifest: Manifest | null
     await client.unsafe('COMMIT');
     return log;
   } finally {
-    await client.end().catch(() => {});
+    await Promise.allSettled([client.end()]);
   }
 }
 
@@ -543,7 +544,7 @@ async function* batches<Row>(client: PostgresClient, query: string): AsyncGenera
       yield rows;
     }
   } finally {
-    await client.unsafe(`CLOSE ${cursor}`).catch(() => {});
+    await Promise.allSettled([client.unsafe(`CLOSE ${cursor}`)]);
   }
 }
 

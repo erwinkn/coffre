@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -7,7 +6,7 @@ import { after, beforeEach, test } from 'node:test';
 import { createProof, generateProofKey, thumbprint, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, signin } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
-import {  binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
+import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
 import '../src/api/router.ts';

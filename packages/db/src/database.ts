@@ -55,12 +55,12 @@ function guarded(client: Client): Client {
   };
   return new Proxy(client, {
     get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
+      const value: unknown = target[key as keyof typeof target];
       if (typeof value !== 'function' || !ASKS.has(key)) return value;
       return (...args: unknown[]) => {
         refuse(target);
         if (key === 'unsafe' && preparing.getStore() === true) args = [args[0], args[1] ?? [], { ...(args[2] as object | undefined), prepare: true }];
-        return (value as (...args: unknown[]) => unknown).apply(target, args);
+        return value.apply(target, args);
       };
     },
   });

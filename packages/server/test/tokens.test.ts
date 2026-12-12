@@ -1,3 +1,4 @@
+import { refusingVault } from './refusing-vault.ts';
 import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
@@ -256,7 +257,7 @@ test("ending a session: the caller's own, or anyone's to whoever runs the instan
 
 test("behind Cloudflare Access there are no tokens, handles or sessions of coffre's: 404, before the vault is asked", async () => {
   const asked: string[] = [];
-  const vault = new Proxy({}, { get: (_, name) => () => asked.push(String(name)) });
+  const vault = refusingVault(asked);
   const ctx: Pick<ApiContext, 'caller'> & { auth: { mode: 'cloudflare' }; vault: object } = { auth: { mode: 'cloudflare' }, vault, caller: async () => { asked.push('caller'); throw new Error('unexpected caller'); } };
   for (const [key, def] of Object.entries(tokenRoutes)) {
     // Safety: Cloudflare mode must refuse the route before the rest of the context is read.

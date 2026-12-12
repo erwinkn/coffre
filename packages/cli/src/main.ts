@@ -1168,11 +1168,12 @@ async function run(args: string[]): Promise<void> {
   const paths = bound?.places ?? environmentPaths(positionals);
   const placed = bound === null ? await placeholders(paths) : null;
   if (placed !== null) sayPlaceholders(placed, paths, to, 'run');
-  const values = bound?.env ?? placed?.env ?? Object.fromEntries(await readOrEnd(paths));
+  const entries = Object.entries(bound?.env ?? placed?.env ?? Object.fromEntries(await readOrEnd(paths)));
   for (const tunnel of placed?.tunnels ?? []) {
     const { url } = await listen(tunnel, placed!.handle).catch((error: unknown) => fail((error as Error).message));
-    Object.defineProperty(values, tunnel.key, { value: url, enumerable: true, writable: true, configurable: true });
+    entries.push([tunnel.key, url]);
   }
+  const values = Object.fromEntries(entries);
   const kept = flags['keep-existing'] ? Object.keys(values).filter((key) => Object.hasOwn(process.env, key)) : [];
   for (const key of kept) delete values[key];
   if (kept.length > 0) {

@@ -474,13 +474,7 @@ test('within its memory a use reads nothing again, counted from the read; within
 
 test("a person's own read is never remembered, on any credential of theirs: they read back what they just wrote; a service's and a proxied use's are", async () => {
   let statements = 0;
-  const db = new Proxy(vault.db, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
-      if (name !== 'execute' || typeof member !== 'function') return member;
-      return (...args: unknown[]) => ((statements += 1), (member as (...args: unknown[]) => unknown).apply(target, args));
-    },
-  });
+  const db = countStatements(vault.db, () => statements++);
   const counted = { ...vault, db };
   const place = { projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' };
   const account = identity(ada);
@@ -549,8 +543,8 @@ function unreachable({ writes = false, failure = { code: 'ECONNREFUSED' }, durin
   const gone = new Proxy(db, {
     get(target, name) {
       if (name === 'transaction' || (name === 'execute' && !writes)) return refuse;
-      const value: unknown = Reflect.get(target, name, target);
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      const value: unknown = target[name as keyof typeof target];
+      return typeof value === 'function' ? value.bind(target) : value;
     },
   });
   Object.assign(vault, { db: gone });
@@ -943,13 +937,7 @@ test('a credential\'s last use moves on every five minutes, under no MAC, and ta
 
 test("a use logged moves its credential's last use on in its write, a round trip less; one the cap refuses moves nothing; one with nothing to log, in a statement of its own", async () => {
   let statements = 0;
-  const db = new Proxy(vault.db, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
-      if ((name !== 'execute' && name !== 'transaction') || typeof member !== 'function') return member;
-      return (...args: unknown[]) => ((statements += 1), (member as (...args: unknown[]) => unknown).apply(target, args));
-    },
-  });
+  const db = countStatements(vault.db, () => statements++, true);
   const counted = { ...vault, db };
   const counting = async (asked: Ask) => {
     statements = 0;
@@ -1073,7 +1061,7 @@ test('a binding that lists "*" where a reference lives is not handed its source\
   const { bound } = await workload({ reads: { [w.prod.id]: { keys: '*' } } });
   assert.deepEqual(await got(ask('pod', 'market/prod', ['LINK', 'DATABASE_URL', 'FLAG'], keyed)), { LINK: 'refused: use_only', DATABASE_URL: 'postgres://prod', FLAG: 'on' });
   await write(vault, ...rows('grants', grant(bound.principal, 'viewer', { environment: w.billed })));
-  const scope = JSON.stringify([...parseJson(bound.scope!), { projectId: w.billing.id, environmentId: w.billed.id, role: 'viewer' }]);
+  const scope = JSON.stringify([...(parseJson(bound.scope!) as { projectId: string; environmentId: string; role: string }[]), { projectId: w.billing.id, environmentId: w.billed.id, role: 'viewer' }]);
   const listing = binding(bound.principal, { profile: 'kubernetes', scope, policy: JSON.stringify({ reads: { [w.prod.id]: { keys: '*' }, [w.billed.id]: { keys: [w.token.id] } } }) });
   await write(vault, ...rows('bindings', listing), ...rows('credentials', session('pod-2', listing)));
   assert.deepEqual(await got(ask('pod-2', 'market/prod', ['LINK'], { proof: 'pod-2' })), { LINK: 'billing-token' });
@@ -1229,13 +1217,7 @@ test("a peek says what `coffre run` generates by: each key's version id, its rec
 
 test('a fresh ask reads its rows now, never from the memory, and is remembered all the same: a peek and a use alike', async () => {
   let statements = 0;
-  const db = new Proxy(vault.db, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
-      if (name !== 'execute' || typeof member !== 'function') return member;
-      return (...args: unknown[]) => ((statements += 1), (member as (...args: unknown[]) => unknown).apply(target, args));
-    },
-  });
+  const db = countStatements(vault.db, () => statements++);
   const counted = { ...vault, db };
   const asked = ask('ci', 'market/prod', ['DATABASE_URL'], { purpose: 'run' });
   const fresh = { ...asked, fresh: true };
@@ -1260,13 +1242,7 @@ test('a fresh ask reads its rows now, never from the memory, and is remembered a
 
 test('a peek is what a use would give, key by key, and writes nothing: no entry, no exposure, no last use; one read, none within the memory', async () => {
   let statements = 0;
-  const db = new Proxy(vault.db, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
-      if (name !== 'execute' || typeof member !== 'function') return member;
-      return (...args: unknown[]) => ((statements += 1), (member as (...args: unknown[]) => unknown).apply(target, args));
-    },
-  });
+  const db = countStatements(vault.db, () => statements++);
   const counted = { ...vault, db };
   const run = { purpose: 'run' };
   const asks = [ask('ada', 'market/prod', null, run), ask('ada', 'market/staging', null, run), ask('ada', 'market/staging', null, { ...run, mine: true }), ask('ci-sensitive', 'market/prod', null, run), ask('bo', 'market/prod', null, run), ask('ada', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'LINK', 'NOPE'])];
@@ -1367,3 +1343,16 @@ test('plan digests cover every verified route and a bad MAC prevents opening any
   assert.equal(await got(expose), 'route_changed');
   assert.deepEqual(await got({ ...proxy, route: undefined }), { FLAG: 'on' });
 });
+
+function countStatements(db: typeof vault.db, count: () => void, transactions = false) {
+  return new Proxy(db, {
+    get(target, name) {
+      const member: unknown = target[name as keyof typeof target];
+      if ((name !== 'execute' && !(transactions && name === 'transaction')) || typeof member !== 'function') return member;
+      return (...args: unknown[]) => {
+        count();
+        return member.apply(target, args);
+      };
+    },
+  });
+}

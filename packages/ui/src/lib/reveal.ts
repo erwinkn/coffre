@@ -15,10 +15,10 @@ export function revealIsCurrent(
 
 export type Read = { value: string; version: number | null; from: string | null };
 
-export async function stampedRead(
+export async function stampedRead<T>(
   row: { version: number | null; from: string | null },
   read: () => Promise<Read>,
-  refetch: () => Promise<unknown>,
+  refetch: () => Promise<T>,
 ): Promise<Reveal> {
   const { value, version, from } = await read();
   if (version !== row.version || from !== row.from) await refetch();

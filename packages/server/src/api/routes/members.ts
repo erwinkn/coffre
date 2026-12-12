@@ -1,7 +1,7 @@
 import type { Queryable } from '@coffre/db';
 import { administers, EVERYWHERE, inScope, isScope, normalScope, runsInstance, type Filter, type InstanceRole, type Permission, type Policy, type Role, type RoleDefinition, type Scope } from '@coffre/core/access';
 import type { McpScope } from '@coffre/core/mcp';
-import { instanceRole, roleId, scopeInput, slug } from '@coffre/core/schemas';
+import { decodeJson, instanceRole, roleId, scopeInput, slug } from '@coffre/core/schemas';
 import type { AccessChange, Called } from '@coffre/core/vault';
 import { z } from 'zod';
 
@@ -156,11 +156,8 @@ type Standing = Pick<MemberRow, 'id' | 'status' | 'role' | 'scope'>;
 
 function scopeOf(row: Standing): Scope {
   if (row.scope === null) return EVERYWHERE;
-  try {
-    const scope: unknown = JSON.parse(row.scope);
-    if (isScope(scope)) return scope;
-  } catch {
-  }
+  const decoded = decodeJson(row.scope);
+  if (decoded.ok && isScope(decoded.value)) return decoded.value;
   return { projects: { only: [] }, environments: { only: [] } };
 }
 

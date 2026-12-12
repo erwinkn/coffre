@@ -31,10 +31,12 @@ export async function listen(
       response.setEncoding('utf8');
       response.on('data', (chunk: string) => (body = (body + chunk).slice(0, 1000)));
       response.on('end', () => {
-        let message = body.trim();
+        let message: string;
         try {
-          message = (JSON.parse(body) as { message?: string }).message ?? message;
-        } catch {}
+          message = (JSON.parse(body) as { message?: string }).message ?? body.trim();
+        } catch {
+          message = body.trim();
+        }
         const refusal = `(${response.statusCode})${message === '' ? '' : `: ${message}`}`;
         if (!said.has(refusal)) {
           said.add(refusal);

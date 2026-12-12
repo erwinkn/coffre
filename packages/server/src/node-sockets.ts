@@ -23,7 +23,7 @@ export async function upgrade(runtime: CoffreRuntime, incoming: IncomingMessage,
   const answer = await admitSocket(request, runtime, incoming.socket.remoteAddress ?? null);
   if (socket.destroyed) return;
   if (answer instanceof Response) {
-    void answer.body?.cancel().catch(() => undefined);
+    void Promise.allSettled([answer.body?.cancel()]);
     const headers = [...answer.headers].filter(([name]) => !FRAMING.has(name)).map(([name, value]) => `${name}: ${value}\r\n`).join('');
     const gone = setTimeout(() => socket.destroy(), 1000);
     gone.unref();
@@ -36,7 +36,8 @@ export async function upgrade(runtime: CoffreRuntime, incoming: IncomingMessage,
   socket.off('end', ignore);
   sockets.handleUpgrade(incoming, socket, head, (ws) => {
     socket.off('error', ignore);
-    void session(fromWebSocket(ws), connect).catch(() => undefined).finally(() => ws.terminate());
+    const terminate = () => ws.terminate();
+    void session(fromWebSocket(ws), connect).then(terminate, terminate);
   });
 }
 
@@ -52,7 +53,9 @@ function fromWebSocket(ws: WebSocket): Pipe {
         ws.off('message', deliver);
         try {
           end();
-        } catch {}
+        } catch {
+          return;
+        }
       };
       const deliver = (data: Buffer, binary: boolean) => {
         if (!binary || done || data.length === 0) return;
@@ -115,13 +118,17 @@ function fromNetSocket(socket: NetSocket | ReturnType<typeof tls>): Socket {
           done = true;
           try {
             controller.close();
-          } catch {}
+          } catch {
+            return;
+          }
         });
         on('error', (error: Error) => {
           done = true;
           try {
             controller.error(error);
-          } catch {}
+          } catch {
+            return;
+          }
         });
       },
       pull: () => void socket.resume(),

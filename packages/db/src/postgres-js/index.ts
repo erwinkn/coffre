@@ -255,7 +255,7 @@ export default function postgres(given: Options): Sql {
         if (decided || (holding && !q.later)) {
           const refused = stopped ?? Errors.generic('TRANSACTION_ENDED', 'The transaction has ended, so the statement was not sent');
           if (!closing) unfinished ??= Errors.generic('TRANSACTION_UNFINISHED', 'The transaction\'s work asked a statement once it had settled, so the transaction rolled back');
-          q.catch(() => {});
+          void Promise.allSettled([q]);
           return q.reject(refused);
         }
         q.catch((e: unknown) => {

@@ -40,7 +40,7 @@ const noUnguardedThrowingParseCall = rule(
   'This call throws on malformed input, and nothing catches it here: wrap it in try/catch, or parse with a schema that returns a result.',
   (context) => {
     const { sourceCode } = context;
-    if (!mentions(sourceCode.text, /JSON\.parse|decodeURI|\batob\b/)) return {};
+    if (!mentions(sourceCode.text, /\bJSON\b|decodeURI|\batob\b/)) return {};
     return {
       CallExpression(node) {
         if (!throwingParse(node, sourceCode)) return;
@@ -280,8 +280,9 @@ const noSilentCatch = {
             isDiscarded(node) || kept === 'all'
               ? isSilentHandler(handler)
               : kept === 'empty-block' &&
-                handler?.type === 'ArrowFunctionExpression' &&
-                /^\{\s*\}$/.test(context.sourceCode.getText(handler.body));
+                isFunction(handler) &&
+                handler.body.type === 'BlockStatement' &&
+                handler.body.body.length === 0;
           if (silent) context.report({ node, messageId: 'handler' });
         } else if (
           method === 'then' &&

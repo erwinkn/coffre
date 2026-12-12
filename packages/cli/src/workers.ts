@@ -720,11 +720,8 @@ async function serveElsewhere(
 async function answers(url: string, waiting: (seconds: number) => void): Promise<boolean> {
   const start = Date.now();
   for (;;) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
-      if (response.status === 200) return true;
-    } catch {
-    }
+    const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' }).catch(() => null);
+    if (response?.status === 200) return true;
     const elapsed = Date.now() - start;
     if (elapsed >= ANSWER_WITHIN_MS) return false;
     waiting(Math.round(elapsed / 1000));

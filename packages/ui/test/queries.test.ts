@@ -262,9 +262,9 @@ test('the directory keeps which Owners the deployment names, for the tag and the
   assert.equal(result.principals[0]?.declared, true);
 });
 
-function environmentClient({ accessible, secrets, archivedAt = null }: { accessible: boolean; secrets: () => Promise<unknown>; archivedAt?: string | null }) {
+function environmentClient({ accessible, secrets, archivedAt = null }: { accessible: boolean; secrets: () => ReturnType<CoffreClient['secrets']['list']>; archivedAt?: string | null }) {
   const calls: string[] = [];
-  const asked = (route: string, value: () => Promise<unknown>) => () => {
+  const asked = <T>(route: string, value: () => Promise<T>) => () => {
     calls.push(route);
     return value();
   };
@@ -279,7 +279,7 @@ function environmentClient({ accessible, secrets, archivedAt = null }: { accessi
 }
 
 test('an environment you read is read in one round trip: its secrets, references and missing keys at once', async () => {
-  let answer!: (value: unknown) => void;
+  let answer!: (value: Awaited<ReturnType<CoffreClient['secrets']['list']>>) => void;
   const { client, calls } = environmentClient({
     accessible: true,
     secrets: () => new Promise((resolve) => (answer = resolve)),

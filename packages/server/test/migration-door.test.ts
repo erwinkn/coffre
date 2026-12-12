@@ -1,10 +1,9 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { refusingVault } from './refusing-vault.ts';
+import { parseJson, type JsonObject } from '@coffre/client';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { github, signin } from '@coffre/core/identity';
-import type { Vault } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
 import { openDatabase } from '@coffre/db/connect';
 import { migrationLedger } from '@coffre/db/dialect';
@@ -21,12 +20,7 @@ const [app, owner] = await Promise.all([openDatabase(TEST_RUNTIME_DATABASE_URL),
 after(() => Promise.all([app.close(), owner.close()]));
 
 const asked: string[] = [];
-const vault = new Proxy({} as Vault, {
-  get: (_target, name) => () => {
-    asked.push(String(name));
-    return Promise.reject(new Error(`the vault was asked ${String(name)}`));
-  },
-});
+const vault = refusingVault(asked);
 
 function freshRuntime(db: Database = app.db): CoffreRuntime {
   const config = resolveConfig({

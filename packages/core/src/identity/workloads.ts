@@ -1,3 +1,4 @@
+import type { BindingFields } from '../schemas.ts';
 import type { JsonObject, JsonValue } from '@coffre/client';
 import { isServiceMember, shownMember } from '../schemas.ts';
 import type { Constraints } from './constraints.ts';
@@ -152,7 +153,7 @@ export function defaultIssuer(profile: WorkloadProfile): string | null {
 export const MAX_ISSUER_BYTES = 400;
 
 export function checkBinding(
-  input: { profile: string; issuer: string | null; claims: object },
+  input: { profile: string; issuer: string | null; claims: BindingFields },
   options: { allowLoopback?: boolean; uploaded?: boolean } = {},
 ): CheckedBinding {
   const profile = input.profile as WorkloadProfile;

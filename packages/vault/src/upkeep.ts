@@ -44,10 +44,11 @@ async function read(ask: Ask, trees: Record<Tree, Edge>, blocks: readonly Block[
     const { first, last } = ranges[i]!;
     const { size } = trees[tree];
     const tile = stored[tree].get(tileKey(0, block));
-    let proven = false;
+    let proven: boolean;
     try {
       proven = tile !== undefined && tile.length >= (last - first + 1) * HASH_SIZE && verifyInclusion(tile.subarray(0, HASH_SIZE), first, size, inclusionProof(nodesFrom(stored[tree]), first, size), trees[tree].root());
     } catch {
+      proven = false;
     }
     const bodies = Array.from({ length: last - first + 1 }, (_, n) => entries[tree].get(first + n));
     if (!proven || bodies.every((body) => body === undefined)) return { bodies: [], lost: [`${tree} ${first}-${last}`] };

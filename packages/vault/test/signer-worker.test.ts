@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonValue } from '@coffre/core/schemas';
+import { parseJson, type JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';

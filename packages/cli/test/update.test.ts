@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -244,7 +243,7 @@ test("a deployment pins coffre's pnpm, beside \"private\", whatever it had", () 
   try {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'secrets', private: true, type: 'module' }));
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), undefined);
-    assert.deepEqual(Object.keys(parseJson(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
+    assert.deepEqual(Object.keys(parseJsonObject(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), null, 'right already');
     assert.equal(pinPackageManager(dir, 'pnpm@11.8.0'), 'pnpm@12.18.0');
   } finally {
@@ -350,7 +349,7 @@ test("a deployment's Start app packages move to the template's versions, and not
     manifest.devDependencies!.typescript = '5.0.0';
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
     const moves = startPinMoves(dir, template);
-    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: parseJson(readFileSync(join(template, 'package.json'), 'utf8')).dependencies.react }]);
+    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: (parseJson(readFileSync(join(template, 'package.json'), 'utf8')) as { dependencies: { react: string } }).dependencies.react }]);
     movePins(dir, moves);
     assert.deepEqual(startPinMoves(dir, template), []);
     assert.equal((parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>).devDependencies!.typescript, '5.0.0');
@@ -615,7 +614,7 @@ test("a release's CLI names the pages a deployment gains since its pins, its Sta
     const plan = ask();
     assert.deepEqual(plan.pages, { changes: [{ path: apps, was: null, becomes: readFileSync(join(templateDir('node'), apps), 'utf8') }] });
     assert.deepEqual(plan.start.map(({ name, from }) => [name, from]), [['react', '19.0.0']]);
-    assert.equal(plan.packageManager, parseJson(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
+    assert.equal(plan.packageManager, parseJsonObject(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
     bumpPins(dir, '0.5.0');
     assert.deepEqual(ask().pages, { changes: [] });
   } finally {

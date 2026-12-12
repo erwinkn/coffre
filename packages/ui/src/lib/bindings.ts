@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { CoffreError, type BindingPlan, type BindingView } from '@coffre/client';
+import { CoffreError, type BindingPlan, type BindingView, type JsonObject } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
 import {
   claimPrefix,

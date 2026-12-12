@@ -102,7 +102,7 @@ test('a refused dismissal puts its key back where it was and says why, in the AP
   const stop = await onScreen(queryClient, client);
   const dismiss = new MutationObserver(queryClient, changeOptions(queryClient, dismissMissing(client, place)));
 
-  const done = dismiss.mutate([key('MAILGUN_KEY')]).catch(() => {});
+  const done = assert.rejects(dismiss.mutate([key('MAILGUN_KEY')]), CoffreError);
   await settle();
   assert.deepEqual(listed(queryClient), ['FEATURE_FLAGS', 'SENTRY_DSN']);
 
@@ -145,7 +145,7 @@ test('undo lists dismissed keys again at once, in name order, and a refused one 
   held[2]!.answer.resolve({});
   await again;
   await settle();
-  const refused = restore.mutate([key('SENTRY_DSN')]).catch(() => {});
+  const refused = assert.rejects(restore.mutate([key('SENTRY_DSN')]), CoffreError);
   await settle();
   assert.deepEqual(listed(queryClient), ['FEATURE_FLAGS', 'MAILGUN_KEY', 'SENTRY_DSN']);
   held[3]!.answer.reject(new CoffreError(500, 'internal', 'the database is unavailable'));

@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJsonObject, type JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import { APPROVAL_SECONDS, MAX_ASK_ARGUMENTS, MAX_PENDING } from '@coffre/core/mcp';
@@ -53,10 +52,11 @@ function basisOf(replaced: Replaced): string {
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (typeof value === 'object' && value !== null) {
-    return `{${Object.keys(value)
-      .sort()
-      .filter((key) => (value as JsonObject)[key] !== undefined)
-      .map((key) => `${JSON.stringify(key)}:${canonical((value as JsonObject)[key])}`)
+    const entries = Object.entries(value);
+    return `{${entries
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
       .join(',')}}`;
   }
   return JSON.stringify(value);
@@ -69,7 +69,7 @@ export function statusOf(row: ApprovalRow): ApprovalStatus {
 export function outcomeOf(row: ApprovalRow, tool: Tool): Outcome | null {
   const status = statusOf(row);
   if (status === 'pending') return null;
-  if (status === 'approved') return tool.change!.done(parseJson(row.arguments) as never, row.decidedAt ?? row.now);
+  if (status === 'approved') return tool.change!.done(parseJsonObject(row.arguments), row.decidedAt ?? row.now);
   if (status === 'denied') return { text: 'The person denied this on coffre: nothing changed.' };
   return { text: `This approval ${status === 'expired' ? 'expired before the person decided it' : `is ${status}`}: nothing changed.` };
 }
@@ -87,7 +87,7 @@ export function askable(args: JsonObject): string {
 export async function ask(ctx: ApiContext, connection: string, tool: Tool, args: JsonObject): Promise<{ id: string; expiresAt: Date; joined: boolean } | { full: true }> {
   const asked = askable(args);
   for (let attempt = 0; ; attempt += 1) {
-    const answer = await ctx.vault.change<'mcp.ask'>({ ...ctx.shown, op: 'mcp.ask', tool: tool.name, arguments: asked, place: tool.change!.place(args as never) });
+    const answer = await ctx.vault.change<'mcp.ask'>({ ...ctx.shown, op: 'mcp.ask', tool: tool.name, arguments: asked, place: tool.change!.place(args) });
     if (!('refused' in answer)) return { id: answer.answer.approval, expiresAt: new Date(answer.answer.expiresAt), joined: false };
     if (answer.refused === 'full') return { full: true };
     if (answer.refused !== 'pending') throw refusal(answer.refused, tool.name);
@@ -124,7 +124,7 @@ function ago(at: Date, now: Date): string {
 export async function viewApproval(ctx: ApiContext, id: string): Promise<ApprovalView> {
   const { row, tool, client } = await mine(ctx, id);
   const status = statusOf(row);
-  const args = parseJson(row.arguments) as never;
+  const args = parseJsonObject(row.arguments);
   const change = tool.change!;
   const viewing: Viewing = { reveals: client.scopes.includes('reveal'), transport: ctx.transport };
   let details: Detail[] = [];
@@ -172,7 +172,7 @@ function unread(error: unknown): Detail[] {
 export async function decide(ctx: ApiContext, id: string, input: Decide): Promise<Decision> {
   const { row, tool, client } = await mine(ctx, id);
   const change = tool.change!;
-  const args = parseJson(row.arguments) as never;
+  const args = parseJsonObject(row.arguments);
   if (input.digest !== row.digest || row.digest !== callDigest(tool.name, args)) throw conflict('this change is not the one the page showed: open the approval again');
   const status = statusOf(row);
   if (status !== 'pending') throw conflict(`this approval is ${status} already`);

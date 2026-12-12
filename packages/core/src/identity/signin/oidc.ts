@@ -46,7 +46,7 @@ export class OidcSigninProvider implements SigninProvider {
     return options;
   }
 
-  get #client(): oauth.Client {
+  #client(): oauth.Client {
     return { client_id: this.config.clientId };
   }
 
@@ -105,7 +105,7 @@ export class OidcSigninProvider implements SigninProvider {
 
     let params: URLSearchParams;
     try {
-      params = oauth.validateAuthResponse(server, this.#client, callbackUrl, pending.state);
+      params = oauth.validateAuthResponse(server, this.#client(), callbackUrl, pending.state);
     } catch (error) {
       if (error instanceof oauth.AuthorizationResponseError) {
         throw new SigninError('provider_denied', `${label} refused the sign-in: ${error.error}`);
@@ -117,14 +117,14 @@ export class OidcSigninProvider implements SigninProvider {
     try {
       const response = await oauth.authorizationCodeGrantRequest(
         server,
-        this.#client,
+        this.#client(),
         oauth.ClientSecretPost(this.config.clientSecret),
         params,
         redirectUri,
         pending.codeVerifier,
         this.#http<'POST', URLSearchParams>(),
       );
-      const result = await oauth.processAuthorizationCodeResponse(server, this.#client, response, {
+      const result = await oauth.processAuthorizationCodeResponse(server, this.#client(), response, {
         expectedNonce: pending.nonce ?? oauth.expectNoNonce,
         requireIdToken: true,
       });

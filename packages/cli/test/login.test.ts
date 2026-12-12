@@ -1,4 +1,4 @@
-import { parseJson } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -58,7 +58,7 @@ for (const linked of [false, true]) {
     } else {
       const { stderr } = await login;
       assert.match(stderr, /Waiting for you to approve it; the code expires in 1 minute…/);
-      assert.equal(parseJson(readFileSync(file, 'utf8')).instances[`http://127.0.0.1:${address.port}`].token, token);
+      assert.equal(credentialsAt(file).instances[`http://127.0.0.1:${address.port}`].token, token);
       assert.equal(statSync(file).mode & 0o777, 0o600);
       assert.equal(statSync(directory).mode & 0o777, 0o700);
     }
@@ -198,7 +198,7 @@ test('a CI run signs in with what login asks it for, piped in, and later command
     assert.equal(login.status, 0, login.stderr);
     assert.match(login.stdout, new RegExp(`^Signed in to ${origin} as deploy\\n`));
     assert.ok(!login.stdout.includes(input.trim()) && !login.stderr.includes(input.trim()), 'the secret was shown');
-    const store = parseJson(readFileSync(join(home, '.coffre', 'credentials.json'), 'utf8'));
+    const store = credentialsAt(join(home, '.coffre', 'credentials.json'));
     assert.equal(store.current, origin);
     const { principal, obtainedAt, expiresAt = null, ...kept } = store.instances[origin];
     assert.deepEqual(principal, { type: 'service', id: 'deploy' });
@@ -213,7 +213,7 @@ test('a CI run signs in with what login asks it for, piped in, and later command
     const logout = await cli(home, ['logout'], '');
     assert.equal(logout.status, 0, logout.stderr);
     assert.ok(!seen.slice(before).some(({ url }) => url === '/api/auth/logout'), 'logout sent the service credential to be revoked');
-    assert.equal(parseJson(readFileSync(join(home, '.coffre', 'credentials.json'), 'utf8')).instances[origin], undefined);
+    assert.equal(credentialsAt(join(home, '.coffre', 'credentials.json')).instances[origin], undefined);
   }
   const person = mkdtempSync(join(tmpdir(), 'coffre-login-ci-'));
   t.after(() => rmSync(person, { recursive: true, force: true }));
@@ -223,7 +223,7 @@ test('a CI run signs in with what login asks it for, piped in, and later command
   const replacing = await cli(person, ['login', origin, '--token'], 'coffre_svc_ci\n');
   assert.equal(replacing.status, 1);
   assert.equal(replacing.stderr, `coffre: signed in to ${origin} as ada@acme.example: \`coffre logout ${origin}\` first, or sign the run in from a home of its own\n`);
-  assert.deepEqual(parseJson(readFileSync(join(person, '.coffre', 'credentials.json'), 'utf8')).instances[origin], ada);
+  assert.deepEqual(credentialsAt(join(person, '.coffre', 'credentials.json')).instances[origin], ada);
 
   const home = mkdtempSync(join(tmpdir(), 'coffre-login-ci-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -267,7 +267,7 @@ test('a login pins the directory it ran in: there and below, commands use that i
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /\nPinned ~\/code\/b to it/);
   const pinsFile = join(home, '.coffre', 'directories.json');
-  assert.deepEqual(parseJson(readFileSync(pinsFile, 'utf8')), {
+  assert.deepEqual(pinsAt(pinsFile), {
     version: 1,
     directories: { [join(home, 'code/a')]: a.origin, [join(home, 'code/b')]: b.origin },
   });
@@ -275,7 +275,7 @@ test('a login pins the directory it ran in: there and below, commands use that i
   const again = await at('.', ['login', b.origin, '--token'], 'coffre_svc_ci\n');
   assert.equal(again.status, 0, again.stderr);
   assert.doesNotMatch(again.stdout, /[Pp]inned/);
-  assert.equal(Object.keys(parseJson(readFileSync(pinsFile, 'utf8')).directories).length, 2);
+  assert.equal(Object.keys(pinsAt(pinsFile).directories).length, 2);
 
   const whoami = async (directory: string, flags: string[] = []) => {
     const run = await at(directory, [...flags, 'whoami']);
@@ -301,11 +301,11 @@ test('a login pins the directory it ran in: there and below, commands use that i
   );
 
   const credentials = readFileSync(join(home, '.coffre', 'credentials.json'), 'utf8');
-  assert.deepEqual(Object.keys(parseJson(credentials)), ['version', 'current', 'instances']);
+  assert.deepEqual(Object.keys(parseJsonObject(credentials)), ['version', 'current', 'instances']);
   assert.deepEqual(Object.keys(parseStore(credentials).instances).sort(), [a.origin, b.origin].sort());
 
   const gone = 'https://gone.example.com';
-  const pins = parseJson(readFileSync(pinsFile, 'utf8'));
+  const pins = pinsAt(pinsFile);
   writeFileSync(pinsFile, JSON.stringify({ ...pins, directories: { ...pins.directories, [join(home, 'code/gone')]: gone } }));
   const quiet = b.seen.length;
   const refused = await at('code/gone', ['whoami']);
@@ -318,7 +318,7 @@ test('a login pins the directory it ran in: there and below, commands use that i
   const logout = await at('code/a/nested', ['logout']);
   assert.equal(logout.status, 0, logout.stderr);
   assert.equal(logout.stdout, `Signed out of ${a.origin}\n  Unpinned ~/code/a\n  The bearer token is forgotten here, and works elsewhere until it is revoked.\n`);
-  assert.deepEqual(parseJson(readFileSync(pinsFile, 'utf8')).directories, { [join(home, 'code/b')]: b.origin });
+  assert.deepEqual(pinsAt(pinsFile).directories, { [join(home, 'code/b')]: b.origin });
   assert.equal(await whoami('code/a'), `service:deploy (service account) on ${b.origin} (the default), via a bearer token, from coffre login --token`);
 
   writeFileSync(pinsFile, '{');
@@ -341,7 +341,7 @@ test("a person's login keeps the session the instance still knows, and only pins
   assert.match(login.stdout, new RegExp(`^Signed in to ${origin} as deploy already, until 2099-01-01: \`coffre logout\` first for a new session\n`));
   assert.match(login.stdout, /\nPinned ~\/code to it/);
   assert.ok(!seen.some(({ url }) => url.startsWith('/api/auth/')), 'a new sign-in was started');
-  const store = parseJson(readFileSync(join(home, '.coffre', 'credentials.json'), 'utf8'));
+  const store = credentialsAt(join(home, '.coffre', 'credentials.json'));
   assert.equal(store.current, origin);
   assert.deepEqual(store.instances[origin], ada);
   const again = await cli(home, ['login', origin], '', join(home, 'code'));
@@ -668,7 +668,7 @@ test("a repository's coffre.json names its instance for a fresh clone, which sig
   assert.match(login.stderr, new RegExp(`^Signing in to ${a.origin}, which ~/code/acme/coffre\\.json names\n`));
   assert.match(login.stdout, /\n~\/code\/acme\/coffre\.json names it already\n$/);
   assert.equal(existsSync(join(home, '.coffre', 'directories.json')), false);
-  assert.equal(parseJson(readFileSync(join(home, '.coffre', 'credentials.json'), 'utf8')).instances[a.origin].token, 'coffre_cli_ada');
+  assert.equal(credentialsAt(join(home, '.coffre', 'credentials.json')).instances[a.origin].token, 'coffre_cli_ada');
   assert.equal(await first('code/acme/src', ['whoami']), `service:deploy (service account) on ${a.origin} (named by ~/code/acme/coffre.json), via coffre sign-in`);
   assert.equal(await first('through', ['whoami']), `service:deploy (service account) on ${a.origin} (named by ~/code/acme/coffre.json), via coffre sign-in`);
 
@@ -711,3 +711,13 @@ test("a repository's coffre.json names its instance for a fresh clone, which sig
   writeFileSync(join(home, 'coffre.json'), JSON.stringify({ url: a.origin }));
   assert.equal(await first('code/other', ['whoami']), `service:deploy (service account) on ${b.origin} (the default), via a bearer token, from coffre login --token`);
 });
+
+function credentialsAt(path: string) {
+  // Safety: The login commands wrote these fixtures using the current credentials format.
+  return parseJsonObject(readFileSync(path, 'utf8')) as { current: string; instances: Record<string, JsonObject> };
+}
+
+function pinsAt(path: string) {
+  // Safety: These files were written by the pin command in this test.
+  return parseJsonObject(readFileSync(path, 'utf8')) as { directories: Record<string, string> };
+}

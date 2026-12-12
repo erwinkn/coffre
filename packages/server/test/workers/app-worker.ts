@@ -1,4 +1,3 @@
-import { parseJson } from '@coffre/client';
 import type { CoffreBinding } from '@coffre/client/workload';
 import { github, signin } from '@coffre/core/identity';
 import { derivedSigningKey, KekUnavailableError, LocalKekProvider, type KekProvider } from '@coffre/core/kek';
@@ -88,14 +87,21 @@ export default {
     }
     const rpc = /^\/rpc\/([A-Z_]+)$/.exec(new URL(request.url).pathname);
     if (rpc !== null) {
-      const { method, args } = parseJson(await request.text(), (_, value: unknown) => {
-        if (typeof value !== 'object' || value === null) return value;
-        if ('bytes' in value) return new Uint8Array(Buffer.from(value.bytes as string, 'base64'));
-        return 'number' in value ? Number(value.number) : value;
-      }) as { method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'signBatch' | 'verifyBatch' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch'; args: unknown[] };
+      const text = await request.text();
+      let call;
+      try {
+        call = JSON.parse(text, (_, value: unknown) => {
+          if (typeof value !== 'object' || value === null) return value;
+          if ('bytes' in value) return new Uint8Array(Buffer.from(value.bytes as string, 'base64'));
+          return 'number' in value ? Number(value.number) : value;
+        });
+      } catch {
+        return new Response('invalid RPC request', { status: 400 });
+      }
+      const { method, args } = call as { method: 'sign' | 'verify' | 'presign' | 'jwks' | 'encrypt' | 'decrypt' | 'rewrap' | 'signBatch' | 'verifyBatch' | 'encryptBatch' | 'decryptBatch' | 'rewrapBatch'; args: unknown[] };
       const binding = env[rpc[1] as keyof Env] as CoffreBinding;
       try {
-        const value = await (binding[method] as (...args: unknown[]) => Promise<unknown>)(...args);
+        const value = await (binding[method] as (...args: unknown[]) => ReturnType<CoffreBinding[typeof method]>)(...args);
         const body = JSON.stringify({ value }, (_, v: unknown) => (v instanceof Uint8Array ? { bytes: Buffer.from(v).toString('base64') } : v));
         return new Response(body, { headers: { 'content-type': 'application/json' } });
       } catch (error) {

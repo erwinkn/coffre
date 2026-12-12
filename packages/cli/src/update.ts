@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -369,6 +368,7 @@ export async function update(args: string[]): Promise<void> {
       try {
         if (updated) after ??= journalTags(join(updated, 'dist', 'migrations', 'postgres'));
       } catch {
+        after = null;
       }
       return `Updated this CLI from ${current} to ${latest}, with ${run[0]}`;
     });

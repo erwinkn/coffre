@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -215,7 +214,7 @@ test("the run after the DNS change: no token asked, as wrangler's login is enoug
   assert.equal(cloudflare.state.hostnames.get('zone-2')!.length, 1);
 });
 
-async function refused(where: string, databaseUrl: string, address: string, down: number, refusal: string, meanwhile?: () => Promise<unknown>) {
+async function refused<T>(where: string, databaseUrl: string, address: string, down: number, refusal: string, meanwhile?: () => Promise<T>) {
   cloudflare.state.denied.clear();
   deployment(where);
   const before = cloudflare.state.requests.length;

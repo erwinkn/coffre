@@ -8,7 +8,7 @@ import { pollDevice, startDevice } from './signin.ts';
 export async function membersOnly(deployment: Deployment, { stranger }: People): Promise<string> {
   const attempt = await signIn(deployment, stranger.browser, stranger.email);
   expect(!attempt.ok, 'someone never admitted signed in');
-  expect(!stranger.browser.hasCookies, 'the refused sign-in left the browser a cookie');
+  expect(!stranger.browser.hasCookies(), 'the refused sign-in left the browser a cookie');
   expect((await stranger.browser.fetch('/api/me')).status === 401, 'the refused sign-in left a session');
 
   const nobody = bearer(deployment.origin, 'coffre_cli_conformanceforgedtokenconformanceforged');

@@ -1,4 +1,3 @@
-import type { JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -38,7 +37,7 @@ import {
   type CheckedBinding,
   type UploadedKeys,
 } from '@coffre/core/identity';
-import { ROW_ID as UUID, SERVICE_MEMBER as SERVICE } from '@coffre/core/schemas';
+import { ROW_ID as UUID, SERVICE_MEMBER as SERVICE, type JsonObject } from '@coffre/core/schemas';
 import type { Answers, NewBinding, Presented, TokenBind, TokenUnbind } from '@coffre/core/vault';
 import { bindings, environments, projects, roles, secrets } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
@@ -108,7 +107,7 @@ function bindingAsked(given: NewBinding, member: string, useOnly: boolean): Chec
     let rules: BindingPolicy | null = null;
     let reads: ReadAsked[] = [];
     if (!isBearerProfile(binding.profile) || given.policy !== null || useOnly) {
-      const { reads: listed, ...rest } = { ...(given.policy ?? {}) } as JsonObject;
+      const { reads: listed, ...rest } = given.policy ?? {};
       rules = checkPolicy(binding.profile, rest, { service: member, uploaded });
       PROFILE_RULES[binding.profile]?.binding(binding, rules);
       if (listed !== undefined) {

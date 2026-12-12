@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from 'node:net';
@@ -183,7 +182,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const session = await authenticate(req, res, { headers, body: line });
       if (session === 'use_dpop_nonce') return record('use_dpop_nonce');
       if (typeof session === 'string') return record(session), refuse(res, session);
-      const hdr = parseJson(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
+      const hdr = parseJsonObject(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
       const sent: Forwarded = {
         method: req.method!,
         path: url.pathname,

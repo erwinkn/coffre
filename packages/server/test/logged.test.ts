@@ -22,7 +22,7 @@ function logs(t: { mock: { method: (object: Console, name: 'error', fn: (...args
   return logged;
 }
 
-const failed = (work: () => Promise<unknown>) => work().then(() => assert.fail('the query ran'), (thrown: unknown) => thrown);
+const failed = <T>(work: () => Promise<T>) => work().then(() => assert.fail('the query ran'), (thrown: unknown) => thrown);
 
 test("an unhandled database error is logged with its query and Postgres's code, never its parameters", async (t) => {
   const value = 'coffre-canary-not-for-the-log\n    at private-request-value (frame.js:1:1)';

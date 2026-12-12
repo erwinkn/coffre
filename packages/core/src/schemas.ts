@@ -1,8 +1,11 @@
-export { decodeJson, parseJson, type JsonObject, type JsonValue } from '@coffre/client';
+export { decodeJson, parseJson, parseJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
 import { z } from 'zod';
 
 import { INSTANCE_ROLE_NAMES, ROLE_ID, type InstanceRole } from './access.ts';
 import { PROJECT_PAGES } from './pages.ts';
+
+export const bindingFields = z.record(z.string(), z.unknown());
+export type BindingFields = z.output<typeof bindingFields>;
 
 export const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 export const PERSONAL_SUFFIX = '@me';

@@ -1,7 +1,7 @@
+import { isJsonObject, type JsonObject as Row } from '@coffre/client';
 import { base64url, bodyDigest, createProof, type ProofKey } from '@coffre/client/dpop';
 
 export type Fixture = { origin: string; publicUrl: string; handle: string; token: string };
-type Row = Record<string, unknown>;
 type Path = { name: string; prepare: () => Promise<() => Promise<Row>>; valid: (answer: Row) => boolean };
 const place = 'market/keys';
 const rpc = '/rpc/COFFRE_KEYS';
@@ -74,10 +74,13 @@ export async function hotPaths({ origin, publicUrl, handle, token }: Fixture, ke
         const result = binding ? answer.value : batch ? answer.items : answer;
         const items = batch ? result : [result];
         return Array.isArray(items) && items.length === (batch ? 256 : 1) && items.every(item => {
-          if (operation === 'verify') return (binding && !batch ? item : item?.valid) === true;
-          if (operation === 'sign') return typeof (binding && !batch ? item : item?.signature) === 'string';
-          if (operation === 'decrypt') return binding ? item?.bytes === encoded : item?.plaintext === message;
-          return item?.version === 1 && item?.ciphertext != null;
+          if (binding && !batch && operation === 'verify') return item === true;
+          if (binding && !batch && operation === 'sign') return typeof item === 'string';
+          if (!isJsonObject(item)) return false;
+          if (operation === 'verify') return item.valid === true;
+          if (operation === 'sign') return typeof item.signature === 'string';
+          if (operation === 'decrypt') return binding ? item.bytes === encoded : item.plaintext === message;
+          return item.version === 1 && item.ciphertext != null;
         });
       };
       paths.push({

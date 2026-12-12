@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -117,7 +116,7 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   assert.equal((await got('/read/market/staging/TWILIO_SID')).status, 403);
   const calls = coffre.log.length;
   const outside = await got('/read/market/dev/TWILIO_SID');
-  assert.deepEqual([outside.status, parseJson(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
+  assert.deepEqual([outside.status, parseJsonObject(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
   for (const path of ['/read/', '/read/market/TWILIO_SID', '/read/a/b/c/KEY', '/read/market/prod/%2F', '/read/market/prod/']) assert.equal((await got(path)).status, 404, path);
   assert.equal((await got('/read/%E0%A4%A')).status, 400);
   const posted = await fetch(`${listener}/read/TWILIO_SID`, { method: 'POST', body: 'x' });
@@ -166,7 +165,7 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
   for (const { status, body } of broken) {
     assert.equal(status, 502, body);
     assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes(SID) && !body.includes('use_only'), body);
-    assert.equal(parseJson(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
+    assert.equal(parseJsonObject(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
   }
   status = 429;
   plan = { error: 'too_many_requests', reason: 'limit', message: `past the limit, says ${CUT}` };
@@ -184,11 +183,11 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
   plan = { environment: 'market/prod', values: { TWILIO_SID: CUT }, credentials: [], tunnels: {} };
   const asked = coffre.log.length;
   const redirected = await got('/read/TWILIO_SID');
-  assert.deepEqual([redirected.status, parseJson(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([redirected.status, parseJsonObject(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.deepEqual(coffre.log.slice(asked), ['GET /use/market/prod 302']);
   status = 206;
   const partial = await got('/read/TWILIO_SID');
-  assert.deepEqual([partial.status, parseJson(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([partial.status, parseJsonObject(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   run.child.kill('SIGTERM');
   assert.equal((await once(run.child, 'exit'))[0], 0, run.stderr());
   const output = run.stdout() + run.stderr();
@@ -387,7 +386,7 @@ test("coffre serve's /read/ while its session is proved again: a 200 with no ses
   await new Promise((resolve) => setTimeout(resolve, 600));
   const read = await fetch(`${listener}/read/TWILIO_SID`);
   const body = await read.text();
-  assert.deepEqual([read.status, parseJson(body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([read.status, parseJsonObject(body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.ok(!body.includes(CUT), body);
   run.child.kill('SIGTERM');
   await once(run.child, 'exit');

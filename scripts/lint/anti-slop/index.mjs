@@ -57,6 +57,14 @@ const noReduceAccumulatorCopy = rule(
   (context) => {
     if (!context.sourceCode.text.includes('reduce')) return {};
     return {
+      SpreadElement(node) {
+        if (!['ObjectExpression', 'ArrayExpression'].includes(node.parent.type)) return;
+        let fn = node.parent;
+        while (fn && !isFunction(fn)) fn = fn.parent;
+        if (isReducer(fn) && fn.params[0]?.type === 'Identifier' &&
+            node.argument.type === 'Identifier' && fn.params[0].name === node.argument.name)
+          context.report({ node, messageId: 'message' });
+      },
       CallExpression(node) {
         let fn = node.parent;
         while (fn && !isFunction(fn)) fn = fn.parent;
@@ -102,10 +110,13 @@ const inConstraint = (node) => {
   return false;
 };
 const noUnsafeDictionaryType = {
-  ...rule(
-    'Disallow dictionaries whose values are unknown, any, object or {}.',
-    "This dictionary's {{value}} value type gives callers no concrete value contract. Use an owner/schema-derived value type; parse external payloads before insertion.",
-  ),
+  meta: {
+    ...rule(
+      'Disallow dictionaries whose values are unknown, any, object or {}.',
+      "This dictionary's {{value}} value type gives callers no concrete value contract. Use an owner/schema-derived value type; parse external payloads before insertion.",
+    ).meta,
+    schema: [{ type: 'array', items: { type: 'string' }, uniqueItems: true }],
+  },
   create(context) {
     const check = (node, valueType) => {
       const value = valueType && looseValue(valueType);
@@ -118,6 +129,8 @@ const noUnsafeDictionaryType = {
           check(node, node.typeArguments?.params[1]);
       },
       TSIndexSignature(node) {
+        const owner = node.parent.parent;
+        if (owner.type === 'TSTypeAliasDeclaration' && context.options[0]?.includes(owner.id.name)) return;
         check(node, node.typeAnnotation?.typeAnnotation);
       },
       TSMappedType(node) {

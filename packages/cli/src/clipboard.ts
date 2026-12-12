@@ -58,7 +58,7 @@ export class Clipboard {
     if (this.#pending !== null) clearTimeout(this.#pending.timer);
     const timer = setTimeout(() => {
       this.#pending = null;
-      void this.#clearIfHolds(text).then(this.#onCleared, () => {});
+      void this.#clearIfHolds(text).then(this.#onCleared);
     }, CLEAR_AFTER_MS);
     this.#pending = { text, timer };
   }
@@ -69,6 +69,7 @@ export class Clipboard {
     try {
       if ((await read(tool.paste)) === text) await feed(tool.clear, '');
     } catch {
+      return;
     }
   }
 }

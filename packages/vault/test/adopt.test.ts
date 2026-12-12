@@ -155,7 +155,7 @@ test("a secret's row says what its current value opened as, whatever the rows sa
   assert.equal(await unsealed(), 0);
 });
 
-async function racing(hold: (tx: Transaction) => Promise<unknown>, then: (tx: Transaction) => Promise<unknown>): Promise<boolean> {
+async function racing<A, B>(hold: (tx: Transaction) => Promise<A>, then: (tx: Transaction) => Promise<B>): Promise<boolean> {
   const [running] = await vault.owner.transaction(async (tx) => {
     await hold(tx);
     const adoption = adopting().then((found) => found !== false);
@@ -272,7 +272,7 @@ test("an adoption cut off by a reset of the signer's object is said by the next 
   const reached = new Promise<void>((resolve) => (wrapping = resolve));
   const keks = new Proxy(vault.keks, {
     get(keks, key) {
-      const own = Reflect.get(keks, key) as unknown;
+      const own = keks[key as keyof typeof keks] as unknown;
       if (typeof own !== 'function') return own;
       if (key !== 'wrap' || !slow) return own.bind(keks) as unknown;
       return () => {

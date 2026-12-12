@@ -1,7 +1,6 @@
-import type { JsonObject, JsonValue } from '@coffre/client';
 import { execFile } from 'node:child_process';
 
-import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type KeysPlan, type WorkloadIds } from '@coffre/client';
+import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type JsonObject, type JsonValue, type KeysPlan, type WorkloadIds } from '@coffre/client';
 import { credentialScopeInWords, ROLE_ID, type Role } from '@coffre/core/access';
 import {
   BindingInvalid,

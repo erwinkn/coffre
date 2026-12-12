@@ -1,4 +1,3 @@
-import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -8,7 +7,7 @@ import { promisify } from 'node:util';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
-import { createClient } from '@coffre/client';
+import { createClient, parseJson } from '@coffre/client';
 import { createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { enrollment, workload } from '@coffre/client/workload';
 import { PERMISSIONS } from '@coffre/core/access';

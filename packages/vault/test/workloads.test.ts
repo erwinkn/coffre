@@ -1,6 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonValue } from '@coffre/core/schemas';
-import type { JsonObject } from '@coffre/core/schemas';
+import { parseJson, type JsonObject, type JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';

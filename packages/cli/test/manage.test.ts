@@ -1,5 +1,3 @@
-import { parseJson, urlComponent } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { byFolder, createClient, CoffreError } from '@coffre/client';
+import { byFolder, CoffreError, createClient, parseJson, urlComponent, type JsonObject } from '@coffre/client';
 import { EVERYWHERE } from '@coffre/core/access';
 
 import * as manage from '../src/manage.ts';

@@ -1,7 +1,6 @@
-import type { JsonObject } from '@coffre/client';
 import { createHash, randomBytes } from 'node:crypto';
 
-import { CoffreError, type AuditEntryView } from '@coffre/client';
+import { CoffreError, type AuditEntryView, type JsonObject } from '@coffre/client';
 
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';

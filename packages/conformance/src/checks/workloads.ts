@@ -1,8 +1,7 @@
-import type { JsonObject } from '@coffre/client';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { AuditEntryView } from '@coffre/client';
+import type { AuditEntryView, JsonObject } from '@coffre/client';
 
 import { bearer } from '../browser.ts';
 import type { Deployment } from '../harness.ts';

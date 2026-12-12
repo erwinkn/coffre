@@ -1,10 +1,10 @@
+import { refusingVault } from './refusing-vault.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 
 import { signin, github } from '@coffre/core/identity';
 
-import type { Vault } from '@coffre/core/vault';
 
 import './fixtures/workerd.ts';
 
@@ -22,9 +22,7 @@ process.env.TSS_SERVER_FN_BASE = '/_serverFn/';
 const { createStartHandler, defaultStreamHandler } = await import('@tanstack/react-start/server');
 const { createCoffre, postgres } = await import('../src/cloudflare.ts');
 
-const vault = new Proxy({} as Vault, {
-  get: (_, name) => () => Promise.reject(new Error(`the vault was asked ${String(name)}`)),
-});
+const vault = refusingVault();
 const coffre = createCoffre(() => ({
   publicUrl: 'https://coffre.test',
   database: postgres({ connectionString: 'postgres://nobody@127.0.0.1:1/none' }),

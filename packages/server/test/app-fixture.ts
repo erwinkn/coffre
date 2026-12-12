@@ -55,12 +55,12 @@ export async function openApp({ database, publicUrl = PUBLIC_URL, auth = signin(
   const executed: unknown[] = [];
   const answered: unknown[][] = [];
   const counted = new Proxy(app.db, {
-    get(target, name, receiver) {
-      const member = Reflect.get(target, name, receiver) as unknown;
+    get(target, name) {
+      const member = target[name as keyof typeof target] as unknown;
       if (typeof member !== 'function' || !['execute', 'select', 'insert', 'update', 'delete', 'transaction'].includes(String(name))) return member;
       return (...args: unknown[]) => {
         statements += 1;
-        const result = (member as (...args: unknown[]) => unknown).apply(target, args);
+        const result = member.apply(target, args);
         if (name !== 'execute') return result;
         executed.push(args[0]);
         const at = answered.push([]) - 1;
@@ -81,7 +81,8 @@ export async function openApp({ database, publicUrl = PUBLIC_URL, auth = signin(
         beforeChange.next = null;
         await before(input);
       }
-      return (target[name] as (input: never) => unknown)(input);
+      // Safety: The recorder forwards the unchanged input to the selected Vault method.
+      return (target[name] as (input: never) => ReturnType<Vault[keyof Vault]>)(input);
     },
   });
   const config = resolveConfig({

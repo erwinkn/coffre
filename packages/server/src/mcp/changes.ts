@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { shownMember } from '@coffre/client';
+import { shownMember, type JsonObject } from '@coffre/client';
 import type { Permission } from '@coffre/core/access';
 import type { KeyWrite, Replaces } from '@coffre/core/vault';
 import { encodedLength, formatRecipe, MIN_BYTES, randomValue, type Encoding, type Generation } from '@coffre/core/recipe';

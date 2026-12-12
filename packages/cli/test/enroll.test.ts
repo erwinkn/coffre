@@ -1,8 +1,7 @@
-import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createClient } from '@coffre/client';
+import { createClient, parseJson } from '@coffre/client';
 
 import { enroll } from '../src/enroll.ts';
 

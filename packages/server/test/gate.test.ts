@@ -178,11 +178,11 @@ test("a Node process's gate keeps no count for a write: only a Durable Object wr
   const counts = [{ key: 'stripe', windowMs: 86_400_000, most: 5 }];
   const node = new GateState(T0);
   node.admit({ counts }, T0);
-  assert.equal(node.dirty, false);
+  assert.equal(node.dirty(), false);
   assert.deepEqual(node.flush(), []);
   const object = new GateState(T0, { durable: true });
   object.admit({ counts }, T0);
-  assert.equal(object.dirty, true);
+  assert.equal(object.dirty(), true);
   assert.deepEqual(object.flush(), [['86400000:stripe', { start: Math.floor(T0 / 86_400_000) * 86_400_000, taken: 1, refused: false }]]);
 });
 

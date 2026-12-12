@@ -119,7 +119,7 @@ function printer(checker: ts.TypeChecker) {
 
   function suggest(type: ts.Type, text: string): string {
     const name = type.aliasSymbol?.name ?? type.symbol?.name;
-    if (name && name !== 'Record' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
+    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
     return text;
   }
 
@@ -162,6 +162,7 @@ function printer(checker: ts.TypeChecker) {
   }
 
   function object(type: ts.Type, indent: string): string {
+    if (type.aliasSymbol?.name === 'JsonObject') return `{\n${indent}  [key: string]: unknown;\n${indent}}`;
     if (type.symbol?.name === 'Date') return 'string';
     if (checker.isTupleType(type)) {
       return `[${checker.getTypeArguments(type as ts.TypeReference).map((member) => print(member, indent)).join(', ')}]`;

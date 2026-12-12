@@ -239,7 +239,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     attempt ??= exchange()
       .then((next) => {
         if (closed) {
-          void logout(api, next.token).catch(() => undefined);
+          void Promise.allSettled([logout(api, next.token)]);
           throw new Error(`${options.service}'s session with coffre is closed`);
         }
         session = next;
@@ -293,7 +293,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     session = null;
     clearTimeout(timers.renew);
     clearTimeout(timers.prove);
-    prove().catch(() => undefined);
+    void Promise.allSettled([prove()]);
   };
 
   const current = async (): Promise<Session> => {
@@ -325,9 +325,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     })());
   const onTerm = () => {
     const alone = signals!.listeners('SIGTERM').every((listener) => TERMINATING.has(listener));
-    void close()
-      .catch(() => undefined)
-      .finally(() => alone && signals!.listenerCount('SIGTERM') === 0 && signals!.kill(signals!.pid, 'SIGTERM'));
+    void Promise.allSettled([close()]).then(() => alone && signals!.listenerCount('SIGTERM') === 0 && signals!.kill(signals!.pid, 'SIGTERM'));
   };
   if (options.sigterm !== false) {
     TERMINATING.add(onTerm);

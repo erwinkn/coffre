@@ -22,6 +22,7 @@ function stopGroup(pid: number): void {
   try {
     process.kill(-pid, 'SIGTERM');
   } catch {
+    return;
   }
 }
 
@@ -119,6 +120,7 @@ export function callbackOf(link: string): URL {
     const redirect = new URL(new URL(link).searchParams.get('redirect_uri') ?? '');
     if (redirect.protocol === 'http:' && (redirect.hostname === 'localhost' || redirect.hostname === '127.0.0.1')) return redirect;
   } catch {
+    return new URL(WRANGLER_CALLBACK);
   }
   return new URL(WRANGLER_CALLBACK);
 }
@@ -166,7 +168,7 @@ async function login(wrangler: Wrangler, step: Step, link: Link): Promise<void> 
   } finally {
     if (!ended) {
       stop.abort();
-      await login.catch(() => {});
+      await Promise.allSettled([login]);
     }
   }
 }

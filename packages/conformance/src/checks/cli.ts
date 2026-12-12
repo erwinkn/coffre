@@ -1,4 +1,3 @@
-import { parseJson } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -7,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { CoffreError, type CoffreClient } from '@coffre/client';
+import { CoffreError, parseJson, type CoffreClient } from '@coffre/client';
 
 import { bearer } from '../browser.ts';
 import { KEYS } from '../fixtures.ts';

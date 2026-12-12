@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJsonObject } from '@coffre/client';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +50,7 @@ function packageName(dir: string): string {
 }
 
 function manifest(source: string, name: string, version: string): string {
-  const pkg = parseJson(source) as JsonObject;
+  const pkg = parseJsonObject(source);
   pkg.name = name;
   for (const field of ['dependencies', 'devDependencies']) {
     const deps = pkg[field] as Record<string, string> | undefined;

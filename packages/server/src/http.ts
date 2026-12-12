@@ -1,4 +1,4 @@
-import type { JsonValue, JsonObject } from '@coffre/client';
+import { isJsonObject, type JsonValue } from '@coffre/client';
 import { ApiError, badRequest, toErrorBody, UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 
 export function jsonResponse(
@@ -46,7 +46,7 @@ export async function readLimitedBytes(request: Request, max: number): Promise<U
       if (done) break;
       size += value.byteLength;
       if (size > max) {
-        await reader.cancel().catch(() => {});
+        await Promise.allSettled([reader.cancel()]);
         throw new ApiError('bad_request', `the body is larger than ${max} bytes`);
       }
       chunks.push(value);
@@ -69,7 +69,7 @@ function parseJsonBody(text: string): JsonValue {
   while (stack.length > 0) {
     const value = stack.pop();
     if (value === null || typeof value !== 'object') continue;
-    if (Array.isArray(value)) {
+    if (!isJsonObject(value)) {
       nodes += value.length;
       if (nodes > MAX_BODY_NODES) throw badRequest(`the body holds more than ${MAX_BODY_NODES} values`);
       for (const element of value) stack.push(element);
@@ -78,7 +78,7 @@ function parseJsonBody(text: string): JsonValue {
       const keys = Object.keys(value);
       nodes += keys.length;
       if (nodes > MAX_BODY_NODES) throw badRequest(`the body holds more than ${MAX_BODY_NODES} values`);
-      for (const key of keys) stack.push((value as JsonObject)[key]);
+      for (const key of keys) stack.push(value[key]);
     }
   }
   return body;

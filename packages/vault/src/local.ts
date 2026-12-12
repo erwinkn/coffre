@@ -13,12 +13,12 @@ export type LocalVault = Vault & { close(): Promise<void> };
 export function openLocalVault(db: Database, prepared: PreparedVault, options: VaultOptions, close: () => Promise<void> = async () => {}): LocalVault {
   const vault = openVault(db, prepared, options);
   return {
-    use: async (input) => json(await vault.use(json(input))),
-    peek: async (input) => json(await vault.peek(json(input))),
-    caller: async (input) => json(await vault.caller(json(input))),
-    change: async (input) => json(await vault.change(json(input))),
-    weigh: async (input) => json(await vault.weigh(json(input))),
-    about: async () => json(await vault.about()),
+    use: async (...args) => json(await vault.use(...json(args))),
+    peek: async (...args) => json(await vault.peek(...json(args))),
+    caller: async (...args) => json(await vault.caller(...json(args))),
+    change: async (...args) => json(await vault.change(...json(args))),
+    weigh: async (...args) => json(await vault.weigh(...json(args))),
+    about: async (...args) => json(await vault.about(...json(args))),
     close,
   };
 }

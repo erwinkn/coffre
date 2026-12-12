@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { apiMember } from '@coffre/client';
+import { apiMember, type JsonObject } from '@coffre/client';
 import { makesProjects, PERMISSIONS, runsInstance, type Permission } from '@coffre/core/access';
 import type { McpScope } from '@coffre/core/mcp';
 import type { Called, Presented } from '@coffre/core/vault';

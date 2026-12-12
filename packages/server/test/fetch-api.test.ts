@@ -1,8 +1,7 @@
-import type { JsonObject } from '@coffre/client';
 import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CoffreError } from '@coffre/client';
+import { CoffreError, type JsonObject } from '@coffre/client';
 import { cloudflareAccess, github, signin } from '@coffre/core/identity';
 import { credential, emptyDatabase, environment, grant, identity, principal, project, role, rows, secret, user, value, write } from '@coffre/vault/testing';
 

@@ -132,7 +132,7 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
 
     return `with passkeys optional, at ${origin}, in Chrome's virtual authenticator: a guarded change saved from a dialog opens the prompt over it, which Escape and Cancel close, leaving the dialog; the Owner adds a passkey at /auth/passkey to finish signing in, and touches it at the next; a member without one, linking an account, is prompted, adds one there, and goes on to GitHub`;
   } finally {
-    await chrome?.close().catch(() => {});
+    await Promise.allSettled([chrome?.close()]);
     await deployment.passkeys('off');
   }
 }

@@ -12,7 +12,7 @@ export async function copyText(
     item = (globalThis as { ClipboardItem?: ClipboardItemConstructor }).ClipboardItem,
   }: { clipboard?: ClipboardLike; item?: ClipboardItemConstructor } = {},
 ): Promise<void> {
-  if (typeof text !== 'string') text.catch(() => {});
+  if (typeof text !== 'string') void Promise.allSettled([text]);
   if (clipboard === undefined) throw new Error('The clipboard is not available here.');
   if (typeof text !== 'string' && item !== undefined && clipboard.write !== undefined) {
     await clipboard.write([new item({ 'text/plain': text })]);

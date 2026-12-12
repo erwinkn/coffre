@@ -1,4 +1,4 @@
-import { parseJson } from '@coffre/client';
+import { parseJsonObject, parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -186,7 +186,7 @@ test("a JWT placeholder copies its claims only for an environment a credential n
     return { token: env.DFNS_AUTH_TOKEN!, opened: app.calls.slice(calls).filter((call) => call === 'use').length };
   };
   const prod = await planned('prod');
-  assert.equal(parseJson(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
+  assert.equal(parseJsonObject(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
   assert.ok(prod.token.endsWith(`.${handles.prod}`));
   assert.equal(prod.opened, 1);
   assert.deepEqual(await planned('prod-copy'), { token: handles['prod-copy'], opened: 0 });

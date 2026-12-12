@@ -11,7 +11,7 @@ const DIRECTIVES = [
   /^\s*@ts-(expect-error|ignore|nocheck|check)\b/,
 ];
 const LICENSE =
-  /^[\s*]*(SPDX-License-Identifier: \S|Copyright (\(c\) |© )?\d{4}|\(c\) \d{4}|© \d{4}|Licensed under )/m;
+  /^[\s*]*(SPDX-License-Identifier: \S|Copyright\b)/m;
 const prose = (comment) =>
   comment.value.replace(/^[\s*]+/, '').replace(/[\s*]+$/, '');
 

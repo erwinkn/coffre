@@ -1,8 +1,7 @@
-import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { CoffreError, createClient } from '@coffre/client';
+import { CoffreError, createClient, parseJson } from '@coffre/client';
 import { generateToken } from '@coffre/core/identity';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { credential, emptyDatabase, environment, grant, identity, instance, principal, project, role, rows, secret, value, write } from '@coffre/vault/testing';

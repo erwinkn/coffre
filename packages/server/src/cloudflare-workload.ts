@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { CoffreError } from '@coffre/client';
+import { CoffreError, type JsonObject } from '@coffre/client';
 import { isServiceMember, slug } from '@coffre/core/schemas';
 import { fromBase64url, JSON_MESSAGE_BYTES } from '@coffre/client/dpop';
 import type {

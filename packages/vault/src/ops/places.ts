@@ -1,10 +1,9 @@
-import type { JsonObject } from '@coffre/core/schemas';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { allows, makesProjects, ownsProject, runsInstance, useOnly } from '@coffre/core/access';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { PROJECT_PAGES } from '@coffre/core/pages';
-import { tombstoneOf } from '@coffre/core/schemas';
+import { tombstoneOf, type JsonObject } from '@coffre/core/schemas';
 import type { Answers, LogAction, EnvironmentCopy, EnvironmentCreate, EnvironmentEdit, EnvironmentEdited, FolderRefile, Forked, PlaceDelete, PlaceDeleted, PlacesChanges, Presented, ProjectCreate, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
 import { dismissedKeys, environments, grants, principals, projects, proxyRoutes, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';

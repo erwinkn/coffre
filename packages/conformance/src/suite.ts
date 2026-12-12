@@ -100,5 +100,5 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('log cut', { people }, ({ people }) => logCut(deployment, people));
   await report.check('canary scan', all, ({ people, canaries }) => canaryScan(deployment, people, canaries));
   await report.check('passkeys in a browser', { admin }, ({ admin }) => passkeysInBrowser(deployment, admin, options.browser));
-  return report.failed;
+  return report.failed();
 }

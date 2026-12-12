@@ -1,5 +1,4 @@
-import { parseJson, urlComponent } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, urlComponent, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -197,6 +196,10 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): JsonObject {
       case 'approve': policy.approve = tc.draw(gs.booleans()); break;
       case 'onContention': policy.onContention = tc.draw(gs.sampledFrom(['freeze', 'alert'])); break;
       case 'unsignedUploads': policy.unsignedUploads = tc.draw(gs.booleans()); break;
+      case 'repeats': policy.repeats = !policy.keyAudience && tc.draw(gs.booleans()); break;
+      case 'tokenMinutes':
+        if (policy.repeats) policy.tokenMinutes = tc.draw(gs.integers({ minValue: 1, maxValue: 1440 }));
+        break;
     }
   }
   return Object.fromEntries(Object.entries(policy).sort(() => (tc.draw(gs.booleans()) ? 1 : -1)));
@@ -221,6 +224,8 @@ function meaning(profile: WorkloadProfile, policy: JsonObject) {
     approve: policy.approve === true,
     onContention: policy.onContention ?? 'freeze',
     unsignedUploads: policy.unsignedUploads === true,
+    repeats: policy.repeats === true,
+    tokenMinutes: policy.tokenMinutes ?? 60,
   };
 }
 

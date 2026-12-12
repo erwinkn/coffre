@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -194,7 +193,7 @@ export class Chrome {
       return { ...result.value, answer, passkeys: held, errors };
     } finally {
       this.#listeners.delete(listener);
-      await this.#send('Target.closeTarget', { targetId }).catch(() => {});
+      await Promise.allSettled([this.#send('Target.closeTarget', { targetId })]);
     }
   }
 
@@ -211,7 +210,7 @@ export class Chrome {
   }
 
   async close(): Promise<void> {
-    await this.#send('Browser.close').catch(() => {});
+    await Promise.allSettled([this.#send('Browser.close')]);
     this.#socket.close();
     if (this.#process.exitCode === null) {
       await Promise.race([new Promise((resolve) => this.#process.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5_000))]);

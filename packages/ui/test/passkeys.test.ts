@@ -140,7 +140,7 @@ test('base64url goes both ways, unpadded', () => {
 });
 
 test('a touch asks for user verification and sends each field as base64url', async (t) => {
-  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  t.after(() => delete (globalThis as Partial<typeof globalThis>).window);
   const asked = fakeBrowser({
     credential: { type: 'public-key', rawId: bytes(1, 2, 3), response: { clientDataJSON: bytes(4), authenticatorData: bytes(5, 6), signature: bytes(255) } },
   });
@@ -152,7 +152,7 @@ test('a touch asks for user verification and sends each field as base64url', asy
 });
 
 test('a new passkey is named after its authenticator, from the AAGUID in its data', async (t) => {
-  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  t.after(() => delete (globalThis as Partial<typeof globalThis>).window);
   const data = new Uint8Array(55);
   data.set([0xdd, 0x4e, 0xc2, 0x89, 0xe0, 0x1d, 0x41, 0xc9, 0xbb, 0x89, 0x70, 0xfa, 0x84, 0x5d, 0x4b, 0xf2], 37);
   assert.equal(aaguidOf(data), 'dd4ec289-e01d-41c9-bb89-70fa845d4bf2');
@@ -173,7 +173,7 @@ test('a new passkey is named after its authenticator, from the AAGUID in its dat
 });
 
 test('a refused or unsupported ceremony says why, in words the page shows as they are', async (t) => {
-  t.after(() => Reflect.deleteProperty(globalThis, 'window'));
+  t.after(() => delete (globalThis as Partial<typeof globalThis>).window);
   const cases: [Error, RegExp][] = [
     [Object.assign(new Error('x'), { name: 'NotAllowedError' }), /closed, timed out, or refused/],
     [Object.assign(new Error('x'), { name: 'AbortError' }), /cancelled/],

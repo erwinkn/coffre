@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonObject } from '@coffre/core/schemas';
+import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 

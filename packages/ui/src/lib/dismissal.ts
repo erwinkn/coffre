@@ -3,9 +3,9 @@ import { toast } from 'sonner';
 
 import { failureMessage } from './coffre.ts';
 
-export function dismissWithUndo(
+export function dismissWithUndo<D, R>(
   entries: MissingKey[],
-  { dismiss, restore }: { dismiss: (entries: MissingKey[]) => Promise<unknown>; restore: (entries: MissingKey[]) => Promise<unknown> },
+  { dismiss, restore }: { dismiss: (entries: MissingKey[]) => Promise<D>; restore: (entries: MissingKey[]) => Promise<R> },
 ): string | number {
   const said = toast.success(entries.length === 1 ? `${entries[0]!.key} dismissed` : `${entries.length} keys dismissed`, {
     action: {

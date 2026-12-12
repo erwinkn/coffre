@@ -149,13 +149,15 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         if (!exited) {
           try {
             process.kill(-child.pid!, signal);
-          } catch {}
+          } catch {
+            continue;
+          }
         }
       }
       await sleep(500);
     }
-    await idp.stop().catch(() => {});
-    await cleanup().catch(() => {});
+    await Promise.allSettled([idp.stop()]);
+    await Promise.allSettled([cleanup()]);
     rmSync(scratch, { recursive: true, force: true });
   }
 

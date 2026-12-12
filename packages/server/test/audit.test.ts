@@ -1,4 +1,3 @@
-import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -9,7 +8,7 @@ import { sql } from 'drizzle-orm';
 
 import { credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, signerOf, user, write } from '@coffre/vault/testing';
 
-import { judgeProofs } from '@coffre/client';
+import { judgeProofs, type JsonObject } from '@coffre/client';
 
 import { holesOf } from '../src/api/audit.ts';
 import { logStretch, stretchOf } from '../src/db/queries/audit.ts';

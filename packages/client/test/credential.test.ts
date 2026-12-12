@@ -1,5 +1,4 @@
-import { parseJson } from '../src/json.ts';
-import type { JsonObject } from '../src/json.ts';
+import { parseJson, type JsonObject } from '../src/json.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { credential } from '../src/credential.ts';
@@ -173,7 +172,7 @@ test('HMAC batch clients reject incomplete or malformed results', async () => {
 
 test('the HMAC batch SDK preserves unexpected item fields for server validation', async () => {
   const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
-    const { sign } = parseJson(String(init?.body));
+    const { sign } = parseJson(String(init?.body)) as { sign: JsonObject };
     assert.deepEqual(sign.items, [{ message: 'YQ', version: 1 }]);
     return Response.json({ message: 'unrecognized field "version"' }, { status: 400 });
   });
@@ -189,7 +188,7 @@ test('batch verification preserves version getters and rejects a version supplie
     get purpose() { return 'p'; }
   }
   const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
-    const { verify } = parseJson(String(init?.body));
+    const { verify } = parseJson(String(init?.body)) as { verify: JsonObject };
     assert.deepEqual(verify.items, [{ message: 'YQ', signature: 's', purpose: 'p', version: 1 }]);
     return Response.json({ items: [{ valid: true, stale: true, version: 1 }] });
   });

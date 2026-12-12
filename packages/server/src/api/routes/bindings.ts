@@ -19,7 +19,7 @@ import {
   type WorkloadProfile,
   type WorkloadsConfig,
 } from '@coffre/core/identity';
-import { isServiceMember, rowId, shownMember, slug } from '@coffre/core/schemas';
+import { bindingFields, isServiceMember, rowId, shownMember, slug } from '@coffre/core/schemas';
 import type { Answers, Called, Change } from '@coffre/core/vault';
 import { z } from 'zod';
 
@@ -107,6 +107,7 @@ export function manages(who: Called, found: Pick<ServiceBindings, 'status' | 'ad
   try {
     setting = found.setting === null ? null : JSON.parse(found.setting);
   } catch {
+    return false;
   }
   if (!isScope(setting)) return false;
   const grants: { role: string; place: Place }[] = [];
@@ -218,12 +219,12 @@ const dryRun = z.object({ dryRun: z.string().optional() }).passthrough();
 export const newBinding = z.object({
   profile: z.string().max(64),
   issuer: kept(2048).min(1).nullable().optional(),
-  claims: z.record(z.string(), z.unknown()),
+  claims: bindingFields,
   scope: scopeByPath.optional(),
   label: label.nullable().optional(),
   replaces: z.array(rowId).max(16).refine((ids) => new Set(ids).size === ids.length, 'each binding replaced once').optional(),
   jwks: jwks.optional(),
-  policy: z.record(z.string(), z.unknown()).refine((policy) => policy.reads === undefined || readsByPath.safeParse(policy.reads).success, 'a policy\'s reads name environments by path, and each its keys by name, or "*"').optional(),
+  policy: bindingFields.refine((policy) => policy.reads === undefined || readsByPath.safeParse(policy.reads).success, 'a policy\'s reads name environments by path, and each its keys by name, or "*"').optional(),
 }).strict();
 
 export async function bind(ctx: ApiContext, raw: string, input: z.output<typeof newBinding>, { dryRun, only = false }: { dryRun: boolean; only?: boolean }): Promise<{ binding: BindingMade; replaced: string[] } | BindingPlan> {

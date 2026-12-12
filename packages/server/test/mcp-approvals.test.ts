@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
@@ -66,8 +65,10 @@ async function valueOf(key: string): Promise<string | null> {
   return response.status === 200 ? ((await response.json()) as { values: Record<string, string> }).values[key]! : null;
 }
 
-async function entries(action: string): Promise<{ actor: string; credential: string; detail: JsonObject; objects: string[] }[]> {
-  return (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body)).filter((entry) => entry.action === action);
+type Entry = { action: string; actor: string; credential: string; detail: JsonObject; objects: string[] };
+
+async function entries(action: string): Promise<Entry[]> {
+  return (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as Entry).filter((entry) => entry.action === action);
 }
 
 const approvals = () => rowsOf<{ id: string; status: string; outcome: string | null; arguments: string }>(world.owner, sql`SELECT id::text, status, outcome, arguments FROM mcp_approvals ORDER BY created_at`);

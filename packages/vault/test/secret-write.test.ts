@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonValue } from '@coffre/core/schemas';
+import { parseJson, type JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -120,11 +119,11 @@ test('a write weighed asks the key service nothing, whatever it would seal or op
   const asked: string[] = [];
   const keks = new Proxy(world.keks, {
     get(target, name) {
-      const value: unknown = Reflect.get(target, name, target);
+      const value: unknown = target[name as keyof typeof target];
       if (typeof value !== 'function') return value;
       return (...args: unknown[]) => {
         if (name === 'wrap' || name === 'unwrap') asked.push(name);
-        return (value as (...args: unknown[]) => unknown).apply(target, args);
+        return value.apply(target, args);
       };
     },
   });

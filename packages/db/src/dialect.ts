@@ -4,6 +4,7 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { sentPrepared, type Queryable } from './database.ts';
 
 export async function rowsOf<Row>(db: Queryable, query: SQL, { prepare = false }: { prepare?: boolean } = {}): Promise<Row[]> {
+  // Safety: The caller supplies the row shape for its SQL. Both database and transaction return an iterable row list.
   const rows = async () => [...(await (db as { execute(query: SQL): Promise<Row[]> }).execute(query))];
   return prepare ? sentPrepared(rows) : rows();
 }

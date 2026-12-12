@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -151,7 +150,7 @@ async function planOf(path: string, handle: string): Promise<{ plan: Plan; calls
 }
 
 function counting(vault: TestVault, count: (what: string) => void): () => void {
-  const db = vault.db as Record<'execute' | 'transaction', (...args: unknown[]) => unknown>;
+  const db = vault.db as Record<'execute' | 'transaction', (...args: unknown[]) => PromiseLike<object>>;
   const was = { execute: db.execute, transaction: db.transaction };
   for (const name of ['execute', 'transaction'] as const) {
     db[name] = (...args: unknown[]) => {

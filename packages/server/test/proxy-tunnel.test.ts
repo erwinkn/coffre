@@ -694,7 +694,9 @@ test('a cancel request through a network binding reaches the database, though it
       const end = () => {
         try {
           readable.close();
-        } catch {}
+        } catch {
+          return ended();
+        }
         ended();
       };
       setTimeout(() => {

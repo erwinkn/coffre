@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/core/schemas';
-import type { JsonObject } from '@coffre/core/schemas';
+import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import { leafHash } from '@coffre/core/log';

@@ -1,5 +1,5 @@
 import type { JsonValue } from './json.ts';
-export { fromBase64, urlComponent, decodeJson, parseJson, type JsonObject, type JsonValue } from './json.ts';
+export { fromBase64, urlComponent, decodeJson, isJsonObject, parseJson, parseJsonObject, type JsonObject, type JsonValue } from './json.ts';
 import type { Api, AuthInfo, PendingPasskeyInfo, BindingPlan, DeletionResult, DryRunOutcome, DryRunResult, KeysPlan, RoleImpact, SetResult, TokenPlan } from './api.ts';
 import { Unreachable } from './reach.ts';
 

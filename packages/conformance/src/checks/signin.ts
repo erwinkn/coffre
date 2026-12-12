@@ -41,7 +41,7 @@ export async function forgedIdentity(deployment: Deployment, people: People): Pr
     const forged = { ...row, id: randomUUID(), subject: String(defaultGitHubAccount(email).id) };
     await insertRow(sql, 'identities', forged);
     try {
-      await signIn(deployment, browser, email).catch(() => {});
+      await Promise.allSettled([signIn(deployment, browser, email)]);
       expect((await browser.fetch('/api/me')).status === 401, 'an owner-forged identity minted a session');
       await alerted(deployment, 'identities', forged.id);
     } finally {

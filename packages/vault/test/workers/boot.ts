@@ -67,7 +67,7 @@ export async function vaultWorker(database: string, keys: WorkerKeys, { signer =
     status: async (name) => (await call<SignerStatus>('/signer', 'POST', { name })).body,
     object: async (name, ask) => (await call<JsonValue>('/signer', 'POST', { name, ask })).body,
     post: async (path, body = {}) => (await call<{ error?: string }>(path, 'POST', body)).body,
-    get: async (path) => (await worker.fetch(path, { signal: AbortSignal.timeout(20_000) })).json<JsonValue>(),
+    get: async (path) => (await worker.fetch(path, { signal: AbortSignal.timeout(20_000) })).json() as Promise<JsonValue>,
     async stop() {
       await worker.stop();
       rmSync(dir, { recursive: true, force: true });

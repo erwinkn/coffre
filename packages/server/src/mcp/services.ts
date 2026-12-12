@@ -1,5 +1,4 @@
-import type { JsonObject } from '@coffre/client';
-import { apiMember, shownMember } from '@coffre/client';
+import { apiMember, shownMember, type JsonObject } from '@coffre/client';
 import { credentialScopeInWords, MAX_SCOPE_PLACES } from '@coffre/core/access';
 import { BEARER_PROFILES, claimValues, defaultIssuer, EVENT_EXPOSURE, GITHUB_ISSUER, GITLAB_ISSUER, shownClaim, type BindingClaims, type WorkloadProfile } from '@coffre/core/identity';
 import { roleId } from '@coffre/core/schemas';

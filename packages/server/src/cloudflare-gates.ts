@@ -52,7 +52,7 @@ export class CoffreGates {
     const call = (await request.json()) as GateCall;
     const now = Date.now();
     const answer = call.op === 'nonce' ? { nonce: this.#gate.nonce(now) } : this.#gate.admit(call, now);
-    if (this.#gate.dirty && (this.#alarm === null || this.#alarm > now + FLUSH_MS)) {
+    if (this.#gate.dirty() && (this.#alarm === null || this.#alarm > now + FLUSH_MS)) {
       await this.#storage.setAlarm(now + FLUSH_MS);
       this.#alarm = now + FLUSH_MS;
     }

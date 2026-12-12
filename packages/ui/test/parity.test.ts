@@ -1,11 +1,10 @@
-import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createClient, type CoffreClient } from '@coffre/client';
+import { createClient, type CoffreClient, type JsonObject } from '@coffre/client';
 import { everyRoute } from '@coffre/client/routes';
 
 import { UI_PARITY, type ClientCall } from '../src/parity.ts';
@@ -40,7 +39,7 @@ async function requestsOf(call: ClientCall, args: readonly unknown[] = ['acme/pr
   const [namespace, method] = call.split('.') as [keyof CoffreClient, string | undefined];
   const target = (method === undefined ? client[namespace] : (client[namespace] as JsonObject)[method]) as (
     ...args: unknown[]
-  ) => Promise<unknown>;
+  ) => Promise<JsonObject>;
   await target(...args).catch(() => undefined);
   return sent;
 }

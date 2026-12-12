@@ -1,8 +1,7 @@
-import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createClient } from '@coffre/client';
+import { createClient, parseJson } from '@coffre/client';
 
 import { freeze, unfreeze } from '../src/freeze.ts';
 import { UsageError } from '../src/manage.ts';

@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject, JsonValue } from '@coffre/client';
+import { parseJson, type JsonObject, type JsonValue } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { constants, createHash, createHmac, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -474,6 +473,7 @@ const uploadedJwk = gs.composite((tc) => {
   const leading = (bytes: Buffer, byte: number) => Buffer.concat([Buffer.from([byte]), bytes.subarray(1)]).toString('base64url');
   if (change !== null && change in RSA_EXPONENTS) jwk.e = asBase64url(RSA_EXPONENTS[change]!);
   switch (change) {
+    case null: break;
     case 'kid-empty': jwk.kid = ''; break;
     case 'kid-257': jwk.kid = 'k'.repeat(257); break;
     case 'kid-256': jwk.kid = 'k'.repeat(256); break;
@@ -796,6 +796,7 @@ test(`verified Access claims name a service by common_name, else a person by ema
   try {
     got = toPrincipal(claims);
   } catch {
+    got = null;
   }
   assert.deepEqual(got, principalOf(claims));
 }, principalSettings));

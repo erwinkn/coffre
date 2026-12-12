@@ -41,7 +41,7 @@ export function PasskeyStepUp() {
     try {
       if (shown.current === 'add_passkey') await addPasskey(client);
       else await confirmSession(client);
-      await refresh(queryClient, affects.passkeys()).catch(() => {});
+      await Promise.allSettled([refresh(queryClient, affects.passkeys())]);
       stepUp.settle(true);
     } catch (failure) {
       setError(failureMessage(failure));

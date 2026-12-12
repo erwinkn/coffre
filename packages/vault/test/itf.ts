@@ -1,7 +1,9 @@
-import type { JsonObject, JsonValue } from '@coffre/core/schemas';
+import { parseJson, type JsonObject, type JsonValue } from '@coffre/core/schemas';
 import { readFileSync } from 'node:fs';
 
-function plain(value: JsonValue | undefined): JsonValue | undefined {
+type StateValue = JsonValue | undefined | StateValue[] | { [key: string]: StateValue };
+
+function plain(value: JsonValue | undefined): StateValue {
   if (Array.isArray(value)) return value.map(plain);
   if (value === null || typeof value !== 'object') return value;
   const v = value as JsonObject;
@@ -14,5 +16,5 @@ function plain(value: JsonValue | undefined): JsonValue | undefined {
 }
 
 export function statesOf<State>(file: string): State[] {
-  return (JSON.parse(readFileSync(file, 'utf8')) as { states: JsonValue[] }).states.map(plain) as State[];
+  return (parseJson(readFileSync(file, 'utf8')) as { states: JsonValue[] }).states.map(plain) as State[];
 }

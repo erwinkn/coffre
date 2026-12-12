@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import { judgeProofs, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
+import { judgeProofs, parseJson, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
 
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';

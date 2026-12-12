@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -115,12 +114,13 @@ test('an uploaded key set keeps the public keys that sign, written one way, and 
   assert.deepEqual(set.keys.map(({ thumbprint }) => thumbprint), set.keys.map(({ thumbprint }) => thumbprint).sort(), 'kept in the order of their thumbprints');
   assert.match(set.digest, /^[0-9a-f]{64}$/);
   assert.deepEqual(keySummaries(set.jwks), set.keys);
-  assert.ok((parseJson(set.jwks) as { keys: JsonObject[] }).keys.every((key) => key.x5c === undefined));
+  const stored = parseJson(set.jwks) as { keys: (JsonObject & JWK)[] };
+  assert.ok(stored.keys.every((key) => key.x5c === undefined));
   const reordered = await uploadedKeys({ keys: [Object.fromEntries(Object.entries(rsa.jwk).reverse()), ec.jwk] });
   assert.equal(reordered.digest, set.digest);
   const { calculateJwkThumbprint } = await import('jose');
   assert.equal(set.keys.find(({ kid }) => kid === 'rs')!.thumbprint, await calculateJwkThumbprint(rsa.jwk));
-  await verify(await rsa.sign({}), parseJson(set.jwks).keys);
+  await verify(await rsa.sign({}), stored.keys);
 
   const invalid = (value: unknown, message: RegExp) => assert.rejects(uploadedKeys(value), (error: unknown) => error instanceof KeysInvalid && message.test(error.message));
   await invalid([rsa.jwk], /a JWKS/);

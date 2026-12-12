@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import { compactVerify, createLocalJWKSet, errors, type JSONWebKeySet } from 'jose';
 
 import { expectedAudiences, PROFILE_RULES } from './profiles.ts';
@@ -179,6 +178,7 @@ export async function signatureRefusal(token: string, jwks: string): Promise<'un
         await compactVerify(token, key, options);
         return null;
       } catch {
+        continue;
       }
     }
     return 'malformed';

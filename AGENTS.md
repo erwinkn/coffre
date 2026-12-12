@@ -183,6 +183,7 @@ Action's literal CLI pin and the release notes' heading for the new version.
 The detector and gate tests run even on that fast path. Parse errors or an
 unsupported diff select full validation.
 
+- `pnpm lint` enforces strict types, plain control flow and `comments/allowlist`. Use exhaustive unions and parse inputs at the boundary. Keep only licenses, directives, `// Issue: https://github.com/…`, or up to two lines of `// Safety: …` beside a necessary assertion or `// External(party): …` for a surprising external constraint. See `eslint.config.js` for parties. Fix violations in code.
 - `pnpm test` = lint + migrate a scratch template + `node --test --test-concurrency=4`.
   Each file gets a private Postgres clone; cases within a file remain
   sequential and reset per test. Templates and clones are removed after the run.

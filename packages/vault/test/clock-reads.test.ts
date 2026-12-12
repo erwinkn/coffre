@@ -32,7 +32,7 @@ beforeEach(async () => {
   );
 });
 
-async function sentBy(run: (through: typeof vault) => Promise<unknown>): Promise<string[][]> {
+async function sentBy<T>(run: (through: typeof vault) => Promise<T>): Promise<string[][]> {
   const sent: string[][] = [];
   const proxy = await postgresProxy(VAULT_URL, { onSync: (statements) => sent.push(statements.map((text) => text.trim())) });
   const through = await openDatabase(proxy.url);

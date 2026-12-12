@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, sign, type Hash, type Hmac, type KeyObject } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -273,7 +272,7 @@ test('a custom binding takes a sub by its prefix, segment by segment, beside an 
   const token = capyToken();
   const first = await signIn({ oidc: token });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  const exp = parseJson(Buffer.from(token.split('.')[1]!, 'base64url').toString()).exp as number;
+  const exp = parseJsonObject(Buffer.from(token.split('.')[1]!, 'base64url').toString()).exp as number;
   assert.equal(Date.parse(first.body.notAfter!), exp * 1000);
   assert.deepEqual([(await asSession('/api/me', first.body.token!, { method: 'GET' })).body.principal?.id], ['deploy']);
   const second = await signIn({ oidc: token }, { key: await generateProofKey() });

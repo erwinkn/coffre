@@ -1,6 +1,5 @@
-import { parseJson } from '@coffre/client';
 import { pluginContext } from './plugin-context.ts';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -129,7 +128,7 @@ async function logged(): Promise<{ action: string; purpose?: string; credential?
   });
 }
 
-async function callsOf(run: () => Promise<unknown>): Promise<string[]> {
+async function callsOf<T>(run: () => Promise<T>): Promise<string[]> {
   const before = app.calls.length;
   await run();
   return app.calls.slice(before);

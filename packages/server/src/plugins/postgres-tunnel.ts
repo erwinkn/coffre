@@ -62,7 +62,7 @@ class Reader {
     if (length < 4 || length - 4 > max) throw new Error('a message longer than this step of the startup takes');
     return { type: String.fromCharCode(head[0]!), body: await this.take(length - 4) };
   }
-  get held(): number {
+  held(): number {
     return this.#size;
   }
   rest(): ReadableStream<Uint8Array> {
@@ -173,7 +173,9 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
     for (const pipe of [client, upstream]) {
       try {
         pipe?.close();
-      } catch {}
+      } catch {
+        continue;
+      }
     }
   };
   const deadline = setTimeout(end, STARTUP_MS);
@@ -257,7 +259,9 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
   } catch (error) {
     try {
       if (!ended) await to.write(errorResponse('08006', `coffre: ${error instanceof Error ? error.message : 'the tunnel failed'}`));
-    } catch {}
+    } catch {
+      return;
+    }
   } finally {
     clearTimeout(deadline);
     end();
@@ -283,7 +287,7 @@ async function open(session: TunnelSession, db: Database, own: (pipe: Pipe) => v
   writer.release();
   const reader = new Reader(socket.readable);
   const answer = await reader.take(1);
-  const extra = reader.held;
+  const extra = reader.held();
   reader.release();
   if (answer[0] !== 'S'.charCodeAt(0)) {
     socket.close();
@@ -336,8 +340,8 @@ async function authenticate(up: Writer, down: Reader, db: Database): Promise<voi
       scram = await Scram.start(db.password);
       const first = encoder.encode(scram.clientFirst);
       await up.message('p', concat(cstring('SCRAM-SHA-256'), int32(first.length), first));
-    } else if (code === 11 && scram !== null && !scram.answered) await up.message('p', encoder.encode(await scram.clientFinal(decoder.decode(body.slice(4)))));
-    else if (code === 12 && scram !== null && scram.answered && !verified) {
+    } else if (code === 11 && scram !== null && !scram.answered()) await up.message('p', encoder.encode(await scram.clientFinal(decoder.decode(body.slice(4)))));
+    else if (code === 12 && scram !== null && scram.answered() && !verified) {
       if (!(await scram.verify(decoder.decode(body.slice(4))))) throw new Error("the database's SCRAM signature does not verify: it is not the database the URL names");
       verified = true;
     } else throw new Error(code === 5 ? 'the database asks for MD5, which the tunnel does not speak: set password_encryption to scram-sha-256' : `the database asks for authentication ${code}`);
@@ -364,7 +368,7 @@ class Scram {
   #bare: string;
   #password: string;
   #serverKey: Uint8Array<ArrayBuffer> | null = null;
-  get answered(): boolean {
+  answered(): boolean {
     return this.#serverKey !== null;
   }
   #authMessage = '';

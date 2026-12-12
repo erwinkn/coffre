@@ -1,9 +1,8 @@
-import { parseJson } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import { allows, covers, heldColumns, isCredentialScope, ownsProject, PROJECT_ONLY_PERMISSIONS, scopeDefinition, type CredentialScope, type Place, type ScopeGrant } from '@coffre/core/access';
 import { enrollmentContended, MAX_REPLICAS, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
-import { ROW_ID, SERVICE_MEMBER } from '@coffre/core/schemas';
+import { parseJson, ROW_ID, SERVICE_MEMBER } from '@coffre/core/schemas';
 import type { Answers, Asked, EnrollmentChanges } from '@coffre/core/vault';
 import { bindings, enrollmentCodes, environments } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';

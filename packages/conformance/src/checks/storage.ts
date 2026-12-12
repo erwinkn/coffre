@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject, JsonValue } from '@coffre/client';
+import { parseJson, type JsonObject, type JsonValue } from '@coffre/client';
 import type { Sql } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, until } from '../report.ts';

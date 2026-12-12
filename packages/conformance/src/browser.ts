@@ -12,7 +12,7 @@ export class Browser {
     return [...this.#jar];
   }
 
-  get hasCookies(): boolean {
+  hasCookies(): boolean {
     return this.#jar.size > 0;
   }
 

@@ -95,7 +95,7 @@ export class GateState {
     for (const id of ids) this.#dirty.add(id);
   }
 
-  get dirty(): boolean {
+  dirty(): boolean {
     return this.#dirty.size > 0;
   }
 

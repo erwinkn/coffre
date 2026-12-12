@@ -1,5 +1,4 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
+import { parseJson, type JsonObject } from '@coffre/client';
 import { createHash, randomBytes } from 'node:crypto';
 import { after } from 'node:test';
 

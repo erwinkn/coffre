@@ -52,7 +52,7 @@ export class Report {
     this.#unserved = unserved;
   }
 
-  get failed(): string[] {
+  failed(): string[] {
     return this.#results.filter((result) => result.status === 'FAIL').map((result) => result.name);
   }
 

@@ -1,8 +1,6 @@
-import { parseJson } from '@coffre/client';
-import type { JsonObject } from '@coffre/client';
 import { randomUUID } from 'node:crypto';
 
-import { CoffreError, type AuditEntryView } from '@coffre/client';
+import { CoffreError, parseJson, type AuditEntryView, type JsonObject } from '@coffre/client';
 
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
@@ -146,7 +144,7 @@ export async function references(deployment: Deployment, { admin, reader, leaver
     expect(seen[PROD] && seen[DEV], "the reader's read through the reference is not in both the source's log and the holder's",
       { seen, shown: Object.fromEntries(Object.entries(shown).map(([path, entries]) => [path, entries.slice(0, 5).map((entry) => `${entry.seq} ${entry.action} ${entry.actorId} ${entry.requestId}`)])) });
 
-    const archives: [string, (archived: boolean) => Promise<unknown>][] = [
+    const archives: [string, (archived: boolean) => ReturnType<typeof admin.api.secrets.update | typeof admin.api.environments.update>][] = [
       [source, (archived) => admin.api.secrets.update(source, { archived })],
       [PROD, (archived) => admin.api.environments.update(PROD, { archived })],
     ];

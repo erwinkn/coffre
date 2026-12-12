@@ -139,7 +139,7 @@ test("the forms setup fills in: the dashboard's for the deploy's token, GitHub's
     { key: 'workers_routes', type: 'edit' },
   ]);
   assert.deepEqual([form.searchParams.get('accountId'), form.searchParams.get('zoneId'), form.searchParams.get('name')], ['*', 'all', 'coffre deploys: acme/secrets']);
-  assert.ok(!parseJson(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!).some(({ key }: { key: string }) => key === 'workers_routes'));
+  assert.ok(!(parseJson(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!) as { key: string }[]).some(({ key }) => key === 'workers_routes'));
 
   const pat = new URL(githubTokenForm({ web: 'https://github.com', api: 'https://api.github.com' }, REPOSITORY));
   assert.equal(pat.href.split('?')[0], 'https://github.com/settings/personal-access-tokens/new');

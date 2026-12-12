@@ -121,7 +121,7 @@ test('hangup exits even if the terminal disconnected and a client tool could not
     process.stdin.setRawMode = () => { throw new Error('terminal disconnected'); };
     process.env.PATH = '/dev';
     const tool = pgTool('psql', [], null);
-    tool.done.catch(() => {});
+    void Promise.allSettled([tool.done]);
     if (tool.child.pid !== undefined) throw new Error('unexpected psql process');
     setInterval(() => {}, 1000);
     process.emit('SIGHUP');`;

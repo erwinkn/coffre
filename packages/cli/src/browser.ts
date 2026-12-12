@@ -8,6 +8,7 @@ export function openBrowser(url: string, platform: NodeJS.Platform = process.pla
     child.on('error', () => {});
     child.unref();
   } catch {
+    return;
   }
 }
 

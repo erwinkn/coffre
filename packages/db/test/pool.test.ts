@@ -343,7 +343,7 @@ test('a BEGIN that fails runs none of its transaction outside it: not the statem
     await assert.rejects(client.begin('isolation level bogus', (tx) => [tx.unsafe('insert into kept values ($1)', [3]), tx.unsafe('insert into kept values ($1)', [4])]), refused);
     let after: unknown;
     await assert.rejects(client.begin('isolation level bogus', async (tx) => {
-      await tx.unsafe('insert into kept values ($1)', [5]).catch(() => {});
+      await Promise.allSettled([tx.unsafe('insert into kept values ($1)', [5])]);
       after = await tx.unsafe('insert into kept values ($1)', [6]).catch((e: unknown) => e);
     }), refused);
     assert.equal((after as { code?: string }).code, 'TRANSACTION_NOT_BEGUN');
@@ -425,7 +425,7 @@ test('a statement asked of a transaction once it has ended is not sent, so it op
     await client.unsafe('insert into late values ($1)', [9]);
     assert.deepEqual([...await other.unsafe('select n from late')], [{ n: 9 }]);
   } finally {
-    await client.unsafe('drop table if exists late').catch(() => {});
+    await Promise.allSettled([client.unsafe('drop table if exists late')]);
     await client.end();
     await other.end();
   }
@@ -444,7 +444,7 @@ test('a connection cut under a transaction, in a statement or its COMMIT: nothin
     let late: unknown;
     const first = client.begin(async (tx) => {
       await tx.unsafe('insert into cut values ($1)', [60]);
-      await tx.unsafe('select pg_sleep(5)').catch(() => {});
+      await Promise.allSettled([tx.unsafe('select pg_sleep(5)')]);
       late = await tx.unsafe('insert into cut values ($1)', [66]).then(() => 'sent', (e: { code?: string }) => e.code);
     });
     const second = client.begin((tx) => tx.unsafe('insert into cut values ($1)', [70]));
@@ -465,7 +465,7 @@ test('a connection cut under a transaction, in a statement or its COMMIT: nothin
     assert.deepEqual([...await client.unsafe('select 1 as one')], [{ one: 1 }]);
   } finally {
     await client.end();
-    await owner.unsafe('drop table if exists cut, slow; drop function if exists slow()', [], { simple: true }).catch(() => {});
+    await Promise.allSettled([owner.unsafe('drop table if exists cut, slow; drop function if exists slow()', [], { simple: true })]);
     await owner.end();
   }
 });
@@ -486,7 +486,7 @@ test('a transaction under way when its client is asked to end commits whole, and
     await ended;
     assert.deepEqual([...await owner.unsafe('select n from ending order by n')], [{ n: 80 }, { n: 81 }]);
   } finally {
-    await owner.unsafe('drop table if exists ending').catch(() => {});
+    await Promise.allSettled([owner.unsafe('drop table if exists ending')]);
     await owner.end();
   }
 });
@@ -588,7 +588,7 @@ test('what a transaction\'s work asks once its end is decided is not sent: not b
         })(),
         (async () => {
           await tx.execute(sql`select pg_sleep(0.05)`);
-          await tx.execute(sql`insert into decided values (3)`).catch(() => {});
+          await Promise.allSettled([tx.execute(sql`insert into decided values (3)`)]);
         })(),
       ]);
     }), { message: 'branch' }).finally(() => drizzled.end());
@@ -600,7 +600,7 @@ test('what a transaction\'s work asks once its end is decided is not sent: not b
       if (at >= 0) assert.ok(!sent[at + 1]?.startsWith('insert'), `${end} then ${sent[at + 1]}`);
     }
   } finally {
-    await client.unsafe('drop table if exists decided').catch(() => {});
+    await Promise.allSettled([client.unsafe('drop table if exists decided')]);
     await client.end();
   }
 });
@@ -627,7 +627,7 @@ test('a transaction Postgres did not commit whole does not resolve: a savepoint\
     await assert.rejects(client.begin(async (tx) => {
       await tx.unsafe('insert into whole values ($1)', [1]);
       await tx.savepoint((sp) => {
-        sp.unsafe('select 1/0').catch(() => {});
+        void assert.rejects(sp.unsafe('select 1/0'), { code: '22012' });
         return 'ok';
       });
       return 'ok';
@@ -635,7 +635,7 @@ test('a transaction Postgres did not commit whole does not resolve: a savepoint\
     await assert.rejects(client.begin((tx) => {
       void (async () => {
         await tx.unsafe('insert into whole values ($1)', [2]);
-        await tx.unsafe('insert into whole values ($1)', [3]).catch(() => {});
+        await Promise.allSettled([tx.unsafe('insert into whole values ($1)', [3])]);
       })();
       return 'ok';
     }), { code: 'TRANSACTION_UNFINISHED' });
@@ -665,7 +665,7 @@ test('a connection cut as a transaction\'s BEGIN goes: nothing of it runs, and t
     assert.ok(sent.includes('insert into cutbegin values ($1) 2'));
   } finally {
     await client.end();
-    await owner.unsafe('drop table if exists cutbegin').catch(() => {});
+    await Promise.allSettled([owner.unsafe('drop table if exists cutbegin')]);
     await owner.end();
   }
 });
@@ -679,9 +679,9 @@ test('a transaction\'s error says what failed: a first statement\'s syntax, the 
     );
     assert.deepEqual([syntax.code, syntax.query, syntax.position], ['42601', 'selec 1', '1']);
     await assert.rejects(client.begin(async (tx) => {
-      await tx.savepoint((sp) => sp.unsafe('select 1/0')).catch(() => {});
+      await assert.rejects(tx.savepoint((sp) => sp.unsafe('select 1/0')), { code: '22012' });
       await tx.savepoint((sp) => {
-        sp.unsafe("select 'x'::int").catch(() => {});
+        void assert.rejects(sp.unsafe("select 'x'::int"), { code: '22P02' });
         return 'ok';
       });
     }), { code: '22P02' });
@@ -726,7 +726,7 @@ test("a group the client cannot write, its COMMIT in it, rolls the transaction b
     assert.deepEqual([...await client.unsafe("select now() = statement_timestamp() as idle")], [{ idle: true }]);
     assert.deepEqual([...await other.unsafe('select count(*)::int as n from unwritten')], [{ n: 0 }]);
   } finally {
-    await other.unsafe('drop table if exists unwritten').catch(() => {});
+    await Promise.allSettled([other.unsafe('drop table if exists unwritten')]);
     await Promise.all([client.end(), other.end()]);
   }
 });

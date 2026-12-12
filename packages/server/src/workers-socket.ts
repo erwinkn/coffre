@@ -12,7 +12,7 @@ export type WorkersSocket = {
 const pipeOf = (socket: WorkersSocket): Pipe => ({
   readable: socket.readable,
   writable: socket.writable,
-  close: () => void socket.close().catch(() => undefined),
+  close: () => void Promise.allSettled([socket.close()]),
   closed: socket.closed.then(
     () => undefined,
     () => undefined,
@@ -37,7 +37,7 @@ function opened(dialled: WorkersSocket | Promise<WorkersSocket>, signal?: AbortS
   return new Promise<WorkersSocket>((resolve, reject) => {
     const abort = () => {
       reject(new Error('the session ended'));
-      coming.then((socket) => socket.close().catch(() => undefined), () => undefined);
+      void Promise.allSettled([coming.then((socket) => socket.close())]);
     };
     if (signal.aborted) return abort();
     signal.addEventListener('abort', abort, { once: true });

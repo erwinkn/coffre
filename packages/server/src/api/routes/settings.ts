@@ -1,5 +1,5 @@
 import { isScope, normalScope, runsInstance, type Scope } from '@coffre/core/access';
-import { scopeInput } from '@coffre/core/schemas';
+import { decodeJson, scopeInput } from '@coffre/core/schemas';
 import { z } from 'zod';
 
 import { settingsRow } from '../../db/queries/policy.ts';
@@ -9,11 +9,8 @@ import { route } from '../route.ts';
 import { scopeView } from './members.ts';
 
 function settingOf(text: string): Scope {
-  try {
-    const setting: unknown = JSON.parse(text);
-    if (isScope(setting)) return setting;
-  } catch {
-  }
+  const decoded = decodeJson(text);
+  if (decoded.ok && isScope(decoded.value)) return decoded.value;
   return { projects: { only: [] }, environments: { only: [] } };
 }
 

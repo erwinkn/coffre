@@ -128,8 +128,8 @@ test('an optimistic add shows at once as saving, then as confirmed', async () =>
 test('a grant to a new service account makes it in the same call, and its refusal leaves none to show', async () => {
   const { client } = server([lead]);
   const sent: [string, unknown][] = [];
-  const asked = later<unknown>();
-  (client.members as { add: (member: string, input: unknown) => Promise<unknown> }).add = (member, input) => {
+  const asked = later<Awaited<ReturnType<typeof client.members.add>>>();
+  client.members.add = (member, input) => {
     sent.push([member, input]);
     return asked.promise;
   };
@@ -138,7 +138,7 @@ test('a grant to a new service account makes it in the same call, and its refusa
   const add = new MutationObserver(queryClient, changeOptions(queryClient, grantAccess(client, 'market')));
   const fresh: GrantVars = { principalType: 'service', principalId: 'ci-new', role: 'viewer', roleName: 'Viewer', environmentSlug: 'prod', expiresAt: '2999-12-31T23:59:59.000Z', admit: true };
 
-  const done = add.mutate(fresh).catch(() => {});
+  const done = assert.rejects(add.mutate(fresh), CoffreError);
   await settle();
   assert.deepEqual(sent, [['token:ci-new', { access: { 'market/prod': { role: 'viewer', until: '2999-12-31T23:59:59.000Z' } } }]], 'one call: no access.set');
   asked.reject(new CoffreError(403, 'vault_refused', 'user:admin@acme.example removed this service account: only they, or someone who runs the whole instance, may bring it back', 'not_allowed'));
@@ -163,7 +163,7 @@ test('a refused add rolls back and says why, in the API’s words, on a row of i
   const stop = await onScreen(queryClient, client);
   const add = new MutationObserver(queryClient, changeOptions(queryClient, grantAccess(client, 'market')));
 
-  const done = add.mutate(dev).catch(() => {});
+  const done = assert.rejects(add.mutate(dev), CoffreError);
   await settle();
   held[0]!.reject(new CoffreError(409, 'conflict', 'dev@acme.example was removed; add them back before granting access'));
   await done;
@@ -208,7 +208,7 @@ test('a failed revocation leaves the row as it was, flagged', async () => {
   const stop = await onScreen(queryClient, client);
   const revoke = new MutationObserver(queryClient, changeOptions(queryClient, revokeGrant(client, 'market')));
 
-  const done = revoke.mutate(lead).catch(() => {});
+  const done = assert.rejects(revoke.mutate(lead), CoffreError);
   await settle();
   held[0]!.reject(new CoffreError(503, 'unavailable', 'the vault is unavailable'));
   await done;
@@ -229,7 +229,7 @@ test('two changes in flight do not undo each other', async () => {
   const add = () => new MutationObserver(queryClient, changeOptions(queryClient, grantAccess(client, 'market')));
   const ops: GrantVars = { ...dev, principalId: 'ops@acme.example' };
 
-  const first = add().mutate(dev).catch(() => {});
+  const first = assert.rejects(add().mutate(dev), CoffreError);
   const second = add().mutate(ops);
   await settle();
   assert.deepEqual(listed(queryClient).map(grantId), [grantId(lead), grantId(dev), grantId(ops)]);
@@ -255,7 +255,7 @@ test('an add refused twice is listed once, as its latest refusal', async () => {
   const add = () => new MutationObserver(queryClient, changeOptions(queryClient, grantAccess(client, 'market')));
 
   for (const [index, reason] of ['first', 'second'].entries()) {
-    const done = add().mutate(dev).catch(() => {});
+    const done = assert.rejects(add().mutate(dev), CoffreError);
     await settle();
     held[index]!.reject(new CoffreError(409, 'conflict', reason));
     await done;

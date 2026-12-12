@@ -181,10 +181,11 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
         const length = req.headers['content-length'];
         const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/(?:compute|use)(?:\/[^/]+\/[^/]+)?$/.test(target.pathname)
           && (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
-        let raw = false;
+        let raw: boolean;
         try {
           raw = rawSign && length !== undefined && declaredDigest(headers.get('content-digest') ?? '') !== null;
         } catch {
+          raw = false;
         }
         if (headers.has('x-amz-content-sha256') || raw) {
           if (length !== undefined) headers.set('content-length', length);
@@ -282,9 +283,7 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
   const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
   const stopped = (signal: NodeJS.Signals) => {
     for (const each of signals) process.off(each, stopped);
-    void close()
-      .catch(() => undefined)
-      .finally(() => process.kill(process.pid, signal));
+    void Promise.allSettled([close()]).then(() => process.kill(process.pid, signal));
   };
   for (const each of signals) process.on(each, stopped);
   try {
@@ -312,19 +311,20 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
     if (shared !== null) throw new Error(`${shared}: a key comes from one environment only`);
     const twice = clash(plans.map(([place, plan]) => [place, names(plan.credentials)]));
     if (twice !== null) throw new Error(`${twice}: a credential comes from one environment only; run with the one it should be`);
-    const env: Record<string, string> = {};
+    const entries: [string, string][] = [];
     const credentials: Record<string, string> = {};
     for (const [place, plan] of plans) {
-      for (const [key, value] of values(plan)) Object.defineProperty(env, key, { value, enumerable: true, writable: true, configurable: true });
+      for (const entry of values(plan)) entries.push(entry);
       for (const name of names(plan.credentials)) credentials[name] = `${local.url}/use/${place}/${name}`;
       for (const [, tunnel] of tunnels(plan)) {
         const listener = await listen(tunnel, coffre);
         opened.push(listener);
-        Object.defineProperty(env, tunnel.key, { value: listener.url, enumerable: true, writable: true, configurable: true });
+        entries.push([tunnel.key, listener.url]);
       }
       const left = [...new Set([...names(plan.left), ...names(plan.useOnly)])];
       if (left.length > 0) log(`coffre: ${place}: ${listOf(left)} ${left.length === 1 ? 'is' : 'are'} used through coffre now; list ${left.length === 1 ? 'it' : 'them'} in the binding's reads if this job must hold ${left.length === 1 ? 'it' : 'them'}`);
     }
+    const env = Object.fromEntries(entries);
     env.COFFRE_CREDENTIALS = JSON.stringify(credentials);
     env.COFFRE_HANDLE = '';
     log(`coffre: ${service}, key-bound, in ${listOf(places)}: ${Object.keys(credentials).length === 0 ? 'no credential' : `${listOf(Object.keys(credentials).sort())} through ${local.url}/use`}`);

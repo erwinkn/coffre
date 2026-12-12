@@ -260,7 +260,7 @@ test("wrangler deploys with the secrets on its stdin, as its secrets file: never
     const key = 'K'.repeat(43) + '=';
     await deployWorker(wrangler, 'vault/wrangler.jsonc', 'acc-acme', { VAULT_KEY: key });
     await deployWorker(wrangler, 'app/wrangler.jsonc', 'acc-acme', {});
-    const calls = readFileSync(join(dir, '.state', 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => parseJson(line));
+    const calls = readFileSync(join(dir, '.state', 'calls.jsonl'), 'utf8').trim().split('\n').map(wranglerCall);
     assert.deepEqual(calls[0].args, ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin']);
     assert.deepEqual(parseJson(calls[0].stdin), { VAULT_KEY: key });
     assert.equal(calls[0].account, 'acc-acme');
@@ -302,7 +302,7 @@ function signInSetup(t: { after: (fn: () => Promise<void>) => void }) {
   const steps = new Steps(terminal.out, ['Sign in to Cloudflare'], () => terminal.keys, String);
   const printed: [string, string][] = [];
   const signing = steps.run(0, async (step) => (await cloudflareToken(deploymentWrangler(dir), step, (label, address) => printed.push([label, address])), 'Signed in'));
-  signing.catch(() => {});
+  void Promise.allSettled([signing]);
   t.after(async () => {
     await settle(terminal.keys, signing, steps);
     remove();
@@ -335,7 +335,7 @@ test("Cloudflare sign-in: wrangler's login, finished by its callback pasted back
   await type(terminal.keys, `http://localhost:${port}/oauth/callback?code=c0de&state=${nonce}\r`);
   await signing;
   assert.ok(!terminal.drawn().includes('c0de'), 'the pasted address is never drawn');
-  const calls = readFileSync(join(state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => parseJson(line).args.join(' '));
+  const calls = readFileSync(join(state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => wranglerCall(line).args.join(' '));
   assert.deepEqual(calls, ['auth token --json', 'login --browser=false', 'auth token --json']);
 });
 
@@ -430,7 +430,7 @@ test('a deploy cancelled stops all of it: sh, cat and wrangler, its secrets with
     await until(() => (alive(pid) ? undefined : true));
   } finally {
     stop.abort();
-    await Promise.race([deploying.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
+    await Promise.race([Promise.allSettled([deploying]), new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -570,4 +570,9 @@ for (const road of ['the browser here', 'the address pasted back'] as const) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+}
+
+function wranglerCall(line: string) {
+  // Safety: The fake wrangler writes one record per invocation.
+  return parseJson(line) as { args: string[]; account: string; stdin: string };
 }

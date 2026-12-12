@@ -292,7 +292,7 @@ test('under useOnly every binding is a workload\'s, with a policy; a binding wit
   assert.ok(!('refused' in done), JSON.stringify(done));
   const [row] = await bindingsOf(ci);
   assert.ok(row!.jwks_uri.startsWith(CARRIED));
-  assert.deepEqual(parseJson(row!.jwks!).keys.map((key: { kid: string }) => key.kid), ['k1']);
+  assert.deepEqual((parseJson(row!.jwks!) as { keys: { kid: string }[] }).keys.map((key) => key.kid), ['k1']);
   assert.deepEqual(((await last('token.bind')).detail.keys as { kid: string }[]).map((key) => key.kid), ['k1']);
   assert.equal(await made(bind('root-cli', ci, { keys: { jwks: { keys: [] } }, claims: { sub: 'b' } })), 'invalid');
   const { d: _, ...pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }) as Record<string, string>;

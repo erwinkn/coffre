@@ -242,7 +242,7 @@ async function cleanUp(api: CoffreClient, issued: Issued[]): Promise<string> {
 
 function finish(out: Output, report: Checks): void {
   const s = style(out);
-  const { failed } = report;
+  const failed = report.failed();
   out.write(failed.length === 0 ? `\n${s.green('✓')} ${s.bold('Conformant')}\n` : `\n${s.red('✗')} ${s.bold('Not conformant:')} ${failed.join(', ')}\n`);
   process.exitCode = failed.length === 0 ? 0 : 1;
 }

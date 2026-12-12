@@ -284,7 +284,7 @@ async function call(runtime: CoffreRuntime, connection: Connection, message: Mes
   };
   try {
     if (tool.change !== undefined) return await change(runtime, { ctx, connection }, tool, args.data, params.data, { answer, client, id });
-    const result = await tool.run!({ ctx, connection }, args.data as never);
+    const result = await tool.run!({ ctx, connection }, args.data);
     return answer({
       content: [{ type: 'text', text: result.text ?? JSON.stringify(result.structured, null, 2) }],
       structuredContent: result.structured,
@@ -310,7 +310,7 @@ async function change(
   const prompt = (approval: string, ask: boolean) =>
     answer({
       resultType: 'input_required',
-      ...(ask ? { inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'url', url: url(approval), message: `Approve on coffre: ${tool.change!.summary(args as never)}` } } } } : {}),
+      ...(ask ? { inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'url', url: url(approval), message: `Approve on coffre: ${tool.change!.summary(args)}` } } } } : {}),
       requestState: approval,
     });
 
@@ -329,7 +329,7 @@ async function change(
     row = found;
   } else {
     askable(args);
-    await tool.change!.check?.({ ctx, connection }, args as never);
+    await tool.change!.check?.({ ctx, connection }, args);
     const asked = await ask(ctx, connection.id, tool, args);
     if ('full' in asked) return answer(toolError(`${MAX_PENDING} changes are waiting for the person already: ask them to decide those on coffre first.`));
     if (!asked.joined || client.elicitsUrl) return client.elicitsUrl ? prompt(asked.id, true) : answer(pending(url(asked.id), asked, tool, 'asked'));

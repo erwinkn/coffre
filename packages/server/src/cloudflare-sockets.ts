@@ -163,13 +163,14 @@ export function fromWebSocket(ws: WorkersWebSocket): Pipe {
   const end = (code: number | null = 1000, reason?: string) => {
     if (done) return;
     done = true;
-    if (code !== null) {
-      try {
-        ws.close(code, reason);
-      } catch {}
+    try {
+      if (code !== null) ws.close(code, reason);
+    } catch {
+      return;
+    } finally {
+      wake();
+      ended();
     }
-    wake();
-    ended();
   };
   ws.addEventListener('message', ({ data }) => {
     if (done) return;

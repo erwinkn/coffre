@@ -14,18 +14,18 @@ async function lintImport(source: string, filePath: string) {
 }
 
 test('ESLint keeps server functions out of the pages', async () => {
-  const source = "import { createServerFn } from '@tanstack/react-start';";
+  const source = "import { createServerFn } from '@tanstack/react-start'; void createServerFn;";
   for (const filePath of ['packages/ui/src/routes/example.tsx', 'packages/ui/src/lib/example.ts']) {
     assert.equal((await lintImport(source, filePath))[0]?.ruleId, 'no-restricted-imports');
   }
   assert.deepEqual(
-    await lintImport("import { getGlobalStartContext } from '@tanstack/react-start';", 'packages/ui/src/router.tsx'),
+    await lintImport("import { getGlobalStartContext } from '@tanstack/react-start'; void getGlobalStartContext;", 'packages/ui/src/router.tsx'),
     [],
   );
 });
 
 test('ESLint keeps drizzle queries in the server\'s database layer and the vault', async () => {
-  const source = "import { eq } from 'drizzle-orm';";
+  const source = "import { eq } from 'drizzle-orm'; void eq;";
   for (const filePath of [
     'packages/ui/src/lib/example.ts',
     'packages/server/src/api/example.ts',
@@ -43,7 +43,7 @@ test('ESLint keeps drizzle queries in the server\'s database layer and the vault
 });
 
 test('ESLint keeps opening a database from a URL in the vault\'s Node entry, out of the Worker', async () => {
-  const source = "import { openDatabase } from '@coffre/db/connect';";
+  const source = "import { openDatabase } from '@coffre/db/connect'; void openDatabase;";
   for (const filePath of ['packages/vault/src/store.ts', 'packages/vault/src/cloudflare.ts']) {
     assert.equal((await lintImport(source, filePath))[0]?.ruleId, 'no-restricted-imports', filePath);
   }
@@ -51,7 +51,7 @@ test('ESLint keeps opening a database from a URL in the vault\'s Node entry, out
 });
 
 test('ESLint has a package import another by name, never by path', async () => {
-  const across = "import { Vault } from '../../vault/src/vault.ts';";
+  const across = "import { Vault } from '../../vault/src/vault.ts'; void Vault;";
   for (const filePath of ['packages/server/src/example.ts', 'packages/server/test/example.test.ts']) {
     assert.equal((await lintImport(across, filePath))[0]?.ruleId, 'coffre/package-imports', filePath);
   }
@@ -59,10 +59,10 @@ test('ESLint has a package import another by name, never by path', async () => {
     (await lintImport("export * from '../../../core/src/vault.ts';", 'packages/client/src/lib/example.ts'))[0]?.ruleId,
     'coffre/package-imports',
   );
-  assert.deepEqual(await lintImport("import { vault } from '@coffre/vault';", 'packages/server/src/example.ts'), []);
-  assert.deepEqual(await lintImport("import { plan } from '../lib/plan.ts';", 'packages/server/src/api/example.ts'), []);
+  assert.deepEqual(await lintImport("import { vault } from '@coffre/vault'; void vault;", 'packages/server/src/example.ts'), []);
+  assert.deepEqual(await lintImport("import { plan } from '../lib/plan.ts'; void plan;", 'packages/server/src/api/example.ts'), []);
 
-  const seed = "import { LOCAL_SEED_DIRECTORY } from '../../../dev/seed-config.mjs';";
+  const seed = "import { LOCAL_SEED_DIRECTORY } from '../../../dev/seed-config.mjs'; void LOCAL_SEED_DIRECTORY;";
   assert.deepEqual(await lintImport(seed, 'packages/server/test/example.test.ts'), []);
   assert.equal((await lintImport(seed, 'packages/server/src/example.ts'))[0]?.ruleId, 'coffre/package-imports');
 });

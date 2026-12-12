@@ -48,11 +48,11 @@ export class HyperdrivePool implements Client {
         return statement;
       },
       execute: () => {
-        void asked().catch(() => {});
+        void Promise.allSettled([asked()]);
         return statement;
       },
-      then: (resolve?: (value: unknown) => unknown, reject?: (error: unknown) => unknown) => asked().then(resolve, reject),
-      catch: (reject: (error: unknown) => unknown) => asked().catch(reject),
+      then: (...args: Parameters<Statement['then']>) => asked().then(...args),
+      catch: (...args: Parameters<Statement['catch']>) => asked().catch(...args),
       finally: (done: () => void) => asked().finally(done),
       [Symbol.toStringTag]: 'Statement',
     } as Statement;
@@ -60,7 +60,7 @@ export class HyperdrivePool implements Client {
   }) as PostgresClient['unsafe'];
 
   readonly begin = ((...args: unknown[]) =>
-    this.#turn(() => (this.#connected().begin as (...beginArgs: unknown[]) => Promise<unknown>)(...args))) as PostgresClient['begin'];
+    this.#turn(() => (this.#connected().begin as (...beginArgs: unknown[]) => ReturnType<PostgresClient['begin']>)(...args))) as PostgresClient['begin'];
 
   async end({ ping = false }: { ping?: boolean } = {}): Promise<Timing | null> {
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -69,7 +69,7 @@ export class HyperdrivePool implements Client {
     [this.#client, this.#timing, this.#ready] = [null, null, false];
     const since = Date.now();
     const pinged = ping && ready && timing !== null ? await client!.unsafe('select 1').then(() => ({ ping: Date.now() - since }), () => ({})) : {};
-    await client?.end().catch(() => {});
+    await Promise.allSettled([client?.end()]);
     return timing && { connect: timing.connect, statements: timing.statements, total: timing.last - timing.first, ...pinged };
   }
 

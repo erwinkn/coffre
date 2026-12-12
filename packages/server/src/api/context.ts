@@ -30,6 +30,7 @@ export async function callerOf(vault: Vault, shown: Presented & { head?: boolean
       const result = await vault.change<'passkey.extend'>({ ...shown, op: 'passkey.extend' });
       if ('answer' in result && result.answer.extended) return { ...answer, passkeys: { ...keys, confirmedAt: result.answer.confirmedAt } };
     } catch {
+      return answer;
     }
   }
   return answer;
