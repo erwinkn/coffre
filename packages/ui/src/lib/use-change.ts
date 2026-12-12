@@ -11,13 +11,11 @@ import {
   type ChangeContext,
 } from './optimistic';
 
-/** Make a change that shows before the server answers (`lib/optimistic.ts`). */
 export function useChange<TData, TItem, TVars, TResult>(change: Change<TData, TItem, TVars, TResult>) {
   const queryClient = useQueryClient();
   return useMutation(changeOptions(queryClient, change)).mutate;
 }
 
-/** How each item of a list stands, from the changes made to it here. */
 export function useChangeStatus(list: QueryKey) {
   const queryClient = useQueryClient();
   const changes = useMutationState({
@@ -30,7 +28,6 @@ export function useChangeStatus(list: QueryKey) {
 
   const status = useCallback((id: string) => itemStatus(changes, id), [changes]);
 
-  /** Adds the server refused, whose items are not in `present`: rendered as rows of their own. */
   const refusedAdds = useCallback(
     <TVars,>(present: readonly string[]) => failedAdds<TVars>(changes, present),
     [changes],

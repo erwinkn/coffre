@@ -25,12 +25,6 @@ import {
 import * as domain from '../../../scripts/properties/domain.ts';
 import { propertySettings } from './properties.ts';
 
-// Random policies, protected environments and credentials against the
-// domain model for roles. The model is
-// scripts/properties/domain.ts's tables and the few lines below, never
-// access.ts's helpers.
-
-/** The policy as core takes it, from the model's. */
 function corePolicy(projects: readonly domain.Project[], policy: domain.Policy): Policy {
   const definitions = <K extends string>(roles: Readonly<Record<K, domain.Columns>>) =>
     Object.fromEntries(Object.entries<domain.Columns>(roles).map(([name, held]) => [name, { name, description: '', permissions: held.permissions, protected: held.protected }])) as Record<K, RoleDefinition>;
@@ -47,7 +41,6 @@ function corePolicy(projects: readonly domain.Project[], policy: domain.Policy):
 const placeOf = ({ projectId, environmentId, slug }: ReturnType<typeof domain.placesOf>[number]): Place =>
   environmentId === null ? { projectId } : { projectId, environmentId, environmentSlug: slug };
 
-/** A grant's place, named as checks name it. */
 function grantPlace(projects: readonly domain.Project[], grant: domain.Grant): Place {
   if (grant.environmentId === null) return { projectId: grant.projectId };
   const environment = projects.flatMap((project) => project.environments).find((each) => each.id === grant.environmentId)!;
@@ -60,18 +53,11 @@ function admits(filter: domain.Filter, value: string | null): boolean {
   return 'only' in filter ? filter.only.includes(value) : !filter.except.includes(value);
 }
 
-/** A project as a whole is in a scope only when the scope keeps all its environments. */
 function modelInScope(scope: domain.Scope, place: Place): boolean {
   if (!admits(scope.projects, place.projectId)) return false;
   return place.environmentId == null ? scope.environments === 'all' : admits(scope.environments, place.environmentSlug);
 }
 
-/**
- * The model's holder: a person (their instance role and scope count, and
- * a protected environment's column is theirs there) or a service account
- * (grants alone, the normal column everywhere), and the credential the
- * request came in on, each of its grants with the columns it kept.
- */
 type ModelHolder = {
   policy: domain.Policy;
   role: domain.InstanceRole;
@@ -101,13 +87,11 @@ function holdings(projects: readonly domain.Project[], holder: ModelHolder): Hol
     : { role: holder.role, scope: holder.scope, grants: holder.grants, policy, credentialScope };
 }
 
-/** A world's projects, a policy over their environments, and a person and a service account under it. */
 const setting = gs.composite((tc) => {
   const projects = tc.draw(domain.projects({ maxEnvironments: 4 }));
   const environmentIds = projects.flatMap((project) => project.environments.map((environment) => environment.id));
   const policy = tc.draw(domain.policy(environmentIds));
   const person = { principal: 'user:ada@acme.example', policy, role: tc.draw(gs.sampledFrom(domain.INSTANCE_ROLE_NAMES)), scope: tc.draw(domain.scope(projects.map((project) => project.id))), grants: tc.draw(domain.grants(projects, policy.roles)), service: false };
-  // A service account often holds some of what the person does, which is what lets them manage it.
   const serviceGrants = tc.draw(gs.booleans()) ? person.grants.filter(() => tc.draw(gs.booleans())) : tc.draw(domain.grants(projects, policy.roles));
   const service = { policy, role: 'member' as const, scope: { projects: 'all' as const, environments: 'all' as const }, grants: serviceGrants, service: true };
   return { projects, policy, person, service, places: domain.placesOf(projects).map(placeOf) };
@@ -150,7 +134,6 @@ test(`losing a grant or narrowing a scope never widens anything, seed ${settings
   const { projects, person, places } = tc.draw(setting);
   const ids = projects.map((project) => project.id);
   const fewer = { ...person, grants: person.grants.filter(() => tc.draw(gs.booleans())) };
-  // A scope narrowed: `only` keeps fewer, `except` names more, `all` becomes either.
   const narrow = (filter: domain.Filter, values: readonly string[]): domain.Filter => {
     if (filter === 'all') return tc.draw(gs.booleans()) ? { except: [tc.draw(gs.sampledFrom(values))] } : { only: values.filter(() => tc.draw(gs.booleans())) };
     if ('only' in filter) return { only: filter.only.filter(() => tc.draw(gs.booleans())) };
@@ -167,14 +150,6 @@ test(`losing a grant or narrowing a scope never widens anything, seed ${settings
   }
 }, settings));
 
-/**
- * R15: a personal token keeps what its role held when it was issued, no
- * more than its person held there, column by column (`issuedGrant`,
- * `heldColumns`). Later, the roles edited, the environments protected or
- * not, the person given more or less: a request on it holds no more than
- * the person holds now, and no more than they held at issue in the column
- * the place uses now.
- */
 test(`a personal token never holds more than its person now, nor more than they held when they issued it, seed ${settings.seed}`, () => hegel.test((tc) => {
   const { projects, person: issuer, places } = tc.draw(setting);
   const environmentIds = projects.flatMap((project) => project.environments.map((environment) => environment.id));
@@ -182,14 +157,12 @@ test(`a personal token never holds more than its person now, nor more than they 
   const wanted = tc.draw(domain.grants(projects, issuer.policy.roles, 3));
   const scope = wanted.map((grant) => issuedGrant(grant, atIssue.policy, heldColumns(atIssue, grantPlace(projects, grant))));
   assert.ok(isCredentialScope(JSON.parse(JSON.stringify(scope))), JSON.stringify(scope));
-  // Later: a new policy over the same places, the person changed or not.
   const later = tc.draw(domain.policy(environmentIds));
   const now = tc.draw(gs.booleans())
     ? { ...issuer, policy: later }
     : { ...issuer, policy: later, role: tc.draw(gs.sampledFrom(domain.INSTANCE_ROLE_NAMES)), grants: tc.draw(domain.grants(projects, later.roles)) };
   const current = holdings(projects, now);
   for (const place of places) {
-    // The column the place uses now: was the person's, at issue, in that column.
     const guardedNow = place.environmentId != null && later.protected.includes(place.environmentId);
     const then = holdings(projects, { ...issuer, policy: { ...issuer.policy, protected: guardedNow ? [place.environmentId!] : [] } });
     for (const permission of domain.PERMISSIONS) {
@@ -220,20 +193,11 @@ test(`a service token holds no more than its account now and its role when it wa
   }
 }, settings));
 
-/**
- * A person sets up a service account with what they hold, never more: a
- * service account holds a role's normal column even in a protected
- * environment, so a person who gives one a role, without managing access
- * there, holds every permission it gives at each place it reaches, in the
- * column they hold there themselves. Those who manage access give anything:
- * that is their role.
- */
 test(`a person who does not manage access gives a service account nothing they do not hold, seed ${settings.seed}`, () => hegel.test((tc) => {
   const { projects, policy, person: drawn, places } = tc.draw(setting);
   const person = { ...drawn, grants: drawn.grants.length > 0 ? drawn.grants : [tc.draw(domain.grant(projects, policy.roles))] };
   const giver = holdings(projects, person);
   const setting_ = tc.draw(gs.oneOf(gs.just({ projects: 'all', environments: 'all' } as domain.Scope), domain.scope(projects.map((project) => project.id))));
-  // Mostly where the person holds a grant, a role holding no more than theirs there, which is what they may give.
   const fits = (held: domain.Grant) => Object.keys(policy.roles).filter((role) => {
     const { permissions } = policy.roles[role]!;
     return (held.environmentId === null || !permissions.some((permission) => domain.PROJECT_ONLY.includes(permission)))
@@ -256,7 +220,6 @@ test(`a service credential its issuer may issue reaches nothing its account lack
   const { projects, policy, person, service, places } = tc.draw(setting);
   const issuer = holdings(projects, person);
   const account = { grants: service.grants.map((grant) => ({ role: grant.role, place: grantPlace(projects, grant) })), admittedBy: null };
-  // Mostly what the account holds, which is all a credential for it may name; never nothing, which reaches nothing.
   const held = service.grants.filter(() => tc.draw(gs.booleans()));
   const named = held.length > 0 && tc.draw(gs.booleans()) ? held : [tc.draw(domain.grant(projects, policy.roles)), ...tc.draw(domain.grants(projects, policy.roles, 2))];
   const wanted = [...new Map(named.map((grant) => [`${grant.projectId}/${grant.environmentId ?? ''}`, grant])).values()]
@@ -270,7 +233,6 @@ test(`a service credential its issuer may issue reaches nothing its account lack
     for (const permission of domain.PERMISSIONS) {
       if (!allows(through, permission, place)) continue;
       assert.ok(allows(holdings(projects, service), permission, place));
-      // Past what the issuer holds only through a grant of the scope given where they manage access, which gives anything.
       const reaching = wanted.filter((grant) => grant.place.projectId === place.projectId && (grant.place.environmentId == null || grant.place.environmentId === place.environmentId));
       if (!runsInstance(issuer) && !reaching.some((grant) => mayManageAccess(issuer, grant.place))) {
         assert.ok(allows(issuer, permission, place), JSON.stringify({ person, wanted, permission, place, protected: policy.protected }));
@@ -279,12 +241,6 @@ test(`a service credential its issuer may issue reaches nothing its account lack
   }
 }, settings));
 
-/**
- * R30, R32: an Owner of a project, as a person on no credential, reads and
- * does anything in it but its sensitive values, which no person reads: an
- * instance Owner whose scope takes the project in whole, or one by a grant
- * on the project. An Owner of every `prod`, or one's token, owns no project.
- */
 test(`who owns a project matches the model, holds everything there, and only a service credential reads sensitive values, seed ${settings.seed}`, () => hegel.test((tc) => {
   const { projects, person, service, places } = tc.draw(setting);
   const credential = tc.draw(gs.booleans()) ? tc.draw(domain.grants(projects, person.policy.roles)).map((grant) => ({ grant, kept: tc.draw(domain.columns) })) : undefined;

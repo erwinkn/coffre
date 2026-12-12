@@ -21,7 +21,6 @@ import {
 const LIMITS = { perSource: { limit: async () => ({ success: true }) }, total: { limit: async () => ({ success: true }) } };
 
 let idp: DevIdp;
-/** Every request the app made, by method and path. */
 let requests: string[];
 let clock: number;
 
@@ -43,7 +42,6 @@ beforeEach(() => {
   clock = Date.now();
 });
 
-/** The dev IdP's app, its requests counted and its clock ours. */
 function appOf(options: { privateKey?: string } = {}): GitHubApp {
   return new GitHubApp({ appId: idp.githubApp.appId, apiUrl: idp.githubApp.options.apiUrl, pkcs8: pkcs8Of(options.privateKey ?? idp.githubApp.privateKey) }, {
     fetch: async (input, init) => {
@@ -82,7 +80,6 @@ test('the configuration is checked where it is written, and a refusal never repe
   assert.throws(() => withSignin({ clientSecret: 'shh-do-not-repeat' }), (error: Error) => !error.message.includes('shh-do-not-repeat'));
   assert.throws(() => withSignin({ apiUrl: 'http://github.acme.example/api/v3' }), /apiUrl must use HTTPS/);
 
-  // The forge side is github.com's, or the dev IdP's on loopback; sign-in takes an Enterprise Server's.
   const enterprise = withSignin({ clientId: 'Iv23li-x', clientSecret: 'y', webUrl: 'https://github.acme.example', apiUrl: 'https://github.acme.example/api/v3' });
   assert.throws(() => forge(enterprise), /workloads.github is for github.com: GitHub Enterprise Server is not supported yet/);
   assert.equal(github({ app: enterprise }).config.apiUrl, 'https://github.acme.example/api/v3');
@@ -102,7 +99,6 @@ test('one app, passed to both sides: sign-in takes its client, and an app withou
   const config = defineSignin({ publicUrl: 'https://secrets.acme.example', providers: [provider], workloads: { limits: LIMITS, github: app } });
   assert.equal(config.workloads!.github, app, 'the same value, on both sides');
   assert.throws(() => github({ app: githubApp({ appId: 1001, privateKey: idp.githubApp.privateKey }) }), /signs in with the GitHub App's OAuth client: githubApp\(\{ appId, privateKey, clientId, clientSecret \}\)/);
-  // The secret stays in the app's private fields.
   for (const shown of [JSON.stringify(app), inspect(app, { showHidden: true, depth: 5 })]) assert.ok(!shown.includes('app-secret'), shown);
 });
 
@@ -145,10 +141,8 @@ test('an installation token is kept until shortly before it expires, then issued
   await app.repositories();
   await app.repository('acme/infra');
   assert.equal(idp.githubApp.tokensIssued, 2, 'kept, one per installation');
-  // The app's name is asked once too.
   assert.equal(requests.filter((request) => request === 'GET /app').length, 1);
 
-  // GitHub's expiry is to the second: a second's slack either side.
   clock += 60 * 60 * 1000 - TOKEN_MARGIN_MS - 2000;
   await app.repositories();
   assert.equal(idp.githubApp.tokensIssued, 2, 'still kept, just before its margin');
@@ -197,11 +191,9 @@ test('a listing spends its budget on every request it makes, tokens issued again
     repositories: [{ id: 3_000_000 + i, name: 'only', private: true }],
   }));
   const app = appOf();
-  // The app, its installations, then a token and a page for each: 40, just within.
   const first = await app.repositories();
   assert.equal(requests.length, MAX_LISTING_REQUESTS);
   assert.deepEqual([first.repositories.length, first.truncated], [19, false]);
-  // Every kept token refused: each installation's page costs three, its refusal, a token and the page again.
   idp.githubApp.revokeTokens();
   requests = [];
   const again = await app.repositories();
@@ -221,7 +213,6 @@ test('with a cold cache and more installations than the budget reaches, those it
     requests = [];
     const listed = await appOf().repositories();
     assert.ok(requests.length <= MAX_LISTING_REQUESTS, `${requests.length} requests`);
-    // The app and its installations, then a token and a page each: 19 of them.
     assert.deepEqual([listed.repositories.length, listed.truncated], [19, true], `${count} installations`);
     assert.equal(listed.installations.length, count);
   }
@@ -240,9 +231,7 @@ test('with every kept token refused, the installations a listing starts each fin
   requests = [];
   const listed = await app.repositories();
   assert.ok(requests.length <= MAX_LISTING_REQUESTS, `${requests.length} requests`);
-  // The installations, then three each: the refusal, a new token, the page. 13 of them.
   assert.deepEqual([listed.repositories.length, listed.truncated], [13, true]);
-  // Those 13 tokens kept now, a wave's unspent reserve goes to the next: more fit.
   requests = [];
   const next = await app.repositories();
   assert.ok(requests.length <= MAX_LISTING_REQUESTS, `${requests.length} requests`);
@@ -280,7 +269,6 @@ test('GitHub down, or refusing the app, says so, and neither the key nor a token
 });
 
 test("one installation failing fails the listing, after the others' requests are ended, and says its own reason", async () => {
-  /** Two installations: `fails`' page is a 503 at once, `hangs`' never answers until it is ended. Every request still going. */
   const going = new Set<string>();
   const ended: string[] = [];
   let start = () => {};
@@ -294,7 +282,6 @@ test("one installation failing fails the listing, after the others' requests are
       if (path === '/app/installations') return json([{ id: 1, account: { login: 'fails' } }, { id: 2, account: { login: 'hangs' } }]);
       const issued = /^\/app\/installations\/(\d)\/access_tokens$/.exec(path);
       if (issued !== null) return json({ token: `ghs_${issued[1]}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
-      // `fails` answers once `hangs` is going, so that there is one to end.
       if (token === 'Bearer ghs_1') return started.then(() => new Response('{}', { status: 503 }));
       going.add(path);
       start();
@@ -307,7 +294,6 @@ test("one installation failing fails the listing, after the others' requests are
       });
     },
   });
-  // Without a deadline of the caller's: the listing ends its own.
   await assert.rejects(app.repositories(), (error: Error) => error instanceof GitHubAppUnavailable && /GitHub answered \/installation\/repositories with 503/.test(error.message));
   assert.deepEqual([[...going], ended], [[], ['/installation/repositories']]);
 });

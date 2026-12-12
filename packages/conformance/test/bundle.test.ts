@@ -39,10 +39,8 @@ test('server code is found in a build, whatever form Vite emits it in', async ()
       name: 'a script imported by its URL, which Vite emits as an asset',
       files: { 'entry.js': 'import url from "./leak.js?url"; globalThis.run = () => import(/* @vite-ignore */ url);', 'leak.js': `${marker}${'\n// padding'.repeat(500)}` },
     },
-    // The deliberate break: a page that imports coffre's database layer.
     { name: 'a page importing coffre’s server code', files: { 'entry.js': 'import * as schema from "@coffre/db/schema"; globalThis.schema = schema;' } },
   ];
-  // Inside this package, where @coffre/db resolves from.
   const dir = mkdtempSync(fileURLToPath(new URL('.bundle-', import.meta.url)));
   try {
     const run = async (files: Record<string, string>) => {
@@ -55,7 +53,6 @@ test('server code is found in a build, whatever form Vite emits it in', async ()
         root: fileURLToPath(new URL('..', import.meta.url)),
         publicDir: false,
         logLevel: 'silent',
-        // The packages' sources, as the tests read them, built or not.
         resolve: { conditions: ['coffre:source', ...defaultClientConditions] },
         build: { outDir: join(dir, 'dist'), emptyOutDir: true, rolldownOptions: { input: join(dir, 'src', 'entry.js') } },
       });

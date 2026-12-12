@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -20,7 +21,6 @@ import {
 
 const SHA = 'a'.repeat(40);
 
-/** `deploy.yml`, pushed to `main` of `acme/api`. */
 const GITHUB: BindingClaims = {
   repository_owner_id: '9919',
   repository_id: '41532',
@@ -29,7 +29,6 @@ const GITHUB: BindingClaims = {
   event_name: 'push',
 };
 
-/** `acme/deploy`'s release workflow at one commit, called from `main` of `acme/api`. */
 const REUSABLE: BindingClaims = {
   repository_owner_id: '9919',
   repository_id: '41532',
@@ -53,9 +52,7 @@ test('a GitHub binding names the repository by ID, the workflow, the ref and a t
     const { [missing]: _, ...rest } = GITHUB;
     refused({ profile: 'github', issuer: null, claims: rest }, new RegExp(`requires ${missing}`));
   }
-  // A name is not an ID: names can be registered again by someone else.
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, repository_id: 'acme/api' } }, /numeric ID/);
-  // The workflow file at the binding's ref.
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, workflow_ref: 'acme/api/.github/workflows/deploy.yml@refs/heads/dev' } }, /at the binding's ref/);
 });
 
@@ -68,12 +65,10 @@ test('GitHub events: those a writer starts, and pull_request and workflow_run wh
     checkBinding({ profile: 'github', issuer: null, claims: { ...GITHUB, event_name: event } });
   }
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, event_name: [] } }, /one or more/);
-  // A release runs at its tag, and a tag `main` is not the branch.
   const tag = { ...GITHUB, event_name: 'release', ref: 'refs/tags/v1.2.0', workflow_ref: 'acme/api/.github/workflows/deploy.yml@refs/tags/v1.2.0' };
   checkBinding({ profile: 'github', issuer: null, claims: tag });
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, event_name: 'release' } }, /a release runs at its tag/);
   refused({ profile: 'github', issuer: null, claims: { ...tag, event_name: 'schedule' } }, /default branch/);
-  // A pull request is matched by the branch it merges into; a workflow_run runs on the default branch.
   refused({ profile: 'github', issuer: null, claims: { ...tag, event_name: ['push', 'pull_request'] } }, /the branch it merges into/);
   refused({ profile: 'github', issuer: null, claims: { ...tag, event_name: 'workflow_run' } }, /default branch/);
   checkBinding({ profile: 'github', issuer: null, claims: { ...tag, event_name: ['push', 'release'] } });
@@ -98,51 +93,38 @@ test('a token matches when it carries every claim, one of a list; a pull request
     ref: 'refs/heads/main', base_ref: '', event_name: 'push', sub: 'repo:acme/api:ref:refs/heads/main',
   };
   const pr = { ...push, event_name: 'pull_request', ref: 'refs/pull/12/merge', base_ref: 'main', head_ref: 'feature', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/pull/12/merge' };
-  const match = (token: Record<string, unknown>, claims: BindingClaims = binding.claims) => differingClaims('github', claims, token);
+  const match = (token: JsonObject, claims: BindingClaims = binding.claims) => differingClaims('github', claims, token);
   assert.deepEqual(match(push), []);
   assert.deepEqual(match(pr), []);
-  // Merged, its run is at the branch it went into.
   assert.deepEqual(match({ ...pr, ref: 'refs/heads/main', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/heads/main' }), []);
-  // Into another branch, or another workflow file.
   assert.deepEqual(match({ ...pr, base_ref: 'dev' }), ['ref', 'workflow_ref']);
   assert.deepEqual(match({ ...pr, workflow_ref: 'acme/api/.github/workflows/other.yml@refs/pull/12/merge' }), ['workflow_ref']);
-  // A push to another branch is no pull request; an event not listed, at the same ref, is refused.
   assert.deepEqual(match({ ...push, ref: 'refs/heads/dev', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/heads/dev' }), ['ref', 'workflow_ref']);
   assert.deepEqual(match({ ...push, event_name: 'pull_request_target' }), ['event_name']);
-  // A binding made before, for push alone, takes no pull request, whatever its base.
   assert.deepEqual(match(pr, { ...binding.claims, event_name: 'push' }), ['event_name']);
-  // Only GitHub's profiles read a pull request at its base, and a claim that is no string never matches.
   assert.deepEqual(differingClaims('custom', { ref: 'refs/heads/main' }, pr), ['ref']);
   assert.deepEqual(match({ ...push, repository_id: 41532 }), ['repository_id']);
-  // Only the ref at its end is read at the base, even an empty one: slice(0, -0) would have left nothing of the file.
   assert.deepEqual(differingClaims('github', { workflow_ref: 'refs/heads/main' }, { ...pr, ref: '', workflow_ref: 'acme/api/.github/workflows/ci.yml@' }), ['workflow_ref']);
 });
 
 test('a GitHub binding may name the environment its job runs in, matched whatever its case, whatever sub says', () => {
   const binding = checkBinding({ profile: 'github', issuer: null, claims: { ...GITHUB, environment: 'production' } });
   assert.equal(binding.claims.environment, 'production');
-  // A job in an environment: GitHub names it in sub, which no GitHub binding reads; ref and workflow_ref are the same.
   const job = {
     repository_owner_id: '9919', repository_id: '41532', workflow_ref: 'acme/api/.github/workflows/deploy.yml@refs/heads/main',
     ref: 'refs/heads/main', event_name: 'push', environment: 'production', sub: 'repo:acme/api:environment:production',
   };
   assert.deepEqual(differingClaims('github', binding.claims, job), []);
-  // GitHub's environment names are case-insensitive: one environment, one set of protection rules.
   assert.deepEqual(differingClaims('github', binding.claims, { ...job, environment: 'Production' }), []);
   assert.deepEqual(differingClaims('github', binding.claims, { ...job, environment: 'staging', sub: 'repo:acme/api:environment:staging' }), ['environment']);
-  // A job in no environment carries no claim, and is refused.
   const { environment: _, ...outside } = job;
   assert.deepEqual(differingClaims('github', binding.claims, { ...outside, sub: 'repo:acme/api:ref:refs/heads/main' }), ['environment']);
-  // A binding without one takes the job either way, as before.
   assert.deepEqual(differingClaims('github', GITHUB, job), []);
   assert.deepEqual(differingClaims('github', GITHUB, outside), []);
-  // A pull request's job in the environment, at the branch it merges into.
   const pr = { ...job, event_name: 'pull_request', ref: 'refs/pull/7/merge', base_ref: 'main', workflow_ref: 'acme/api/.github/workflows/deploy.yml@refs/pull/7/merge' };
   assert.deepEqual(differingClaims('github', { ...binding.claims, event_name: ['push', 'pull_request'] }, pr), []);
-  // Exact elsewhere: a custom binding's environment is the issuer's own claim.
   assert.deepEqual(differingClaims('custom', { environment: 'production' }, { environment: 'Production' }), ['environment']);
 
-  // A reusable workflow's job names it too, its caller's ref and the called workflow unchanged.
   const reusable = checkBinding({ profile: 'github-reusable', issuer: null, claims: { ...REUSABLE, environment: 'prod/eu' } });
   assert.deepEqual(differingClaims('github-reusable', reusable.claims, { ...REUSABLE, environment: 'prod/eu', sub: 'repo:acme/api:environment:prod/eu' }), []);
   assert.deepEqual(differingClaims('github-reusable', reusable.claims, REUSABLE), ['environment']);
@@ -168,32 +150,27 @@ test('the presets name an environment only when given one', () => {
 
 test('a reusable workflow is pinned to one commit and called from one ref; the whole organization is an explicit profile', () => {
   checkBinding({ profile: 'github-reusable', issuer: null, claims: { ...REUSABLE } });
-  // The caller's ref is required: a feature branch's own caller cannot borrow production's binding (review R3).
   const { ref: _, ...noRef } = REUSABLE;
   refused({ profile: 'github-reusable', issuer: null, claims: noRef }, /requires ref/);
   const { job_workflow_sha: __, ...noSha } = REUSABLE;
   refused({ profile: 'github-reusable', issuer: null, claims: noSha }, /requires job_workflow_sha/);
   refused({ profile: 'github-reusable', issuer: null, claims: { ...REUSABLE, job_workflow_sha: 'main' } }, /full commit SHA/);
-  // Without the repository, only as the explicit organization-wide profile.
   const { repository_id: ___, ...anyRepository } = REUSABLE;
   refused({ profile: 'github-reusable', issuer: null, claims: anyRepository }, /requires repository_id/);
   checkBinding({ profile: 'github-reusable-organization', issuer: null, claims: anyRepository });
   refused({ profile: 'github-reusable-organization', issuer: null, claims: { ...REUSABLE } }, /names no repository_id/);
-  // `workflow_ref` may narrow it to one caller.
   checkBinding({ profile: 'github-reusable', issuer: null, claims: { ...REUSABLE, workflow_ref: 'acme/api/.github/workflows/ship.yml@refs/heads/main' } });
 });
 
 test('a GitLab binding names the namespace and the project by ID, the ref and its type, and a pipeline that is no merge request', () => {
   const checked = checkBinding({ profile: 'gitlab', issuer: null, claims: { ...GITLAB } });
   assert.equal(checked.issuer, GITLAB_ISSUER);
-  // A transferred project keeps its ID: the namespace is required too (review R4).
   const { namespace_id: _, ...noNamespace } = GITLAB;
   refused({ profile: 'gitlab', issuer: null, claims: noNamespace }, /requires namespace_id/);
   refused({ profile: 'gitlab', issuer: null, claims: { ...GITLAB, pipeline_source: 'merge_request_event' } }, /pipeline_source must be one or more of push, web, schedule/);
   refused({ profile: 'gitlab', issuer: null, claims: { ...GITLAB, ref_type: 'commit' } }, /ref_type is branch or tag/);
   refused({ profile: 'gitlab', issuer: null, claims: { ...GITLAB, ref: 'refs/heads/main' } }, /without refs\//);
   refused({ profile: 'gitlab', issuer: null, claims: { ...GITLAB, project_id: 'acme/api' } }, /numeric ID/);
-  // A self-managed GitLab names its own issuer, and still gets the profile's minimum.
   checkBinding({ profile: 'gitlab', issuer: 'https://gitlab.acme.example', claims: { ...GITLAB } });
 });
 
@@ -203,7 +180,6 @@ test('a known issuer forces its profile; any other issuer is custom, by its subj
   refused({ profile: 'custom', issuer: null, claims: { sub: 'x' } }, /names its issuer/);
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { email: 'deploy@acme.iam.gserviceaccount.com' } }, /requires sub/);
   checkBinding({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '104000000000000000000' } });
-  // A GitHub Enterprise Server is checked as GitHub.
   refused({ profile: 'github', issuer: 'https://github.acme.example/_services/token', claims: { ...GITHUB, event_name: 'pull_request_target' } }, /event_name/);
   refused({ profile: 'nope', issuer: null, claims: {} }, /unknown profile "nope"/);
 });
@@ -213,13 +189,12 @@ test('claims are bounded strings with names a binding may match, and never the e
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { ...many, sub: 'x' } }, /at most 16 claims/);
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'é'.repeat(129) } }, /longer than 256 bytes/);
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '' } }, /nonempty string/);
-  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', groups: ['a'] as unknown as string } }, /nonempty string/);
+  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', groups: ['a'] } }, /nonempty string/);
   for (const name of ['aud', 'iss', 'exp', 'iat', 'nbf', 'jti']) {
     refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', [name]: 'y' } }, /never names/);
   }
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', 'kubernetes.io serviceaccount': 'y' } }, /not a claim name/);
-  // As a JSON body has it: an own `__proto__`, which the stored binding would otherwise drop, matching more than it says.
-  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: JSON.parse('{"sub":"x","__proto__":"y"}') as Record<string, unknown> }, /not a claim name/);
+  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: JSON.parse('{"sub":"x","__proto__":"y"}') as JsonObject }, /not a claim name/);
 });
 
 test('a custom binding matches a claim by its prefix, ending at a delimiter used by the issuer', () => {
@@ -229,9 +204,7 @@ test('a custom binding matches a claim by its prefix, ending at a delimiter used
   assert.deepEqual(made.claims, { project: 'prj_42', sub: project });
   assert.equal(canonicalClaims(made.claims), '{"project":"prj_42","sub":{"prefix":"org/org_7Q/project/prj_42/"}}');
   assert.equal(shownClaim(made.claims.sub!), 'starts with org/org_7Q/project/prj_42/');
-  // Stopping mid-segment would take prj_423 too.
   refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'org/org_7Q/project/prj_42' } } }, /delimiter its issuer uses/);
-  // A colon-separated subject needs guidance from its issuer, too.
   assert.throws(() => checkBinding({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix: 'system:serviceaccount:prod' } } }), /delimiter its issuer uses/);
   for (const prefix of ['', '/', 'org/\nx/', 'x'.repeat(256) + '/']) {
     refused({ profile: 'custom', issuer: CAPY, claims: { sub: { prefix } } }, /prefix/);
@@ -243,26 +216,24 @@ test('a custom binding matches a claim by its prefix, ending at a delimiter used
     assert.deepEqual(differingClaims('custom', claims, { sub: prefix + 'api' }), []);
     assert.deepEqual(differingClaims('custom', claims, { sub: prefix }), ['sub']);
   }
-  // The platforms' profiles pin IDs they never reuse: none takes a prefix.
   refused({ profile: 'kubernetes', issuer: 'https://kubernetes.acme.example', claims: { sub: { prefix: 'system/' }, 'kubernetes.io.serviceaccount.uid': 'x' } }, /only a custom binding/);
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, workflow_ref: { prefix: 'acme/api/' } } }, /only a custom binding/);
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, event_name: { prefix: 'push/' } } }, /event_name must be/);
 
-  const thread = (sub: unknown, more: Record<string, unknown> = {}) => differingClaims('custom', made.claims, { iss: CAPY, sub, project: 'prj_42', ...more });
+  const thread = (sub: string | number | null, more: JsonObject = {}) => differingClaims('custom', made.claims, { iss: CAPY, sub, project: 'prj_42', ...more });
   assert.deepEqual(thread('org/org_7Q/project/prj_42/thread/t_1'), []);
   assert.deepEqual(thread('org/org_7Q/project/prj_42/x'), []);
   for (const sub of ['org/org_7Q/project/prj_423/thread/t_1', 'org/org_7Q/project/prj_42', 'org/org_7Q/project/prj_42/', 'org/org_7Q/project/prj_4/thread/t_1', 'ORG/org_7Q/project/prj_42/thread/t_1', 7, null]) {
     assert.deepEqual(thread(sub), ['sub'], String(sub));
   }
-  // Every exact claim beside the prefix still holds.
   assert.deepEqual(thread('org/org_7Q/project/prj_42/thread/t_1', { project: 'prj_423' }), ['project']);
   assert.deepEqual(differingClaims('custom', made.claims, { sub: 'org/org_7Q/project/prj_42/thread/t_1' }), ['project']);
-  // A row that holds a looser prefix than checkBinding stores matches nothing.
   assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/org_7Q/project/prj_42' } }, { sub: 'org/org_7Q/project/prj_42/thread/t_1' }), ['sub']);
-  assert.deepEqual(differingClaims('custom', { sub: { other: 'x' } } as unknown as BindingClaims, { sub: 'x' }), ['sub']);
-  // Nor does a prefix on a platform's binding, which checkBinding never stores, or one with more beside it.
+  const malformed: unknown = { sub: { other: 'x' } };
+  // Safety: Exercise malformed claims from storage before they have a valid shape.
+  assert.deepEqual(differingClaims('custom', malformed as BindingClaims, { sub: 'x' }), ['sub']);
   assert.deepEqual(differingClaims('kubernetes', { sub: { prefix: 'system/' } }, { sub: 'system/serviceaccount' }), ['sub']);
-  assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/', exact: 'x' } } as unknown as BindingClaims, { sub: 'org/1' }), ['sub']);
+  assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/', exact: 'x' } } as BindingClaims, { sub: 'org/1' }), ['sub']);
 });
 
 test('a URL coffre fetches is https on 443 at a public host name, with no credentials, and loopback only for a deployment that says so', () => {
@@ -293,7 +264,6 @@ test('a URL coffre fetches is https on 443 at a public host name, with no creden
   assert.throws(() => at('http://127.0.0.1:8081'), /must use https/);
   at('http://127.0.0.1:8081', { allowLoopback: true });
   assert.throws(() => at('http://10.0.0.1:8081', { allowLoopback: true }), /must use https/);
-  // A key set's URL may carry a query.
   at('https://idp.acme.example/keys?v=2', { query: true });
 });
 
@@ -310,14 +280,12 @@ test('a claim is named by its path through nested objects; a key may hold dots, 
   assert.equal(claimAt(token, 'kubernetes.io.pod.name'), undefined);
   assert.equal(claimAt(token, 'kubernetes'), undefined);
   assert.equal(claimAt({ list: ['a'] }, 'list.0'), undefined, 'arrays are not walked');
-  // Two readings, each reaching a value: which one the binding meant cannot be told, so neither matches.
   assert.equal(claimAt({ 'a.b': 'top', a: { b: 'nested' } }, 'a.b'), undefined);
   assert.equal(claimAt({ 'a.b': 'top', a: { c: 'nested' } }, 'a.b'), 'top');
 
   const binding = checkBinding({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: token.sub, 'kubernetes.io.serviceaccount.uid': '4f1c' } });
   assert.deepEqual(differingClaims('custom', binding.claims, token), []);
   assert.deepEqual(differingClaims('custom', binding.claims, { ...token, 'kubernetes.io': { serviceaccount: { uid: 'other' } } }), ['kubernetes.io.serviceaccount.uid']);
-  // An object where a string is expected matches nothing.
   assert.deepEqual(differingClaims('custom', { sub: token.sub, 'kubernetes.io.serviceaccount': 'deploy' }, token), ['kubernetes.io.serviceaccount']);
 });
 

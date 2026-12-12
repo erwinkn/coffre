@@ -1,3 +1,4 @@
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -36,14 +37,25 @@ import { cliVersion } from '../src/version.ts';
 
 const examples = fileURLToPath(new URL('../../../examples/', import.meta.url));
 
+test('update refuses malformed package manifests before changing any pins', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'coffre-update-invalid-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'package.json');
+  for (const source of ['{', '[]', '{"dependencies":[]}', '{"packageManager":1}', '{"dependencies":{"@coffre/ui":"1"},"devDependencies":{"vite":null}}']) {
+    writeFileSync(path, source);
+    assert.throws(() => bumpPins(dir, '9.9.9'), /invalid package\.json/);
+    assert.equal(readFileSync(path, 'utf8'), source);
+  }
+});
+
 test('update moves every @coffre/* pin of a deployment, and nothing else', () => {
   for (const kind of ['workers', 'node']) {
     const dir = mkdtempSync(join(tmpdir(), `coffre-update-${kind}-`));
     try {
       cpSync(join(examples, kind, 'package.json'), join(dir, 'package.json'));
-      const before = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+      const before = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
       bumpPins(dir, '9.9.9');
-      const after = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+      const after = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
       assert.ok(Object.keys(coffrePins(dir)).length >= 3, `${kind} pins coffre's packages`);
       assert.ok(Object.values(coffrePins(dir)).every((version) => version === '9.9.9'));
       for (const field of ['dependencies', 'devDependencies']) {
@@ -61,20 +73,15 @@ test('how the CLI was installed: by what npm and pnpm say their globals are, not
   const none = { npm: null, pnpm: null, pnpmHome: null };
   const npm = '/usr/lib/node_modules/@coffre/cli';
   assert.deepEqual(installOf(`${npm}/dist/main.js`, { ...none, npm }), { kind: 'npm' });
-  // pnpm 10, on Linux: its global, in its own virtual store.
   const ten = '/home/ada/.local/share/pnpm/global/5/.pnpm/@coffre+cli@0.1.11/node_modules/@coffre/cli';
   assert.deepEqual(installOf(`${ten}/dist/main.js`, { ...none, pnpm: ten }), { kind: 'pnpm' });
-  // pnpm 11, on Erwin's Mac: its global, in the store's links/, which read as a project's dependency.
   const eleven = '/Users/erwin/Library/pnpm/store/v11/links/@coffre/cli/0.1.16/7ee22ffdfe0eadd9777d18ac111f4d8648f16c979bfc6c2d111f2f16d124454d/node_modules/@coffre/cli';
   const there = `${eleven}/dist/main.js`;
   assert.deepEqual(installOf(there, { ...none, pnpm: eleven }), { kind: 'pnpm' });
-  // pnpm unable to say (its bin directory off PATH): its PNPM_HOME holds it.
   assert.deepEqual(installOf(there, { ...none, pnpmHome: '/Users/erwin/Library/pnpm' }), { kind: 'pnpm' });
-  // pnpm's global is another copy, and the store's directory is no project: coffre can't tell, and says so.
   assert.deepEqual(installOf(there, { ...none, pnpm: '/elsewhere/@coffre/cli' }), { kind: 'unknown', path: there });
 
   assert.deepEqual(installOf('/home/ada/.npm/_npx/0a1b2c/node_modules/@coffre/cli/dist/main.js', none), { kind: 'npx' });
-  // A project's, as pnpm installs it: the project is where node_modules starts, not pnpm's own directory under it.
   const project = (dir: string) => dir === '/srv/coffre-deploy';
   assert.deepEqual(installOf('/srv/coffre-deploy/node_modules/.pnpm/@coffre+cli@0.1.16/node_modules/@coffre/cli/dist/main.js', none, project), {
     kind: 'project',
@@ -90,14 +97,10 @@ test("a CLI under a prefix that is no longer npm's own is still an npm global, u
   const shimmed = () => true;
   const prefix = '/home/ada/.npm-global';
   const dir = `${prefix}/lib/node_modules/@coffre/cli`;
-  // Node was reinstalled: npm's prefix is /opt/…, lists nothing, and says nothing of this copy.
   assert.deepEqual(installOf(`${dir}/dist/main.js`, { ...none, npm: null }, undefined, shimmed), { kind: 'npm', prefix, dir });
-  // A prefix that is the root, or one with a space in it.
   assert.deepEqual(installOf('/lib/node_modules/@coffre/cli/dist/main.js', none, undefined, shimmed), { kind: 'npm', prefix: '/', dir: '/lib/node_modules/@coffre/cli' });
   assert.equal((installOf('/home/ada/My Tools/lib/node_modules/@coffre/cli/dist/main.js', none, undefined, shimmed) as { prefix: string }).prefix, '/home/ada/My Tools');
-  // When npm lists it, the prefix is npm's own: the command stays `npm install -g`.
   assert.deepEqual(installOf(`${dir}/dist/main.js`, { ...none, npm: dir }, undefined, shimmed), { kind: 'npm' });
-  // A project is a project, even one with a lib/ of its own; so are pnpm's and npx's.
   assert.deepEqual(installOf('/srv/lib/node_modules/@coffre/cli/dist/main.js', none, (at) => at === '/srv/lib', shimmed), { kind: 'project', dir: '/srv/lib' });
   assert.deepEqual(installOf(`${dir}/dist/main.js`, { ...none, pnpm: dir }, undefined, shimmed), { kind: 'pnpm' });
   assert.deepEqual(installOf('/home/ada/.local/share/pnpm/global/5/.pnpm/@coffre+cli@0.1.11/node_modules/@coffre/cli/dist/main.js', none, undefined, shimmed), {
@@ -105,11 +108,9 @@ test("a CLI under a prefix that is no longer npm's own is still an npm global, u
     path: '/home/ada/.local/share/pnpm/global/5/.pnpm/@coffre+cli@0.1.11/node_modules/@coffre/cli/dist/main.js',
   });
   assert.deepEqual(installOf('/home/ada/.npm/_npx/0a1b2c/lib/node_modules/@coffre/cli/dist/main.js', none, undefined, shimmed), { kind: 'npx' });
-  // The layout alone is not enough: a lib/ folder of a project, with no npm shim beside it, is not a prefix.
   const copy = '/home/ada/work/lib/node_modules/@coffre/cli/dist/main.js';
   assert.deepEqual(installOf(copy, none, () => false, () => false), { kind: 'unknown', path: copy });
   assert.deepEqual(installOf(copy, none, () => false, (prefix) => prefix === '/home/ada/work'), { kind: 'npm', prefix: '/home/ada/work', dir: '/home/ada/work/lib/node_modules/@coffre/cli' });
-  // Not npm's layout: a node_modules without lib/, another package, a different place for the cli.
   assert.deepEqual(installOf('/opt/tools/node_modules/@coffre/cli/dist/main.js', none, undefined, shimmed), { kind: 'unknown', path: '/opt/tools/node_modules/@coffre/cli/dist/main.js' });
   assert.deepEqual(installOf('/opt/lib/node_modules/@coffre/client/dist/main.js', none, undefined, shimmed), { kind: 'unknown', path: '/opt/lib/node_modules/@coffre/client/dist/main.js' });
   assert.deepEqual(installOf('/opt/lib/node_modules/@coffre/cli-extras/dist/main.js', none, undefined, shimmed), { kind: 'unknown', path: '/opt/lib/node_modules/@coffre/cli-extras/dist/main.js' });
@@ -253,7 +254,7 @@ test("a deployment pins coffre's pnpm, beside \"private\", whatever it had", () 
   try {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'secrets', private: true, type: 'module' }));
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), undefined);
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
+    assert.deepEqual(Object.keys(parseJsonObject(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), null, 'right already');
     assert.equal(pinPackageManager(dir, 'pnpm@11.8.0'), 'pnpm@12.18.0');
   } finally {
@@ -261,7 +262,6 @@ test("a deployment pins coffre's pnpm, beside \"private\", whatever it had", () 
   }
 });
 
-/** A deployment's lockfile as pnpm 11 wrote it: one document, the project's. */
 const projectDocument = [
   "lockfileVersion: '9.0'",
   '',
@@ -284,7 +284,6 @@ const projectDocument = [
   '',
 ].join('\n');
 
-/** The same as pnpm 12 writes it: a document naming pnpm itself first, then the project's. */
 const withPnpmDocument = [
   '---',
   "lockfileVersion: '9.0'",
@@ -330,7 +329,6 @@ test("a lockfile is read by its project's document: pnpm 12's own, first, names 
   const dir = mkdtempSync(join(tmpdir(), 'coffre-lockfile-'));
   try {
     mkdirSync(join(dir, 'node_modules', '.pnpm'), { recursive: true });
-    // pnpm keeps the project's document alone in node_modules, whichever pnpm wrote the lockfile.
     writeFileSync(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), projectDocument);
     for (const lockfile of [projectDocument, withPnpmDocument]) {
       writeFileSync(join(dir, 'pnpm-lock.yaml'), lockfile);
@@ -344,7 +342,7 @@ test("a lockfile is read by its project's document: pnpm 12's own, first, names 
 });
 
 test("the Start app's packages update moves are @coffre/ui's peers, Vite's plugins for them, and what Cloudflare's peers on", () => {
-  const { peerDependencies } = JSON.parse(readFileSync(join(examples, '..', 'packages', 'ui', 'package.json'), 'utf8')) as {
+  const { peerDependencies } = parseJson(readFileSync(join(examples, '..', 'packages', 'ui', 'package.json'), 'utf8')) as {
     peerDependencies: Record<string, string>;
   };
   assert.deepEqual(
@@ -357,15 +355,15 @@ test("a deployment's Start app packages move to the template's versions, and not
   const dir = mkdtempSync(join(tmpdir(), 'coffre-start-pins-'));
   try {
     const template = join(examples, 'workers');
-    const manifest = JSON.parse(readFileSync(join(template, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+    const manifest = parseJson(readFileSync(join(template, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
     manifest.dependencies!.react = '19.0.0';
     manifest.devDependencies!.typescript = '5.0.0';
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
     const moves = startPinMoves(dir, template);
-    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: JSON.parse(readFileSync(join(template, 'package.json'), 'utf8')).dependencies.react }]);
+    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: (parseJson(readFileSync(join(template, 'package.json'), 'utf8')) as { dependencies: { react: string } }).dependencies.react }]);
     movePins(dir, moves);
     assert.deepEqual(startPinMoves(dir, template), []);
-    assert.equal((JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>).devDependencies!.typescript, '5.0.0');
+    assert.equal((parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>).devDependencies!.typescript, '5.0.0');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -376,7 +374,6 @@ test('update --yes leaves a deployment from before the clean break as it was, by
   try {
     bumpPins(dir, '0.3.0');
     writeFileSync(join(dir, '.bin', 'pnpm'), '#!/bin/sh\nexit 0\n');
-    // This CLI as npm's global, updated in step 1 to one whose migrations add one: what the tail would have said.
     const updated = join(dir, 'updated-cli');
     mkdirSync(join(updated, 'dist', 'migrations', 'postgres', 'meta'), { recursive: true });
     writeFileSync(join(updated, 'dist', 'migrations', 'postgres', 'meta', '_journal.json'), JSON.stringify({ entries: [{ tag: '0000_baseline' }, { tag: '0001_later' }] }));
@@ -425,20 +422,14 @@ test('update without a terminal, and without --yes, says plainly to pass --yes, 
   }
 });
 
-/**
- * A Workers deployment at the clean break's release, a registry whose latest coffre is `latest`,
- * a pnpm that holds pg-protocol back until the deployment lets it
- * through by name, and an npm whose coffre `latest` is this CLI.
- */
 async function heldDeployment(latest = '9.9.9') {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-held-'));
-  // The template's every file, as coffre init writes them.
   for (const file of templateFiles(join(examples, 'workers'))) {
     mkdirSync(join(dir, file, '..'), { recursive: true });
     cpSync(join(examples, 'workers', file), join(dir, file));
   }
   bumpPins(dir, CLEAN_BREAK);
-  const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, unknown>;
+  const manifest = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as JsonObject;
   delete manifest.packageManager;
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const bin = join(dir, '.bin');
@@ -454,7 +445,6 @@ exit 1
 `,
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
-  // npm installs coffre `latest` as a CLI whose command is planner.mjs: this one, from source, unless a test says otherwise.
   writeFileSync(
     join(bin, 'npm'),
     `#!/bin/sh
@@ -474,7 +464,6 @@ cp '${bin}/planner.mjs' node_modules/@coffre/cli/
   chmodSync(join(bin, 'npm'), 0o755);
   planner(dir, `const ran = spawnSync(process.execPath, ['--conditions=coffre:source', ${JSON.stringify(main)}, ...process.argv.slice(2)], { stdio: 'inherit' });
 process.exit(ran.status ?? 1);`);
-  // update never runs npx, which would run a copy of the release another project or the global prefix has.
   writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "npx $@" >> '${dir}/planner-ran'\nexit 1\n`);
   chmodSync(join(bin, 'npx'), 0o755);
   const registry = createServer((_request, response) => {
@@ -492,7 +481,6 @@ process.exit(ran.status ?? 1);`);
 
 const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 
-/** The release's own CLI, as heldDeployment's npm installs it: `body`, once it has noted that it ran, in `planner-ran`. */
 function planner(dir: string, body: string): void {
   writeFileSync(
     join(dir, '.bin', 'planner.mjs'),
@@ -515,7 +503,6 @@ test('held back, update --yes waits: the deployment as it was, and when each pac
   const { dir, env, published, close } = await heldDeployment();
   try {
     const before = readFileSync(join(dir, 'package.json'), 'utf8');
-    // Not spawnSync: the registry answers from this process.
     const { spawn } = await import('node:child_process');
     const child = spawn(process.execPath, ['--conditions=coffre:source', main, 'update', '--yes'], { cwd: dir, env });
     let stderr = '';
@@ -556,7 +543,7 @@ test('held back, update on a terminal lets them through by name, until each is o
     assert.equal(run.code, 0, run.output);
     const pins = coffrePins(dir);
     assert.ok(Object.values(pins).every((version) => version === '9.9.9'));
-    assert.equal((JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager: string }).packageManager, 'pnpm@12.18.0');
+    assert.equal((parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager: string }).packageManager, 'pnpm@12.18.0');
     assert.match(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'), /  - 'pg-protocol@1\.16\.1' # coffre update: until \S+, for coffre 9\.9\.9/);
   } finally {
     close();
@@ -583,7 +570,6 @@ test('any failed install puts package.json, pnpm-workspace.yaml and pnpm-lock.ya
   }
 });
 
-/** `coffre update --yes` in `dir`, as a deployment's own CLI runs it. */
 async function updateIn(dir: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; stderr: string }> {
   const { spawn } = await import('node:child_process');
   const child = spawn(process.execPath, ['--conditions=coffre:source', main, 'update', '--yes'], { cwd: dir, env });
@@ -593,13 +579,11 @@ async function updateIn(dir: string, env: NodeJS.ProcessEnv): Promise<{ code: nu
 }
 
 test("an earlier release's CLI moves a deployment with the pages and pins the release's own CLI names, not its own", async () => {
-  // What 0.4.6's CLI did to 0.5.0: it added the pages it knew, and not users.$user.apps.tsx.
   const { dir, env, close } = await heldDeployment();
   try {
     const later = 'app/src/routes/_coffre/later.tsx';
     assert.equal(ROUTE_FILES[later], undefined, 'a page this CLI does not know');
     writeFileSync(join(dir, '.bin', 'pnpm'), '#!/bin/sh\nexit 0\n');
-    // 9.9.9's own CLI, which knows a page and a React this one does not.
     const plan = {
       pages: { changes: [{ path: later, was: null, becomes: '// a page coffre 9.9.9 adds\n' }] },
       start: [{ name: 'react', from: '19.2.7', to: '19.9.0' }],
@@ -612,7 +596,7 @@ test("an earlier release's CLI moves a deployment with the pages and pins the re
     assert.equal(readFileSync(join(dir, 'planner-ran'), 'utf8'), `update --plan ${dir}\n`);
     assert.equal(existsSync(join(dir, later)) && readFileSync(join(dir, later), 'utf8'), '// a page coffre 9.9.9 adds\n', run.stderr);
     assert.match(run.stderr, /Changed coffre's page files: app\/src\/routes\/_coffre\/later\.tsx/);
-    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    const manifest = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
     assert.equal(manifest.dependencies.react, '19.9.0');
     assert.ok(Object.values(coffrePins(dir)).every((version) => version === '9.9.9'));
   } finally {
@@ -634,15 +618,14 @@ test("a release's CLI names the pages a deployment gains since its pins, its Sta
       const ran = spawnSync(process.execPath, ['--conditions=coffre:source', main, 'update', '--plan', dir], { cwd: tmpdir(), encoding: 'utf8' });
       assert.equal(ran.status, 0, ran.stderr);
       assert.equal(ran.stdout.trim().split('\n').length, 1);
-      return JSON.parse(ran.stdout) as Plan;
+      return parseJson(ran.stdout) as Plan;
     };
     bumpPins(dir, '0.4.6');
     movePins(dir, [{ name: 'react', from: '', to: '19.0.0' }]);
     const plan = ask();
     assert.deepEqual(plan.pages, { changes: [{ path: apps, was: null, becomes: readFileSync(join(templateDir('node'), apps), 'utf8') }] });
     assert.deepEqual(plan.start.map(({ name, from }) => [name, from]), [['react', '19.0.0']]);
-    assert.equal(plan.packageManager, JSON.parse(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
-    // At 0.5.0, which first wrote it, the page is one the deployment left out.
+    assert.equal(plan.packageManager, parseJsonObject(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
     bumpPins(dir, '0.5.0');
     assert.deepEqual(ask().pages, { changes: [] });
   } finally {
@@ -693,12 +676,10 @@ test('a plan that reaches outside the routes, pins another package or names no p
   const { dir, env, close } = await heldDeployment();
   try {
     writeFileSync(join(dir, '.bin', 'pnpm'), '#!/bin/sh\nexit 0\n');
-    // An exclusion past its date, which an update that goes ahead removes first.
     excludeUntil(dir, [{ spec: 'pg-protocol@1.16.1', clears: new Date('2026-01-01T00:00:00Z') }], 'for coffre 0.4.0');
     const files = ['package.json', 'pnpm-workspace.yaml'];
     const before = files.map((name) => readFileSync(join(dir, name), 'utf8'));
     const valid = { pages: { changes: [] }, start: [], packageManager: 'pnpm@12.18.0' };
-    // Beside the deployment, named after it: no other run's.
     const sentinel = `${basename(dir)}.sentinel`;
     const plans: [string, unknown][] = [
       [`"../${sentinel}" is not a file in app/src/routes/`, { ...valid, pages: { changes: [{ path: `../${sentinel}`, was: null, becomes: 'outside\n' }] } }],
@@ -765,7 +746,6 @@ test("the release's own CLI is the registry's, as the deployment's .npmrc names 
   try {
     const home = join(work, 'home');
     const deployment = join(work, 'deployment');
-    // A home that is a project with its own @coffre/cli@9.9.9, and a global prefix with another: npx would run either.
     for (const [root, ran] of [[join(home, 'node_modules', '@coffre', 'cli'), 'home-ran'], [join(work, 'global', 'lib', 'node_modules', '@coffre', 'cli'), 'global-ran']] as const) {
       mkdirSync(root, { recursive: true });
       for (const [name, text] of Object.entries(cli('9.9.9', `#!/usr/bin/env node\n${plan('pnpm@6.6.6', ran)}`).files)) writeFileSync(join(root, name), text, { mode: 0o755 });
@@ -775,7 +755,6 @@ test("the release's own CLI is the registry's, as the deployment's .npmrc names 
     symlinkSync(join(home, 'node_modules', '@coffre', 'cli', 'main.mjs'), join(home, 'node_modules', '.bin', 'coffre'));
     mkdirSync(join(work, 'global', 'bin'), { recursive: true });
     symlinkSync(join(work, 'global', 'lib', 'node_modules', '@coffre', 'cli', 'main.mjs'), join(work, 'global', 'bin', 'coffre'));
-    // The user's own registry answers nothing; the deployment's is coffre's.
     writeFileSync(join(home, '.npmrc'), 'registry=http://127.0.0.1:9/\n');
     mkdirSync(deployment);
     writeFileSync(join(deployment, '.npmrc'), `registry=${published.origin}/\n`);
@@ -791,7 +770,7 @@ test("the release's own CLI is the registry's, as the deployment's .npmrc names 
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
     assert.equal(await new Promise((resolve) => child.on('close', resolve)), 0, stderr);
-    assert.equal((JSON.parse(stdout) as Plan).packageManager, 'pnpm@9.9.9');
+    assert.equal((parseJson(stdout) as Plan).packageManager, 'pnpm@9.9.9');
     assert.ok(existsSync(join(work, 'registry-ran')));
     assert.ok(!existsSync(join(work, 'home-ran')) && !existsSync(join(work, 'global-ran')));
   } finally {
@@ -814,12 +793,6 @@ test('the release itself moves a deployment by its own template, asking no other
   }
 });
 
-// --- with pnpm itself ----------------------------------------------------------------
-
-/**
- * Whether pnpm runs here, at the version a project asks for: online, or from a cache. `global`
- * asks of a global command: pnpm 12 runs those itself, though the project names another pnpm.
- */
 function pnpmAt(version: string, global = false): boolean {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-pnpm-probe-'));
   try {
@@ -843,8 +816,6 @@ test('a deployment moved from pnpm 10 to 11 installs without a terminal, its nod
     manifest('10.15.0');
     await install(dir);
     manifest('11.8.0');
-    // What erwinkn/secrets met: pnpm 11 would remove pnpm 10's node_modules, and without a terminal it stops.
-    // Not as CI, where pnpm removes it unasked: CI=false says so, whatever else the environment holds.
     const ci = process.env.CI;
     process.env.CI = 'false';
     try {
@@ -860,11 +831,6 @@ test('a deployment moved from pnpm 10 to 11 installs without a terminal, its nod
   }
 });
 
-/**
- * A deployment whose lockfile an older pnpm wrote, holding proto@1.0.1, a
- * day old: what pnpm 12 then holds back. `allowed`, the range pg-like asks
- * of proto: one 1.0.0, a month old, fits, or not.
- */
 async function lockedYoung(range: string) {
   const published = await registry({
     proto: [{ version: '1.0.0', daysAgo: 30 }, { version: '1.0.1', daysAgo: 1 }],
@@ -906,12 +872,10 @@ test('when no version old enough fits, resolving again says which, and puts the 
 test("pnpm 11's own global install, as it lays it out: found by asking pnpm, though it lives in the store's links/", { skip: pnpmAt('11.8.0', true) ? false : 'needs pnpm 11.8.0 for global installs' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-pnpm-global-'));
   try {
-    // A stand-in @coffre/cli, which says where it runs from as the real one finds itself: its real path.
     mkdirSync(join(dir, 'cli', 'package', 'dist'), { recursive: true });
     writeFileSync(join(dir, 'cli', 'package', 'package.json'), JSON.stringify({ name: '@coffre/cli', version: '9.9.9', bin: { coffre: 'dist/main.js' } }));
     writeFileSync(join(dir, 'cli', 'package', 'dist', 'main.js'), "#!/usr/bin/env node\nconsole.log(require('node:fs').realpathSync(__filename));\n");
     spawnSync('tar', ['czf', join(dir, 'cli.tgz'), '-C', join(dir, 'cli'), 'package']);
-    // pnpm 11, its home and data of its own, as `pnpm setup` leaves them: its bin directory on PATH.
     const home = join(dir, 'home');
     mkdirSync(home);
     writeFileSync(join(home, 'package.json'), JSON.stringify({ name: 'home', private: true, packageManager: 'pnpm@11.8.0' }));
@@ -926,7 +890,6 @@ test("pnpm 11's own global install, as it lays it out: found by asking pnpm, tho
     const pnpm = globalCli('pnpm', env, home);
     assert.ok(typeof pnpm === 'string' && self.startsWith(`${pnpm}/`), `pnpm says its global is ${pnpm}`);
     assert.deepEqual(installOf(self, { npm: null, pnpm, pnpmHome: null }), { kind: 'pnpm' });
-    // With its bin directory off PATH, pnpm may not answer; its PNPM_HOME still says it is pnpm's.
     const off = globalCli('pnpm', base, home);
     assert.deepEqual(installOf(self, { npm: null, pnpm: off ?? null, pnpmHome: off === undefined ? pnpmHome : null }), { kind: 'pnpm' });
   } finally {
@@ -936,7 +899,6 @@ test("pnpm 11's own global install, as it lays it out: found by asking pnpm, tho
 
 test("a deployment that gains route files gets the route tree its build writes, and none is left stale", { skip: !existsSync(join(examples, 'node', 'node_modules', 'vite')) }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-update-tree-'));
-  // Vite's config reads @coffre/ui's sources, as the workspace's own tests do; published, the condition is inert.
   const options = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `${options ?? ''} --conditions=coffre:source`.trim();
   try {
@@ -949,14 +911,12 @@ test("a deployment that gains route files gets the route tree its build writes, 
     const tree = join(dir, 'app', 'src', 'routeTree.gen.ts');
     const built = readFileSync(tree, 'utf8');
 
-    // A deployment from before the account page's tabs, its tree as its build wrote it then.
     const tabs = ['index', 'sessions', 'apps', 'appearance'].map((tab) => `app/src/routes/_coffre/account.${tab}.tsx`);
     for (const path of tabs) rmSync(join(dir, path));
     assert.equal(await generateRouteTree(dir), true);
     assert.ok(!readFileSync(tree, 'utf8').includes('account.sessions'), 'the tree before the tabs has none');
     assert.equal(await generateRouteTree(dir), false, 'a tree up to date is left alone');
 
-    // update adds the files and regenerates, and the tree is what the template's build wrote.
     const move = pageMove(dir, template, '0.4.1');
     assert.ok('changes' in move && move.changes.length === tabs.length);
     applyChanges(dir, move.changes);
@@ -964,7 +924,6 @@ test("a deployment that gains route files gets the route tree its build writes, 
     assert.equal(await generateRouteTree(dir), true);
     assert.equal(readFileSync(tree, 'utf8'), built);
 
-    // And one removed: the tree loses it again.
     rmSync(join(dir, tabs[1]!));
     assert.equal(await generateRouteTree(dir), true);
     assert.ok(!readFileSync(tree, 'utf8').includes('account.sessions'));

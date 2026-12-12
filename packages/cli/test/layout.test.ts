@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { templateDir, templateFiles, type Kind } from '../src/init.ts';
 import { after, applyChanges, blob, CLEAN_BREAK, lineDiff, pageMove, ROUTE_FILES, shownChange, type Move } from '../src/layout.ts';
 
-/** A deployment as `coffre init` writes it, in a directory of its own. */
 function deployment(kind: Kind): string {
   const dir = mkdtempSync(join(tmpdir(), `coffre-layout-${kind}-`));
   for (const file of templateFiles(templateDir(kind))) {
@@ -56,16 +55,13 @@ test("a page a later release adds is a file the deployment gains; one it had lef
       added: { [added]: since },
       retired: { [retired]: { since: '0.6.0', blobs: [blob(readFileSync(join(template, retired), 'utf8'))] } },
     });
-    // Moving from 0.4.0 to a release that added the page in 0.5.0, and retired another in 0.6.0.
     const move = changesOf(pageMove(dir, template, '0.4.0', files('0.5.0')));
     assert.deepEqual(move.map(({ path, becomes }) => [path, becomes === null ? 'removed' : 'added']), [[added, 'added'], [retired, 'removed']]);
     applyChanges(dir, move);
     assert.equal(readFileSync(join(dir, added), 'utf8'), readFileSync(join(template, added), 'utf8'));
-    // From 0.5.0, the page was there to be had: its file missing is the deployment's choice.
     writeFileSync(join(dir, retired), readFileSync(join(template, retired), 'utf8'));
     rmSync(join(dir, added));
     assert.deepEqual(changesOf(pageMove(dir, template, '0.5.0', files('0.5.0'))).map(({ path }) => path), [retired]);
-    // A retired page the deployment changed is its own.
     writeFileSync(join(dir, retired), '// ours\n');
     assert.match(problemsOf(pageMove(dir, template, '0.5.0', files('0.5.0'))), /audit\.tsx is a page coffre 0\.6\.0 no longer has, and is not as coffre wrote it/);
   } finally {
@@ -77,7 +73,6 @@ test('a 0.4.0 deployment loses /access, which only sent old links to /users, but
   const dir = deployment('workers');
   try {
     const access = 'app/src/routes/_coffre/access.tsx';
-    // The file as 0.4.0 wrote it.
     const written = "import { createFileRoute } from '@tanstack/react-router';\nimport { access } from '@coffre/ui';\n\nexport const Route = createFileRoute('/_coffre/access')({ ...access });\n";
     writeFileSync(join(dir, access), written);
     const move = changesOf(pageMove(dir, templateDir('workers'), CLEAN_BREAK));

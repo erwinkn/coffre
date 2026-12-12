@@ -3,11 +3,6 @@ import { useShell } from '../lib/use-shell';
 import { ClosedDoor } from '../components/page';
 import { User } from '../components/icons';
 
-/**
- * Cloudflare Access has authenticated this person, but Coffre has not
- * registered them as a member. Keep this deliberately actionless: registration is
- * an admin's decision, not a self-service privilege escalation path.
- */
 export function UnregisteredPage() {
   const { principal, accessTampered } = useShell();
 

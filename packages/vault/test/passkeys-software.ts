@@ -2,7 +2,6 @@ import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto'
 
 import type { NewPasskey, PasskeyAlgorithm, Touch } from '@coffre/core/passkeys';
 
-/** One credential, as exposed by the browser's SPKI and authenticator-data accessors. */
 export function softwareAuthenticator(algorithm: PasskeyAlgorithm = -8) {
   const pair = algorithm === -8 ? generateKeyPairSync('ed25519') :
     algorithm === -7 ? generateKeyPairSync('ec', { namedCurve: 'P-256' }) : generateKeyPairSync('rsa', { modulusLength: 2048 });

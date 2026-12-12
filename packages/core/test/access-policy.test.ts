@@ -10,9 +10,7 @@ test("a scope kept before 0.10, its role's name alone, holds the role as it ship
   const kept = [{ projectId: market, environmentId: null, role: 'viewer' }];
   assert.equal(isCredentialScope(kept), true);
   assert.deepEqual(scopeDefinition(kept[0]!), ROLES.viewer);
-  // Not a name no built-in role has: that holds nothing, and is no scope.
   assert.equal(isCredentialScope([{ projectId: market, environmentId: null, role: 'release-manager' }]), false);
-  // Viewer widened to write: the holder writes, the credential does not.
   const widened: Policy = { ...DEFAULT_POLICY, roles: { ...DEFAULT_POLICY.roles, viewer: { ...ROLES.viewer, permissions: ['secret.read', 'secret.use', 'secret.write'] } } };
   const holder: Holdings = { role: 'member', scope: { projects: 'all', environments: 'all' }, grants: [{ projectId: market, environmentId: null, role: 'viewer' }], policy: widened };
   const place = { projectId: market, environmentId: dev, environmentSlug: 'dev' };
@@ -22,7 +20,6 @@ test("a scope kept before 0.10, its role's name alone, holds the role as it ship
 });
 
 test('a name a plain object holds already names no role and no project of the policy', () => {
-  // `formal-lean.ts` found these: `instanceRoles['constructor']` is Object, which made `allows` throw.
   for (const name of ['constructor', '__proto__', 'toString']) {
     const odd: Holdings = { role: name as Holdings['role'], scope: EVERYWHERE, grants: [], policy: DEFAULT_POLICY };
     assert.equal(allows(odd, 'secret.read', { projectId: 'market' }), false);
@@ -34,7 +31,6 @@ test('a name a plain object holds already names no role and no project of the po
 });
 
 test('a grant on an environment gives nothing while its role holds a permission only a project takes', () => {
-  // Eve's editor grant on market/dev, the role widened with grant.manage behind it: no grant on an environment takes that.
   const editor = { name: 'Editor', description: '', permissions: ['secret.read', 'secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] } as const;
   const narrow: Policy = { ...DEFAULT_POLICY, roles: { ...DEFAULT_POLICY.roles, editor } };
   const wide: Policy = { ...narrow, roles: { ...narrow.roles, editor: { ...editor, permissions: [...editor.permissions, 'grant.manage'] } } };
@@ -47,14 +43,11 @@ test('a grant on an environment gives nothing while its role holds a permission 
   assert.deepEqual(heldColumns(eve(wide), place), { normal: [], protected: [] });
   assert.deepEqual(issuedGrant(onDev, wide).permissions, { normal: [], protected: [] });
   assert.equal(givesService(eve(wide), EVERYWHERE, 'editor', place), false);
-  // Narrowed back, it gives what it did; on the project, the widened role gives everything it holds.
   assert.equal(allows(eve(narrow), 'secret.read', place), true);
   assert.equal(givesService(eve(narrow), EVERYWHERE, 'editor', place), true);
   const onMarket: Holdings = { ...eve(wide), grants: [{ ...onDev, environmentId: null }] };
   assert.equal(allows(onMarket, 'grant.manage', place), true);
   assert.equal(allows(onMarket, 'secret.read', place), true);
-  // Nor is one given at an environment, to a service account or on its credential: a Maintainer of market, who holds
-  // environment.manage at market/dev, gives no maintainer there; an Owner issues none there for an account that holds it on market.
   const maintainer: Holdings = { role: 'member', scope: EVERYWHERE, grants: [{ projectId: market, environmentId: null, role: 'maintainer' }], policy: DEFAULT_POLICY };
   assert.equal(givesService(maintainer, EVERYWHERE, 'maintainer', place), false);
   assert.equal(givesService(maintainer, EVERYWHERE, 'maintainer', { projectId: market }), true);

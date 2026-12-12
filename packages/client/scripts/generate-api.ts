@@ -1,14 +1,3 @@
-/**
- * Writes `src/api.ts`: every route's input and output, as the JSON that
- * crosses the wire, printed from the server's route table.
- *
- *   node scripts/generate-api.ts           write it
- *   node scripts/generate-api.ts --check   exit 1 if it is out of date
- *
- * The client's types would otherwise be the server's own, and its `.d.ts`
- * would carry the server along: its database, drizzle and pg. Printed out,
- * they are plain object types with nothing to import.
- */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -16,14 +5,6 @@ import ts from 'typescript';
 const root = fileURLToPath(new URL('../../server/src/', import.meta.url));
 const target = fileURLToPath(new URL('../src/api.ts', import.meta.url));
 
-/**
- * The named types the client re-exports, beside the route map: what callers
- * hold on to and pass around, such as the pages' views of a member. Each is
- * a part of a route's input or output, or a type a file of the 0.16 table
- * exports, never one of 0.14's that the server's tsconfig excludes. A type
- * whose route is unserved (`unserved.ts`) has none: it comes back with the
- * route.
- */
 const NAMED = {
   AccessValue: "RouteInput<'PATCH /access/:member'>[string]",
   ApprovalView: 'mcp/approvals.ts',
@@ -94,7 +75,6 @@ function program(probe: string): ts.Program {
     noEmit: true,
     skipLibCheck: true,
     types: ['node'],
-    // The server imports the other packages by name; read their sources, as tsconfig.base.json does.
     customConditions: ['coffre:source'],
   };
   const host = ts.createCompilerHost(options);
@@ -106,7 +86,6 @@ function program(probe: string): ts.Program {
   return ts.createProgram([PROBE], options, host);
 }
 
-/** The type each alias in the probe names. */
 function aliases(built: ts.Program): Map<string, ts.Type> {
   const checker = built.getTypeChecker();
   const errors = ts.getPreEmitDiagnostics(built).filter((error) => error.file?.fileName === PROBE);
@@ -118,7 +97,6 @@ function aliases(built: ts.Program): Map<string, ts.Type> {
   return types;
 }
 
-/** The route keys, in the table's order. */
 function routeKeys(): string[] {
   const keys = aliases(program(`import type { RouteKey } from './api/routes.ts';\ntype keys = RouteKey;`)).get('keys')!;
   return (keys.isUnion() ? keys.types : [keys]).map((type) => (type as ts.StringLiteralType).value);
@@ -126,7 +104,6 @@ function routeKeys(): string[] {
 
 const KEYWORDS = ['string', 'number', 'boolean', 'undefined', 'null'];
 
-/** Literals in order, then keywords, then objects and arrays as they came. */
 function byKind(a: string, b: string): number {
   const rank = (part: string) => (/^["\d-]/.test(part) ? 0 : KEYWORDS.includes(part) ? 1 : 2);
   const ranked = rank(a) - rank(b);
@@ -135,20 +112,14 @@ function byKind(a: string, b: string): number {
   return rank(a) === 1 ? KEYWORDS.indexOf(a) - KEYWORDS.indexOf(b) : 0;
 }
 
-/**
- * A type as the JSON that carries it: dates become strings, and functions
- * have no place. A type that contains itself, such as a JSON value, is
- * printed once under its own name.
- */
 function printer(checker: ts.TypeChecker) {
   const hints = new Map<string, string>();
   const open = new Set<ts.Type>();
   const recursive = new Map<string, ts.Type>();
 
-  // The server's names are suggestions, never references or imports.
   function suggest(type: ts.Type, text: string): string {
     const name = type.aliasSymbol?.name ?? type.symbol?.name;
-    if (name && name !== 'Record' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
+    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
     return text;
   }
 
@@ -184,16 +155,14 @@ function printer(checker: ts.TypeChecker) {
 
   function union(types: readonly ts.Type[], indent: string): string {
     const parts = types.map((member) => print(member, indent));
-    // `boolean` reaches a union as `false | true`.
     const merged = parts.includes('false') && parts.includes('true')
       ? [...parts.filter((part) => part !== 'false' && part !== 'true'), 'boolean']
       : parts;
-    // The checker's order follows the order it met each type in, which any
-    // change to the server can shuffle; a fixed one keeps the diffs to real changes.
     return [...new Set(merged)].sort(byKind).join(' | ');
   }
 
   function object(type: ts.Type, indent: string): string {
+    if (type.aliasSymbol?.name === 'JsonObject') return `{\n${indent}  [key: string]: unknown;\n${indent}}`;
     if (type.symbol?.name === 'Date') return 'string';
     if (checker.isTupleType(type)) {
       return `[${checker.getTypeArguments(type as ts.TypeReference).map((member) => print(member, indent)).join(', ')}]`;
@@ -201,8 +170,6 @@ function printer(checker: ts.TypeChecker) {
     if (checker.isArrayType(type)) {
       const element = checker.getTypeArguments(type as ts.TypeReference)[0];
       const printed = print(element, indent);
-      // `A | B[]` is an A or a list of B; a list of either needs `(A | B)[]`.
-      // An intersection prints as one object, and `boolean` as one word.
       return element.isUnion() && printed.includes(' | ') ? `(${printed})[]` : `${printed}[]`;
     }
     if (type.getCallSignatures().length > 0) throw new Error(`a function is not JSON: ${checker.typeToString(type)}`);
@@ -215,11 +182,9 @@ function printer(checker: ts.TypeChecker) {
     for (const property of checker.getPropertiesOfType(type)) {
       const optional = (property.flags & ts.SymbolFlags.Optional) !== 0;
       const value = checker.getTypeOfSymbol(property);
-      // `name?: T` already says it may be missing; JSON has no `undefined` to send.
       const members = (value.isUnion() ? value.types : [value]).filter(
         (member) => !optional || !(member.flags & ts.TypeFlags.Undefined),
       );
-      // An optional property that is only ever `undefined` is never sent.
       if (members.length === 0) continue;
       const name = /^[A-Za-z_$][\w$]*$/.test(property.name) ? property.name : JSON.stringify(property.name);
       lines.push(`${inner}${name}${optional ? '?' : ''}: ${suggest(value, union(members, inner))};`);
@@ -227,7 +192,6 @@ function printer(checker: ts.TypeChecker) {
     return lines.length === 0 ? '{}' : `{\n${lines.join('\n')}\n${indent}}`;
   }
 
-  /** The named recursive types the others refer to, each printed once. */
   function definitions(): string[] {
     const done = new Map<string, string>();
     for (let pending = [...recursive]; pending.length > 0; pending = [...recursive].filter(([name]) => !done.has(name))) {
@@ -246,8 +210,6 @@ function printer(checker: ts.TypeChecker) {
   return { print, definitions, hints };
 }
 
-// Only indentation can differ. In particular, keep the order of properties
-// and union members and the distinction between optional and nullable.
 function shapeKey(text: string): string {
   return text.replaceAll(/\n */g, '\n');
 }
@@ -262,8 +224,6 @@ function localName(node: ts.Node): string {
   return 'Wire' + name.replace(/(?:^|_)(\w)/g, (_, letter: string) => letter.toUpperCase());
 }
 
-/** Share whole wire types after conversion to JSON. Only the generated type
- * literals and unions participate, so a recursive reference stays a name. */
 export function shareTypes(source: string, hints = new Map<string, string>()): string {
   const file = ts.createSourceFile('api.ts', source, ts.ScriptTarget.Latest, true);
   const names = new Map<string, string>();
@@ -278,13 +238,10 @@ export function shareTypes(source: string, hints = new Map<string, string>()): s
 
   function candidate(node: ts.Node): string {
     if (!ts.isTypeLiteralNode(node) && !ts.isUnionTypeNode(node)) return '';
-    // Keep each route's input and output together in the table.
     if (node.parent.parent === routes) return '';
     return shapeKey(node.getText());
   }
 
-  // Count children once per distinct parent. A repeated response alone
-  // shouldn't give every object inside it an alias of its own.
   const counts = new Map<string, number>();
   function count(node: ts.Node) {
     const key = candidate(node);
@@ -303,7 +260,6 @@ export function shareTypes(source: string, hints = new Map<string, string>()): s
     const name = names.get(key);
     if (name && !(ts.isTypeAliasDeclaration(node.parent) && node.parent.name.text === name)) return name;
 
-    // Splice just the replacements into the printer's original formatting.
     let start = node === file ? 0 : node.getStart();
     let text = '';
     ts.forEachChild(node, (child) => {
@@ -318,7 +274,6 @@ export function shareTypes(source: string, hints = new Map<string, string>()): s
     for (let i = 2; used.has(local); i++) local = base + i;
     used.add(local);
     names.set(key, local);
-    // The closing brace is at the original indentation, even in a tuple.
     const padding = text.slice(text.lastIndexOf('\n') + 1).match(/^ */)![0];
     locals.push(`type ${local} = ${text.replaceAll('\n' + padding, '\n')};`);
     return local;
@@ -334,14 +289,7 @@ export function generate(): string {
   const { print, definitions, hints } = printer(built.getTypeChecker());
   const typeOf = (name: string) => types.get(name)!;
 
-  const out = [
-    '// Generated from the route table in packages/server/src/api/routes.ts by',
-    '// `pnpm --filter @coffre/client generate`. Do not edit: a test fails when it',
-    '// is out of date.',
-    '',
-    '/** Every route, by `METHOD /path`: what a caller sends (the body, or the query of a GET) and gets back. */',
-    'export type Api = {',
-  ];
+  const out = ['export type Api = {'];
   keys.forEach((key, i) => {
     out.push(`  ${JSON.stringify(key)}: {`);
     out.push(`    input: ${print(typeOf(`input_${i}`), '    ')};`);

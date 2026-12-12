@@ -9,12 +9,6 @@ import { Card } from './page';
 import { RowFailure, RowPending, rowClass } from './row-state';
 import { ConfirmButton, EmptyState, ErrorLine, Timestamp, ofAll } from './ui';
 
-/**
- * Personal tokens, which act as their person within what each reaches:
- * your own on your account page, or a person's on theirs, for whoever runs
- * the instance. Each row says what it is called, what it reaches and when
- * it ends; Revoke stops it at its next request.
- */
 export function PersonalTokensCard<TData>({
   tokens,
   change,
@@ -26,11 +20,8 @@ export function PersonalTokensCard<TData>({
   tokens: TokenRow[] | { error: string };
   change: Change<TData, TokenRow, TokenRow, unknown>;
   description: ReactNode;
-  /** Said when there is none: phrasing, inside the empty state's paragraph. */
   empty?: ReactNode;
-  /** Beneath it, what to do about it. */
   emptyActions?: ReactNode;
-  /** How many there are when the list stops short of all of them (a member's report lists 200 at most). */
   total?: number | null;
 }) {
   const revoke = useChange(change);

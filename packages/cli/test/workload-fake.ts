@@ -1,10 +1,4 @@
-// A fake coffre for the workload SDK and sidecar, speaking
-// the workload wire format: the exchange, renew, logout
-// and narrow; a gate whose nonces are epochs, which remembers each epoch's
-// `jti`s; and `/use/`, where every proof is checked by core's `verifyProof`,
-// as the server checks it, and only the headers `hdr` names are forwarded.
-// Its tunnel carries a WebSocket's bytes to a database: a tiny Postgres of
-// its own (`fakePostgres`), enough for node-postgres to sign in and query.
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from 'node:net';
@@ -17,39 +11,26 @@ import { thumbprint, verifyProof } from '@coffre/core/identity';
 
 export type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
-/** What `/use/` forwarded upstream: the request as the proof signs it, with only the headers `hdr` names, and the length it said and its body's SHA-256. */
 export type Forwarded = { method: string; path: string; query: string; headers: Record<string, string>; body: string; session: string; length: string | undefined; sha256: string };
 
 export type Session = { id: string; token: string; jkt: string; expiresAt: number; notAfter: number; places: string[]; revoked: boolean; parent?: string };
 
 export type FakeOptions = {
   places?: string[];
-  /** How long a session lasts from its exchange or its last renewal, and its hard end. */
   lifetimeMs?: number;
   notAfterMs?: number;
-  /** An answer of the test's own to an exchange, in place of a session: `null` makes one. */
-  exchange?: (proof: Record<string, unknown>, jkt: string, attempt: number) => Answer | null;
-  /** An answer of the test's own to a renewal: `null` renews. */
+  exchange?: (proof: JsonObject, jkt: string, attempt: number) => Answer | null;
   renew?: (session: Session) => Answer | null;
-  /** The upstream's answer to what `/use/` forwards: an echo of it unless set. */
   upstream?: (forwarded: Forwarded) => Answer;
-  /** Credentials injected by SigV4, whose body line is the declared digest. */
   sigv4?: string[];
-  /** The plan's answer, at `GET /use/<project>/<env>`, or each place's; and how long it takes. */
-  plan?: Record<string, unknown> | ((place: string) => Record<string, unknown>);
-  /** The plan's status, 200 unless this says otherwise: a refusal's, its body the plan's answer. */
+  plan?: JsonObject | ((place: string) => JsonObject);
   planStatus?: () => number;
   planDelayMs?: number;
-  /** Whether the tunnel paces by credit, as a coffre on Workers does, or not, as one on Node. */
   paced?: boolean;
-  /** Where the tunnel's bytes go. */
   database?: { port: number };
-  /** A logout that never answers; one that asks for a fresh nonce every time. */
   stallLogout?: boolean;
   nonceLogout?: boolean;
-  /** Whether a session may write these keys in this place (`PATCH /api/secrets/<place>`); any, unless set. */
   writes?: (place: string, keys: Record<string, string | null>) => boolean;
-  /** Cloudflare Access in front of these paths: its redirect to the team's login page, before coffre sees the request. */
   access?: (path: string) => boolean;
 };
 
@@ -61,13 +42,10 @@ export async function fakeCoffre(options: FakeOptions = {}) {
   const notAfterMs = options.notAfterMs ?? 24 * 3_600_000;
   const sessions = new Map<string, Session>();
   const forwarded: Forwarded[] = [];
-  /** What sessions wrote, by place: each PATCH's keys, a value or null to archive. */
   const written: { place: string; keys: Record<string, string | null> }[] = [];
-  /** Every request, as `METHOD path outcome`: what the SDK asked, in order. */
   const log: string[] = [];
   let exchanges = 0;
 
-  // The gate: its epochs, each with the `jti`s seen under it; a restart forgets them all.
   let rotation = 0;
   let epochs: { nonce: string; seen: Set<string> }[] = [];
   const rotate = () => {
@@ -84,7 +62,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
   const refuse = (res: ServerResponse, reason: string, status = 401) =>
     answer(res, { status, body: { error: 'unauthorized', reason, message: `refused: ${reason}` }, headers: { 'www-authenticate': `DPoP error="invalid_dpop_proof"` } });
 
-  /** The bytes of request bodies read so far, as they come: whether a body streamed through, or was held before it was sent. */
   let received = 0;
   const read = async (req: IncomingMessage) => {
     const chunks: Buffer[] = [];
@@ -95,7 +72,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
     return Buffer.concat(chunks);
   };
 
-  /** A session request's proof, checked as the server checks it, then by the gate: the session, or the refusal sent. */
   const authenticate = async (req: IncomingMessage, res: ServerResponse | null, content?: { headers: Headers; body: string }): Promise<Session | string> => {
     const token = /^DPoP (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
     const session = token === undefined ? undefined : sessions.get(token);
@@ -146,7 +122,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const proof = req.headers.dpop;
       const verified = typeof proof === 'string' ? await verifyProof(proof, { method: 'POST', url: url.href, skewSeconds: 60 }) : null;
       if (verified === null || !verified.ok) return record('dpop'), refuse(res, 'dpop');
-      const asked = JSON.parse(body.toString()) as { service: string; proof: Record<string, unknown> };
+      const asked = parseJson(body.toString()) as { service: string; proof: JsonObject };
       const own = options.exchange?.(asked.proof, verified.jkt, ++exchanges) ?? null;
       if (own !== null) return record(String(own.status)), answer(res, own);
       const session = issue(verified.jkt, places, Date.now() + notAfterMs);
@@ -158,7 +134,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       });
     }
     if (req.method === 'POST' && (url.pathname === '/api/auth/workload/renew' || url.pathname === '/api/auth/logout' || url.pathname === '/api/auth/workload/narrow')) {
-      // A body is signed with its proof (narrow's: the child's key and limits); renew and logout carry none.
       const signedHeaders = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) signedHeaders.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
       const session = await authenticate(req, res, body.length === 0 ? undefined : { headers: signedHeaders, body: await bodyDigest(body) });
@@ -174,7 +149,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
         return record('200'), answer(res, { status: 200, body: { revoked: true } });
       }
       if (url.pathname === '/api/auth/workload/narrow') {
-        const { key, constraints } = JSON.parse(body.toString()) as { key: PublicJwk; constraints: { places?: string[] } };
+        const { key, constraints } = parseJson(body.toString()) as { key: PublicJwk; constraints: { places?: string[] } };
         const child = issue(await thumbprint(key), constraints.places ?? session.places, session.notAfter, session.id);
         return record('200'), answer(res, { status: 200, body: { token: child.token, expiresAt: new Date(child.expiresAt).toISOString() } });
       }
@@ -184,12 +159,11 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       return record('200'), answer(res, { status: 200, body: { expiresAt: new Date(session.expiresAt).toISOString() } });
     }
     if (req.method === 'PATCH' && url.pathname.startsWith('/api/secrets/')) {
-      // As the server holds an API call's proof (`provenSession`): to its method and URL, and refused if it signs content.
       const session = await authenticate(req, res);
       if (session === 'use_dpop_nonce') return record('use_dpop_nonce');
       if (typeof session === 'string') return record(session), refuse(res, session);
       const place = url.pathname.split('/').slice(3).map(decodeURIComponent).join('/');
-      const keys = JSON.parse(body.toString()) as Record<string, string | null>;
+      const keys = parseJson(body.toString()) as Record<string, string | null>;
       if (options.writes?.(place, keys) === false) return record('403'), answer(res, { status: 403, body: { error: 'forbidden', message: `this session writes nothing in ${place}` } });
       written.push({ place, keys });
       return record('200'), answer(res, { status: 200, body: { keys: Object.fromEntries(Object.entries(keys).map(([key, value]) => [key, value === null ? { archived: true } : { version: 1, sensitivity: 'secret' }])) } });
@@ -200,8 +174,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const credential = place !== null ? undefined : places.includes(segments.slice(0, 2).join('/')) ? segments[2] : segments[0];
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
-      // As the server reads it (`bodyLine`): a SigV4 credential's request with a body is bound by the digest it declares; any
-      // other, by the SHA-256 its Content-Digest declares, which its bytes must be, or else by its bytes.
       const own = headers.get('content-digest');
       const digest = own === null ? null : declaredDigest(own);
       const declared = options.sigv4?.includes(credential ?? '') ? headers.get('x-amz-content-sha256') : digest;
@@ -210,7 +182,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const session = await authenticate(req, res, { headers, body: line });
       if (session === 'use_dpop_nonce') return record('use_dpop_nonce');
       if (typeof session === 'string') return record(session), refuse(res, session);
-      const hdr = JSON.parse(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
+      const hdr = parseJsonObject(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
       const sent: Forwarded = {
         method: req.method!,
         path: url.pathname,
@@ -221,7 +193,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
         length: req.headers['content-length'],
         sha256: await bodyDigest(body),
       };
-      // The environment's own URL: the plan, or what coffre makes with its values.
       if (place !== null && places.includes(place)) {
         if (req.method === 'GET') {
           const status = options.planStatus?.() ?? 200;
@@ -230,13 +201,12 @@ export async function fakeCoffre(options: FakeOptions = {}) {
             log.push(`GET ${url.pathname} waiting`);
             await new Promise((resolve) => setTimeout(resolve, options.planDelayMs));
           }
-          // A redirect's points back at the plan, as one on the way could: following it is the client's choice.
           const headers = status >= 300 && status < 400 ? { location: url.pathname } : undefined;
           return answer(res, { status, headers, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
         }
         record('200');
         forwarded.push(sent);
-        return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: JSON.parse(sent.body) } });
+        return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: parseJson(sent.body) } });
       }
       record('200');
       forwarded.push(sent);
@@ -250,7 +220,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
   const sockets = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     void (async () => {
-      // As coffre's tunnel route (credential-proxy.ts): a tunnel is /use/<project>/<environment>/<name>, never /use/<name>.
       const path = new URL(req.url!, publicUrl).pathname;
       if (path.slice('/use/'.length).split('/').length !== 3) {
         log.push(`GET ${path} 404`);
@@ -282,7 +251,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
     log,
     gate: {
       rotate,
-      /** A new epoch and no memory: every nonce given before is unknown. */
       restart: () => {
         epochs = [];
         rotate();
@@ -296,7 +264,6 @@ export async function fakeCoffre(options: FakeOptions = {}) {
   };
 }
 
-/** The tunnel's coffre end: bytes both ways, by credit when it paces, as cloudflare-sockets.ts does, ending a client that sends past two windows. */
 function tunnel(ws: WebSocket, database: Socket, paced: boolean): void {
   let uncounted = 0;
   let held = 0;
@@ -324,11 +291,6 @@ function tunnel(ws: WebSocket, database: Socket, paced: boolean): void {
   database.on('error', () => ws.terminate());
 }
 
-/**
- * Enough of Postgres's wire protocol for node-postgres: trust sign-in, and
- * simple queries, each answered with one text column, `n` rows of `size`
- * characters for `select <n> <size>`, or one row of the query for any other.
- */
 export async function fakePostgres() {
   const server = createTcpServer((socket) => {
     let buffer = Buffer.alloc(0);

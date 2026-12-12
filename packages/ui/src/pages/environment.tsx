@@ -98,16 +98,8 @@ import type { environment } from '../options';
 
 const Route = pageRoute<typeof environment>();
 
-/**
- * How long a revealed value stays on screen.
- *
- * A revealed secret is live credential material sitting in a browser tab that
- * may well be shared on a call. Hiding it again costs nothing -- the read is
- * already logged, and re-revealing writes a second, honest audit row.
- */
 const REVEAL_TTL_SECONDS = 45;
 
-/** Why a read of a secret's value failed, as the row says it. */
 function readFailureMessage(failure: unknown): string {
   return failure instanceof CoffreError
     ? failureMessage(failure)
@@ -139,12 +131,8 @@ export function EnvironmentPage() {
     );
   }
 
-  // `dev@me` while you have none: what one is, and making it, rather than dev's own keys under your name.
   if (result.personal?.fallback === true) return <NoPersonalConfig project={project} of={result.personal.of} />;
 
-  // Keyed by location: pending edits belong to the environment they were
-  // started in. The route component is reused across params, so without the
-  // key they would follow you into the next environment and be written there.
   return (
     <EnvironmentLedger
       key={`${project}/${environment}`}
@@ -176,19 +164,14 @@ function EnvironmentLedger({
   environment: string;
   permissions: Permission[];
   keys: SecretKey[];
-  /** The environments it inherits from, nearest first: a fork's. */
   parents: string[];
-  /** Your personal config, `dev@me`: its values yours alone. */
   personal: boolean;
-  /** Whether you make a sensitive value of its own a secret in place, as an Owner of its project does, as the server says. */
   loosenable: boolean;
-  /** Days a value may go unchanged before it is flagged for rotation; null for no flag. */
   rotateAfterDays: number | null;
 }) {
   const coffre = useCoffre();
   const queryClient = useQueryClient();
   const { principal, projects } = useShell();
-  // It as the project tree has it, where its protection changes at once: said while on its way, or why it did not.
   const inProject = projects.find((entry) => entry.slug === project)?.environments.find((entry) => entry.slug === environment);
   const { status: projectStatus, dismiss: dismissProject } = useChangeStatus(queryKeys.projects);
   const protecting = projectStatus(environmentId(project, environment));
@@ -197,14 +180,12 @@ function EnvironmentLedger({
   const archive = useChange(archiveSecret(coffre, { project, environment }));
   const move = useChange(moveSecret(coffre, { project, environment }));
   const regenerate = useChange(regenerateSecret(coffre, { project, environment }, principal?.id ?? null));
-  // A fork's keys, against its parent's: each action shows at once, with its opposite as Undo.
   const forkChanges = {
     remove: useChange(forkKey(coffre, { project, environment }, 'remove')),
     restore: useChange(forkKey(coffre, { project, environment }, 'restore')),
     reset: useChange(forkKey(coffre, { project, environment }, 'reset')),
     override: useChange(forkKey(coffre, { project, environment }, 'override')),
   };
-  // The references that read this environment's secrets from elsewhere, and the environments you read.
   const { data: references } = useQuery(queries.references(coffre, `${project}/${environment}`));
   const lentBy = new Map<string, ListedReference[]>();
   for (const reference of references?.ok === true ? references.references : []) {
@@ -212,20 +193,15 @@ function EnvironmentLedger({
     if (sourceProject !== project || sourceEnvironment !== environment) continue;
     lentBy.set(key, [...(lentBy.get(key) ?? []), reference]);
   }
-  // A personal config is no reference's source: its values are its owner's alone.
   const readable = useShell().projects.flatMap((each) => each.environments
     .filter((one) => isActiveAccessibleEnvironment(one) && !one.personal)
     .map((one) => `${each.slug}/${one.slug}`));
   const { status, dismiss } = useChangeStatus(queryKeys.secrets({ project, environment }));
   const [drafts, setDrafts] = useState<SecretDraft[]>([]);
   const [changes, setChanges] = useState<Record<string, SecretChange>>({});
-  // Rows opened for editing that may not have changed yet. A row with a
-  // pending change is in edit mode whether or not it is listed here.
   const [editing, setEditing] = useState<ReadonlySet<string>>(() => new Set());
   const [saveError, setSaveError] = useState<string | null>(null);
-  // A save that makes keys sensitive, waiting for its confirmation: nobody sees them again, which the row's menu asks too.
   const [hiding, setHiding] = useState<{ keys: string[]; go: () => void } | null>(null);
-  // Every key the save writes counts, a key pair's public key included.
   function confirmingSensitive(drafts: readonly SecretDraft[], changes: Record<string, SecretChange>, go: () => void) {
     const keys = madeSensitive(active, drafts, changes);
     if (keys.length === 0) go();
@@ -233,7 +209,6 @@ function EnvironmentLedger({
   }
   const [query, setQuery] = useState(Route.useSearch().filter ?? '');
   const [sort, setSort] = useState<Sort>({ by: 'key', descending: false });
-  // A column's first click sorts it ascending: names A to Z, the oldest values first.
   const sortBy = (by: Sort['by']) => setSort((current) => ({ by, descending: current.by === by && !current.descending }));
   const [addingFolder, setAddingFolder] = useState(false);
   const nextDraftId = useRef(0);
@@ -241,19 +216,12 @@ function EnvironmentLedger({
   const canWrite = permissions.includes('secret.write');
   const canArchive = permissions.includes('secret.archive');
   const canReveal = canRevealSecrets(permissions);
-  // What a Contributor does without reading: lists the keys, their history, and keeps a personal config.
   const canList = canReveal || permissions.includes('secret.use');
 
-  // Listed by folder: those in none first, then each folder by name.
   const { active, ordinals, versions, activeByName, draftNames, liveGeneration } = indexLedger(keys, drafts);
   const folders = foldersOf(active);
-  // In a fork, an inherited key is filed where its parent files it: only the keys held here are filed here.
   const heldHere = (entry: SecretKey) => entry.parent === null || entry.parent.state === 'overridden';
-  // What can be filed now: not a secret whose save is on its way, which may
-  // not exist yet, nor one with an edit pending, as its menu offers no move
-  // while it is edited.
   const settled = active.filter((entry) => heldHere(entry) && status(entry.key).state !== 'pending' && secretChangeFor(changes, entry.key) === undefined);
-  // Renaming or removing a folder: everything in it at once, the keys staying where they are.
   const refile = useAction();
   const place = `${project}/${environment}`;
   const folderMenu = (folder: string, count: number) =>
@@ -277,7 +245,6 @@ function EnvironmentLedger({
     );
   const archived = keys.filter((entry) => entry.archived);
   const versionOf = (key: string) => versions.get(key.trim()) ?? null;
-  /** The listed version id of each key, those with one: what a regenerate replaces. */
   const versionIdOf = (name: string) => activeByName.get(name)?.versionId ?? null;
   const versionsOf = (names: readonly string[]) =>
     Object.fromEntries(names.flatMap((name) => {
@@ -289,8 +256,6 @@ function EnvironmentLedger({
     (entry) => secretChangeFor(changes, entry.key) !== undefined,
   );
   const hasConflict = hasSecretEditConflict(active, drafts, changes);
-  // Every name that will be written. Blank ones only hold the save back -- a
-  // row you just added is not an error yet -- while malformed ones say why.
   const pendingNames = [
     ...drafts.map((row) => row.key.trim()),
     ...changedEntries.flatMap((entry) => {
@@ -301,7 +266,6 @@ function EnvironmentLedger({
   ];
   const unnamed = pendingNames.some((name) => name === '');
   const invalid = pendingNames.some((name) => name !== '' && secretKeyProblem(name) !== null);
-  // A key made more visible, or marked where it holds no value of its own, waits for its value typed.
   const waiting = changedEntries.find((entry) => waitsForValue(entry, secretChangeFor(changes, entry.key)));
   const pendingCount = drafts.length + changedEntries.length;
   const ready = pendingCount > 0 && !unnamed && !invalid && !hasConflict && waiting === undefined;
@@ -323,10 +287,6 @@ function EnvironmentLedger({
     });
   }
 
-  /**
-   * One row's own Save: its change alone goes, and any other row's stays
-   * pending. A row opened and left as it was just closes.
-   */
   function saveRow(key: string) {
     const change = secretChangeFor(changes, key);
     if (change === undefined) return dropChange(key);
@@ -343,12 +303,9 @@ function EnvironmentLedger({
     });
   }
 
-  /** Whether one row's change could go alone: named, well named, and clashing with nothing. */
   function readyAlone(edit: SecretDraft | { entry: SecretKey; change: SecretChange }): boolean {
     const drafts = 'entry' in edit ? [] : [edit];
     const changes = 'entry' in edit ? { [edit.entry.key]: edit.change } : {};
-    // Only a rename can clash with another listed key. With overlapping
-    // names, let the full conflict check account for every occurrence.
     let rows: SecretKey[] = [];
     if (activeByName.size !== active.length) rows = active;
     else if ('entry' in edit) {
@@ -371,7 +328,6 @@ function EnvironmentLedger({
   function sendAlone(batch: { active: SecretKey[]; drafts: SecretDraft[]; changes: Record<string, SecretChange> }) {
     setSaveError(null);
     save(batch, {
-      // What did not go comes back as it was, beside the other pending rows.
       onError: (error) => {
         forgetRefusal(batch);
         const left = error instanceof UnsavedEdits ? error.outcome : batch;
@@ -395,7 +351,6 @@ function EnvironmentLedger({
   }
 
   function addDraft(key = '') {
-    // New rows go last, by the button that made them, in the order they were added.
     setDrafts((rows) => [...rows, { id: nextDraftId.current++, key, value: '', sensitivity: 'secret' }]);
   }
 
@@ -406,23 +361,11 @@ function EnvironmentLedger({
     setSaveError(null);
   }
 
-  /**
-   * A refused save leaves its rows no failure of their own: its edits come
-   * back on them, and the bar under the table says why. Every other refused
-   * change, a move for one, says why beneath its row.
-   */
   function forgetRefusal(batch: SaveSecretsVars) {
     const saves = queryClient.getMutationCache().findAll({ mutationKey: changeKey(queryKeys.secrets({ project, environment })) });
     for (const each of saves) if (each.state.variables === batch) dismiss(each.mutationId);
   }
 
-  /**
-   * Write every pending edit (`saveSecrets`): renames one by one, then the
-   * rest as one patch that lands whole or not at all. The edits show in the
-   * list at once, each row marked as saving; whatever did not land comes
-   * back as pending, so pressing save again retries exactly that, and the
-   * bar under the table says why.
-   */
   function saveChanges() {
     if (!ready) return;
     confirmingSensitive(drafts, changes, sendChanges);
@@ -445,12 +388,6 @@ function EnvironmentLedger({
     });
   }
 
-  /**
-   * Bring an archived secret back: in the list at once, as saving. Restoring
-   * is fully reversible, so it gets an undo rather than a confirmation
-   * dialog in front of it. Asked here, not by its row, which leaves the
-   * Archived list as soon as it is restored.
-   */
   function restoreSecretKey(key: string) {
     restore(
       { key },
@@ -463,11 +400,6 @@ function EnvironmentLedger({
     );
   }
 
-  /**
-   * In a fork, a key against its parent's: removed, restored, reset to the
-   * parent's value or overriding it again. Each is undone by its opposite,
-   * so it gets an Undo rather than a confirmation dialog in front of it.
-   */
   function forkAction(entry: SecretKey, action: ForkAction) {
     const from = entry.parent?.from ?? parents[0] ?? 'its parent';
     const undo: Record<ForkAction, ForkAction> = { remove: 'restore', restore: 'remove', reset: 'override', override: 'reset' };
@@ -488,8 +420,6 @@ function EnvironmentLedger({
     );
   }
 
-  // Cmd/Ctrl+Enter saves from anywhere on the page while edits are pending,
-  // but for an open dialog, such as Generate's.
   const saveRef = useRef(saveChanges);
   saveRef.current = saveChanges;
   useEffect(() => {
@@ -515,20 +445,16 @@ function EnvironmentLedger({
       const change = secretChangeFor(changes, entry.key)!;
       if (change.archived) return { key: entry.key, what: 'archived' };
       const renamed = change.key.trim() !== entry.key;
-      // Who sees it, where the edit changes that: beside a new value, or alone, a mark.
       const level = change.sensitivity === undefined || change.sensitivity === entry.sensitivity ? null : change.sensitivity;
       const written = change.value === null
         ? (level === null ? null : `made ${level}`)
         : withCompanion(level === null ? 'new value' : `new value, ${level}`, change.companion);
       if (renamed) return { key: entry.key, what: written === null ? `→ ${change.key.trim()}` : `→ ${change.key.trim()}, ${written}` };
-      // In a fork, a value written over the parent's overrides it.
       if (entry.parent !== null && entry.parent.state !== 'overridden') return { key: entry.key, what: withCompanion(`overrides ${entry.parent.from}`, change.companion) };
       return { key: entry.key, what: written ?? 'new value' };
     }),
   ];
 
-  // Two rows that are both still blank "conflict" too, so say nothing until
-  // every name is filled in; the blank row speaks for itself.
   const problem = unnamed
     ? null
     : hasConflict
@@ -539,8 +465,6 @@ function EnvironmentLedger({
           ? `${waiting.key} waits for its value: type it again.`
           : null;
 
-  // Filtering narrows what is listed, never what is saved: a pending edit on
-  // a row the filter hides still counts, and still shows in the bar under the table.
   const needle = query.trim().toLowerCase();
   const listed = sortKeys(
     needle === '' ? active : active.filter((entry) => entry.key.toLowerCase().includes(needle)),
@@ -678,14 +602,11 @@ function EnvironmentLedger({
                       environment={environment}
                       entry={entry}
                       generated={liveGeneration(entry)}
-                      // Being edited, written by a new row or its companion, or with a save on its way:
-                      // a key pair's Regenerate waits for both halves.
                       busy={(key) =>
                         status(key).state === 'pending' ||
                         editing.has(key) ||
                         secretChangeFor(changes, key) !== undefined ||
                         draftNames.has(key) ||
-                        // Written here and not yet read back: no version to say it replaces.
                         versionIdOf(key) === null
                       }
                       onRegenerate={(generated) =>
@@ -708,11 +629,9 @@ function EnvironmentLedger({
                       folders={folders}
                       onMove={(folder) => move({ key: entry.key, folder })}
                       lent={lentBy.get(entry.key) ?? []}
-                      // A personal config holds values only: no reference.
                       environments={personal ? [] : readable}
                       personal={personal}
                       status={state}
-                      // Not while its save is on its way.
                       disabled={state.state === 'pending'}
                       onDismiss={dismiss}
                       columns={columns}
@@ -806,7 +725,6 @@ function EnvironmentLedger({
             keys={settled.map((entry) => entry.key)}
             folders={folders}
             onAdd={(folder, keys) => {
-              // As things stand on submit: a secret whose save started since the dialog opened is left out, not raced.
               for (const entry of settled) {
                 if (keys.includes(entry.key) && entry.folder !== folder) move({ key: entry.key, folder });
               }
@@ -875,11 +793,6 @@ function EnvironmentLedger({
   );
 }
 
-/**
- * The pending edits, at the foot of the table they are made in: what they
- * are, Discard and Save. It sticks to the bottom of the window while the
- * table runs past it, so Save stays in reach of any row.
- */
 function PendingBar({
   pending,
   ready,
@@ -889,7 +802,6 @@ function PendingBar({
 }: {
   pending: Pending[];
   ready: boolean;
-  /** Why the last save failed, or why this one cannot go yet. */
   error: string | null;
   onDiscard: () => void;
   onSave: () => void;
@@ -934,11 +846,6 @@ function PendingBar({
   );
 }
 
-/**
- * Add secret, and beside it a menu of the other things to add: a folder.
- * One button in look, two to the keyboard and to a screen reader, the
- * second a menu button.
- */
 function AddButton({
   onAddSecret,
   onAddFolder,
@@ -946,7 +853,6 @@ function AddButton({
 }: {
   onAddSecret: () => void;
   onAddFolder: () => void;
-  /** Whether there is a secret to file in a new folder. */
   canAddFolder: boolean;
 }) {
   return (
@@ -971,11 +877,6 @@ function AddButton({
   );
 }
 
-/**
- * A new folder, and the secrets filed in it. A folder is a name on what it
- * holds, so it is made with its first
- * secrets: one with nothing in it would not be there to see.
- */
 function AddFolder({
   open,
   onOpenChange,
@@ -985,9 +886,7 @@ function AddFolder({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The secrets that can be filed, by name. */
   keys: readonly string[];
-  /** The folders in use, which a name already in use joins. */
   folders: readonly string[];
   onAdd: (folder: string, keys: string[]) => void;
 }) {
@@ -1055,10 +954,6 @@ function AddFolder({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Rows                                                                        */
-/* -------------------------------------------------------------------------- */
-
 const lineCount = (text: string) => text.split('\n').length;
 
 function ValueField({
@@ -1075,34 +970,25 @@ function ValueField({
 }: {
   label: string;
   value: string;
-  /** The value the edit started from. */
   start?: string;
   onChange: (value: string) => void;
   placeholder: string;
   disabled: boolean;
   autoFocus?: boolean;
   onEscape?: () => void;
-  /** The row Generate fills: its name, whether that can change, and what Use does. */
   generate: {
     name: string;
     renamable: boolean;
-    /** The public key a pair generated here before writes with the row. */
     companion: Companion | undefined;
     onUse: (use: GeneratedUse) => void;
   };
-  /** A plain value, no secret: shown as it is typed. */
   plain?: boolean;
 }) {
   const [shown, setShown] = useState(false);
   const [generating, setGenerating] = useState(false);
-  // A value with a line break is edited in a textarea, and stays in one to
-  // the end of the edit: taking its last line break out moves no focus.
   const [lines, setLines] = useState(() => start.includes('\n') || value.includes('\n'));
   if (!lines && value.includes('\n')) setLines(true);
-  // Where the caret goes in the textarea a paste or a typed line break opened.
   const caret = useRef<number | null>(null);
-  // Text goes into the value of the single-line field in place of its
-  // selection, and the field turns into a textarea, focused, its caret after it.
   const insert = (text: string, field: HTMLInputElement) => {
     const from = field.selectionStart ?? value.length;
     const to = field.selectionEnd ?? from;
@@ -1124,8 +1010,6 @@ function ValueField({
   };
   return (
     <div className="input-group has-generate">
-      {/* A value with line breaks opens one line tall, as tall as the row it
-          replaces, and grows only by the lines typed or pasted into it. */}
       {lines ? (
         <MaskedTextarea
           {...field}
@@ -1141,19 +1025,12 @@ function ValueField({
       ) : (
         <MaskedInput
           {...field}
-          // A text input drops a pasted value's line breaks, a PEM key's
-          // included. Such a paste goes into the value here instead, and the
-          // field turns into a textarea, focused, its caret after the paste.
-          // Line breaks are \n, as a textarea keeps them: \r\n is one \n.
           onPaste={(event) => {
             const pasted = event.clipboardData.getData('text/plain');
             if (!/[\r\n]/.test(pasted)) return;
             event.preventDefault();
             insert(pasted.replace(/\r\n?/g, '\n'), event.currentTarget);
           }}
-          // Shift+Enter types a line break, the way a textarea's Enter does.
-          // Enter alone stays as it was, and so does Cmd/Ctrl+Enter, which saves,
-          // and so does Shift+Enter that confirms text an input method is composing.
           onKeyDown={(event) => {
             if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -1173,7 +1050,6 @@ function ValueField({
           <Generate size={14} />
         </button>
       </Tip>
-      {/* A plain value shows as it is: nothing to mask. */}
       {!plain && (
         <button
           type="button"
@@ -1197,7 +1073,6 @@ function ValueField({
   );
 }
 
-/** Under a row's value: the public key that saves with it, and the version it makes. */
 function CompanionNote({
   companion,
   versionOf,
@@ -1267,11 +1142,8 @@ function SecretRow({
   project: string;
   environment: string;
   entry: SecretKey;
-  /** Its recipe, as the page may regenerate it by: a key pair's while both halves are listed alike (`liveGeneration`). */
   generated: Generation | null;
-  /** Whether a key in this environment is being edited, or has a save on its way. */
   busy: (key: string) => boolean;
-  /** Regenerate it by its recipe, a tracked save of every key it writes. */
   onRegenerate: (generated: Generation) => void;
   rotateAfterDays: number | null;
   change: SecretChange;
@@ -1279,35 +1151,24 @@ function SecretRow({
   canWrite: boolean;
   canArchive: boolean;
   canReveal: boolean;
-  /** Whether the caller lists the environment: reads it, or uses it as a Contributor does. */
   canList: boolean;
-  /** Whether the caller makes a sensitive value a secret in place, its value kept: an Owner of the project. */
   canLoosen: boolean;
-  /** The folders in use in this environment, offered when moving it. */
   folders: readonly string[];
   onMove: (folder: string | null) => void;
-  /** The references that read this secret from elsewhere. */
   lent: ListedReference[];
-  /** The environments you read, offered when making this a reference. */
   environments: readonly string[];
-  /** A save of this row on its way, or refused. */
   status: ItemStatus;
   disabled: boolean;
-  /** Forget a refused change once its row has said so. */
   onDismiss: (mutationId: number) => void;
   columns: number;
-  /** In a fork, the key against its parent's: removed, restored, reset or overriding it again. */
   onFork: (action: ForkAction) => void;
   onEdit: () => void;
   onPatch: (patch: Partial<SecretChange>) => void;
   onUndo: () => void;
-  /** This row's change alone, saved now. */
   onSave: () => void;
-  /** The current version of a key in this environment, for a companion's note. */
   versionOf: (key: string) => number | null;
   saveReady: boolean;
   onMarkArchive: () => void;
-  /** In your personal config, `dev@me`, whose overrides are your own values. */
   personal: boolean;
 }) {
   const [reads, dispatch] = useReducer(rowReads, noReads);
@@ -1321,50 +1182,28 @@ function SecretRow({
   const [breaking, setBreaking] = useState<string | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [lentOpen, setLentOpen] = useState(false);
-  // Archiving a key others read through references waits until they are broken (D41).
   const [archiveBlocked, setArchiveBlocked] = useState(false);
   const blockers = archiveBlockers(`${project}/${environment}/${entry.key}`, lent);
-  // Making or breaking a reference, or marking it: its refusal shows under the row, as a reveal's does.
   const { run: act, error: actError } = useAction();
-  // Made sensitive from the menu, once confirmed: nobody sees its value after.
   const [hiding, setHiding] = useState(false);
-  // Made a secret from the menu, by an Owner, once confirmed: its readers see its value after.
   const [showing, setShowing] = useState(false);
   const { reference, parent } = entry;
-  // In a fork: a key it inherits has no row of its
-  // own, one it overrides has, and one it removed is not served.
   const inherited = parent?.state === 'inherited';
   const removed = parent?.state === 'removed';
   const overridden = parent?.state === 'overridden';
   const own = !inherited && !removed;
-  // A sensitive value is shown to nobody, its readers included: no Reveal, no Copy, and an edit starts empty.
   const sensitive = entry.sensitivity === 'sensitive';
-  // Read where it is held: inherited, on its parent, which a Contributor's dev@me tells of and does not read.
   const canRead = entry.readable;
-  // What a reveal shows: its own version, or, as a reference, its source's.
   const readVersion = reference === null ? entry.version : reference.version;
-  // And the secret it is held in: a reset, an override or a new reference changes it, maybe under the same number.
   const readFrom = entry.secret;
   const holderPath = `${project}/${environment}/${entry.key}`;
-  // A plain value is no secret: listed as it is, shown inline and copied with no read.
   const rowPlain = entry.value !== null;
-  // Who sees its value now, and who will once the edit is saved. In a personal config, an override of a key it inherits
-  // starts at that key's level, as the API writes one that says nothing (decision 27).
   const rowLevel = entry.sensitivity;
   const level = change.sensitivity ?? rowLevel ?? 'secret';
-  // More visible than it is: the value is typed again, never shown and kept. Not an override in your personal config,
-  // a value of your own, which nobody else sees: what it inherits stays as it is.
   const loosening = !(personal && inherited) && rowLevel !== null && stricter(rowLevel, level);
   const from = () => ({ start: editBase?.value ?? '', level: rowLevel });
-  // The current value, loaded on request as the starting point for an edit.
-  // It is not a change until it is edited: saving it untouched would append a
-  // version identical to the one it came from.
   const [base, setBase] = useState<Reveal | null>(null);
 
-  // A reveal belongs to the version it decrypted. The moment the row shows a
-  // different version -- saved here, rolled back, or written by someone else
-  // and picked up on refresh -- the old plaintext is not the value any more,
-  // and must not stay on screen pretending to be.
   const shown = revealIsCurrent(reveal, readVersion, readFrom) ? reveal : null;
   useEffect(() => {
     if (reveal !== null && !revealIsCurrent(reveal, readVersion, readFrom)) setReveal(null);
@@ -1383,7 +1222,6 @@ function SecretRow({
     if (!editing) setBase(null);
   }, [editing]);
 
-  // A value read is stamped with the version it opened, after the listing has caught up with it (`stampedRead`).
   async function readValue({ show = true } = {}): Promise<Reveal | null> {
     if (shown !== null) return shown;
     dispatch({ type: 'read-started' });
@@ -1410,16 +1248,9 @@ function SecretRow({
     else void readValue();
   }
 
-  // Copy reads a hidden value the way Reveal does (the same audited read) and hands
-  // it to the clipboard, never to the screen or to the row's reveal state: it shares
-  // nothing with Reveal but the endpoint, so neither can change whether a value is
-  // shown or Hide can be pressed. Copies do not lock each other out; the latest one
-  // wins. The row holds the copier, which a remount of the button does not reset,
-  // and only the latest copy may set `copyError` or the button's feedback.
   const [copier] = useState(() => createCopier());
   function copyValue() {
     dispatch({ type: 'copy-started' });
-    // What a failed read said, if the read is what failed rather than the clipboard.
     const read: { failed: boolean; failure?: unknown } = { failed: false };
     const text =
       shown !== null
@@ -1444,12 +1275,7 @@ function SecretRow({
     });
   }
 
-  // An edit starts from the current value, read the way Reveal reads it, so
-  // the audit log shows who opened it. One its editor does not read starts
-  // empty: sensitive, a parent's in a Contributor's dev@me, overridden unread,
-  // or one whose read failed, its reason under the row (`valueToEdit`).
   const [opening, setOpening] = useState(false);
-  // Rename opens the same editor, its name field focused rather than its value.
   const [focusName, setFocusName] = useState(false);
   async function startEdit({ name = false } = {}) {
     setFocusName(name);
@@ -1461,9 +1287,6 @@ function SecretRow({
     onEdit();
   }
 
-  // Who sees it, chosen from its menu: stricter at once, its value kept; more
-  // visible in the editor, which asks for the value typed again. But a
-  // sensitive value an Owner makes a secret keeps its value too, once confirmed.
   function chooseLevel(next: Sensitivity) {
     if (entry.sensitivity === null || next === entry.sensitivity) return;
     if (canLoosen && entry.sensitivity === 'sensitive' && next === 'secret') setShowing(true);
@@ -1486,7 +1309,6 @@ function SecretRow({
 
   const leaving = change.archived;
   const renamed = change.key !== entry.key;
-  // A new value, or a level alone, a mark: either makes a new version.
   const valueChanged = change.value !== null || change.sensitivity !== undefined;
   const keyProblem = editing ? secretKeyProblem(change.key.trim()) : null;
   const state = leaving
@@ -1507,7 +1329,6 @@ function SecretRow({
       <tr className={`secret-row${state} ${rowClass(status)}`}>
         <td className="n">{number}</td>
         <td className="cell-key" data-label="Key">
-          {/* An inherited key has no row here to rename: overriding it keeps its name. */}
           {editing && canWrite && own ? (
             <div className="edit-stack">
               <input
@@ -1562,15 +1383,12 @@ function SecretRow({
         </td>
 
         <td data-label="Value">
-          {/* What acts on the value sits beside it: reading, Copy, Reveal and Edit;
-              editing or marked for archiving, Save and Cancel, in the same place. */}
           <div className="value-cell">
             <div className="value-content">
               {editing && canWrite ? (
                 <div className="edit-stack">
                   <ValueField
                     label={`New value for ${entry.key}`}
-                    // Made more visible, the field opens empty: the value is typed again.
                     value={change.value ?? (loosening ? '' : editBase?.value ?? '')}
                     start={loosening ? undefined : editBase?.value}
                     placeholder={
@@ -1583,17 +1401,14 @@ function SecretRow({
                     plain={level === 'plain'}
                     disabled={disabled}
                     autoFocus={!focusName}
-                    // A value typed over a generated one has no recipe, and a private key's no longer matches its public key.
                     onChange={(value) =>
                       onPatch({ ...valueEdit(from(), { value, sensitivity: level }), companion: undefined, recipe: undefined })
                     }
                     onEscape={onUndo}
                     generate={{
-                      // A pending rename is the name it saves under.
                       name: change.key,
                       renamable: false,
                       companion: change.companion,
-                      // A generated value is never plain.
                       onUse: ({ value, companion, recipe }) => onPatch({ value, companion, recipe, sensitivity: level === 'plain' ? 'secret' : level }),
                     }}
                   />
@@ -1602,7 +1417,6 @@ function SecretRow({
                     value={level}
                     levels={levelsIn(personal)}
                     disabled={disabled}
-                    // A value made plain is typed by hand: it drops the recipe of one generated.
                     onChange={(next) => onPatch({
                       ...valueEdit(from(), { value: change.value, sensitivity: next }),
                       ...(next === 'plain' ? { companion: undefined, recipe: undefined } : {}),
@@ -1679,11 +1493,6 @@ function SecretRow({
                   )
                 ) : (
                   <>
-                    {/* Copy sits left of Reveal, hidden or shown, so Hide stays where
-                        Reveal was clicked. Hidden, it copies without showing the value;
-                        as for Reveal, it takes secret.read, and a reference copies the
-                        value it reads through; an inherited key, its parent's, which
-                        takes read there too. */}
                     <SecretReadOnly canReveal={canRead}>
                       <CopyButton variant="act" copier={copier} onCopy={copyValue} label={`Copy ${entry.key}`} />
                       {!rowPlain && <Tip label={shown === null ? 'Reveal' : 'Hide'}>
@@ -1823,7 +1632,6 @@ function SecretRow({
                       Break reference…
                     </Menu.Item>
                   )}
-                  {/* Its own value's level: a reference's is its source's, an inherited one's its parent's. */}
                   {canWrite && !editing && !leaving && markable(entry) && (
                     <>
                       <Menu.Separator className="menu-sep" />
@@ -1843,7 +1651,6 @@ function SecretRow({
                       </Menu.RadioGroup>
                     </>
                   )}
-                  {/* An override's way out is Reset, which keeps it; archiving there would be the same, by more. */}
                   {canArchive && !leaving && own && !overridden && (
                     <>
                       {(canReveal || canWrite) && <Menu.Separator className="menu-sep" />}
@@ -1999,7 +1806,6 @@ function SecretRow({
       {(error ?? actError) !== null || copyError !== null ? (
         <tr className="row-error">
           <td colSpan={columns}>
-            {/* Reveal's refusal and Copy's are independent: neither hides the other. */}
             <ErrorLine error={error ?? actError} />
             <ErrorLine error={copyError} />
           </td>
@@ -2015,7 +1821,6 @@ function SecretRow({
   );
 }
 
-/** Delete your personal config, from its page: its values erased; dev itself untouched. */
 function DeletePersonal({ project, environment, of }: { project: string; environment: string; of: string }) {
   const coffre = useCoffre();
   const navigate = useNavigate();
@@ -2047,11 +1852,6 @@ function DeletePersonal({ project, environment, of }: { project: string; environ
   );
 }
 
-/**
- * `dev@me` while you have no personal dev: what one is, and Make, which
- * makes it empty; your first write would make it too. A read of
- * `market/dev@me` meanwhile is dev's, so scripts can name it either way.
- */
 function NoPersonalConfig({ project, of }: { project: string; of: string }) {
   const coffre = useCoffre();
   const { pending, error, run } = useAction();
@@ -2087,11 +1887,6 @@ function NoPersonalConfig({ project, of }: { project: string; of: string }) {
   );
 }
 
-/**
- * Where a fork's key stands to its parent's:
- * inherited from it, overriding it, perhaps since it changed, or removed.
- * The parent links to its own row of the key.
- */
 function Standing({ project, secretKey, parent }: { project: string; secretKey: string; parent: NonNullable<SecretKey['parent']> }) {
   const from = (
     <Link className="tag-link" to="/projects/$project/$environment" params={{ project, environment: parent.from }} search={{ filter: secretKey }}>
@@ -2102,7 +1897,6 @@ function Standing({ project, secretKey, parent }: { project: string; secretKey: 
     case 'inherited':
       return <span className="tag tag-outline">from {from}</span>;
     case 'removed':
-      // Removed here, a dismissal of the parent's key: which it still holds, or has dropped since, the removal then doing nothing.
       return <span className="tag tag-outline">removed here · {parent.held ? <>not inherited from {from}</> : <>{from} dropped it too</>}</span>;
     case 'overridden':
       return (
@@ -2120,11 +1914,6 @@ function Standing({ project, secretKey, parent }: { project: string; secretKey: 
   }
 }
 
-/**
- * A column header that orders the table: its first click ascending, the
- * next descending. Below the width where rows stack, the sortable headers
- * stay, a row of their own above the keys.
- */
 function SortHeader({
   className,
   by,
@@ -2153,14 +1942,6 @@ function SortHeader({
   );
 }
 
-/**
- * Who wrote the value a key reads and how long ago, on one line: the local
- * part of the email is enough to recognise a colleague, and the full address
- * and the exact time are a hover away. A reference's value is its source's,
- * as old as the version it reads, and who made the reference is a hover
- * away too. A value unchanged past the deployment's `rotateAfterDays` gets a
- * quiet tag, its age in days a hover away: it is due for rotation.
- */
 function Written({ entry, rotateAfterDays }: { entry: SecretKey; rotateAfterDays: number | null }) {
   const { reference } = entry;
   const made = reference?.createdBy == null || reference.createdAt === null
@@ -2200,11 +1981,6 @@ function Written({ entry, rotateAfterDays }: { entry: SecretKey; rotateAfterDays
   );
 }
 
-/**
- * Who sees the value being written, loosest first, and beside it what the
- * level pointed at, or else the one chosen, means. Native radios: the arrow
- * keys move the choice, and a screen reader hears one group of three.
- */
 function SensitivityField({
   name,
   value,
@@ -2212,10 +1988,8 @@ function SensitivityField({
   disabled,
   onChange,
 }: {
-  /** The key it is for, naming the group. */
   name: string;
   value: Sensitivity;
-  /** Each level as it is named here (`levelsIn`). */
   levels: Record<Sensitivity, { label: string; hint: string }>;
   disabled: boolean;
   onChange: (level: Sensitivity) => void;
@@ -2245,13 +2019,6 @@ function SensitivityField({
   );
 }
 
-/**
- * A secret being typed, sitting in the table where it will end up.
- *
- * This replaced a separate "Add a secret" form. The form made you look away
- * from the list to add to it, and only ever accepted one key at a time; a row
- * in place accepts as many as you want to queue.
- */
 function DraftRow({
   draft,
   existingVersion,
@@ -2268,12 +2035,9 @@ function DraftRow({
   disabled: boolean;
   onChange: (patch: Partial<SecretDraft>) => void;
   onRemove: () => void;
-  /** This new secret alone, saved now. */
   onSave: () => void;
-  /** The current version of a key in this environment, for a companion's note. */
   versionOf: (key: string) => number | null;
   saveReady: boolean;
-  /** In your personal config, `dev@me`, whose values are your own. */
   personal: boolean;
 }) {
   const [touched, setTouched] = useState(false);
@@ -2290,8 +2054,6 @@ function DraftRow({
         <div className="edit-stack">
           <input
             className="input input-mono"
-            // Only the row that just mounted takes focus, which is the one the
-            // Add secret button created.
             autoFocus
             aria-label="Name of the new secret"
             aria-invalid={keyProblem !== null}
@@ -2324,14 +2086,12 @@ function DraftRow({
                 plain={draft.sensitivity === 'plain'}
                 placeholder="Value"
                 disabled={disabled}
-                // A value typed over a generated one has no recipe, and a private key's no longer matches its public key.
                 onChange={(value) => onChange({ value, companion: undefined, recipe: undefined })}
                 onEscape={onRemove}
                 generate={{
                   name: draft.key,
                   renamable: true,
                   companion: draft.companion,
-                  // A generated value is never plain.
                   onUse: ({ value, name, companion, recipe }) =>
                     onChange({ key: name, value, companion, recipe, sensitivity: draft.sensitivity === 'plain' ? 'secret' : draft.sensitivity }),
                 }}
@@ -2341,7 +2101,6 @@ function DraftRow({
                 value={draft.sensitivity}
                 levels={levelsIn(personal)}
                 disabled={disabled}
-                // A value made plain is typed by hand: it drops the recipe of one generated.
                 onChange={(sensitivity) => onChange(sensitivity === 'plain' ? { sensitivity, companion: undefined, recipe: undefined } : { sensitivity })}
               />
               <CompanionNote companion={draft.companion} versionOf={versionOf} />
@@ -2406,7 +2165,6 @@ function ArchivedRow({
   environment: string;
   entry: SecretKey;
   canArchive: boolean;
-  /** Whether the caller lists the environment, as its history takes. */
   canList: boolean;
   status: ItemStatus;
   onRestore: () => void;
@@ -2490,10 +2248,6 @@ function ArchivedRow({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* History                                                                     */
-/* -------------------------------------------------------------------------- */
-
 function VersionHistory({
   project,
   environment,
@@ -2516,8 +2270,6 @@ function VersionHistory({
   const coffre = useCoffre();
   const { pending, error, run } = useAction();
 
-  // Refetch whenever the current version moves, so a rollback -- here or by
-  // anyone else -- is reflected in which row says "current".
   useEffect(() => {
     let cancelled = false;
     coffre.secrets
@@ -2660,32 +2412,18 @@ function VersionHistory({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Import                                                                      */
-/* -------------------------------------------------------------------------- */
-
 const PLAN_TAG: Record<ImportPlanEntry['action'], string> = {
   added: 'tag tag-green',
   changed: 'tag tag-blue',
   unchanged: 'tag',
 };
 
-/** Plan a .env import against what is stored, with a dry run of the write. */
 async function planEnv(coffre: CoffreClient, path: string, content: string) {
   const parsed = parseDotenv(content);
   if (parsed.entries.length === 0) return { plan: [], changes: {}, problems: parsed.problems };
   return { ...(await planImport(coffre, path, parsed.entries)), problems: parsed.problems };
 }
 
-/**
- * Bulk import from a .env file.
- *
- * Always previews first, with a dry run of the write: the server compares
- * the file against the current values and answers per key, so no value
- * reaches this page. Comparing is still reading -- it needs secret.read as
- * well as secret.write, and the values it opens are logged as reads. Writing
- * then sends exactly the changes the preview showed, in one patch.
- */
 function ImportEnv({ project, environment }: { project: string; environment: string }) {
   const [content, setContent] = useState('');
   const [plan, setPlan] = useState<{ entries: ImportPlanEntry[]; changes: Record<string, string> } | null>(
@@ -2701,7 +2439,6 @@ function ImportEnv({ project, environment }: { project: string; environment: str
     run(
       () => planEnv(coffre, path, content),
       {
-        // A dry run: nothing changes.
         affects: [],
         onSuccess: (result) => {
           setProblems(result.problems);
@@ -2857,4 +2594,3 @@ function ImportEnv({ project, environment }: { project: string; environment: str
     </>
   );
 }
-

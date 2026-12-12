@@ -22,24 +22,17 @@ const WORDS: Record<StepUpReason, { title: string; body: string; action: string 
   },
 };
 
-/**
- * The prompt a guarded change opens (`lib/step-up.ts`): one touch, then the
- * change goes again by itself. Mounted once, by `<CoffreProvider>`.
- */
 export function PasskeyStepUp() {
   const reason = useSyncExternalStore(stepUp.subscribe, stepUp.current, () => null);
   const queryClient = useQueryClient();
-  // The ceremony's own calls go straight to the API: a refusal of theirs is an error to show, not another prompt to wait on.
   const client = useMemo(() => createClient({ url: typeof window === 'undefined' ? 'http://coffre.invalid' : window.location.origin }), []);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // What the prompt said, kept while it closes.
   const shown = useRef<StepUpReason>('fresh_check_required');
   if (reason !== null) shown.current = reason;
   const words = WORDS[shown.current];
 
   const supported = useWebAuthnSupported();
-  // Each prompt starts clean.
   useEffect(() => setError(null), [reason]);
 
   async function touch() {
@@ -48,8 +41,7 @@ export function PasskeyStepUp() {
     try {
       if (shown.current === 'add_passkey') await addPasskey(client);
       else await confirmSession(client);
-      // A touch dates this session's confirmation and the passkey's last use, as an added one does its list.
-      await refresh(queryClient, affects.passkeys()).catch(() => {});
+      await Promise.allSettled([refresh(queryClient, affects.passkeys())]);
       stepUp.settle(true);
     } catch (failure) {
       setError(failureMessage(failure));

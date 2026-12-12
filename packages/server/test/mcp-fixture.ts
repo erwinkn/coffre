@@ -1,7 +1,4 @@
-// What the `/mcp` suites share, on the 0.16 contract: the app with MCP on, in
-// process, over the real vault; a person connecting Claude Code to it as
-// Claude Code does, through the consent page and the token endpoint; the
-// official client in either era; and raw 2026-07-28 requests.
+import { parseJson, type JsonObject } from '@coffre/client';
 import { createHash, randomBytes } from 'node:crypto';
 import { after } from 'node:test';
 
@@ -16,7 +13,6 @@ export const RESOURCE = `${PUBLIC_URL}/mcp`;
 export const CLAUDE_CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 const REDIRECT = 'http://localhost:51234/callback';
 
-/** A cluster whose workloads a service account may trust: its discovery document, which a binding's making asks. */
 export const KUBE = 'https://kubernetes.acme.example';
 
 const transport: WorkloadTransport = {
@@ -27,7 +23,6 @@ const transport: WorkloadTransport = {
   },
 };
 
-/** Whether a connection's calls pass its limit: a test closes it to see the 429, or breaks it to see a limiter fail. */
 export const calls: { open: boolean | 'broken' } = { open: true };
 const limiter = (which: 'other' | 'connection'): RateLimiter => ({
   limit: async () => {
@@ -39,7 +34,6 @@ const limiter = (which: 'other' | 'connection'): RateLimiter => ({
 export const app = await openApp({
   auth: signin({
     providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })],
-    // Workloads trusted, for the tools that bind them.
     workloads: { limits: processLimits() },
     mcp: { limits: { perSource: limiter('other'), perConnection: limiter('connection'), total: limiter('other') } },
   }),
@@ -48,10 +42,8 @@ export const app = await openApp({
 });
 after(() => app.close());
 
-/** A person's browser on one of coffre's own pages: `<who>-web` is their session's token. */
 export const fromPage = (session: string): Record<string, string> => ({ cookie: `${SESSION}=${session}`, 'sec-fetch-site': 'same-origin' });
 
-/** Consent on `session`'s page and the code exchanged, as Claude Code does it: the access token. */
 export async function connect(session: string, scope = 'read'): Promise<string> {
   const verifier = randomBytes(32).toString('base64url');
   const request = {
@@ -74,10 +66,8 @@ export async function connect(session: string, scope = 'read'): Promise<string> 
   return ((await tokens.json()) as { access_token: string }).access_token;
 }
 
-/** What the official client sent, by method and version header, request by request. */
 export const sent: string[] = [];
 
-/** The official client, connected in an era, every request answered by coffre in process. */
 export async function client(token: string, mode: 'modern' | 'legacy', options: { elicitsUrl?: boolean } = {}): Promise<Client> {
   const mcp = new Client(
     { name: 'coffre-tests', version: '1.0.0' },
@@ -89,7 +79,7 @@ export async function client(token: string, mode: 'modern' | 'legacy', options: 
       fetch: async (input, init) => {
         const request = new Request(input, init);
         const body = request.method === 'POST' ? await request.text() : undefined;
-        sent.push(`${request.method} ${body === undefined ? '-' : ((JSON.parse(body) as { method?: string }).method ?? '-')} ${request.headers.get('mcp-protocol-version') ?? '-'}`);
+        sent.push(`${request.method} ${body === undefined ? '-' : ((parseJson(body) as { method?: string }).method ?? '-')} ${request.headers.get('mcp-protocol-version') ?? '-'}`);
         return app.request(new URL(request.url).pathname, { method: request.method, headers: request.headers, ...(body === undefined ? {} : { body }) });
       },
     }),
@@ -97,10 +87,9 @@ export async function client(token: string, mode: 'modern' | 'legacy', options: 
   return mcp;
 }
 
-export type Result = { structuredContent?: Record<string, unknown>; content: { type: string; text?: string }[]; isError?: boolean };
+export type Result = { structuredContent?: JsonObject; content: { type: string; text?: string }[]; isError?: boolean };
 
-/** A raw 2026-07-28 request, with the headers the client would send, each overridable, or dropped as null. */
-export function raw(token: string, body: Record<string, unknown>, headers: Record<string, string | null> = {}): Promise<Response> {
+export function raw(token: string, body: JsonObject, headers: Record<string, string | null> = {}): Promise<Response> {
   const base: Record<string, string> = {
     authorization: `Bearer ${token}`,
     'content-type': 'application/json',
@@ -115,13 +104,11 @@ export function raw(token: string, body: Record<string, unknown>, headers: Recor
   return app.request('/mcp', { method: 'POST', headers: base, body: JSON.stringify({ jsonrpc: '2.0', id: 7, ...body }) });
 }
 
-/** The `_meta` a 2026-07-28 request carries; `capabilities` are the client's. */
-export function envelope(capabilities: Record<string, unknown> = {}) {
+export function envelope(capabilities: JsonObject = {}) {
   return { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': capabilities };
 }
 
-/** A raw 2026-07-28 tool call: `requestState` and `inputResponses` among its params if given, and the client's capabilities. */
-export async function callRaw(token: string, name: string, args: Record<string, unknown>, more: Record<string, unknown> = {}, capabilities: Record<string, unknown> = {}) {
+export async function callRaw(token: string, name: string, args: JsonObject, more: JsonObject = {}, capabilities: JsonObject = {}) {
   const response = await raw(token, { method: 'tools/call', params: { name, arguments: args, ...more, _meta: envelope(capabilities) } }, { 'mcp-name': name });
-  return { status: response.status, headers: response.headers, body: (await response.json()) as { result?: Result & Record<string, unknown>; error?: { code: number; message: string } } };
+  return { status: response.status, headers: response.headers, body: (await response.json()) as { result?: Result & JsonObject; error?: { code: number; message: string } } };
 }

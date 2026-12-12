@@ -1,17 +1,11 @@
-// An instance checked with a bearer token that reads one canary and
-// audits its project: its value nowhere but its reveal, the reveal audited,
-// nothing else in reach. The token is the operator's, from CI, or the one
-// `coffre verify instance` issues for the run when an owner is signed in.
 import { CoffreError, shownMember, type AuditEntryView, type AuthInfo, type CoffreClient } from '@coffre/client';
 import { getCalls, getUrls } from '@coffre/client/routes';
 
 import { CLOSED_PAGES, NOBODY, NOWHERE, OPEN_PAGES } from './anonymous.ts';
 import { bearer, expect, refused, Skip, type Checks } from './checks.ts';
 
-/** A secret the operator set up, and its value, for the token to read and to look for. */
 export type Canary = { project: string; environment: string; key: string; value: string };
 
-/** Parse `<project>/<environment>/<KEY>=<value>`, or the path alone with the value given apart. */
 export function parseCanary(text: string, value?: string): Canary {
   const at = text.indexOf('=');
   const path = at === -1 ? text : text.slice(0, at);
@@ -25,10 +19,6 @@ export function parseCanary(text: string, value?: string): Canary {
   return { project, environment, key, value: given };
 }
 
-/**
- * The checks with a bearer token that reads the canary, and audits its
- * project. `prefix` names them apart, run twice.
- */
 export async function tokenChecks(
   report: Checks,
   origin: string,
@@ -44,11 +34,8 @@ export async function tokenChecks(
   await report.check(`${prefix}token scope`, needs, ({ api, canary }) => tokenScope(api, canary));
 }
 
-// --- with a token ---------------------------------------------------------------
-
 type Token = { member: string };
 
-/** The token is a service's, and reads the canary's environment. */
 async function whoIsToken(origin: string, api: CoffreClient, canary: Canary, send: typeof fetch): Promise<{ detail: string; value: Token }> {
   const auth = (await (await send(`${origin}/api/auth`)).json()) as AuthInfo;
   if (auth.signin === null) throw new Skip("behind Cloudflare Access, coffre issues no bearer tokens: the token's checks need coffre's own sign-in");
@@ -63,13 +50,8 @@ async function whoIsToken(origin: string, api: CoffreClient, canary: Canary, sen
   return { detail: `${shownMember(member)}, reading ${place}`, value: { member } };
 }
 
-/** How long the reveal's entry is looked for: the signer publishes what the vault logged within its minute. */
 const ENTRY_WAIT = { seconds: 90, every: 2 };
 
-/**
- * Reveal the canary once, and find its `secret.read` in the audit log, by the reveal's operation. The log lists it
- * once the signer has published it, so the log is read again until the wait's end, each read held to it too.
- */
 export async function tokenReveal(
   origin: string,
   secret: string,
@@ -109,10 +91,6 @@ export async function tokenReveal(
   return `one secret.read of ${canary.key}, entry ${entry.seq}, under request ${entry.requestId}`;
 }
 
-/**
- * The canary's value, in any answer to a GET route as the token or as no
- * one, or in any page. The reveal is the only answer allowed to carry it.
- */
 async function tokenScan(origin: string, token: string, canary: Canary, send: typeof fetch): Promise<string> {
   const api = bearer(origin, token, send);
   const me = await api.me();
@@ -152,7 +130,6 @@ async function tokenScan(origin: string, token: string, canary: Canary, send: ty
   return `${answers} answers from ${Object.keys(calls).length} GET routes and ${new Set(pages).size} pages, as the token and as no one: no value`;
 }
 
-/** The token reaches the canary's project and nothing else: not another environment, project or member. */
 async function tokenScope(api: CoffreClient, canary: Canary): Promise<string> {
   const { projects } = await api.projects.list();
   const seen = projects.map((project) => project.slug);
@@ -162,7 +139,6 @@ async function tokenScope(api: CoffreClient, canary: Canary): Promise<string> {
   const reads = me.environments.filter((env) => env.permissions.includes('secret.read')).map((env) => `${env.project}/${env.environment}`);
   expect(reads.length === 1 && reads[0] === own, `the token reads ${reads.join(', ')}, not only ${own}`);
   const more = [...new Set(me.environments.flatMap((env) => env.permissions))].filter(
-    // Every role that reads uses too (secret.use): a Viewer's token holds both.
     (permission) => permission !== 'secret.read' && permission !== 'secret.use' && permission !== 'audit.read',
   );
   expect(more.length === 0, `the token holds more than reading: ${more.join(', ')}`);
@@ -175,7 +151,6 @@ async function tokenScope(api: CoffreClient, canary: Canary): Promise<string> {
     await refused(`the token revealed ${path}`, api.secrets.reveal(path));
     refusals += 2;
   }
-  // Its project's log is the token's to read, as `audit.read` there; another's is not.
   await refused(`the token read ${nowhere}'s audit`, api.audit.list({ path: nowhere, limit: 1 }));
   await refused('the token listed the members', api.members.list());
   await refused(`the token read ${shownMember(NOBODY)}`, api.members.get(NOBODY));

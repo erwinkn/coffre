@@ -1,7 +1,3 @@
-// An instance the CLI cannot reach: every command says why, from what
-// Node's fetch keeps in its cause, and what to try. fetch is stubbed in
-// the CLI's own process, failing as Node's does when a name does not resolve.
-// And what import says of lines it cannot parse, before it reaches anything.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -15,7 +11,6 @@ const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const ORIGIN = 'https://secrets.acme.example';
 const WHY = "getaddrinfo ENOTFOUND secrets.acme.example; the name does not resolve here: check the address, or flush this machine's DNS cache";
 
-/** The CLI, in a home of its own, signed in to ORIGIN as a person or not at all, its fetch failing as Node's does for a name that does not resolve. */
 async function cli(t: test.TestContext, args: string[], signedIn = true, failure = 'fetch failed', code = 'ENOTFOUND') {
   const home = mkdtempSync(join(tmpdir(), 'coffre-reach-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -85,7 +80,6 @@ test("import names a line it cannot parse by its number, its reason and its key,
   const dir = mkdtempSync(join(tmpdir(), 'coffre-import-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, '.env');
-  // The last, base64 that starts with a letter: what would be its key is the secret itself.
   writeFileSync(file, [`${secret}==`, secret, `TOKEN="${secret}`, `DATABASE_URL="postgres://u:${secret}@db" extra`, 'c2stNTFIYWJjMTIzeHl6MA=='].join('\n'));
   const { status, stdout, stderr } = await cli(t, ['import', 'market/prod', '--file', file]);
   assert.equal(status, 0, stderr);

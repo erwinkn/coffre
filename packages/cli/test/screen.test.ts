@@ -66,7 +66,6 @@ test('the guide shows commands to copy, and the keys it takes', () => {
   assert.match(text, /c copy {3}w back to the values {3}q done/);
 });
 
-/** A terminal in memory: keys in, what is drawn out. */
 function fakeTerminal() {
   const keys = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
   let drawn = '';
@@ -85,7 +84,7 @@ function fakeTerminal() {
 test('the keys: move, copy, the guide, and leaving only once the values are said to be saved', async () => {
   const { terminal, drawn } = fakeTerminal();
   const copies: string[] = [];
-  const clipboard = { copy: async (text: string) => (copies.push(text), 'system'), settle: async () => {} } as unknown as Clipboard;
+  const clipboard = { copy: async (text: string) => (copies.push(text), 'system'), settle: async () => {} } as Clipboard;
   const shown = showSecrets(terminal, screen, clipboard);
   const press = async (...keys: string[]) => {
     for (const key of keys) {

@@ -6,22 +6,17 @@ import { Chrome, findChrome } from '../src/chrome.ts';
 
 const chrome = findChrome();
 
-// Chrome fails a call it does not answer (chrome.ts); a test that still stalls, on a loaded host, fails here rather than hang the run.
 test("a page's heading, its cards' titles, its text and address, and what its scripts throw, as Chrome reports them", { skip: chrome === null && 'no Chrome or Chromium here', timeout: 180_000 }, async () => {
   const pages: Record<string, string> = {
-    // Read once, the notice is taken out of the address, as coffre's pages do.
     '/fine':
       '<!doctype html><title>t</title><h1> Projects </h1>' +
       '<section><h2 class="card-title"> Sign in with OIDC </h2></section><section><h2 class="card-title">Bearer tokens</h2></section>' +
       '<script>history.replaceState(null, "", location.pathname)</script>',
-    // What a signed-in page did under wrangler's keep_names: a helper only the bundle had.
     '/broken': '<!doctype html><h1>Projects</h1><script>const f = __name(() => {}, "f")</script>',
-    // A button that opens a confirmation, as a person would next, on a page's tab.
     '/remove':
       '<!doctype html><h1>Projects</h1><nav class="tabs"><a href="/remove" aria-current="page"> Access </a><a href="/activity">Activity</a></nav>' +
       '<button id="remove">Remove</button>' +
       '<script>remove.onclick = () => document.body.insertAdjacentHTML("beforeend", "<div role=alertdialog>Removing revokes 2 grants</div>")</script>',
-    // A failed load is an error too: the icon the browser asks for is here.
     '/favicon.ico': '',
   };
   const server = createServer((request, response) => {

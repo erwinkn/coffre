@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -25,7 +26,7 @@ type Vectors = {
   rejected?: { name: string; fields: VectorFields; error: string }[];
 };
 
-const vectors = JSON.parse(readFileSync(new URL('./vectors/audit-v2.json', import.meta.url), 'utf8')) as Vectors;
+const vectors = parseJson(readFileSync(new URL('./vectors/audit-v2.json', import.meta.url), 'utf8')) as Vectors;
 const fieldsOf = (fields: VectorFields): LogFields => ({
   ...fields,
   seq: BigInt(fields.seq),
@@ -93,7 +94,6 @@ function entry(seq: bigint, key: LogKey, change: Partial<LogFields> = {}): LogFi
   };
 }
 
-/** A log of entries by these keys, in turn. */
 function buildLog(keys: LogKey[]): StoredEntry[] {
   const log: StoredEntry[] = [];
   let prevHash = GENESIS_HASH;
@@ -106,11 +106,6 @@ function buildLog(keys: LogKey[]): StoredEntry[] {
   return log;
 }
 
-/**
- * Entry `i` changed by whoever holds `key`, and the rest of the log chained
- * again as they would: their own entries sealed afresh, the other author's
- * linked to the new hashes with the MACs they cannot remake.
- */
 function rewrite(log: StoredEntry[], i: number, key: LogKey, change: Partial<LogFields>): StoredEntry[] {
   const out = log.map((row) => ({ ...row }));
   out[i] = { ...out[i], ...change };
@@ -124,10 +119,8 @@ function rewrite(log: StoredEntry[], i: number, key: LogKey, change: Partial<Log
 
 const app = deriveLogKey('app', randomBytes(32));
 const vault = deriveLogKey('vault', randomBytes(32));
-/** Each author's check of a shared log: its own entries by MAC, the other's by their place. */
 const asApp = { keys: [app], chainOnly: ['vault' as const] };
 const asVault = { keys: [vault], chainOnly: ['app' as const] };
-/** What anyone who reads the table can check: the chain alone. */
 const publicly = { keys: [], chainOnly: ['app' as const, 'vault' as const] };
 
 test('an untouched log verifies, for each author with its key', () => {
@@ -138,9 +131,6 @@ test('an untouched log verifies, for each author with its key', () => {
 });
 
 test("an author whose keys the verifier lacks fails, unless it is named as checked elsewhere", () => {
-  // Anyone who can insert a row can link it to the chain: a forged vault
-  // entry with any MAC passes every public check. Only its author's key
-  // tells, so a verifier without it says so rather than pass it.
   const log = buildLog([app, app]);
   const forged = { ...entry(2n, vault), keyId: 'vault:0000000000000000' };
   const mac = Buffer.alloc(32, 0x41);
@@ -167,7 +157,6 @@ test('a MAC swapped for another breaks the public chain too', () => {
 
 test('an entry rewritten by the app is caught at the next vault entry, which the app cannot seal again', () => {
   const log = rewrite(buildLog([app, vault, app]), 0, app, { decision: 'deny' });
-  // The app's own check passes: it can make its MACs, and the chain re-links.
   assert.equal(verifyEntries(log, asApp).ok, true);
   const result = verifyEntries(log, asVault);
   assert.deepEqual(result.ok ? null : [result.failedAtSeq, result.reason], [1n, 'not written by the vault: its MAC does not match']);

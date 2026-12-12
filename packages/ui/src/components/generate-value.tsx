@@ -21,11 +21,6 @@ import { Eye, EyeOff, Shuffle } from './icons';
 import { MaskedInput } from './masked';
 import { ErrorLine, Modal } from './ui';
 
-/**
- * What Use hands the row: its value, its name as the dialog left it (only a
- * new row's can change), the recipe it was made by, which the row saves
- * with it for Regenerate, and for a key pair the public key it saves too.
- */
 export type GeneratedUse = { value: string; name: string; recipe: string; companion?: Companion };
 
 type Kind = Recipe['kind'];
@@ -36,13 +31,6 @@ const KINDS: { id: Kind; name: string }[] = [
   { id: 'pair', name: 'Key pair' },
 ];
 
-/**
- * Make a value for a secret's field, in the browser: Use fills the field, as
- * typing would, and the row saves it with the rest.
- *
- * The dialog's content unmounts as it closes, so each opening draws a new
- * value and nothing generated stays in memory behind a cancel.
- */
 export function GenerateValue({
   open,
   onOpenChange,
@@ -53,11 +41,8 @@ export function GenerateValue({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The row's name, which a key pair's private key keeps. */
   name: string;
-  /** A new row's name can be set here; a saved secret's is renamed in its row. */
   renamable: boolean;
-  /** The public key of a pair generated here before, which a new pair replaces. */
   companion: Companion | undefined;
   onUse: (use: GeneratedUse) => void;
 }) {
@@ -91,21 +76,16 @@ function GenerateForm({
   onUse: (use: GeneratedUse) => void;
 }) {
   const id = useId();
-  // Each kind keeps its own choices, so trying another and coming back finds them as left.
-  // A row that already holds a generated pair opens on Key pair, to make another.
   const [kind, setKind] = useState<Kind>(pendingPublicName === undefined ? DEFAULT_RECIPE.kind : 'pair');
   const [encoding, setEncoding] = useState<Encoding>('base62');
   const [bytes, setBytes] = useState(32);
-  // What the number field shows while a length is being typed, "" or "3" on the way to "300".
   const [bytesText, setBytesText] = useState('32');
   const [size, setSize] = useState<AesSize>(256);
   const [pair, setPair] = useState(0);
   const [round, setRound] = useState(0);
-  // With the recipe it was made by, which Use saves: never the one picked a moment later.
   const [generated, setGenerated] = useState<(Generated & { recipe: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [privateName, setPrivateName] = useState(name);
-  // Follows the private key's name until it is typed in, or the row it replaces names it.
   const [publicName, setPublicName] = useState<string | null>(pendingPublicName ?? null);
 
   const recipe: Recipe =
@@ -128,7 +108,6 @@ function GenerateForm({
     return () => {
       current = false;
     };
-    // The recipe is a new object each render; its content is what counts.
   }, [recipeKey, round]);
 
   const publicKey = publicName ?? publicKeyName(privateName);
@@ -304,7 +283,6 @@ function GenerateForm({
   );
 }
 
-/** A generated value, masked until shown, and for a key pair the name it is saved under. */
 function NamedValue({
   label,
   format,
@@ -315,12 +293,9 @@ function NamedValue({
 }: {
   label: string;
   format?: string;
-  /** Only a key pair's two values carry a name. */
   name?: string;
-  /** Without it, the name is shown but fixed: the row's own. */
   onName?: (name: string) => void;
   value: string | null;
-  /** The line under both names that says what is wrong with them. */
   describedBy?: string;
 }) {
   const id = useId();

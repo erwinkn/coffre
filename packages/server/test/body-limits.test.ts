@@ -1,10 +1,3 @@
-// Every request body is read with a byte cap and abandoned past it, so an
-// oversize or endless body never buffers and never reaches JSON.parse: the
-// device login's two endpoints, which anyone may call (W155's red team sent
-// one 20 MB), and the whole API, which reads the body before the vault is
-// asked who is calling. A
-// parsed body is then walked once, under a cap on its values, refusing
-// `__proto__` at any depth.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -16,7 +9,6 @@ after(() => app.close());
 
 const post = (body: BodyInit, more: RequestInit = {}) => new Request('https://x/', { method: 'POST', body, ...more } as RequestInit);
 
-/** A body that never ends, 1 KiB a pull, or `chunk` bytes: how many times it was pulled, and whether it was cancelled. */
 function endless(chunk = 1024) {
   const seen = { pulled: 0, cancelled: false };
   const body = new ReadableStream<Uint8Array>({
@@ -32,14 +24,12 @@ function endless(chunk = 1024) {
 test('readJson abandons an oversize body instead of buffering and parsing it, and refuses __proto__ at any depth', async () => {
   await assert.rejects(readJson(post(JSON.stringify({ v: 'a'.repeat(200 * 1024) })), 4 * 1024), { code: 'bad_request', message: 'the body is larger than 4096 bytes' });
   await assert.rejects(readLimitedText(post('a'.repeat(200 * 1024)), 1024), { code: 'bad_request', message: 'the body is larger than 1024 bytes' });
-  // At the cap exactly, it is read.
   assert.equal(await readLimitedText(post('a'.repeat(1024)), 1024), 'a'.repeat(1024));
   assert.deepEqual(await readJson(post('{"a":1}'), 4 * 1024), { a: 1 });
   for (const body of ['{"__proto__":1}', '{"a":{"b":{"__proto__":1}}}', '[{"a":[{"__proto__":{}}]}]']) {
     await assert.rejects(readJson(post(body), 4 * 1024), { code: 'bad_request', message: '__proto__ cannot be used as a key' }, body);
   }
   await assert.rejects(readLimitedJson(post('{"__proto__":1}'), 1024), { message: '__proto__ cannot be used as a key' });
-  // A name that only looks like it is any other key.
   assert.deepEqual(await readJson(post('{"__proto__x":1,"constructor":2}'), 4 * 1024), { __proto__x: 1, constructor: 2 });
 });
 
@@ -48,7 +38,6 @@ test('readJson refuses a body of more than 20,000 values, nested array or record
   await assert.rejects(readJson(post(bigArray), 4 * 1024 * 1024), { message: 'the body holds more than 20000 values' });
   const bigRecord = `{${Array.from({ length: 30000 }, (_, i) => `"K${i}":0`).join(',')}}`;
   await assert.rejects(readJson(post(bigRecord), 4 * 1024 * 1024), { message: 'the body holds more than 20000 values' });
-  // Counted over the whole tree: 100 arrays of 200 are 20,101 values with the arrays and the root.
   const nested = JSON.stringify(Array.from({ length: 100 }, () => Array.from({ length: 200 }, () => 0)));
   await assert.rejects(readJson(post(nested), 4 * 1024 * 1024), { message: 'the body holds more than 20000 values' });
   const under = JSON.stringify(Array.from({ length: 19999 }, () => 0));
@@ -76,12 +65,10 @@ test("both device-login endpoints, which anyone may call, refuse a body over 4 K
     const body = JSON.stringify({ client_label: 'x', device_code: 'a'.repeat(32 * 1024) });
     const response = await app.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
     assert.deepEqual([response.status, await response.json(), app.calls], [400, { error: 'bad_request', message: 'the body is larger than 4096 bytes' }, []], path);
-    // An endless one, too: cancelled, not read to the end.
     const { body: stream, seen } = endless(64 * 1024);
     const streamed = await app.request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: stream, duplex: 'half' } as RequestInit);
     assert.deepEqual([streamed.status, seen.cancelled, app.calls], [400, true, []], path);
   }
-  // Under the cap, the poll is read and asked of the vault.
   app.calls.length = 0;
   await app.request('/api/auth/device/token', { method: 'POST', body: JSON.stringify({ device_code: 'a'.repeat(43) }) });
   assert.deepEqual(app.calls, ['change']);

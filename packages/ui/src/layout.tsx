@@ -1,6 +1,3 @@
-// What coffre's pages render in: the provider the deployment's document puts
-// them in; the shell, coffre's nav, for signed-in pages; and the solo frame
-// of the sign-in pages. The routes that render the two are in routes.ts.
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Outlet, useRouter } from '@tanstack/react-router';
 import { Toaster } from 'sonner';
@@ -35,16 +32,6 @@ function Toasts() {
   );
 }
 
-/**
- * What coffre's pages need around them, for the deployment's document to put
- * in its body: `<body><CoffreProvider>{children}</CoffreProvider><Scripts /></body>`.
- * coffre's element, drawn in the visitor's theme, its sidebar folded or not,
- * as their cookies say, from the first byte: the server and the browser
- * both render it from them, so nothing waits for a script. Tooltips, toasts
- * and the live region, which the deployment's own pages may use too, and
- * the passkey prompt a guarded change opens (`lib/step-up.ts`). The
- * query client comes with the router (`createRouter`).
- */
 export function CoffreProvider({ children }: { children: ReactNode }) {
   const initial = (useRouter().options.context as RouterContext).preferences;
   const [theme, setThemeState] = useState(initial.theme);
@@ -85,7 +72,6 @@ export function CoffreProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** coffre's shell: the nav, around the signed-in pages. */
 export function ShellLayout() {
   const { principal, instanceRole, projects, capabilities } = useShell();
   return (
@@ -100,7 +86,6 @@ export function ShellLayout() {
   );
 }
 
-/** The sign-in pages' frame: coffre's mark and the theme, nothing else. */
 export function SoloLayout() {
   return (
     <div className="solo">

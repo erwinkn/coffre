@@ -9,14 +9,7 @@ import { createCopier, type Copier } from '../lib/copy-attempts';
 import { usePreferences } from '../lib/preferences';
 import { stepUp } from '../lib/step-up';
 
-/* -------------------------------------------------------------------------- */
-/* Tooltip                                                                     */
-/* -------------------------------------------------------------------------- */
-
 export function TooltipProvider({ children }: { children: ReactNode }) {
-  // 400ms before the first tip; afterwards adjacent tips open instantly, which
-  // makes a row of controls feel immediate without the delay losing its
-  // purpose (preventing accidental activation on a passing cursor).
   return (
     <Tooltip.Provider delay={400} timeout={300}>
       {children}
@@ -51,14 +44,6 @@ export function Tip({
   );
 }
 
-/**
- * The same bubble as Tip, for a note a touch screen must reach too.
- *
- * A tooltip opens on hover and focus only, so on a phone it never opens. This
- * one also opens on a tap, which means its trigger has to be a real button.
- * With a mouse, hover alone drives it: a click would otherwise close the note
- * the hover just opened.
- */
 export function Toggletip({
   label,
   side,
@@ -67,7 +52,6 @@ export function Toggletip({
 }: {
   label: ReactNode;
   side?: 'top' | 'right' | 'bottom' | 'left';
-  /** `end` for a trigger at the right edge, so the tip opens leftwards. */
   align?: 'start' | 'center' | 'end';
   children: ReactElement;
 }) {
@@ -103,7 +87,6 @@ export function Toggletip({
           sideOffset={6}
           collisionPadding={16}
         >
-          {/* Focus stays on the trigger, so there is nothing to return it to. */}
           <Popover.Popup className="tooltip" initialFocus={false} finalFocus={false}>
             {label}
           </Popover.Popup>
@@ -113,16 +96,6 @@ export function Toggletip({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Menu                                                                        */
-/* -------------------------------------------------------------------------- */
-
-/**
- * A menu's floating panel, placed against its `Menu.Trigger`.
- *
- * The callers keep the rest of Base UI's menu parts: the trigger, the items
- * and their separators read better at the call site than behind props.
- */
 export function MenuPopup({
   side,
   align,
@@ -145,10 +118,6 @@ export function MenuPopup({
     </Menu.Portal>
   );
 }
-
-/* -------------------------------------------------------------------------- */
-/* Feedback primitives                                                         */
-/* -------------------------------------------------------------------------- */
 
 export function Spinner({ size = 14 }: { size?: number }) {
   return <Loader size={size} className="spinner" />;
@@ -191,12 +160,6 @@ export function Notice({
   );
 }
 
-/**
- * Nothing here yet, said in a sentence.
- *
- * It sits where the table would have been, left-aligned like the rows it
- * stands in for, rather than as a centred illustration.
- */
 export function EmptyState({
   title,
   children,
@@ -215,50 +178,18 @@ export function EmptyState({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Text                                                                        */
-/* -------------------------------------------------------------------------- */
-
-/**
- * An identifier that wraps after its underscores rather than mid-word.
- *
- * To the line breaker `DOCUSIGN_INTEGRATION_KEY` is one word, so a narrow
- * column cuts it wherever room runs out (`…_KE` / `Y`). A <wbr> after each
- * underscore offers the natural places instead. Copied text is unchanged, and
- * `overflow-wrap: anywhere` still catches a segment too long for any line.
- */
 export function breakAfterUnderscores(text: string): ReactNode {
   return text
     .split('_')
     .flatMap((part, index) => (index === 0 ? [part] : ['_', <wbr key={index} />, part]));
 }
 
-/* -------------------------------------------------------------------------- */
-/* Copy                                                                        */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Copy to clipboard with a settled confirmation.
- *
- * The glyph turns into a check, and screen readers hear "Copied", for 1.4s --
- * long enough to be noticed after the eye has moved on, short enough not to
- * look stuck. A copy that fails says so the same way, in red, rather than
- * leaving the click looking ignored.
- *
- * `value` is the text. A caller that must read it first (Copy on a hidden
- * secret) passes the `copier` it owns instead, and `onCopy`, called inside the
- * click so the clipboard write keeps its user gesture, which starts a copy on
- * that copier. Copies do not lock the button: a click while one is out starts
- * the next, and the latest one's ending is the one that shows. The copier's
- * owner outlives the button, so a remount keeps the feedback of a copy in flight.
- */
 export function CopyButton({
   label = 'Copy',
   variant = 'icon',
   ...source
 }: {
   label?: string;
-  /** `act` sits among a table row's actions; `icon` anywhere else. */
   variant?: 'icon' | 'act';
 } & ({ value: string; copier?: undefined; onCopy?: undefined } | { value?: undefined; copier: Copier; onCopy: () => void })) {
   const [own] = useState(() => createCopier());
@@ -297,25 +228,12 @@ export function CopyButton({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Confirmation                                                                */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Confirmation for actions with reach.
- *
- * Reserved for changes that affect other people or other screens (archiving a
- * project, revoking a grant). Restoring one secret is reversible and gets an
- * undo toast instead -- a dialog on every action trains people to dismiss them.
- */
 type ConfirmProps = {
   title: ReactNode;
   body: ReactNode;
-  /** What the body's sentence cannot hold, such as a list: after it, outside its paragraph. */
   detail?: ReactNode;
   confirmLabel: string;
   destructive?: boolean;
-  /** While something must happen first, which `detail` says. */
   confirmDisabled?: boolean;
   onConfirm: () => void;
 };
@@ -357,16 +275,7 @@ export function ConfirmButton({
   );
 }
 
-/**
- * Whether a dialog's close is for the passkey prompt above it, and so not
- * its own: the prompt (`<PasskeyStepUp>`) opens over a dialog whose change
- * it guards, as a dialog of its own, and Base UI hands an Escape or a click
- * in the prompt to every dialog open. That one stays, its form as it was.
- */
 function underPrompt(next: boolean, details: { cancel: () => void }): boolean {
-  // Two orders, one guard each. A click, or an Escape the prompt's own React handler does not take first (focus outside it),
-  // reaches this dialog while the prompt is still open: cancelled here. An Escape React hands the prompt first closes it
-  // before this dialog hears it: `Modal` stops that one at the prompt.
   if (next || stepUp.current() === null) return false;
   details.cancel();
   return true;
@@ -376,25 +285,10 @@ const hydrated = () => true;
 const serverRender = () => false;
 const unchanging = () => () => {};
 
-/**
- * Whether a dialog's root is drawn: always once the page is the browser's,
- * which closes it with its animation; on the server and while hydrating,
- * only when it is open. Closed, a dialog draws nothing, so the page's HTML
- * is the same either way, and the server skips a root per dialog: four in
- * each row of an environment's table. Its trigger is elsewhere, so mounting
- * it after hydration remounts nothing else.
- */
 function useHydrated(open: boolean): boolean {
   return useSyncExternalStore(unchanging, hydrated, serverRender) || open;
 }
 
-/**
- * The same confirmation, opened from something that is not a trigger.
- *
- * A menu item cannot be one: it unmounts as the menu closes, taking the dialog
- * with it. So the caller keeps the open state and the dialog lives outside the
- * menu entirely.
- */
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -408,12 +302,6 @@ export function ConfirmDialog({
   );
 }
 
-/**
- * A plain modal, for a task you chose to begin.
- *
- * Distinct from ConfirmButton: that one interrupts to ask about something you
- * already started, this one holds a form.
- */
 export function Modal({
   open,
   onOpenChange,
@@ -428,7 +316,6 @@ export function Modal({
   title: ReactNode;
   description?: ReactNode;
   wide?: boolean;
-  /** The passkey prompt: above every other dialog, which stays open under it. */
   prompt?: boolean;
   children: ReactNode;
 }) {
@@ -439,7 +326,6 @@ export function Modal({
       open={open}
       onOpenChange={(next, details) => {
         if (!prompt) return underPrompt(next, details) || onOpenChange(next);
-        // The prompt's own Escape, which React hands it first, goes no further: the dialog under it, listening on the document after React, keeps it open.
         if (!next) details.event?.stopImmediatePropagation();
         onOpenChange(next);
       }}
@@ -463,10 +349,6 @@ export function Modal({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Time                                                                        */
-/* -------------------------------------------------------------------------- */
-
 const RELATIVE_STEPS: [limit: number, divisor: number, unit: Intl.RelativeTimeFormatUnit][] = [
   [60, 1, 'second'],
   [3600, 60, 'minute'],
@@ -476,7 +358,6 @@ const RELATIVE_STEPS: [limit: number, divisor: number, unit: Intl.RelativeTimeFo
   [Infinity, 31536000, 'year'],
 ];
 
-/** One formatter per style, made once: making one costs more than a row of a page renders around it. */
 const RELATIVE = {
   long: new Intl.RelativeTimeFormat('en', { numeric: 'auto', style: 'long' }),
   narrow: new Intl.RelativeTimeFormat('en', { numeric: 'auto', style: 'narrow' }),
@@ -489,26 +370,14 @@ function relative(iso: string, now: number, style: 'long' | 'narrow' = 'long'): 
   return RELATIVE[style].format(Math.round(delta / divisor), unit);
 }
 
-/** "200 of 1,240" in a list's title, when it stops short of all of them; nothing otherwise. */
 export function ofAll(listed: number, total: number | null): string {
   return total === null || total <= listed ? '' : ` (${listed.toLocaleString('en-US')} of ${total.toLocaleString('en-US')})`;
 }
 
-/** A UTC time as the log writes it: `2026-10-17 08:45:13`, to the millisecond when `precise`. */
 export function absolute(iso: string, precise: boolean): string {
   return iso.replace('T', ' ').replace('Z', '').slice(0, precise ? 23 : 19);
 }
 
-/**
- * A timestamp. Absolute UTC by default, "3 hours ago" on hover.
- *
- * Absolute is the default on purpose: in the audit log this is evidence, and
- * someone reading it is often transcribing it into a finding. `relative` flips
- * the two, in the short form ("5h ago"), for glanceable metadata like "last
- * written". The relative form can
- * differ between server and client by a rounding step, so that one text node
- * opts out of the hydration check rather than render a placeholder first.
- */
 export function Timestamp({
   iso,
   precise = false,

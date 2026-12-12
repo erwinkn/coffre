@@ -18,27 +18,15 @@ import { PrincipalLink } from './principal';
 import { RoleField } from './role-field';
 import { Clock, Folder, GitHub, Key, Link, Lock, MoreHorizontal, Pencil, Plus, ShieldCheck, User, X } from './icons';
 
-/**
- * The instance directory, shared by the Users and Service accounts pages.
- *
- * Both are rows in the same table on the server (principals, typed user or
- * service); the pages split them because people and machines are looked after
- * differently, not because the model does.
- */
-
 type PrincipalType = DirectoryPrincipal['principalType'];
 
-/** How the directory, and its changes, name someone to the API: `user:…`, `token:…` (shown `service:…`). */
 export const memberOf = (principal: Pick<DirectoryPrincipal, 'principalType' | 'principalId'>) =>
   memberRef(principal.principalType, principal.principalId);
 
-/** A new person's role: a Member, everywhere. */
 const MEMBER: RoleVars = { role: 'member', scope: EVERYWHERE };
 
-/** The role a principal holds, as the role field edits it. */
 const roleOf = (principal: DirectoryPrincipal): RoleVars => ({ role: principal.instanceRole, scope: principal.scope ?? EVERYWHERE });
 
-/** What each kind of principal is called in the interface. */
 export const KIND: Record<PrincipalType, string> = {
   user: 'user',
   service: 'service account',
@@ -51,7 +39,6 @@ export function DirectoryTable({
 }: {
   principalType: PrincipalType;
   principals: DirectoryPrincipal[];
-  /** Whether some were removed, listed beneath, so an empty table is not "yet". */
   hasRemoved?: boolean;
 }) {
   const users = principalType === 'user';
@@ -195,18 +182,11 @@ const PLATFORM: Record<string, string> = {
   custom: 'OIDC',
 };
 
-/**
- * What someone scanning service accounts wants of each: how it signs in, where
- * it reaches, and whether it is still in use. Access comes with the list; the
- * bindings and tokens are read per row, as its own page reads them.
- */
 function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; adding: boolean }) {
   const client = useCoffre();
   const shell = useShell();
   const member = memberOf(principal);
-  // As `loadServiceDirectory` read them, so these come from its cache; an account just added is yours.
   const ways = waysFor(shell, principal.managed !== false);
-  // Not suspended: an account added here is shown at once, its facts once it is made, and not asked for before.
   const { data: bindings } = useQuery({ ...queries.bindings(client, member, ways.workloads), enabled: !adding });
   const { data: credentials } = useQuery({ ...queries.credentials(client, member, ways.tokens), enabled: !adding });
 
@@ -274,10 +254,6 @@ function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; ad
   );
 }
 
-/**
- * A user's instance role. Service accounts have none worth showing: every one is a
- * plain member.
- */
 export function InstanceRole({ principal }: { principal: DirectoryPrincipal }) {
   const { capabilities } = useShell();
   const { instanceRoles } = useRoles();
@@ -317,19 +293,11 @@ export function InstanceRole({ principal }: { principal: DirectoryPrincipal }) {
   );
 }
 
-/**
- * Change role and Remove, behind one menu, for those who run the instance;
- * Remove, for a service account you manage. Nobody changes their own role
- * but an Owner of the whole instance, who alone changes or removes an
- * Owner: to anyone else, an Owner's row says so instead. Nobody changes or
- * removes an Owner the deployment names: their row says where they are named.
- */
 export function PrincipalActions({
   principal,
   trigger = 'act act-quiet act-menu',
 }: {
   principal: DirectoryPrincipal;
-  /** The menu button's classes: a row action in tables, a button in a page head. */
   trigger?: string;
 }) {
   const [editing, setEditing] = useState(false);
@@ -415,7 +383,6 @@ export function PrincipalActions({
             className="form"
             onSubmit={(event) => {
               event.preventDefault();
-              // Shown in the list at once; the row says if the server refuses.
               saveRole({ principalId: principal.principalId, ...role });
               setEditing(false);
             }}
@@ -451,11 +418,6 @@ export function PrincipalActions({
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
 
-/**
- * What removing someone would do, read when its dialog opens, as `coffre
- * offboard` previews it before `--apply`: every way in it revokes, and what
- * they leave behind to rotate.
- */
 function RemovalPreview({ principal, open }: { principal: DirectoryPrincipal; open: boolean }) {
   const { capabilities, features } = useShell();
   const person = principal.principalType === 'user';
@@ -477,9 +439,7 @@ function RemovalPreview({ principal, open }: { principal: DirectoryPrincipal; op
       : 'Its bearer tokens and trust bindings stop working, and its project access is revoked at once.';
   }
   const { live } = report;
-  // The list stops at 200; the total counts them all.
   const issued = report.totals.issuedTokens ?? report.issuedTokens?.length ?? 0;
-  // Named, as an app's name is what its person knows it by: "2 connected apps (Claude, Cursor)", where the report lists them.
   const apps = `${plural(live.apps, 'connected app')}${report.apps !== null && report.apps.length > 0 ? ` (${report.apps.map((app) => app.name).join(', ')})` : ''}`;
   const revokes = person
     ? [
@@ -537,7 +497,6 @@ export function AddPrincipal({ principalType }: { principalType: PrincipalType }
           className="form"
           onSubmit={(event) => {
             event.preventDefault();
-            // Shown in the list at once; the list says if the server refuses.
             add({ principalType, principalId: principalId.trim(), ...role });
             close();
           }}

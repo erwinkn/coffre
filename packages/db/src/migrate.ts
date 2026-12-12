@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -5,17 +6,8 @@ import { checkDatabaseUrl } from './connect.ts';
 import { createDatabase } from './database.ts';
 import { postgresSession, quoteIdentifier, type PostgresClient } from './postgres.ts';
 
-/**
- * Bring a database up to date with the migration tree, migrations/postgres.
- *
- * Applied history must be a prefix of the local journal, byte for byte,
- * before and after. Only one migrator runs at a time: it takes an
- * advisory lock. The restricted runtime roles are made in baseline/postgres.sql.
- */
-
 const MIGRATION_LOCK_KEY = '7165058122361679213';
 
-/** Reassert database privileges that pg_dump and CREATE DATABASE TEMPLATE do not carry. */
 export async function restrictDatabase(client: Pick<PostgresClient, 'unsafe'>): Promise<void> {
   await client.unsafe(`DO $$ BEGIN
     EXECUTE format(
@@ -25,7 +17,6 @@ export async function restrictDatabase(client: Pick<PostgresClient, 'unsafe'>): 
   END $$`);
 }
 
-/** Why `login` cannot be the backup login, before anything runs, or null when it may. */
 export function backupLoginProblem(login: string): string | null {
   if (login === '') return 'the backup login is empty: name the role to grant coffre_backup';
   if (['coffre_backup', 'coffre_app', 'coffre_vault', 'coffre_runtime', 'coffre_vault_runtime'].includes(login)) {
@@ -34,11 +25,6 @@ export function backupLoginProblem(login: string): string | null {
   return null;
 }
 
-/**
- * The migrations are applied, by this run or an earlier one, and their
- * ledger checked, but reasserting the privileges after them failed: unlike
- * a migration's failure, this one may have changed the database.
- */
 export class AfterMigrations extends Error {
   constructor(error: unknown) {
     super(`the database is at the migrated schema, but reasserting its privileges failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
@@ -59,39 +45,23 @@ interface ExpectedMigration {
   sql: string;
 }
 
-/** A row of the ledger, `drizzle.__drizzle_migrations`: when the migration was made, and its hash. */
 export interface AppliedMigration {
   created_at: string;
   hash: string;
 }
 
-/** A connection that applies the tree. */
 interface Migrator {
-  /** The applied history, oldest first, or null before the first migration. */
   applied(): Promise<AppliedMigration[] | null>;
   lock(): Promise<void>;
   unlock(): Promise<void>;
   migrate(migrationsFolder: string): Promise<void>;
-  /** Reassert privileges a one-database backup does not carry, and grant `backupLogin` the backup group (0019_backup_role.sql). */
   restrict(backupLogin: string | undefined): Promise<void>;
-  /** Why this login cannot change the objects migrations change, `managed` among them, or null when it can. */
   notOwner(managed: Managed): Promise<NotOwner | null>;
   close(): Promise<void>;
 }
 
-/** An owner of coffre's objects whose privileges the login lacks: not a member of it, or one that does not inherit them. */
 export type ForeignOwner = { name: string; member: boolean };
 
-/**
- * The login cannot change coffre's objects, the ledger's schema, the tables
- * and the functions: their owners are roles whose privileges it does not
- * have, as neither one of them nor a member of one that inherits them.
- * Postgres would refuse the first migration that touches one, "permission
- * denied for schema drizzle"; this says whose login migrates, or what makes
- * this one able to: on Postgres 16 and later, a membership that inherits,
- * which each one's GRANT says; before, a membership, and a login that
- * inherits (`ALTER ROLE … INHERIT`).
- */
 export class NotOwner extends Error {
   readonly login: string;
   readonly owners: ForeignOwner[];
@@ -116,19 +86,12 @@ export class NotOwner extends Error {
   }
 }
 
-/** A role's name as SQL takes it: always quoted, as a keyword such as `user` must be. */
 function identifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-/** What coffre's migrations make and so change later: relations and functions, by name, in public. */
 type Managed = { relations: string[]; functions: string[] };
 
-/**
- * The names a migration's SQL makes: CREATE TABLE, VIEW, MATERIALIZED VIEW
- * and SEQUENCE, and CREATE FUNCTION, in public. Unquoted, a name is folded
- * to lower case, as Postgres folds it.
- */
 export function managedObjects(sqlTexts: readonly string[]): Managed {
   const name = String.raw`(?:"?public"?\.)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))`;
   const relation = new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:UNLOGGED\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|SEQUENCE)\s+(?:IF\s+NOT\s+EXISTS\s+)?${name}`, 'gi');
@@ -139,12 +102,6 @@ export function managedObjects(sqlTexts: readonly string[]): Managed {
   return { relations: names(relation), functions: names(fn) };
 }
 
-/**
- * The owners of what migrations change, whose privileges the login lacks:
- * the drizzle schema and everything in it, and in public the relations and
- * functions coffre's migrations make ($1, $2), and nothing else of public,
- * which may hold a database's other tables. A superuser has every role's.
- */
 const FOREIGN_OWNERS = `
   WITH owned AS (
     SELECT nspowner AS owner FROM pg_namespace WHERE nspname = 'drizzle'
@@ -163,17 +120,13 @@ const FOREIGN_OWNERS = `
   WHERE NOT pg_has_role(owned.owner, 'USAGE')
   ORDER BY r.rolname`;
 
-/**
- * Beside this module: src/migrations in the workspace, and dist/migrations
- * in the built package, where the build copies them.
- */
 export function migrationsFolder(): string {
   return fileURLToPath(new URL('./migrations/postgres', import.meta.url));
 }
 
 async function expectedMigrations(): Promise<ExpectedMigration[]> {
   const folder = migrationsFolder();
-  const journal = JSON.parse(await readFile(`${folder}/meta/_journal.json`, 'utf8')) as { entries?: JournalEntry[] };
+  const journal = parseJson(await readFile(`${folder}/meta/_journal.json`, 'utf8')) as { entries?: JournalEntry[] };
   if (!Array.isArray(journal.entries)) {
     throw new Error('invalid Drizzle migration journal');
   }
@@ -206,11 +159,6 @@ async function expectedMigrations(): Promise<ExpectedMigration[]> {
   return expected;
 }
 
-/**
- * A database a newer coffre migrated: it has applied every migration this
- * version knows, and more. The ledger keeps no names, so each one it does not
- * know is named by when it was made and its hash.
- */
 export class DatabaseAhead extends Error {
   readonly known: string[];
   readonly unknown: { createdAt: string; hash: string }[];
@@ -227,19 +175,11 @@ export class DatabaseAhead extends Error {
   }
 }
 
-/**
- * How many of this version's migrations a ledger applied, its rows as
- * `drizzle.__drizzle_migrations` holds them, oldest first: each must be
- * the one this version ships at its place, made when it was and of its
- * text. Throws on one that is not, or on more than it ships
- * (`DatabaseAhead`). `coffre verify backup` holds a restored ledger to it.
- */
 export async function appliedOf(ledger: readonly AppliedMigration[]): Promise<number> {
   verifyHistory(await expectedMigrations(), [...ledger], false);
   return ledger.length;
 }
 
-/** The release whose baseline every database since was made from. */
 const CLEAN_BREAK = '0.4.0';
 
 function verifyHistory(
@@ -251,7 +191,6 @@ function verifyHistory(
   rows.slice(0, expected.length).forEach((row, index) => {
     const local = expected[index]!;
     if (row.created_at !== local.createdAt || row.hash !== local.hash) {
-      // 0.4.0 began again from one baseline: a database from before it is not upgraded, but made afresh.
       if (index === 0) throw new Error(`the database was made by a coffre before ${CLEAN_BREAK}, which is a clean break: deploy afresh, on a new database (docs/deploy.md)`);
       throw new Error(
         `migration history diverged at ${local.tag}; applied migrations must never be edited`,
@@ -268,7 +207,6 @@ function verifyHistory(
 
 async function postgresMigrator(url: string): Promise<Migrator> {
   const { migrate } = await import('drizzle-orm/postgres-js/migrator');
-  // One session: the advisory lock and lock_timeout are the session's, and a statement after it is lost fails.
   const client = postgresSession(url, { application_name: 'coffre-migrations' });
   return {
     async applied() {
@@ -287,12 +225,10 @@ async function postgresMigrator(url: string): Promise<Migrator> {
     async unlock() {
       await client.unsafe('SELECT pg_advisory_unlock($1::bigint)', [MIGRATION_LOCK_KEY]);
     },
-    // Drizzle's migrator, on a database of coffre's own driver: drizzle-orm/postgres-js's `drizzle` would import the npm postgres.
-    migrate: (migrationsFolder) => migrate(createDatabase(client) as unknown as Parameters<typeof migrate>[0], { migrationsFolder }),
+    migrate: (migrationsFolder) => migrate(createDatabase(client) as Parameters<typeof migrate>[0], { migrationsFolder }),
     async restrict(backupLogin) {
       await restrictDatabase(client);
       if (backupLogin !== undefined) {
-        // Compared as text: as a name, Postgres would cut it to 63 bytes, and grant whichever role bears the cut.
         const found = await client.unsafe('SELECT 1 FROM pg_roles WHERE rolname::text = $1', [backupLogin]);
         if (found.count === 0) throw new Error(`role ${quoteIdentifier(backupLogin)} does not exist: make it, coffre never does`);
         await client.unsafe(`GRANT coffre_backup TO ${quoteIdentifier(backupLogin)} WITH ADMIN FALSE, INHERIT TRUE, SET FALSE`);
@@ -310,26 +246,14 @@ async function postgresMigrator(url: string): Promise<Migrator> {
   };
 }
 
-/**
- * A migration run's plan: `applied` of the `total` migrations there before
- * it, and the tags of the rest, which it applies.
- */
 export type MigrationPlan = { applied: number; total: number; pending: string[] };
 
-/**
- * Which of this version's migrations a database has applied, and which it
- * has not, without changing it or waiting on a migration under way; and
- * whether this login could apply them (`notOwner`), as `migrateDatabase`
- * requires: thrown, when it cannot read which. A history that is not a
- * prefix of this version's is refused, as `migrateDatabase` refuses it.
- */
 export async function migrationStatus(url: string): Promise<{ applied: string[]; pending: string[]; notOwner: NotOwner | null }> {
   checkDatabaseUrl(url);
   const expected = await expectedMigrations();
   const migrator = await postgresMigrator(url);
   try {
     const notOwner = await migrator.notOwner(managedObjects(expected.map((entry) => entry.sql)));
-    // A login that may not even read the ledger is told why.
     const history = await migrator.applied().catch((error: unknown) => {
       throw notOwner ?? error;
     });
@@ -345,16 +269,6 @@ export async function migrationStatus(url: string): Promise<{ applied: string[];
   }
 }
 
-/**
- * Apply missing migrations, check their history, and reassert database
- * privileges, on every run, even with nothing to apply, as a login that can
- * change coffre's objects: another is refused, NotOwner, before anything
- * changes. `onPlan` hears what there is to apply before it is, under
- * the migration lock, and may stop the run by throwing: all of it then goes
- * in one call, with no word of each. `backupLogin` names an existing role to
- * grant the backup group, `coffre_backup`, on Postgres; it is never made, and
- * never revoked when a later run names none.
- */
 export async function migrateDatabase(
   url: string,
   { onPlan, backupLogin }: { onPlan?: (plan: MigrationPlan) => void | Promise<void>; backupLogin?: string } = {},

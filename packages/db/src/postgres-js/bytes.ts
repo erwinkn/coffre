@@ -1,22 +1,13 @@
 import { Buffer } from 'node:buffer';
 
-/** The NUL that ends a string in the protocol. */
 export const N = '\0';
 
 const SIZE = 256;
 
-/**
- * The message being written: started with its type (`b.typed('Q')`), or
- * none (`b.untyped()`, for the startup's and the SSLRequest's), then its
- * fields, then `end()`, which writes its length and hands it over. One at a
- * time, each written whole before the next starts.
- */
 class Writer {
   #buffer = Buffer.allocUnsafe(SIZE);
-  /** Where the next field goes. */
   i = 0;
 
-  /** A message of `type`, a letter: its length, written by `end()`, follows it. */
   typed(type: string): this {
     this.#buffer[0] = type.charCodeAt(0);
     this.i = 5;
@@ -28,7 +19,6 @@ class Writer {
     return this;
   }
 
-  /** Skip `n` bytes, to be written later (`i32(x, at)`). */
   inc(n: number): this {
     this.i += n;
     return this;
@@ -48,7 +38,6 @@ class Writer {
     return this;
   }
 
-  /** `x` next, or at `at`, a place skipped before. */
   i32(x: number, at?: number): this {
     if (at !== undefined) {
       this.#buffer.writeUInt32BE(x, at);
@@ -60,7 +49,6 @@ class Writer {
     return this;
   }
 
-  /** `n` zero bytes. */
   z(n: number): this {
     this.#fit(n);
     this.#buffer.fill(0, this.i, this.i + n);
@@ -68,7 +56,6 @@ class Writer {
     return this;
   }
 
-  /** The message, its length written at `at`: 1 after a type, 0 for an untyped one. */
   end(at = 1): Buffer {
     this.#buffer.writeUInt32BE(this.i - at, at);
     const out = this.#buffer.subarray(0, this.i);

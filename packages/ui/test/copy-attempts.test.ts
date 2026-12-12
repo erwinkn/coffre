@@ -4,14 +4,12 @@ import assert from 'node:assert/strict';
 import { copyText, type ClipboardLike } from '../src/lib/clipboard.ts';
 import { createCopier, type CopyFeedback, type CopyResult } from '../src/lib/copy-attempts.ts';
 
-/** A copy the test finishes by hand: `ends[n]()` ends the nth, `ends[n](reason)` fails it. */
 function manualCopies() {
   const ends: Array<(failure?: unknown) => void> = [];
   const copy = (text: string | Promise<string>) => {
     const ended = new Promise<void>((resolve, reject) => {
       ends.push((failure) => (failure === undefined ? resolve() : reject(failure)));
     });
-    // Like write(): done when the clipboard says so and the payload has arrived, failed if either fails.
     return Promise.all([typeof text === 'string' ? text : text, ended]).then(() => {});
   };
   return { copy, ends };
@@ -19,7 +17,6 @@ function manualCopies() {
 
 const refused = new DOMException('no', 'NotAllowedError');
 
-/** What a button subscribed to the copier would have shown, in order. */
 function watch(copier: ReturnType<typeof createCopier>) {
   const seen: CopyFeedback[] = [copier.feedback()];
   copier.subscribe(() => seen.push(copier.feedback()));
@@ -49,7 +46,7 @@ test('an early clipboard refusal, a retry, then the first read failing late: the
   const read = new Promise<string>((_, reject) => (failRead = reject));
 
   const first = copier.run(read);
-  const retry = copier.run('v'); // before the first's refusal is heard
+  const retry = copier.run('v');
   ends[0](refused);
   ends[1]();
   failRead(new Error('late'));
@@ -74,13 +71,11 @@ test('a refusal heard before the retry starts is reported, and the retry then re
 });
 
 test('a button replaced mid-copy picks the pending copy up, and its ending, from the copier', async () => {
-  // The copier belongs to the row. Edit/Cancel or Archive/Keep replaces the button,
-  // not the row: the new button subscribes and reads what the copier says now.
   const { copy, ends } = manualCopies();
   const copier = createCopier({ copy });
   const oldButton = watch(copier);
   const copying = copier.run(Promise.resolve('v'));
-  const newButton = watch(copier); // mounted while the copy is out
+  const newButton = watch(copier);
   assert.equal(newButton[0], 'pending');
   ends[0]();
   assert.deepEqual(await copying, { outcome: 'copied' });
@@ -91,9 +86,9 @@ test('a button replaced mid-copy picks the pending copy up, and its ending, from
 test('copying the shown value, hiding it, then copying the hidden one: the second is what shows', async () => {
   const { copy, ends } = manualCopies();
   const copier = createCopier({ copy });
-  const shownCopy = copier.run('shown value'); // its write is still out ...
-  const hiddenCopy = copier.run(Promise.resolve('read value')); // ... when Hide, then Copy on the hidden value
-  ends[0](); // the first clipboard result lands now
+  const shownCopy = copier.run('shown value');
+  const hiddenCopy = copier.run(Promise.resolve('read value'));
+  ends[0]();
   assert.deepEqual(await shownCopy, { outcome: 'superseded' });
   assert.equal(copier.feedback(), 'pending', 'the first result does not end the second\'s pending state');
   ends[1](refused);
@@ -125,8 +120,6 @@ test('a superseded copy is dropped whether it succeeded or failed', async () => 
 });
 
 test('a read that returns after a newer copy began never reaches the clipboard', async () => {
-  // Two copies across a version change, on the fetch-then-writeText path: the older
-  // response arrives last and must not overwrite the newer value.
   const written: string[] = [];
   const clipboard: ClipboardLike = {
     async writeText(text) {
@@ -249,7 +242,6 @@ test('the same on the ClipboardItem path', async () => {
 });
 
 test('a row filtered out and back mid-read: the new row\'s copy beats the old one\'s late read', async () => {
-  // Filtering unmounts the row and mounts a new one, with a copier of its own.
   const written: string[] = [];
   const clipboard: ClipboardLike = {
     async writeText(text) {
@@ -260,7 +252,7 @@ test('a row filtered out and back mid-read: the new row\'s copy beats the old on
   const before = createCopier({ copy });
   let release!: (value: string) => void;
   const old = before.run(new Promise<string>((resolve) => (release = resolve)));
-  const after = createCopier({ copy }); // the remounted row
+  const after = createCopier({ copy });
   const fresh = after.run(Promise.resolve('NEW-v2'));
   assert.deepEqual(await fresh, { outcome: 'copied' });
   release('OLD-v1');

@@ -5,10 +5,6 @@ import { folderProblem } from '../lib/validation';
 import { Folder, MoreHorizontal, Pencil, X } from './icons';
 import { ConfirmDialog, MenuPopup, Modal } from './ui';
 
-/**
- * A folder's heading row inside a table: the rows after it, up to the next
- * heading, are filed in it. Folders only arrange a list.
- */
 export function FolderRow({ folder, count, columns, actions }: { folder: string; count: number; columns: number; actions?: ReactNode }) {
   return (
     <tr className="folder-row">
@@ -26,12 +22,6 @@ export function FolderRow({ folder, count, columns, actions }: { folder: string;
   );
 }
 
-/**
- * A folder heading's menu: rename it, which re-files everything in it, or
- * remove it, which takes everything out. A folder is only a label, so what
- * was in it stays where it is, and a rename onto a folder in use merges the
- * two.
- */
 export function FolderMenu({
   folder,
   count,
@@ -42,9 +32,7 @@ export function FolderMenu({
 }: {
   folder: string;
   count: number;
-  /** What it holds, as a sentence counts them: `project`, `key`. */
   what: string;
-  /** The other folders in use beside it, offered as you type. */
   folders: readonly string[];
   onRename: (name: string) => void;
   onRemove: () => void;
@@ -137,10 +125,6 @@ export function FolderMenu({
   );
 }
 
-/**
- * Where to file something: a folder by name, one already in use or a new
- * one, or none. Asked in a dialog, since it is one field and one decision.
- */
 export function MoveToFolder({
   open,
   onOpenChange,
@@ -151,10 +135,8 @@ export function MoveToFolder({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** What moves, as the title names it: "STRIPE_KEY". */
   what: string;
   current: string | null;
-  /** The folders in use beside it, offered as you type. */
   folders: readonly string[];
   onMove: (folder: string | null) => void;
 }) {

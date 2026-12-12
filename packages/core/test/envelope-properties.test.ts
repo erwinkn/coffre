@@ -1,3 +1,4 @@
+import { parseJson, type JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -13,10 +14,6 @@ import { KekBadClaimError } from '../src/kek/types.ts';
 import { PEOPLE, uuid } from '../../../scripts/properties/domain.ts';
 import { propertySettings } from './properties.ts';
 
-// `seal` draws its data key and IVs from the host's generator, which no
-// caller can inject. Vault keys, the data keys `encrypt` takes and the
-// sign-in secrets are Hegel's.
-
 const key = gs.binary({ minSize: 32, maxSize: 32 }).map((bytes) => Buffer.from(bytes));
 const member = gs.oneOf(gs.sampledFrom(PEOPLE), gs.text({ codec: 'utf-8', maxSize: 16 }).map((name) => `user:${name}`));
 const context = gs.composite((tc): NumberedContext => {
@@ -27,7 +24,6 @@ const context = gs.composite((tc): NumberedContext => {
   if (nature !== 'secret') ctx[nature] = true;
   return ctx;
 });
-/** Empty, short, or a repeated pattern up to 64 KiB: Hegel shrinks the pattern and the length, not 64 KiB of draws. */
 const plaintext = gs.oneOf(
   gs.binary({ maxSize: 64 }).map((bytes) => Buffer.from(bytes)),
   gs.composite((tc) => Buffer.alloc(
@@ -42,7 +38,6 @@ const mutation = gs.oneOf<Mutation>(
   gs.record({ kind: gs.just('truncate' as const), keep: gs.integers({ minValue: 0, maxValue: 1 << 20 }) }),
   gs.record({ kind: gs.just('extend' as const), extra: gs.binary({ minSize: 1, maxSize: 16 }) }),
 );
-/** Always a different byte string: an empty one can only grow. */
 function mutate(bytes: Buffer, change: Mutation): Buffer {
   if (change.kind === 'extend' || bytes.length === 0) return Buffer.concat([bytes, change.kind === 'extend' ? change.extra : Buffer.of(0)]);
   if (change.kind === 'truncate') return bytes.subarray(0, change.keep % bytes.length);
@@ -51,22 +46,18 @@ function mutate(bytes: Buffer, change: Mutation): Buffer {
   return flipped;
 }
 
-/** The context's three ids, as the value's own ciphertext binds them (context.ts). */
 function sameIds(a: SecretContext, b: SecretContext): boolean {
   return a.projectId === b.projectId && a.environmentId === b.environmentId && a.secretId === b.secretId;
 }
-/** Everything the wrap of a data key binds: the ids, the owner, whether it is sensitive or plain and the version's number, absent and undefined alike. */
 function sameContext(a: SecretContext, b: SecretContext): boolean {
   return sameIds(a, b) && a.owner === b.owner && (a.sensitive === true) === (b.sensitive === true) && (a.plain === true) === (b.plain === true) && a.version === b.version;
 }
 
-/** `ctx` moved: one to three fields changed, ids to fresh ones or to one of its other ids, an owner added, removed or changed, its nature made another of secret, sensitive and plain, the version given another number. */
 function relocate(tc: hegel.TestCase, ctx: NumberedContext): NumberedContext {
   const fields = new Set(tc.draw(gs.arrays(gs.sampledFrom(['projectId', 'environmentId', 'secretId', 'owner', 'nature', 'version'] as const), { minSize: 1, maxSize: 3 })));
   const moved = { ...ctx };
   for (const field of fields) {
     if (field === 'nature') {
-      // To one of the other two of secret, sensitive and plain.
       const to = tc.draw(gs.sampledFrom((['secret', 'sensitive', 'plain'] as const).filter((nature) => nature !== (ctx.sensitive ? 'sensitive' : ctx.plain ? 'plain' : 'secret'))));
       delete moved.sensitive;
       delete moved.plain;
@@ -91,13 +82,12 @@ function unwrapOf(envelope: Envelope, ctx: SecretContext, keks: KekRegistry): Pr
 const ARN = 'arn:aws:kms:eu-west-3:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab';
 const CREDENTIALS = { accessKeyId: 'AKIAEXAMPLE123', secretAccessKey: 'abc/def+ghi' };
 
-/** KMS as its API documents it: a ciphertext opens only under the exact encryption context it was made with, whatever the order of its pairs. */
 function fakeKms() {
   const blobs = new Map<string, { plaintext: string; context: string }>();
   const contexts: Record<string, string>[] = [];
   const canonical = (context: Record<string, string>) => JSON.stringify(Object.entries(context).sort(([a], [b]) => (a < b ? -1 : 1)));
   const fetch = async (_: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const body = JSON.parse(String(init?.body)) as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
+    const body = parseJson(String(init?.body)) as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
     contexts.push(body.EncryptionContext);
     if (new Headers(init?.headers).get('x-amz-target') === 'TrentService.Encrypt') {
       const blob = Buffer.from(String(blobs.size)).toString('base64');
@@ -147,10 +137,8 @@ test(`an envelope with any stored byte string or key claim changed fails to open
     await assert.rejects(open({ ...envelope, [field]: claimed === envelope[field] ? `${claimed}\0` : claimed }, ctx, keks), `${field} claimed`);
   }
   const version = tc.draw(gs.integers({ minValue: -1, maxValue: 1_000 }));
-  // Any other format, and 0.14's every time.
   await assert.rejects(open({ ...envelope, envelopeVersion: version === ENVELOPE_VERSION ? 1 : version }, ctx, keks), /unsupported envelope version/);
   await assert.rejects(open({ ...envelope, envelopeVersion: 1 }, ctx, keks), /unsupported envelope version: 1/);
-  // Nothing above touched the original.
   assert.deepEqual(await open(envelope, ctx, keks), value);
 }, mutations));
 
@@ -165,13 +153,10 @@ test(`an envelope opens under no other context, while its value decrypts under a
   tc.note(`moved to ${JSON.stringify(moved)}`);
   await assert.rejects(open(envelope, moved, keks));
   await assert.rejects(unwrapOf(envelope, moved, keks), KekBadClaimError);
-  // The value's own ciphertext binds the ids alone, so a version made
-  // sensitive keeps its ciphertext (context.ts): only the wrap refuses.
   if (sameIds(ctx, moved)) assert.deepEqual(decrypt(envelope, moved, dek), value);
   else assert.throws(() => decrypt(envelope, moved, dek));
 }, relocation));
 
-/** Two contexts from a few ids, owners and sensitivities, so they often agree on some fields and sometimes on all. */
 const contextPair = gs.composite((tc) => {
   const ids = [tc.draw(uuid), tc.draw(uuid), tc.draw(uuid)];
   const owners = [ownerKey(tc.draw(member)), ownerKey(tc.draw(member))];
@@ -197,7 +182,6 @@ test(`two contexts encode to the same AAD exactly when they are the same context
 }, injective));
 
 const HEX = '0123456789abcdef';
-/** A lowercase UUID, as the AAD requires it: groups of 8, 4, 4, 4 and 12 lowercase hex digits. */
 function isUuid(id: unknown): boolean {
   return typeof id === 'string' && id.split('-').map((group) => group.length).join() === '8,4,4,4,12' && [...id.replaceAll('-', '')].every((char) => HEX.includes(char));
 }
@@ -205,7 +189,6 @@ function isOwner(owner: unknown): boolean {
   return typeof owner === 'string' && owner.length === 64 && [...owner].every((char) => HEX.includes(char));
 }
 const ODD = [' ', '\t', '\n', '\r', ' ', '﻿', '-', '|', '{', '}', 'g', 'G', 'A', 'F', '0', 'f', '\0', 'é'];
-/** Strings one edit from `valid`: a character uppercased, replaced, inserted or removed, or the whole padded. */
 const near = (valid: gs.Generator<string>) => gs.oneOf(
   valid,
   gs.composite((tc) => {
@@ -228,7 +211,7 @@ const nearOwner = gs.oneOf<unknown>(near(member.map(ownerKey)), member, gs.sampl
 
 const validation = propertySettings(128);
 test(`a context is refused unless its ids are lowercase UUIDs, its owner a lowercase SHA-256, sensitive and plain true or absent and never both, and its version a number from 1 or absent, seed ${validation.seed}`, () => hegel.testAsync(async (tc) => {
-  const ctx = tc.draw(context) as Record<string, unknown>;
+  const ctx = tc.draw(context) as JsonObject;
   const field = tc.draw(gs.sampledFrom(['projectId', 'environmentId', 'secretId', 'owner', 'sensitive', 'plain', 'version'] as const));
   const candidate = tc.draw(
     field === 'owner' ? nearOwner
@@ -237,10 +220,9 @@ test(`a context is refused unless its ids are lowercase UUIDs, its owner a lower
           : nearUuid,
   );
   if (candidate === undefined) delete ctx[field];
-  else ctx[field] = candidate;
+  else Object.assign(ctx, { [field]: candidate });
   tc.note(`${field} = ${JSON.stringify(candidate)}`);
   const valid = field === 'owner' ? candidate === undefined || isOwner(candidate)
-    // Never both: a plain value is no secret, and a sensitive one never plain.
     : field === 'sensitive' ? candidate === undefined || (candidate === true && ctx.plain !== true)
       : field === 'plain' ? candidate === undefined || (candidate === true && ctx.sensitive !== true)
         : field === 'version' ? candidate === undefined || candidate === 1 || candidate === 7
@@ -254,13 +236,11 @@ test(`a context is refused unless its ids are lowercase UUIDs, its owner a lower
   assert.throws(() => checkContext(bad));
   assert.throws(() => encodeAad(bad));
   await assert.rejects(new LocalKekProvider(Buffer.alloc(32), 'kek-a').wrap(Buffer.alloc(32), bad));
-  // A malformed context never reaches KMS.
   const kms = fakeKms();
   await assert.rejects(awsKms({ keyArn: ARN, credentials: CREDENTIALS, fetch: kms.fetch }).wrap(Buffer.alloc(32), bad));
   assert.equal(kms.contexts.length, 0);
 }, validation));
 
-/** A seal; a new primary; a key dropped, unless primary; or a new primary and the old one dropped, as a rotation ends. */
 type Step = { kind: 'seal'; context: number; value: Uint8Array } | { kind: 'rotate' | 'retire' | 'replace'; kek: number };
 const KEKS = 4;
 const step = gs.oneOf<Step>(
@@ -270,7 +250,6 @@ const step = gs.oneOf<Step>(
 
 const rotation = propertySettings(24);
 test(`through any rotations, an envelope opens while its vault key is configured, fails loudly once it is not, and never opens claiming another, seed ${rotation.seed}`, () => hegel.testAsync(async (tc) => {
-  // KEKs may share key material: the wrap binds each one's id and version too.
   const materials = tc.draw(gs.arrays(key, { minSize: 1, maxSize: KEKS }));
   const providers = Array.from({ length: KEKS }, (_, i) => new LocalKekProvider(
     materials[tc.draw(gs.integers({ minValue: 0, maxValue: materials.length - 1 }))]!,
@@ -318,7 +297,6 @@ test(`the KMS encryption context names the secret's ids, owner, nature and versi
   const [a, b] = tc.draw(contextPair);
   const dek = tc.draw(key);
   const wrapped = await kek.wrap(dek, a);
-  // docs/keys.md.
   assert.deepEqual(kms.contexts[0], {
     'coffre:project': a.projectId,
     'coffre:environment': a.environmentId,
@@ -339,7 +317,6 @@ test(`the KMS encryption context names the secret's ids, owner, nature and versi
   assert.equal(kms.canonical(kms.contexts[1]!) === kms.canonical(kms.contexts[0]!), encodeAad(a).equals(encodeAad(b)));
 }, kmsContext));
 
-/** A small JSON value, as a sign-in cookie carries. Integers only: JSON writes -0 as 0. */
 const scalar = gs.oneOf<unknown>(gs.just(null), gs.booleans(), gs.integers({ minValue: -(2 ** 53) + 1, maxValue: 2 ** 53 - 1 }), gs.text({ codec: 'utf-8', maxSize: 16 }));
 const object = (inner: gs.Generator<unknown>) => gs.arrays(gs.tuples(gs.text({ codec: 'utf-8', maxSize: 8 }), inner), { maxSize: 4 }).map((pairs) => Object.fromEntries(pairs));
 const json = gs.oneOf<unknown>(scalar, gs.arrays(scalar, { maxSize: 4 }), object(gs.oneOf<unknown>(scalar, gs.arrays(scalar, { maxSize: 3 }), object(scalar))));
@@ -353,7 +330,6 @@ test(`a sealed value opens under its key until its expiry, exclusive, and to nul
   const ttl = tc.draw(gs.integers({ minValue: -10, maxValue: 10_000_000 }));
   const issued = tc.draw(gs.integers({ minValue: 0, maxValue: 4_000_000_000_000 }));
   const sealed = sealValue(deriveKey(secret, name), value, ttl, issued);
-  // `exp` is issued + ttl seconds, and a value is expired from `exp` on (`parsed.exp <= now`).
   const expiry = issued + ttl * 1000;
   const at = expiry + tc.draw(gs.oneOf(gs.sampledFrom([-1, 0, 1]), gs.integers({ minValue: -1e10, maxValue: 1e10 })));
   assert.deepEqual(unseal(deriveKey(secret, name), sealed, at), at < expiry ? value : null);

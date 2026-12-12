@@ -4,10 +4,6 @@ import { useMemo } from 'react';
 import { useCoffre } from './coffre';
 import { queries, shellOf, type Shell } from './queries';
 
-/**
- * The shell as a component reads it: from the same queries the root loader
- * fetched, so it follows any change that refetches them.
- */
 export function useShell(): Shell {
   const client = useCoffre();
   const [auth, me, projects] = useSuspenseQueries({

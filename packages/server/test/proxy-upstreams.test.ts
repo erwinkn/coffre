@@ -1,7 +1,4 @@
-// A credential with an upstream for each environment, `upstream: { prod: …, staging: … }`, for a provider whose
-// production has a host of its own: prod's key and the sandbox's go by one name, YOUSIGN_API_KEY, and each request goes
-// to its own environment's host with its own environment's key. So a prod key never reaches a sandbox host: and an
-// environment the map does not name, a copy of prod holding prod's key, is refused before the vault opens anything.
+import { parseJsonObject, parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -21,12 +18,10 @@ const ADA = 'user:ada';
 const DEPLOY = 'token:deploy';
 const PROD_KEY = 'yousign-prod-key-0123';
 const SANDBOX_KEY = 'yousign-sandbox-key-0123';
-// A JWT, whose `org` claim a dfns placeholder copies.
 const DFNS_TOKEN = `e30.${Buffer.from(JSON.stringify({ org: 'or-prod' })).toString('base64url')}.signature`;
 const PROD = 'api.yousign.example';
 const SANDBOX = 'api-sandbox.yousign.example';
 
-/** The upstreams, where each request went, and with what. */
 const sent: { url: URL; headers: Headers }[] = [];
 const egress: Egress = {
   async fetch(input, init) {
@@ -40,7 +35,6 @@ after(() => upstreamFetch.mock.restore());
 const proxy = testProxy({
   credentials: {
     yousign: { upstream: { prod: `https://${PROD}/v3`, staging: `https://${SANDBOX}/sandbox/v2` }, inject: header('authorization', 'Bearer {YOUSIGN_API_KEY}') },
-    // Two more credentials of dfns's key with an upstream for staging alone, one declared before it and one after: in prod, neither takes its placeholder.
     'sandbox-dfns': { upstream: { staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
     dfns: { upstream: { prod: 'https://api.dfns.example', staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
     'dfns-sandbox': { upstream: { staging: 'https://api.sandbox.dfns.example' }, inject: header('authorization', 'Bearer {DFNS_AUTH_TOKEN}'), placeholder: jwt({ claims: ['org'] }) },
@@ -57,10 +51,8 @@ after(() => app.close());
 type Place = 'prod' | 'staging' | 'prod-copy';
 const market = project('market');
 const places = { prod: environment(market, 'prod'), staging: environment(market, 'staging'), 'prod-copy': environment(market, 'prod-copy') };
-// prod-copy: an environment the credential names no upstream for, holding prod's own key, a copy of prod or one added since.
 const scopeOf = (place: Place) => JSON.stringify([{ projectId: market.id, environmentId: places[place].id, role: 'developer' }]);
 
-/** A handle of Ada's, and a session of the deploy service, for each environment. */
 let handles: Record<Place, string>;
 let sessions: Record<Place, { token: string; key: ProofKey }>;
 
@@ -101,21 +93,18 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-/** A request through `yousign` with the environment's handle where it takes its key. */
 const asHandle = (name: Place, path: string) => app.request(path, { headers: { authorization: `Bearer ${handles[name]}` } });
 
-/** A request through `yousign` as the environment's session, its proof under the gate's nonce. */
 async function asSession(name: Place, path: string): Promise<Response> {
   const { token, key } = sessions[name];
   const proof = await createProof(key, { method: 'GET', url: `${PUBLIC_URL}${path}`, token, nonce: await held(DEPLOY).nonce(), content: { headers: {}, body: await bodyDigest(new Uint8Array()) } });
   return app.request(path, { headers: { authorization: `DPoP ${token}`, dpop: proof } });
 }
 
-/** The credential and host each of the vault's log entries not yet signed in names, where it names one. */
 async function logged(): Promise<Set<string>> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return new Set(bodies.flatMap(({ body }) => {
-    const { credential, host } = (JSON.parse(body) as { detail: { credential?: string; host?: string } }).detail;
+    const { credential, host } = (parseJson(body) as { detail: { credential?: string; host?: string } }).detail;
     return host === undefined ? [] : [`${credential} ${host}`];
   }));
 }
@@ -135,7 +124,6 @@ test("each environment's request goes to its own host with its own key: prod's, 
     assert.equal(last().headers.get('authorization'), `Bearer ${SANDBOX_KEY}`);
   }
   assert.deepEqual(new Set(sent.filter((one) => one.headers.get('authorization') === `Bearer ${PROD_KEY}`).map((one) => one.url.hostname)), new Set([PROD]));
-  // The log names the host each went to.
   assert.deepEqual(await logged(), new Set([`yousign ${PROD}`, `yousign ${SANDBOX}`]));
 });
 
@@ -198,7 +186,7 @@ test("a JWT placeholder copies its claims only for an environment a credential n
     return { token: env.DFNS_AUTH_TOKEN!, opened: app.calls.slice(calls).filter((call) => call === 'use').length };
   };
   const prod = await planned('prod');
-  assert.equal(JSON.parse(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
+  assert.equal(parseJsonObject(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
   assert.ok(prod.token.endsWith(`.${handles.prod}`));
   assert.equal(prod.opened, 1);
   assert.deepEqual(await planned('prod-copy'), { token: handles['prod-copy'], opened: 0 });

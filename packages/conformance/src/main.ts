@@ -1,7 +1,3 @@
-// coffre-conformance: check a coffre deployment from outside, for what it
-// must never do whatever code it runs. It boots the deployment itself, as
-// `coffre init` made it or however it was changed since, signs people in
-// through a stand-in GitHub, and takes them through the checks.
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 

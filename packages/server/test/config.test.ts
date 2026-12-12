@@ -58,7 +58,6 @@ test('a value is flagged for rotation after a year, unless the deployment says o
 test('auth constructors refuse what cannot be right', () => {
   assert.throws(() => cloudflareAccess({ teamDomain: 'acme.example.com', audience: 'aud' }), /cloudflareaccess\.com/);
   assert.throws(() => signin({ providers: [] }), /provider/);
-  // Loopback is the one place plain HTTP is fine.
   const local = resolveConfig({
     ...base,
     publicUrl: 'http://127.0.0.1:3080',

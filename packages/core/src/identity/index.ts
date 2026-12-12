@@ -1,4 +1,3 @@
-// `@coffre/core/identity`: who is asking, and how coffre's sign-in finds out.
 export * from './auth.ts';
 export * from './aws.ts';
 export * from './constraints.ts';

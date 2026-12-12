@@ -8,11 +8,6 @@ import { referenceProblem } from './references';
 import { ChevronRight, Key, User } from './icons';
 import { serviceName } from '@coffre/client';
 
-/**
- * The part of a user's or token's page that answers "what do we change now
- * they have left?". Owners only. Once someone is removed everything that let
- * them in is gone, but what they saw is not, nor tokens they issued.
- */
 export function PrincipalReportCards({ report }: { report: PrincipalReport }) {
   const person = report.principalType === 'user';
   return (
@@ -49,11 +44,6 @@ export function RemovedNotice({ report }: { report: PrincipalReport }) {
   );
 }
 
-/**
- * The people or service accounts removed from the directory, under the live ones.
- * Removal ends their access but not the work it leaves, so they stay one click
- * away until every value they saw has been rotated.
- */
 export function RemovedList({
   principalType,
   removed,
@@ -99,7 +89,6 @@ export function RemovedList({
                       `${principal.toRotate} ${principal.toRotate === 1 ? 'value' : 'values'}`
                     )}
                   </td>
-                  {/* The row opens the report; the chevron says it does. */}
                   <td className="col-actions col-open cell-muted" aria-hidden="true">
                     <ChevronRight size={16} />
                   </td>
@@ -113,7 +102,6 @@ export function RemovedList({
   );
 }
 
-/** Values a removed member saw that nobody has changed since. */
 function ConsiderRotating({ report, person }: { report: PrincipalReport; person: boolean }) {
   const they = person ? 'they' : 'it';
   return (
@@ -174,11 +162,6 @@ function ConsiderRotating({ report, person }: { report: PrincipalReport; person:
   );
 }
 
-/**
- * References they made, as the log names them: each belongs to the
- * environment that holds it, like a value, not to them (D46), so their
- * leaving ends none. Listed to review.
- */
 function MadeReferences({ references, total }: { references: NonNullable<PrincipalReport['references']>; total: number | null }) {
   return (
     <Card

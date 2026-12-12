@@ -1,36 +1,18 @@
-// coffre's route files in a deployment: what `coffre update` adds and
-// removes of them, file by file, to show and then to make. A deployment
-// gains each page a later release adds, and loses each it retires, but only
-// a file exactly as coffre wrote it; one the deployment changed is its own.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-/** One file of a deployment: its text before, and after; null where there is none. */
 export type FileChange = { path: string; was: string | null; becomes: string | null };
 
-/** The move: the changes, in order; or why it makes none. */
 export type Move = { changes: FileChange[] } | { problems: string[] };
 
-/** A file's Git blob hash, with the line endings Git keeps: what names a file a release wrote. */
 export function blob(text: string): string {
   const bytes = Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8');
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 }
 
-/**
- * The first release `coffre update` moves a deployment from: 0.4.0 was a
- * clean break, and a deployment of an earlier one is deployed fresh
- * (docs/deploy.md).
- */
 export const CLEAN_BREAK = '0.4.0';
 
-/**
- * Each of coffre's route files, by the release that first wrote it. A
- * deployment moving past that release gains the file: a page coffre adds is
- * a file the deployment adds. One from a release it had already reached is
- * one it left out, and stays out. A test holds this to the template.
- */
 export const ROUTE_FILES: Record<string, string> = {
   ...since(CLEAN_BREAK, [
     '__root.tsx',
@@ -68,33 +50,19 @@ export const ROUTE_FILES: Record<string, string> = {
     '_solo/oauth.authorize.tsx',
     '_solo/approvals.$approval.tsx',
   ]),
-  // The account page's tabs: `_coffre/account.tsx`, the page itself before, is now their layout.
   ...since('0.4.2', ['_coffre/account.index.tsx', '_coffre/account.sessions.tsx', '_coffre/account.apps.tsx', '_coffre/account.appearance.tsx']),
-  // A person's connected apps, a tab of their page rather than a card of its Access tab.
   ...since('0.5.0', ['_coffre/users.$user.apps.tsx']),
   ...since('0.16.12', ['use.$.ts', 'compute.$.ts', '_coffre/account.passkeys.tsx', '_solo/auth.passkey.tsx']),
 };
 
-/** Route files, under `app/src/routes/`, that `release` first wrote. */
 function since(release: string, files: string[]): Record<string, string> {
   return Object.fromEntries(files.map((file) => [`app/src/routes/${file}`, release]));
 }
 
-/**
- * The route files coffre wrote and no longer does, a page removed or
- * renamed: by the release that retired each, and the blobs of what releases
- * before it wrote there.
- */
 export const RETIRED_ROUTE_FILES: Record<string, { since: string; blobs: readonly string[] }> = {
-  // `/access`, which only sent old links on to `/users`.
   'app/src/routes/_coffre/access.tsx': { since: '0.4.1', blobs: ['d75015bd1e9553986e46bff01b729bd2b29a3a8d'] },
 };
 
-/**
- * Whether release `a` comes after release `b`, as semver orders them: by
- * major, minor and patch, then a prerelease before its release
- * (`0.2.1-beta.1` before `0.2.1`), prereleases by their parts.
- */
 export function after(a: string, b: string): boolean {
   const parse = (version: string) => {
     const [core = '', pre] = version.split(/-(.*)/s);
@@ -115,16 +83,8 @@ export function after(a: string, b: string): boolean {
   return false;
 }
 
-/** coffre's layouts as file routes, under which a deployment mounts its pages. */
 const LAYOUT_FILES = ['app/src/routes/_coffre.tsx', 'app/src/routes/_solo.tsx'];
 
-/**
- * The page files a deployment at release `from` gains and loses moving to
- * the template's: those added since `from`, where it has none; and those
- * retired since, where it has exactly what coffre wrote. One retired that it
- * changed is its own: refused, with what to do. So is a deployment without
- * coffre's layouts as file routes, the only way coffre mounts.
- */
 export function pageMove(
   dir: string,
   template: string,
@@ -154,7 +114,6 @@ export function pageMove(
 
 const read = (dir: string, path: string) => (existsSync(join(dir, path)) ? readFileSync(join(dir, path), 'utf8') : null);
 
-/** Make the changes, in order. */
 export function applyChanges(dir: string, changes: readonly FileChange[]): void {
   for (const { path, becomes } of changes) {
     const file = join(dir, path);
@@ -166,10 +125,6 @@ export function applyChanges(dir: string, changes: readonly FileChange[]): void 
   }
 }
 
-/**
- * A change as lines to show: a file added or removed whole, by its name, and
- * one edited, by the lines that go and come, a screenful at most.
- */
 export function shownChange({ path, was, becomes }: FileChange, limit = 12): string[] {
   if (was === null) return [`+ ${path}, new`];
   if (becomes === null) return [`- ${path}`];
@@ -178,7 +133,6 @@ export function shownChange({ path, was, becomes }: FileChange, limit = 12): str
   return [`~ ${path}`, ...shown, ...(lines.length > limit ? [`  … and ${lines.length - limit} more lines`] : [])];
 }
 
-/** The lines removed (`- `) and added (`+ `) from `a` to `b`, in order, by their longest common run. */
 export function lineDiff(a: string[], b: string[]): string[] {
   const lengths = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) {

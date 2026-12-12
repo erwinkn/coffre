@@ -1,6 +1,4 @@
-// Keys written in a personal config (`dev@me`, src/ops/secrets.ts's `mine`):
-// who may, the config a first value makes, what a bare value is there, and
-// that its owner alone then reads it.
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -28,7 +26,6 @@ beforeEach(async () => {
   world.refused.clear();
   const market = project('market');
   prod = environment(market, 'prod');
-  // Three above it: a config of it would be a fourth.
   const [one, two] = [environment(market, 'one'), environment(market, 'two')];
   const three = environment(market, 'three', { parentId: two.id });
   Object.assign(two, { parentId: one.id });
@@ -37,7 +34,6 @@ beforeEach(async () => {
   const staging = environment(market, 'staging');
   const scope = (role: string) => JSON.stringify([{ projectId: market.id, environmentId: null, role }]);
   await write(world, ...rows('projects', market), ...rows('environments', prod, one, two, three, deep, gone, staging,
-    // Bo's config of staging, archived.
     environment(market, 'staging-p-0a0b0c0d', { parentId: staging.id, owner: bo, archivedAt: new Date(Date.UTC(2026, 10, 1)) })),
   ...rows('secrets', value(world, secret(prod, 'DATABASE_URL'), 'postgres://prod'), value(world, secret(prod, 'FLAG'), 'on', { plain: true }), value(world, secret(prod, 'TOKEN'), 'tok', { sensitive: true }),
     value(world, secret(prod, 'SOURCE'), 'src')),
@@ -46,9 +42,7 @@ beforeEach(async () => {
   ...rows('principals', principal(ada), principal(bo), principal(cy), principal(eve), principal(api)), ...rows('policy', instance()),
   ...rows('grants', grant(ada, 'developer', { project: market }), grant(bo, 'viewer', { project: market }), grant(cy, 'contributor', { project: market }), grant(api, 'developer', { project: market })),
   ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo), credential('cy-cli', cy), credential('eve-cli', eve), credential('api-token', api, { scope: scope('developer') }),
-    // A token of Ada's that only reads, and one that writes.
     credential('ada-viewer', ada, { kind: 'personal', scope: scope('viewer') }), credential('ada-developer', ada, { kind: 'personal', scope: scope('developer') }),
-    // And two that reach one environment each: prod, whose config they write in, and staging.
     credential('ada-prod', ada, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'developer' }]) }),
     credential('ada-staging', ada, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: staging.id, role: 'developer' }]) })));
   world.woken.length = 0;
@@ -59,14 +53,12 @@ const mine = (label: string, keys: KeyWrite[], more: Partial<SecretWrite> = {}):
 const typed = (values: Record<string, string>): KeyWrite[] => Object.entries(values).map(([key, item]) => ({ key, value: item }));
 const reveal = (label: string, keys: string[], more: Partial<UseInput> = {}): UseInput => ({ ...shown(label), project: 'market', environment: 'prod', mine: true, keys, purpose: 'reveal', upstream: null, ...more });
 const given = async (label: string, keys: string[], more: Partial<UseInput> = {}) => {
-  // As read now: a use within the vault's memory reads nothing again.
   world.memory.reads.clear();
   const answer = await vault.use(reveal(label, keys, more));
   if ('refused' in answer) return answer.refused;
   return answer.values.map((item) => ('refused' in item ? item.refused : item.value));
 };
 const configs = async () => rowsOf<{ slug: string; owner: string; parent: string }>(world.owner, sql`SELECT e.slug, e.owner, p.slug AS parent FROM environments e JOIN environments p ON p.id = e.parent_id WHERE e.owner IS NOT NULL AND e.archived_at IS NULL ORDER BY e.owner`);
-/** A key's id in the one personal config a test writes in. */
 const idOf = async (key: string) => (await rowsOf<{ id: string }>(world.owner, sql`SELECT s.id FROM secrets s JOIN environments e ON e.id = s.environment_id WHERE e.owner IS NOT NULL AND s.key = ${key}`))[0]!.id;
 const count = async (table: 'log_pending' | 'secret_versions' | 'environments') => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`))[0]!.n;
 const written = async () => {
@@ -75,7 +67,6 @@ const written = async () => {
 };
 
 test("a person's first value in their config of an environment makes it, in the same change, and they alone then read it", async () => {
-  // A Viewer keeps a local value: the config takes reading the environment, nothing more.
   assert.deepEqual(await vault.change(mine('bo-cli', typed({ LOCAL: 'mine', DATABASE_URL: 'postgres://bo' }))), { answer: { keys: { LOCAL: { version: 1, nature: 'secret' }, DATABASE_URL: { version: 1, nature: 'secret' } }, outcomes: { LOCAL: 'added', DATABASE_URL: 'added' } } });
   const [made] = await configs();
   assert.match(made!.slug, /^prod-p-[0-9a-f]{8}$/);
@@ -83,15 +74,12 @@ test("a person's first value in their config of an environment makes it, in the 
   const entry = await written();
   const [config] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE owner = ${bo} AND parent_id = ${prod.id}`);
   assert.deepEqual([entry.action, entry.actor, (entry.detail as { personal: string }).personal, (entry.detail as { made: string }).made], ['secret.write', bo, 'prod', made!.slug]);
-  // Found from the config's page, and from its environment's.
   assert.deepEqual(entry.objects, [`project:${prod.projectId}`, `environment:${config!.id}`, `environment:${prod.id}`, `principal:${bo}`, `credential:${entry.credential}`, `secret:${await idOf('LOCAL')}`, `secret:${await idOf('DATABASE_URL')}`]);
-  assert.ok(entry.rows.some(({ row, was }) => (JSON.parse(row) as string[])[0] === 'environments' && was === null), 'the config is a row the change made');
-  // Bo reads his own over prod's, and prod's where he holds none; nobody else reads his, an Owner of the project neither.
+  assert.ok(entry.rows.some(({ row, was }) => (parseJson(row) as string[])[0] === 'environments' && was === null), 'the config is a row the change made');
   assert.deepEqual(await given('bo-cli', ['LOCAL', 'DATABASE_URL', 'FLAG']), ['mine', 'postgres://bo', 'on']);
   assert.deepEqual(await given('ada-cli', ['LOCAL', 'DATABASE_URL']), ['unknown_key', 'postgres://prod']);
   assert.deepEqual(await given('bo-cli', ['DATABASE_URL'], { mine: false }), ['postgres://prod']);
 
-  // The next write is in the same config.
   const before = await count('environments');
   assert.deepEqual(await vault.change(mine('bo-cli', typed({ LOCAL: 'again' }))), { answer: { keys: { LOCAL: { version: 2, nature: 'secret' } }, outcomes: { LOCAL: { compare: { secret: await idOf('LOCAL'), version: 1 } } } } });
   assert.equal(await count('environments'), before);
@@ -110,11 +98,9 @@ test("a value typed with no nature in a config is as strict as what the key read
   assert.deepEqual(await vault.change(mine('ada-cli', typed({ FLAG: 'off', DATABASE_URL: 'postgres://ada', TOKEN: 'mine', NEW: 'x' }))), {
     answer: { keys: { FLAG: { version: 1, nature: 'plain' }, DATABASE_URL: { version: 1, nature: 'secret' }, TOKEN: { version: 1, nature: 'sensitive' }, NEW: { version: 1, nature: 'secret' } }, outcomes: { FLAG: 'added', DATABASE_URL: 'added', TOKEN: 'added', NEW: 'added' } },
   });
-  // Its own plain value stays plain, until a write says otherwise.
   assert.deepEqual(await vault.change(mine('ada-cli', typed({ FLAG: 'on again' }))), { answer: { keys: { FLAG: { version: 2, nature: 'plain' } }, outcomes: { FLAG: { compare: { secret: await idOf('FLAG'), version: 1 } } } } });
   assert.deepEqual(await vault.change(mine('ada-cli', [{ key: 'FLAG', value: 'hidden', nature: 'secret' }])), { answer: { keys: { FLAG: { version: 3, nature: 'secret' } }, outcomes: { FLAG: 'changed' } } });
   assert.deepEqual(await vault.change(mine('ada-cli', typed({ FLAG: 'still hidden' }))), { answer: { keys: { FLAG: { version: 4, nature: 'secret' } }, outcomes: { FLAG: { compare: { secret: await idOf('FLAG'), version: 3 } } } } });
-  // Nobody is handed a sensitive value back, in a config either.
   assert.deepEqual(await given('ada-cli', ['FLAG', 'TOKEN']), ['still hidden', 'sensitive']);
 });
 
@@ -127,16 +113,13 @@ test('a config is written by its owner alone, a person who reads or uses the env
   assert.deepEqual(await vault.change(mine('bo-cli', typed({ A: '1' }), { environment: 'gone' })), { refused: 'no_access' }, 'an archived environment');
   assert.deepEqual(await vault.change(mine('ada-cli', typed({ A: '1' }), { environment: 'deep' })), { refused: 'too_deep' }, 'an environment that inherits from three already');
   assert.deepEqual(await vault.change(mine('ada-cli', [{ key: 'A', ref: { project: 'market', environment: 'prod', key: 'SOURCE' } }])), { refused: 'no_access' }, 'a reference, which a config holds none of');
-  // Anything but a value, asked of a config they do not have, is of a key that is not there.
   for (const item of [{ key: 'DATABASE_URL', archived: true }, { key: 'DATABASE_URL', folder: 'db' }, { key: 'DATABASE_URL', restore: 1 }, { key: 'DATABASE_URL', inherit: true }] satisfies KeyWrite[]) {
     assert.deepEqual(await vault.change(mine('ada-cli', [item])), { refused: 'unknown_key' }, JSON.stringify(item));
   }
   assert.equal(await count('environments'), before[1], 'no config is made');
-  // A Contributor uses the environment, which is enough; and Ada's token that writes, writes hers.
   assert.ok('answer' in (await vault.change(mine('cy-cli', typed({ A: '1' })))));
   assert.ok('answer' in (await vault.change(mine('ada-developer', typed({ A: '1' })))));
   assert.deepEqual((await configs()).map((row) => row.owner), [ada, cy]);
-  // And once it is there, a token that only reads still writes nothing in it.
   assert.deepEqual(await vault.change(mine('ada-viewer', typed({ A: '2' }))), { refused: 'no_access' });
   assert.deepEqual(await given('ada-viewer', ['A']), ['1'], 'though it reads it');
 });
@@ -158,7 +141,6 @@ test("a config's keys are archived, brought back, filed, restored and refiled as
   const refile = (label: string, more: Partial<SecretRefile> = {}): Presented & SecretRefile => ({ ...shown(label), op: 'secret.refile', project: 'market', environment: 'prod', mine: true, folder: 'local', to: 'mine', ...more });
   assert.deepEqual(await vault.change(refile('ada-cli')), { answer: { moved: ['A', 'B'] } });
   assert.equal((await written()).detail.personal, 'prod');
-  // Bo has no config, so no folder, prod's own neither, which a Viewer files nothing in; a service account none at all; and prod's own folders are not hers.
   assert.deepEqual(await vault.change({ ...mine('ada-cli', [{ key: 'DATABASE_URL', folder: 'shared' }]), mine: false }), { answer: { keys: {}, outcomes: { DATABASE_URL: 'changed' } } });
   assert.deepEqual(await vault.change(refile('bo-cli', { folder: 'shared' })), { refused: 'no_folder' });
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT folder FROM secrets WHERE environment_id = ${prod.id} AND key = 'DATABASE_URL'`), [{ folder: 'shared' }]);
@@ -187,6 +169,5 @@ test('an archived config is written in no more than an archived environment, nor
   const before = await count('environments');
   assert.deepEqual(await vault.change(mine('bo-cli', typed({ A: '1' }), { environment: 'staging' })), { refused: 'no_access' });
   assert.equal(await count('environments'), before);
-  // And named by its own slug, a config is no environment to write in.
   assert.deepEqual(await vault.change({ ...mine('bo-cli', typed({ A: '1' })), environment: 'staging-p-0a0b0c0d', mine: false }), { refused: 'no_access' });
 });

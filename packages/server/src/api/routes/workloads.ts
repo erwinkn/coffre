@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { runsInstance } from '@coffre/core/access';
 import { BindingInvalid, checkFetchUrl, GITLAB_ISSUER, GitHubAppUnavailable, type GitHubAppRepositories } from '@coffre/core/identity';
 import { z } from 'zod';
@@ -10,63 +11,21 @@ import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
 import { route } from '../route.ts';
 import { workloadsOf } from './bindings.ts';
 
-/**
- * What a trust binding names, looked up for whoever sets one up: a GitHub repository's or
- * owner's IDs, a GitLab project's, and the repositories the deployment's
- * GitHub App is installed on. The pages cannot ask those hosts themselves,
- * since they connect only to coffre, and the vault reaches no network: the
- * app asks, and the vault is asked only who is calling. Neither route
- * writes anything, nor logs.
- *
- * What each asks outside, at most:
- *
- *   lookup        a GitHub owner, or a GitLab project: one request
- *                 (`transport`, 5 s, 64 KiB). A GitHub repository: through
- *                 the App when there is one, four requests (its
- *                 installation, a token, the repository, and once more on a
- *                 token GitHub refuses), then, when it is not installed
- *                 there, one public request.
- *   repositories  the App's listing: `MAX_LISTING_REQUESTS` (40) requests,
- *                 tokens and retries included, past which it answers the
- *                 repositories it reached, `truncated`.
- *
- * Every request has its own deadline (5 s public, 10 s the App's), and the
- * App's, all of a call's together, `GITHUB_DEADLINE_MS`: past it, 503
- * `deadline`, and nothing still asked goes on.
- */
-
-/** All of one call's requests to the GitHub App, from the first to the last byte of the last. */
 export const GITHUB_DEADLINE_MS = 20_000;
 
-/**
- * The IDs a binding names, under the names the host gives them: `Acme/API`
- * looked up is `acme/api`, as its tokens name it. A GitHub owner, a user or
- * an organization, has an ID alone.
- */
 export type WorkloadIds =
   | { github: string; repositoryId: string; ownerId: string }
   | { github: string; ownerId: string }
   | { gitlab: string; projectId: string; namespaceId: string };
 
 const GITHUB_OWNER = /^[A-Za-z0-9-]{1,39}$/;
-// GitHub names no repository `.` or `..`, which a URL would read as a step up its path.
 const GITHUB_REPOSITORY = /^[A-Za-z0-9-]{1,39}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 const GITLAB_PROJECT = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+){1,20}$/;
 
-/**
- * Before anything is asked outside: whether the caller sets up any service
- * account, as 0.14.7 weighed it (`setsUpAnywhere`): whoever runs the
- * instance, one `caller`; or a person on a session who could give one a
- * grant somewhere they reach, one `caller` and one statement, those places
- * with the instance's setting and every project role. Anyone else would
- * only spend the hour's lookups GitHub allows the deployment's address.
- */
 async function setsUp(ctx: ApiContext): Promise<void> {
-  // Another site's page, riding the visitor's cookie, would spend the deployment's hour of GitHub's lookups for nothing.
   if (ctx.crossSite) throw new ApiError('cross_origin', "a workload's repository is looked up on coffre's own page");
   const who = await ctx.caller();
   if (runsInstance(who.holds)) return;
-  // A service account, or a credential with a scope, sets none up (`givesService`): refused before any statement.
   if (who.principal.startsWith('user:') && who.holds.credentialScope == null) {
     const { places: known, setting, roles } = await placesWithSetup(ctx.db, projectsReached(who), true);
     if (setsUpAnywhere(who, settingOf(setting), roles, known)) return;
@@ -74,7 +33,6 @@ async function setsUp(ctx: ApiContext): Promise<void> {
   throw forbidden('only those who set up service accounts may trust workloads');
 }
 
-/** One of the GitHub App's answers, or its refusal in the API's words: past the deadline, `ms`, 503 `deadline`. */
 export async function asApp<T>(ask: (signal: AbortSignal) => Promise<T>, ms = GITHUB_DEADLINE_MS): Promise<T> {
   const signal = AbortSignal.timeout(ms);
   try {
@@ -86,18 +44,11 @@ export async function asApp<T>(ask: (signal: AbortSignal) => Promise<T>, ms = GI
   }
 }
 
-/** An ID as GitHub and GitLab answer one, a number, as text; null for anything else. */
 const idOf = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : null);
-/** The name the host answered, when it is the one asked but for case; else the one asked. */
 const nameOf = (value: unknown, given: string) => (typeof value === 'string' && value.toLowerCase() === given.toLowerCase() ? value : given);
-const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+const record = (value: unknown): JsonObject => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : {});
 
-/**
- * One public request, through the app's transport. Asked without signing
- * in, GitHub answers 60 an hour per address, which every user of a Workers
- * deployment shares: a 403 or a 429 says the hour's are spent.
- */
-async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound(`${url.hostname} did not find it: for a private one, type its IDs`)): Promise<Record<string, unknown>> {
+async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound(`${url.hostname} did not find it: for a private one, type its IDs`)): Promise<JsonObject> {
   try {
     return record(await ctx.transport.json(url));
   } catch (error) {
@@ -111,16 +62,6 @@ async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound
 }
 
 export const workloadRoutes = {
-  /**
-   * A GitHub repository's or owner's IDs, or a GitLab project's, which
-   * bindings name rather than names. A repository resolves through the
-   * deployment's GitHub App when it is installed there, private or not,
-   * and through GitHub's public API otherwise; a private one neither
-   * reaches is not found, and its IDs are typed in. A GitLab project is
-   * gitlab.com's, or a GitLab's at `gitlabUrl`, held to what a binding's
-   * issuer is (`checkFetchUrl`). Costs: `setsUp`, then what the file's
-   * header says is asked outside.
-   */
   ...route('GET /workloads/lookup', {
     input: z.object({
       github: z.string().max(200).optional(),
@@ -148,7 +89,6 @@ export const workloadRoutes = {
         const repository = await askPublic(
           ctx,
           new URL(`https://api.github.com/repos/${github}`),
-          // `not_installed`: the pages say this, where a 404 is otherwise theirs to word.
           app === null ? undefined : new ApiError('not_found', `GitHub did not find it, and the GitHub App is not installed on it: install it on ${owner}, or type its IDs`, 'not_installed'),
         );
         const [repositoryId, ownerId] = [idOf(repository.id), idOf(record(repository.owner).id)];
@@ -173,11 +113,6 @@ export const workloadRoutes = {
     },
   }),
 
-  /**
-   * The repositories the deployment's GitHub App is installed on, private
-   * ones too, for the pages' picker; `{ app: null }` when it has none.
-   * Costs: `setsUp`, then the App's listing (the file's header).
-   */
   ...route('GET /workloads/repositories', {
     run: async (ctx): Promise<GitHubAppRepositories | { app: null }> => {
       const app = workloadsOf(ctx).github;

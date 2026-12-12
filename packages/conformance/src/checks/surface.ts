@@ -1,19 +1,8 @@
-// Health: up, and ready once migrated; a fresh deployment, only once its
-// vault has adopted the database and its signer signed the first entry.
-// What else anyone on the network sees, its headers among it, `coffre
-// verify instance` checks, here as anywhere.
 import { clientFiles, serverCodeIn } from '../bundle.ts';
 import type { Deployment } from '../harness.ts';
 import type { Person } from './people.ts';
 import { expect, until } from '../report.ts';
 
-/**
- * A fresh deployment is not ready until its vault has adopted the database
- * and the signer has signed its first entry, what the app learns from the
- * vault's `about`. 0.14 asked the same of
- * its heartbeat and checkpoint, which 0.16 drops. Run first, while the
- * deployment is still fresh.
- */
 export async function readyOnceAdopted(deployment: Deployment): Promise<string> {
   const { origin } = deployment;
   if (!deployment.fresh) return 'not a fresh deployment: its database was adopted before the suite';
@@ -36,7 +25,6 @@ export async function health(deployment: Deployment): Promise<string> {
   return '/livez, /readyz and the built-in proxy routes';
 }
 
-/** The headers coffre sets on everything it answers, but the policy, whose nonce is each response's own. */
 const SECURED: Record<string, string> = {
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
@@ -45,15 +33,6 @@ const SECURED: Record<string, string> = {
   'cross-origin-resource-policy': 'same-origin',
 };
 
-/**
- * coffre's security headers on every kind of response the app gives, each
- * with a policy whose nonce is its own: pages, signed out and signed in, a
- * page's redirect to sign in, a page not found, the API's answers and its
- * refusals, a refusal of a body it never reads, sign-in's redirect to the
- * provider, and health. What answers each, Start's render or one of coffre's
- * server routes, all go through coffre's middleware; one it missed would
- * lack them.
- */
 export async function headers(deployment: Deployment, admin: Person): Promise<string> {
   const anonymous = (path: string, init: RequestInit = {}) => fetch(`${deployment.origin}${path}`, { redirect: 'manual', ...init });
   const kinds: [string, () => Promise<Response>][] = [
@@ -84,8 +63,6 @@ export async function headers(deployment: Deployment, admin: Person): Promise<st
     expect(!nonces.has(nonce), `${kind} (${response.status}) has the nonce of an earlier response`, seen);
     nonces.add(nonce);
   }
-  // On Node the app serves its static files itself, which keep for good and are never sniffed; on
-  // Workers, Cloudflare serves them, before the Worker runs.
   if (deployment.kind === 'node') {
     const asset = clientFiles(deployment.clientDir).find(({ name }) => name.startsWith('_coffre/assets/') && name.endsWith('.js'));
     expect(asset !== undefined, 'the build has no script under _coffre/assets/');
@@ -100,11 +77,6 @@ export async function headers(deployment: Deployment, admin: Person): Promise<st
   return `${kinds.length} kinds of response, each with coffre's headers and a nonce of its own${deployment.kind === 'node' ? '; static files kept for good, nosniff and same-origin' : ''}`;
 }
 
-/**
- * Nothing of the server in what the browser loads: the database layer, a
- * driver, a table only the server knows, a `COFFRE_*` read. Read from the
- * client files the app's own build wrote, as the browser gets them.
- */
 export async function browserBundle(deployment: Deployment): Promise<string> {
   const files = clientFiles(deployment.clientDir);
   expect(files.length > 0, `no client files in ${deployment.clientDir}`);

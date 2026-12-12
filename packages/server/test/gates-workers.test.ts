@@ -1,7 +1,4 @@
-// The workload gate's Durable Object in workerd: one object per workload, a proof taken once, a limit's
-// refusal, and a restart of workerd itself, its storage kept: the object's
-// day of counts comes back, written by its alarm, and its epoch does not,
-// so a proof taken before is refused for its nonce.
+import type { JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,7 +16,6 @@ let dir: string;
 let worker: Unstable_DevWorker | undefined;
 
 async function start() {
-  // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   worker = await unstable_dev(fileURLToPath(new URL('./workers/gates-worker.ts', import.meta.url)), {
     config: join(dir, 'wrangler.json'),
@@ -48,7 +44,7 @@ after(async () => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 });
 
-async function ask<T = GateAdmission>(body: Record<string, unknown>): Promise<T> {
+async function ask<T = GateAdmission>(body: JsonObject): Promise<T> {
   const response = await worker!.fetch('http://gate/', { method: 'POST', body: JSON.stringify(body) });
   assert.equal(response.status, 200, await response.clone().text());
   return (await response.json()) as T;
@@ -63,7 +59,6 @@ test('in workerd: a proof taken once per workload, a limit refused, and after a 
   const proof = { session: SESSION, jti: 'pA6p8w2Yb3fQe1kHn0S9qg', nonce };
   assert.deepEqual(await ask({ principal: 'token:api', replay: proof, counts: [DAY] }), { ok: true, nonce });
   assert.deepEqual(await ask({ principal: 'token:api', replay: proof }), { ok: false, reason: 'replayed' });
-  // Another workload's gate is another object, with a nonce of its own.
   const other = await ask({ principal: 'token:batch', replay: proof });
   assert.ok(!other.ok && other.reason === 'use_dpop_nonce' && other.nonce !== nonce);
 
@@ -71,7 +66,6 @@ test('in workerd: a proof taken once per workload, a limit refused, and after a 
   const refused = await ask({ principal: 'token:api', counts: [DAY] });
   assert.ok(!refused.ok && refused.reason === 'limit' && refused.first && refused.retryAfterMs > 0);
 
-  // The alarm writes the day's counts; then workerd stops, and starts again on the same storage.
   await sleep(FLUSH_MS + 2_000);
   await worker!.stop();
   worker = undefined;

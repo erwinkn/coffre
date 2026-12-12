@@ -30,7 +30,6 @@ async function editing(ctx: ApiContext, name: string, digest: string) {
   return { config, others: rows.filter((row) => row.name !== name) };
 }
 
-// Deployment code may supply literal Basic or AWS credentials. The management API only shows key references.
 function shown(definition: Definition): Definition {
   if (definition.kind !== 'credential') return definition;
   const { inject } = definition;

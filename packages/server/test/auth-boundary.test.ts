@@ -1,9 +1,3 @@
-// Where a request meets who it is, on the 0.16 contract: the app reads the
-// credential and hashes it, and the vault says who that is. What the app
-// still holds there: a vault it cannot ask is an outage, never a sign-out;
-// the address it vouches for; a page's render that meets an outage keeps its
-// headers; and in sign-in mode an Access assertion is nobody. 0.14.7's
-// `auth-boundary.test.ts` and `offboarding.test.ts` held the same.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -35,13 +29,11 @@ beforeEach(async () => {
     ...rows('identities', bos),
     ...rows('credentials', credential('bo-web', bo, { kind: 'browser', identityId: bos.id }), credential('bo-cli', bo)),
   );
-  // The schema's question, asked once of a fresh app.
   await app.request('/api/auth');
   app.calls.length = 0;
 });
 
 type Body = { error?: string; principal?: { id: string } };
-/** The ways a request carries a session: the CLI's bearer token, and the browser's cookie. */
 const SESSIONS = [
   ['bearer', { authorization: 'Bearer bo-cli' }],
   ['cookie', { cookie: `${SESSION}=bo-web` }],
@@ -51,12 +43,6 @@ const me = async (headers: Record<string, string>) => {
   return { response, body: (await response.json()) as Body };
 };
 
-/**
- * What a vault that cannot be asked throws, as the app meets it: the Node
- * vault's socket refused (`connectVault`), a Worker's RPC cut (Workers'
- * words), and the vault's own database down, which its RPC answers with
- * Postgres's code (`failureOf`).
- */
 const OUTAGES = [
   ['a socket refused', () => new Error('the vault at /run/coffre/vault.sock is unreachable: connect ECONNREFUSED', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) })],
   ['an RPC cut', () => new Error('Network connection lost.')],
@@ -75,11 +61,9 @@ test('a vault that cannot say who is calling is an outage: 503 unavailable, said
       const { response, body } = await me(headers);
       const at = `${outage}, ${carried}`;
       assert.deepEqual([response.status, body.error, response.headers.get('retry-after')], [503, 'unavailable', '5'], at);
-      // Nothing that signs the browser out: no cookie cleared.
       assert.deepEqual(response.headers.getSetCookie(), [], at);
       assert.equal(logged.mock.callCount(), 1, at);
       assert.match(logged.mock.calls[0]!.arguments[0] as string, /did not answer/, at);
-      // Any API route, not `/me` alone.
       const listed = await app.request('/api/projects', { headers });
       assert.equal(listed.status, 503, at);
     }
@@ -102,7 +86,6 @@ test('a session the vault checked and refused is signed out, not an outage: revo
   await amend(world, 'credentials', hashOf('bo-cli'), { revokedAt: new Date(), revokedBy: bo });
   await amend(world, 'credentials', hashOf('bo-web'), { expiresAt: new Date(Date.UTC(2026, 0, 1)) });
   assert.deepEqual([await refused(cli), await refused(web)], ['401 unauthenticated', '401 unauthenticated']);
-  // Put back as they were, then one edited behind the vault, its expiry moved on: its MAC no longer holds, and the vault reads no credential there.
   await amend(world, 'credentials', hashOf('bo-cli'), { revokedAt: null, revokedBy: null });
   await amend(world, 'credentials', hashOf('bo-web'), { expiresAt: new Date(Date.UTC(2027, 0, 1)) });
   assert.deepEqual([await refused(cli), await refused(web)], ['200 undefined', '200 undefined']);
@@ -118,8 +101,7 @@ test("on Workers the caller's address is Cloudflare's header, when it is an addr
   assert.equal(cloudflareSourceIp(new Request('https://coffre.test/api/me')), null);
 });
 
-/** A page as Start renders one: its loader asks the API, and a loader that throws makes its error page, a 500. */
-const page = (ask: (client: Parameters<Parameters<typeof app.render>[1]>[0]['client']) => Promise<unknown>) =>
+const page = <T>(ask: (client: Parameters<Parameters<typeof app.render>[1]>[0]['client']) => Promise<T>) =>
   app.render({ headers: { cookie: `${SESSION}=bo-web` } }, async ({ client }) => {
     try {
       return { shown: await ask(client) };
@@ -153,7 +135,6 @@ test("in sign-in mode an Access assertion is nobody's credential: alone it is si
     const { response, body } = await me({ ...assertion, ...headers });
     assert.deepEqual([response.status, body.principal?.id], [200, 'bo@acme.example'], carried);
   }
-  // The same through a page's render: its client forwards the session cookie alone.
   const rendered = await app.render({ headers: assertion }, ({ client }) => client.me().then(() => 'answered', (error: unknown) => (error instanceof CoffreError ? error.code : String(error))));
   assert.equal(await rendered.json(), 'unauthenticated');
 });

@@ -1,14 +1,5 @@
 import type { McpLimits, RateLimiter } from '@coffre/core/identity';
 
-/**
- * Limits for exchanges that count in this process: what Node has, where
- * Workers have Cloudflare's rate-limiting bindings. Fixed one-minute
- * windows, per key: `perSource` keys by the caller's address, `total` by
- * one key for everyone, `perConnection` an MCP connection's tool calls by
- * its ID. A deployment with several processes allows each its own; size
- * them to that. Workloads take the first
- * two, MCP all three.
- */
 export function processLimits(options: { perSource?: number; perConnection?: number; total?: number } = {}): McpLimits {
   return {
     perSource: windowed(options.perSource ?? 30),
@@ -18,7 +9,6 @@ export function processLimits(options: { perSource?: number; perConnection?: num
 }
 
 const WINDOW_MS = 60 * 1000;
-/** Keys counted at once; past that, the oldest window goes. */
 const MAX_KEYS = 10_000;
 
 function windowed(limit: number): RateLimiter {

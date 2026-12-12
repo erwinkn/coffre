@@ -1,15 +1,12 @@
-// A deployment's files, as `coffre setup` finds and fills them in: which
-// kind the directory holds, and on Workers, each Worker's wrangler.jsonc,
-// read and edited in place, its comments kept.
+import type { JsonObject } from '@coffre/client';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseErrorCode } from 'jsonc-parser';
 
-import { isEmpty, type Kind } from './init.ts';
+import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
-/** What a directory holds: a deployment of either kind, nothing yet (`isEmpty`), or something else. */
 export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   if (isEmpty(dir)) return 'empty';
   if (existsSync(join(dir, 'app', 'wrangler.jsonc')) && existsSync(join(dir, 'vault', 'wrangler.jsonc'))) return 'workers';
@@ -17,17 +14,9 @@ export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   return 'other';
 }
 
-/**
- * Install a deployment's packages, as its README says: pnpm, through
- * corepack when pnpm itself is missing. `purge`, when the person has said
- * yes already: a pnpm of another major than the one that installed
- * node_modules removes it first, and without a terminal it would ask, and
- * stop. `frozen`: exactly as the lockfile says, changing nothing.
- */
 export function install(dir: string, { purge = false, frozen = false }: { purge?: boolean; frozen?: boolean } = {}): Promise<void> {
   const attempt = (command: string, args: string[]) =>
     new Promise<{ code: number | null; output: string } | null>((resolve) => {
-      // Corepack would otherwise ask, on a stdin nobody types into, before fetching pnpm.
       const child = spawn(command, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
       let output = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
@@ -36,7 +25,6 @@ export function install(dir: string, { purge = false, frozen = false }: { purge?
       child.on('close', (code) => resolve({ code, output }));
     });
   return (async () => {
-    // pnpm's box about its own new release would come after the error, and take its place.
     const args = [
       'install',
       '--config.update-notifier=false',
@@ -52,12 +40,6 @@ export function install(dir: string, { purge = false, frozen = false }: { purge?
   })();
 }
 
-/**
- * Whether a deployment's packages are installed as its lockfile says. pnpm
- * keeps a copy of the lockfile it last installed in node_modules/.pnpm, the
- * same byte for byte: none, or another, is an install to do. Without a
- * lockfile, there is nothing to match: node_modules being there is all.
- */
 export function installed(dir: string): boolean {
   const lockfile = join(dir, 'pnpm-lock.yaml');
   if (!existsSync(lockfile)) return existsSync(join(dir, 'node_modules'));
@@ -65,45 +47,24 @@ export function installed(dir: string): boolean {
   return existsSync(copy) && projectLockfile(readFileSync(copy, 'utf8')) === projectLockfile(readFileSync(lockfile, 'utf8'));
 }
 
-/**
- * The project's own document of a lockfile. pnpm 12 writes one of its own
- * first, naming pnpm itself, then the project's after a `---`; its copy in
- * node_modules holds only the project's. A lockfile pnpm 11 wrote is one
- * document, read whole.
- */
 export function projectLockfile(lockfile: string): string {
   return lockfile.split(/^---\n/m).at(-1)!;
 }
 
-/**
- * Install a deployment that is not, before running its own tools (wrangler,
- * its CLI): a fresh clone has no node_modules. As its lockfile says, when it
- * has one, with the pnpm it pins; false when it was installed already.
- */
 export async function installAsLocked(dir: string): Promise<boolean> {
   if (installed(dir)) return false;
   await install(dir, { purge: true, frozen: existsSync(join(dir, 'pnpm-lock.yaml')) });
   return true;
 }
 
-/** Where `buildApp` leaves a Workers app, as wrangler deploys it: Vite's own wrangler.json for the build. */
 export const BUILT_APP = 'app/dist/server/wrangler.json';
 
-/** The route tree TanStack Start writes from the app's route files, committed with them. */
 export const ROUTE_TREE = 'app/src/routeTree.gen.ts';
 
-/**
- * Write the deployment's route tree, as its build does first of all: its own
- * Vite resolves the app's config, and TanStack's generator, a plugin of
- * that config, writes `ROUTE_TREE` from the route files there, by the
- * installed version's own rules, with no build after it. True when the file
- * changed; false when it did not, or the deployment has no Start app to ask.
- */
 export function generateRouteTree(dir: string): Promise<boolean> {
   const tree = join(dir, ROUTE_TREE);
   if (!existsSync(join(dir, 'app', 'vite.config.ts'))) return Promise.resolve(false);
   const before = existsSync(tree) ? readFileSync(tree, 'utf8') : null;
-  // Vite resolves from the deployment, whatever this CLI is bundled with.
   const script = `
     import { createRequire } from 'node:module';
     import { pathToFileURL } from 'node:url';
@@ -123,10 +84,6 @@ export function generateRouteTree(dir: string): Promise<boolean> {
   });
 }
 
-/**
- * Build the deployment's app, its own TanStack Start app, with its own
- * Vite, as its `pnpm run deploy` does: what wrangler then uploads as it is.
- */
 export function buildApp(dir: string): Promise<void> {
   const vite = join(dir, 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
   return new Promise((resolve, reject) => {
@@ -142,38 +99,26 @@ export function buildApp(dir: string): Promise<void> {
   });
 }
 
-/** A deployment's `@coffre/*` pins, as its package.json has them. */
 export function coffrePins(dir: string): Record<string, string> {
-  const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const manifest = parseManifest(readFileSync(join(dir, 'package.json'), 'utf8'));
   const pins: Record<string, string> = {};
-  for (const field of ['dependencies', 'devDependencies']) {
-    for (const [name, version] of Object.entries(manifest[field] ?? {})) {
+  for (const deps of [manifest.dependencies, manifest.devDependencies]) {
+    for (const [name, version] of Object.entries(deps ?? {})) {
       if (name.startsWith('@coffre/')) pins[name] = version;
     }
   }
   return pins;
 }
 
-/**
- * Every `@coffre/*` pin in `dir`'s package.json, moved to `version`; the
- * rest left as it is. What `pnpm bump` does to the examples, which `coffre
- * init` copies, and `coffre update` to a deployment.
- */
 export function bumpPins(dir: string, version: string): void {
   const path = join(dir, 'package.json');
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
-  for (const field of ['dependencies', 'devDependencies']) {
-    for (const name of Object.keys(manifest[field] ?? {})) {
-      if (name.startsWith('@coffre/')) manifest[field]![name] = version;
-    }
-  }
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
+  setCoffrePins(manifest, version);
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-/** A package pnpm would not install yet, and when it was published. */
 export type Held = { spec: string; publishedAt: Date };
 
-/** pnpm install refused packages younger than the deployment's minimumReleaseAge. */
 export class HeldBack extends Error {
   readonly held: Held[];
 
@@ -183,10 +128,6 @@ export class HeldBack extends Error {
   }
 }
 
-/**
- * The packages pnpm held back, as its error names them: in a lockfile it
- * checked, or as the only versions a range allows when it resolved.
- */
 export function heldBack(output: string): Held[] {
   if (!/MINIMUM_RELEASE_AGE|NO_MATURE_MATCHING_VERSION/.test(output)) return [];
   return [...output.matchAll(/^\s*(\S+@\d\S*) was published at (\S+?),?\s/gm)].map((match) => ({
@@ -195,21 +136,14 @@ export function heldBack(output: string): Held[] {
   }));
 }
 
-/** The deployment's minimumReleaseAge, in minutes, as its pnpm-workspace.yaml sets it; pnpm's own default, none, without one. */
 export function minimumReleaseAge(dir: string): number {
   const path = join(dir, 'pnpm-workspace.yaml');
   const match = existsSync(path) ? /^minimumReleaseAge:\s*(\d+)/m.exec(readFileSync(path, 'utf8')) : null;
   return match === null ? 0 : Number(match[1]);
 }
 
-/** How every temporary exclusion `coffre update` writes ends: with when it lapses. */
 const EXCLUDED = /^\s*- '([^']+)' # coffre update: until (\S+)/;
 
-/**
- * Exclude `held` from minimumReleaseAge, each until it clears, named in the
- * deployment's pnpm-workspace.yaml with that date: never silently, and
- * removed by `removeCleared` once the date has passed.
- */
 export function excludeUntil(dir: string, held: { spec: string; clears: Date }[], reason: string): void {
   const path = join(dir, 'pnpm-workspace.yaml');
   const lines = (existsSync(path) ? readFileSync(path, 'utf8') : '').replace(/\n*$/, '').split('\n');
@@ -225,7 +159,6 @@ export function excludeUntil(dir: string, held: { spec: string; clears: Date }[]
   writeFileSync(path, `${lines.join('\n')}\n`);
 }
 
-/** Remove the exclusions `excludeUntil` wrote whose date has passed; the packages they named. */
 export function removeCleared(dir: string, now: Date): string[] {
   const path = join(dir, 'pnpm-workspace.yaml');
   if (!existsSync(path)) return [];
@@ -242,22 +175,15 @@ export function removeCleared(dir: string, now: Date): string[] {
   return removed;
 }
 
-/**
- * The pnpm a deployment runs, `packageManager` in its package.json, set to
- * `wanted`, coffre's: then a laptop, CI and Workers Builds all install with
- * one pnpm, which holds minimumReleaseAge alike. The value it had, when it
- * changed; null when it was right already.
- */
 export function pinPackageManager(dir: string, wanted: string): string | undefined | null {
   const path = join(dir, 'package.json');
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as { packageManager?: string } & Record<string, unknown>;
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
   if (manifest.packageManager === wanted) return null;
   const was = manifest.packageManager;
-  let next: Record<string, unknown>;
+  let next: JsonObject;
   if (was !== undefined) {
     next = { ...manifest, packageManager: wanted };
   } else {
-    // New: after "private", or "name", as the examples have it.
     const after = 'private' in manifest ? 'private' : 'name';
     next = {};
     for (const [field, value] of Object.entries(manifest)) {
@@ -270,12 +196,6 @@ export function pinPackageManager(dir: string, wanted: string): string | undefin
   return was;
 }
 
-/**
- * Why pnpm install failed, in a sentence. The deployment's minimumReleaseAge
- * holds back every package published within the week, coffre's own
- * excepted, and that includes what coffre's packages depend on: say which,
- * and what to do, rather than pnpm's last lines.
- */
 export function installFailure(output: string): string {
   if (/MINIMUM_RELEASE_AGE|NO_MATURE_MATCHING_VERSION/.test(output)) {
     const held = [...output.matchAll(/^\s*(\S+@\d\S*) was published at/gm)].map((match) => match[1]!);
@@ -291,7 +211,6 @@ export function installFailure(output: string): string {
   return `pnpm install failed: ${output.trim().split('\n').slice(-3).join(' ')}`;
 }
 
-/** Each package's locked versions, from the `packages:` of a pnpm lockfile's project document. */
 export function lockedVersions(lockfile: string): Map<string, Set<string>> {
   const versions = new Map<string, Set<string>>();
   const section = /^packages:\n([\s\S]*?)(?=^\S|(?![\s\S]))/m.exec(projectLockfile(lockfile))?.[1] ?? '';
@@ -303,23 +222,12 @@ export function lockedVersions(lockfile: string): Map<string, Set<string>> {
   return versions;
 }
 
-/** A package whose locked version a fresh resolution moved. */
 export type Moved = { name: string; from: string[]; to: string[] };
 
-/**
- * Resolve every package again, from nothing, under the deployment's policy:
- * what a lockfile another pnpm wrote held too young, pnpm 11 replaces with
- * the newest version old enough, when the ranges allow one. Only a fresh
- * resolution does that: `pnpm update` checks the lockfile first and stops
- * there, and a lockfile with the held entries cut out installs without
- * them. So every package may move within its range, and each move is
- * returned, to be said. On failure the lockfile is put back.
- */
 export async function resolveAgain(dir: string): Promise<Moved[]> {
   const path = join(dir, 'pnpm-lock.yaml');
   const before = existsSync(path) ? readFileSync(path, 'utf8') : null;
   rmSync(path, { force: true });
-  // pnpm's copy of it, in node_modules, which it would check just the same.
   rmSync(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), { force: true });
   try {
     await install(dir, { purge: true });
@@ -336,9 +244,7 @@ export async function resolveAgain(dir: string): Promise<Moved[]> {
   return moved;
 }
 
-/** What setup reads of a Worker's wrangler.jsonc. */
 export type WorkerConfig = {
-  /** Its path, relative to the deployment, as wrangler's `-c` takes it. */
   path: string;
   name: string;
   accountId: string | null;
@@ -347,7 +253,6 @@ export type WorkerConfig = {
   route: string | null;
 };
 
-/** A value the examples ship, standing for the operator's own. */
 export function placeholder(value: string | null | undefined): boolean {
   return value === undefined || value === null || value === '' || /^replace-with-|example\.com\b/.test(value);
 }
@@ -357,7 +262,7 @@ export function readWorker(dir: string, path: string): WorkerConfig {
   const config = parse(readFileSync(join(dir, path), 'utf8'), errors, { allowTrailingComma: true }) as {
     name?: string;
     account_id?: string;
-    vars?: Record<string, unknown>;
+    vars?: JsonObject;
     hyperdrive?: { id?: string }[];
     routes?: (string | { pattern?: string })[];
   };
@@ -374,14 +279,6 @@ export function readWorker(dir: string, path: string): WorkerConfig {
   };
 }
 
-/**
- * What a deployment's Start app builds with and shares with coffre's pages:
- * @coffre/ui's peers, which it must have at exactly the versions the pages
- * are built with, and Vite's plugins for them; with Cloudflare's, the
- * wrangler it peers on, and the Workers types that wrangler does. `coffre
- * update` moves them with coffre's own packages; a test holds the list to
- * @coffre/ui's peers.
- */
 export const START_PACKAGES = [
   'react',
   'react-dom',
@@ -396,13 +293,11 @@ export const START_PACKAGES = [
   '@cloudflare/workers-types',
 ];
 
-/** A pin to move: a package, at the version a deployment has, and the one it gets. */
 export type PinMove = { name: string; from: string; to: string };
 
-/** The Start app's pins of the deployment in `dir` that are not the template's, at `template`. */
 export function startPinMoves(dir: string, template: string): PinMove[] {
   const pins = (path: string) => {
-    const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    const manifest = parseManifest(readFileSync(join(path, 'package.json'), 'utf8'));
     return { ...manifest.dependencies, ...manifest.devDependencies };
   };
   const [have, wanted] = [pins(dir), pins(template)];
@@ -413,25 +308,21 @@ export function startPinMoves(dir: string, template: string): PinMove[] {
   }));
 }
 
-/** Set each of `moves` in the deployment's package.json, where it has it. */
 export function movePins(dir: string, moves: readonly PinMove[]): void {
   const path = join(dir, 'package.json');
-  const manifest = JSON.parse(readFileSync(path, 'utf8')) as Record<string, Record<string, string> | undefined>;
+  const manifest = parseManifest(readFileSync(path, 'utf8'));
   for (const { name, to } of moves) {
-    for (const field of ['dependencies', 'devDependencies']) if (manifest[field]?.[name] !== undefined) manifest[field]![name] = to;
+    for (const deps of [manifest.dependencies, manifest.devDependencies]) if (deps?.[name] !== undefined) deps[name] = to;
   }
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-/** A value as the examples write one on a single line: `[{ "pattern": "…", "custom_domain": true }]`. */
 function inline(value: unknown): string {
   return JSON.stringify(value, null, 1).replace(/\n\s*/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']');
 }
 
-/** A change to a wrangler.jsonc: a value at a path, and, for a new property, the one it goes after. */
 export type Change = { path: JSONPath; value: unknown; after?: string };
 
-/** Make `changes` to the file at `path`, leaving the rest as it is, comments and all. Says which changed anything. */
 export function editWorker(dir: string, path: string, changes: readonly Change[]): boolean[] {
   const MARK = '\u0000coffre\u0000';
   let text = readFileSync(join(dir, path), 'utf8');

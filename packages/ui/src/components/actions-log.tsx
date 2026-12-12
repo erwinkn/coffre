@@ -8,11 +8,6 @@ import { Activity, Clock, ShieldCheck, SlashCircle } from './icons';
 
 const PAGE_SIZE = 50;
 
-/**
- * Everything one member did, newest first, from the audit log: the same
- * entries `coffre audit --actor` lists, said as the audit page says them.
- * Older pages come on request.
- */
 export function ActionsLog({ member }: { member: string }) {
   const client = useCoffre();
   const log = useInfiniteQuery({
@@ -21,7 +16,6 @@ export function ActionsLog({ member }: { member: string }) {
     initialPageParam: undefined as number | undefined,
     queryFn: ({ pageParam }) =>
       uiResult(() => client.audit.list({ actor: member, limit: PAGE_SIZE, before: pageParam })),
-    // A page lists fewer entries where they name many secrets: `more` says whether older ones follow.
     getNextPageParam: (page) =>
       page.ok && page.more && page.entries.length > 0 ? page.entries.at(-1)!.seq : undefined,
   });

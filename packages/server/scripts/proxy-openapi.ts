@@ -1,4 +1,4 @@
-// node --conditions=coffre:source packages/server/scripts/proxy-openapi.ts [--check]
+import type { JsonObject } from '@coffre/client';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { z } from 'zod';
@@ -9,7 +9,7 @@ const name = { type: 'string', pattern: CREDENTIAL_NAME.source };
 const definition = { $ref: '#/components/schemas/Definition' };
 const date = { type: 'string', format: 'date-time' };
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
-const object = (properties: Record<string, unknown>) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
+const object = (properties: JsonObject) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
 const json = (schema: object) => ({ 'application/json': { schema } });
 const saved = { name, savedAt: date, digest };
 function operation(operationId: string, result: object, body?: object, extraResponses?: object) {

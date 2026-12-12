@@ -1,9 +1,3 @@
-// `coffre verify`: a key held to the checks the vault answers in `about`,
-// made as it makes them; what the CLI sends while it checks one, which is
-// never a key; the
-// session `coffre login` made, used and left signed in; and the choice of
-// check, on a terminal and off one. The real instance's side is the server's
-// tests, and conformance, which runs this CLI against a deployment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -30,7 +24,6 @@ const CURRENT = 'vault-2026-10-03-bbbbbb';
 const PREVIOUS = 'vault-2025-01-10-aaaaaa';
 const keys = { current: randomBytes(32), previous: randomBytes(32), signing: randomBytes(32) };
 
-/** What an instance rotated once answers, as `about` makes it: both local vault keys, and the checks of the signing keys they stand for, the current first. */
 const material: KeyMaterial = {
   kek: { provider: 'local', id: CURRENT },
   previous: [{ provider: 'local', id: PREVIOUS }],
@@ -39,8 +32,7 @@ const material: KeyMaterial = {
 
 const b64 = (key: Buffer) => key.toString('base64');
 
-/** What a verdict threw: its kind, and its line. */
-async function refusal(verdict: () => unknown): Promise<string> {
+async function refusal(verdict: () => void): Promise<string> {
   try {
     await verdict();
   } catch (error) {
@@ -75,12 +67,10 @@ test("a key service and its signingKey: the signingKey passes as the signing key
   };
   assert.equal(keyVerdict(b64(keys.signing), moved), 'the signing key the vault signs with now; it wraps under arn:aws:kms:eu-west-1:111122223333:key/coffre, in aws-kms');
   assert.match(await refusal(() => keyVerdict(b64(keys.current), moved)), /^✗ a vault key the vault only verifies with, not the one it signs with now: .* The vault wraps under arn:\S+, in aws-kms$/);
-  // The local key's own signing key, pasted as such, is the same key: named a signing key.
   assert.match(await refusal(() => keyVerdict(b64(derivedSigningKey(keys.current)), moved)), /^✗ a signing key the vault only verifies with/);
 });
 
 test('a signingKey that is also a previous vault key passes as the signing key the vault signs with now', () => {
-  // A local vault key K, kept as the vault key it replaced, given to a key service as its signingKey: its check is first as the signing key, later as the vault key.
   const reused: KeyMaterial = {
     kek: { provider: 'aws-kms', id: 'arn:aws:kms:eu-west-1:111122223333:key/coffre' },
     previous: [{ provider: 'local', id: CURRENT }],
@@ -99,14 +89,11 @@ test('a malformed key is said to be one, without being shown; an empty answer sk
   assert.equal(await refusal(() => keyVerdict('', material)), '– not given: not checked');
 });
 
-// --- the command, against an instance that records what it is sent ---------------
-
 type Seen = { method: string; url: string; headers: IncomingMessage['headers']; body: string };
 
 const SESSION = `coffre_cli_${'s'.repeat(43)}`;
 
-/** An instance that answers `answer` for a call with the session, 401 for one without, and keeps every request. */
-async function fakeInstance(t: test.TestContext, answer: (method: string, path: string) => unknown) {
+async function fakeInstance(t: test.TestContext, answer: (method: string, path: string) => object | string | undefined | null) {
   const seen: Seen[] = [];
   const server = createServer((req, res) => {
     let body = '';
@@ -126,7 +113,6 @@ async function fakeInstance(t: test.TestContext, answer: (method: string, path: 
   return { origin: `http://127.0.0.1:${address.port}`, seen };
 }
 
-/** A home where `coffre login` signed in to `origin`. */
 function signedInHome(t: test.TestContext, origin: string): { home: string; store: () => string } {
   const home = mkdtempSync(join(tmpdir(), 'coffre-verify-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -138,7 +124,6 @@ function signedInHome(t: test.TestContext, origin: string): { home: string; stor
   return { home, store: () => readFileSync(file, 'utf8') };
 }
 
-/** `coffre <args>` off a terminal, `input` on its stdin. */
 async function coffre(args: string[], home: string, input = '', env: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('COFFRE_')));
   const child = spawn(process.execPath, ['--conditions=coffre:source', main, ...args], { env: { ...clean, HOME: home, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -151,20 +136,17 @@ async function coffre(args: string[], home: string, input = '', env: NodeJS.Proc
   return { code, stdout, stderr };
 }
 
-/** Every form a key could be sent in. */
 const forms = (key: Buffer) => [key.toString('base64'), key.toString('base64url'), key.toString('hex'), encodeURIComponent(key.toString('base64'))];
 
 test('coffre verify keys reads what the key is checked against, and sends nothing else: no key, in any form', async (t) => {
   const instance = await fakeInstance(t, (method, path) => (method === 'GET' && path === '/api/audit/keys' ? material : undefined));
   const { home } = signedInHome(t, instance.origin);
 
-  // On stdin, as a script pipes it: the key's line.
   const right = await coffre(['verify', 'keys'], home, `${b64(keys.current)}\n`);
   assert.equal(right.code, 0, right.stderr);
   assert.match(right.stdout, /✓ key +the vault key the vault signs with now; it wraps under vault ID vault-2026-10-03-bbbbbb \(from stdin\)/);
   assert.match(right.stdout, new RegExp(`The key is ${instance.origin}'s\\.`));
 
-  // 0.14's two lines, the app key's second: the vault key checked, and the app key's line said to be unread.
   const previous = await coffre(['verify', 'keys'], home, `${b64(keys.previous)}\n${b64(keys.signing)}\n`);
   assert.equal(previous.code, 1);
   assert.match(previous.stdout, /✗ key +a vault key the vault only verifies with, not the one it signs with now: .* \(from stdin\)/);
@@ -194,7 +176,6 @@ test('coffre verify keys is refused before any key is asked for, for someone who
 for (const role of ['user', 'owner'] as const) {
   test(`coffre verify instance, as a ${role}, uses the session coffre login made, and leaves it signed in`, async (t) => {
     const me = { principal: { type: 'user', id: 'root@acme.example' }, registered: true, tampered: false, instanceRole: role === 'user' ? 'member' : role, runsInstance: role !== 'user', canReadAudit: true, environments: [] };
-    // The newest page of the log: an entry signed since the head, and one it numbers, proven.
     const audit = { entries: [{ seq: 1, proof: 'unproven' }, { seq: 0, proof: 'proven' }], more: false, next: null, head: { size: 1, signedAt: '2026-11-14T00:00:00Z' }, holes: [] };
     const instance = await fakeInstance(t, (method, path) =>
       method === 'GET' && path === '/api/me' ? me : method === 'GET' && path === '/api/audit' ? audit : undefined,
@@ -202,14 +183,12 @@ for (const role of ['user', 'owner'] as const) {
     const { home, store } = signedInHome(t, instance.origin);
     const before = store();
     const run = await coffre(['verify', 'instance'], home);
-    // A stand-in for an instance fails the anonymous checks; what matters here is what is done with the session.
     assert.equal(run.code, 1);
     if (role === 'user') {
       assert.match(run.stdout, /✗ owner +root@acme\.example is not an admin or owner of all of http:\/\/127\.0\.0\.1:\d+: nothing was made/);
       assert.doesNotMatch(run.stdout, /setup|clean-up/);
     } else {
       assert.match(run.stdout, /✓ owner +root@acme\.example, an owner, with this CLI's session/);
-      // 0.16.0 walks no whole log, as the owner or the token: one page of it, held to the head the vault signed.
       assert.doesNotMatch(run.stdout, /verification/);
       assert.match(run.stdout, /✓ owner log proofs +1 entry of the newest page proven against the vault's head of 1, signed at 2026-11-14T00:00:00Z; 1 past it, none missing/);
       assert.deepEqual(instance.seen.filter(({ url }) => url.startsWith('/api/audit')).map(({ url }) => url), ['/api/audit?detail=1&limit=200']);
@@ -218,7 +197,6 @@ for (const role of ['user', 'owner'] as const) {
     const signed = instance.seen.filter(({ headers }) => headers.authorization !== undefined);
     assert.ok(signed.length > 0);
     assert.ok(signed.every(({ headers }) => headers.authorization === `Bearer ${SESSION}`), 'another credential');
-    // No second sign-in, and the session never ended: nothing at /api/auth but the anonymous look at how to sign in.
     assert.deepEqual([...new Set(instance.seen.filter(({ url }) => url.startsWith('/api/auth')).map(({ method, url }) => `${method} ${url}`))], ['GET /api/auth']);
     assert.ok(!instance.seen.some(({ method, url }) => method === 'DELETE' && url.startsWith('/api/sessions')));
     assert.equal(store(), before);
@@ -230,7 +208,6 @@ test('coffre verify instance asks again for a page racing a pruning, and judges 
   const me = { principal: { type: 'user', id: 'root@acme.example' }, registered: true, tampered: false, instanceRole: 'owner', runsInstance: true, canReadAudit: true, environments: [] };
   const head = { size: 2, signedAt: '2026-11-14T00:00:00Z' };
   const entries = [{ seq: 1, proof: 'proven' }, { seq: 0, proof: 'proven' }];
-  // The first page's head still counts aging uses a pruning removed since; the next head does not.
   const pages = [{ entries, more: false, next: null, head, holes: [{ above: 0, below: null, kept: 0, aging: 3 }] }, { entries, more: false, next: null, head, holes: [] }];
   let read = 0;
   const instance = await fakeInstance(t, (method, path) =>
@@ -253,7 +230,6 @@ test('coffre verify instance without a session says to sign in first, and checks
   assert.equal(elsewhere.stderr, `coffre: ${signInError('not signed in: run `coffre login https://coffre.acme.example` first')}\n`);
   const named = await coffre(['--auth-mode', 'signin', 'verify', 'instance', 'https://coffre.acme.example'], home);
   assert.equal(named.stderr, `coffre: ${signInError('not signed in: run `coffre login https://coffre.acme.example` first')}\n`);
-  // Behind Cloudflare Access, 0.16.0 takes no CLI's credential: said in a sentence, nothing checked.
   const access = await coffre(['--auth-mode', 'cloudflare', 'verify', 'instance', 'https://coffre.acme.example'], home);
   assert.equal(access.stderr, `coffre: ${browsersOnly('https://coffre.acme.example')}\n`);
   const noUrl = await coffre(['--auth-mode', 'signin', 'verify', 'instance'], home);
@@ -281,7 +257,6 @@ test("coffre verify log, 0.14's walk of the whole log, says in a line what watch
 });
 
 test('coffre verify alone, on a terminal, asks which check, and runs the one chosen', { skip: ptySkip }, async (t) => {
-  // An instance that lets no one read the keys' material: the keys' check, chosen, says so and asks for no key.
   const instance = await fakeInstance(t, () => undefined);
   const { home } = signedInHome(t, instance.origin);
   const { output, code } = await inTerminal(['verify'], { ...cleanEnv(), HOME: home }, async (terminal) => {
@@ -312,16 +287,12 @@ test('coffre verify keys, on a terminal, asks for the key without showing it', {
   for (const key of Object.values(keys)) for (const form of forms(key)) assert.ok(!output.includes(form), 'a key was shown');
 });
 
-/** This process's environment without its COFFRE_ variables, which would pick another instance or credential. */
 function cleanEnv(): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('COFFRE_')));
 }
 
-// --- the token's reveal, found in the log once the signer publishes it -----------
-
 const CANARY = { project: 'conformance', environment: 'live', key: 'CANARY', value: 'coffre-canary-1' };
 
-/** A coffre whose reveal is request `r-1`, and whose log lists `pages`, one a read, the last again after. */
 function revealing(pages: unknown[][]): { send: typeof fetch; reads: () => number } {
   let reads = 0;
   const send = (async (input: Request) => {
@@ -349,7 +320,6 @@ test("a reveal the log never lists fails at the wait's end, and a read that stal
     (error: unknown) => error instanceof Failure && error.message === 'the reveal is logged 0 times, not once, in 0.2 s',
   );
   assert.ok(never.reads() > 1);
-  // A read that never answers: the wait's deadline aborts it, and the reveal is judged on what was read before.
   const stalled = (async (input: Request, init?: RequestInit) => {
     if (new URL(input.url).pathname === '/api/reveals') return Response.json({ operationId: 'r-1', values: { CANARY: CANARY.value } });
     const signal = init?.signal ?? input.signal;

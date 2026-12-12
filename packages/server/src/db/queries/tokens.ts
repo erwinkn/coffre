@@ -4,14 +4,6 @@ import { sql } from 'drizzle-orm';
 
 import type { Definition } from './members.ts';
 
-/**
- * A member's tokens as their list reads them (`GET /members/:member/tokens`),
- * with what says who may read it: the rows as they are, their MACs
- * unchecked. What they show decides nothing; the vault decides each change
- * of a token on its own read.
- */
-
-/** A live token of the member's, its row as stored: `scope` is its JSON, by place id. */
 export type TokenRow = {
   id: string;
   kind: string;
@@ -25,40 +17,20 @@ export type TokenRow = {
   lastUsedIp: string | null;
 };
 
-/**
- * A live grant of a service account's, at its place: `found` when the read
- * found its place's row, `tombstone` when that row is a deletion's.
- */
 export type HeldGrant = { projectId: string; environmentId: string | null; environmentSlug: string | null; role: string; definition: Definition | null; found: boolean; tombstone: boolean };
 
 export type MemberTokens = {
-  /** Null when no active member has that id. */
   member: null | {
-    /** Who admitted them last (`status_changed_by`). */
     admittedBy: string;
-    /** A service account's live grants; none read for a person. */
     grants: HeldGrant[];
   };
-  /** The instance's setting of where people set service accounts up, JSON, as its row says; null for a person, or with no row. */
   setting: string | null;
-  /** Newest first. */
   tokens: TokenRow[];
-  /** The slug of each project and environment the tokens' scopes name, by id, those still there. */
   slugs: Record<string, string>;
 };
 
-/** A place's id in a scope's JSON, as `JSON.stringify` writes it: one only a UUID matches, so the cast never fails, whatever a row holds. */
 export const SCOPE_ID = '"(?:projectId|environmentId)":"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"';
 
-/**
- * A member's live tokens, one statement on the credentials' live index: a
- * person's personal tokens and handles; a service account's tokens and its
- * workloads' sessions, but not what a trust binding issued a CI run (it
- * comes and goes with the run). For a service account, what
- * `managesService` weighs: its live grants, with their roles' rows, and the
- * instance's setting. A token is live while its member is active, of its
- * generation, not revoked and not past `at`.
- */
 export async function memberTokens(db: Queryable, member: string, at: Date): Promise<MemberTokens> {
   const service = member.startsWith('token:');
   const now = sql`${at.toISOString()}::timestamptz`;

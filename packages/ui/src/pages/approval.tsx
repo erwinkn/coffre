@@ -11,12 +11,6 @@ import type { approval } from '../options';
 
 const Route = pageRoute<typeof approval>();
 
-/**
- * Where an MCP client sends you to confirm a change it asked for: what it
- * would do, read afresh, and Approve, which makes it here and now, as you.
- * The app only hears what became of it. Nothing changes until you press
- * Approve, and a value you type goes to coffre and nowhere else.
- */
 export function ApprovalPage() {
   const loaded = Route.useLoaderData();
   const [decided, setDecided] = useState<Decision | null>(null);

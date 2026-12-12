@@ -5,9 +5,6 @@ import * as oauth from 'oauth4webapi';
 import { DevIdp } from '../../src/idp/idp.ts';
 import { get, location, REDIRECT_URI } from './helpers.ts';
 
-// coffre's OIDC client is built on oauth4webapi; this is the same sequence of
-// calls it makes, so a regression in either shows up here first.
-
 let idp: DevIdp;
 
 before(async () => {

@@ -1,15 +1,3 @@
-// Deploys on every push, for `coffre setup` on Workers: the deployment's
-// GitHub repository runs .github/workflows/deploy.yml, which `coffre init`
-// writes, under three of the repository's Actions secrets. Setup makes the
-// Cloudflare API token the workflow deploys with, scoped to what the deploy
-// needs, and sets the three through GitHub's API, each sealed to the
-// repository's public key with libsodium's sealed box, as GitHub's API
-// takes them. It shows none of them, and writes none.
-//
-// wrangler's login may not make API tokens: setup tries, and when Cloudflare
-// refuses, has the person make the token on a form it fills in, and checks
-// the token before it takes it. GitHub's sign-in is gh's when it has one,
-// else a fine-grained token made for this run, on a form filled in too.
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -22,19 +10,10 @@ import { templateDir } from './init.ts';
 import type { Step } from './steps.ts';
 import { listed } from './tty.ts';
 
-/** The workflow, where GitHub runs it from. */
 export const WORKFLOW = '.github/workflows/deploy.yml';
 
-/** The repository's Actions secrets the workflow reads. */
 export const SECRETS = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'DATABASE_OWNER_URL'] as const;
 
-/**
- * What the deploy does on Cloudflare, as `pnpm run deploy` does it: each
- * permission by its name on the dashboard, by its group's name in the API,
- * by its key in the dashboard's form, and a read that shows a token has it.
- * Workers Routes is the zone's coffre is served through; none on
- * workers.dev.
- */
 const PERMISSIONS = [
   { label: 'Workers Scripts Edit', group: 'Workers Scripts Write', key: 'workers_scripts', type: 'edit', read: (account: string) => `/accounts/${account}/workers/scripts` },
   { label: 'Account Settings Read', group: 'Account Settings Read', key: 'account_settings', type: 'read', read: (account: string) => `/accounts/${account}` },
@@ -43,16 +22,13 @@ const PERMISSIONS = [
 ] as const;
 const ROUTES = { label: 'Workers Routes Edit', group: 'Workers Routes Write', key: 'workers_routes', type: 'edit', read: (zone: string) => `/zones/${zone}/workers/routes` } as const;
 
-/** The token's name: which repository deploys with it. */
 export const tokenName = (repository: string) => `coffre deploys: ${repository}`;
 
-/** The permissions in words, as the dashboard names them, for the person making the token. */
 export function permissionsNeeded(account: Account, zone: Zone | null): string {
   const routes = zone === null ? '' : `; and Zone, ${zone.name}: ${ROUTES.label}`;
   return `Account, ${account.name}: ${listed(PERMISSIONS.map(({ label }) => label), 'and')}${routes}`;
 }
 
-/** The token's policies, under the account and its zone, by the ids of the permission groups Cloudflare lists. */
 export function deployPolicies(groups: readonly { id: string; name: string }[], account: string, zone: string | null): TokenPolicy[] {
   const id = (name: string) => {
     const group = groups.find((each) => each.name === name);
@@ -65,17 +41,11 @@ export function deployPolicies(groups: readonly { id: string; name: string }[], 
   ];
 }
 
-/**
- * The dashboard's form for a new API token, its permissions filled in. The
- * form takes all accounts and all zones from an address, nothing narrower:
- * the person picks the account and the zone there.
- */
 export function tokenForm(name: string, zone: Zone | null): string {
   const keys = [...PERMISSIONS, ...(zone === null ? [] : [ROUTES])].map(({ key, type }) => ({ key, type }));
   return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify(keys))}&accountId=*&zoneId=all&name=${encodeURIComponent(name)}`;
 }
 
-/** What a token may not do of what the deploy needs, by the dashboard's names: none when it may do it all. */
 export async function missingPermissions(api: CloudflareApi, account: string, zone: string | null): Promise<string[]> {
   const checks = [...PERMISSIONS.map(({ label, read }) => ({ label, path: read(account) })), ...(zone === null ? [] : [{ label: ROUTES.label, path: ROUTES.read(zone) }])];
   const missing: string[] = [];
@@ -83,13 +53,6 @@ export async function missingPermissions(api: CloudflareApi, account: string, zo
   return missing;
 }
 
-// --- the repository ------------------------------------------------------------------
-
-/**
- * A remote's repository, `owner/name`, when it is on `github`'s host: as
- * HTTPS, `https://github.com/acme/secrets.git`; as SSH,
- * `git@github.com:acme/secrets.git` or `ssh://git@github.com/acme/secrets`.
- */
 export function repositoryOf(remote: string, github: GitHub): string | null {
   const host = new URL(github.web).hostname;
   const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(remote);
@@ -107,7 +70,6 @@ export function repositoryOf(remote: string, github: GitHub): string | null {
   return where.hostname.toLowerCase() === host.toLowerCase() && parts.length === 2 && parts.every((part) => part !== '') ? parts.join('/') : null;
 }
 
-/** The address of the directory's remote: `origin`, or its only one. Null when it has none, or is no repository. */
 export function gitRemote(dir: string): string | null {
   const git = (args: string[]) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   const remotes = git(['remote']);
@@ -119,7 +81,6 @@ export function gitRemote(dir: string): string | null {
   return url.status === 0 ? url.stdout.trim() : null;
 }
 
-/** gh's token for a GitHub host, read from its stdout, never shown: null when gh is not here, or not signed in there. */
 export function ghToken(hostname: string): Promise<string | null> {
   return new Promise((resolve) => {
     const child = spawn('gh', ['auth', 'token', '--hostname', hostname], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
@@ -130,7 +91,6 @@ export function ghToken(hostname: string): Promise<string | null> {
   });
 }
 
-/** The form for a fine-grained GitHub token that may set the repository's secrets, and lasts a day: this run is all it is for. */
 export function githubTokenForm(github: GitHub, repository: string): string {
   const params = new URLSearchParams({
     name: `coffre setup: ${repository}`.slice(0, 40),
@@ -150,7 +110,6 @@ export class GitHubError extends Error {
   }
 }
 
-/** A repository's Actions secrets, through GitHub's API, under a token it never shows. */
 export class GitHubRepository {
   readonly #github: GitHub;
   readonly #token: string;
@@ -181,13 +140,11 @@ export class GitHubRepository {
     return response;
   }
 
-  /** The key secrets are sealed to, and its id. Refused when the token may not read the repository's secrets: GitHub says 404 for a repository it hides. */
   async publicKey(): Promise<{ id: string; key: Uint8Array }> {
     const { key_id: id, key } = (await (await this.#send('GET', '/public-key')).json()) as { key_id: string; key: string };
     return { id, key: Buffer.from(key, 'base64') };
   }
 
-  /** Whether the repository has a secret by this name. */
   async has(name: string): Promise<boolean> {
     try {
       await this.#send('GET', `/${name}`);
@@ -198,7 +155,6 @@ export class GitHubRepository {
     }
   }
 
-  /** Set a secret, sealed to the repository's key: GitHub opens it, and nobody else. */
   async set(name: string, value: string, publicKey: { id: string; key: Uint8Array }): Promise<void> {
     await sodium.ready;
     const sealed = Buffer.from(sodium.crypto_box_seal(Buffer.from(value, 'utf8'), publicKey.key)).toString('base64');
@@ -206,10 +162,7 @@ export class GitHubRepository {
   }
 }
 
-/** Whether GitHub refused a token for what it may do, or the repository it names. */
 const refused = (error: unknown) => error instanceof GitHubError && [401, 403, 404].includes(error.status);
-
-// --- the step -------------------------------------------------------------------------
 
 export type Pushes = {
   dir: string;
@@ -217,21 +170,14 @@ export type Pushes = {
   github: GitHub;
   api: CloudflareApi;
   account: Account;
-  /** The zone coffre is served through, whose routes the deploy sets; none on workers.dev. */
   zone: Zone | null;
-  /** The database owner's URL, which setup was given: the workflow migrates with it. */
   owner: URL;
-  /** A new Cloudflare token, even when the repository has one. */
   rotate: boolean;
   secrets: string[];
 };
 
 type Say = { aside: (text: string) => void; link: (label: string, address: string) => void };
 
-/**
- * Set the repository's three secrets, with the workflow in place: null when
- * the person would rather not now, having no GitHub token to give.
- */
 export async function deployOnPush(context: Pushes, step: Step, say: Say): Promise<{ text: string; details: string[] } | null> {
   const { repository, account, zone } = context;
   step.note(`GitHub: sign in, to set ${repository}'s secrets`);
@@ -253,7 +199,6 @@ export async function deployOnPush(context: Pushes, step: Step, say: Say): Promi
   for (const [name, value] of values) await repo.set(name, value, key);
   const rotated = token !== null && context.rotate ? await retire(context, token) : [];
 
-  // A deployment made before init wrote the workflow gets it now, to commit.
   const workflow = join(context.dir, WORKFLOW);
   const wrote = !existsSync(workflow);
   if (wrote) {
@@ -274,7 +219,6 @@ export async function deployOnPush(context: Pushes, step: Step, say: Say): Promi
   };
 }
 
-/** GitHub, as gh signs in to it, else under a token made for this run; null when the person would rather not now. */
 async function signIn(context: Pushes, step: Step, say: Say): Promise<{ repo: GitHubRepository; key: { id: string; key: Uint8Array }; how: string } | null> {
   const { github, repository, secrets } = context;
   const gh = await ghToken(new URL(github.web).hostname);
@@ -318,14 +262,8 @@ async function signIn(context: Pushes, step: Step, say: Say): Promise<{ repo: Gi
   return { ...found!, how: 'signed in to GitHub with the token given' };
 }
 
-/** A deploy token, its id, and in a few words where it came from. */
 type Made = { value: string; id: string | null; made: string };
 
-/**
- * The deploy's Cloudflare token: made through the API, when this login may
- * make tokens; else made by the person on the dashboard's form, filled in,
- * and checked before it is taken.
- */
 async function deployToken(context: Pushes, step: Step, say: Say): Promise<Made> {
   const { api, account, zone, repository, secrets } = context;
   const name = tokenName(repository);
@@ -358,11 +296,6 @@ async function deployToken(context: Pushes, step: Step, say: Say): Promise<Made>
   return taken!;
 }
 
-/**
- * After a rotation, the tokens the new one replaces, by its name: deleted
- * when this login may, else left to delete on the dashboard. A token whose
- * id Cloudflare did not say could be among them, and none is deleted.
- */
 async function retire(context: Pushes, token: Made): Promise<string[]> {
   const name = tokenName(context.repository);
   const byHand = ['Delete the token it replaces on Cloudflare: https://dash.cloudflare.com/profile/api-tokens'];

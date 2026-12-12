@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { byFolder, createClient, CoffreError } from '@coffre/client';
+import { byFolder, CoffreError, createClient, parseJson, urlComponent, type JsonObject } from '@coffre/client';
 import { EVERYWHERE } from '@coffre/core/access';
 
 import * as manage from '../src/manage.ts';
@@ -15,15 +15,14 @@ import { signedInWithToken } from './fakes.ts';
 
 type Call = { method: string; path: string; body: unknown };
 
-/** A client whose requests go to `answer`, each one kept; and what the command wrote. */
-function fixture(answer: (call: Call) => unknown) {
+function fixture(answer: (call: Call) => object | string | null) {
   const calls: Call[] = [];
   const api = createClient({
     url: 'https://coffre.test',
     transport: async (request) => {
       const url = new URL(request.url);
       const text = await request.text();
-      const call = { method: request.method, path: decodeURIComponent(url.pathname.slice('/api'.length)) + url.search, body: text === '' ? undefined : JSON.parse(text) };
+      const call = { method: request.method, path: urlComponent(url.pathname.slice('/api'.length)) + url.search, body: text === '' ? undefined : parseJson(text) };
       calls.push(call);
       const body = answer(call);
       return body instanceof Response ? body : Response.json(body);
@@ -56,12 +55,10 @@ test('tokens issue --output-file writes a new 0600 file, prints no token, and ne
   assert.ok(!written.out.includes(TOKEN) && !written.err.includes(TOKEN));
   assert.match(written.out, /^wrote service:deploy-slides's bearer token tok-1, reaching developer on market\/dev, until 2027-01-01, to .*token, readable by you alone/);
 
-  // A file there already: refused before any token is made.
   const again = fixture(() => assert.fail('no token is issued'));
   await assert.rejects(manage.tokensIssue(again.connect, ['deploy-slides', '--output-file', path], again.io), /exists already: the token goes only into a new file/);
   assert.equal(again.calls.length, 0);
 
-  // Refused by the instance: the file made for it goes.
   const refused = fixture(() => Response.json({ error: 'forbidden', message: 'no' }, { status: 403 }));
   const other = join(dir, 'other');
   await assert.rejects(manage.tokensIssue(refused.connect, ['deploy-slides', '--output-file', other], refused.io), CoffreError);
@@ -88,7 +85,6 @@ test('tokens issue --scope narrows what it reaches, by path and role, repeated o
 });
 
 const PERSONAL = 'coffre_pat_' + 'x'.repeat(40);
-/** What `/me` answers for Ada, as the personal token commands ask who they are about. */
 const ADA_ME = { principal: { type: 'user', id: 'ada@acme.example' } };
 
 test('tokens issue with no service makes a personal token: its label and scope said, an hour unless told, a week at most', async () => {
@@ -132,7 +128,6 @@ test('tokens with no service lists your personal tokens, to the minute; tokens r
   assert.equal(calls.at(-1)!.path, '/members/user:ada@acme.example/tokens/pat-1');
   await assert.rejects(manage.tokensRevoke(connect, ['pat-2', '--apply'], io), /you hold no personal token pat-2/);
 
-  // A service account holds none.
   const service = fixture(() => ({ principal: { type: 'service', id: 'ci' } }));
   await assert.rejects(manage.tokens(service.connect, [], service.io), /a service account holds no personal token/);
 });
@@ -176,7 +171,6 @@ test('admit makes a member, and for a service names the next steps: grant, then 
   ] as const) {
     await assert.rejects(manage.admit(person.connect, [...args], person.io), refusal);
   }
-  // A service account with its first grants: one call, and no next step to grant it.
   const granted = fixture(() => ({ member: 'token:deploy', instanceRole: 'member', scope: EVERYWHERE, created: true, changes: { 'market/dev': 'created', 'market/prod': 'created' } }));
   await manage.admit(granted.connect, ['deploy', '--service', '--grant', 'market/dev=developer,market/prod=viewer'], granted.io);
   assert.deepEqual(granted.calls, [{ method: 'PUT', path: '/members/token:deploy', body: { access: { 'market/dev': 'developer', 'market/prod': 'viewer' } } }]);
@@ -187,18 +181,15 @@ test('admit makes a member, and for a service names the next steps: grant, then 
   ] as const) {
     await assert.rejects(manage.admit(granted.connect, [...args], granted.io), refusal);
   }
-  // A name that says it is a service account's is one, with --service or not: service:deploy, or token:deploy as before.
   for (const name of ['service:deploy', 'token:deploy']) {
     const service = fixture(() => ({ member: 'token:deploy', instanceRole: 'member', scope: EVERYWHERE, created: false }));
     await manage.admit(service.connect, [name], service.io);
     assert.deepEqual(service.calls, [{ method: 'PUT', path: '/members/token:deploy', body: {} }]);
     assert.equal(service.written.out, 'service:deploy is a member already\n');
   }
-  // Its one role, `member`, is sent as none: a person who sets service accounts up and does not run the instance names no role.
   const member = fixture(() => ({ member: 'token:deploy', instanceRole: 'member', scope: EVERYWHERE, created: true }));
   await manage.admit(member.connect, ['deploy', '--service', '--role', 'member'], member.io);
   assert.deepEqual(member.calls, [{ method: 'PUT', path: '/members/token:deploy', body: {} }]);
-  // A scope it cannot hold is refused before any call, not dropped with the role.
   await assert.rejects(manage.admit(member.connect, ['deploy', '--service', '--role', 'member', '--environments', 'dev'], member.io), /drop the scope flags/);
   assert.equal(member.calls.length, 1);
 });
@@ -244,7 +235,6 @@ test('projects and environments: create, rename and archive, each one request, b
   await manage.environmentsRename(connect, ['deck/prod', '--slug', 'production', '--name', 'Production'], io);
   await manage.projectsArchive(connect, ['deck'], true, io);
   await manage.environmentsArchive(connect, ['deck/production'], false, io);
-  // A name only as an instance before 0.6.2 wants one: the slug, whatever --name says.
   assert.deepEqual(calls, [
     { method: 'PUT', path: '/projects/slides', body: { name: 'slides' } },
     { method: 'PUT', path: '/projects/slides/prod', body: { name: 'prod' } },
@@ -260,7 +250,6 @@ test('projects and environments: create, rename and archive, each one request, b
   );
   assert.equal(written.err, 'coffre: --name is ignored: a project goes by its slug\ncoffre: --name is ignored: an environment goes by its slug\n');
   await assert.rejects(manage.projectsRename(connect, ['deck'], io), /give it a new --slug/);
-  // --name alone, as a script from before 0.6.2 passes it: said to be ignored, and nothing sent.
   const sent = calls.length;
   await manage.projectsRename(connect, ['deck', '--name', 'Deck'], io);
   await manage.environmentsRename(connect, ['deck/production', '--name', 'Production'], io);
@@ -275,14 +264,12 @@ test("a project or environment that is there already: 0.16's 409 `exists` and 0.
   await manage.projectsCreate(now.connect, ['slides'], now.io);
   await manage.environmentsCreate(now.connect, ['slides/prod'], now.io);
   assert.equal(now.written.out, 'slides exists already: nothing changed\nslides/prod exists already: nothing changed\n');
-  // A fork is a new environment, or nothing: one there already is the refusal, said of the place.
   await assert.rejects(manage.fork(now.connect, ['slides/prod', 'staging'], now.io), /^Error: slides\/staging is there already: a fork makes a new environment\. Nothing was copied$/);
   const before = fixture(({ path }) =>
     path.split('/').length === 4 ? { environment: { slug: 'prod', name: 'prod', archivedAt: null }, created: false } : { project: { slug: 'slides', name: 'slides', archivedAt: null }, created: false });
   await manage.projectsCreate(before.connect, ['slides'], before.io);
   await manage.environmentsCreate(before.connect, ['slides/prod'], before.io);
   assert.equal(before.written.out, now.written.out);
-  // Any other conflict, or a refusal, is no `exists`: it fails.
   const other = fixture(() => Response.json({ error: 'conflict', message: 'the environment inherits from one that is gone', reason: 'broken_chain' }, { status: 409 }));
   await assert.rejects(manage.environmentsCreate(other.connect, ['slides/prod'], other.io), CoffreError);
   const refused = fixture(() => Response.json({ error: 'vault_refused', message: 'no', reason: 'no_access' }, { status: 403 }));
@@ -374,10 +361,8 @@ test('references lists what a place lends and holds, and who reads through each'
   const { connect, calls, written, io } = fixture(() => ({ references: [listed] }));
   await manage.references(connect, ['market/prod'], io);
   assert.deepEqual(calls, [{ method: 'GET', path: '/references?path=market%2Fprod', body: undefined }]);
-  // 0.16 keeps no record of who made a reference, or when.
   assert.equal(written.out, 'billing/prod/DATABASE_URL → market/prod/DATABASE_URL\n  read through by bo@acme.example, service:deploy\n');
 
-  // Breaking shows who stops reading, and breaks only with --apply.
   const breaking = fixture(({ method }) => (method === 'GET' ? { references: [listed] } : { reference: { ...listed, state: 'broken' } }));
   await manage.referencesBreak(breaking.connect, ['billing/prod/DATABASE_URL'], breaking.io);
   assert.match(breaking.written.out, /breaking it stops bo@acme\.example, service:deploy reading it there[\s\S]*Re-run with --apply to break it/);
@@ -409,10 +394,8 @@ test('fork --inherit copies nothing, says what its readers need, and is no fork 
   await assert.rejects(manage.fork(connect, ['market/prod', 'x', '--inherit', '--reference'], io), /--reference or --inherit, not both/);
   assert.equal(calls.length, 2);
 
-  // An instance before 0.7 would copy: refused before anything is made.
   const old = fixture(({ method }) => (method === 'GET' ? { permissions: [], keys: [], rotateAfterDays: null } : assert.fail('nothing is made')));
   await assert.rejects(manage.fork(old.connect, ['market/prod', 'prod-eu', '--inherit'], old.io), /older than forks that inherit \(coffre 0\.7\)/);
-  // And an answer that does not say it inherits is no success.
   const copied = fixture(({ method }) => method === 'GET'
     ? { permissions: [], keys: [], parents: [], rotateAfterDays: null }
     : { environment: { slug: 'prod-eu', name: 'prod-eu', archivedAt: null }, created: true, forked: { from: 'prod', keys: 3, references: 0, copied: [] } });
@@ -423,7 +406,7 @@ test("reset and remove, in a fork: back to the parent's value, or without its ke
   const { connect, calls, written, io } = fixture(({ method, path, body }) => {
     if (method === 'GET') return { permissions: [], keys: [], parents: path.includes('prod-eu') ? ['prod'] : [], rotateAfterDays: null };
     if (path.startsWith('/secrets/')) return { operationId: 'op', key: 'DATABASE_URL', inherit: (body as { inherit: boolean }).inherit };
-    return { operationId: 'op', keys: { SENTRY_DSN: (body as Record<string, unknown>).SENTRY_DSN === true ? 'dismissed' : 'restored' } };
+    return { operationId: 'op', keys: { SENTRY_DSN: (body as JsonObject).SENTRY_DSN === true ? 'dismissed' : 'restored' } };
   });
   await manage.resetSecret(connect, ['market/prod-eu/DATABASE_URL'], io);
   await manage.resetSecret(connect, ['market/prod-eu/DATABASE_URL', '--undo'], io);
@@ -444,7 +427,6 @@ test("reset and remove, in a fork: back to the parent's value, or without its ke
     ['PATCH', '/projects/market/prod-eu/dismissals', { SENTRY_DSN: null }],
   ]);
   assert.match(written.out, /^market\/prod-eu does without its parent's SENTRY_DSN: `coffre remove market\/prod-eu\/SENTRY_DSN --undo` inherits it again\nmarket\/prod-eu inherits SENTRY_DSN again/);
-  // Outside a fork, remove is no dismissal: archive is what takes a key out.
   await assert.rejects(manage.removeSecret(connect, ['market/prod/SENTRY_DSN'], io), /market\/prod inherits from no environment: `coffre archive market\/prod\/SENTRY_DSN`/);
 });
 
@@ -478,7 +460,7 @@ test('missing --check is a gate: it lists what is missing and fails, passes when
   assert.match(written.out, /^SENTRY_DSN\s+in prod, staging\n$/, 'the key, and the advice once, in the error');
   written.out = '';
   await assert.rejects(manage.missing(connect, ['market/dev', '--check', '--json'], io), /lacks a key/);
-  assert.deepEqual(JSON.parse(written.out), listing.missing);
+  assert.deepEqual(parseJson(written.out), listing.missing);
 
   listing = { missing: [], dismissed: [{ key: 'SENTRY_DSN', in: ['prod'], folder: null, dismissedBy: 'ada@acme.example', dismissedAt: '2026-10-16T00:00:00.000Z' }] };
   written.out = '';
@@ -490,7 +472,6 @@ test('missing --check is a gate: it lists what is missing and fails, passes when
 test('the CLI exits 1 on missing --check only once all it printed is out, through a pipe too', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'coffre-missing-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  // Far past a pipe's buffer: exiting at once would cut the JSON short.
   const missing = Array.from({ length: 2000 }, (_, i) => ({ key: `KEY_${String(i).padStart(4, '0')}`, in: ['prod', 'staging'], folder: null }));
   const server = createServer((req, res) => {
     assert.equal(req.url, '/api/projects/market/dev/missing');
@@ -512,7 +493,7 @@ test('the CLI exits 1 on missing --check only once all it printed is out, throug
     const [code] = await once(child, 'close');
     assert.equal(code, 1, stderr);
     assert.match(stderr, /^coffre: market\/dev lacks 2000 keys its sibling environments have: /);
-    if (json) assert.deepEqual(JSON.parse(stdout), missing);
+    if (json) assert.deepEqual(parseJson(stdout), missing);
     else assert.equal(stdout.split('\n').length, missing.length + 1);
   }
 });
@@ -533,7 +514,7 @@ test("sessions revoke warns when it is this CLI's own, and identities unlink say
   await manage.sessionsRevoke(preview.connect, ['ses-1'], preview.io);
   assert.match(preview.written.out, /would sign out your cli session ses-1, "coffre CLI on laptop", last used 2026-10-04: the one this command runs with, so this CLI signs out too\.\nNothing changed/);
   await manage.sessions(preview.connect, ['--json'], preview.io);
-  assert.deepEqual(JSON.parse(preview.written.out.slice(preview.written.out.indexOf('['))), listed.sessions);
+  assert.deepEqual(parseJson(preview.written.out.slice(preview.written.out.indexOf('['))), listed.sessions);
 
   const identities = { identities: [{ id: 'idn-1', provider: 'github', email: 'ada@acme.example', createdAt: '2026-01-01T00:00:00Z', lastSignInAt: null }] };
   const unlink = fixture(({ method }) => (method === 'GET' ? identities : { unlinked: true }));
@@ -570,7 +551,6 @@ test('apps lists the MCP clients you connected, unverified ones said so, and app
   assert.equal(revoke.written.out, 'disconnected Cursor, connected 2026-10-02, last used never\n');
   await assert.rejects(manage.appsRevoke(fixture(answer).connect, ['c0nn-9'], list.io), /you have no connected app c0nn-9: `coffre apps` lists them/);
 
-  // Where the deployment serves no MCP, as /me reports it, apps says so, and asks nothing more.
   const off = fixture(() => ({ features: { mcp: null, workloads: false } }));
   await manage.apps(off.connect, [], off.io);
   assert.match(off.written.out, /^MCP is off on this instance: no app connects here/);
@@ -589,7 +569,7 @@ test('folders lists the projects\' folders, or an environment\'s with its path; 
   await manage.folders(list.connect, [], list.io);
   assert.equal(list.written.out, 'Clients/  acme, globex\n');
   await manage.folders(list.connect, ['market/prod', '--json'], list.io);
-  assert.deepEqual(JSON.parse(list.written.out.slice(list.written.out.indexOf('['))), [{ folder: 'database', keys: ['DATABASE_URL'] }]);
+  assert.deepEqual(parseJson(list.written.out.slice(list.written.out.indexOf('['))), [{ folder: 'database', keys: ['DATABASE_URL'] }]);
 
   const rename = fixture(answer);
   await manage.foldersRename(rename.connect, ['Clients', 'Customers'], rename.io);
@@ -600,7 +580,6 @@ test('folders lists the projects\' folders, or an environment\'s with its path; 
   ]);
   assert.match(rename.written.out, /^Clients\/ is Customers\/ now: acme, globex\ndatabase\/ is db\/ now in market\/prod: DATABASE_URL\n$/);
 
-  // More than one project out of a folder is shown first.
   const preview = fixture(answer);
   await manage.foldersRemove(preview.connect, ['Clients'], preview.io);
   assert.deepEqual(preview.calls.map(({ method }) => method), ['GET']);
@@ -611,7 +590,6 @@ test('folders lists the projects\' folders, or an environment\'s with its path; 
   assert.deepEqual(removed.calls.filter(({ method }) => method === 'DELETE').map(({ path }) => path), ['/folders/Clients', '/folders/market/prod/database']);
   assert.match(removed.written.out, /acme, globex are in no folder now; Clients\/ is gone\nDATABASE_URL is in no folder now; database\/ is gone\n/);
 
-  // A folder's name has no slash: what has one is an environment, or a mistake.
   await assert.rejects(manage.foldersRename(rename.connect, ['market/prod/database', 'db'], rename.io), /a folder's name has no \//);
   await assert.rejects(manage.foldersRemove(rename.connect, ['market', 'database'], rename.io), /expected <project>\/<environment>, not "market"/);
 });
@@ -670,8 +648,7 @@ test('version prints the version alone, or the JSON answer, and asks nothing els
   await assert.rejects(manage.version(connect, ['market/prod/KEY'], io), /expected <project>\/<environment>/);
 });
 
-/** A role as `GET /roles` lists it, as it ships unless told. */
-function listedRole(id: string, definition: { name: string; permissions: string[]; protected: string[] }, more: Record<string, unknown> = {}) {
+function listedRole(id: string, definition: { name: string; permissions: string[]; protected: string[] }, more: JsonObject = {}) {
   const shipped = { ...definition, description: '' };
   return { id, ...shipped, builtin: true, edited: false, fixed: false, default: shipped, assignableToEnvironment: true, grants: 0, ...more };
 }
@@ -690,7 +667,6 @@ test('roles lists both columns of every role, says which an Owner made, edited o
   const { connect, calls, written, io } = fixture(() => LISTED_ROLES);
   await manage.roles(connect, [], io);
   assert.deepEqual(calls.map(({ method, path }) => `${method} ${path}`), ['GET /roles']);
-  // The first column as wide as its widest entry, Owner's, and two spaces after: every "protected:" lines up.
   assert.match(written.out, /\n {2}developer {8}\[project or env\] read, use, write {4}protected: use, write {2}\[edited\]\n/);
   assert.match(written.out, /\n {2}owner {12}\[project only\] {3}read, grant\.manage {2}protected: read {2}\[fixed\]\n/);
   assert.match(written.out, /\n {2}release-manager .*protected: use {2}\[custom\]\n/);
@@ -711,14 +687,11 @@ test('roles set says what the change would do and saves it only with --apply, ke
   assert.equal(preview.written.out, 'developer: read, use, write, protected: read, use, write\n  Widens secret.read for 1 person on market/prod, protected\nNothing changed. Re-run with --apply to save it.\n');
   const applied = fixture(({ method, path }) => (method === 'GET' ? LISTED_ROLES : path.endsWith('dryRun=1') ? impact : { role: null }));
   await manage.rolesSet(applied.connect, ['developer', '--protected', 'secret.read,secret.use,secret.write', '--apply'], applied.io);
-  // Saved as previewed, from the policy its preview was weighed from.
   assert.deepEqual(applied.calls.map(({ method, path }) => `${method} ${path}`), ['GET /roles', 'PUT /roles/developer?dryRun=1', 'PUT /roles/developer?revision=57.3f9a0c2e81b4d7a6']);
   assert.match(applied.written.out, /^saved developer: /);
-  // Its first column narrowed alone, the kept protected column narrows with it.
   const narrowed = fixture(({ method }) => (method === 'GET' ? LISTED_ROLES : impact));
   await manage.rolesSet(narrowed.connect, ['developer', '--permissions', 'use'], narrowed.io);
   assert.deepEqual(narrowed.calls[1]!.body, { name: 'Developer', description: '', permissions: ['secret.use'], protected: ['secret.use'] });
-  // A new role holds nothing it is not given; an instance role is one that ships.
   const made = fixture(({ method }) => (method === 'GET' ? LISTED_ROLES : impact));
   await manage.rolesSet(made.connect, ['qa', '--name', 'QA', '--permissions', 'use'], made.io);
   assert.deepEqual(made.calls[1]!.body, { name: 'QA', description: '', permissions: ['secret.use'], protected: [] });
@@ -761,6 +734,6 @@ test('settings alone reads them, with --json as they came; service-accounts and 
   assert.deepEqual(calls[2]!.body, { serviceAccounts: { environments: { except: ['prod'] } } });
   const [plain, json] = written.out.split('\n{');
   assert.match(plain!, /^service accounts, set up by anyone who holds access in: /);
-  assert.deepEqual(JSON.parse(`{${json!.slice(0, json!.indexOf('\n}') + 2)}`), { serviceAccounts: EVERYWHERE });
+  assert.deepEqual(parseJson(`{${json!.slice(0, json!.indexOf('\n}') + 2)}`), { serviceAccounts: EVERYWHERE });
   await assert.rejects(manage.settings(connect, ['--except-environments', 'prod'], io), manage.UsageError);
 });

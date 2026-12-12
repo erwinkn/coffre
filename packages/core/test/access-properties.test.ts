@@ -32,8 +32,6 @@ import {
 } from '../src/access.ts';
 import { propertySettings } from './properties.ts';
 
-// Independent specification from README's Roles tables. Do not derive these
-// tables or the scope rules from the implementation's constants/helpers.
 const permissions = ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'audit.read', 'environment.manage', 'grant.manage', 'project.manage'] as const;
 const roles = ['viewer', 'contributor', 'developer', 'maintainer', 'access-manager', 'auditor', 'owner'] as const;
 const rights: Record<Role, readonly Permission[]> = {
@@ -57,8 +55,6 @@ const management = ['environment.manage', 'grant.manage', 'project.manage'];
 const projects = ['market', 'ops', 'other'] as const;
 const slugs = ['dev', 'prod', 'other'] as const;
 
-// An environment's id is its project's and its slug, so that `market/dev`
-// and `ops/dev` are two environments with one slug.
 const grant = gs.record({
   projectId: gs.sampledFrom(['market', 'ops']),
   environment: gs.sampledFrom([null, 'dev', 'prod']),
@@ -85,12 +81,6 @@ function modelAdmits(filter: Filter, value: string | null): boolean {
   return 'only' in filter ? filter.only.includes(value) : !filter.except.includes(value);
 }
 
-/**
- * An instance role reaches the projects its scope takes in, and the
- * environments of the slugs it keeps, a project as a whole only when it
- * keeps them all. A grant on a project reaches it and its environments; on
- * an environment, that environment.
- */
 function modelAllows(member: Holdings, permission: Permission, place: Place): boolean {
   const slug = place.environmentId == null ? undefined : place.environmentSlug;
   const scoped = modelAdmits(member.scope.projects, place.projectId)
@@ -114,9 +104,6 @@ function everyPlace(): Place[] {
 const settings = propertySettings(128);
 test(`access decisions match the independent role and scope model, seed ${settings.seed}`, () => hegel.test((tc) => {
   const member = tc.draw(holder);
-  // Holdings is the core boundary: membership, expiry and credential validity
-  // have already been checked by the vault/caller. A service account is a
-  // member everywhere, holding only its grants.
   for (const kind of ['user', 'token'] as const) {
     const holdings: Holdings = kind === 'token' ? { ...member, role: 'member', scope: { projects: 'all', environments: 'all' } } : member;
     for (const place of everyPlace()) {
@@ -140,19 +127,15 @@ test(`roles, scopes and running the instance match the model, seed ${settings.se
   const administers = actor.role === 'admin' || actor.role === 'owner';
   const everywhere = actor.scope.projects === 'all' && actor.scope.environments === 'all';
   assert.equal(runsInstance(actor), administers && everywhere);
-  // An Owner of the whole instance is an Owner whose scope narrows nothing: one of a project owns no instance.
   assert.equal(ownsInstance(actor), actor.role === 'owner' && everywhere);
-  // A project made now is one no `only` lists, and none `except` lists.
   const takesNewProjects = actor.scope.projects === 'all' || 'except' in actor.scope.projects;
   assert.equal(makesProjects(actor), administers && takesNewProjects && actor.scope.environments === 'all');
-  // A scope written another way decides the same.
   const normal = normalScope(actor.scope);
   for (const place of everyPlace()) assert.equal(inScope(normal, place), inScope(actor.scope, place));
 }, settings));
 
 const grants = gs.arrays(grant, { maxSize: 6 }).map((held) => [...new Map(held.map((item) => [JSON.stringify([item.projectId, item.environmentId]), item])).values()]);
 
-/** A service account as `issuesCredential` weighs it, its grants' places named as checks name them. */
 function account(held: Holdings['grants']) {
   const place = (item: Holdings['grants'][number]): Place => item.environmentId === null
     ? { projectId: item.projectId! }
@@ -167,18 +150,15 @@ test(`a credential reaches what both its scope and its account hold, and never m
   const service = (held: Holdings['grants'], credentialScope: Holdings['credentialScope'] = null): Holdings =>
     ({ role: 'member', scope: { projects: 'all', environments: 'all' }, grants: held, credentialScope });
   assert.equal(isCredentialScope(scope), true);
-  // Who runs the instance gives anything, so only the account bounds what they issue.
   const owner: Holdings = { role: 'owner', scope: { projects: 'all', environments: 'all' }, grants: [] };
   const issued = issuesCredential(owner, null, 'user:root', account(atIssue), account(scope).grants);
   for (const place of everyPlace()) {
     for (const permission of permissions) {
       const through = allows(service(now, scope), permission, place);
       assert.equal(through, modelAllows(service(now), permission, place) && modelAllows(service(scope), permission, place));
-      // Issued, whatever the account holds now, a request with it holds no more than the account did then.
       if (issued && through) assert.equal(modelAllows(service(atIssue), permission, place), true, JSON.stringify({ atIssue, scope, now, permission, place }));
     }
   }
-  // Issued only within the account: each of its grants' every permission, where it is.
   const within = account(scope).grants.every(({ role, place }) => rights[role].every((permission) => modelAllows(service(atIssue), permission, place)));
   assert.equal(issued, within);
 }, settings));
@@ -196,7 +176,6 @@ test('a scope narrows only the role: grants reach past it, and a project is in i
   assert.equal(mayManageAccess(admin, { projectId: 'market' }), false, 'a grant on market would reach market/prod');
   assert.equal(allows(admin, 'secret.read', at('market', 'dev')), false, 'an admin reads no values');
   assert.equal(runsInstance(admin), false);
-  // A slug not read is in no scope that names environments.
   assert.equal(inScope(scope, { projectId: 'market', environmentId: 'market/dev', environmentSlug: null }), false);
   assert.equal(inScope({ projects: 'all', environments: 'all' }, { projectId: 'market', environmentId: 'market/dev', environmentSlug: null }), true);
 });
@@ -211,18 +190,14 @@ test("a person's personal token holds their places within its scope, and nothing
   assert.equal(allows(token, 'secret.write', dev), true);
   assert.equal(allows(token, 'audit.read', dev), false, 'a maintainer reads no log');
   assert.equal(allows(token, 'secret.read', { projectId: 'billing' }), false);
-  // Where people set up service accounts, a Developer gives one what they hold; through a token, never.
   const developer: Holdings = { role: 'developer', scope: everywhere, grants: [] };
   assert.equal(givesService(developer, everywhere, 'viewer', dev), true);
   assert.equal(givesService({ ...developer, credentialScope: [issuedGrant({ projectId: 'market', environmentId: 'market/dev', role: 'developer' })] }, everywhere, 'viewer', dev), false);
-  // No role it may name manages access, so it gives and takes no grant anywhere.
   assert.deepEqual(DELEGABLE_ROLES, ['viewer', 'contributor', 'developer', 'maintainer', 'auditor']);
   assert.ok(DELEGABLE_ROLES.every((role) => !roleGrants(role, 'grant.manage')));
 });
 
 test('a grant whose fields name no coherent place covers nothing', () => {
-  // An environment grant whose environment row is gone reads back with no
-  // project, and a grant on every project of 0.4 names neither.
   for (const grant of [
     { projectId: null, environmentId: 'market/dev', role: 'owner' as const },
     { projectId: null, environmentId: null, role: 'owner' as const },

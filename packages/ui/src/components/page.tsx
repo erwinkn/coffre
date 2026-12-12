@@ -1,13 +1,6 @@
 import type { ReactNode } from 'react';
 import { Tile } from './tile';
 
-/**
- * The head of every page: an optional project tile, the title with a muted
- * aside, one line of description or facts, and the page's own actions.
- *
- * Where you are is already in the top bar's path, so the head does not repeat
- * it; it says what this page is.
- */
 export function PageHeader({
   tile,
   lead,
@@ -18,7 +11,6 @@ export function PageHeader({
   actions,
 }: {
   tile?: string;
-  /** Stands where the tile would, for pages that are not about a project. */
   lead?: ReactNode;
   title: ReactNode;
   aside?: ReactNode;
@@ -49,7 +41,6 @@ export function PageHeader({
   );
 }
 
-/** A bordered panel with a titled head; tables inside it run edge to edge. */
 export function Card({
   title,
   description,
@@ -65,7 +56,6 @@ export function Card({
   children: ReactNode;
   labelledBy: string;
   tone?: 'danger';
-  /** Takes the content column whole, for a table of many or long columns. */
   wide?: boolean;
 }) {
   return (
@@ -87,7 +77,6 @@ export function Card({
   );
 }
 
-/** One labelled fact in a card's `dl.facts`. */
 export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="fact">
@@ -97,11 +86,6 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-/**
- * A page that cannot be shown: no access, no such thing, or no session.
- *
- * It says which page, why in a sentence, and offers the one useful way out.
- */
 export function ClosedDoor({
   icon,
   label,

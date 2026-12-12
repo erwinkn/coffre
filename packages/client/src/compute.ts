@@ -1,21 +1,20 @@
+import type { JsonObject } from './json.ts';
 import type {
   BatchOptions, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, JwksKey,
   ProxiedCredential, Rewrapped, Sealed, Signed, SignOptions, VerifyOptions,
 } from './credential.ts';
 import { base64url, fromBase64url } from './dpop.ts';
 
-type Body = Record<string, unknown>;
+type Body = JsonObject;
 type Invalid = (detail?: string) => Error;
 type Action = 'signed' | 'verified' | 'encrypted' | 'decrypted' | 'rewrapped' | 'answered jwks for';
 type Compute = (asked: Body, what: Action) => Promise<{ body: Body; invalid: Invalid }>;
 type ComputeMethods = Omit<ProxiedCredential, 'url' | 'fetch' | 'presign' | 'sign'>;
 
-// A failed workload request has its own refusal message, even for JWKS.
 export function computeFailure(what: Action) {
   return what === 'answered jwks for' ? 'coffre answered no jwks' : `coffre ${what} nothing`;
 }
 
-// Each adapter also signs raw uploads and checks for a missing signature in its own way.
 export function signRequest(credential: string, bytes: Uint8Array, { purpose, format }: SignOptions) {
   return { sign: { credential, message: base64url(bytes), purpose, format } };
 }
@@ -77,7 +76,6 @@ function batchEntry(item: unknown): Body {
   return typeof item === 'object' && item !== null ? item as Body : {};
 }
 
-/** JSON omits undefined fields. Scalar decrypt puts version last, rewrap and batch items put it before AAD. */
 export function computeMethods(credential: string, compute: Compute): ComputeMethods {
   async function verify(message: string | Uint8Array, signature: string, options: VerifyOptions & { details?: boolean } = {}) {
     const { body, invalid } = await compute({
@@ -97,7 +95,7 @@ export function computeMethods(credential: string, compute: Compute): ComputeMet
     return decodePlaintext(body, opts.details, invalid);
   }
 
-  async function aesBatch(operation: 'encrypt' | 'decrypt' | 'rewrap', items: unknown[], { purpose }: BatchOptions) {
+  async function aesBatch(operation: 'encrypt' | 'decrypt' | 'rewrap', items: JsonObject[], { purpose }: BatchOptions) {
     const what = operation === 'rewrap' ? 'rewrapped' : operation === 'encrypt' ? 'encrypted' : 'decrypted';
     const { body, invalid } = await compute({ [operation]: { credential, purpose, items } }, what);
     if (!Array.isArray(body.items) || body.items.length !== items.length) throw invalid();
@@ -150,7 +148,7 @@ export function computeMethods(credential: string, compute: Compute): ComputeMet
 }
 
 function hmacBatches(credential: string, compute: Compute): Pick<ProxiedCredential, 'signBatch' | 'verifyBatch'> {
-  async function batch(operation: 'sign' | 'verify', items: unknown[], options: BatchOptions) {
+  async function batch(operation: 'sign' | 'verify', items: JsonObject[], options: BatchOptions) {
     if ('version' in options || Object.keys(options).some(field => field !== 'purpose')) throw new TypeError(`${operation}Batch options accept only purpose`);
     const { purpose } = options;
     const what = operation === 'sign' ? 'signed' : 'verified';

@@ -3,15 +3,9 @@ import { toast } from 'sonner';
 
 import { failureMessage } from './coffre.ts';
 
-/**
- * Dismiss missing keys, and say so at once in a toast with Undo. A refused
- * dismissal turns that toast into why it was refused, so the reason shows
- * whatever the list does next: when reading it again fails too, the panel
- * has no rows left to say it beneath.
- */
-export function dismissWithUndo(
+export function dismissWithUndo<D, R>(
   entries: MissingKey[],
-  { dismiss, restore }: { dismiss: (entries: MissingKey[]) => Promise<unknown>; restore: (entries: MissingKey[]) => Promise<unknown> },
+  { dismiss, restore }: { dismiss: (entries: MissingKey[]) => Promise<D>; restore: (entries: MissingKey[]) => Promise<R> },
 ): string | number {
   const said = toast.success(entries.length === 1 ? `${entries[0]!.key} dismissed` : `${entries.length} keys dismissed`, {
     action: {

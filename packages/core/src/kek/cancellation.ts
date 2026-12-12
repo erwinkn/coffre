@@ -8,12 +8,6 @@ export function checkOperation(operation?: KeyOperation, uncertain = false): voi
 
 const signals = new WeakMap<KeyOperation, AbortSignal>();
 
-/**
- * Enforce the deadline even when the caller's signal has not fired yet: one
- * signal for every call of an operation, so its deadline cancels them all at
- * once. With a timer per call, one call's could fire first, free its slot,
- * and start a key queued behind it whose own timer had not fired yet.
- */
 export function operationSignal(operation?: KeyOperation): AbortSignal | undefined {
   if (operation === undefined) return undefined;
   checkOperation(operation);
@@ -25,7 +19,6 @@ export function operationSignal(operation?: KeyOperation): AbortSignal | undefin
   return signal;
 }
 
-/** Credentials can finish later, but must never send a request after cancellation. */
 export function cancellable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (signal === undefined) return work;
   return new Promise((resolve, reject) => {

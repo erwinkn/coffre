@@ -20,7 +20,6 @@ after(async () => {
   await idp.stop();
 });
 
-/** A token verified as coffre would: under the keys its issuer's discovery names, for its audience. */
 async function verified(token: string, audience = AUDIENCE) {
   const discovery = (await (await get(`${idp.workloads.issuer}/.well-known/openid-configuration`)).json()) as { issuer: string; jwks_uri: string };
   assert.equal(discovery.issuer, idp.workloads.issuer);

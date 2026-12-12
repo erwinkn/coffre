@@ -10,7 +10,6 @@ import { scratch } from './scratch.ts';
 
 test('the canary scan detects plaintext in a Postgres bytea column', async (t) => {
   const url = `postgresql://coffre_owner:local-dev-only@127.0.0.1:${process.env.COFFRE_POSTGRES_PORT ?? '55432'}/${process.env.COFFRE_TEST_DATABASE ?? 'coffre_test'}`;
-  // Only storage is under test; every HTTP surface answers without a value.
   const clean = async () => new Response('{}');
   t.mock.method(globalThis, 'fetch', clean);
   const browser = new Browser('http://conformance.test');
@@ -66,7 +65,6 @@ async function fixture(t: test.TestContext) {
     admin: person, reader: person, bulk: person, stranger: person,
     leaver: { ...person, cli: person.api, cliToken: 'removed' }, service: { member: 'token:removed', token: 'removed', api: person.api },
   };
-  // The connection stays open so a test can change how the driver emits bytes.
   const deployment = {
     origin: 'http://conformance.test', database: async () => ({ ...sql, close: async () => {} }),
     output: () => '',
@@ -74,13 +72,11 @@ async function fixture(t: test.TestContext) {
   return { deployment, people, sql };
 }
 
-
 test('the HTTP scan waits for every reply and finds a leak in its final answer', async (t) => {
   const { deployment, people } = await fixture(t);
   const value = canary();
   let calls = 0;
   let active = 0;
-  // 47 GET calls as eight callers, and 36 pages as six browser callers.
   const answers = 47 * 8 + 36 * 6;
   t.mock.method(globalThis, 'fetch', async () => {
     const call = ++calls;

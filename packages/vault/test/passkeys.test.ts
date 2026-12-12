@@ -1,3 +1,4 @@
+import { parseJsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import test from 'node:test';
@@ -38,7 +39,7 @@ test('both ceremonies validate the wire fields, client data, RP and authenticato
     const verify = (fields: Partial<typeof input>) => 'name' in input
       ? verifyPasskeyRegistration({ ...input, ...fields }, expected)
       : verifyPasskeyAssertion({ ...input, ...fields }, stored);
-    const client = JSON.parse(Buffer.from(input.clientData, 'base64url').toString());
+    const client = parseJsonObject(Buffer.from(input.clientData, 'base64url').toString());
     const auth = Buffer.from(input.authenticatorData, 'base64url');
     for (const fields of [{ type: 'payment.get' }, { origin: 'https://elsewhere.test' }, { challenge: 'other' },
       { crossOrigin: true }, { crossOrigin: null }, { topOrigin: null }]) {

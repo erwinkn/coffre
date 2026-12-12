@@ -1,3 +1,4 @@
+import { parseJson, type JsonObject, type JsonValue } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { constants, createHash, createHmac, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -20,22 +21,16 @@ import {
 import { checkBinding, claimAt, differingClaims, type WorkloadProfile } from '@coffre/core/workloads';
 import { propertySettings } from './properties.ts';
 
-// The rules, based on
-// RFC 7515, 7517, 7518 and 7638, never computed by the code under test:
-// a size of 8,192, a tolerance of 30 s, an age of an hour, 32 keys.
 const MAX_TOKEN = 8192;
 const TOLERANCE = 30;
 const MAX_AGE = 3600;
 const MAX_KEYS = 32;
 
-// Keys come from the host's generator, once per run: an RSA key per case
-// would cost more than the whole budget. Only which key signed what decides
-// an outcome, never a key's bits, so a seed replays the same cases.
 const rsa = (modulusLength = 2048) => generateKeyPairSync('rsa', { modulusLength });
 const ec = (namedCurve = 'P-256') => generateKeyPairSync('ec', { namedCurve });
 const POOL = { rsaA: rsa(), rsaB: rsa(), rsaX: rsa(), ecA: ec(), ecB: ec(), ecX: ec(), weak: rsa(1024), p384: ec('P-384') };
 type KeyName = keyof typeof POOL;
-type Jwk = JsonWebKey & { kid?: string };
+type Jwk = JsonObject & Pick<JsonWebKey, 'kty' | 'n' | 'e' | 'x' | 'y' | 'crv'> & { kid?: string };
 const HONEST = ['rsaA', 'rsaB', 'ecA', 'ecB'] as const satisfies readonly KeyName[];
 const publicJwk = (name: KeyName) => POOL[name].publicKey.export({ format: 'jwk' }) as Jwk;
 const algOf = (name: KeyName) => (POOL[name].publicKey.asymmetricKeyType === 'rsa' ? 'RS256' : 'ES256');
@@ -45,11 +40,8 @@ const ISSUER = 'https://kube.acme.internal/clusters/prod';
 const AUDIENCE = 'https://secrets.acme.example';
 const part = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
 
-// --- what a token is, read independently -------------------------------------
-
 const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
-/** RFC 4648's base64url without padding; a length of 4n + 1 is no encoding. Unused trailing bits are ignored, as section 3.5 allows. */
 function base64url(text: string): Buffer | null {
   if (text.length % 4 === 1 || [...text].some((char) => !BASE64URL.includes(char))) return null;
   let bits = 0;
@@ -66,17 +58,14 @@ function base64url(text: string): Buffer | null {
   return Buffer.from(bytes);
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isObject = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value !== '';
-/** A claim the reader takes as text: nonempty, with no NUL and no lone surrogate. */
 const text = (value: unknown): value is string => nonempty(value) && !/[\0\p{Cs}]/u.test(value);
 
-/** A refusal the oracle expects: what is wrong, and the reasons that say it, null for any. */
 type Defect = { what: string; reasons: readonly WorkloadRefusal[] | null };
-type Verdict = { accept: true; claims: Record<string, unknown> } | { accept: false; defects: Defect[] } | { accept: 'either'; why: string };
+type Verdict = { accept: true; claims: JsonObject } | { accept: false; defects: Defect[] } | { accept: 'either'; why: string };
 
-/** Whether a JWK is one RFC 7517 lets verify `alg`, by its members alone. */
 function mayVerify(jwk: Jwk, alg: string, kid: string | undefined): boolean {
   if (jwk.kty !== (alg === 'RS256' ? 'RSA' : 'EC')) return false;
   if (kid !== undefined && jwk.kid !== kid) return false;
@@ -97,19 +86,13 @@ function signs(jwk: Jwk, alg: string, input: string, signature: Buffer): boolean
 
 const weakRsa = (jwk: Jwk) => jwk.kty === 'RSA' && Buffer.from(jwk.n!, 'base64url').length * 8 < 2048;
 
-/**
- * What section 3 says of a token, at `nowMs`. Times: `exp > t − 30`,
- * `nbf ≤ t + 30`, `iat ≤ t + 30` and `t − iat ≤ 3600`. jose, which checks
- * `exp` and `nbf`, reads t in whole seconds (RFC 7519's NumericDate), so
- * those two compare with t floored; `iat` with t exactly.
- */
 function oracle(token: string, keys: Jwk[], expected: { nowMs: number; maxLifetime?: number }): Verdict {
   const malformed = (what: string, reasons: readonly WorkloadRefusal[] | null = ['malformed']): Verdict => ({ accept: false, defects: [{ what, reasons }] });
   if (token.length === 0 || token.length > MAX_TOKEN) return malformed('size');
   const parts = token.split('.');
   if (parts.length !== 3 || parts.some((each) => each === '' || [...each].some((char) => !BASE64URL.includes(char)))) return malformed('not three base64url parts');
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
-  const json = (text: string): Record<string, unknown> | null | 'not base64url' => {
+  const json = (text: string): JsonObject | null | 'not base64url' => {
     const bytes = base64url(text);
     if (bytes === null) return 'not base64url';
     try {
@@ -120,13 +103,11 @@ function oracle(token: string, keys: Jwk[], expected: { nowMs: number; maxLifeti
     }
   };
   const [header, claims] = [json(headerPart), json(payloadPart)];
-  // A length no encoding has is refused, but which check notices first is jose's business.
   if (header === 'not base64url' || claims === 'not base64url') return malformed('a part is not base64url', null);
   if (header === null || claims === null) return malformed('a part is not a JSON object');
   if (!text(claims.iss) || !text(claims.sub) || !finite(claims.exp) || !finite(claims.iat)) return malformed('claim types');
   if (claims.nbf !== undefined && !finite(claims.nbf)) return malformed('nbf type');
 
-  // Any critical extension is one the reader does not know (it reads alg and kid alone), `b64` included: a JWT never leaves its payload unencoded.
   if (header.crit !== undefined) return malformed('crit');
 
   const defects: Defect[] = [];
@@ -135,7 +116,6 @@ function oracle(token: string, keys: Jwk[], expected: { nowMs: number; maxLifeti
   if (alg !== 'RS256' && alg !== 'ES256') {
     defects.push({ what: `alg ${JSON.stringify(alg)}`, reasons: ['signature'] });
   } else {
-    // A kid that is not a string names no key.
     const kid = typeof header.kid === 'string' ? header.kid : undefined;
     const candidates = keys.filter((jwk) => mayVerify(jwk, alg, kid));
     const signature = base64url(signaturePart);
@@ -144,7 +124,6 @@ function oracle(token: string, keys: Jwk[], expected: { nowMs: number; maxLifeti
     else if (signature === null || !candidates.some((jwk) => !weakRsa(jwk) && signs(jwk, alg, input, signature))) {
       defects.push({ what: 'signature', reasons: ['signature'] });
     } else if (candidates.some(weakRsa)) {
-      // Section 3: RSA keys are at least 2048 bits. A smaller one listed beside the key that signed may refuse the token, fail closed.
       either = 'a key under 2048 bits may verify too';
     }
   }
@@ -161,14 +140,11 @@ function oracle(token: string, keys: Jwk[], expected: { nowMs: number; maxLifeti
   if (!(aud === AUDIENCE || (Array.isArray(aud) && aud.length === 1 && aud[0] === AUDIENCE))) defects.push({ what: 'aud', reasons: ['audience'] });
   if (either !== null) {
     if (defects.length === 0) return { accept: 'either', why: either };
-    // Refused all the same, but the small key may say so first.
     for (const defect of defects) defect.reasons = defect.reasons && [...defect.reasons, 'signature'];
   }
   if (defects.length > 0) return { accept: false, defects };
   return { accept: true, claims };
 }
-
-// --- tokens, honest and not --------------------------------------------------
 
 type Signing =
   | { kind: 'key'; key: KeyName; as?: unknown }
@@ -180,12 +156,10 @@ function signature(input: string, signing: Signing, published: Jwk[]): string {
   if (signing.kind === 'bytes') return Buffer.from(signing.bytes).toString('base64url');
   const { publicKey, privateKey } = POOL[signing.key];
   if (signing.kind === 'key') {
-    // As the header says, where the key can: RS512 and PS256 too, which only the allowlist refuses.
     if (publicKey.asymmetricKeyType === 'ec') return sign(signing.as === 'ES384' ? 'sha384' : 'sha256', data, { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url');
     if (signing.as === 'PS256') return sign('sha256', data, { key: privateKey, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 }).toString('base64url');
     return sign(signing.as === 'RS512' ? 'sha512' : 'sha256', data, privateKey).toString('base64url');
   }
-  // Algorithm confusion: the verifying key's public bytes, in every spelling, as an HMAC secret.
   const jwk = published.find((each) => each.n === publicJwk(signing.key).n && each.x === publicJwk(signing.key).x) ?? publicJwk(signing.key);
   const secret = {
     pem: () => Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })),
@@ -196,7 +170,6 @@ function signature(input: string, signing: Signing, published: Jwk[]): string {
   return createHmac('sha256', secret).update(data).digest('base64url');
 }
 
-// Claim values a token may carry instead of the right one, as raw JSON: 1e400 parses to Infinity.
 const NUMBERS_WRONG = ['"1791028800"', '1e400', '-1e400', 'null', 'true', '[]', '{}', '"NaN"'];
 const NUMBERS_ODD = ['-0', '1e308', '-1e308', '0.5', '9007199254740993'];
 const CLAIM_EDITS: Record<string, readonly (string | null)[]> = {
@@ -214,13 +187,13 @@ const CLAIM_EDITS: Record<string, readonly (string | null)[]> = {
 type TokenEdit = { edit: 'swap-payload' | 'swap-signature' | 'twin' | 'respell' | 'standard-base64' } | { edit: 'insert'; text: string; at: number };
 type Mutation =
   | { kind: 'claim'; name: string; raw: string | null }
-  | { kind: 'alg'; alg: unknown }
-  | { kind: 'kid'; kid: unknown }
+  | { kind: 'alg'; alg: JsonValue | undefined }
+  | { kind: 'kid'; kid: JsonValue | undefined }
   | { kind: 'hmac'; secret: 'pem' | 'der' | 'jwk' | 'n' }
   | { kind: 'none'; bytes: Uint8Array }
   | { kind: 'embedded'; member: 'jwk' | 'jku' | 'x5u' | 'x5c' }
   | { kind: 'extra'; member: 'jwk' | 'jku' | 'x5u' | 'x5c' | 'typ' | 'cty' | 'b64' }
-  | { kind: 'crit'; crit: unknown; b64: unknown }
+  | { kind: 'crit'; crit: JsonValue | undefined; b64: JsonValue | undefined }
   | { kind: 'signer'; key: KeyName }
   | { kind: 'set'; edit: 'enc' | 'use-sig' | 'alg' | 'key_ops' | 'verify-op' | 'drop' | 'rename' | 'duplicate' | 'weak' | 'p384' | 'outsider' | 'strip-kids' }
   | { kind: 'size'; target: number }
@@ -228,23 +201,20 @@ type Mutation =
 
 const claimEdit = gs.sampledFrom(Object.keys(CLAIM_EDITS)).flatMap((name) => gs.sampledFrom(CLAIM_EDITS[name]!).map((raw) => ({ kind: 'claim' as const, name, raw })));
 const mutation = gs.oneOf<Mutation>(
-  // Claims are where most of the edges are: three times as likely as each other kind.
   claimEdit, claimEdit, claimEdit,
-  gs.sampledFrom<unknown>(['HS256', 'none', 'RS512', 'ES384', 'PS256', 'rs256', 'RS256', 'ES256', 'EdDSA', undefined, 5]).map((alg) => ({ kind: 'alg' as const, alg })),
-  gs.oneOf<unknown>(
-    gs.sampledFrom<unknown>([undefined, kidOf('rsaA'), kidOf('rsaB'), kidOf('ecA'), kidOf('ecB'), kidOf('rsaX'), kidOf('weak'), '', 5, null, ['kid-rsaA']]),
+  gs.sampledFrom<JsonValue | undefined>(['HS256', 'none', 'RS512', 'ES384', 'PS256', 'rs256', 'RS256', 'ES256', 'EdDSA', undefined, 5]).map((alg) => ({ kind: 'alg' as const, alg })),
+  gs.oneOf<JsonValue | undefined>(
+    gs.sampledFrom<JsonValue | undefined>([undefined, kidOf('rsaA'), kidOf('rsaB'), kidOf('ecA'), kidOf('ecB'), kidOf('rsaX'), kidOf('weak'), '', 5, null, ['kid-rsaA']]),
     gs.text({ maxSize: 8 }),
     gs.sampledFrom(['../keys/', '/etc/', 'kid-rsaA/../', 'https://evil.example/']).flatMap((prefix) => gs.sampledFrom(HONEST).map((name) => `${prefix}${kidOf(name)}`)),
   ).map((kid) => ({ kind: 'kid' as const, kid })),
   gs.sampledFrom(['pem', 'der', 'jwk', 'n'] as const).map((secret) => ({ kind: 'hmac' as const, secret })),
   gs.oneOf(gs.just(new Uint8Array()), gs.binary({ maxSize: 64 })).map((bytes) => ({ kind: 'none' as const, bytes })),
-  // A key in the header, or a URL to one, beside an outsider's signature: never trusted.
   gs.sampledFrom(['jwk', 'jku', 'x5u', 'x5c'] as const).map((member) => ({ kind: 'embedded' as const, member })),
-  // The same members beside an honest signature: ignored, so harmless.
   gs.sampledFrom(['jwk', 'jku', 'x5u', 'x5c', 'typ', 'cty', 'b64'] as const).map((member) => ({ kind: 'extra' as const, member })),
   gs.tuples(
-    gs.sampledFrom<unknown>([[], ['b64'], ['x-nope'], ['b64', 'x-nope'], ['b64', 'b64'], 'b64', [5], ['']]),
-    gs.sampledFrom<unknown>([undefined, true, false, 'true']),
+    gs.sampledFrom<JsonValue | undefined>([[], ['b64'], ['x-nope'], ['b64', 'x-nope'], ['b64', 'b64'], 'b64', [5], ['']]),
+    gs.sampledFrom<JsonValue | undefined>([undefined, true, false, 'true']),
   ).map(([crit, b64]) => ({ kind: 'crit' as const, crit, b64 })),
   gs.sampledFrom(Object.keys(POOL) as KeyName[]).map((key) => ({ kind: 'signer' as const, key })),
   gs.sampledFrom(['enc', 'use-sig', 'alg', 'key_ops', 'verify-op', 'drop', 'rename', 'duplicate', 'weak', 'p384', 'outsider', 'strip-kids'] as const).map((edit) => ({ kind: 'set' as const, edit })),
@@ -255,12 +225,10 @@ const mutation = gs.oneOf<Mutation>(
   ).map((edit) => ({ kind: 'token' as const, ...edit })),
 );
 
-// How far past an edge, either way: on it, a quarter second or a second off, or a minute; all exact in binary.
 const DELTAS = [-60, -1, -0.75, -0.25, 0, 0.25, 0.75, 1, 60];
 
 type TokenCase = { token: string; keys: Jwk[]; nowMs: number; maxLifetime?: number; mutations: Mutation[] };
 
-/** A token and its issuer's set: `adversarial`, up to three things done to it; `claims`, an honest signature and claims at their edges. */
 const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenCase => {
   const whole = tc.draw(gs.integers({ minValue: 1_600_000_000, maxValue: 2_000_000_000 }));
   const nowMs = whole * 1000 + tc.draw(gs.sampledFrom([0, 250, 500, 750]));
@@ -270,13 +238,11 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
   const signer = tc.draw(gs.sampledFrom(HONEST));
   const named = tc.draw(gs.booleans());
 
-  // Issued just now, for five minutes, but for one time at its edges, or for claims, any of them.
   const edge = focus === 'adversarial' ? tc.draw(gs.sampledFrom(['none', 'iat', 'exp', 'lifetime', 'nbf'] as const)) : null;
   const edgy = (field: typeof edge) => (edge === null ? tc.draw(gs.sampledFrom([true, false, false])) : edge === field);
   const [edgyIat, edgyExp, edgyLifetime, edgyNbf] = [edgy('iat'), edgy('exp'), edgy('lifetime'), edgy('nbf')];
   const delta = () => tc.draw(gs.sampledFrom(DELTAS));
   const clock = () => base(tc.draw(gs.sampledFrom(['whole', 't'] as const)));
-  // An hour old at most, and no further ahead than the tolerance.
   const iat = edgyIat ? (tc.draw(gs.booleans()) ? t - MAX_AGE : t + TOLERANCE) + delta() : t - 10;
   const exp = edgyExp ? clock() - TOLERANCE + delta() : edgyLifetime ? iat + MAX_AGE + delta() : t + 300;
   const nbf = edgyNbf ? (tc.draw(gs.booleans()) ? iat : clock() + TOLERANCE + delta()) : null;
@@ -291,7 +257,7 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
   if (tc.draw(gs.booleans())) payload.push(['kubernetes.io', JSON.stringify({ namespace: 'ci', serviceaccount: { name: 'deploy', uid: '4f1c' } })]);
 
   let keys: Jwk[] = HONEST.filter((name) => name === signer || tc.draw(gs.booleans())).map((name) => ({ ...publicJwk(name), ...(named ? { kid: kidOf(name) } : {}) }));
-  const header: Record<string, unknown> = { alg: algOf(signer), ...(named && tc.draw(gs.booleans()) ? { kid: kidOf(signer) } : {}) };
+  const header: JsonObject = { alg: algOf(signer), ...(named && tc.draw(gs.booleans()) ? { kid: kidOf(signer) } : {}) };
   let signing: Signing = { kind: 'key', key: signer };
   const mine = (jwk: Jwk) => jwk.n === publicJwk(signer).n && jwk.x === publicJwk(signer).x;
   const outsider: KeyName = algOf(signer) === 'RS256' ? 'rsaX' : 'ecX';
@@ -340,7 +306,6 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
       if (m.edit === 'drop') keys = keys.filter((jwk) => !mine(jwk));
       if (m.edit === 'rename') edit((jwk) => ({ ...jwk, kid: 'renamed' }));
       if (m.edit === 'strip-kids') keys = keys.map(({ kid: _, ...jwk }) => jwk);
-      // Another key of the same kind under the signer's kid.
       const twin: KeyName = { rsaA: 'rsaB', rsaB: 'rsaA', ecA: 'ecB', ecB: 'ecA' }[signer] as KeyName;
       if (m.edit === 'duplicate') keys.unshift({ ...publicJwk(twin), kid: kidOf(signer) });
       const extra = { weak: 'weak', p384: 'p384', outsider } as Record<string, KeyName>;
@@ -355,7 +320,6 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
     return `${input}.${signature(input, signing, keys)}`;
   };
   if (target !== null) {
-    // The shortest filler claim that brings the token to the target length or just past it; a signature's length depends on its key alone.
     const signed = build(payload);
     const length = (filler: number) => signed.length - part(payloadText(payload)).length + part(payloadText([...payload, ['pad', JSON.stringify('x'.repeat(filler))]])).length;
     let filler = Math.max(0, Math.floor(((target - length(0)) * 3) / 4) - 4);
@@ -369,13 +333,11 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
     if (edit.edit === 'swap-payload') token = `${h}.${other().split('.')[1]}.${s}`;
     else if (edit.edit === 'swap-signature') token = `${h}.${p}.${other().split('.')[2]}`;
     else if (edit.edit === 'twin' && s !== undefined && Buffer.from(s, 'base64url').length === 64) {
-      // ES256's other signature of the same claims: (r, n − s).
       const n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
       const bytes = Buffer.from(s, 'base64url');
       const high = (n - BigInt(`0x${bytes.subarray(32).toString('hex')}`)).toString(16).padStart(64, '0');
       token = `${h}.${p}.${Buffer.concat([bytes.subarray(0, 32), Buffer.from(high, 'hex')]).toString('base64url')}`;
     } else if (edit.edit === 'respell' && s !== undefined && s.length > 0) {
-      // The signature's last character with its unused low bits set: the same bytes, spelled another way.
       const last = BASE64URL.indexOf(s.at(-1)!);
       if (last >= 0) token = `${h}.${p}.${s.slice(0, -1)}${BASE64URL[last | 1]}`;
     } else if (edit.edit === 'standard-base64') {
@@ -390,7 +352,6 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
 });
 
 async function pipeline(token: string, keys: Jwk[], nowMs: number, maxLifetime?: number) {
-  // As the exchange runs it: the shape first, then the signature, audience and times.
   try {
     const decoded = decodeWorkloadToken(token);
     const claims = await verifyWorkloadToken(token, { keys }, { issuer: ISSUER, audience: AUDIENCE, now: new Date(nowMs), maxLifetime });
@@ -401,7 +362,6 @@ async function pipeline(token: string, keys: Jwk[], nowMs: number, maxLifetime?:
   }
 }
 
-/** The case against the oracle: accepted exactly when it says, with the claims signed; refused for the one thing wrong, when one is. */
 async function holds(tc: hegel.TestCase, generated: gs.Generator<TokenCase>) {
   const { token, keys, nowMs, maxLifetime, mutations } = tc.draw(generated);
   tc.note(JSON.stringify({ mutations, token, keys: keys.map(({ kty, kid, use, alg, crv }) => ({ kty, kid, use, alg, crv })), nowMs, maxLifetime }));
@@ -428,14 +388,10 @@ const tokenSettings = propertySettings(300);
 test(`a workload token is accepted exactly when well formed, signed by a key of the set that may verify it, from the issuer, for this instance alone and in time, and its claims are what was signed, seed ${tokenSettings.seed}`, () => hegel.testAsync((tc) => holds(tc, adversarial), tokenSettings));
 
 const atEdges = tokenCase('claims');
-// Cheap cases, and the edges are narrow: more of them, and fewer times more in a long run.
 const edgeSettings = propertySettings(800, 25);
 
 test(`an honestly signed token is accepted exactly when its times, issuer and audience are within section 3's bounds, to the second and the quarter second, seed ${edgeSettings.seed}`, () => hegel.testAsync((tc) => holds(tc, atEdges), edgeSettings));
 
-// --- uploaded key sets ---------------------------------------------------------
-
-// P-256 (SEC 2): y² = x³ − 3x + b over p.
 const P = 2n ** 256n - 2n ** 224n + 2n ** 192n + 2n ** 96n - 1n;
 const B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
 const unsigned = (bytes: Buffer) => (bytes.length === 0 ? 0n : BigInt(`0x${bytes.toString('hex')}`));
@@ -445,32 +401,28 @@ const asBase64url = (value: bigint, leadingZero = false) => {
   return Buffer.from(`${leadingZero ? '00' : ''}${hex.length % 2 ? '0' : ''}${hex}`, 'hex').toString('base64url');
 };
 
-/** An unsigned integer in its fewest bytes, base64url exactly (RFC 7518, section 6.3.1), or null. */
 function jwkInteger(value: unknown): bigint | null {
   if (typeof value !== 'string') return null;
   const bytes = base64url(value);
   if (bytes === null || bytes.length === 0 || bytes[0] === 0 || bytes.toString('base64url') !== value) return null;
   return unsigned(bytes);
 }
-/** A P-256 coordinate: 32 bytes exactly, in their one spelling. */
 function coordinate(value: unknown): bigint | null {
   if (typeof value !== 'string') return null;
   const bytes = base64url(value);
   return bytes !== null && bytes.length === 32 && bytes.toString('base64url') === value ? unsigned(bytes) : null;
 }
 
-/** RFC 7638: SHA-256 of the required members, in lexicographic order, with no whitespace. */
-const thumbprint = (jwk: Record<string, unknown>) =>
+const thumbprint = (jwk: JsonObject) =>
   createHash('sha256')
     .update(jwk.kty === 'RSA' ? `{"e":"${jwk.e}","kty":"RSA","n":"${jwk.n}"}` : `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`)
     .digest('base64url');
 
 const PRIVATE = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
 
-/** What section 8 keeps of an uploaded set, as the keys it keeps, each as kept, or null when it refuses the set. */
-function keptKeys(value: unknown): Record<string, unknown>[] | null {
+function keptKeys(value: unknown): JsonObject[] | null {
   if (!isObject(value) || !Array.isArray(value.keys) || value.keys.length > MAX_KEYS) return null;
-  const kept: Record<string, unknown>[] = [];
+  const kept: JsonObject[] = [];
   for (const jwk of value.keys as unknown[]) {
     if (!isObject(jwk) || PRIVATE.some((member) => Object.hasOwn(jwk, member))) return null;
     if (jwk.use === 'enc') continue;
@@ -503,13 +455,12 @@ const RSA_CHANGES = [
 ];
 const EC_CHANGES = ['p384', 'x-padded', 'x-short', 'x-long', 'x-respelled', 'swap', 'mirror', 'x-p', 'y-null', 'crv'];
 
-/** A key as an issuer publishes it, with members that change nothing, and half the time one thing changed: of any key, or of its kind. */
-const uploadedJwk = gs.composite((tc): unknown => {
+const uploadedJwk = gs.composite((tc) => {
   const rsa = tc.draw(gs.booleans());
   const ofKind = gs.sampledFrom(rsa ? RSA_CHANGES : EC_CHANGES);
   const change = tc.draw(gs.booleans()) ? tc.draw(gs.oneOf(gs.sampledFrom(ANY_KEY_CHANGES), ofKind, ofKind)) : null;
   const name: KeyName = change === 'weak' || change === 'p384' ? change : tc.draw(gs.sampledFrom(rsa ? ['rsaA', 'rsaB', 'rsaX'] as const : ['ecA', 'ecB', 'ecX'] as const));
-  const jwk: Record<string, unknown> = { ...publicJwk(name) };
+  const jwk: JsonObject = { ...publicJwk(name) };
   const kid = tc.draw(gs.sampledFrom(['own', 'own', 'none', 'k1'] as const));
   if (kid !== 'none') jwk.kid = kid === 'own' ? kidOf(name) : kid;
   if (tc.draw(gs.booleans())) jwk.use = 'sig';
@@ -522,6 +473,7 @@ const uploadedJwk = gs.composite((tc): unknown => {
   const leading = (bytes: Buffer, byte: number) => Buffer.concat([Buffer.from([byte]), bytes.subarray(1)]).toString('base64url');
   if (change !== null && change in RSA_EXPONENTS) jwk.e = asBase64url(RSA_EXPONENTS[change]!);
   switch (change) {
+    case null: break;
     case 'kid-empty': jwk.kid = ''; break;
     case 'kid-257': jwk.kid = 'k'.repeat(257); break;
     case 'kid-256': jwk.kid = 'k'.repeat(256); break;
@@ -538,7 +490,6 @@ const uploadedJwk = gs.composite((tc): unknown => {
     case 'oth': jwk.oth = []; break;
     case 'n-leading-zero': if (rsa) jwk.n = Buffer.concat([Buffer.from([0]), n]).toString('base64url'); break;
     case 'n-even': if (rsa) jwk.n = Buffer.concat([n.subarray(0, -1), Buffer.from([n.at(-1)! & 0xfe])]).toString('base64url'); break;
-    // 2047, 2048 and 2041 bits, in 256 bytes.
     case 'n-2047': if (rsa) jwk.n = leading(n, 0x7f); break;
     case 'n-2048': if (rsa) jwk.n = leading(n, 0x80); break;
     case 'n-2041': if (rsa) jwk.n = leading(n, 0x01); break;
@@ -551,10 +502,8 @@ const uploadedJwk = gs.composite((tc): unknown => {
     case 'x-padded': if (!rsa) jwk.x = `${jwk.x}=`; break;
     case 'x-short': if (!rsa) jwk.x = x.subarray(1).toString('base64url'); break;
     case 'x-long': if (!rsa) jwk.x = Buffer.concat([Buffer.from([0]), x]).toString('base64url'); break;
-    // The last character's unused bits set: the same bytes, spelled another way.
     case 'x-respelled': if (!rsa) jwk.x = `${(jwk.x as string).slice(0, -1)}${BASE64URL[BASE64URL.indexOf((jwk.x as string).at(-1)!) | 1]}`; break;
     case 'swap': if (!rsa) [jwk.x, jwk.y] = [jwk.y, jwk.x]; break;
-    // The point's mirror, (x, p − y): on the curve, another key.
     case 'mirror': if (jwk.crv === 'P-256') jwk.y = Buffer.from((P - unsigned(Buffer.from(jwk.y as string, 'base64url'))).toString(16).padStart(64, '0'), 'hex').toString('base64url'); break;
     case 'x-p': if (!rsa) jwk.x = asBase64url(P); break;
     case 'y-null': if (!rsa) jwk.y = null; break;
@@ -565,9 +514,8 @@ const uploadedJwk = gs.composite((tc): unknown => {
 
 const uploadedSet = gs.oneOf(
   gs.arrays(uploadedJwk, { minSize: 1, maxSize: 3 }).map((keys) => ({ keys })),
-  // Around the limit: copies of one key without a kid.
   gs.tuples(gs.sampledFrom(['rsaA', 'ecA'] as const), gs.integers({ minValue: MAX_KEYS - 1, maxValue: MAX_KEYS + 2 })).map(([name, count]) => {
-    const { kid: _, ...jwk } = publicJwk(name) as Record<string, unknown>;
+    const { kid: _, ...jwk } = publicJwk(name) as JsonObject;
     return { keys: Array.from({ length: count }, () => ({ ...jwk })) };
   }),
   gs.sampledFrom([null, 'keys', 5, [], {}, { keys: 'x' }, { keys: {} }, { keys: null }, [publicJwk('rsaA')], { keys: [null] }, { keys: [[]] }, { keys: ['k'] }]),
@@ -588,8 +536,8 @@ test(`an uploaded key set keeps exactly the signing keys section 8 allows, in th
     return;
   }
   assert.notEqual(expected, null, 'kept a set section 8 refuses');
-  const kept = (JSON.parse(result.jwks) as { keys: Record<string, unknown>[] }).keys;
-  const canonical = (keys: Record<string, unknown>[]) => keys.map((key) => JSON.stringify(Object.entries(key).sort(([a], [b]) => (a < b ? -1 : 1)))).sort();
+  const kept = (parseJson(result.jwks) as { keys: JsonObject[] }).keys;
+  const canonical = (keys: JsonObject[]) => keys.map((key) => JSON.stringify(Object.entries(key).sort(([a], [b]) => (a < b ? -1 : 1)))).sort();
   assert.deepEqual(canonical(kept), canonical(expected!), 'every signing key, with only the members that verify');
   const prints = kept.map(thumbprint);
   assert.deepEqual(prints, prints.toSorted(), 'in the order of their thumbprints');
@@ -597,17 +545,13 @@ test(`an uploaded key set keeps exactly the signing keys section 8 allows, in th
   const summaries = kept.map((key, i) => ({ kid: key.kid ?? null, alg: key.kty === 'RSA' ? 'RS256' : 'ES256', thumbprint: prints[i] }));
   assert.deepEqual(result.keys, summaries);
   assert.deepEqual(keySummaries(result.jwks), summaries);
-  // However listed, and its members however ordered: one digest.
-  const listed = (value as { keys: Record<string, unknown>[] }).keys;
+  const listed = (value as { keys: JsonObject[] }).keys;
   const order = tc.draw(gs.arrays(gs.integers({ minValue: 0, maxValue: 1000 }), { minSize: listed.length, maxSize: listed.length }));
   const shuffled = listed.map((key, i) => [order[i]!, Object.fromEntries(Object.entries(key).reverse())] as const).sort(([a], [b]) => a - b).map(([, key]) => key);
   assert.equal((await uploadedKeys({ keys: shuffled })).jwks, result.jwks);
 }, keySettings));
 
-// --- bindings ------------------------------------------------------------------
-
 const PROFILES: readonly WorkloadProfile[] = ['github', 'github-reusable', 'github-reusable-organization', 'gitlab', 'custom'];
-// Section 1: the claim that says what started the run may list several values.
 const EVENTS: Partial<Record<WorkloadProfile, { name: string; values: string[] }>> = {
   github: { name: 'event_name', values: ['push', 'workflow_dispatch', 'schedule', 'release', 'pull_request', 'workflow_run'] },
   'github-reusable': { name: 'event_name', values: ['push', 'workflow_dispatch', 'pull_request'] },
@@ -624,11 +568,9 @@ const VALUES = [
   'acme/api/.github/workflows/ci.yml@refs/heads/main', 'system:serviceaccount:ci:deploy', 'ci', '4f1c', 'İstanbul', 'straße',
 ];
 
-/** Sets an own property, `__proto__` included. */
-const put = (object: Record<string, unknown>, key: string, value: unknown) => Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
+const put = (object: JsonObject, key: string, value: unknown) => Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
 
-/** Puts a value at a path of keys, making objects on the way; a key taken by something else leaves it be. */
-function place(token: Record<string, unknown>, keys: string[], value: unknown) {
+function place(token: JsonObject, keys: string[], value: unknown) {
   let at = token;
   for (const key of keys.slice(0, -1)) {
     if (!Object.hasOwn(at, key)) put(at, key, {});
@@ -644,7 +586,7 @@ const bindingCase = gs.composite((tc) => {
   const event = EVENTS[profile];
   const names = tc.draw(gs.arrays(gs.sampledFrom(event ? [...CLAIM_NAMES, event.name, event.name] : CLAIM_NAMES), { minSize: 1, maxSize: 5, unique: true }));
   const binding: Record<string, string | string[]> = {};
-  const token: Record<string, unknown> = {};
+  const token: JsonObject = {};
   for (const name of names) {
     const value = name === event?.name
       ? tc.draw(gs.oneOf<string | string[]>(gs.sampledFrom(event.values), gs.arrays(gs.sampledFrom(event.values), { minSize: 1, maxSize: 3, unique: true })))
@@ -657,15 +599,19 @@ const bindingCase = gs.composite((tc) => {
       exact: one, upper: one.toUpperCase(), lower: one.toLowerCase(), prefix: one.slice(0, -1), suffix: `${one}x`, slash: `${one}/`, glob: `${one.slice(0, -1)}*`,
       space: ` ${one}`, number: Number(one) || 41532, list: [one], object: { [name]: one }, null: null, other: tc.draw(gs.sampledFrom(VALUES)),
     }[how];
-    // Where the token carries it: each dot a step into an object, or part of a key.
     const parts = name.split('.');
-    const keys = (cuts: boolean[]) => parts.reduce<string[]>((at, each, i) => (i > 0 && !cuts[i - 1] ? [...at.slice(0, -1), `${at.at(-1)}.${each}`] : [...at, each]), []);
+    const keys = (cuts: boolean[]) => {
+      const result: string[] = [];
+      for (const [i, part] of parts.entries()) {
+        if (i === 0 || cuts[i - 1]) result.push(part);
+        else result[result.length - 1] += `.${part}`;
+      }
+      return result;
+    };
     const cuts = () => tc.draw(gs.arrays(gs.booleans(), { minSize: parts.length - 1, maxSize: parts.length - 1 }));
     place(token, keys(cuts()), carried);
-    // Sometimes a second reading of the same name too, which makes it name nothing.
     if (parts.length > 1 && tc.draw(gs.integers({ minValue: 0, maxValue: 3 })) === 0) place(token, keys(cuts()), tc.draw(gs.sampledFrom([one, 'other'])));
   }
-  // GitHub's pull requests, at refs/pull/<n>/merge, and their base branch.
   if (profile.startsWith('github') && tc.draw(gs.booleans())) {
     const ref = tc.draw(gs.sampledFrom(['refs/pull/3/merge', 'refs/heads/main', '']));
     put(token, 'event_name', tc.draw(gs.sampledFrom(['pull_request', 'pull_request', 'pull_request_target'])));
@@ -673,12 +619,10 @@ const bindingCase = gs.composite((tc) => {
     put(token, 'base_ref', tc.draw(gs.sampledFrom(['main', 'Main', '', 'main/x', null])));
     put(token, 'workflow_ref', tc.draw(gs.sampledFrom([`acme/api/.github/workflows/ci.yml@${ref}`, 'acme/api/.github/workflows/ci.yml@refs/heads/main', `${ref}`, 5])));
   }
-  // A token is JSON: what it says survives a round trip.
-  return { profile, binding, token: JSON.parse(JSON.stringify(token)) as Record<string, unknown> };
+  return { profile, binding, token: JSON.parse(JSON.stringify(token)) as JsonObject };
 });
 
-/** Section 8: a name read every way its dots split it, naming a value only when exactly one reading reaches one. */
-function read(claims: Record<string, unknown>, name: string): unknown {
+function read(claims: JsonObject, name: string) {
   const parts = name.split('.');
   const found: unknown[] = [];
   for (let mask = 0; mask < 2 ** (parts.length - 1); mask++) {
@@ -701,13 +645,11 @@ function read(claims: Record<string, unknown>, name: string): unknown {
   return found.length === 1 ? found[0] : undefined;
 }
 
-/** The names of a binding's claims a token does not satisfy, by sections 1 and 2 and the GitHub rules of workloads.ts. */
-function unmet(profile: WorkloadProfile, binding: Record<string, string | string[]>, token: Record<string, unknown>): string[] {
+function unmet(profile: WorkloadProfile, binding: Record<string, string | string[]>, token: JsonObject): string[] {
   const github = profile.startsWith('github');
   let claims = token;
   const { event_name: event, ref, base_ref: base, workflow_ref: workflow } = token;
   if (github && event === 'pull_request' && typeof ref === 'string' && nonempty(base)) {
-    // A pull request's run reads as one at the branch it merges into: its ref, and the ref its workflow_ref ends in.
     const at = `refs/heads/${base}`;
     const file = typeof workflow === 'string' && workflow.endsWith(`@${ref}`) ? `${workflow.slice(0, workflow.length - ref.length)}${at}` : workflow;
     claims = { ...token, ref: at, workflow_ref: file };
@@ -716,7 +658,6 @@ function unmet(profile: WorkloadProfile, binding: Record<string, string | string
     const actual = read(claims, name);
     if (typeof actual !== 'string') return true;
     const values = typeof value === 'string' ? [value] : value;
-    // GitHub's environment names are case-insensitive; every other claim matches exactly.
     if (github && name === 'environment') return !values.some((each) => each.toLowerCase() === actual.toLowerCase());
     return !values.includes(actual);
   }).map(([name]) => name);
@@ -734,8 +675,8 @@ const pathKey = gs.sampledFrom(['a', 'b', 'a.b', 'b.c', 'kubernetes.io', 'io', '
 const nested: gs.Generator<unknown> = gs.composite((tc) => {
   const depth = tc.draw(gs.integers({ minValue: 0, maxValue: 3 }));
   const leaf = () => tc.draw(gs.sampledFrom<unknown>(['v', 'w', 5, null, ['v'], true]));
-  const object = (level: number): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
+  const object = (level: number): JsonObject => {
+    const out: JsonObject = {};
     for (const key of tc.draw(gs.arrays(pathKey, { maxSize: 3, unique: true }))) put(out, key, level > 0 && tc.draw(gs.booleans()) ? object(level - 1) : leaf());
     return out;
   };
@@ -745,7 +686,7 @@ const nested: gs.Generator<unknown> = gs.composite((tc) => {
 const pathSettings = propertySettings(400);
 
 test(`a claim name reads a value only when exactly one way of splitting it at its dots reaches one, seed ${pathSettings.seed}`, () => hegel.test((tc) => {
-  const claims = tc.draw(nested) as Record<string, unknown>;
+  const claims = tc.draw(nested) as JsonObject;
   const name = tc.draw(gs.arrays(gs.sampledFrom(['a', 'b', 'c', 'io', 'kubernetes', '__proto__', 'constructor']), { minSize: 1, maxSize: 5 })).join('.');
   tc.note(JSON.stringify({ claims, name }));
   assert.deepEqual(claimAt(claims, name), read(claims, name));
@@ -755,10 +696,10 @@ const keptSettings = propertySettings(200);
 
 test(`a binding that checks keeps every claim it was given, under its own name, seed ${keptSettings.seed}`, () => hegel.test((tc) => {
   const names = tc.draw(gs.arrays(gs.oneOf(gs.sampledFrom(CLAIM_NAMES), gs.fromRegex('[A-Za-z0-9_.:/-]{1,12}', { fullmatch: true })), { maxSize: 4, unique: true }));
-  const claims: Record<string, unknown> = { sub: 'system:serviceaccount:ci:deploy' };
+  const claims: JsonObject = { sub: 'system:serviceaccount:ci:deploy' };
   for (const name of names) put(claims, name, tc.draw(gs.sampledFrom(VALUES)));
   tc.note(JSON.stringify(claims));
-  let stored: Record<string, unknown>;
+  let stored: JsonObject;
   try {
     stored = checkBinding({ profile: 'custom', issuer: 'https://kube.acme.example', claims }).claims;
   } catch {
@@ -768,10 +709,7 @@ test(`a binding that checks keeps every claim it was given, under its own name, 
   for (const name of Object.keys(claims)) assert.equal(Object.hasOwn(stored, name) ? stored[name] : undefined, claims[name], name);
 }, keptSettings));
 
-// --- Cloudflare Access ---------------------------------------------------------
-
-/** Who an Access token names, by verifier.ts: a service by its common_name, else a person by email and sub, lowercased. */
-function principalOf(claims: Record<string, unknown>) {
+function principalOf(claims: { sub?: unknown; email?: unknown; email_verified?: unknown; common_name?: unknown }) {
   if (nonempty(claims.common_name)) return { type: 'service', id: claims.common_name, commonName: claims.common_name };
   if (nonempty(claims.email) && nonempty(claims.sub)) {
     const id = claims.email.toLowerCase();
@@ -806,17 +744,15 @@ test(`an Access assertion names a caller exactly when signed by the team's key w
   const verifiers = tolerance.map((clockToleranceSeconds) => new AccessIdentityVerifier({ issuer: ACCESS_ISSUER, jwksUrl, audience: ACCESS_AUDIENCE, clockToleranceSeconds }));
   await hegel.testAsync(async (tc) => {
     const which = tc.draw(gs.integers({ minValue: 0, maxValue: 1 }));
-    // An assertion as Access signs one, but for up to two things: each drawn from what it might be instead.
     const off = new Set(tc.draw(gs.arrays(gs.sampledFrom(['signer', 'alg', 'kid', 'header', 'iss', 'aud', 'exp', 'nbf', 'iat', 'identity', 'hmac'] as const), { maxSize: 2 })));
     const honest = <T>(field: Parameters<typeof off.has>[0], usual: readonly T[], others: readonly T[]): T => tc.draw(gs.sampledFrom(off.has(field) ? others : usual));
     const signer = honest('signer', ['rsaA', 'ecA'] as const, ['rsaX', 'ecB'] as const);
     const natural = algOf(signer);
-    const header: Record<string, unknown> & { alg: string; kid?: string } = {
+    const header: JsonObject & { alg: string; kid?: string } = {
       alg: honest('alg', [natural], ['HS256', 'none', 'RS512', natural === 'RS256' ? 'ES256' : 'RS256']),
       kid: honest('kid', [undefined, natural === 'RS256' ? 'access-rsa' : 'access-ec'], ['elsewhere', natural === 'RS256' ? 'access-ec' : 'access-rsa']),
-      ...honest<Record<string, unknown>>('header', [{}], [{ jwk: publicJwk(signer) }, { jku: `${jwksUrl}?evil` }, { crit: ['x-nope'], 'x-nope': 1 }]),
+      ...honest<JsonObject>('header', [{}], [{ jwk: publicJwk(signer) }, { jku: `${jwksUrl}?evil` }, { crit: ['x-nope'], 'x-nope': 1 }]),
     };
-    // Real time: each offset is five seconds or more from either tolerance's edges.
     const now = Date.now() / 1000;
     const at = (offset: number | string | undefined) => (typeof offset === 'number' ? Math.floor(now) + offset : offset);
     const exp = honest<number | string | undefined>('exp', [3600, 300], [undefined, -3600, -40, -20, -5, 'soon']);
@@ -832,7 +768,6 @@ test(`an Access assertion names a caller exactly when signed by the team's key w
     const token = `${input}.${signature(input, off.has('hmac') ? { kind: 'hmac', key: signer, secret: tc.draw(gs.sampledFrom(['jwk', 'pem', 'der', 'n'] as const)) } : { kind: 'key', key: signer, as: header.alg }, ACCESS_KEYS)}`;
     tc.note(JSON.stringify({ header, claims, tolerance: tolerance[which] }));
 
-    // RFC 7519 as jose reads it, with the times optional, and the audience any one of an array's.
     const tol = tolerance[which]!;
     const alg = header.alg;
     const signed = (alg === 'RS256' || alg === 'ES256') && !('crit' in header)
@@ -844,8 +779,6 @@ test(`an Access assertion names a caller exactly when signed by the team's key w
     const expected = signed && claims.iss === ACCESS_ISSUER && timely && (aud === ACCESS_AUDIENCE || (Array.isArray(aud) && aud.includes(ACCESS_AUDIENCE)))
       ? principalOf(claims)
       : null;
-    // A refusal is the verifier's: a JOSE verdict on the token, or a token that names no one. A bug, or a key set it could
-    // not fetch, is not one, and fails the test.
     const got = await verifiers[which]!.verify(token).catch((error: unknown) => {
       const fetching = error instanceof jose.JWKSTimeout || error instanceof jose.JWKSInvalid;
       if (fetching || !(error instanceof Error) || error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError) throw error;
@@ -863,7 +796,7 @@ test(`verified Access claims name a service by common_name, else a person by ema
   try {
     got = toPrincipal(claims);
   } catch {
-    // Refused: nobody.
+    got = null;
   }
   assert.deepEqual(got, principalOf(claims));
 }, principalSettings));

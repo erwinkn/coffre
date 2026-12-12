@@ -13,7 +13,6 @@ test('a sign-in error is a sentence of its own, naming no provider', () => {
 });
 
 test("the sign-in page's search keeps a same-origin next and an error code, and nothing else", () => {
-  // 0.14's `with` and `via` are dropped: 0.16 never sends them.
   assert.deepEqual(loginSearch({ next: '/projects', error: 'account_mismatch', with: 'github', via: 'oidc' }), {
     next: '/projects',
     error: 'account_mismatch',

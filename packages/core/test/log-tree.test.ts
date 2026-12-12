@@ -1,6 +1,4 @@
-// The tree against RFC 9162's recursion, the tiles against the tree, and
-// both against what Go's sumdb/tlog computed from the same leaves (the
-// vectors below), which shares no code with this.
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -27,7 +25,6 @@ import {
 
 const leaves = (n: number, from = 0) => Array.from({ length: n - from }, (_, i) => leafHash(Buffer.from(`entry ${from + i}`)));
 
-/** MTH over every leaf hash, by the RFC's recursion: the reference the tiles must match. */
 function reference(hashes: readonly Hash[]): Hash {
   if (hashes.length === 0) return EMPTY_ROOT;
   if (hashes.length === 1) return hashes[0]!;
@@ -36,7 +33,6 @@ function reference(hashes: readonly Hash[]): Hash {
   return nodeHash(reference(hashes.slice(0, k)), reference(hashes.slice(k)));
 }
 
-/** A tree grown to each size in turn, every tile ever written kept (its newest version). */
 function grow(sizes: readonly number[]): { tiles: Map<string, Buffer>; edge: Edge; all: Hash[] } {
   const tiles = new Map<string, Buffer>();
   const edge = Edge.empty();
@@ -49,7 +45,6 @@ function grow(sizes: readonly number[]): { tiles: Map<string, Buffer>; edge: Edg
   return { tiles, edge, all };
 }
 
-/** Nodes computed once each: the exhaustive checks below ask for the same ones many times. */
 function memo(nodes: Nodes): Nodes {
   const seen = new Map<string, Hash>();
   return (level, index) => {
@@ -113,13 +108,11 @@ test('inclusion and consistency proofs verify, and fail when anything is off', (
 });
 
 test('a proof of one entry among 70,001 reads at most 4 tiles', () => {
-  // Leaf 12,345 of 70,001: its own level-0 tile, then level 1, level 2, and the partial tile at the right edge.
   const keys = tilesFor((nodes) => inclusionProof(nodes, 12345, 70001));
   assert.ok(keys.length <= 4, `${keys.length} tiles`);
 });
 
 test('a tree past 2^32 leaves splits as the RFC says: no 32-bit arithmetic', () => {
-  // `n & (n - 1)` is 32-bit in JavaScript: 2^32 + 1 read as a power of two, and 2^32 + 2^31 split at the wrong place.
   const asked: string[] = [];
   const nodes = (level: number, index: number) => {
     asked.push(`${level}/${index}`);
@@ -130,10 +123,7 @@ test('a tree past 2^32 leaves splits as the RFC says: no 32-bit arithmetic', () 
   asked.length = 0;
   treeHash(nodes, 2 ** 33 + 2 ** 32);
   assert.deepEqual(asked, ['33/0', '32/2']);
-  // A consistency proof from 2^32 + 1 leaves is not one from a power of two, made or checked.
   assert.equal(consistencyProof(() => Buffer.alloc(32), 2 ** 32 + 1, 2 ** 32 + 2).length, 3);
-  // Checked against heads of a tree whose leaves are all one hash, so that any subtree's hash depends on its level
-  // alone and a tree of 2^33 leaves costs 33 hashes: a wrong split point shows.
   const levels: Hash[] = [leafHash(Buffer.from('x'))];
   const same: Nodes = (level) => {
     while (levels.length <= level) levels.push(nodeHash(levels.at(-1)!, levels.at(-1)!));
@@ -147,7 +137,6 @@ test('a tree past 2^32 leaves splits as the RFC says: no 32-bit arithmetic', () 
   }
 });
 
-/** The tiles left once the entries below `cut`, a multiple of 256, are pruned: every level-0 tile below it is gone, and nothing else. */
 function prune(tiles: ReadonlyMap<string, Buffer>, cut: number): Map<string, Buffer> {
   return new Map([...tiles].filter(([key]) => {
     const [level, index] = key.split('/').map(Number) as [number, number];
@@ -156,10 +145,6 @@ function prune(tiles: ReadonlyMap<string, Buffer>, cut: number): Map<string, Buf
 }
 
 test('a tree pruned from its start keeps its head, proves every entry it kept, and grows as before', () => {
-  // `nodesFrom` throws on a missing tile, so whatever verifies below read none of the pruned ones: the head, the proof
-  // of every kept entry, and consistency from every size at or past the cut. Then the signer's next run: the edge
-  // loaded from what is kept, and appended to. Exhaustive on small trees, one of them a whole number of level-1
-  // tiles and pruned to its last block and to nothing; sampled on one that goes past a level-1 tile.
   const check = (n: number, cuts: readonly number[], stride: number) => {
     const { tiles, edge, all } = grow(Array.from({ length: Math.ceil(n / 997) }, (_, i) => Math.min(n, (i + 1) * 997)));
     const whole = memo(nodesFrom(tiles));
@@ -192,7 +177,6 @@ test('a full verify of a pruned tree starts from the edge at the cut, and an edi
   const [n, cut] = [1536, 1280];
   const { tiles, edge, all } = grow([n]);
   const kept = prune(tiles, cut);
-  // The edge at the cut holds the pruned blocks' hashes, as stored, and nothing of the kept entries.
   const verify = (entries: readonly Hash[]) => {
     const from = Edge.load(cut, kept);
     from.append(entries);
@@ -203,7 +187,6 @@ test('a full verify of a pruned tree starts from the edge at the cut, and an edi
   edited[3] = leafHash(Buffer.from('edited'));
   assert.ok(!verify(edited).equals(edge.root()), 'an edited entry');
   assert.ok(!verify(all.slice(cut, -1)).equals(edge.root()), 'a missing one');
-  // What a verify must not do: fill in the block's tile and ask `nodesFrom`, which answers from the tile above.
   const filled = new Map(kept).set(tileKey(0, cut / WIDTH), Buffer.concat(edited));
   assert.ok(treeHash(nodesFrom(filled), n).equals(edge.root()), 'nodesFrom never read the edited block');
 });
@@ -216,7 +199,6 @@ type Vectors = {
   tiles: Record<string, string>;
 };
 
-/** Go's tile path, `tile/8/<level>/<index>[.p/<width>]`, the index in groups of three digits (x001/x234/067). */
 function parseTilePath(path: string): { level: number; index: number; width: number } {
   const m = /^tile\/8\/(\d+)\/((?:x\d{3}\/)*\d{3})(?:\.p\/(\d+))?$/.exec(path);
   assert.ok(m, path);
@@ -224,7 +206,7 @@ function parseTilePath(path: string): { level: number; index: number; width: num
 }
 
 test("Go's tlog computes the same heads, proofs and tiles", () => {
-  const go = JSON.parse(readFileSync(new URL('./vectors/log-tree-go.json', import.meta.url), 'utf8')) as Vectors;
+  const go = parseJson(readFileSync(new URL('./vectors/log-tree-go.json', import.meta.url), 'utf8')) as Vectors;
   const max = Math.max(...go.sizes);
   const { tiles } = grow(go.sizes);
   const nodes = nodesFrom(tiles);

@@ -27,8 +27,6 @@ const grant = (id: string): GrantRow => ({
 });
 
 test("a project whose grants could not be read keeps its row on someone's Access tab, saying why", () => {
-  // What a service account's Access tab once showed as no row at all, for
-  // the read Postgres refused a connection to (`auth`), between two that answered.
   const rows = accessRows([
     { project: project('aristotle'), grants: [grant('token:deploy-auth/aristotle')], grantsError: null },
     { project: project('auth'), grants: [], grantsError: 'coffre is unavailable. Nothing was read or written.' },

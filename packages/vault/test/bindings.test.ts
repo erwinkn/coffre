@@ -1,6 +1,4 @@
-// Trusting a workload as a service, and no longer (src/ops/bindings.ts):
-// a binding made, replacing others, its keys replaced, one removed. Through the contract as the app calls it, with the
-// signer reading what it wrote.
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -30,21 +28,11 @@ const KUBE = 'https://kubernetes.acme.example';
 const KEYS = `${KUBE}/openid/v1/jwks`;
 const POD = { sub: 'system:serviceaccount:ci:runner' };
 let signer: Signer;
-/** The rows' ids, by name. */
 const ids: Record<string, string> = {};
 
 const DEVELOPER = { normal: ['secret.read', 'secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] };
 const VIEWER = { normal: ['secret.read', 'secret.use'], protected: ['secret.use'] };
 
-/**
- * Root owns the instance. market has dev and a protected prod; billing has
- * dev. Ada is an Owner of market by a grant; Bo a Developer of market/dev;
- * Cy a Developer of all market. The service `ci` holds Developer on
- * market/dev and Viewer on market/prod; `devs` Developer on market/dev;
- * `bare` nothing; `gone` was removed. dev holds DATABASE_URL, the
- * sensitive TOKEN and the archived OLD; prod DATABASE_URL and the
- * sensitive STRIPE.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -87,24 +75,19 @@ const bind = (label: string, member: string, more: Partial<NewBinding> = {}) => 
 const rekey = (label: string, member: string, issuer: string, jwks: unknown) => ({ ...shown(label), op: 'token.bind', member, keys: { issuer, jwks } }) as Asked<'token.bind'>;
 const unbind = (label: string, member: string, id: string) => ({ ...shown(label), op: 'token.unbind', member, binding: id }) as Asked<'token.unbind'>;
 const deciding = world;
-/** A key set of one P-256 key, as an issuer publishes it. */
 const jwksOf = (kid: string) => ({ keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'ES256' }] });
 
 type BindingRow = { id: string; generation: number; profile: string; issuer: string; jwks_uri: string; jwks: string | null; claims: string; scope: string; policy: string | null; label: string | null; created_at: Date; created_by: string; revoked_at: Date | null; revoked_by: string | null };
-/** A service's bindings, oldest first, revoked ones too. */
 const bindingsOf = async (member: string) => (await rowsOf<BindingRow>(world.owner, sql`SELECT id, generation, profile, issuer, jwks_uri, jwks, claims, scope, policy, label, created_at, created_by, revoked_at, revoked_by FROM bindings WHERE principal = ${member} ORDER BY created_at, id`))
   .map((row) => ({ ...row, created_at: new Date(row.created_at), revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at) }));
-const scopeOf = (row: BindingRow | undefined) => JSON.parse(row!.scope) as unknown[];
-/** The entries written, oldest first. */
+const scopeOf = (row: BindingRow | undefined) => parseJson(row!.scope) as unknown[];
 const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => ({ kept: row.kept, ...entryOf(world.keys, row)! }));
 const last = async (action: string) => (await entries()).filter((entry) => entry.action === action).at(-1)!;
-/** Everything the vault told the signer of, signed, and the rows held to its mirror: what it found. */
 async function checked() {
   for (const hash of world.woken.splice(0)) await signer.wake(hash);
   await signer.run(true);
   return (await signer.take()).map((finding) => finding.found);
 }
-/** One change that deletes the rows a condition finds, as a revocation of a grant does. */
 async function dropped(table: keyof typeof TABLES, where: SQL) {
   const result = await change(world, {
     read: { found: part(TABLES[table], where) },
@@ -112,14 +95,12 @@ async function dropped(table: keyof typeof TABLES, where: SQL) {
   });
   assert.ok(!('refused' in result));
 }
-/** Rows edited behind the vault: their MAC no longer the vault's. Undone by what it returns. */
 async function forged(table: string, where: SQL): Promise<() => Promise<void>> {
   const was = await rowsOf<{ mac: Buffer }>(world.owner, sql`SELECT mac FROM ${sql.identifier(table)} WHERE ${where}`);
   assert.equal(was.length, 1);
   await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = decode(repeat('00', 36), 'hex') WHERE ${where}`);
   return async () => void (await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = ${was[0]!.mac} WHERE ${where}`));
 }
-/** A row taken away behind the vault, as it was. Put back by what it returns, its MAC the vault's own. */
 async function hidden(table: string, where: SQL): Promise<() => Promise<void>> {
   await world.owner.execute(sql`DROP TABLE IF EXISTS hidden_rows`);
   await world.owner.execute(sql`CREATE TABLE hidden_rows AS SELECT * FROM ${sql.identifier(table)} WHERE ${where}`);
@@ -129,7 +110,6 @@ async function hidden(table: string, where: SQL): Promise<() => Promise<void>> {
     await world.owner.execute(sql`DROP TABLE hidden_rows`);
   };
 }
-/** A binding's answer, or why not. */
 const made = async (ask: Asked<'token.bind'> | Asked<'token.unbind'>) => {
   const done = await vault.change(ask as Asked<'token.bind'>);
   return 'refused' in done ? done.refused : done.answer;
@@ -143,7 +123,6 @@ test('a binding made: its scope all the service holds, sealed by place id; its c
   assert.deepEqual([row!.generation, row!.profile, row!.issuer, row!.jwks_uri, row!.jwks, row!.claims, row!.policy, row!.label, row!.created_by, row!.revoked_at],
     [0, 'custom', KUBE, KEYS, null, canonicalClaims(POD), null, 'pods', root, null]);
   assert.equal(row!.created_at.getTime(), world.now());
-  // Root runs the instance and so owns market: the binding reads its sensitive values.
   const both = [{ projectId: ids.market, environmentId: ids.dev, role: 'developer', permissions: DEVELOPER, sensitive: true }, { projectId: ids.market, environmentId: ids.prod, role: 'viewer', permissions: VIEWER, sensitive: true }]
     .sort((a, b) => (`${a.projectId}/${a.environmentId}` < `${b.projectId}/${b.environmentId}` ? -1 : 1));
   assert.deepEqual(scopeOf(row), both);
@@ -155,17 +134,14 @@ test('a binding made: its scope all the service holds, sealed by place id; its c
 });
 
 test("who binds, and what: whoever manages the service, each grant one they could give it and it holds; a non-Owner's reads no sensitive value", async () => {
-  // Bo, a Developer of dev, manages devs, which holds dev alone, and not ci, which holds prod too.
   const done = await vault.change(bind('bo-cli', devs, { scope: { 'market/dev': 'viewer' } }));
   assert.ok(!('refused' in done), JSON.stringify(done));
   assert.deepEqual(scopeOf((await bindingsOf(devs))[0]), [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: VIEWER, sensitive: false }]);
   assert.equal(await made(bind('bo-cli', ci)), 'no_access');
-  // A place the service does not hold, one the caller could not give, one that is not there; a role that is none.
   assert.equal(await made(bind('bo-cli', devs, { scope: { 'market/prod': 'viewer' } })), 'no_access');
   assert.equal(await made(bind('root-cli', ci, { scope: { 'billing/dev': 'viewer' } })), 'no_access');
   assert.equal(await made(bind('root-cli', ci, { scope: { 'market/qa': 'viewer' } })), 'no_access');
   assert.equal(await made(bind('root-cli', ci, { scope: { 'market/dev': 'nobody' } })), 'invalid');
-  // A service removed, and one that holds nothing yet.
   assert.equal(await made(bind('root-cli', gone)), 'unknown_principal');
   assert.equal(await made(bind('root-cli', bare)), 'no_grants');
   assert.equal(await made(bind('nobody', ci)), 'unauthenticated');
@@ -184,7 +160,6 @@ test("a service's token binds for no service, even one whose scope holds grant.m
 });
 
 test("a grant of the service's hidden while a Developer of dev binds: the binding reaches dev, its sealed scope, and never prod once the grant is back", async () => {
-  // Cy develops all of market, and uses prod, which is protected: Cy gives no viewer there, and does not manage ci.
   assert.equal(await made(bind('cy-cli', ci)), 'no_access');
   const back = await hidden('grants', sql`principal = ${ci} AND environment_id = ${ids.prod}`);
   const done = await vault.change(bind('cy-cli', ci));
@@ -212,7 +187,6 @@ test('a row the decision reads that is not the vault\'s refuses, tampered: a gra
     const undo = await forged(table, where);
     const answer = await made(bind('root-cli', ci, listed));
     await undo();
-    // The caller's own credential not the vault's is no caller.
     assert.equal(answer, table === 'credentials' ? 'unauthenticated' : 'tampered', table);
   }
   assert.equal((await bindingsOf(ci)).length, 1);
@@ -229,21 +203,17 @@ test('a binding that replaces others: those revoked, its scope what they reached
   const [old, now] = [was, second.answer.bindings[0]!.id].map((id) => made_.find((row) => row.id === id));
   assert.deepEqual([old!.id, old!.revoked_at?.getTime(), old!.revoked_by], [was, world.now(), ada]);
   assert.deepEqual(second.answer, { bindings: [{ id: now!.id, scope: { 'market/dev': 'viewer' }, withheld: [] }], replaced: [was] });
-  // Ada owns market: the sensitive values Root's binding read, hers reads too.
   assert.deepEqual(scopeOf(now), [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: VIEWER, sensitive: true }]);
   assert.deepEqual((await last('token.bind')).detail.replaces, [{ binding: was, why: 'asked' }]);
-  // Not live any more, or none at all.
   assert.equal(await made(bind('root-cli', ci, { replaces: [was] })), 'unknown_binding');
   assert.equal(await made(bind('root-cli', ci, { replaces: ['00000000-0000-4000-8000-000000000000'] })), 'unknown_binding');
 
-  // One that kept less than its role: what replaces it keeps no more, and no sensitive value it did not read.
   const narrow = binding(ci, { scope: JSON.stringify([{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: { normal: ['secret.use'], protected: [] }, sensitive: false }]) });
   await write(world, ...rows('bindings', narrow));
   const third = await vault.change(bind('root-cli', ci, { replaces: [narrow.id], claims: { sub: 'n' } }));
   assert.ok(!('refused' in third));
   assert.deepEqual(scopeOf((await bindingsOf(ci)).find((row) => row.id === third.answer.bindings[0]!.id)), [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: { normal: ['secret.use'], protected: [] }, sensitive: false }]);
 
-  // What they reached that the service holds no longer drops out; nothing left is refused, as two roles at one place are.
   const onProd = binding(ci, { scope: JSON.stringify([{ projectId: ids.market, environmentId: ids.prod, role: 'viewer', permissions: VIEWER }]) });
   const twoRoles = binding(ci, { scope: JSON.stringify([{ projectId: ids.market, environmentId: ids.dev, role: 'developer', permissions: DEVELOPER }]) });
   await write(world, ...rows('bindings', onProd, twoRoles));
@@ -251,7 +221,6 @@ test('a binding that replaces others: those revoked, its scope what they reached
   await dropped('grants', sql`principal = ${ci} AND environment_id = ${ids.prod}`);
   assert.equal(await made(bind('root-cli', ci, { replaces: [onProd.id] })), 'invalid');
 
-  // A place still there where the service now holds less than the role kept, the role still read by its grant on billing/dev: that grant drops out whole, the rest stays.
   const both = binding(ci, { scope: JSON.stringify([
     { projectId: ids.market, environmentId: ids.dev, role: 'developer', permissions: DEVELOPER, sensitive: false },
     { projectId: ids.billing, environmentId: ids.billingDev, role: 'viewer', permissions: VIEWER, sensitive: false },
@@ -263,7 +232,6 @@ test('a binding that replaces others: those revoked, its scope what they reached
   assert.ok(!('refused' in fourth), JSON.stringify(fourth));
   assert.deepEqual(fourth.answer.bindings[0]!.scope, { 'billing/dev': 'viewer' });
 
-  // A role only the binding replaced names, no grant of the service's or the caller's: Root, who holds none, still finds it.
   const viewerOnly = binding(devs, { scope: JSON.stringify([{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: VIEWER, sensitive: false }]) });
   await write(world, ...rows('bindings', viewerOnly));
   const fifth = await vault.change(bind('root-cli', devs, { replaces: [viewerOnly.id], claims: { sub: 'v' } }));
@@ -279,7 +247,6 @@ test("its issuer's other bindings whose keys are elsewhere go with it; one with 
   await write(world, ...rows('bindings', before, elsewhere));
   const done = await vault.change(bind('root-cli', ci));
   assert.ok(!('refused' in done), JSON.stringify(done));
-  // Asked no scope, it reaches what the one its issuer's move replaces did, as 0.14.7's did.
   assert.deepEqual(done.answer, { bindings: [{ id: done.answer.bindings[0]!.id, scope: { 'market/dev': 'viewer' }, withheld: [] }], replaced: [before.id] });
   assert.deepEqual((await last('token.bind')).detail.replaces, [{ binding: before.id, why: 'keys_moved' }]);
   assert.deepEqual((await bindingsOf(ci)).filter((row) => row.revoked_at === null).map((row) => row.id).sort(), [elsewhere.id, done.answer.bindings[0]!.id].sort());
@@ -298,20 +265,16 @@ test("a binding's reads: each environment and key found and sealed by id, within
   const done = await vault.change(bind('root-cli', ci, { policy: { reads: { 'market/prod': ['STRIPE', 'DATABASE_URL'], 'market/dev': '*' } } }));
   assert.ok(!('refused' in done), JSON.stringify(done));
   const [row] = await bindingsOf(ci);
-  const policy = JSON.parse(row!.policy!) as { reads: Record<string, { keys: string[] | '*' }> };
+  const policy = parseJson(row!.policy!) as { reads: Record<string, { keys: string[] | '*' }> };
   assert.deepEqual(policy.reads, { [ids.dev!]: { keys: '*' }, [ids.prod!]: { keys: [ids.prodUrl!, ids.stripe!].sort() } });
-  // Not a key on the scope: a session reads what its binding lists now.
   assert.ok(scopeOf(row).every((grant) => !Object.hasOwn(grant as object, 'reads')));
 
-  // Bo binds devs, as a Developer of dev who owns nothing: its sensitive TOKEN is no key Bo's binding lists.
   assert.equal(await made(bind('bo-cli', devs, { policy: { reads: { 'market/dev': ['TOKEN'] } } })), 'not_owner_issued');
   assert.ok(!('refused' in await vault.change(bind('bo-cli', devs, { policy: { reads: { 'market/dev': ['DATABASE_URL'] } } }))));
-  // Outside its scope, a key it does not hold, one archived, an environment that is not there.
   assert.equal(await made(bind('root-cli', devs, { policy: { reads: { 'market/prod': ['DATABASE_URL'] } } })), 'invalid');
   assert.equal(await made(bind('root-cli', devs, { policy: { reads: { 'market/dev': ['NOPE'] } } })), 'invalid');
   assert.equal(await made(bind('root-cli', devs, { policy: { reads: { 'market/dev': ['OLD'] } } })), 'invalid');
   assert.equal(await made(bind('root-cli', devs, { policy: { reads: { 'market/qa': '*' } } })), 'no_access');
-  // A deployment that lets no binding list reads.
   const noReads = await prepare(world, OPERATIONS['token.bind'](bind('root-cli', devs, { policy: { reads: { 'market/dev': '*' } } }), { ...deciding, workloads: { noReads: true, useOnly: false } }));
   assert.deepEqual('refused' in noReads && noReads.refused, 'no_reads');
   assert.deepEqual(await checked(), []);
@@ -329,9 +292,8 @@ test('under useOnly every binding is a workload\'s, with a policy; a binding wit
   assert.ok(!('refused' in done), JSON.stringify(done));
   const [row] = await bindingsOf(ci);
   assert.ok(row!.jwks_uri.startsWith(CARRIED));
-  assert.deepEqual(JSON.parse(row!.jwks!).keys.map((key: { kid: string }) => key.kid), ['k1']);
+  assert.deepEqual((parseJson(row!.jwks!) as { keys: { kid: string }[] }).keys.map((key) => key.kid), ['k1']);
   assert.deepEqual(((await last('token.bind')).detail.keys as { kid: string }[]).map((key) => key.kid), ['k1']);
-  // No key set, a private key, none that signs.
   assert.equal(await made(bind('root-cli', ci, { keys: { jwks: { keys: [] } }, claims: { sub: 'b' } })), 'invalid');
   const { d: _, ...pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }) as Record<string, string>;
   assert.equal(await made(bind('root-cli', ci, { keys: { jwks: { keys: [{ ...pub, d: 'x' }] } }, claims: { sub: 'b' } })), 'invalid');
@@ -353,7 +315,6 @@ test("new keys for a service's bindings on an issuer: each replaced by one the s
   assert.ok(fresh.every((row) => row.jwks_uri.startsWith(CARRIED) && row.scope === VIEWER_DEV));
   assert.deepEqual(after.filter((row) => row.revoked_at !== null).map((row) => row.id).sort(), [a.id, b.id].sort());
   assert.equal((await last('token.bind')).detail.reason, 'keys_replaced');
-  // The same keys again, an issuer it has none on, keys that are none, a URN profile that carries none.
   assert.equal(await made(rekey('root-cli', ci, KUBE, jwks)), 'same_keys');
   assert.equal(await made(rekey('root-cli', ci, 'https://nobody.acme.example', jwks)), 'unknown_binding');
   assert.equal(await made(rekey('root-cli', ci, KUBE, { keys: 'no' })), 'invalid');
@@ -362,7 +323,6 @@ test("new keys for a service's bindings on an issuer: each replaced by one the s
   assert.equal(await made(rekey('root-cli', devs, 'urn:coffre:aws', jwks)), 'invalid');
   assert.equal(await made(rekey('bo-cli', ci, KUBE, jwksOf('k3'))), 'no_access');
 
-  // A role only its bindings name, no grant of the service's or the caller's: Root, who holds none, still finds it.
   const viewing = binding(devs, { profile: 'custom', issuer: KUBE, jwksUri: KEYS, claims: canonicalClaims({ sub: 'v' }), scope: VIEWER_DEV });
   await write(world, ...rows('bindings', viewing));
   const moved = await vault.change(rekey('root-cli', devs, KUBE, jwks));
@@ -418,7 +378,6 @@ test('two at once: two that replace one binding, and two that would pass the mos
   await dropped('bindings', sql`principal = ${ci}`);
   const full = Array.from({ length: MAX_BINDINGS - 1 }, (_, n) => binding(ci, { profile: 'custom', issuer: KUBE, jwksUri: KEYS, claims: canonicalClaims({ sub: `s${n}` }), scope: '[]', createdAt: new Date(Date.UTC(2026, 5, 1, n)) }));
   await write(world, ...rows('bindings', ...full));
-  // Each decided on the same 15, before either writes: the second's read finds a row more under the lock, and decides again.
   const first = await prepare(world, OPERATIONS['token.bind'](bind('root-cli', ci, { claims: { sub: 'p' } }), deciding));
   const second = await prepare(world, OPERATIONS['token.bind'](bind('ada-cli', ci, { claims: { sub: 'q' } }), deciding));
   assert.ok(!('refused' in first) && !('refused' in second));
@@ -429,17 +388,15 @@ test('two at once: two that replace one binding, and two that would pass the mos
 
 test('malformed asks throw before anything is read', () => {
   const ok = bind('root-cli', ci);
-  const wrong: Record<string, unknown>[] = [
+  const wrong: object[] = [
     { member: 'user:ada@acme.example' }, { member: 'token:' }, { keys: { issuer: KUBE, jwks: {} } },
     { binding: asked({ profile: 'nope' }) }, { binding: asked({ claims: { aud: 'x' } }) }, { binding: asked({ keys: { uri: 7 } as never }) },
     { binding: asked({ issuer: 'http://kubernetes.acme.example' }) }, { binding: asked({ scope: { 'market/dev/x': 'viewer' } }) }, { binding: asked({ scope: {} }) },
     { binding: asked({ label: ' padded ' }) }, { binding: asked({ replaces: ['nope'] }) }, { binding: asked({ only: 'yes' as never }) }, { binding: asked({ replaces: Array.from({ length: MAX_BINDINGS + 1 }, () => '00000000-0000-4000-8000-000000000000') }) },
     { binding: asked({ policy: { reads: { 'market/dev': ['A'], market: ['B'] } } }) }, { binding: asked({ policy: { nope: true } }) }, { binding: asked({ policy: [] as never }) },
     { binding: asked({ profile: 'aws', issuer: null, claims: { account: '123456789012' }, keys: { uri: 'https://x.example/jwks' } }) },
-    // A prefix that stops mid-segment, or empty, whoever asks: the vault holds it to checkBinding, as the API does.
     { binding: asked({ claims: { sub: { prefix: 'system:serviceaccount:ci' } } }) }, { binding: asked({ claims: { sub: { prefix: '/' } } }) },
     { binding: asked({ policy: { repeats: true, keyAudience: true } }) },
-    // A token lifetime where tokens are spent, past a day, or past the hour under keys the binding carries.
     { binding: asked({ policy: { tokenMinutes: 120 } }) }, { binding: asked({ policy: { repeats: true, tokenMinutes: 1441 } }) },
     { binding: asked({ keys: { jwks: jwksOf('k1') }, policy: { repeats: true, tokenMinutes: 1441 } }) },
   ];
@@ -450,7 +407,6 @@ test('malformed asks throw before anything is read', () => {
 });
 
 test("a binding reads a sensitive value through a cross-project reference by the reference's own project permissions, not the source's", async () => {
-  // billing/dev refers to market/dev's sensitive TOKEN, and ci views billing/dev too; a separate service `destSvc` views billing/dev alone.
   const [billOwner, billDev, destSvc] = [user('bill-owner'), user('bill-dev'), 'token:dest-svc'];
   const leak = secret({ id: ids.billingDev!, projectId: ids.billing! }, 'LEAK', { sourceId: ids.token! });
   await write(
@@ -464,18 +420,14 @@ test("a binding reads a sensitive value through a cross-project reference by the
       grant(destSvc, 'viewer', { environment: { id: ids.billingDev! } })),
     ...rows('credentials', credential('bill-owner-cli', billOwner), credential('bill-dev-cli', billDev)),
   );
-  // An Owner of billing (with zero grant on market) binds destSvc to billing/dev alone: withheld is empty and its runs read LEAK.
   const ownerBound = await vault.change(bind('bill-owner-cli', destSvc, { claims: { sub: 'system:serviceaccount:dest:owner' }, scope: { 'billing/dev': 'viewer' } }));
-  // A Developer of billing binds destSvc to billing/dev: withheld names billing/dev and its runs are refused `not_owner_issued`.
   const devBound = await vault.change(bind('bill-dev-cli', destSvc, { claims: { sub: 'system:serviceaccount:dest:dev' }, scope: { 'billing/dev': 'viewer' } }));
-  // Root binding ci to billing/dev alone also gets withheld: [] and reads LEAK.
   const narrow = await vault.change(bind('root-cli', ci, { scope: { 'billing/dev': 'viewer' } }));
   if ('refused' in ownerBound || 'refused' in devBound || 'refused' in narrow) assert.fail(JSON.stringify([ownerBound, devBound, narrow]));
   assert.deepEqual(ownerBound.answer.bindings[0]!.withheld, []);
   assert.deepEqual(devBound.answer.bindings[0]!.withheld, ['billing/dev']);
   assert.deepEqual(narrow.answer.bindings[0]!.withheld, []);
 
-  // A run of each, as /api/auth/oidc issues it.
   const run = (label: string, member: string, made: typeof narrow) => credential(label, member, { createdBy: `binding:${made.answer.bindings[0]!.id}` });
   await write(world, ...rows('credentials', run('owner-run', destSvc, ownerBound), run('dev-run', destSvc, devBound), run('narrow-run', ci, narrow)));
   const read = async (label: string) => {
@@ -486,7 +438,6 @@ test("a binding reads a sensitive value through a cross-project reference by the
   assert.deepEqual(await read('dev-run'), ['not_owner_issued']);
   assert.deepEqual(await read('narrow-run'), ['tok']);
 
-  // Key rotation dry-run (`weigh`) keeps the same withheld semantics: Owner of billing gets [], Developer of billing gets ['billing/dev'].
   const uploaded = await vault.change(bind('bill-owner-cli', destSvc, {
     issuer: 'https://upload.acme.example',
     keys: { jwks: jwksOf('k1') },

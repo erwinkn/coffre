@@ -1,12 +1,3 @@
-/**
- * Client-side hints for the two identifier shapes people type.
- *
- * The server validates with the zod schemas in `@coffre/core/schemas` and stays
- * the authority; these only let a form say what is wrong before a round trip.
- * They are plain patterns rather than imports of those schemas so the browser
- * bundle does not carry zod, and `test/validation.test.ts` holds the two in
- * agreement.
- */
 import type { Filter, InstanceRole, Scope } from '@coffre/core/access';
 import { PROJECT_PAGES } from '@coffre/core/pages';
 
@@ -21,7 +12,6 @@ export function slugProblem(value: string): string | null {
   return 'Lowercase letters, digits and dashes only.';
 }
 
-/** A slug, and not the name of a project's page, which sits where an environment's would. */
 export function environmentSlugProblem(value: string): string | null {
   if ((PROJECT_PAGES as readonly string[]).includes(value)) return 'Taken by a page of the project.';
   return slugProblem(value);
@@ -41,7 +31,6 @@ export function folderProblem(value: string): string | null {
   return null;
 }
 
-/** Whether a role's scope can be saved: each Only or All except names something. A Member's has nothing to fill. */
 export function scopeComplete({ role, scope }: { role: InstanceRole; scope: Scope }): boolean {
   const named = (filter: Filter) => filter === 'all' || ('only' in filter ? filter.only : filter.except).length > 0;
   return role === 'member' || (named(scope.projects) && named(scope.environments));

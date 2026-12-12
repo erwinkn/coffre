@@ -1,4 +1,3 @@
-// Measured in passkeys.test.ts with a passkey-enabled vault. The shared cost suite runs with policy off.
 export const passkeyCosts = {
   'GET /auth/passkey': [[], 0],
   'POST /auth/passkey': [['change'], 0],

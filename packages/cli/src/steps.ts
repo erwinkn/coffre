@@ -1,7 +1,3 @@
-// A list of steps as they run: every step shown from the start, dim until
-// its turn, a spinner while it runs, then a check or a cross. On a terminal
-// the list redraws in place; elsewhere each step prints one plain line when
-// it ends.
 import { Cancelled, edit, type Keyboard, type Output, readKeys, style, type Style, truncate, width, wrap, yes } from './tty.ts';
 
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -11,35 +7,21 @@ type State = {
   text: string;
   status: 'pending' | 'running' | 'asking' | 'done' | 'failed';
   details: string[];
-  /** Lines under the step while it runs, gone when it ends. */
   under: string[];
-  /** A line being typed under it: bullets only, never the text. */
   input: { prompt: string; typed: string; error: string | null } | null;
-  /** Options to choose from, under it. */
   choice: { options: readonly string[]; at: number } | null;
 };
 
-/** What a running step can do while it works. */
 export type Step = {
-  /** Say what it is doing now. */
   note(text: string): void;
-  /** Show these lines under it while it runs. */
   under(lines: string[]): void;
   ask(question: string): Promise<boolean>;
-  /** One of `options`, with the arrows and Enter. */
   choose(question: string, options: readonly string[]): Promise<number>;
-  /**
-   * A line pasted under the step, shown as bullets, until `accept` takes
-   * it (returning null) or `signal` aborts the wait (resolving null).
-   * `accept` returns why a line is not taken, shown under it.
-   */
   paste(prompt: string, accept: (text: string) => Promise<string | null>, signal: AbortSignal): Promise<string | null>;
 };
 
-/** A step failed, and its line says why: nothing more to show. */
 export class StepFailed extends Error {}
 
-/** How a step ended: its line, and lines under it. */
 export type Outcome = string | { text: string; details: string[] };
 
 export class Steps {
@@ -50,13 +32,10 @@ export class Steps {
   readonly #describe: (error: unknown) => string;
   #frame = 0;
   #drawn = 0;
-  /** The first step still redrawn: those above it have settled, and been printed for good. */
   #from = 0;
   #timer: NodeJS.Timeout | null = null;
-  /** Whether the failed step has been printed, where nothing is redrawn. */
   #reported = false;
   readonly #restoreCursor = () => this.#out.write('\x1b[?25h');
-  /** Ctrl-C while a step runs, the terminal in its usual mode: the cursor back, then out, with nothing more to show. */
   readonly #interrupt = () => {
     this.#stop();
     this.end();
@@ -64,11 +43,6 @@ export class Steps {
     process.exit(130);
   };
 
-  /**
-   * `titles`, what each step does while it runs; `keys`, the keyboard for
-   * questions; `describe`, an error as it may be shown, a secret it quotes
-   * taken out.
-   */
   constructor(out: Output, titles: string[], keys: () => Keyboard | null, describe: (error: unknown) => string) {
     this.#out = out;
     this.#s = style(out);
@@ -83,10 +57,6 @@ export class Steps {
     }
   }
 
-  /**
-   * Run step `i`: its line is the outcome `work` returns, or the error it
-   * throws, which comes out as StepFailed, unless it is Cancelled.
-   */
   async run(i: number, work: (step: Step) => Promise<Outcome>): Promise<void> {
     const state = this.#steps[i]!;
     state.status = 'running';
@@ -120,12 +90,6 @@ export class Steps {
     else if (this.#steps.every((each) => each.status === 'done')) this.end();
   }
 
-  /**
-   * Lines that stay, such as an address to open, printed whole, so that a
-   * terminal can wrap them, and they can be copied or clicked. They go
-   * under the steps done, above the one running: those done are printed
-   * for good first, and only the rest is redrawn from then on.
-   */
   print(text: string): void {
     if (!this.#s.ansi) {
       this.#out.write(`${text}\n`);
@@ -140,28 +104,20 @@ export class Steps {
     this.#draw();
   }
 
-  /** A remark that stays, dim, wrapped to the terminal's width. */
   aside(text: string): void {
     this.print(this.#s.dim(wrap(text, Math.max(20, (this.#out.columns ?? 80) - 3)).map((line) => `  ${line}`).join('\n')));
   }
 
-  /**
-   * An address to open, after what it is for: on one line when both fit;
-   * otherwise the address on a line of its own, from the first column, so
-   * that the terminal wraps it in one piece, to copy whole.
-   */
   link(label: string, address: string): void {
     const fits = width(`  ${label} ${address}`) < (this.#out.columns ?? 80);
     this.print(fits ? `  ${this.#s.dim(label)} ${address}` : `  ${this.#s.dim(label)}\n${address}`);
   }
 
-  /** Leave the list as it stands, the cursor below it. */
   end(): void {
     this.#stop();
     this.#release();
   }
 
-  /** The cursor back, and Ctrl-C the terminal's again. */
   #release(): void {
     if (this.#s.ansi) {
       this.#restoreCursor();
@@ -195,7 +151,6 @@ export class Steps {
     Object.assign(state, { text: `${question} ${this.#s.dim('↑↓ then Enter')}`, status: 'asking', choice: { options, at: 0 } });
     let cancelled = false;
     try {
-      // Raw mode before the question shows (see readKeys).
       const chosen = readKeys(keys, (key) => {
         const choice = state.choice!;
         if (key.ctrl && key.name === 'c') cancelled = true;
@@ -226,7 +181,6 @@ export class Steps {
     let taken: string | null = null;
     let cancelled = false;
     try {
-      // Raw mode before the prompt shows: what is pasted the moment it does is never echoed.
       const pasted = readKeys(
         keys,
         async (key, sequence) => {
@@ -260,7 +214,6 @@ export class Steps {
   #tick(): void {
     this.#draw();
     if (this.#s.ansi && this.#timer === null) {
-      // Only drawing: what a step waits on keeps the process alive, never the spinner.
       this.#timer = setInterval(() => {
         this.#frame = (this.#frame + 1) % SPINNER.length;
         this.#draw();
@@ -273,7 +226,6 @@ export class Steps {
     this.#timer = null;
     this.#draw();
     if (!this.#s.ansi) {
-      // Once: a failure stops the list, and ending it stops it again.
       const failed = this.#steps.find((each) => each.status === 'failed');
       if (failed !== undefined && !this.#reported) {
         this.#reported = true;
@@ -292,7 +244,6 @@ export class Steps {
     this.#drawn = lines.length;
   }
 
-  /** Steps `from` to `to`, as lines cut to the terminal's width. */
   #lines(from: number, to: number): string[] {
     const s = this.#s;
     const columns = Math.max(20, (this.#out.columns ?? 80) - 1);
@@ -305,7 +256,6 @@ export class Steps {
         failed: s.red('✗'),
       }[status];
       const line = status === 'pending' ? s.dim(text) : status === 'failed' ? s.red(text) : text;
-      // An error is wrapped, to be read whole; what a step found is one line each.
       const below = status === 'failed' ? details.flatMap((detail) => wrap(detail, columns - 4)) : details.map(s.dim);
       const live = [
         ...under.map((text) => `    ${s.dim(text)}`),

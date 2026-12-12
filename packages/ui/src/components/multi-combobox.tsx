@@ -3,15 +3,6 @@ import { useId, type ReactNode } from 'react';
 import { usePreferences } from '../lib/preferences';
 import { Check, X } from './icons';
 
-/**
- * Several of a fixed list, chosen by typing: each chosen one a chip in the
- * field, the rest offered below as the text filters them. Base UI's
- * combobox does the keyboard and ARIA: arrows move through the options,
- * Enter takes one, Backspace in an empty field removes the last chip, and
- * Left Arrow from the start of the field walks the chips.
- *
- * The value keeps the options' order, whatever order they were chosen in.
- */
 export function MultiCombobox({
   label,
   options,
@@ -28,7 +19,6 @@ export function MultiCombobox({
   onChange: (value: string[]) => void;
   placeholder?: string;
   hint?: ReactNode;
-  /** A word beside an option in the list, such as what choosing it exposes. */
   note?: (option: string) => ReactNode;
   mono?: boolean;
 }) {
@@ -54,7 +44,6 @@ export function MultiCombobox({
             ))}
             <Combobox.Input
               id={id}
-              // Named by reference too: while the list is open, Base UI hides what lies outside it, the label included.
               aria-labelledby={labelId}
               className="combo-input"
               placeholder={value.length > 0 ? undefined : placeholder}

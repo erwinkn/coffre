@@ -17,7 +17,6 @@ test('the session flags come before the command, and the command keeps its own',
     rest: ['app/prod', '--format', 'github'],
   });
   assert.deepEqual(commandLine(['get', 'app/prod/KEY']), { session: {}, command: 'get', rest: ['app/prod/KEY'] });
-  // Not a session flag: the command, which the usage answers.
   assert.equal(commandLine(['--help']).command, '--help');
   assert.equal(commandLine(['--token-file', 't', 'get']).command, '--token-file');
   assert.throws(() => commandLine(['--url']), /argument missing/);
@@ -31,12 +30,9 @@ test('a session flag after the command is refused, saying where it goes; a comma
   assert.throws(() => commandLine(['export', 'app/prod', '--service=deploy']), /coffre --service <name> export/);
   assert.deepEqual(commandLine(['grant', 'app', 'deploy', '--role', 'viewer', '--service']).rest, ['app', 'deploy', '--role', 'viewer', '--service']);
   assert.deepEqual(commandLine(['login', 'https://coffre.example.com', '--service', 'deploy']).rest, ['https://coffre.example.com', '--service', 'deploy']);
-  // A sidecar's service is its own flag, as coffre help writes it.
   assert.deepEqual(commandLine(['serve', '--service', 'api-prod', '--proof', 'gcp']).rest, ['--service', 'api-prod', '--proof', 'gcp']);
   for (const command of ['admit', 'revoke', 'offboard']) assert.deepEqual(commandLine([command, 'deploy', '--service']).rest, ['deploy', '--service']);
-  // Setup and migrate refuse it themselves, saying more when it looks like a connection string.
   assert.deepEqual(commandLine(['setup', '--url=postgresql://o:p@h/d']).rest, ['--url=postgresql://o:p@h/d']);
-  // After `--`, the arguments are the child's.
   assert.deepEqual(commandLine(['run', 'app/prod', '--', 'deploy', '--url', 'x']).rest, ['app/prod', '--', 'deploy', '--url', 'x']);
 });
 
@@ -47,7 +43,6 @@ test('a session flag a command has no use for is refused, not ignored', () => {
 });
 
 test('an empty session flag is refused, never taken for one left out', () => {
-  // What an unset variable expands to: left out, it would mean the saved session's instance, or its person.
   assert.throws(() => readSession({ url: '' }), /^Error: --url is empty: an unset variable, perhaps$/);
   assert.throws(() => readSession({ url: 'https://coffre.example.com', service: '  ' }), /--service is empty/);
   assert.throws(() => readSession({ 'auth-mode': '' }), /--auth-mode is empty/);
@@ -74,7 +69,6 @@ test('--verbose is a session flag that takes no value, for every command that ta
   assert.throws(() => commandLine(['--verbose=yes', 'get', 'x']), /does not take an argument/);
 });
 
-/** The CLI, with none of this process's COFFRE_ variables, and `input` on stdin. */
 function coffre(args: string[], env: Record<string, string> = {}, input = '') {
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('COFFRE_')));
   const home = mkdtempSync(join(tmpdir(), 'coffre-flags-home-'));
@@ -117,11 +111,9 @@ test('a secret is never an argument: set refuses a value, login refuses two ways
   assert.match(both.stderr, /--token and --service are two ways to sign in: give one/);
   const id = coffre(['login', 'http://127.0.0.1:9', '--id-token']);
   assert.match(id.stderr, /--id-token goes with --service <name>/);
-  // An unset variable piped in would blank the secret: refused, before anything is sent.
   const empty = coffre(['--url', 'http://127.0.0.1:9', 'set', 'app/prod/KEY'], {}, '');
   assert.equal(empty.status, 1);
   assert.equal(empty.stderr, 'coffre: no value: none came on stdin, and there is no terminal to ask on\n');
-  // A machine sign-in says its own mode.
   const mode = coffre(['--auth-mode', 'cloudflare', 'login', 'http://127.0.0.1:9', '--token'], {}, 'coffre_svc_x\n');
   assert.equal(mode.status, 1);
   assert.equal(mode.stderr, "coffre: --auth-mode is for a person's sign-in: --token says which\n");

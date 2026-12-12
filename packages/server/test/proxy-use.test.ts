@@ -1,10 +1,3 @@
-// The credential proxy on the 0.16 contract: a request through a credential is one `use` of the vault, by the
-// handle or the workload's session the request carries, and the proxy keeps
-// no value. The app reads the credential's row only to route: the place a
-// stable URL goes to, and a session's gate and key. What the vault decides of
-// a use is its own suite's (packages/vault/test/use.test.ts); here, what a
-// request costs, that nothing is kept, that an edited row opens nothing, and
-// what an upstream's answer gives back.
 import assert from 'node:assert/strict';
 import { Hash } from 'node:crypto';
 import { after, mock, beforeEach, test } from 'node:test';
@@ -30,7 +23,6 @@ const SID = 'AC0123456789abcdef';
 const TOKEN = 'twilio-auth-token-0123';
 const STRIPE = 'sk_live_0123456789';
 
-/** The upstream, what it was sent, and what it answers. */
 const sent: { url: URL; headers: Headers }[] = [];
 let answer: (url: URL, headers: Headers) => Response = () => Response.json({ ok: true });
 const egress: Egress = {
@@ -58,10 +50,8 @@ const gates: Gates = (service) => {
   return held(service);
 };
 
-/** The deployment's alerts, as its function was handed them. */
 const alerts: WorkloadAlert[] = [];
 const auth = signin({ providers: [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })], workloads: { limits: processLimits(), alert: (alert) => alerts.push(alert) } });
-/** A plugin's WebSocket that a session opens, one a minute: what its admission counts in the gate, as the proxy's requests are. */
 const counted: CoffrePlugin = {
   name: 'counted',
   routes: {
@@ -89,7 +79,6 @@ const ON_PROD = JSON.stringify([{ projectId: market.id, environmentId: prod.id, 
 
 let handle: string;
 let handleId: string;
-/** The deploy service's session: its token, key and row. */
 let deploy: { token: string; key: ProofKey; id: string };
 
 beforeEach(async () => {
@@ -122,10 +111,9 @@ beforeEach(async () => {
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
   asked.length = 0;
-  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
+  await app.request('/use');
 });
 
-/** What a request cost: the vault's calls, the app's statements and the gates asked. */
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number, string[]]> {
   const [calls, statements, gated] = [app.calls.length, app.statements, asked.length];
   const result = await run();
@@ -134,10 +122,8 @@ async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number, str
 
 const basicOf = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
 
-/** A request through `twilio` with the handle where its Basic authentication takes the key. */
 const throughTwilio = (path: string) => app.request(path, { headers: { authorization: basicOf(handle, handle) } });
 
-/** A request through `stripe` as the deploy session, its proof signing the request whole under the gate's nonce unless told otherwise. */
 async function asDeploy(path: string, options: { nonce?: string | null; jti?: string } = {}): Promise<Response> {
   const url = `${PUBLIC_URL}${path}`;
   const nonce = options.nonce === null ? undefined : (options.nonce ?? (await held(DEPLOY).nonce()));
@@ -146,7 +132,6 @@ async function asDeploy(path: string, options: { nonce?: string | null; jti?: st
   return app.request(path, { headers: { authorization: `DPoP ${deploy.token}`, dpop: proof, ...signed } });
 }
 
-/** A WebSocket the deploy session asks for at `path`, its proof under the gate's nonce. */
 async function deploySocket(path: string): Promise<Response> {
   const url = `${PUBLIC_URL}${path}`;
   const proof = await createProof(deploy.key, { method: 'GET', url, token: deploy.token, nonce: await held(DEPLOY).nonce() });
@@ -168,7 +153,6 @@ test("a handle's request: the stable URL reads its row for the place, then one u
   assert.equal(named.status, 200);
   assert.deepEqual([namedCalls, namedStatements], [['use'], 0]);
 
-  // Every request asks the vault again: no value is kept here.
   const [, againCalls] = await cost(() => throughTwilio('/use/market/prod/twilio/Accounts.json'));
   assert.deepEqual(againCalls, ['use']);
 });
@@ -176,7 +160,6 @@ test("a handle's request: the stable URL reads its row for the place, then one u
 test('a handle revoked stops its next request, with no value kept to serve it', async () => {
   assert.equal((await throughTwilio('/use/twilio/Accounts.json')).status, 200);
   await amend(world, 'credentials', sql`id = ${handleId}`, { revokedAt: new Date(), revokedBy: ADA });
-  // Past the vault's memory (two seconds), as a request a moment later is.
   world.memory.reads.clear();
   world.memory.callers.clear();
   const before = sent.length;
@@ -191,7 +174,6 @@ test("an upstream's answer comes back with the values it echoes redacted, but a 
   assert.equal(echoed.sid, SID, 'the plain value, intact');
   assert.equal(echoed.token, '[redacted by coffre]');
 
-  // A sensitive value, which a person's handle uses and never reads.
   answer = () => Response.json({ key: STRIPE });
   const stripe = await app.request('/use/stripe/charges', { headers: { authorization: `Bearer ${handle}` } });
   assert.equal(stripe.status, 200, await stripe.clone().text());
@@ -203,10 +185,8 @@ test("a handle's row edited to name another place routes there, and the vault, w
   await world.owner.execute(sql`UPDATE credentials SET places = ${JSON.stringify([{ environmentId: staging.id, personal: false }])} WHERE id = ${handleId}`);
   await write(world, ...rows('secrets', value(world, secret(staging, 'TWILIO_SID'), 'ACstaging', { plain: true }), value(world, secret(staging, 'TWILIO_TOKEN'), 'staging-token')));
   const [status] = await failed(await throughTwilio('/use/twilio/Accounts.json'));
-  // Its MAC no longer holds: the vault finds no credential, and opens nothing.
   assert.equal(status, 401);
   assert.equal(sent.length, 0);
-  // And a places that is no JSON array routes nowhere, rather than failing the statement.
   await world.owner.execute(sql`UPDATE credentials SET places = 'not json' WHERE id = ${handleId}`);
   assert.equal((await throughTwilio('/use/twilio/Accounts.json')).status, 409);
 });
@@ -225,18 +205,15 @@ test("a session's request: one statement finds its gate, key and place; the gate
   assert.equal(out.headers.get('x-request'), 'one', 'a header the proof signs goes on');
   assert.equal(out.headers.get('dpop'), null);
 
-  // The same proof again: the gate refuses it, and the vault hears nothing.
   const jti = Buffer.alloc(16, 7).toString('base64url');
   const named = await asDeploy('/use/market/prod/stripe/charges', { jti });
   assert.equal(named.status, 200, await named.clone().text());
   const [again, againCalls] = await cost(() => asDeploy('/use/market/prod/stripe/charges', { jti }));
   assert.deepEqual([...(await failed(again)), againCalls], [401, 'replayed', []]);
 
-  // The credential's limit, three a minute, counted by the gate before the vault (a replay refused counts nothing): the fourth is refused, unasked.
   assert.equal((await asDeploy('/use/stripe/charges')).status, 200);
   const [limited, limitedCalls] = await cost(() => asDeploy('/use/stripe/charges'));
   assert.deepEqual([...(await failed(limited)), limitedCalls], [429, 'limit', []]);
-  // Its window's first refusal is the deployment's alert; the next is refused as quietly.
   assert.deepEqual(alerts.map(({ kind, service, binding, session, ip }) => ({ kind, service, binding, session, ip })), [{ kind: 'limit', service: DEPLOY, binding: null, session: deploy.id, ip: '192.0.2.7' }]);
   assert.match(alerts[0]!.text, /^deploy is past its limit for stripe per minute, from 192\.0\.2\.7: refused for \d+ s$/);
   assert.deepEqual(await failed(await asDeploy('/use/stripe/charges')), [429, 'limit']);
@@ -255,12 +232,10 @@ test("a plugin's WebSocket past its count: the first refusal alerts, and the pla
 });
 
 test("a row that is not what its token's shape says routes nothing: a handle-shaped token on a session's row, a session's token on a handle's; neither asks the vault", async () => {
-  // A session's row whose token has a handle's shape, as a row written behind the vault could.
   const shaped = generateToken('handle');
   await world.owner.execute(sql`UPDATE credentials SET token_hash = ${hashToken(shaped)} WHERE id = ${deploy.id}`);
   const [asHandle, handleCalls] = await cost(() => app.request('/use/stripe/charges', { headers: { authorization: `Bearer ${shaped}` } }));
   assert.deepEqual([...(await failed(asHandle)), handleCalls], [401, 'unauthenticated', []]);
-  // A handle's row under a session's token, its key and all, its proof under the gate the row names.
   await world.owner.execute(sql`UPDATE credentials SET token_hash = ${hashToken(deploy.token)}, kind = 'handle', principal = ${ADA} WHERE id = ${deploy.id}`);
   const proof = await createProof(deploy.key, { method: 'GET', url: `${PUBLIC_URL}/use/stripe/charges`, token: deploy.token, nonce: await held(ADA).nonce(), content: { headers: {}, body: await bodyDigest(new Uint8Array()) } });
   const [asSession, sessionCalls] = await cost(() => app.request('/use/stripe/charges', { headers: { authorization: `DPoP ${deploy.token}`, dpop: proof } }));
@@ -344,7 +319,6 @@ test('a handle on a session route, or a session token as a bearer, is no session
   const [asBearer, calls] = await cost(() => app.request('/use/market/prod/stripe/charges', { headers: { authorization: `Bearer ${deploy.token}` } }));
   assert.equal(asBearer.status, 401);
   assert.deepEqual(calls, []);
-  // On the stable URL, its row is no handle's: it routes nowhere, and the vault is not asked.
   const [stable, stableCalls] = await cost(() => app.request('/use/stripe/charges', { headers: { authorization: `Bearer coffre_use_${'x'.repeat(43)}` } }));
   assert.deepEqual([...(await failed(stable)), stableCalls], [401, 'unauthenticated', []]);
   await world.owner.execute(sql`UPDATE credentials SET kind = 'cli' WHERE id = ${handleId}`);
@@ -357,7 +331,6 @@ test('a handle on a session route, or a session token as a bearer, is no session
 test("the root says the credentials; a POST that asks for nothing to be made is a 400, and asks the vault nothing", async () => {
   const root = await app.request('/use');
   assert.deepEqual(await root.json(), { proxy: 'coffre', credentials: ['twilio', 'stripe', 's3'] });
-  // What it makes is proxy-compute.test.ts's, and the plan proxy-plan.test.ts's.
   const [refused, calls] = await cost(() => app.request('/use/market/prod', { method: 'POST', headers: { authorization: `Bearer ${handle}` } }));
   assert.deepEqual([(await failed(refused))[0], calls], [400, []]);
 });
@@ -367,7 +340,8 @@ function routingConfig(plugins: readonly CoffrePlugin[] = []) {
 }
 
 function routingRuntime(db: { execute(): Promise<unknown[]> } | CoffreRuntime['db'], config = routingConfig()) {
-  return createRuntime(config, db as unknown as CoffreRuntime['db'], app.vault, {
+  // Safety: These request paths only execute the fixture’s routing query.
+  return createRuntime(config, db as CoffreRuntime['db'], app.vault, {
     transport: { json: async () => { throw new Error('unexpected fetch'); } }, gates: null,
   });
 }
@@ -408,12 +382,9 @@ test('through an outage of the database, a credential is routed by the row read 
   down = true;
   assert.deepEqual((await routed(runtime, hash))?.places, row.places, 'the row read last');
   assert.equal(asks, 2);
-  // Within two seconds of the failure, the database is not asked again for a row it holds.
   await routed(runtime, hash);
   assert.equal(asks, 2);
-  // A credential never read before has nothing to route by: the failure stands.
   await assert.rejects(routed(runtime, Buffer.alloc(32, 2)), (error) => error === unreachable);
-  // Any other failure is no outage, for a credential read before too.
   await new Promise((resolve) => setTimeout(resolve, 2100));
   down = false;
   await routed(runtime, hash);
@@ -421,7 +392,6 @@ test('through an outage of the database, a credential is routed by the row read 
     throw new Error('syntax error');
   };
   await assert.rejects(routed(runtime, hash), /syntax error/);
-  // Nor is a pool with no connection to give: the database busy, which whoever holds a credential can make it.
   const full = new Error('Failed query: select 1', { cause: Object.assign(new Error('Timed out while waiting for an open slot in the pool.'), { code: '58000' }) });
   db.execute = async () => {
     throw full;
@@ -454,7 +424,6 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
   ] as const) {
     const runtime = routingRuntime(db, routingConfig(plugins));
     const request = () => ask(service, runtime);
-    // All four start with a cached route. Each pair of reads then returns different snapshots.
     db.execute = async () => [{ path: 'market/old' }];
     await request();
 
@@ -472,7 +441,6 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
     else assert.equal(await (await slow).json(), late);
     db.execute = outage;
     await assert.rejects(request(), (error) => error === unreachable);
-    // No warm entry means a healthy read can repopulate it even during the outage window.
     db.execute = async () => [{ path: 'market/current' }];
     await request();
     db.execute = outage;

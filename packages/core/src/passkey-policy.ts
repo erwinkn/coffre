@@ -1,6 +1,3 @@
-// Passkeys' rules and names, with no crypto of their own: what the pages
-// read too (`@coffre/core/passkey-policy`), as `./passkeys.ts` re-exports
-// them beside the challenges the server and the vault draw and check.
 export type PasskeyPolicy = 'off' | 'optional' | 'required';
 export function isPasskeyPolicy(value: unknown): value is PasskeyPolicy {
   return value === 'off' || value === 'optional' || value === 'required';
@@ -21,12 +18,10 @@ export const PASSKEY_LIMITS = {
   publicKeyMax: 600, signatureMax: 512, nameMax: 64,
 } as const;
 
-/** What the browser sends of a WebAuthn ceremony, each field unpadded base64url but the origin. */
 export type Ceremony = { origin: string; challenge: string; credential: string; clientData: string; authenticatorData: string };
 export type Touch = Ceremony & { signature: string };
 export type NewPasskey = Ceremony & { publicKey: string; algorithm: PasskeyAlgorithm; name: string };
 
-/** Whether a challenge drawn at `drawnAt` may still be answered at `at`. */
 export function challengeFreshAt(drawnAt: number, at: number): boolean {
   return at - drawnAt <= PASSKEY_CHALLENGE_TTL_MS && drawnAt - at <= PASSKEY_MAX_CLOCK_SKEW_MS;
 }
@@ -55,7 +50,6 @@ export function nonBrowserCredentialStands({ policy, enrolled }: Standing): bool
   return policy !== 'required' || enrolled;
 }
 
-// Display hints from the passkey-authenticator-aaguids directory. An anonymous (zero) AAGUID stays unnamed.
 const names = new Map([
   ['dd4ec289-e01d-41c9-bb89-70fa845d4bf2', 'iCloud Keychain'],
   ['ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4', 'Google Password Manager'],

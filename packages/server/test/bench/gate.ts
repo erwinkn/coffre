@@ -1,11 +1,3 @@
-// What a workload's gate costs, in CPU, on Workers and in memory. In
-// workerd, as on Cloudflare: a Worker request that asks the gate of its
-// workload (test/workers/gates-worker.ts) against one that asks nothing,
-// the floor, the difference being the gate's `fetch` from the Worker's side
-// and the object's own work, each request a new proof and two counts. Then
-// `GateState.admit` alone, in this process. Not part of the suite:
-//
-//   node --conditions=coffre:source packages/server/test/bench/gate.ts [--requests 2000]
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +11,6 @@ import { GateState } from '../../src/gate.ts';
 const { values } = parseArgs({ options: { requests: { type: 'string', default: '2000' } } });
 const requests = Number(values.requests);
 
-/** Every workerd this process started, and the CPU its threads have had, in milliseconds. */
 function workerdCpu(): number {
   const parents = new Map<number, number>();
   const names = new Map<number, string>();
@@ -68,7 +59,7 @@ try {
   const { nonce } = await ask({ principal: 'token:api', nonce: true });
   let n = 0;
   const proof = () => ({ principal: 'token:api', replay: { session: 's', jti: `jti-${String(n++).padStart(18, '0')}`, nonce }, counts });
-  const per = async (body: () => unknown) => {
+  const per = async (body: () => object) => {
     for (let i = 0; i < 200; i++) await ask(body());
     const before = workerdCpu();
     for (let i = 0; i < requests; i++) await ask(body());
@@ -84,10 +75,14 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-const gate = new GateState(Date.now(), { ceiling: Number.MAX_SAFE_INTEGER });
-const nonce = gate.nonce(Date.now());
-const started = process.cpuUsage();
-const many = 200_000;
-for (let i = 0; i < many; i++) gate.admit({ replay: { jti: `jti-${String(i).padStart(18, '0')}`, nonce }, counts }, Date.now());
-const spent = process.cpuUsage(started);
-console.log(`GateState.admit in Node, ${many} proofs with two counts: ${(((spent.user + spent.system) / many)).toFixed(2)} µs each, ${many} jtis held`);
+function measureGate() {
+  const gate = new GateState(Date.now(), { ceiling: Number.MAX_SAFE_INTEGER });
+  const nonce = gate.nonce(Date.now());
+  const started = process.cpuUsage();
+  const many = 200_000;
+  for (let i = 0; i < many; i++) gate.admit({ replay: { jti: `jti-${String(i).padStart(18, '0')}`, nonce }, counts }, Date.now());
+  const spent = process.cpuUsage(started);
+  console.log(`GateState.admit in Node, ${many} proofs with two counts: ${(((spent.user + spent.system) / many)).toFixed(2)} µs each, ${many} jtis held`);
+}
+
+measureGate();

@@ -1,12 +1,8 @@
-// The driver on workerd (platform.ts): TCP through `cloudflare:sockets`,
-// shaped as the Node socket the connection expects, and WebCrypto, whose
-// hashes are all asynchronous. Upstream's `cf/polyfills.js`, as it was.
 import { Buffer } from 'node:buffer';
 import { EventEmitter } from 'node:events';
 
 import type { Address, Platform, Socket } from './platform.ts';
 
-/** A socket of `cloudflare:sockets`, what of it this uses. */
 interface RawSocket {
   readonly readable: ReadableStream<Uint8Array>;
   readonly writable: WritableStream<Uint8Array>;
@@ -35,16 +31,9 @@ const IPv6Reg = new RegExp(
   ')(%[0-9a-zA-Z-.:]{1,})?$',
 );
 
-/**
- * A `cloudflare:sockets` socket as an event emitter: `connect` once it can
- * write, `data` for each chunk read, `error` then `close` when it fails.
- * With TLS to follow, it reads one chunk alone, the server's answer to the
- * SSLRequest, so that the reader is free for `startTls`.
- */
 export class WorkerdSocket extends EventEmitter {
   readyState = 'open';
   raw: RawSocket | null = null;
-  /** Destroyed before `connect` made its socket: closed as soon as it has. */
   destroyed = false;
   writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -76,12 +65,10 @@ export class WorkerdSocket extends EventEmitter {
     }
   }
 
-  /** Upgraded to TLS, the same emitter: `secureConnect` once the plain socket under it closes. */
   upgrade(servername: string | undefined): this {
     this.writer!.releaseLock();
     this.reader!.releaseLock();
     this.readyState = 'upgrading';
-    // Upstream's option, which workerd reads as `expectedServerHostname`: the name is not checked here.
     const raw = (this.raw = this.raw!.startTls({ servername }));
     raw.closed.then(
       () => this.close(),
@@ -101,18 +88,10 @@ export class WorkerdSocket extends EventEmitter {
     return true;
   }
 
-  end(data?: Uint8Array): unknown {
+  end(data?: Uint8Array): boolean | Promise<void> {
     return data ? this.write(data, () => void this.raw!.close()) : this.raw!.close();
   }
 
-  /**
-   * Closed at once, as Node's `destroy`, whatever it is still writing or opening: its writes aborted and its reads
-   * cancelled, so that nothing buffered is sent, then the raw socket closed, which on its own waits until the socket
-   * has opened and every write has gone (workerd's `Socket::close`). Upstream ended it, which waits for a write stuck
-   * under backpressure too (reviews r2 and r3 of #438). Its TCP connection workerd closes with the request, whose I/O
-   * it is: locally, not before (packages/vault/test/workers-socket.test.ts). Before `connect` has made the raw socket,
-   * it is made only to be closed. Says `close` once, a task later, as Node's does.
-   */
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -120,12 +99,9 @@ export class WorkerdSocket extends EventEmitter {
     setTimeout(() => this.close(), 0);
   }
 
-  /** The raw socket's streams torn down, then the socket closed (`destroy`). */
   abort(): void {
     const raw = this.raw!;
-    void (this.writer ?? raw.writable).abort().catch(() => {});
-    void (this.reader ?? raw.readable).cancel().catch(() => {});
-    void raw.close().catch(() => {});
+    void Promise.allSettled([(this.writer ?? raw.writable).abort(), (this.reader ?? raw.readable).cancel(), raw.close()]);
   }
 
   async read(): Promise<void> {
@@ -140,7 +116,6 @@ export class WorkerdSocket extends EventEmitter {
     }
   }
 
-  /** The server's answer to the SSLRequest; failed, or the socket closed or destroyed first, said as any read's end. */
   async readFirst(): Promise<void> {
     try {
       const { done, value } = await this.reader!.read();
@@ -157,7 +132,6 @@ export class WorkerdSocket extends EventEmitter {
     this.emit('close');
   }
 
-  /** Said once: past `close` (a `destroy`'s, whose aborted streams fail what was under way), nothing more. */
   error(error: unknown): void {
     if (this.readyState === 'closed' || this.destroyed) return;
     this.emit('error', error);
@@ -177,7 +151,6 @@ export const startTls: Platform['startTls'] = (socket, { servername }) => (socke
 
 export const isIP: Platform['isIP'] = (host) => (IPv4Reg.test(host) ? 4 : IPv6Reg.test(host) ? 6 : 0);
 
-// A microtask, as upstream's polyfill: once the writes of this turn are buffered, they go together.
 let ids = 1;
 const tasks = new Set<number>();
 
@@ -206,7 +179,6 @@ export const randomBytes: Platform['randomBytes'] = (length) => crypto.getRandom
 
 const encoder = new TextEncoder();
 
-/** `x`, as WebCrypto types the bytes it takes: a Buffer's memory is never shared. */
 const own = (x: Uint8Array) => x as Uint8Array<ArrayBuffer>;
 
 export const pbkdf2: Platform['pbkdf2'] = async (password, salt, iterations, length) =>
@@ -223,6 +195,5 @@ export const hmac: Platform['hmac'] = async (key, text) =>
 
 export const sha256: Platform['sha256'] = async (data) => Buffer.from(await crypto.subtle.digest('SHA-256', own(data)));
 
-// workerd's WebCrypto has MD5, which the standard leaves out.
 export const md5: Platform['md5'] = async (data) =>
   Buffer.from(await crypto.subtle.digest('MD5', typeof data === 'string' ? encoder.encode(data) : own(data))).toString('hex');

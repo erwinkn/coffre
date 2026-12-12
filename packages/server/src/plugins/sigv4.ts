@@ -1,9 +1,4 @@
-/**
- * AWS Signature Version 4 (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html),
- * for the credential proxy to sign a request again with the real keys:
- * WebCrypto only, so it runs on Workers and Node alike. A path is encoded
- * once for S3, as its rules say, and twice for every other service.
- */
+import { urlComponent } from '@coffre/client';
 export type AwsKeys = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
 const encoder = new TextEncoder();
@@ -14,20 +9,12 @@ async function hmac(key: BufferSource, data: string): Promise<ArrayBuffer> {
   return crypto.subtle.sign('HMAC', imported, encoder.encode(data));
 }
 
-/** RFC 3986's unreserved characters stay; every other byte is %XX, uppercase. */
 function strict(text: string): string {
   return encodeURIComponent(text).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-/**
- * Each segment of a path as AWS signs it. For S3, decoded, then encoded
- * strictly, once, repeated slashes and all. For every other service, the
- * path as sent, normalized, then encoded again as it is: `%20` is `%2520`,
- * `+` is `%2B`.
- */
 function canonicalPath(pathname: string, service: string): string {
-  if (service === 's3') return pathname.split('/').map((segment) => strict(decodeURIComponent(segment))).join('/');
-  // Any other service's path is normalized first, as AWS's signers do: no empty or `.` segment, a `..` taking one back.
+  if (service === 's3') return pathname.split('/').map((segment) => strict(urlComponent(segment))).join('/');
   const segments: string[] = [];
   for (const segment of pathname.split('/')) {
     if (segment === '' || segment === '.') continue;
@@ -38,7 +25,6 @@ function canonicalPath(pathname: string, service: string): string {
   return segments.length > 0 && pathname.endsWith('/') ? `${normalized}/` : normalized;
 }
 
-/** A header's value as AWS signs it: ASCII spaces and tabs trimmed and runs of them made one space; any other whitespace kept. */
 const canonicalValue = (value: string) => value.replace(/^[ \t]+|[ \t]+$/g, '').replace(/[ \t]+/g, ' ');
 
 function canonicalQuery(params: URLSearchParams): string {
@@ -49,19 +35,11 @@ function canonicalQuery(params: URLSearchParams): string {
     .join('&');
 }
 
-/** The headers a signature covers, with their values: the host, every `x-amz-*`, and the body's type and digest. */
 function signed(headers: Headers, host: string): [string, string][] {
   const covered = [...headers].filter(([name]) => name.startsWith('x-amz-') || name === 'content-type' || name === 'content-md5');
   return [['host', host] as [string, string], ...covered].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/**
- * Sign `headers` for `method` on `url`, in place: `x-amz-date`, the
- * session token if the keys carry one, and `authorization`. The host it
- * signs is the URL's, which `fetch` sends: it sets no `host` header.
- * `payloadHash` is the body's SHA-256, hex, or `UNSIGNED-PAYLOAD`, as
- * `x-amz-content-sha256` says it.
- */
 export async function signV4(
   method: string,
   url: URL,
@@ -96,13 +74,6 @@ export async function signV4(
   const signature = hex(await hmac(key, toSign));
   headers.set('authorization', `AWS4-HMAC-SHA256 Credential=${keys.accessKeyId}/${credentialScope}, SignedHeaders=${names.join(';')}, Signature=${signature}`);
 }
-/**
- * A presigned URL (query-string authentication): the request's own
- * signature in its query, for whoever holds the URL until it expires, the
- * key itself never handed over. Only `host` signed, and the payload
- * `UNSIGNED-PAYLOAD` for S3, as its presigned URLs are, the empty body's
- * hash for any other service.
- */
 export async function presignV4(
   method: string,
   url: URL,
@@ -122,7 +93,6 @@ export async function presignV4(
   signed.searchParams.set('X-Amz-Expires', String(expiresInSeconds));
   if (keys.sessionToken !== undefined) signed.searchParams.set('X-Amz-Security-Token', keys.sessionToken);
   signed.searchParams.set('X-Amz-SignedHeaders', 'host');
-  // S3's presigned URLs leave the payload unsigned; every other service's sign the empty body a GET has.
   const payload = scope.service === 's3' ? 'UNSIGNED-PAYLOAD' : hex(await crypto.subtle.digest('SHA-256', new Uint8Array(0)));
   const canonical = [method, canonicalPath(signed.pathname, scope.service), canonicalQuery(signed.searchParams), `host:${signed.host}`, '', 'host', payload].join('\n');
   const toSign = ['AWS4-HMAC-SHA256', stamp, credentialScope, hex(await crypto.subtle.digest('SHA-256', encoder.encode(canonical)))].join('\n');

@@ -4,29 +4,17 @@ import assert from 'node:assert/strict';
 import { formatDotenv, formatShellExports, parseDotenv } from '../src/dotenv.ts';
 import { secretKey } from '../src/schemas.ts';
 
-/**
- * The parser is the one place where attacker-influenceable text becomes
- * credential material, so the bar here is not "does it work on a tidy file".
- * It is: can any input be silently mangled into a value that differs from what
- * the author wrote? Every case below is either an exact-value assertion or a
- * demand that the input be rejected.
- */
-
-/** Parse and assert no problems, returning key -> value. */
 function values(input: string): Record<string, string> {
   const { entries, problems } = parseDotenv(input);
   assert.deepEqual(problems, [], `unexpected problems: ${JSON.stringify(problems)}`);
   return Object.fromEntries(entries.map((entry) => [entry.key, entry.value]));
 }
 
-/** Parse and assert the first problem matches. */
 function rejected(input: string, reason: RegExp): void {
   const { problems } = parseDotenv(input);
   assert.ok(problems.length > 0, `expected a problem for: ${JSON.stringify(input)}`);
   assert.match(problems[0].reason, reason);
 }
-
-// --- basic shapes -----------------------------------------------------------
 
 test('parses the shapes a real .env file contains', () => {
   assert.deepEqual(
@@ -67,15 +55,11 @@ test('a file with no trailing newline parses its last line', () => {
   assert.deepEqual(values('A=1\nB=2'), { A: '1', B: '2' });
 });
 
-// --- line endings -----------------------------------------------------------
-
 test('all three line-ending conventions split correctly', () => {
   const expected = { A: '1', B: '2', C: '3' };
 
   assert.deepEqual(values('A=1\nB=2\nC=3'), expected, 'unix');
   assert.deepEqual(values('A=1\r\nB=2\r\nC=3'), expected, 'windows');
-  // A lone \r is the dangerous one: splitting only on /\r?\n/ leaves it inside
-  // the value, silently swallowing the next key into the preceding secret.
   assert.deepEqual(values('A=1\rB=2\rC=3'), expected, 'classic mac / stray CR');
 });
 
@@ -85,8 +69,6 @@ test('a stray carriage return never ends up inside a value', () => {
   assert.equal(parsed.SECRET.includes('\r'), false);
   assert.equal(parsed.NEXT, 'def');
 });
-
-// --- values that must survive verbatim --------------------------------------
 
 test('a value containing = is preserved after the first separator', () => {
   assert.deepEqual(values('DSN=db-demo://u:p=q@host/db?a=b'), {
@@ -102,7 +84,6 @@ test('# inside a value is preserved, and only a spaced # starts a comment', () =
 
 test('in an unquoted value, a # after whitespace starts a comment, found before trimming', () => {
   assert.deepEqual(values('COLOR=#fff\nA=a #b\nB=a#b\nC=a\t#b'), { COLOR: '#fff', A: 'a', B: 'a#b', C: 'a' });
-  // A comment alone is no value, refused as a bare KEY= is; `  #fff` too, its # after whitespace.
   const { entries, problems } = parseDotenv('LATER= # later\nTABBED=\t#later\nSPACED=  #fff');
   assert.deepEqual(entries, []);
   assert.deepEqual(problems, [1, 2, 3].map((line) => ({ line, reason: 'no value: write KEY="" for an empty one' })));
@@ -134,22 +115,15 @@ test('unicode and emoji survive', () => {
   });
 });
 
-// --- quoting ----------------------------------------------------------------
-
 test('only the necessary escapes are expanded inside double quotes', () => {
-  // \n and \r exist so multi-line values (PEM keys) can be written on one line.
   assert.deepEqual(values(String.raw`A="line\nbreak"`), { A: 'line\nbreak' });
   assert.deepEqual(values(String.raw`A="cr\r"`), { A: 'cr\r' });
-  // Quoting escapes.
   assert.deepEqual(values(String.raw`A="quote\"inside"`), { A: 'quote"inside' });
   assert.deepEqual(values(String.raw`A="back\\slash"`), { A: 'back\\slash' });
-  // Single quotes are literal, as in a shell.
   assert.deepEqual(values(String.raw`A='no\tescape'`), { A: String.raw`no\tescape` });
 });
 
 test('an unrecognised escape is preserved verbatim, never silently eaten', () => {
-  // Dropping the backslash turned "C:\path\to\file" into C:path<TAB>ofile and
-  // "\d+\w" into d+w -- silent corruption of credential material.
   assert.deepEqual(values(String.raw`A="C:\path\to\file"`), {
     A: String.raw`C:\path\to\file`,
   });
@@ -176,12 +150,9 @@ test('a comment after a closing quote is allowed', () => {
   assert.deepEqual(values("A='value'   # explanation"), { A: 'value' });
 });
 
-// --- rejections: ambiguity must never be resolved silently -------------------
-
 test('text after a closing quote is rejected, not silently discarded', () => {
   rejected('A="value"junk', /after the closing quote/);
   rejected('A="value" junk', /after the closing quote/);
-  // Single quotes cannot escape a quote, so this is trailing text, not an escape.
   rejected(String.raw`A='it\'s'`, /after the closing quote/);
 });
 
@@ -191,8 +162,6 @@ test('an unterminated quote is rejected rather than run to end of line', () => {
 });
 
 test('a NUL byte in a value is rejected', () => {
-  // execve truncates at the first NUL, so this would inject a silently
-  // shortened secret rather than fail.
   rejected('A=before\u0000after', /NUL byte/);
   rejected('A="before\u0000after"', /NUL byte/);
 });
@@ -233,14 +202,12 @@ test("a key is one exactly when the API's secretKey says so", () => {
 });
 
 test('a bare base64 secret pasted on its own line is refused, and never named', () => {
-  // Each a secret alone: padded or not, starting with a letter or not, with base64's + and /.
   const pasted = ['c2stbGl2ZS0xMjM0NTY3OA==', 'export c2stbGl2ZS0xMjM0NTY3OA==', 'c2stbGl2ZS0xMjM0NTY3ODkw', '9Kx2c3RlbS1rZXk+bGl2ZQ==', 'S2V5/c3Rl+bS1rZXk=', 'c2stbGl2ZS0xMjM0NTY3OA===='];
   const { entries, problems } = parseDotenv(pasted.join('\n'));
   assert.deepEqual(entries, []);
   assert.deepEqual(problems.map(({ line, key }) => [line, key]), pasted.map((_, i) => [i + 1, undefined]));
   for (const each of pasted) assert.ok(!JSON.stringify(problems).includes(each.replace(/^export |=+$/g, '').slice(0, 10)), each);
   assert.match(problems[0]!.reason, /a value pasted on its own/);
-  // Quoted, "=" is a value its author meant.
   assert.deepEqual(values('A="=="\nB=\'=\''), { A: '==', B: '=' });
 });
 
@@ -279,8 +246,6 @@ test('valid keys at the edges are accepted', () => {
 
 test('a duplicate key is reported rather than last-one-wins', () => {
   const { entries, problems } = parseDotenv('A=first\nA=second');
-  // Silently taking either one would mean the file does not describe what got
-  // stored. The first is kept and the collision is surfaced.
   assert.deepEqual(entries.map((e) => [e.key, e.value]), [['A', 'first']]);
   assert.equal(problems.length, 1);
   assert.match(problems[0].reason, /duplicate/);
@@ -290,8 +255,6 @@ test('a duplicate key is reported rather than last-one-wins', () => {
 test('keys differing only in case are distinct, as environment variables are', () => {
   assert.deepEqual(values('PATH=a\npath=b'), { PATH: 'a', path: 'b' });
 });
-
-// --- whitespace and prefixes ------------------------------------------------
 
 test('export prefixes and surrounding whitespace are handled', () => {
   assert.deepEqual(
@@ -305,12 +268,8 @@ test('a key literally named export is not mistaken for the prefix', () => {
 });
 
 test('a leading byte-order mark does not corrupt the first key', () => {
-  // A BOM is common in files touched by Windows editors, and would otherwise
-  // make the first key invalid.
   assert.deepEqual(values('﻿DATABASE_URL=x\nB=2'), { DATABASE_URL: 'x', B: '2' });
 });
-
-// --- line numbers -----------------------------------------------------------
 
 test('reported line numbers point at the offending line', () => {
   const { entries, problems } = parseDotenv(
@@ -323,8 +282,6 @@ test('reported line numbers point at the offending line', () => {
   ]);
   assert.deepEqual(problems.map((p) => p.line), [4, 6]);
 });
-
-// --- the property that matters ---------------------------------------------
 
 test('every accepted value round-trips exactly through a quoted encoding', () => {
   const originals = [
@@ -342,7 +299,6 @@ test('every accepted value round-trips exactly through a quoted encoding', () =>
   ];
 
   for (const original of originals) {
-    // Encode the way a careful writer would: double-quoted with escapes.
     const encoded = `K="${original
       .replace(/\\/g, '\\\\')
       .replace(/"/g, '\\"')
@@ -357,8 +313,6 @@ test('every accepted value round-trips exactly through a quoted encoding', () =>
     );
   }
 });
-
-// --- writing ----------------------------------------------------------------
 
 const AWKWARD = [
   'plain',

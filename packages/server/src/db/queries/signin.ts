@@ -3,24 +3,6 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
-/**
- * Sign-in's reads of the app's own (`signin.ts`, `api/routes/signin.ts`).
- * Each reads `device_logins` as it is, its MAC unchecked: what it counts or
- * shows decides nothing, which `device.start` and `device.decide` do.
- *
- * Each takes `at`, the app's clock, never the database's `now()`: the vault
- * dates a row's expiry on its own clock, the app's on the same platform, and
- * the database's may be minutes off it. Skew between the app and the vault
- * moves where these reads draw the line by as much, and nothing else:
- * the vault decides on its own clock whatever they show.
- */
-
-/**
- * The device logins still waiting for a decision, those started from
- * `ip` and all of them: one statement, on the expiry index, whatever the
- * table holds. What `POST /api/auth/device` holds a stranger to, before it
- * asks the vault to write anything.
- */
 export async function waitingDeviceLogins(db: Queryable, ip: string | null, at: Date): Promise<{ here: number; all: number }> {
   const [counted] = await rowsOf<{ here: number; all: number }>(
     db,
@@ -32,10 +14,8 @@ export async function waitingDeviceLogins(db: Queryable, ip: string | null, at: 
   return counted ?? { here: 0, all: 0 };
 }
 
-/** A device login waiting for a decision, as the person asked to decide it sees it: what it called itself and where it came from. */
 export type DeviceLoginRow = { userCode: string; clientLabel: string | null; clientIp: string | null; createdAt: string; expiresAt: string };
 
-/** The device login a user code names, while it waits for a decision: one statement, on the code's unique index. */
 export async function waitingDeviceLogin(db: Queryable, userCode: string, at: Date): Promise<DeviceLoginRow | null> {
   const [row] = await rowsOf<{ user_code: string; client_label: string | null; client_ip: string | null; created_at: Date | string; expires_at: Date | string }>(
     db,
@@ -48,13 +28,11 @@ export async function waitingDeviceLogin(db: Queryable, userCode: string, at: Da
   return { userCode: row.user_code, clientLabel: row.client_label, clientIp: row.client_ip, createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString() };
 }
 
-/** A session of the caller's own, as `GET /sessions` shows it: never its value. `current` is the one the request came on. */
 export type SessionRow = {
   id: string;
   kind: 'browser' | 'cli';
   label: string | null;
   hint: string;
-  /** The provider of the account it was opened with; null for a CLI session approved from a device login. */
   provider: string | null;
   createdAt: string;
   expiresAt: string;
@@ -64,26 +42,13 @@ export type SessionRow = {
   current: boolean;
 };
 
-/** An account of the caller's own, as `GET /identities` shows it. */
 export type IdentityRow = { id: string; provider: string; email: string | null; createdAt: string; lastSignInAt: string | null };
 
-/** The most `GET /sessions` lists, the ones last used: a person signing in from a script can hold thousands. */
 export const SESSIONS_LISTED = 200;
-/** The most `GET /identities` lists, the oldest: sign-in sets no bound on the accounts a person links. */
 export const IDENTITIES_LISTED = 50;
 
 const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
 
-/**
- * A person's live sessions, browsers' and CLIs', the one last used first:
- * one statement, on the credentials' live index. Live as the vault takes
- * one (`callerOf`): of the person's generation, not revoked, frozen or
- * past `at`, never issued by a trust binding, and opened with an account
- * that is still linked where it names one (a browser's always does). Rows
- * as they are, their MACs unchecked: a list decides nothing, and ending
- * one is the vault's (`credential.end`). The `SESSIONS_LISTED` last used,
- * and whether there are more: the statement reads one past them.
- */
 export async function liveSessions(db: Queryable, principal: string, at: Date, policy: PasskeyPolicy): Promise<{ sessions: Omit<SessionRow, 'current'>[]; more: boolean }> {
   const rows = await rowsOf<{
     id: string; kind: 'browser' | 'cli'; label: string | null; confirmed_at: Date | string | null; token_hint: string | null; provider: string | null;
@@ -119,13 +84,6 @@ export async function liveSessions(db: Queryable, principal: string, at: Date, p
   return { sessions, more: rows.length > SESSIONS_LISTED };
 }
 
-/**
- * A person's linked accounts, the oldest first: one statement, on the
- * identities' member index. Linked: of the person's generation and not
- * revoked. Rows as they are, their MACs unchecked: unlinking one is the
- * vault's (`account.unlink`). The `IDENTITIES_LISTED` oldest, and whether
- * there are more: the statement reads one past them.
- */
 export async function linkedIdentities(db: Queryable, principal: string): Promise<{ identities: IdentityRow[]; more: boolean }> {
   const rows = await rowsOf<{ id: string; provider: string; email: string | null; created_at: Date | string; last_sign_in_at: Date | string | null }>(
     db,

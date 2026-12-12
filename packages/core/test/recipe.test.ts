@@ -26,7 +26,6 @@ const ALPHABETS: Record<Encoding, RegExp> = {
   base64url: /^[A-Za-z0-9_-]*$/,
 };
 
-/** A random source that hands out the given bytes in order, as many as asked each time. */
 function scripted(bytes: number[]) {
   let next = 0;
   return (buffer: Uint8Array<ArrayBuffer>) => {
@@ -71,7 +70,6 @@ test('hex and base64 encode the bytes drawn, and base64 URL leaves the padding o
 });
 
 test('base62 takes a byte below 248 modulo 62, and throws away the eight above', () => {
-  // 0 → '0', 61 → 'z', 62 → '0' again, 247 = 3·62 + 61 → 'z'; 248 to 255 are skipped.
   const value = base62(4, scripted([248, 0, 255, 61, 250, 62, 252, 247, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
   assert.equal(value, '0z0z');
 });
@@ -82,8 +80,6 @@ test('base62 draws again when every byte of a draw is thrown away', () => {
 });
 
 test('each character of base62 is as likely as any other', () => {
-  // Each of 62 characters is made by exactly four of the bytes kept, so
-  // feeding every byte value once gives each character exactly four times.
   const every = Array.from({ length: 256 }, (_, byte) => byte);
   const value = base62(62 * 4, scripted([...every, ...Array(256).fill(0)]));
   const counts = new Map<string, number>();
@@ -105,8 +101,6 @@ test('an AES-GCM key is the raw key, base64, of its size, and imports back', asy
 });
 
 test('a key pair is its private key in PKCS #8 and its public key in SPKI, both base64, which work together', async () => {
-  // A DER SubjectPublicKeyInfo: for EC curves, the uncompressed point (one byte, then x and y at
-  // the curve's size) behind a header; for Ed25519, the 32-byte key behind its 12-byte header.
   const spkiLength = { 'P-256': 91, 'P-384': 120, 'P-521': 158 };
   for (const pair of PAIRS) {
     const { value, publicKey } = await generate({ kind: 'pair', ...pair });
@@ -138,7 +132,6 @@ test('a key pair is its private key in PKCS #8 and its public key in SPKI, both 
       const signature = await crypto.subtle.sign(signing, privateKey, data);
       assert.ok(await crypto.subtle.verify(signing, imported, signature, data), `${pair.curve} verifies`);
     } else {
-      // The two halves agree on a secret with a peer only if they belong together.
       const peer = await crypto.subtle.generateKey(params, false, ['deriveBits']);
       const ours = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer.publicKey }, privateKey, 128);
       const theirs = await crypto.subtle.deriveBits({ name: 'ECDH', public: imported }, peer.privateKey, 128);
@@ -236,7 +229,6 @@ test('a write of a generated value carries its recipe, and a key pair names both
   const names = { private: 'JWT_PRIVATE_KEY', public: 'JWT_PUBLIC_KEY' };
   assert.deepEqual(Object.keys(pair), ['JWT_PRIVATE_KEY', 'JWT_PUBLIC_KEY']);
   for (const key of Object.keys(pair)) assert.deepEqual(pair[key]!.generated, { recipe: 'ecdsa:p-256', pair: names });
-  // The private key is PKCS #8 and the public key SPKI, of the same pair.
   const params = { name: 'ECDSA', namedCurve: 'P-256' };
   const privateKey = await crypto.subtle.importKey('pkcs8', Buffer.from(pair.JWT_PRIVATE_KEY!.value, 'base64'), params, false, ['sign']);
   const publicKey = await crypto.subtle.importKey('spki', Buffer.from(pair.JWT_PUBLIC_KEY!.value, 'base64'), params, false, ['verify']);
@@ -271,8 +263,6 @@ test('regenerating either half of a key pair makes the pair again, under the nam
   assert.match(once.TOKEN!.value, /^[A-Za-z0-9_-]{22}$/);
   assert.equal(once.TOKEN!.replaces, 'v-token-7');
   await assert.rejects(() => regenerateWrite('KEY', { recipe: 'ecdsa:p-256' }, versionOf), /no pair is named/);
-  // A half not listed with a version of its own is no pair to regenerate.
   await assert.rejects(() => regenerateWrite('A', { recipe: 'ecdh:p-256', pair: { private: 'A', public: 'TOKEN' } }, versionOf), /A is not listed with a version/);
-  // A key named __proto__ is a key like any other.
   assert.deepEqual(Object.keys(await regenerateWrite('__proto__', { recipe: 'aes:256' }, versionOf)), ['__proto__']);
 });

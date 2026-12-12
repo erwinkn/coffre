@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
-import { createClient } from '@coffre/client';
+import { createClient, parseJson } from '@coffre/client';
 import { createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { enrollment, workload } from '@coffre/client/workload';
 import { PERMISSIONS } from '@coffre/core/access';
@@ -96,7 +96,7 @@ test('enrollment reaches use and compute, retries a full code, renews and drains
   const [binding] = (await ci.bindings.list(target)).bindings;
   assert.ok(binding);
   const id = binding.id;
-  const first = JSON.parse((await cli('enroll', 'app', '--expires', '1h', '--json')).stdout) as { id: string; code: string; hint: string; expiresAt: string };
+  const first = parseJson((await cli('enroll', 'app', '--expires', '1h', '--json')).stdout) as { id: string; code: string; hint: string; expiresAt: string };
   assert.match(first.code, /^coffre_enr_[\w-]{43}$/);
   assert.equal(first.hint, 'coffre_enr_…' + first.code.slice(-4));
   const options = { url: PUBLIC_URL, service: target, proof: enrollment(first.code), fetch: fetchApp, sigterm: false };
@@ -157,7 +157,6 @@ test('mint is bounded by the minter, and enrolled and narrowed sessions cannot m
   for (const op of [() => guest.enrollments.mint(target, id), () => guest.enrollments.promote(target, id, byCi.id), () => guest.enrollments.list(target, id)]) {
     await assert.rejects(op(), { status: 403, reason: 'no_access' });
   }
-  // Designate the first service as minter on a second binding. Its enrolled session is still ineligible.
   const second = (await manager.bindings.create(deploy, { profile: 'enrollment', claims: {}, policy: { replicas: 1, mintedBy: target } })).binding.id;
   const code = await manager.enrollments.mint(deploy, second);
   const root = await exchange(byOwner.code);
@@ -183,7 +182,6 @@ test('renewal checks overlapping roots and freezes their binding', async () => {
   const { token } = await first.json() as { token: string };
   assert.equal((await exchange(code.code)).status, 200);
   await Promise.all(app.tracked);
-  // Both roots have been live for longer than the configured one-minute overlap.
   await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 65_000) });
   assert.equal((await asSession(token, renew)).status, 200);
   await Promise.all(app.tracked);
@@ -219,7 +217,6 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
   const issuer = 'https://token.actions.githubusercontent.com';
   const claims = { repository_id: '41532', repository_owner_id: '9919', ref: 'refs/heads/main', event_name: 'push' };
   const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  let strict: typeof app;
   const served = await listening({ request: async (path, init) => {
     const url = new URL(path, PUBLIC_URL);
     if (url.pathname === '/api/auth/logout') return new Response(null, { status: 503 });
@@ -230,7 +227,7 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
     return Response.json({ value: input + '.' + sign('sha256', Buffer.from(input), { key: keys.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url') });
   } });
   t.after(served.close);
-  strict = await openApp({ publicUrl: served.origin, gates, workloads: { useOnly: true },
+  const strict = await openApp({ publicUrl: served.origin, gates, workloads: { useOnly: true },
     auth: signin({ providers: [github({ clientId: 'gh', clientSecret: 'secret' })], workloads: { limits: processLimits(), useOnly: true } }),
     transport: { json: async () => ({ keys: [{ ...keys.publicKey.export({ format: 'jwk' }), kid: 'job', alg: 'ES256' }] }) },
   });
@@ -246,7 +243,7 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
   });
   const result = await cli('--json');
   assert.match(result.stderr, /could not confirm logout/);
-  const minted = JSON.parse(result.stdout) as { id: string };
+  const minted = parseJson(result.stdout) as { id: string };
   assert.deepEqual((await manager.enrollments.list(target, id)).enrollments.map(row => [row.id, row.createdBy]), [[minted.id, deploy]]);
   assert.match((await cli('--promote', minted.id)).stdout, /Promoted/);
   await amend(world, 'enrollmentCodes', sql`id = ${minted.id}`, { expiresAt: new Date(Date.now() - 1) });

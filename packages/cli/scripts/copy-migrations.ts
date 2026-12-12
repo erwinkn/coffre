@@ -1,5 +1,3 @@
-// Copy @coffre/db's Postgres migrations into dist/migrations, for `coffre
-// setup`: bundled, the migrator looks for them beside itself.
 import { cpSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

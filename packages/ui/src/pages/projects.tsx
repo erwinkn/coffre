@@ -43,7 +43,6 @@ export function ProjectsPage() {
               Sign in again
             </Link>
           ) : (
-            // An outage, not a sign-out: signing in again would not help, and asking again might.
             <button type="button" className="btn" onClick={() => void refetch()}>
               Try again
             </button>
@@ -100,10 +99,8 @@ export function ProjectsPage() {
 
 function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[]; refused?: boolean }) {
   const { status, failedAdds, dismiss } = useChangeStatus(projectsList.queryKey);
-  // Numbered as listed: those in no folder first, then each folder by name.
   const numbers = new Map(byFolder(projects).flatMap(([, inFolder]) => inFolder).map((project, index) => [project.slug, index]));
   const coffre = useCoffre();
-  // Renaming or removing a folder of projects: all of it, by who manages each project in it.
   const refile = useAction();
   const folders = byFolder(projects).flatMap(([folder]) => (folder === null ? [] : [folder]));
   const folderMenu = (folder: string, inFolder: ProjectSummary[]) =>
@@ -179,10 +176,6 @@ function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[
   );
 }
 
-/**
- * One project. The whole row opens it; the environment links inside it sit
- * above that and go straight to the environment.
- */
 function ProjectRow({
   number,
   project,
@@ -195,7 +188,6 @@ function ProjectRow({
   onDismiss: (mutationId: number) => void;
 }) {
   const secrets = project.secretCount;
-  // A project on its way has no page yet.
   const pending = status.state === 'pending';
   const isArchived = project.archivedAt !== null;
   const listedEnvironments = project.environments.filter(
@@ -307,7 +299,6 @@ function NewProject() {
           className="form"
           onSubmit={(event) => {
             event.preventDefault();
-            // Listed at once, as saving; the list says if the server refuses.
             create({ slug });
             setSlug('');
             close();

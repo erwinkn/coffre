@@ -1,9 +1,9 @@
+import { pluginContext } from './plugin-context.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { proxyReader, type ProxyRow } from '../src/db/queries/proxy.ts';
-import { type PluginContext } from '../src/plugins.ts';
 import { credentialProxy, header, mergeProxyRows, prefix, proxyConfig, proxyRoutes } from '../src/proxy.ts';
 
 test('cold invocations read independently, warm invocations keep only a settled snapshot, and invalidation detaches a late refresh', async (t) => {
@@ -13,12 +13,12 @@ test('cold invocations read independently, warm invocations keep only a settled 
   const tracked: Promise<unknown>[] = [];
   let now = 100;
   t.mock.method(Date, 'now', () => now);
-  const ctx = {
+  const ctx = pluginContext({
     [proxyReader]: { scope, track: (work: Promise<unknown>) => tracked.push(work), read: () => new Promise<ProxyRow[]>((resolve) => reads.push(resolve)) },
     workload: async () => null,
     held: async () => ({ personal: false, items: [], routes: proxyRoutesDigest([]) }),
     publicUrl: 'https://coffre.example',
-  } as unknown as PluginContext;
+  });
   const call = () => plugin.routes!.fetch(new Request('https://coffre.example/use/market/dev', { headers: { authorization: 'Bearer coffre_use_' + 'a'.repeat(43) } }), ctx);
 
   const first = call();

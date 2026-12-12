@@ -9,31 +9,8 @@ export * from './context.ts';
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
-/**
- * The envelope's format, stored on every row so that it can change without a
- * bulk re-encryption. The two differ in what the wrap of a value's key
- * names (`SecretContext`). In 1, all 0.14 wrote, its secret, a personal
- * config's owner and whether it is sensitive. In 2 the version's number
- * too, and whether the value is plain: without the number, a database
- * writer could copy a secret's old version over its current one, and it
- * would open.
- *
- * `seal` writes format 2 and `open` reads nothing else. Were format 1 still
- * read, a row of 0.14's kept aside could be put back over any later version
- * of its secret, relabelled 1, and open. The vault's adoption of a 0.14
- * database wraps every key again under its number, with the registry's own
- * `unwrap` and `wrap`: the ciphertext stays. From then on a format-1 row
- * with a key to open is one nobody wrote.
- */
 export const ENVELOPE_VERSION = 2;
 
-/**
- * One sealed secret value, exactly as it is stored in `secret_versions`.
- *
- * The AAD binding is implemented here, in our own envelope layer, rather than
- * via a provider "encryption context" feature. That keeps the stored format
- * portable: moving to a different KMS changes only how `wrappedDek` is produced.
- */
 export type Envelope = {
   envelopeVersion: number;
   kekProvider: string;
@@ -45,22 +22,12 @@ export type Envelope = {
   ciphertext: Buffer;
 };
 
-/**
- * The part of an envelope the data key produces. It has no format of its
- * own: an envelope's format is its wrap's, which whoever wraps the key says.
- */
 export type Sealed = Pick<Envelope, 'iv' | 'authTag' | 'ciphertext'>;
 
-/** A fresh data key. One per version, so no key ever encrypts two values. */
 export function freshDek(): Buffer {
   return randomBytes(DEK_BYTES);
 }
 
-/**
- * Encrypt a secret value under `dek`, bound to `ctx`'s ids. Whoever holds
- * the key encryption key wraps `dek` separately: the vault, in coffre, whose
- * wrap binds the owner and sensitivity too.
- */
 export function encrypt(plaintext: Buffer, ctx: SecretIds, dek: Buffer): Sealed {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', dek, iv);
@@ -69,12 +36,6 @@ export function encrypt(plaintext: Buffer, ctx: SecretIds, dek: Buffer): Sealed 
   return { iv, authTag: cipher.getAuthTag(), ciphertext };
 }
 
-/**
- * Decrypt with an unwrapped `dek`. Throws if the envelope was sealed for a
- * different project, environment or secret than `ctx` describes, because
- * the AAD will not match. This is the property that makes relocating a
- * ciphertext across environments fail closed.
- */
 export function decrypt(envelope: Sealed, ctx: SecretIds, dek: Buffer): Buffer {
   if (envelope.iv.length !== IV_BYTES) {
     throw new Error('envelope IV has the wrong length');
@@ -88,21 +49,14 @@ export function decrypt(envelope: Sealed, ctx: SecretIds, dek: Buffer): Buffer {
   return Buffer.concat([decipher.update(envelope.ciphertext), decipher.final()]);
 }
 
-/** What a value's own ciphertext binds: the secret's ids, never its owner or sensitivity, which only the wrap of its key does. */
 export type SecretIds = Pick<SecretContext, 'projectId' | 'environmentId' | 'secretId'>;
 
 function valueAad(ctx: SecretIds): Buffer {
   return encodeAad({ projectId: ctx.projectId, environmentId: ctx.environmentId, secretId: ctx.secretId });
 }
 
-/** A version's context as 0.16 writes and reads it: its number is in the wrap. */
 export type NumberedContext = SecretContext & { version: number };
 
-/**
- * Encrypt a secret value under a fresh DEK, and wrap that DEK under the
- * registry's primary KEK: `encrypt` and the wrap in one, where both halves
- * are in one place.
- */
 export async function seal(
   plaintext: Buffer,
   ctx: NumberedContext,
@@ -126,7 +80,6 @@ export async function seal(
   }
 }
 
-/** Unwrap the envelope's DEK under the registry and decrypt: `decrypt` and the unwrap in one. Format 2 only (`ENVELOPE_VERSION`). */
 export async function open(
   envelope: Envelope,
   ctx: NumberedContext,
@@ -152,7 +105,6 @@ export async function open(
   }
 }
 
-/** The type says it, and a caller that is not typed is told. */
 function requireNumber(ctx: SecretContext): void {
   if (ctx.version === undefined) throw new Error("a value is sealed and opened under its version's number");
 }

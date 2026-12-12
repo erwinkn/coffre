@@ -1,6 +1,3 @@
-// What both runtimes share: the configuration's shape and its constructors.
-// `@coffre/server/cloudflare` and `@coffre/server/node` re-export all of it.
-
 export {
   cloudflareAccess,
   github,

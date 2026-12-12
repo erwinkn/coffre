@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,8 +12,7 @@ import { signedInWithToken } from './fakes.ts';
 
 const TOKEN = `coffre_cli_${'s'.repeat(43)}`;
 
-/** An audit entry as `GET /api/audit` gives it; a server before 0.7 leaves `secrets` out. */
-function entry(seq: number, fields: Record<string, unknown>) {
+function entry(seq: number, fields: JsonObject) {
   return {
     seq, author: 'vault', occurredAt: '2026-10-17T10:00:00.000Z', actorType: 'user', actorId: 'ada@acme.example',
     action: 'secret.read', decision: 'allow', reason: null, detail: false, subject: null, project: 'market', environment: 'prod',
@@ -20,7 +20,6 @@ function entry(seq: number, fields: Record<string, unknown>) {
   };
 }
 
-/** `coffre audit <args>` against a coffre answering every listing with `entries`; the queries it was sent. */
 async function audit(t: test.TestContext, entries: unknown[], args: string[]) {
   const home = mkdtempSync(join(tmpdir(), 'coffre-audit-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

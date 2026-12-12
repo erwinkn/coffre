@@ -12,22 +12,18 @@ import type { user } from '../options';
 
 const Route = pageRoute<typeof user>();
 
-/** A user's page, around its tabs. */
 export function UserLayout() {
   return <PrincipalLayout principalType="user" principalId={Route.useParams().user} />;
 }
 
-/** Their first tab: their access, or once removed, their offboarding. */
 export function UserAccessPage() {
   return <PrincipalAccess principalType="user" principalId={Route.useParams().user} />;
 }
 
-/** The MCP clients they connected, for an owner, who may disconnect any of them. */
 export function UserAppsPage() {
   const client = useCoffre();
   const member = memberRef('user', Route.useParams().user);
   const { data: report } = useSuspenseQuery(queries.report(client, member, useShell().capabilities.runsInstance));
-  // Their layout says why there is no report, or no tab where it lists no apps.
   if (report?.ok !== true || report.report === null || report.report.apps === null) return null;
   return (
     <ConnectedAppsCard
@@ -39,7 +35,6 @@ export function UserAppsPage() {
   );
 }
 
-/** Everything they did, from the audit log. */
 export function UserActivityPage() {
   return <ActionsLog member={memberRef('user', Route.useParams().user)} />;
 }

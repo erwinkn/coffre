@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-/**
- * coffre CLI.
- *
- * Deliberately dependency-free: node:util's parseArgs and node:child_process
- * are enough. A tool that handles every credential we own is a poor place to
- * add a transitive dependency tree for argument parsing.
- */
+import { parseJson } from '@coffre/client';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
@@ -88,8 +82,6 @@ import { regenerateWrite, type GeneratedWrite } from '@coffre/core/recipe';
 const CREDENTIALS_PATH = join(homedir(), '.coffre', 'credentials.json');
 const PINS_PATH = join(homedir(), '.coffre', 'directories.json');
 
-// `coffre export … | head` closes the pipe early; that is the reader being
-// done, not an error worth a stack trace.
 process.stdout.on('error', (error: NodeJS.ErrnoException) => {
   if (error.code === 'EPIPE') process.exit(0);
   throw error;
@@ -103,12 +95,6 @@ function writeStore(store: Store): void {
   writePrivate(CREDENTIALS_PATH, 'credentials', store);
 }
 
-/**
- * Read the pins: none only if there is no file. One this CLI cannot read,
- * or reached through a symbolic link, which `writePrivate` refuses too, is
- * an error: a link, dangling or not, would let another file say where
- * credentials go.
- */
 function readPins(): Pins {
   try {
     for (const path of [dirname(PINS_PATH), PINS_PATH]) {
@@ -126,7 +112,6 @@ function writePins(pins: Pins): void {
   writePrivate(PINS_PATH, 'pinned directories', pins);
 }
 
-/** Write one of the CLI's files, readable by you alone, in a directory only you can enter. */
 function writePrivate(path: string, what: string, value: unknown): void {
   const directory = dirname(path);
   try {
@@ -136,8 +121,6 @@ function writePrivate(path: string, what: string, value: unknown): void {
     }
     chmodSync(directory, 0o700);
     if ((statSync(directory).mode & 0o777) !== 0o700) throw new Error('directory permissions must be 0700');
-    // Creation modes do not tighten an existing file. Replace it privately,
-    // so a shared inode or a failed write never receives a new session.
     const temporary = join(directory, `.write-${crypto.randomUUID()}`);
     try {
       writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
@@ -152,11 +135,6 @@ function writePrivate(path: string, what: string, value: unknown): void {
   }
 }
 
-/**
- * Where the command runs, as pins name it: its real path. A directory gone
- * since is an error, not one without a pin: that would be the default
- * instance's, whatever its pin said.
- */
 function here(then: string): string {
   try {
     return realpathSync(process.cwd());
@@ -165,21 +143,15 @@ function here(then: string): string {
   }
 }
 
-/** Your home, as pins name it. */
 function realHome(): string {
   return attempt(() => realpathSync(homedir()));
 }
 
-/**
- * The pin or `coffre.json` that applies where the command runs, unless
- * --url names the instance, and so without reading either.
- */
 function localHere(): Local | null {
   if (sessionFlags.url !== undefined) return null;
   return attempt(() => localFor(readPins(), here('Name the instance with --url'), realHome(), readRepoFile));
 }
 
-/** A `coffre.json`'s text, or null if there is none: one that is a link or no file is refused, not passed over. */
 function readRepoFile(path: string): string | null {
   try {
     const entry = lstatSync(path);
@@ -192,12 +164,10 @@ function readRepoFile(path: string): string | null {
   }
 }
 
-/** Why a command uses the instance it does, as `whoami` and `use` say: `pinned at ~/Code/acme`. */
 function because(local: Local): string {
   return local.by === 'pin' ? `pinned at ${shown(local.directory)}` : `named by ${shown(join(local.directory, REPO_FILE))}`;
 }
 
-/** A directory as you would type it: `~/Code/acme`. */
 function shown(directory: string): string {
   const home = realHome();
   return home !== '/' && within(directory, home) ? `~${directory.slice(home.length)}` : directory;
@@ -220,22 +190,6 @@ function target(): Target {
   return attempt(() => resolveTarget(sessionFlags, readStore(), localHere()));
 }
 
-/**
- * `fetch`, for every request the CLI sends, under `--verbose` each one said
- * on stderr with its answer and its time (`timings.ts`): by its path when it
- * is `instance`'s, by its host when it is a platform's or GitHub's. Without
- * `instance`, for the requests only the instance is sent.
- *
- * It follows no redirect, so a credential goes to the URL it was sent to and
- * nowhere else (`redirect: 'error'` still fails on one). And Cloudflare
- * Access's answer, to whichever request got it, ends the command with what
- * 0.16.0 does there (`accessAnswered`, `browsersOnly`): one place, so no
- * command needs a check of its own. Not for a request the credential proxy
- * relays, whose answer is another service's. Nor, once
- * `serving` says so, for a sidecar's: Access in front of coffre after it
- * signed in fails the request it answered, which the sidecar says once,
- * and not every other its listeners carry.
- */
 function fetching(instance?: string, serving?: () => boolean, places?: () => readonly string[]): typeof fetch {
   const sent = sessionFlags.verbose ? timed(fetch, stderr, instance) : fetch;
   let warned = false;
@@ -243,7 +197,6 @@ function fetching(instance?: string, serving?: () => boolean, places?: () => rea
     const asked = init?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
     const response = await sent(input, { ...init, redirect: 'manual' });
     const url = new URL(input instanceof Request ? input.url : input);
-    // A workload gets its plans at its own places. A two-segment URL can also be an upstream path.
     const relayed = url.pathname.startsWith('/use/') && url.pathname !== '/use/' &&
       !places?.().some((place) => url.pathname === `/use/${place.split('/').map(encodeURIComponent).join('/')}`);
     const own = instance === undefined || (url.origin === instance && !relayed);
@@ -258,15 +211,10 @@ function fetching(instance?: string, serving?: () => boolean, places?: () => rea
   };
 }
 
-/** A request to the instance. */
 function http(input: string | Request, init?: RequestInit): Promise<Response> {
   return fetching()(input, init);
 }
 
-/**
- * A CI run's credential, and the ID tokens asked for to buy it: asked for once
- * in this process, before its first request, and kept in memory only.
- */
 let exchanged: Promise<{ credential: string; idTokens: string[] }> | null = null;
 
 function workloadCredential(origin: string, workload: Extract<Credential, { kind: 'workload' }>): Promise<{ credential: string; idTokens: string[] }> {
@@ -276,72 +224,35 @@ function workloadCredential(origin: string, workload: Extract<Credential, { kind
   return exchanged;
 }
 
-/**
- * How long a request waits before each time it asks again, while the
- * instance cannot answer it yet (`momentary`): twice, each wait between
- * half and one and a half of these, so that the jobs of one run that
- * failed together do not all ask again together, or at least as long as
- * the instance's `Retry-After` says (5 s on a 503 `unavailable`), spread
- * past it as far, and never more than `MAX_RETRY_AFTER_MS`. Then its
- * answer stands.
- */
 const UNAVAILABLE_RETRY_MS = [2000, 5000];
 
-/** The longest a run waits before it asks again, each time, whatever the instance's `Retry-After`: a CI step, not a daemon. */
 const MAX_RETRY_AFTER_MS = 15_000;
 
-/** The wait before asking again the `attempt`th time, or none left: at least what the instance's `Retry-After` (seconds) says, up to `MAX_RETRY_AFTER_MS`. */
 function unavailableWait(attempt: number, retryAfter: string | null): number | undefined {
   const wait = UNAVAILABLE_RETRY_MS[attempt];
   if (wait === undefined) return undefined;
   const said = Number(retryAfter);
-  // Told to come back later than a run waits, the answer stands: an issuer's keys not fetched again for a minute, say.
   if (Number.isFinite(said) && said * 1000 > MAX_RETRY_AFTER_MS) return undefined;
-  // Clamped so that the spread past it still fits under the cap: a run's jobs do not all come back at 15 s.
   const asked = retryAfter !== null && Number.isFinite(said) && said > 0 ? Math.min(said * 1000, MAX_RETRY_AFTER_MS / 1.5) : 0;
   const jittered = wait * (0.5 + Math.random());
-  // No sooner than asked (up to 10 s), spread past it as the schedule is, and never past the cap.
   return Math.round(asked === 0 ? jittered : Math.min(MAX_RETRY_AFTER_MS, Math.max(jittered, asked * (1 + Math.random() / 2))));
 }
 
-/**
- * Whether the instance answered 503 for a while it says passes: it could
- * not reach its database or its vault (`unavailable`, no reason), count
- * exchanges (`busy`), or reach the issuer's keys (`issuer_unavailable`),
- * or it is moving to its new app key (`rotating`). Not one that waits on
- * an operator or a deploy (`wrong_kek`, `vault_outdated`, `app_key`,
- * `migrating`), nor the proxy's own answers, nor Cloudflare's page.
- */
 function momentary(status: number, body: { error?: unknown; reason?: unknown } | null): boolean {
   if (status !== 503) return false;
-  // An instance moving to its new app key, which it says takes a second.
   if (body?.error === 'rotating') return true;
   return body?.error === 'unavailable' && (body.reason === undefined || body.reason === 'busy' || body.reason === 'issuer_unavailable');
 }
 
 const NETWORK_ERRORS = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 
-/**
- * Whether `fetch` threw for the network: the connection reset, timed out or
- * closed, or the name did not resolve (undici's `TypeError: fetch failed`,
- * whose `cause` says which). Not an abort, a DOMException, nor `fetching`'s
- * refusal of a redirect, which has no cause.
- */
 function dropped(error: unknown): boolean {
   if (!(error instanceof TypeError && error.message === 'fetch failed' && error.cause instanceof Error)) return false;
   const code = (error.cause as NodeJS.ErrnoException).code;
   return code !== undefined && NETWORK_ERRORS.has(code);
 }
 
-/**
- * A CI run signed in as `service`: its ID token, the one given or a fresh
- * one from GitHub's runner, traded for a credential. Asked again while the
- * instance cannot answer it yet (`momentary`), or the connection dropped
- * before it answered, each time with a fresh ID token from GitHub: an
- * exchange that committed and lost its answer has spent the one before.
- */
 async function signIn(origin: string, service: string, given?: string): Promise<{ issued: { token: string; expiresAt: string }; idTokens: string[] }> {
-  // Each ID token it asked for, to hide from the log: one whose exchange failed may still be good until it expires.
   const idTokens: string[] = [];
   for (let attempt = 0; ; attempt++) {
     const token = await idToken(given, process.env, origin, fetching(origin));
@@ -359,7 +270,6 @@ async function signIn(origin: string, service: string, given?: string): Promise<
   }
 }
 
-/** What GitHub must hide from the job's log, beside the values: the run's ID tokens and credential, if it used them. */
 async function workloadSecrets(): Promise<[string, string][]> {
   if (exchanged === null) return [];
   const { credential, idTokens } = await exchanged;
@@ -373,15 +283,8 @@ async function headersFor(to: Target): Promise<Record<string, string>> {
   return credentialHeaders(to.credential);
 }
 
-/** What to do next, for a refusal a command expects: its status and message, to a line, or null. */
-/** What to suggest after a refusal, by its status and the server's reason for it (`not_a_member`), never its words. */
 type Hint = (status: number, reason: string | null) => string | null;
 
-/**
- * The API, for one instance. A refusal of a status in `handled` comes back
- * to the command, as a CoffreError, for it to say what to do; any other
- * ends the CLI, said in `send`'s words. `ask` sends each request.
- */
 function client(to: Target = target(), hint?: Hint, handled: readonly number[] = [], ask: Ask = once): CoffreClient {
   return createClient({
     url: to.origin,
@@ -390,28 +293,14 @@ function client(to: Target = target(), hint?: Hint, handled: readonly number[] =
   });
 }
 
-/** How `send` puts a request to the instance: `once`, `retryingPolicyChange` or `reading`. */
 type Ask = (request: Request) => Promise<Response>;
 
-/**
- * A request, sent once. Cloudflare Access redirects rejected non-browser
- * clients to its login page. Following that redirect would turn an auth
- * failure into HTML that later explodes in JSON parsing.
- */
 function once(request: Request): Promise<Response> {
   return http(request, { redirect: 'manual' });
 }
 
-/** How long a read waits before it asks again, once the access policy changed under it. */
 const POLICY_RETRY_MS = 300;
 
-/**
- * A read of values (`get`, `run`, `export`), or the handle `run` makes,
- * asked again once, a moment later, when the instance answered 409
- * `policy_changed` (which rolled any write back): the access policy
- * changed while it was answered, and asked again, it is weighed as
- * the policy is now. A second change is answered as any refusal is.
- */
 async function retryingPolicyChange(request: Request): Promise<Response> {
   const again = request.clone();
   const response = await once(request);
@@ -423,12 +312,6 @@ async function retryingPolicyChange(request: Request): Promise<Response> {
   return once(again);
 }
 
-/**
- * A read of values, `retryingPolicyChange`, asked again too while the
- * instance cannot answer it yet (`momentary`), or when the connection
- * dropped before it answered. Each read the vault answered is in the audit
- * log, the one whose answer was lost included.
- */
 async function reading(request: Request): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const again = request.clone();
@@ -445,7 +328,6 @@ async function reading(request: Request): Promise<Response> {
       continue;
     }
     const wait = unavailableWait(attempt, response.headers.get('retry-after'));
-    // The status first: a body is parsed only when it may say the instance cannot answer yet.
     if (wait === undefined || response.status !== 503 || !momentary(response.status, await response.clone().json().catch(() => null))) return response;
     if (sessionFlags.verbose) stderr(`the instance could not answer ${line}: asking again in ${took(wait)}`);
     await sleep(wait);
@@ -453,16 +335,10 @@ async function reading(request: Request): Promise<Response> {
   }
 }
 
-/** `client`, for the values `get`, `run` and `export` read: each request is `reading`. */
 function reader(handled: readonly number[] = []): CoffreClient {
   return client(target(), undefined, handled, reading);
 }
 
-/**
- * The API, for one instance, where every refusal and failure comes back to
- * the command as an error, said in the server's words, and none ends the
- * CLI: for `export --watch`, which outlives a failed round.
- */
 function enduringClient(to: Target): CoffreClient {
   return createClient({
     url: to.origin,
@@ -473,7 +349,6 @@ function enduringClient(to: Target): CoffreClient {
   });
 }
 
-/** One request; every way it can fail is explained in terms of what to do next. */
 async function send(request: Request, to: Target, hint?: Hint, handled: readonly number[] = [], ask: Ask = once): Promise<Response> {
   let response: Response;
   try {
@@ -482,7 +357,6 @@ async function send(request: Request, to: Target, hint?: Hint, handled: readonly
     fail(unreachable(to.origin, error));
   }
 
-  const relogin = `run \`coffre login ${to.origin}\``;
   if (response.status >= 300 && response.status < 400) {
     fail(`${to.origin} redirected to ${response.headers.get('location') ?? 'elsewhere'}; is that the right address?`);
   }
@@ -511,12 +385,6 @@ async function send(request: Request, to: Target, hint?: Hint, handled: readonly
   return response;
 }
 
-/**
- * Why the instance turned the credential away, by whose it is. The server
- * says no more than unknown, expired or revoked, on purpose; but a person's
- * saved session that has not reached its end, which the CLI checks first,
- * is one the instance no longer knows: signed out, or the instance reset.
- */
 function refused(to: Target): string {
   const relogin = `\`coffre login ${to.origin}\``;
   switch (to.by) {
@@ -531,7 +399,6 @@ function refused(to: Target): string {
   }
 }
 
-/** The instance a command names, as its argument or as --url: one of the two, or neither. */
 function oneUrl(given: string | undefined, command: string): string | undefined {
   if (given !== undefined && sessionFlags.url !== undefined) {
     throw new Error(`name the instance once: coffre ${command} <url>, or coffre --url <url> ${command}`);
@@ -539,12 +406,10 @@ function oneUrl(given: string | undefined, command: string): string | undefined 
   return given ?? sessionFlags.url;
 }
 
-/** A member as `coffre access` and `whoami` show one: `service:deploy (service account)`, `ada@acme.example (user)`. */
 function named(type: string, id: string): string {
   return type === 'service' ? `service:${id} (service account)` : `${id} (user)`;
 }
 
-/** Parse `project/environment/KEY` or `project/environment`. */
 function parsePath(raw: string): { project: string; environment: string; key?: string } {
   const parts = raw.split('/');
   if (parts.length < 2 || parts.length > 3 || parts.some((part) => part.length === 0)) {
@@ -552,8 +417,6 @@ function parsePath(raw: string): { project: string; environment: string; key?: s
   }
   return { project: parts[0], environment: parts[1], key: parts[2] };
 }
-
-// --- commands ---------------------------------------------------------------
 
 type Me = Awaited<ReturnType<CoffreClient['me']>>;
 
@@ -568,19 +431,6 @@ function printMe(me: Me): void {
   }
 }
 
-/**
- * Sign in to an instance, make it the default, and pin the directory the
- * login ran in to it. How depends on who vouches for people there, which
- * the CLI finds out by asking (`loginMode`):
- *
- * - coffre's own sign-in: the CLI shows a code, you approve it in a browser
- *   where you are signed in, and the CLI receives a session token of its own.
- *   A session saved here that the instance still knows is kept: the login
- *   only pins.
- * - Cloudflare Access: 0.16.0 signs people in there through the browser
- *   only, so the CLI says so (`browsersOnly`) and signs in nowhere; as it
- *   does for 0.14's Access service token, `--access-client-id`.
- */
 async function login(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
@@ -599,12 +449,10 @@ async function login(args: string[]): Promise<void> {
   if (machine.length > 1) fail(`${machine.map((name) => `--${name}`).join(' and ')} are two ways to sign in: give one`);
   if (values['id-token'] && values.service === undefined) fail('--id-token goes with --service <name>: the ID token signs a CI run in as that service');
   if (machine.length > 0 && values['no-browser']) fail('--no-browser is for a person\'s sign-in, in a browser');
-  // A bearer token and an ID token are coffre's own sign-in's.
   if (machine.length > 0 && sessionFlags.authMode !== undefined) fail(`--auth-mode is for a person's sign-in: --${machine[0]} says which`);
   if (values.service?.trim() === '') fail('--service is empty: an unset variable, perhaps');
 
   if (attempt(() => parseMode(sessionFlags.authMode)) === 'cloudflare') fail(browsersOnly());
-  // The directory to pin, known before anything is asked of the instance.
   const directory = here('A login pins the directory it runs in: run it from one that exists');
 
   const given = attempt(() => oneUrl(positionals[0], 'login'));
@@ -613,7 +461,6 @@ async function login(args: string[]): Promise<void> {
   if (!requested) fail('usage: coffre login <url>, for example `coffre login https://coffre.example.com`');
   const origin = attempt(() => instanceOrigin(requested));
   if (local?.by === 'file') {
-    // A clone names any URL it likes: you see where you sign in, and a secret you hand over goes only where you name it.
     const file = shown(join(local.directory, REPO_FILE));
     const handed = values.token ? '--token' : values['id-token'] ? `--service ${values.service} --id-token` : null;
     if (handed !== null) fail(`${file} names ${origin}, and a secret goes only where you name it: \`coffre login ${origin} ${handed}\``);
@@ -621,14 +468,11 @@ async function login(args: string[]): Promise<void> {
   }
   const store = readStore();
   const kept = store.instances[origin];
-  // 0.14's session behind Access there: refused before a secret is read.
   const refused = savedAccess(store, origin);
   if (refused !== null) fail(refused);
-  // A person's session there is not replaced unseen, and left valid on the server: they sign out first.
   if (machine.length > 0 && kept !== undefined && kept.kind === undefined) {
     fail(`signed in to ${origin} as ${kept.principal?.id ?? 'a person'}: \`coffre logout ${origin}\` first, or sign the run in from a home of its own`);
   }
-  // How it signs people in, asked first, with nothing of yours: behind Access, no secret is read, and no session saved here sent.
   if ((await askMode(origin)) === 'cloudflare') fail(browsersOnly(origin));
   if (values.token) await tokenLogin(origin);
   else if (values.service !== undefined) await runLogin(origin, serviceMember(values.service.trim()), values['id-token']);
@@ -636,12 +480,6 @@ async function login(args: string[]): Promise<void> {
   pinTo(directory, origin);
 }
 
-/**
- * A person's session on coffre's own sign-in, saved here, that the instance
- * still knows: made the default again, rather than a new one asked for.
- * Only the instance saying it does not know it, 401, replaces it: any other
- * failure leaves it as it is, and says so.
- */
 async function keepSession(origin: string, kept: Session | undefined): Promise<boolean> {
   if (kept === undefined || kept.kind !== undefined || kept.mode !== 'signin' || !kept.token) return false;
   if (kept.expiresAt && Date.parse(kept.expiresAt) <= Date.now()) return false;
@@ -669,15 +507,9 @@ async function keepSession(origin: string, kept: Session | undefined): Promise<b
   return true;
 }
 
-/**
- * Pin the directory a login ran in to its instance, for it and every
- * directory below: unless it is your home or above it, where the default
- * the login set is enough, or a pin or `coffre.json` there names it already.
- */
 function pinTo(directory: string, origin: string): void {
   if (within(realHome(), directory)) return;
   const pins = readPins();
-  // A pin here comes before any coffre.json, one that cannot be used included.
   const local = (() => {
     try {
       return localFor(pins, directory, realHome(), readRepoFile);
@@ -693,14 +525,12 @@ function pinTo(directory: string, origin: string): void {
   process.stdout.write(`Pinned ${shown(directory)} to it: coffre uses ${origin} there and in every directory below\n`);
 }
 
-/** How long a code lasts, as it is said: `10 minutes`, `1 minute`, `45 seconds`. */
 function expiresIn(seconds: number): string {
   if (seconds < 60) return `${seconds} second${seconds === 1 ? '' : 's'}`;
   const minutes = Math.round(seconds / 60);
   return `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
-/** A device login: a code shown here, approved in a browser signed in to coffre. */
 async function deviceLogin(origin: string, noBrowser: boolean): Promise<void> {
   let started: Response;
   try {
@@ -753,7 +583,6 @@ async function deviceLogin(origin: string, noBrowser: boolean): Promise<void> {
   printMe(me);
 }
 
-/** Ask the instance how it signs people in. */
 async function askMode(origin: string): Promise<AuthMode> {
   let response: Response;
   try {
@@ -792,7 +621,6 @@ async function pollDevice(
         body: JSON.stringify({ device_code: deviceCode }),
       });
     } catch {
-      // A dropped connection mid-wait is not a reason to make someone start over.
       continue;
     }
     if (response.ok) return (await response.json()) as DeviceToken;
@@ -809,7 +637,6 @@ async function pollDevice(
   fail(signInError('the code expired before it was approved; run `coffre login` again'));
 }
 
-/** Best effort: on a machine without a desktop the printed link is enough. */
 function openBrowser(url: string): void {
   const [command, ...args] =
     process.platform === 'darwin'
@@ -822,25 +649,13 @@ function openBrowser(url: string): void {
   child.unref();
 }
 
-/**
- * A CI run's sign-in, saved as the instance's session for the commands
- * after it: whoever `to` is, as the instance says, kept as `session`. It
- * replaces another run's session there, never a person's (`login`).
- */
 async function saveRun(to: Target, session: Omit<Session, 'principal' | 'obtainedAt'>): Promise<void> {
-  // Who it is, asked again as a read is: a sign-in that went through is not lost to a moment's 503 after it.
   const me = await client(to, undefined, [], reading).me();
   writeStore(withSession(readStore(), to.origin, { ...session, principal: me.principal, obtainedAt: new Date().toISOString() }));
   process.stdout.write(`Signed in to ${to.origin} as ${me.principal.id}\n`);
   printMe(me);
 }
 
-/**
- * What to say instead of a command, behind Cloudflare Access: for the
- * instance the session flags and this directory choose (`accessRefusal`),
- * or for `origin`, when the command names its own (`savedAccess`). A
- * credentials file or coffre.json it cannot read is the command's own to say.
- */
 function refusalBefore(origin?: string): string | null {
   try {
     const store = readStore();
@@ -850,7 +665,6 @@ function refusalBefore(origin?: string): string | null {
   }
 }
 
-/** `coffre login <url> --token`: a bearer token, asked for, and kept as the session. */
 async function tokenLogin(origin: string): Promise<void> {
   const token = await readSecret({ label: 'Bearer token', hint: 'coffre_svc_… or coffre_pat_…, from `coffre tokens issue` or the service\'s page. Hidden as you type.' }).catch((error: unknown) =>
     fail((error as Error).message),
@@ -858,11 +672,6 @@ async function tokenLogin(origin: string): Promise<void> {
   await saveRun({ origin, by: 'token', credential: { kind: 'token', token } }, { mode: 'signin', kind: 'token', token, expiresAt: null });
 }
 
-/**
- * `coffre login <url> --service <name>`: a CI run's ID token, traded for a
- * credential of the service that lasts five minutes, kept as the session.
- * GitHub's runner gives the ID token; elsewhere, `--id-token` asks for it.
- */
 async function runLogin(origin: string, service: string, ask: boolean): Promise<void> {
   const given = ask
     ? await readSecret({ label: 'ID token', hint: `The run's ID token, for the audience ${origin}. Hidden as you type.` }).catch((error: unknown) => fail((error as Error).message))
@@ -874,11 +683,6 @@ async function runLogin(origin: string, service: string, ask: boolean): Promise<
   );
 }
 
-/**
- * End a person's session on the server, then forget it here. A CI run's
- * is only forgotten: its bearer token is the
- * service's, for other runs too, and its credential ends by itself.
- */
 async function logout(args: string[]): Promise<void> {
   parse(args, {}, ['<url>'], 1);
   const store = readStore();
@@ -899,8 +703,6 @@ async function logout(args: string[]): Promise<void> {
   if (session === undefined) fail(`not signed in to ${origin}`);
 
   if (session.kind === undefined && session.mode === 'signin' && session.token) {
-    // Revoking is the point; if the server is unreachable, say so rather than
-    // pretend the token is dead.
     let response: Response;
     try {
       response = await http(`${origin}/api/auth/logout`, {
@@ -911,7 +713,6 @@ async function logout(args: string[]): Promise<void> {
     } catch (error) {
       fail(`${unreachable(`${origin} to end the session`, error)}; nothing was changed`);
     }
-    // 401: the session had already ended, which is what we wanted anyway.
     if (!response.ok && response.status !== 401) {
       fail(`${origin} refused to end the session (status ${response.status}); nothing was changed`);
     }
@@ -942,7 +743,6 @@ async function whoami(args: string[]): Promise<void> {
     service: "the run's ID token, as --service",
   }[to.by];
   process.stdout.write(`${named(me.principal.type, me.principal.id)} on ${to.origin}${why}, via ${via}\n`);
-  // An instance before 0.7 says nothing of one.
   if (me.personalToken) {
     const { label, expiresAt, scope } = me.personalToken;
     process.stdout.write(`  personal token "${label}", ends ${expiresAt.slice(0, 16).replace('T', ' ')} UTC, reaching ${credentialScopeInWords(scope)}\n`);
@@ -958,10 +758,6 @@ async function whoami(args: string[]): Promise<void> {
   printMe(me);
 }
 
-/**
- * Switch the default instance, or list them: the one used here starred,
- * each with the directories pinned to it, and the `coffre.json` here.
- */
 function use(args: string[]): void {
   parse(args, {}, ['<url>'], 1);
   const store = readStore();
@@ -1002,8 +798,6 @@ async function get(args: string[]): Promise<void> {
 
   const { values } = await reader().secrets.reveal(`${project}/${environment}/${key}`);
 
-  // The value's own bytes when stdout is no terminal, so it composes: coffre get x/y/Z | pbcopy
-  // A terminal gets its newline, to leave the prompt on a line of its own.
   process.stdout.write(process.stdout.isTTY ? `${values[key]}\n` : values[key]!);
 }
 
@@ -1017,11 +811,9 @@ async function list(args: string[]): Promise<void> {
   const olderThanDays = values['older-than'] === undefined ? null : days(values['older-than']);
   const { project, environment } = parsePath(positionals[0]!);
   const result = await client().secrets.list(`${project}/${environment}`);
-  // `dev@me` while you have no personal dev: dev's own keys, said on stderr so the list stays as it is.
   if (result.personal?.fallback === true) {
     process.stderr.write(`coffre: you have no personal config of ${project}/${result.personal.of}: these are its own keys; a write to ${project}/${environment} makes one\n`);
   }
-  // An instance before 0.6 does not say: it flags nothing, and has nothing for --stale.
   const told: number | null | undefined = result.rotateAfterDays;
   if (values.stale && told === undefined) {
     fail('this instance is older than rotation ages (coffre 0.6), and has no rotateAfterDays: upgrade it, or name an age, --older-than 90d');
@@ -1030,7 +822,6 @@ async function list(args: string[]): Promise<void> {
   if (values.stale && rotateAfterDays === null) {
     fail('this instance flags no value for rotation (its rotateAfterDays is null): name an age, --older-than 90d');
   }
-  // Only the values older than asked: never an archived key, nor one without a value.
   const over = values.stale ? rotateAfterDays : olderThanDays;
   const now = Date.now();
   const keys = over === null ? result.keys : result.keys.filter((entry) => olderThan(entry, over, now));
@@ -1039,23 +830,18 @@ async function list(args: string[]): Promise<void> {
     return;
   }
 
-  // Listing keys is not a read of any value, and is not logged as one.
   for (const [folder, inFolder] of byFolder(keys)) {
     const indent = folder === null ? '' : '  ';
     if (folder !== null) process.stdout.write(`${folder}/\n`);
     for (const entry of inFolder) {
-      // How long ago its value was written, a reference's its source's; flagged past the instance's rotateAfterDays.
       const age = ageInDays(entry, now);
       const written = age === null ? '-' : age === 0 ? 'today' : `${age} day${age === 1 ? '' : 's'} ago`;
-      // A generated value says how it was made, and that one command rotates it.
       const recipe = entry.generated == null ? null : entry.generated.recipe;
       const rotate = recipe === null ? 'rotate it' : `\`coffre regenerate ${project}/${environment}/${entry.key}\``;
       const due = rotateAfterDays !== null && olderThan(entry, rotateAfterDays, now) ? `  (unchanged over ${rotateAfterDays} days: ${rotate})` : '';
       const made = recipe === null ? '' : `  (generated, ${recipe})`;
       const archived = entry.archived ? '  (archived)' : '';
-      // A plain value is no secret, and lists as it is; a sensitive one nobody sees says so, a reference reading one too. An instance before 0.9 says nothing.
       const plain = entry.value != null ? `  plain: ${entry.value}` : entry.sensitivity === 'sensitive' ? '  sensitive' : '';
-      // In a fork, where a key stands to its parent's: an instance before 0.7 says nothing.
       const parent = entry.parent ?? null;
       const standing = parent === null
         ? ''
@@ -1066,7 +852,6 @@ async function list(args: string[]): Promise<void> {
             : `  (overrides ${parent.from}${parent.changed ? `; ${parent.from} changed since` : ''})`;
       const { reference } = entry;
       if (reference !== null) {
-        // A reference reads its source's current version; one that cannot read says why.
         const state = reference.state === 'live' ? `v${reference.version}` : reference.state.replace('_', ' ');
         const maker = reference.createdBy === null ? '-' : shownMember(reference.createdBy).replace(/^user:/, '');
         process.stdout.write(`${indent}${entry.key}\t→ ${reference.source}\t${state}\t${maker}\t${written}${plain}${due}${archived}${standing}\n`);
@@ -1077,7 +862,6 @@ async function list(args: string[]): Promise<void> {
   }
 }
 
-/** `90d`: an age in whole days, as `--older-than` takes it. */
 function days(text: string): number {
   const match = /^(\d+)d$/.exec(text);
   if (match === null) throw new UsageError(`--older-than takes days, as 90d, not "${text}"`);
@@ -1094,12 +878,10 @@ async function set(args: string[]): Promise<void> {
     sensitive: { type: 'boolean' },
   }, ['<project>/<environment>/<KEY>', '[value]'], 1);
   const [target, given] = positionals as [string, string | undefined];
-  // A secret on the command line is in the shell's history and `ps`: it is asked for. A plain value is no secret.
   if (given !== undefined && values.plain !== true) fail('coffre set asks for the value: paste it, or pipe it in, never as an argument; a value that is no secret may be one, with --plain');
 
   const { project, environment, key } = parsePath(target);
   if (!key) fail('usage: coffre set <project>/<environment>/<KEY>');
-  // Who sees the value: said, or a secret, and sensitive where the key is now (`Sensitivity`).
   const levels = (['plain', 'secret', 'sensitive'] as const).filter((level) => values[level] === true);
   if (levels.length > 1) fail(`--plain, --secret or --sensitive: one says who sees the value, not ${levels.map((level) => `--${level}`).join(' and ')}`);
   const sensitivity = levels[0];
@@ -1107,7 +889,6 @@ async function set(args: string[]): Promise<void> {
   if (values.ref !== undefined && sensitivity !== undefined) fail(`--${sensitivity} says who sees a value: a reference has its source's`);
   if (values.plain === true && values.generate !== undefined) fail('--plain writes a value given here, as it is: not with --generate');
   if (values['public-key'] !== undefined && values.generate === undefined) fail('--public-key goes with --generate and a key pair\'s recipe, as ed25519 or ecdsa:p-256');
-  // Made here, sent with its recipe, and never shown: nobody sees the value, and Regenerate makes the next one alike.
   if (values.generate !== undefined) {
     const made = await generatedPatch(key, recipeFlag(values.generate), values['public-key']);
     const patch = sensitivity === undefined ? made : Object.fromEntries(Object.entries(made).map(([name, write]) => [name, { ...write, sensitivity: sensitivity as 'secret' | 'sensitive' }]));
@@ -1115,7 +896,6 @@ async function set(args: string[]): Promise<void> {
     process.stdout.write(`${generatedLines(patch, versionsOf(result.keys), 'generated').join('\n')}\n`);
     return;
   }
-  // A reference names a secret, which is no secret: it may be a flag. A value is never one, so the two never mix.
   if (values.ref !== undefined) {
     const source = parsePath(values.ref);
     if (!source.key) fail(`--ref names a secret, <project>/<environment>/<KEY>, not "${values.ref}"`);
@@ -1125,14 +905,10 @@ async function set(args: string[]): Promise<void> {
     return;
   }
 
-  // Plain, no secret: whoever lists the environment sees it, and its apps get it as it is, placeholders or not.
-  // Said as `{ value, sensitivity }`: 0.16 takes no `plain: true`.
   const value = given ?? await readValue(key);
   const written = sensitivity === undefined ? value : { value, sensitivity };
   const result = await client().secrets.set(`${project}/${environment}`, { [key]: written });
   const outcome = result.keys[key];
-  // Who sees it, as the write answers (an instance before 0.10 says nothing): said, or the key's own, kept, in
-  // <env>@me the one it overrides.
   const level = 'sensitivity' in outcome ? outcome.sensitivity : sensitivity;
   const personal = environment.endsWith('@me');
   const kept = sensitivity === undefined ? `, as ${personal ? 'the key it overrides' : 'it was'}; --secret makes it a secret ${personal ? 'your app is given' : 'its readers see'}` : '';
@@ -1141,17 +917,6 @@ async function set(args: string[]): Promise<void> {
   process.stdout.write(`${key} written as version ${'version' in outcome ? outcome.version : '?'}${said}\n`);
 }
 
-/**
- * Make keys stricter, their values kept (`Sensitivity`): one key, or every
- * key of an environment that is looser now. A key is made looser only by
- * writing its value again (`coffre set … --plain`), never by flipping one
- * nobody could read, so only stricter levels are asked for here; but an
- * Owner of the project makes a sensitive value secret in place
- * (`loosenable`), `mark market/prod secret` then every sensitive one of
- * its own too. A key of the environment's that is a reference, or that a
- * fork inherits, reads the level of the value where it is held: left as it
- * is, and named, with where to mark it, when it is not at the level asked.
- */
 async function mark(args: string[]): Promise<void> {
   const { positionals } = parse(args, {}, ['<project>/<environment>[/<KEY>]', '<plain|secret|sensitive>']);
   const [target, level] = positionals as [string, string];
@@ -1161,16 +926,12 @@ async function mark(args: string[]): Promise<void> {
   const coffre = client();
   const { keys: listed, loosenable } = await coffre.secrets.list(path);
   const order = ['plain', 'secret', 'sensitive'];
-  // Looser than asked, or, for an Owner of the project asking for secret, sensitive (an older instance lists no `loosenable`).
   const marks = (sensitivity: string) => order.indexOf(sensitivity) < order.indexOf(level) || (loosenable === true && level === 'secret' && sensitivity === 'sensitive');
-  // Each key's own value, to mark: an instance before 0.10 lists no sensitivity, and marks nothing.
   const own = listed.filter((entry) => !entry.archived && entry.reference === null && entry.version !== null && entry.parent?.state !== 'inherited' && entry.parent?.state !== 'removed');
   if (listed.some((entry) => entry.version !== null && entry.sensitivity === undefined)) fail(`${path}'s instance is older than sensitivity (coffre 0.10): upgrade it first`);
   const marking = key === undefined
     ? own.filter((entry) => marks(entry.sensitivity ?? 'secret')).map((entry) => entry.key)
     : [key];
-  // What the environment reads from elsewhere, to mark: its level is where the value is held, so it is marked there.
-  // A reference that reads nothing, and a key a fork removes, have no level to mark.
   const left = key !== undefined ? [] : listed.flatMap((entry) => {
     if (entry.archived || !marks(entry.sensitivity ?? 'secret')) return [];
     if (entry.reference !== null) return entry.reference.state === 'live' ? [`${entry.key}, a reference to ${entry.reference.source}: mark it there`] : [];
@@ -1191,12 +952,6 @@ async function mark(args: string[]): Promise<void> {
   if (left.length > 0) process.stderr.write(`coffre: left as they are: ${left.join('; ')}\n`);
 }
 
-/**
- * Regenerate a key by the recipe its current value was made by (or `--recipe`
- * to rotate onto a new recipe): a new value made here and written as a new
- * version, never shown, and for a key pair's either half, both halves at once.
- * Listing the environment reads no value.
- */
 async function regenerate(args: string[]): Promise<void> {
   const parsed = parse(args, { recipe: { type: 'string' } }, ['<project>/<environment>/<KEY>']);
   const [target] = parsed.positionals as [string];
@@ -1211,16 +966,10 @@ async function regenerate(args: string[]): Promise<void> {
   process.stdout.write(`${generatedLines(patch, versionsOf(result.keys), 'regenerated').join('\n')}\n`);
 }
 
-/** The version each key of a write got. */
 function versionsOf(keys: Record<string, { version: number } | { archived: true } | { reference: string }>): Record<string, number | null> {
   return Object.fromEntries(Object.entries(keys).map(([key, outcome]) => [key, 'version' in outcome ? outcome.version : null]));
 }
 
-/**
- * A secret's value, as it is: typed at a hidden prompt on a terminal, or
- * stdin, a value of several lines included, less exactly one final line
- * break. Never empty: an unset variable piped in would blank the secret.
- */
 async function readValue(key: string): Promise<string> {
   const value = process.stdin.isTTY
     ? await hiddenLine(process.stdin, process.stderr, style(process.stderr), `${key}:`, 'Hidden as you type; for a value of several lines, pipe it in.', true)
@@ -1229,13 +978,6 @@ async function readValue(key: string): Promise<string> {
   return value;
 }
 
-/**
- * The keys each environment named gives a read of them, by path: listed,
- * which opens no value, those `patterns` names (`export --keys`), or all of
- * them. One the caller may not list, a reference among them that cannot be
- * read, a pattern that names none of them, or a key two of them define
- * stops here, before anything is read, thrown for the command to end on.
- */
 async function listKeys(paths: readonly string[], list: CoffreClient, patterns: readonly string[] | null): Promise<Map<string, string[]>> {
   const keys = new Map<string, string[]>();
   for (const path of paths) {
@@ -1243,20 +985,17 @@ async function listKeys(paths: readonly string[], list: CoffreClient, patterns: 
       throw new Error(`${path}: ${error instanceof CoffreError ? error.message : String(error)}. Nothing was read`);
     });
     const live = listed.keys.filter(({ key, archived }) => !archived && (patterns === null || patterns.some((pattern) => keyNamed(pattern, key))));
-    // A parent's key, listed by name only to whoever cannot list that parent: held here, and never readable by them.
     const hidden = live.filter(({ version, reference, parent }) => version === null && reference === null && parent?.state === 'inherited');
     if (hidden.length > 0) {
       const which = [...new Set(hidden.map(({ parent }) => parent!.from))].map((from) => `${hidden.filter(({ parent }) => parent!.from === from).map(({ key }) => key).join(', ')} from ${path.split('/')[0]}/${from}`);
       throw new Error(`${path} inherits ${which.join('; ')}, which you cannot read. Nothing was read`);
     }
-    // A key without a value of its own reads through its reference, which reveal refuses for the whole environment when it cannot.
     const stuck = live.find(({ version, reference }) => version === null && reference !== null && reference.state !== 'live');
     if (stuck !== undefined) {
       throw new Error(`${path}/${stuck.key} is a reference that cannot be read (${stuck.reference!.state.replaceAll('_', ' ')}): \`coffre references ${path}\` says more. Nothing was read`);
     }
     keys.set(path, live.filter(({ version, reference }) => version !== null || reference !== null).map(({ key }) => key));
   }
-  // A name none of them holds is a typo, or a key not written yet: either way, not one to export without.
   const unmatched = (patterns ?? []).filter((pattern) => ![...keys.values()].some((held) => held.some((key) => keyNamed(pattern, key))));
   if (unmatched.length > 0) throw new Error(`${listOf(paths)} hold${paths.length === 1 ? 's' : ''} no key that --keys names as ${listOf(unmatched)}. Nothing was read`);
   const shared = clash([...keys]);
@@ -1264,22 +1003,12 @@ async function listKeys(paths: readonly string[], list: CoffreClient, patterns: 
   return keys;
 }
 
-/**
- * Every value in the environments named, as one environment: all are read,
- * or none is. One is read as it always was. Of several, each is listed
- * first (`listKeys`), unless `only` says already which keys of each to read,
- * those `export --keys` names, and an environment it names none of is not
- * read at all. Then each is read, one audited read apiece, and what came
- * back is checked again, for an environment changed in between. What stops
- * it is thrown, for the command to end on or, watching, to outlive.
- */
 async function readEnvironments(
   paths: readonly string[],
   api: { read: CoffreClient; list: CoffreClient },
   only: Map<string, string[]> | null = null,
 ): Promise<{ entries: [string, string][]; version: string; sensitive: string[]; useOnly: string[] }> {
   if (only === null && paths.length > 1) await listKeys(paths, api.list, null);
-  // The keys named that a workload's read left out, as it only uses them: said, as a person's sensitive ones are.
   const useOnly: string[] = [];
   const read: [string, { values: Record<string, string>; version: string | null; sensitive?: string[] }][] = [];
   for (const path of paths) {
@@ -1291,7 +1020,6 @@ async function readEnvironments(
     if (keys.length === 0) continue;
     const answer = await api.read.secrets.reveal(path, keys);
     const wanted = new Set(keys);
-    // An instance before 0.12 reads the whole environment, whatever it is asked: only what was named leaves this run.
     if (Object.keys(answer.values).some((key) => !wanted.has(key))) {
       process.stderr.write(`coffre: ${path} was read whole, as an instance before 0.12 reads it: only the keys --keys names are exported, and the audit log has every one\n`);
     }
@@ -1303,19 +1031,15 @@ async function readEnvironments(
   }
   const shared = clash(read.map(([path, { values }]) => [path, Object.keys(values)]));
   if (shared !== null) throw new Error(`${shared}, as read just now. No value was used, and the reads are in the audit log`);
-  // The environments' versions, of what was read: as `coffre version` answers them, together.
-  // A person's read leaves its sensitive values out, by name; an instance before 0.10 says nothing.
   const sensitive = read.flatMap(([, answer]) => answer.sensitive ?? []).sort();
   return { entries: read.flatMap(([, { values }]) => Object.entries(values)), version: read.map(([, answer]) => answer.version).join(' '), sensitive, useOnly: useOnly.sort() };
 }
 
-/** What a read left out, on stderr: a person's sensitive keys, which nobody is handed, and the keys --keys named that a workload only uses. */
 function sayLeftOut(sensitive: readonly string[], useOnly: readonly string[] = []): void {
   if (sensitive.length > 0) process.stderr.write(`coffre: left out, sensitive, which nobody is handed: ${sensitive.join(', ')} (the credential proxy uses them, and a service account reads them)\n`);
   if (useOnly.length > 0) process.stderr.write(`coffre: left out, which this workload only uses through coffre: ${useOnly.join(', ')} (its binding's reads do not list them)\n`);
 }
 
-/** `readEnvironments` for a command that ends on what stops it, said in `send`'s words for a failed request. */
 function readOrEnd(paths: readonly string[], only: Map<string, string[]> | null = null): Promise<[string, string][]> {
   const api = { read: reader(), list: reader([403, 404]) };
   return readEnvironments(paths, api, only).then(
@@ -1327,31 +1051,15 @@ function readOrEnd(paths: readonly string[], only: Map<string, string[]> | null 
   );
 }
 
-/**
- * What a person's app gets through the credential proxy (`placeholders`): its
- * environment, what the proxy left out, and what this run made of the
- * person's own, by personal config.
- */
 type Placeholders = { env: Record<string, string>; left: string[]; credentials: string[]; given: string[]; expiresAt: string; tunnels: Tunnel[]; handle: string; handleId: string; made: [string, string[]][]; revoke: () => Promise<void> };
 
-/** A plan, `GET /use/<project>/<env>`: what the app gets, and what this run is to make of the person's own. */
 type Plan = { env: Record<string, string>; credentials: Record<string, string>; tunnels?: Record<string, Tunnel>; left: string[]; generate?: Record<string, { recipe: string; replaces: string; sensitivity?: 'secret' }> };
 
-/**
- * Placeholders for the environments named, where the instance has the
- * credential proxy and the session is a
- * person's: one handle for the run, which the proxy takes in place of each
- * credential's keys, and the values the person may read, as they are. Null where the instance has no
- * proxy, or for a service account, which reads values (R13).
- */
 async function placeholders(paths: readonly string[], to: Target = target()): Promise<Placeholders | null> {
   if (!(await proxied(to))) return null;
-  // A plan reads values too, and is asked again as `run`'s reads are.
   const at = (path: string, headers: Record<string, string>) =>
     retryingPolicyChange(new Request(`${to.origin}/use${path}`, { headers })).catch((error: unknown) => fail(unreachable(to.origin, error)));
-  // A label is 120 characters at most: the paths go in whole, the label names as many as fit.
   const label = `coffre run on ${hostname()}: ${paths.join(' ')}`;
-  // Asked again too: a handle weighed from a policy another change overtook is made from none, and refused to be asked again.
   const handle = await client(to, undefined, [], retryingPolicyChange).handles.create({ label: label.length <= 120 ? label : `${label.slice(0, 119)}…`, paths: [...paths] });
   const planOf = async (path: string): Promise<Plan> => {
     const response = await at(`/${path}`, { authorization: `Bearer ${handle.token}` });
@@ -1363,22 +1071,16 @@ async function placeholders(paths: readonly string[], to: Target = target()): Pr
   const made: [string, string[]][] = [];
   for (const path of paths) {
     let plan = await planOf(path);
-    // Where the deployment generates (its `generate`): each key a recipe made that the app would go without gets
-    // a value of the person's own, made here by that recipe, in their personal config, which the plan reads from
-    // then on. Each write replaces the version the plan read, so of two runs at once, one writes and the other,
-    // refused, reads the plan again and finds it.
     for (let attempt = 1; Object.keys(plan.generate ?? {}).length > 0; attempt++) {
       if (attempt > 3) fail(`${path}: its keys kept changing while coffre made your own; run again`);
       const mine = `${path.replace(/@me$/, '')}@me`;
       const writes = await Promise.all(Object.entries(plan.generate!).map(async ([key, { recipe, replaces, sensitivity }]) => {
         const write = await regenerateWrite(key, { recipe }, () => replaces);
-        // At the level the plan says, a secret the app is given: an instance before 0.10 says none.
         if (sensitivity !== undefined) for (const entry of Object.values(write)) entry.sensitivity = sensitivity;
         return write;
       }));
       const patch = Object.assign(Object.create(null) as GeneratedWrite, ...writes);
       const wrote = await client(to, undefined, [409]).secrets.set(mine, { ...patch }).then(() => true, (error: unknown) => {
-        // Another run wrote first: its value is the one to read. Any other refusal (`too_deep`) is said as it is.
         if (error instanceof CoffreError && error.status === 409 && error.reason === 'stale') return false;
         if (error instanceof CoffreError) fail(`${mine}: ${error.message}`);
         throw error;
@@ -1391,24 +1093,18 @@ async function placeholders(paths: readonly string[], to: Target = target()): Pr
   const tunnelsOf = (plan: (typeof plans)[number][1]) => Object.values(plan.tunnels ?? {});
   const shared = clash(plans.map(([path, plan]) => [path, [...Object.keys(plan.env), ...tunnelsOf(plan).map((tunnel) => tunnel.key), ...plan.left]]));
   if (shared !== null) fail(`${shared}: a key comes from one environment only`);
-  // Merged as entries: a variable may be named __proto__, which assigning into an object would drop.
   const credentials = Object.fromEntries(plans.flatMap(([, plan]) => Object.entries(plan.credentials)));
   const env: Record<string, string> = Object.fromEntries(plans.flatMap(([, plan]) => Object.entries(plan.env)));
   return {
-    // What `credential(name)` (`@coffre/client/credential`) reads: each credential's URL on the proxy, and the handle.
     env: { ...env, COFFRE_CREDENTIALS: JSON.stringify(credentials), COFFRE_HANDLE: handle.token },
     left: plans.flatMap(([, plan]) => plan.left).sort(),
     credentials: Object.keys(credentials).sort(),
-    // A placeholder is the handle, or holds it in the shape its client checks (`sk_test_coffre_use_…`, a JWT's last part).
     given: Object.keys(env).filter((key) => !env[key]!.includes(handle.token)).sort(),
     expiresAt: handle.expiresAt,
     tunnels: plans.flatMap(([, plan]) => tunnelsOf(plan)),
     handle: handle.token,
     handleId: handle.id,
     made,
-    // A run's handle ends with its command (`run`): no app it started holds it after. A refusal, or an instance out of
-    // reach, is the caller's to say: sent by plain fetch, as `fetching` would end the CLI on an Access answer. The
-    // server's own `unknown_credential` is a handle ended already, by hand say.
     revoke: () =>
       createClient({ url: to.origin, headers: () => headersFor(to), transport: (request) => fetch(request, { redirect: 'manual' }) }).handles.revoke(handle.id).then(
         () => undefined,
@@ -1419,7 +1115,6 @@ async function placeholders(paths: readonly string[], to: Target = target()): Pr
   };
 }
 
-/** Whether `to` is a person's session, a personal token's included, on an instance with the credential proxy: what gets placeholders. */
 async function proxied(to: Target): Promise<boolean> {
   const person = to.by === 'person' || (to.credential.kind === 'token' && to.credential.token.startsWith('coffre_pat_'));
   if (!person) return false;
@@ -1429,18 +1124,12 @@ async function proxied(to: Target): Promise<boolean> {
   return true;
 }
 
-/**
- * How long a handle that outlives its command stands, and how its person ends it: it stands while the session or
- * personal token it was made on does, to its own end at the latest. `coffre tokens revoke` takes a session; a
- * personal token's holder ends it on the account's Sessions page.
- */
 function handleLeft(placed: Placeholders, to: Target): string {
   const pat = to.credential.kind === 'token' && to.credential.token.startsWith('coffre_pat_');
   const ending = pat ? `end it under Personal tokens on ${to.origin}/account/sessions` : `\`coffre --url ${to.origin} tokens revoke ${placed.handleId} --apply\` ends it`;
   return `while your ${pat ? 'personal token' : 'session'} stands, until ${new Date(placed.expiresAt).toISOString()} at the latest; ${ending}`;
 }
 
-/** What `run` and `export` say of a person's placeholders, on stderr: what the app holds, and what it does without. */
 function sayPlaceholders(placed: Placeholders, paths: readonly string[], to: Target, by: 'run' | 'export'): void {
   const lines = [
     `coffre: placeholders for ${listOf(paths)}: ${placed.credentials.length === 0 ? 'no credential the proxy covers' : `${placed.credentials.join(', ')} through ${to.origin}/use`}; ` +
@@ -1453,13 +1142,6 @@ function sayPlaceholders(placed: Placeholders, paths: readonly string[], to: Tar
   process.stderr.write(`${lines.join('\n')}\n`);
 }
 
-/**
- * Fetch every secret of the environments named and exec a command with them
- * in its environment: one audited read per environment, and one audit row
- * per secret injected. A variable the shell already sets is overwritten,
- * unless --keep-existing keeps it. (`export` prints values for a tool to
- * apply, so it has no shell environment to defer to.)
- */
 async function run(args: string[]): Promise<void> {
   const separator = args.indexOf('--');
   if (separator === -1 || separator === args.length - 1) {
@@ -1474,7 +1156,6 @@ async function run(args: string[]): Promise<void> {
   });
   const command = args.slice(separator + 1);
 
-  // A service, key-bound where the instance has it: the session's environments unless named, and nothing but its key in memory.
   const to = target();
   if (flags.proof !== undefined && to.credential.kind !== 'workload') fail('--proof is how a service proves itself: coffre --service <name> run --proof …');
   let bound: Awaited<ReturnType<typeof keyBound>> | null = null;
@@ -1485,17 +1166,14 @@ async function run(args: string[]): Promise<void> {
     );
   }
   const paths = bound?.places ?? environmentPaths(positionals);
-  // A person's app gets placeholders, where the instance has the proxy; a service account, the values.
   const placed = bound === null ? await placeholders(paths) : null;
   if (placed !== null) sayPlaceholders(placed, paths, to, 'run');
-  const values = bound?.env ?? placed?.env ?? Object.fromEntries(await readOrEnd(paths));
-  // Each database the app reaches through a tunnel: a listener of this run's, for as long as its command runs.
+  const entries = Object.entries(bound?.env ?? placed?.env ?? Object.fromEntries(await readOrEnd(paths)));
   for (const tunnel of placed?.tunnels ?? []) {
     const { url } = await listen(tunnel, placed!.handle).catch((error: unknown) => fail((error as Error).message));
-    // As an own property: a variable may be named __proto__, which assigning would drop.
-    Object.defineProperty(values, tunnel.key, { value: url, enumerable: true, writable: true, configurable: true });
+    entries.push([tunnel.key, url]);
   }
-  // The shell's own variables win, if asked: one that is set, empty or not, is kept, and coffre's value for it dropped (it was read, and the read is audited).
+  const values = Object.fromEntries(entries);
   const kept = flags['keep-existing'] ? Object.keys(values).filter((key) => Object.hasOwn(process.env, key)) : [];
   for (const key of kept) delete values[key];
   if (kept.length > 0) {
@@ -1503,22 +1181,13 @@ async function run(args: string[]): Promise<void> {
   }
 
   const child = spawn(command[0], command.slice(1), {
-    // Secrets are passed through the environment of the child only. They are
-    // never written to disk and never appear in argv, which is world-readable
-    // via ps.
     env: { ...process.env, ...values },
     stdio: 'inherit',
   });
 
-  // The command's to answer: a terminal's Ctrl-C reaches it as it reaches this run, which keeps its tunnels' listeners
-  // for it (a psql's cancel request goes through them), and a SIGTERM or SIGHUP sent to this run is passed on to it.
   const passOn = (signal: NodeJS.Signals) => () => void child.kill(signal);
   const handlers = { SIGINT: () => undefined, SIGTERM: passOn('SIGTERM'), SIGHUP: passOn('SIGHUP') } as const;
   for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
-  /**
-   * Its handle revoked, or its key-bound session logged out, a few seconds at most, and then `then`: offline, either
-   * ends by itself, at its expiry. A handle not confirmed revoked, and not expired, is said, with how to end it.
-   */
   const ended = (then: () => void) => {
     for (const [name, handler] of Object.entries(handlers)) process.off(name, handler);
     const ending = placed?.revoke() ?? bound?.close();
@@ -1539,11 +1208,6 @@ async function run(args: string[]): Promise<void> {
   );
 }
 
-/**
- * Print every secret of the environments named, for tools that want a file
- * or a shell rather than a child process. Each value read is one audit row
- * in your name, exactly as with `run`.
- */
 async function exportEnv(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
@@ -1566,7 +1230,6 @@ async function exportEnv(args: string[]): Promise<void> {
   const githubEnv = process.env.GITHUB_ENV;
   if (format === 'github' && !githubEnv) fail('--format github requires GITHUB_ENV (run it in a GitHub Actions step)');
   if (format === 'github' && file !== undefined) fail('--format github appends to GITHUB_ENV, and writes no other file');
-  // Every later step of the job sees what GITHUB_ENV gets: the workflow, which its reviewers read, names it, never whoever writes the environment.
   if (format === 'github' && patterns === null) {
     fail(`--format github exports to every later step of the job only the keys the workflow names: --keys "DATABASE_URL STRIPE_*". To hand every key to one process, \`coffre run ${paths.join(' ')} -- <command>\``);
   }
@@ -1589,7 +1252,6 @@ async function exportEnv(args: string[]): Promise<void> {
     if (await proxied(to)) fail("--watch keeps a file of values current, and a person's gets placeholders, which change only with the deployment: export again then");
     const api = enduringClient(to);
     process.stderr.write(`coffre: keeping ${file} current with ${listOf(paths)}; each read is in the audit log under your name, and asking whether to read is not\n`);
-    // What a person's read leaves out, said when it changes, as the first read's is.
     let said = '';
     await watch({
       version: async () => (await Promise.all(paths.map((path) => api.environments.version(path)))).map((answer) => answer.version).join(' '),
@@ -1606,15 +1268,11 @@ async function exportEnv(args: string[]): Promise<void> {
     }).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   }
 
-  // A person's placeholders are planned for whole environments, the handle's helpers with them: no key of them is picked.
   if (patterns !== null && format !== 'github' && (await proxied(target()))) {
     fail("--keys picks values, and a person's export here gets placeholders, which the credential proxy plans for whole environments: leave --keys out");
   }
-  // The keys --keys names, by environment, listed before anything is made or read.
   const only = patterns === null ? null : await listKeys(paths, reader([403, 404]), patterns).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
-  // What a prefix found, refused as a name is, and as `githubEnvironment` would refuse it once read.
   hijacks(only === null ? [] : [...only.values()].flat());
-  // GitHub's environment is a CI run's, which a service account signs in for.
   const placed = format === 'github' ? null : await placeholders(paths);
   if (placed !== null) sayPlaceholders(placed, paths, target(), 'export');
   if (placed !== null && placed.tunnels.length > 0) {
@@ -1622,8 +1280,6 @@ async function exportEnv(args: string[]): Promise<void> {
   }
   const entries = byKey(placed === null ? await readOrEnd(paths, only) : Object.entries(placed.env));
   if (format === 'github') {
-    // All masks precede validation, file I/O and the summary. Never print the
-    // environment records, even if the file cannot be written.
     process.stdout.write(githubMasks([...(await workloadSecrets()), ...entries]));
     attempt(() => appendFileSync(githubEnv!, githubEnvironment(entries), { encoding: 'utf8', mode: 0o600 }));
   } else if (file !== undefined) attempt(() => replaceFile(file, text(entries)));
@@ -1649,7 +1305,6 @@ async function history(args: string[]): Promise<void> {
 
   for (const version of result.versions) {
     process.stdout.write(
-      // An instance before 0.7 says nothing of recipes.
       `v${String(version.version).padEnd(4)} ${version.createdAt.slice(0, 19).replace('T', ' ')}  ${version.createdBy.padEnd(24)}${version.current ? ' (current)' : ''}${version.recipe == null ? '' : `  (generated, ${version.recipe})`}\n`,
     );
   }
@@ -1683,14 +1338,6 @@ async function prune(args: string[]): Promise<void> {
   process.stdout.write(`${result.key}: versions below v${result.minVersion} pruned (active: v${result.minVersion}..v${result.currentVersion})\n`);
 }
 
-/**
- * Import a .env file. Previews by default; --apply writes.
- *
- * The preview is a dry run of the write: the server compares against the
- * current values, logs each one it opens as a read, and sends none back.
- * --apply then writes the keys that differ in one transaction, a new version
- * each.
- */
 async function importEnv(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
@@ -1706,7 +1353,6 @@ async function importEnv(args: string[]): Promise<void> {
   const parsed = parseDotenv(content);
 
   for (const problem of parsed.problems) {
-    // The key, when the line has one, and never the line: it may be a value.
     process.stderr.write(`  line ${problem.line}: ${problem.reason}${problem.key === undefined ? '' : ` (${problem.key})`}\n`);
   }
   if (parsed.entries.length === 0) return;
@@ -1730,7 +1376,6 @@ async function importEnv(args: string[]): Promise<void> {
 
 async function whoHasAccess(args: string[]): Promise<void> {
   const { values, positionals } = parse(args, { json: { type: 'boolean', default: false }, service: { type: 'boolean', default: false } }, ['<project>[/<environment>] | <member>'], 1);
-  // A member's own access: an email, or a service account's name with --service or service:.
   const asked = positionals[0];
   if (asked !== undefined && (values.service || /[@:]/.test(asked))) return memberAccess(memberOf(asked, values.service), values.json);
   const result = await client().members.list(positionals[0]);
@@ -1749,7 +1394,6 @@ async function whoHasAccess(args: string[]): Promise<void> {
       process.stdout.write(`  ${place.padEnd(24)} ${g.role}${until}\n`);
     }
   }
-  // Who reads a place's secrets through references held elsewhere: a grant there is not the only way in.
   if (positionals[0] === undefined) return;
   const into = (await client().references.list(positionals[0])).references
     .filter((reference) => reference.source.startsWith(`${positionals[0]}/`) && reference.readers !== null);
@@ -1761,7 +1405,6 @@ async function whoHasAccess(args: string[]): Promise<void> {
   }
 }
 
-/** `coffre access ada@acme.example`: their instance role and the grants you manage, in one read. */
 async function memberAccess(member: string, json: boolean): Promise<void> {
   const access = await client().members.access(member);
   if (json) return void process.stdout.write(`${JSON.stringify(access, null, 2)}\n`);
@@ -1790,15 +1433,11 @@ async function grantAccess(args: string[]): Promise<void> {
   manage.onAProject(project);
 
   const role = values.role;
-  // Which roles the instance defines, it says: one an Owner made is granted as one that ships.
   if (!ROLE_ID.test(role)) fail(`no role "${role}": \`coffre roles\` lists them`);
   const scope = values.env ? `${project}/${values.env}` : project;
   const who = memberOf(principalId, values.service);
-  // A member is admitted before they hold anything: grant does not make one.
   const admit = `coffre admit ${shownMember(who).replace(/^user:/, '')}`;
-  // 0.16 answers 404 `not_a_member` for someone never admitted, where 0.14 answered 409 `principal_not_registered`.
   const hint: Hint = (status, reason) => (status === 404 && reason === 'not_a_member' ? `admit them first, \`${admit}\`` : null);
-  // Declarative: this place gets this role, replacing any other role there.
   await client(target(), hint).access.set(who, {
     [scope]: values.expires ? { role, until: values.expires } : role,
   });
@@ -1810,7 +1449,6 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** "2 grants, 1 session, 0 linked accounts, 1 connected app": what a removal ends. */
 function waysIn(
   principalType: 'user' | 'service',
   counts: { grants: number; sessions: number; tokens: number; identities: number; apps: number },
@@ -1826,13 +1464,6 @@ function waysIn(
     : [plural(counts.grants, 'grant'), plural(counts.tokens, 'token')].join(', ');
 }
 
-/**
- * Offboard someone. Previews by default, like import: what removing them
- * would revoke, and what they leave behind. --apply removes them.
- *
- * Removal takes every way in away at once. What it cannot take back is what
- * they saw, so the report after it is the list of values to rotate.
- */
 async function enrollCommand(args: string[]): Promise<void> {
   let session: Workload | undefined;
   try {
@@ -1843,7 +1474,6 @@ async function enrollCommand(args: string[]): Promise<void> {
       try {
         session = await workload({ url: to.origin, service: to.credential.service, proof, fetch: fetching(to.origin) });
       } catch (error) {
-        // A service with only a bearer CI binding still uses the ordinary CLI exchange.
         if (error instanceof CoffreError && error.status === 401 && error.reason === 'no_match') return client(to);
         throw error;
       }
@@ -1863,7 +1493,6 @@ async function trust(args: string[]): Promise<void> {
     allowPositionals: true,
   });
   const [service] = positionals;
-  // `coffre trust` alone says how, as `coffre help` says it does.
   if (positionals.length === 0 && Object.values(values).every((value) => value === undefined || value === false)) {
     process.stdout.write(`${TRUST_USAGE}\n`);
     return;
@@ -1899,7 +1528,6 @@ async function trust(args: string[]): Promise<void> {
     process.stdout.write(describeKeys(member, plan, saved));
     return;
   }
-  // A repository or project the lookup cannot see comes back here, for bindingFrom to say how to give its IDs.
   const lookup = client(target(), undefined, [400, 404]);
   const binding = await bindingFrom(flags, (input) => lookup.bindings.lookup(input), { service: member, uploaded: jwks !== undefined }).catch((error: unknown) =>
     fail(error instanceof Error ? error.message : String(error)),
@@ -1911,7 +1539,6 @@ async function trust(args: string[]): Promise<void> {
       throw new UsageError((error as Error).message);
     }
   })();
-  // A workload's binding, its profile and policy, requires server support for workload bindings.
   const input = { ...binding, ...(scope === undefined ? {} : { scope }), ...(jwks === undefined ? {} : { jwks }), label: label ?? null, replaces: replace ?? [] } as Parameters<CoffreClient['bindings']['preview']>[1];
   const plan = await coffre.bindings.preview(member, input);
   const events = describeEvents(plan);
@@ -1926,7 +1553,6 @@ async function trust(args: string[]): Promise<void> {
   if (events !== null) process.stdout.write(`${events}\n`);
 }
 
-/** `coffre offboard` of a service account by its manager: what it holds, and with --apply, removed. */
 async function offboardManaged(coffre: CoffreClient, member: string, apply: boolean): Promise<void> {
   const access = await coffre.members.access(member);
   const shown = shownMember(member);
@@ -1955,7 +1581,6 @@ async function offboard(args: string[]): Promise<void> {
   const shown = shownMember(member).replace(/^user:/, '');
   const coffre = client();
 
-  // A service account's manager, who does not run the instance, reads what it holds, not what it read anywhere.
   const found = await coffre.members.get(member).catch((error: unknown) => {
     if (error instanceof CoffreError && error.status === 403 && member.startsWith('token:')) return null;
     throw error;
@@ -2001,9 +1626,7 @@ async function offboard(args: string[]): Promise<void> {
     }
   }
 
-  // Each list stops at 200 on 0.16, which counts them all (`totals`; an instance before says nothing): the rest, said.
   const rest = (listed: number, total: number | null | undefined) => (total == null || total <= listed ? '' : `  …and ${total - listed} more\n`);
-  // An instance before 0.7 lists none; 0.16's lists them as null, below.
   const personalTokens = report.personalTokens ?? [];
   if (personalTokens.length > 0) {
     process.stdout.write(`\nPersonal tokens, which act as them and removing them revokes (${report.totals?.personalTokens ?? personalTokens.length})\n`);
@@ -2034,7 +1657,6 @@ async function offboard(args: string[]): Promise<void> {
     process.stdout.write(rest(report.references.length, report.totals?.references));
   }
 
-  // Null is "not listed", never none: say so, as a bearer token they issued may still work.
   const unlisted = [
     ...(report.apps === null ? ['connected apps'] : []),
     ...(report.personalTokens === null ? ['personal tokens'] : []),
@@ -2055,7 +1677,6 @@ async function audit(args: string[]): Promise<void> {
       limit: { type: 'string', default: '20' },
       actor: { type: 'string' },
       denied: { type: 'boolean', default: false },
-      // Sign-ins, tokens and the vault's key operations, which are left out unless asked for.
       detail: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
     },
@@ -2068,7 +1689,6 @@ async function audit(args: string[]): Promise<void> {
   const result = await client().audit.list({
     path: positionals[0],
     limit,
-    // `service:deploy` as people write it, `token:deploy` as the log keeps it.
     actor: values.actor === undefined ? undefined : apiMember(values.actor),
     decision: values.denied ? 'deny' : undefined,
     detail: values.detail ? '1' : undefined,
@@ -2079,21 +1699,13 @@ async function audit(args: string[]): Promise<void> {
   }
 
   for (const entry of result.entries.reverse()) {
-    // A read of several secrets at one place is one entry: its place and how many it read. A server before 0.7 says nothing of them.
     const read = entry.secrets == null ? '' : ` (${entry.secrets.length} secrets)`;
     const place = ([entry.project, entry.environment, entry.key].filter((part) => part !== null).join('/') || '-') + read;
-    // A personal token's entries are its person's, and say which token: `ada@acme.example via "cursor-agent"`.
-    // An instance before 0.7 sends no `token`.
     const actor = `${entry.actorType === 'service' ? `service:${entry.actorId}` : entry.actorId}${entry.token == null ? '' : ` via "${entry.token.label}"`}`;
     process.stdout.write(`${entry.occurredAt}  ${entry.decision.padEnd(5)}  ${actor.padEnd(28)}  ${entry.action.padEnd(16)}  ${place}\n`);
   }
 }
 
-/**
- * One check of the instance, named, or chosen on the terminal
- * (`verify/index.ts`). 0.14's `verify log` is gone: the vault watches the
- * log itself in 0.16.0 (`LOG_GONE`).
- */
 async function verify(args: string[]): Promise<void> {
   const [named, ...more] = args;
   if (named === '--help' || named === '-h') {
@@ -2111,7 +1723,6 @@ async function verify(args: string[]): Promise<void> {
     case 'log':
       return fail(LOG_GONE);
     case 'backup':
-      // Its own chunk, as restore's: the database driver loads only for it.
       return (await import('./restore.ts')).verifyBackup(more);
     default:
       process.stderr.write(`coffre: no check named ${check}\n${VERIFY_USAGE}\n`);
@@ -2119,7 +1730,6 @@ async function verify(args: string[]): Promise<void> {
   }
 }
 
-/** `coffre init --workers|--node [<dir>]`: a new deployment of coffre. */
 function initProject(args: string[]): void {
   const { values, positionals } = parseArgs({
     args,
@@ -2132,10 +1742,9 @@ function initProject(args: string[]): void {
   const unreleased = UNRELEASED[kind];
   if (unreleased !== undefined) fail(unreleased);
   const dir = resolve(positionals[0] ?? '.');
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  const { version } = parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   const files = attempt(() => init(kind, dir, version));
   for (const file of files) process.stdout.write(`  ${file}\n`);
-  // Where it went, as the person wrote it.
   const at = dir === process.cwd() ? null : (positionals[0] ?? null);
   process.stdout.write(
     `\nA ${kind === 'workers' ? 'Cloudflare Workers' : 'Node'} deployment of coffre ${version}` +
@@ -2147,19 +1756,14 @@ function initProject(args: string[]): void {
 
 const line = attempt(() => commandLine(process.argv.slice(2)));
 const { command, rest } = line;
-/** What the session flags say, their files read before any command runs: a file that is not there stops it first. */
 const sessionFlags = attempt(() => readSession(line.session));
 
-/** The API of the instance the session names, asked for once a command has read its arguments. */
 const connect = () => client();
-/** The API, for a command that makes a place: a 409 comes back to it, which says one that is there already (`exists`) changed nothing. */
 const making = () => client(target(), undefined, [409]);
 
-/** Each command, by the words that name it: those `coffre help` lists, each one (`commands.ts`). */
-const COMMANDS: Record<Command, (args: string[]) => unknown> = {
+const COMMANDS: Record<Command, (args: string[]) => void | Promise<void>> = {
   init: initProject,
   keys,
-  // Their own chunks: the database driver and the migrations load only for them.
   setup: async (args) => (await import('./setup.ts')).setup(args),
   update: async (args) => (await import('./update.ts')).update(args),
   migrate: async (args) => (await import('./migrate.ts')).migrate(args),
@@ -2196,7 +1800,6 @@ const COMMANDS: Record<Command, (args: string[]) => unknown> = {
   folders: (args) => manage.folders(connect, args),
   'folders rename': (args) => manage.foldersRename(connect, args),
   'folders remove': (args) => manage.foldersRemove(connect, args),
-  // A read of key names, asked again as reads of values are: the Action's `require-complete: true` gate.
   missing: (args) => manage.missing(() => client(target(), undefined, [], reading), args),
   'missing dismiss': (args) => manage.missingDismiss(connect, args, true),
   'missing restore': (args) => manage.missingDismiss(connect, args, false),
@@ -2248,7 +1851,6 @@ const COMMANDS: Record<Command, (args: string[]) => unknown> = {
   'verify backup': (args) => verify(['backup', ...args]),
 };
 
-/** The commands whose --help says more than their line in `coffre help`. */
 const HELP: Partial<Record<Command, string>> = {
   trust: TRUST_USAGE,
   verify: VERIFY_USAGE,
@@ -2259,13 +1861,11 @@ const HELP: Partial<Record<Command, string>> = {
   restore: RESTORE_USAGE,
 };
 
-/** A command's help, or a group's. */
 function helpText(words: string): string {
   const own = HELP[words as Command];
   return own === undefined ? help(words) : `${own}\n`;
 }
 
-/** A parse error's first sentence, without Node's advice: `unknown option '--bogus'`. */
 function parseError(error: unknown): string | null {
   const code = (error as { code?: unknown } | null)?.code;
   if (error instanceof UsageError) return error.message;
@@ -2300,13 +1900,10 @@ if ((end === -1 ? args : args.slice(0, end)).some((arg) => arg === '--help' || a
   process.stdout.write(helpText(words));
   process.exit(0);
 }
-// `coffre tokens` alone has commands under it, and is none itself.
 if ('group' in found) {
   process.stderr.write(`coffre: ${command} needs a command after it\n${helpText(words)}`);
   process.exit(2);
 }
-// Behind Cloudflare Access, before the command reads a secret or sends a credential (`accessRefusal`); `serve` names its
-// instance itself, and refuses for that one.
 if (talksToInstance(command) && command !== 'serve') {
   const refusal = refusalBefore();
   if (refusal !== null) fail(refusal);
@@ -2315,7 +1912,6 @@ try {
   await COMMANDS[found.command](found.args);
 } catch (error) {
   if (error instanceof CheckFailed) {
-    // Not process.exit: what the command printed to a pipe would be cut short.
     process.stderr.write(`coffre: ${error.message}\n`);
     process.exitCode = 1;
   } else {

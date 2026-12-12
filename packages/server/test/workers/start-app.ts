@@ -1,4 +1,3 @@
-// Both the connection tests and the local workload benchmark run this Worker.
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,10 +19,8 @@ export async function startAppWorker(VAULT_KEY: string, app: string, vault: stri
         { binding: 'HYPERDRIVE', id: 'app-workers-test', localConnectionString: app },
         { binding: 'VAULT_HYPERDRIVE', id: 'app-workers-test-vault', localConnectionString: vault },
       ],
-      // As a deployment's two Workers: the app binds the vault's entrypoint, and the vault its signer.
       services: [
         { binding: 'VAULT', service: name, entrypoint: 'Vault' },
-        // As another Worker of the account binds coffre: the entrypoint, with props naming its service.
         { binding: 'COFFRE_EDGE', service: name, entrypoint: 'CoffreWorkload', props: { service: 'edge' } },
         { binding: 'COFFRE_TOKEN_EDGE', service: name, entrypoint: 'CoffreWorkload', props: { service: 'token:edge' } },
         { binding: 'COFFRE_KEYS', service: name, entrypoint: 'CoffreWorkload', props: { service: 'keys' } },
@@ -34,7 +31,6 @@ export async function startAppWorker(VAULT_KEY: string, app: string, vault: stri
       migrations: [{ tag: 'signer', new_sqlite_classes: ['CoffreSigner'] }, { tag: 'gates', new_sqlite_classes: ['CoffreGates'] }, { tag: 'sockets', new_sqlite_classes: ['CoffreSockets'] }],
     }),
   );
-  // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   const clean = () => rmSync(dir, { recursive: true, force: true });
   const worker = await unstable_dev(fileURLToPath(new URL('./app-worker.ts', import.meta.url)), {

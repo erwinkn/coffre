@@ -5,23 +5,12 @@ import type { ItemStatus } from '../lib/optimistic';
 import { Spinner } from './ui';
 import { AlertCircle, X } from './icons';
 
-/**
- * How a row looks while a change to it is on its way, or after the server
- * refused it. Never colour alone: a waiting row is quieter and says what it
- * waits for, a row being removed is struck through as well, and a refused
- * change says so in words beneath its row.
- */
 export function rowClass(status: ItemStatus): string {
   if (status.state === 'pending') return status.kind === 'removing' ? 'is-removing' : 'is-saving';
   if (status.state === 'failed') return 'is-failed';
   return '';
 }
 
-/**
- * In place of a row's actions while its change is on its way. Where the
- * actions column fits only a button, the words go from sight, not from the
- * page: they stay for a screen reader and the spinner's tooltip.
- */
 export function RowPending({ status }: { status: ItemStatus }) {
   if (status.state !== 'pending') return null;
   return (
@@ -32,7 +21,6 @@ export function RowPending({ status }: { status: ItemStatus }) {
   );
 }
 
-/** Beneath a row whose change the server refused: why, until dismissed. */
 export function RowFailure({
   status,
   columns,
@@ -42,7 +30,6 @@ export function RowFailure({
   status: ItemStatus;
   columns: number;
   onDismiss: () => void;
-  /** Said before the reason; by default, what did not happen. */
   children?: ReactNode;
 }) {
   if (status.state !== 'failed') return null;
@@ -57,7 +44,6 @@ export function RowFailure({
   );
 }
 
-/** Why the server refused a change, where it shows: under a row, or in a card. */
 export function ItemFailure({
   status,
   onDismiss,
@@ -83,7 +69,6 @@ export function ItemFailure({
   );
 }
 
-/** Where changes are announced to screen readers (`lib/announce.ts`). */
 export function LiveRegion() {
   const { polite, urgent } = useSyncExternalStore(subscribeAnnouncements, announcements, serverAnnouncements);
   return (

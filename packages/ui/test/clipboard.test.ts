@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import { copyText, type ClipboardLike } from '../src/lib/clipboard.ts';
 
-/** A clipboard that records what it was given, the way a browser's resolves ClipboardItems. */
 function fakeClipboard({ failWrite = false }: { failWrite?: boolean } = {}) {
   const calls: string[] = [];
   const clipboard: ClipboardLike = {
@@ -111,11 +110,9 @@ test('a read that fails after the copy has ended is not left unhandled', async (
     await assert.rejects(copyText(later, { clipboard: undefined, item: FakeItem }), /clipboard/i);
     failLater(new Error('late'));
 
-    // Let the runtime report anything it considers unhandled.
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(unhandled, []);
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
 });
-

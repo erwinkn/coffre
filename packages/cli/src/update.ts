@@ -1,7 +1,4 @@
-// `coffre update`: this CLI, to coffre's latest release, the way it was
-// installed; and, run in a deployment, its coffre packages too. Then what
-// the release changes for the database: the migrations it adds, which
-// `coffre migrate` applies before the new version is deployed.
+import { parseJson, type JsonObject } from '@coffre/client';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -43,33 +40,16 @@ import { cliVersion } from './version.ts';
 
 const PACKAGE = '@coffre/cli';
 
-/** How this CLI came to be here, which says how to update it. */
 export type Install =
-  /** `prefix` and `dir`: npm's global that npm no longer lists, where this CLI is, said by its path (`npmPrefixOf`). */
   | { kind: 'npm'; prefix?: string; dir?: string }
   | { kind: 'pnpm' }
-  /** npx fetches what it is asked for each time: nothing stays to update. */
   | { kind: 'npx' }
-  /** A checkout of coffre itself, as its own developers run it. */
   | { kind: 'checkout' }
-  /** A dependency of a project, updated with that project's packages. */
   | { kind: 'project'; dir: string }
   | { kind: 'unknown'; path: string };
 
-/**
- * Where each package manager's own global @coffre/cli is, as it says, through
- * its links: null when it has none. `pnpmHome`, only when pnpm could not
- * say: its PNPM_HOME, which holds its globals, pnpm 10's and 11's alike.
- */
 export type Globals = { npm: string | null; pnpm: string | null; pnpmHome: string | null };
 
-/**
- * How the CLI at `path`, a real path, was installed: under npx's cache, as
- * npm's or pnpm's global, as a dependency of a project, or in a checkout.
- * By what the managers say, not by the shape of the path: pnpm 11 keeps a
- * global package in its store's links/, where a project's may be too.
- * `isProject` says whether a directory is one that depends on @coffre/cli.
- */
 export function installOf(
   path: string,
   globals: Globals,
@@ -81,11 +61,8 @@ export function installOf(
   if (within(globals.pnpm)) return { kind: 'pnpm' };
   if (within(globals.npm)) return { kind: 'npm' };
   if (within(globals.pnpmHome)) return { kind: 'pnpm' };
-  // The project is where its node_modules starts: pnpm's own packages are further down, in node_modules/.pnpm.
   const modules = path.indexOf(`${sep}node_modules${sep}`);
   if (modules !== -1 && isProject(path.slice(0, modules))) return { kind: 'project', dir: path.slice(0, modules) };
-  // A prefix npm no longer has as its own, after a Node reinstall: npm lists nothing there, but the layout says it.
-  // The layout alone is not npm's: a project's may be the same. The shim npm made beside it says that it is.
   const moved = npmPrefixOf(path);
   if (moved !== null && shimmed(moved.prefix, moved.dir)) return { kind: 'npm', ...moved };
   if (modules !== -1) return { kind: 'unknown', path };
@@ -93,27 +70,16 @@ export function installOf(
   return { kind: 'unknown', path };
 }
 
-/**
- * The npm prefix a path is an install under, by npm's layout: `<prefix>/lib/node_modules/@coffre/cli`,
- * and on Windows `<prefix>\node_modules\@coffre\cli`. With `dir`, the package's own directory.
- * Null for any other path. A project's `node_modules` has the Windows layout too: the caller asks
- * whether the directory is a project first.
- */
 export function npmPrefixOf(path: string, flavour: typeof posix | typeof win32 = sep === '\\' ? win32 : posix): { prefix: string; dir: string } | null {
   const tail = flavour === win32 ? ['node_modules', '@coffre', 'cli'] : ['lib', 'node_modules', '@coffre', 'cli'];
   const parts = path.split(flavour.sep);
   const at = parts.findIndex((_, i) => tail.every((name, j) => parts[i + j] === name) && i > 0);
   if (at === -1) return null;
   const above = parts.slice(0, at).join(flavour.sep);
-  // The root has no name left: `/`, or `C:\`.
   const prefix = above === '' || /^[A-Za-z]:$/.test(above) ? above + flavour.sep : above;
   return { prefix, dir: parts.slice(0, at + tail.length).join(flavour.sep) };
 }
 
-/**
- * Whether npm's global bin for `coffre` is at `prefix` and is this package's: `bin/coffre`, a link
- * into `dir`; on Windows, `coffre.cmd` in the prefix itself, a script, which exists or not.
- */
 function hasShim(prefix: string, dir: string): boolean {
   try {
     if (sep === '\\') return existsSync(join(prefix, 'coffre.cmd'));
@@ -123,7 +89,6 @@ function hasShim(prefix: string, dir: string): boolean {
   }
 }
 
-/** Whether `dir` is a project with @coffre/cli among its dependencies. */
 function dependsOnCli(dir: string): boolean {
   try {
     const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
@@ -133,11 +98,8 @@ function dependsOnCli(dir: string): boolean {
   }
 }
 
-/** The migrations a deployment's installed coffre ships, through its server's own @coffre/db; null before an install. */
 export function deploymentMigrations(dir: string): string[] | null {
   try {
-    // From where pnpm keeps the server, its dependencies beside it; by @coffre/db's package.json,
-    // which every condition resolves alike. Its build copies the migrations into dist.
     const server = createRequire(realpathSync(join(dir, 'node_modules', '@coffre', 'server', 'package.json')));
     return journalTags(join(dirname(server.resolve('@coffre/db/package.json')), 'dist', 'migrations', 'postgres'));
   } catch {
@@ -146,14 +108,10 @@ export function deploymentMigrations(dir: string): string[] | null {
 }
 
 function journalTags(folder: string): string[] {
-  const journal = JSON.parse(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+  const journal = parseJson(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
   return journal.entries.map((entry) => entry.tag);
 }
 
-/**
- * What moving from version `from` to `to` asks of the database, said once it
- * is installed: the migrations `after` has and `before` did not.
- */
 export function migrationsAdded(from: string, to: string, before: readonly string[], after: readonly string[]): string {
   const added = after.filter((tag) => !before.includes(tag));
   if (added.length === 0) return `coffre ${to} adds no migration to ${from}'s: just deploy it.`;
@@ -163,16 +121,11 @@ export function migrationsAdded(from: string, to: string, before: readonly strin
   );
 }
 
-/**
- * What updates a global CLI to `version`. A moved npm prefix is named: npm's own
- * would put a copy there, and this one would shadow it on PATH.
- */
 export function updateCommand(how: Install & { kind: 'npm' | 'pnpm' }, version: string): readonly [string, readonly string[]] {
   if (how.kind === 'pnpm') return ['pnpm', ['add', '-g', `${PACKAGE}@${version}`]];
   return ['npm', ['install', '-g', ...(how.prefix === undefined ? [] : ['--prefix', how.prefix]), `${PACKAGE}@${version}`]];
 }
 
-/** What there is to say, and do, about a CLI its update leaves as it is: not npm's or pnpm's global. */
 export function notUpdated(how: Exclude<Install, { kind: 'npm' | 'pnpm' }>, latest: string, deployment: string | null): { text: string; details: string[] } {
   switch (how.kind) {
     case 'npx':
@@ -184,7 +137,6 @@ export function notUpdated(how: Exclude<Install, { kind: 'npm' | 'pnpm' }>, late
         ? { text: `This CLI is one of the deployment's packages, updated with them below`, details: [] }
         : { text: `Nothing updated: this CLI is a dependency of ${how.dir}`, details: [`update it there: its @coffre/cli pin, to ${latest}`] };
     case 'unknown':
-      // Neither npm nor pnpm says this CLI is its global, nor is it a project's: say so, and what each would run.
       return {
         text: "Nothing updated: coffre can't tell how this CLI was installed",
         details: [
@@ -197,7 +149,6 @@ export function notUpdated(how: Exclude<Install, { kind: 'npm' | 'pnpm' }>, late
   }
 }
 
-/** coffre's latest release, as the registry has it. */
 async function latestVersion(): Promise<string> {
   const registry = (process.env.npm_config_registry ?? 'https://registry.npmjs.org/').replace(/\/?$/, '/');
   const response = await fetch(`${registry}${PACKAGE}/latest`, { headers: { accept: 'application/json' } });
@@ -205,12 +156,6 @@ async function latestVersion(): Promise<string> {
   return ((await response.json()) as { version: string }).version;
 }
 
-/**
- * Where `manager` keeps its global @coffre/cli, as its `ls -g` says, through
- * its links: null when it has none, undefined when it cannot say (not
- * installed, or pnpm with its bin directory off PATH). Asked from the home
- * directory, as globals are installed, not a project that pins a pnpm.
- */
 export function globalCli(manager: 'npm' | 'pnpm', env: NodeJS.ProcessEnv = process.env, cwd = homedir()): string | null | undefined {
   const ran = spawnSync(manager, ['ls', '-g', '--json', '--depth', '0', '--long'], {
     cwd,
@@ -224,7 +169,6 @@ export function globalCli(manager: 'npm' | 'pnpm', env: NodeJS.ProcessEnv = proc
   } catch {
     return undefined;
   }
-  // pnpm lists each global directory, npm its one prefix.
   for (const each of [listed].flat() as { dependencies?: Record<string, { path?: string }> }[]) {
     const path = each?.dependencies?.[PACKAGE]?.path;
     if (typeof path !== 'string') continue;
@@ -237,7 +181,6 @@ export function globalCli(manager: 'npm' | 'pnpm', env: NodeJS.ProcessEnv = proc
   return ran.status === 0 ? null : undefined;
 }
 
-/** How this CLI was installed, asking npm and pnpm where their globals are. */
 function thisInstall(self: string): Install {
   const pnpm = globalCli('pnpm');
   const home = pnpm === undefined && process.env.PNPM_HOME ? process.env.PNPM_HOME : null;
@@ -252,7 +195,6 @@ function realOr(path: string): string {
   }
 }
 
-/** A command, its output kept to explain a failure. */
 function command(name: string, args: string[], cwd: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(name, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
@@ -262,7 +204,6 @@ function command(name: string, args: string[], cwd: string): Promise<void> {
     child.on('error', () => reject(new Error(`${name} is not installed`)));
     child.on('close', (code) => {
       if (code === 0) return resolve();
-      // A pnpm that holds back new releases says so; coffre's are only as new as the release itself.
       if (/minimumReleaseAge|minimum-release-age/i.test(output)) {
         return reject(
           new Error(
@@ -276,30 +217,14 @@ function command(name: string, args: string[], cwd: string): Promise<void> {
   });
 }
 
-/**
- * What moving a deployment to a release changes of it, by that release's
- * template: the page files it adds and retires since the version the
- * deployment pins (none when its pins are not one version), its Start app's
- * pins, and its pnpm.
- */
 export type Plan = { pages: Move; start: PinMove[]; packageManager: string | null };
 
-/** A version as a deployment pins it: exact, never a range. */
 const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-/** A packageManager pnpm, as corepack takes it: an exact version, perhaps with its hash. */
 const PNPM = /^pnpm@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+sha(?:1|224|256|384|512)\.[0-9a-f]+)?$/;
 const ROUTES = 'app/src/routes/';
 
-/**
- * A plan another release's CLI wrote, as this one may make it, or why not:
- * its page files under the routes directory, each as the deployment in
- * `dir` has it now; its pins among the Start app's packages, at exact
- * versions; its pnpm, an exact one. A field this release does not know is
- * left out, for a later release may say more; one it knows, of another
- * shape, refuses the whole plan, before anything is changed.
- */
 export function parsePlan(said: unknown, dir: string): Plan {
-  const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const object = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
   const nullable = (value: unknown) => value === null || typeof value === 'string';
   if (!object(said)) throw new Error('not a plan');
   const { pages, start, packageManager } = said;
@@ -323,11 +248,9 @@ export function parsePlan(said: unknown, dir: string): Plan {
       changes: pages.changes.map((change) => {
         if (!object(change) || typeof change.path !== 'string' || !nullable(change.was) || !nullable(change.becomes)) throw new Error('a page change is not a path, was and becomes');
         const { path } = change;
-        // Relative, in the routes directory, and said once: no `..`, `.`, empty or Windows segment.
         if (!path.startsWith(ROUTES) || path.includes('\\') || path.slice(ROUTES.length).split('/').some((part) => part === '' || part === '.' || part === '..')) {
           throw new Error(`${JSON.stringify(path)} is not a file in ${ROUTES}`);
         }
-        // The file as the plan saw it, or the plan is another deployment's: what it changes, it must know.
         const now = existsSync(join(dir, path)) ? readFileSync(join(dir, path), 'utf8') : null;
         if (now !== change.was) throw new Error(`${path} is not as it says it was`);
         return { path, was: change.was as string | null, becomes: change.becomes as string | null };
@@ -337,7 +260,6 @@ export function parsePlan(said: unknown, dir: string): Plan {
   return { pages: move, start: pins, packageManager: packageManager as string | null };
 }
 
-/** The plan for moving the deployment in `dir`, of `kind`, to this CLI's release. */
 export function planHere(dir: string, kind: Kind): Plan {
   const template = templateDir(kind);
   const pinned = [...new Set(Object.values(coffrePins(dir)))];
@@ -348,27 +270,14 @@ export function planHere(dir: string, kind: Kind): Plan {
   };
 }
 
-/**
- * The plan for moving the deployment in `dir` to `version`, as that
- * release's own CLI says: a CLI of an earlier release knows neither the
- * pages it adds nor the pins it is built with. Its `coffre update --plan
- * <dir>` writes the plan as one line of JSON, an answer kept as it is from
- * release to release, as earlier CLIs ask it, and held to it (parsePlan).
- * That CLI is the package the deployment's install fetches: npm installs it
- * in an empty project of its own, with the deployment's .npmrc, so from its
- * registry, and never runs a copy of the same version another project or
- * the global prefix has, as npx would. Running it runs that release's
- * code: asked only once the move is agreed to.
- */
 export async function planOf(version: string, dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
   const scratch = mkdtempSync(join(tmpdir(), 'coffre-plan-'));
   try {
-    // Its package.json stops npm's search for a project above it.
     writeFileSync(join(scratch, 'package.json'), '{ "private": true }\n');
     if (existsSync(join(dir, '.npmrc'))) copyFileSync(join(dir, '.npmrc'), join(scratch, '.npmrc'));
     await output('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', `${PACKAGE}@${version}`], scratch, env);
     const root = join(scratch, 'node_modules', PACKAGE);
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: Record<string, unknown> };
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: JsonObject };
     if (manifest.version !== version) throw new Error(`npm installed ${String(manifest.version)}`);
     const bin = manifest.bin?.coffre;
     if (typeof bin !== 'string') throw new Error('it has no coffre command');
@@ -381,7 +290,6 @@ export async function planOf(version: string, dir: string, env: NodeJS.ProcessEn
   }
 }
 
-/** What a command writes, or the last line of what it says, when it fails. */
 function output(name: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(name, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
@@ -393,7 +301,6 @@ function output(name: string, args: string[], cwd: string, env: NodeJS.ProcessEn
   });
 }
 
-/** `coffre update --plan <dir>`: the plan, for an earlier release's CLI that asks it. */
 function writePlan(dir: string): void {
   const kind = deploymentKind(dir);
   if (kind !== 'workers' && kind !== 'node') {
@@ -439,16 +346,13 @@ export async function update(args: string[]): Promise<void> {
     keys,
     (error) => (error instanceof Error ? error.message : String(error)),
   );
-  // What the database had to know of before, and of after: this CLI's migrations, or the deployment's.
   let before: readonly string[] = (deployment === null ? null : deploymentMigrations(deployment)) ?? KNOWN_MIGRATIONS;
-  // The version those are: the deployment's, or this CLI's.
   const from = deployment !== null && pinned.length === 1 ? pinned[0]! : current;
   let after: readonly string[] | null = null;
   let latest = current;
   try {
     await steps.run(0, async () => {
       latest = await latestVersion();
-      // The next step says when this CLI is up to date; when it is not, this one says what it is.
       return `coffre ${latest} is the latest release${current === latest ? '' : `; this CLI is ${current}`}`;
     });
     await steps.run(1, async (step) => {
@@ -460,21 +364,18 @@ export async function update(args: string[]): Promise<void> {
       }
       step.note(`Updating this CLI, with ${run[0]}`);
       await command(run[0], [...run[1]], homedir());
-      // The new CLI's migrations ship in it, where its manager keeps it now: not where this one ran, under pnpm.
       const updated = how.kind === 'npm' && how.dir !== undefined ? how.dir : globalCli(how.kind);
       try {
         if (updated) after ??= journalTags(join(updated, 'dist', 'migrations', 'postgres'));
       } catch {
-        // Without them, the release's migrations go unsaid; the update itself is done.
+        after = null;
       }
       return `Updated this CLI from ${current} to ${latest}, with ${run[0]}`;
     });
     if (deployment !== null) {
       await steps.run(2, async (step) => {
         const was = pinned.length === 1 ? pinned[0]! : listed(pinned, 'and');
-        // A deployment from before the clean break is deployed afresh, not moved.
         if (pinned.some((version) => later(CLEAN_BREAK, version))) {
-          // Nothing to migrate either: what the new CLI's migrations add is no step for a deployment deployed afresh.
           after = null;
           return {
             text: `This deployment stays as it is, at ${was}: coffre ${CLEAN_BREAK} was a clean break, and moves no deployment from before it. Nothing was changed`,
@@ -482,8 +383,6 @@ export async function update(args: string[]): Promise<void> {
           };
         }
         const atLatest = pinned.length === 1 && pinned[0] === latest;
-        // What the release changes, as it says: this CLI's own template is its release's, perhaps an earlier one.
-        // Its own CLI says it by running, so the move is agreed to before, once, and then made as it says.
         let plan: Plan;
         const agreed = current !== latest;
         if (!agreed) plan = planHere(deployment, kind as Kind);
@@ -499,17 +398,14 @@ export async function update(args: string[]): Promise<void> {
           try {
             plan = await planOf(latest, deployment);
           } catch (error) {
-            // Not done, so not a success, which a pipeline would take it for.
             throw new Error(`${error instanceof Error ? error.message : String(error)}. Nothing was changed: run coffre ${latest}'s own, npx ${PACKAGE}@${latest} update`);
           }
         }
         const details: string[] = [];
-        // Exclusions an earlier run wrote, whose packages have cleared since: gone first.
         const cleared = removeCleared(deployment, new Date());
         if (cleared.length > 0) details.push(`No longer excluded from minimumReleaseAge, now old enough: ${listed(cleared, 'and')}`);
         const pnpm = plan.packageManager;
         const repin = pnpm !== null && coffrePackageManager(deployment) !== pnpm;
-        // The deployment gains the pages coffre has added since its release, and loses those it retired.
         const pages = plan.pages;
         if ('problems' in pages) {
           return {
@@ -518,12 +414,10 @@ export async function update(args: string[]): Promise<void> {
           };
         }
         const move = pages.changes;
-        // What its Start app builds with, as the release's pages are built with.
         const shared = plan.start;
         if (atLatest && !repin && move.length === 0 && shared.length === 0) {
           return { text: `This deployment's coffre packages are at ${latest} already`, details };
         }
-        // Asked here when no other release's code had to run to say what changes; shown first.
         if (!agreed) {
           const on = pnpm?.replace('@', ' ');
           const question = atLatest
@@ -539,8 +433,6 @@ export async function update(args: string[]): Promise<void> {
           if (!accepted) return { text: `This deployment stays as it is, at ${was}`, details };
         }
 
-        // Put back byte for byte however this ends short of installed: the
-        // deployment's pins, pnpm and lockfile stay as they were.
         const names = [...new Set(['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', ...move.map(({ path }) => path), ...(move.length > 0 ? [ROUTE_TREE] : [])])];
         const files = names.map((name) => {
           const path = join(deployment, name);
@@ -553,11 +445,6 @@ export async function update(args: string[]): Promise<void> {
           }
         };
         const kept = `${listed(names, 'and')} are as they were`;
-        /**
-         * No version old enough fits: wait, everything as it was, or let
-         * these through by name, each until it is old enough. Never asked
-         * without a terminal, nor with --yes: then it waits, and says so.
-         */
         const decide = async (error: HeldBack): Promise<{ until: Date | null; lines: string[] }> => {
           const age = minimumReleaseAge(deployment);
           const clears = error.held
@@ -592,7 +479,6 @@ export async function update(args: string[]): Promise<void> {
           };
         };
         try {
-          // Its migrations now are its installed server's: a fresh clone installs first, as its lockfile says.
           if (existsSync(join(deployment, 'pnpm-lock.yaml')) && !installed(deployment)) {
             step.note('Installing its packages as they are, to know its migrations');
             await installAsLocked(deployment);
@@ -617,9 +503,6 @@ export async function update(args: string[]): Promise<void> {
             await install(deployment, { purge: true });
           } catch (error) {
             if (!(error instanceof HeldBack)) throw error;
-            // A lockfile another pnpm wrote can hold versions too young for
-            // this one; resolving again picks versions old enough, when the
-            // ranges allow, and needs nothing let through.
             step.note('Resolving again, for versions old enough');
             try {
               const moved = await resolveAgain(deployment);
@@ -642,7 +525,6 @@ export async function update(args: string[]): Promise<void> {
           throw new Error(`${reason}. ${kept}${error instanceof HeldBack ? '' : '; node_modules may be incomplete, which pnpm install puts right'}`);
         }
         after = deploymentMigrations(deployment) ?? after;
-        // The tree its build would write, from the files now there, by the version now installed: a diff that is whole.
         if (move.length > 0) {
           step.note('Regenerating its route tree');
           try {
@@ -682,7 +564,6 @@ export async function update(args: string[]): Promise<void> {
   }
 }
 
-/** The pnpm coffre installs with, as the template of a deployment of `kind` pins it. */
 function templatePackageManager(kind: Kind): string | null {
   try {
     return (JSON.parse(readFileSync(join(templateDir(kind), 'package.json'), 'utf8')) as { packageManager?: string }).packageManager ?? null;
@@ -692,13 +573,9 @@ function templatePackageManager(kind: Kind): string | null {
 }
 
 function coffrePackageManager(dir: string): string | undefined {
-  return (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager;
+  return (parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager;
 }
 
-/**
- * What a fresh resolution moved, the held packages first: every package
- * may move within its range, so each is said, up to a screenful.
- */
 export function movedLines(moved: Moved[], held: Held[]): string[] {
   const named = new Set(held.map(({ spec }) => spec.slice(0, spec.lastIndexOf('@'))));
   const ordered = [...moved.filter(({ name }) => named.has(name)), ...moved.filter(({ name }) => !named.has(name))];
@@ -706,7 +583,6 @@ export function movedLines(moved: Moved[], held: Held[]): string[] {
   return ordered.length > shown.length ? [...shown, `  and ${ordered.length - shown.length} more, in pnpm-lock.yaml`] : shown;
 }
 
-/** A moment, to the minute, in UTC: when a package is old enough. */
 export function when(date: Date): string {
   return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }
@@ -720,4 +596,3 @@ function finish(out: Output, message: string, code: number): never {
   if (message !== '') out.write(`${message}\n`);
   process.exit(code);
 }
-

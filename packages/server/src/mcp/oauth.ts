@@ -1,23 +1,15 @@
-// coffre as the OAuth 2.1 authorization server of MCP clients, what its paths share: whether
-// the deployment turns MCP on, the limits of the paths anyone may call, and
-// an authorization request checked, which the consent page shows and its
-// Approve sends again. Every write is the vault's: `mcp.connect`,
-// `mcp.token`, `mcp.revoke`, `oauth.register`.
 import type { AuthConfig, McpConfig, McpLimits, SigninConfig } from '@coffre/core/identity';
 import { ClientInvalid, clientIdKept, MAX_CLIENT_ID, parseScopes, redirectHost, redirectKind, redirectMatches, type ClientMetadata, type McpScope } from '@coffre/core/mcp';
 
 import type { RegisteredClient } from '../db/queries/mcp.ts';
 import { resolveClient, wouldFetch, type Fetching } from './clients.ts';
 
-/** The sign-in of a deployment that turns MCP on (`signin({ mcp })`); null for one that does not, or that signs in behind Cloudflare Access. */
 export function mcpOf(auth: AuthConfig): (SigninConfig & { mcp: McpConfig }) | null {
   return auth.mode === 'signin' && auth.signin.mcp !== null ? (auth.signin as SigninConfig & { mcp: McpConfig }) : null;
 }
 
-/** The MCP endpoint, the protected resource its tokens are for (RFC 8707). */
 export const resourceOf = (publicUrl: string) => `${publicUrl}/mcp`;
 
-/** An OAuth error, as the token, registration and revocation endpoints answer it (RFC 6749, section 5.2). */
 export class OAuthError extends Error {
   readonly error: string;
   readonly status: number;
@@ -29,7 +21,6 @@ export class OAuthError extends Error {
   }
 }
 
-/** The limits of what anyone may call, per source and in total, before anything is read or fetched; a limiter that fails refuses. */
 export async function admit(limits: McpLimits, sourceIp: string | null): Promise<void> {
   let passed: boolean;
   try {
@@ -41,7 +32,6 @@ export async function admit(limits: McpLimits, sourceIp: string | null): Promise
   if (!passed) throw new OAuthError('slow_down', 'too many requests: try again in a minute', 429);
 }
 
-/** Whether a `resource` names the MCP endpoint, with a trailing slash or capitals in its origin. */
 export function isResource(publicUrl: string, value: string): boolean {
   try {
     const url = new URL(value);
@@ -51,7 +41,6 @@ export function isResource(publicUrl: string, value: string): boolean {
   }
 }
 
-/** An authorization request's parameters, as the consent page carries them. */
 export type AuthorizationRequest = {
   client_id?: string;
   redirect_uri?: string;
@@ -63,41 +52,24 @@ export type AuthorizationRequest = {
   resource?: string;
 };
 
-/** What the consent page shows for a request. */
 export type AuthorizationView =
-  /** The client or its redirect is wrong: said on the page, and never redirected to. */
   | { status: 'invalid'; message: string }
-  /** The client and redirect hold, the rest does not: said, with where to send the client its error. */
   | { status: 'refused'; message: string; redirect: string }
   | {
       status: 'ready';
       client: { id: string; name: string; host: string | null; registration: 'cimd' | 'dcr' };
-      /** Where the answer goes: a host, or `localhost` for a native client on this machine. */
       redirectHost: string;
-      /** Every redirect the client has is loopback: any program on the machine could be it. */
       loopbackOnly: boolean;
-      /** What the client asks for, `read` always among them: what the page starts with ticked, of all four. */
       scopes: McpScope[];
-      /** The scopes of each of the person's live connections of this client: one the approval supersedes ends. */
       connections: McpScope[][];
-      /** How long the connection lasts, unless disconnected: a CLI login's days. */
       days: number;
     };
 
-/** A request that holds: its client, the redirect, the S256 challenge, and the scopes asked. */
 export type Checked = { status: 'ready'; client: ClientMetadata; redirectUri: string; challenge: string; scopes: McpScope[] };
 
-/** An S256 challenge (RFC 7636, section 4.2): a SHA-256, base64url with no padding. */
 const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
-/** The longest redirect the vault keeps (`MOST_URI` in its ops). */
 const MOST_REDIRECT = 400;
 
-/**
- * An authorization request, checked in the order OAuth answers it: the
- * client and its redirect first, and wrong there, never redirected to;
- * then the rest, whose errors go back to the client. A metadata document
- * not fetched in the last ten minutes is fetched, within the limits.
- */
 export async function checkAuthorization(
   mcp: SigninConfig & { mcp: McpConfig },
   fetching: Pick<Fetching, 'transport'>,
@@ -141,7 +113,6 @@ export async function checkAuthorization(
   return { status: 'ready', client, redirectUri, challenge: request.code_challenge!, scopes };
 }
 
-/** What the consent page shows of a request that holds. */
 export function readyView(mcp: SigninConfig, checked: Checked, connections: McpScope[][]): Extract<AuthorizationView, { status: 'ready' }> {
   const { client, redirectUri, scopes } = checked;
   return {
@@ -155,7 +126,6 @@ export function readyView(mcp: SigninConfig, checked: Checked, connections: McpS
   };
 }
 
-/** The client's redirect, with OAuth's answer, its `state`, and the issuer (RFC 9207). */
 export function redirectTo(publicUrl: string, redirectUri: string, state: string | undefined, params: Record<string, string>): string {
   const url = new URL(redirectUri);
   for (const [name, value] of Object.entries(params)) url.searchParams.append(name, value);

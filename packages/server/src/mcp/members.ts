@@ -1,7 +1,3 @@
-// The tools that make places and change who holds what: Write's projects and environments, then Manage access. Each
-// waits for its person's approval, as every change does (changes.ts), and
-// runs the API's own route on Approve, as the person, with the connection
-// and the approval named.
 import { apiMember, shownMember } from '@coffre/client';
 import { INSTANCE_ROLE_NAMES, INSTANCE_ROLES, makesProjects, ownsInstance, ROLE_NAMES, runsInstance, scopeInWords, type InstanceRole, type Permission, type Role } from '@coffre/core/access';
 import { instanceRole, roleId, scopeInput, slug } from '@coffre/core/schemas';
@@ -16,14 +12,10 @@ import { approved, changeTool, type Replaced } from './changes.ts';
 import type { Tool, ToolContext } from './tools.ts';
 
 export const member = z.string().min(1).max(320).describe('A member: user:ada@acme.example, or service:ci-deploy for a service account');
-/** A member as the vault names one, `user:` emails lowercased, as the routes take it: what the page compares with what the vault holds. */
 const canonical = (raw: string): string => memberOf(apiMember(raw));
 const environment = z.string().min(1).max(200).describe('An environment, as project/environment: market/prod');
-// A project or environment goes by its slug since 0.6.2. A call made before
-// takes a name still, so that it matches the approval it asked for.
 const name = z.string().trim().min(1).max(100).optional().describe('Ignored: it goes by its slug');
 
-/** `market/prod` as its project and environment, or why not. */
 function splitEnvironment(path: string): { project: string; environment: string } {
   const parts = path.replace(/^\/+|\/+$/g, '').split('/');
   if (parts.length !== 2 || !slug.safeParse(parts[0]).success || !slug.safeParse(parts[1]).success) {
@@ -32,20 +24,10 @@ function splitEnvironment(path: string): { project: string; environment: string 
   return { project: parts[0]!, environment: parts[1]! };
 }
 
-/** Refuse now, as the API would on Approve, when the person does not run the instance. */
 export function instanceOnly({ connection }: ToolContext): void {
   if (!runsInstance(connection.called.holds)) throw forbidden('only an admin or owner of the whole instance can do this');
 }
 
-/**
- * Refuse now, as the vault would on Approve, what only an Owner of the
- * whole instance asks of a person's instance role (`member.role` and
- * `member.remove`): to make one an Owner, to change or remove an Owner, or
- * to change their own. Whether the member is an Owner now is read only when
- * nothing else said it: one statement, the member's access. A role asked
- * as it is already, which the vault lets any admin ask, is refused here
- * too.
- */
 async function ownerOnly(tool: ToolContext, member: string, role: InstanceRole | 'removed'): Promise<void> {
   const { called } = tool.connection;
   if (called.holds.credentialScope == null && ownsInstance(called.holds)) return;
@@ -53,7 +35,6 @@ async function ownerOnly(tool: ToolContext, member: string, role: InstanceRole |
     try {
       return (await runRoute('GET /members/:member/access', { member }, undefined, tool.ctx)).instanceRole === 'owner';
     } catch (error) {
-      // Someone not a member yet holds no role.
       if (error instanceof ApiError && error.code === 'not_found') return false;
       throw error;
     }
@@ -63,12 +44,6 @@ async function ownerOnly(tool: ToolContext, member: string, role: InstanceRole |
   }
 }
 
-/**
- * Refuse now, as the API would on Approve, unless the person manages the
- * service account: who runs the instance, or a person who reaches every
- * grant it holds where the instance lets them (`managesService`), as its
- * tokens' list weighs it, and refuses anyone else.
- */
 export async function manages({ ctx }: ToolContext, service: string): Promise<void> {
   try {
     await runRoute('GET /members/:member/tokens', { member: service }, undefined, ctx);
@@ -78,7 +53,6 @@ export async function manages({ ctx }: ToolContext, service: string): Promise<vo
   }
 }
 
-/** Refuse now, as the API would on Approve, when the person lacks a permission on each project, or at each environment. */
 async function needsAt({ ctx }: ToolContext, places: readonly string[], permission: Permission): Promise<void> {
   const projects = places.filter((place) => !place.includes('/'));
   const environments = places.filter((place) => place.includes('/'));
@@ -101,23 +75,16 @@ async function needsAt({ ctx }: ToolContext, places: readonly string[], permissi
   }
 }
 
-/** An instance role as the instance defines it now, an Owner's edits included. */
 async function instanceRoleOf(ctx: ApiContext, role: InstanceRole): Promise<{ name: string; description: string; permissions: readonly string[]; protected: readonly string[] }> {
   const defined = (await runRoute('GET /roles', {}, undefined, ctx)).instanceRoles.find((each) => each.id === role) ?? INSTANCE_ROLES[role];
   return { name: defined.name, description: defined.description, permissions: defined.permissions, protected: defined.protected };
 }
 
-/**
- * What an instance role holds, as an approval says it: its name and
- * description, and its two columns as they are now. "Auditor: Reads the
- * log … Holds audit.read; in a protected environment, audit.read."
- */
 function instanceRoleInWords(defined: Awaited<ReturnType<typeof instanceRoleOf>>): string {
   const column = (permissions: readonly string[]) => (permissions.length === 0 ? 'nothing' : permissions.join(', '));
   return `${defined.name}: ${defined.description} Holds ${column(defined.permissions)}; in a protected environment, ${column(defined.protected)}.`;
 }
 
-/** A scope as the API takes it, with either filter left out as `all`. */
 const fullScope = (scope: z.infer<typeof scopeInput> | undefined) => ({ projects: scope?.projects ?? 'all', environments: scope?.environments ?? 'all' });
 
 const accessChange = z.union([roleId, z.object({ role: roleId, until: z.string().max(40).nullable() }).strict(), z.null()]);
@@ -125,13 +92,10 @@ type AccessChange = z.infer<typeof accessChange>;
 const shownAccess = (to: AccessChange) => (to === null ? 'nothing' : typeof to === 'string' ? to : `${to.role}${to.until === null ? '' : ` until ${to.until}`}`);
 const accessChanges = z.record(z.string().min(1).max(200), accessChange).refine((changes) => Object.keys(changes).length > 0 && Object.keys(changes).length <= 50, 'name from 1 to 50 places');
 
-// A place as the API reads one, without spaces or slashes around it: market, or market/prod.
 const placeOf = (raw: string) => raw.trim().replace(/^\/+|\/+$/g, '');
 
-/** A grant at a place as the member list shows it, live and of the member's generation, or null for none. */
 type Held = { role: Role; expiresAt: string | null } | null;
 
-/** What `set_access` replaces: the role a member holds at each place, and until when, or nothing. */
 async function heldAt(ctx: ApiContext, member: string, changes: Record<string, AccessChange>): Promise<Replaced> {
   const named = canonical(member);
   const held = (await runRoute('GET /members', {}, {}, ctx)).members.find((entry) => entry.member === named)?.grants ?? [];
@@ -143,12 +107,6 @@ async function heldAt(ctx: ApiContext, member: string, changes: Record<string, A
   return { state: Object.fromEntries(now), details: now.map(([place, was]) => ({ label: place, value: `${said(was)} → ${shownAccess(changes[place]!)}` })) };
 }
 
-/**
- * The grants changed over what Approve read (`heldAt`): the routes take no
- * `was`, so the change is made here, as `PATCH /access` and `PUT /members`
- * make theirs, in one call to the vault, which refuses `stale` a place
- * whose grant is no longer the one the page showed.
- */
 async function granted(ctx: ApiContext, member: string, changes: Record<string, AccessChange>, replaced: Replaced | undefined, admit: boolean): Promise<void> {
   const held = replaced?.state as Record<string, Held> | undefined;
   const places = Object.keys(changes);
@@ -243,8 +201,6 @@ const SET_ACCESS = changeTool({
     },
     place: () => null,
     done: ({ member, changes }) => ({ result: { member: shownMember(canonical(member)), changes }, text: `${shownMember(canonical(member))}'s access is changed.` }),
-    // Each place needs grant.manage there, as the API checks: on a project, all of it; on an environment, that one.
-    // A service account's manager gives it what they hold, which the vault decides on Approve.
     check: async (tool, { member, changes }) => {
       const places = Object.keys(changes).map(placeOf);
       if (places.some((place) => place.split('/')[0] === '*')) throw badRequest('grants are on a project or an environment: a person reaches every project by their instance role (admit_member)');
@@ -260,12 +216,6 @@ const SET_ACCESS = changeTool({
   },
 });
 
-/**
- * Admitting a member. A service account is set up by whoever `GET /me`
- * says may (`setsUpServices`): whoever runs the instance, or a person the
- * instance's setting lets give one something, as 0.14.7 let them; the
- * vault decides it on Approve.
- */
 const ADMIT = changeTool({
   name: 'admit_member',
   needs: 'services',
@@ -292,27 +242,21 @@ const ADMIT = changeTool({
       result: { member: shownMember(canonical(member)), ...(role === undefined ? {} : { instanceRole: role }), ...(access === undefined ? {} : { changes: access }) },
       text: `${shownMember(canonical(member))} is a member${role === undefined ? '' : `, as ${role}`}${access === undefined ? '' : ', with its access set'}.`,
     }),
-    // The grants are the vault's to decide on Approve, as set_access's for a service account are.
     check: async (tool, { member, role, scope, access }) => {
       const service = canonical(member).startsWith('token:');
       if (access !== undefined && (!service || role !== undefined || scope !== undefined)) {
         throw badRequest('access comes with a service account, and no role or scope: a person is given grants once a member (set_access)');
       }
-      // As PUT /members/:member refuses them, before anyone is asked: a scope said with no role would be dropped.
       if (scope !== undefined && role === undefined) throw badRequest('a scope goes with a role: name the role too');
       if (scope !== undefined && role === 'member') throw badRequest('a member holds nothing by their role: it takes no scope');
-      // As the vault refuses it (`invalid`): a service account's one role is `member`, which apply sends as none.
       if (service && role !== undefined && role !== 'member') throw badRequest('a service account holds no instance role: it is a member, given grants (access)');
       if (!service) {
         instanceOnly(tool);
-        // A person's role kept as it is (none asked) is no change of it.
         if (role !== undefined) await ownerOnly(tool, canonical(member), role);
         return;
       }
       if (!(await runRoute('GET /me', {}, undefined, tool.ctx)).setsUpServices) throw forbidden('you set up no service account: the instance keeps them to admins where you hold access');
     },
-    // What it gives, as the page says it: the grants as they were, or the instance role as the instance defines it, which
-    // Approve refuses once an Owner has edited it since.
     replaces: async (ctx, { member, role, access }) => {
       if (access !== undefined) return heldAt(ctx, member, access);
       if (role === undefined) return { details: [], state: null };
@@ -327,9 +271,6 @@ const ADMIT = changeTool({
       ...replaced,
     ],
     apply: async (ctx, { member, role, scope, access }, { replaced }) => {
-      // Its first grants over what the page showed it holds, as set_access's; else the route's role, as Approve weighed it. A
-      // service account's one role, `member`, is sent as none: whoever sets one up and does not run the instance names no role.
-      // Any other goes as asked, for the vault to refuse (`invalid`): an approval asked before `check` refused it fails, not drops it.
       const asked = canonical(member).startsWith('token:') && role === 'member' ? undefined : role;
       if (access !== undefined) await granted(ctx, member, access, replaced, true);
       else await runRoute('PUT /members/:member', { member: canonical(member) }, { ...(asked === undefined ? {} : { role: asked }), ...(scope === undefined ? {} : { scope }) }, ctx);
@@ -383,5 +324,4 @@ const OFFBOARD = changeTool({
   },
 });
 
-/** The tools that make places, then those that change who holds what. */
 export const MEMBER_TOOLS: readonly Tool[] = [CREATE_PROJECT, CREATE_ENVIRONMENT, SET_ACCESS, ADMIT, OFFBOARD];

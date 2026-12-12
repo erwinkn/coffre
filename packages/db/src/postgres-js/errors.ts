@@ -1,29 +1,26 @@
-/** What Postgres said in an ErrorResponse or a NoticeResponse, each field by its name. */
 export type Notice = Partial<Record<(typeof FIELDS)[keyof typeof FIELDS], string>>;
 
-/** An ErrorResponse's fields, by their code. `data type_name` is upstream's spelling, kept. */
 export const FIELDS = {
-  83: 'severity_local', // S
-  86: 'severity', // V
-  67: 'code', // C
-  77: 'message', // M
-  68: 'detail', // D
-  72: 'hint', // H
-  80: 'position', // P
-  112: 'internal_position', // p
-  113: 'internal_query', // q
-  87: 'where', // W
-  115: 'schema_name', // s
-  116: 'table_name', // t
-  99: 'column_name', // c
-  100: 'data type_name', // d
-  110: 'constraint_name', // n
-  70: 'file', // F
-  76: 'line', // L
-  82: 'routine', // R
+  83: 'severity_local',
+  86: 'severity',
+  67: 'code',
+  77: 'message',
+  68: 'detail',
+  72: 'hint',
+  80: 'position',
+  112: 'internal_position',
+  113: 'internal_query',
+  87: 'where',
+  115: 'schema_name',
+  116: 'table_name',
+  99: 'column_name',
+  100: 'data type_name',
+  110: 'constraint_name',
+  70: 'file',
+  76: 'line',
+  82: 'routine',
 } as const;
 
-/** An error Postgres answered, with its fields: `code` (the SQLSTATE), `detail`, `constraint_name`… */
 export class PostgresError extends Error {
   declare readonly severity_local: string;
   declare readonly severity: string;
@@ -49,10 +46,8 @@ export class PostgresError extends Error {
   }
 }
 
-/** An error of the driver's own, with its `code`. */
 export type DriverError = Error & { code: string };
 
-/** The connection lost, never made or ended (`CONNECTION_CLOSED`, `CONNECT_TIMEOUT`…), naming where it was to. */
 export function connection(code: string, options: { host: string; port: number; path?: string | undefined }): DriverError {
   const where = options.path ?? options.host + ':' + options.port;
   const error = Object.assign(new Error('write ' + code + ' ' + where), {

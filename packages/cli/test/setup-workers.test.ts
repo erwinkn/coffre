@@ -1,12 +1,4 @@
-// `coffre setup` doing Cloudflare too, end to end, in a terminal: against a
-// disposable cluster, and stand-ins for Cloudflare's API, GitHub, wrangler
-// and a browser. A first run whose app deploy fails, the run that resumes
-// it, one that finds everything done, two whose Hyperdrive configs are
-// deleted while they run, a second deployment beside the first on one account, a third on the first's database server, and one that
-// stops before changing a database in use. A deployment that is a GitHub
-// repository deploys on every push: its run sets the repository's secrets.
-// Every deploy is also the real wrangler's, in a dry run, on the same files
-// and the same stdin.
+import { parseJson } from '@coffre/client';
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -26,7 +18,6 @@ import { answering, ENTER_ALT, inTerminal, ptySkip, screens, type Session, typin
 
 const skip = needsCluster.skip || ptySkip;
 const TOKEN = `cf-oauth-${'t'.repeat(40)}`;
-/** gh's token, for the stand-in GitHub, which alone this run's gh knows. */
 const GH = `gho_${'g'.repeat(36)}`;
 const ADDRESS = 'secrets.acme.test';
 
@@ -35,7 +26,6 @@ let cloudflare: Awaited<ReturnType<typeof fakeCloudflare>>;
 let github: Awaited<ReturnType<typeof fakeGitHub>>;
 let live: ReturnType<typeof createServer>;
 let env: NodeJS.ProcessEnv;
-/** The database owner's URL setup is given, typed at its prompt. */
 let url: string;
 
 before(async () => {
@@ -45,11 +35,9 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'coffre-workers-'));
   cloudflare = await fakeCloudflare(TOKEN);
   github = await fakeGitHub();
-  // coffre, deployed: what answers at its address.
   live = createServer((request, response) => response.writeHead(request.url === '/livez' ? 200 : 404).end('{"ok":true}'));
   await new Promise<void>((resolve) => live.listen(0, '127.0.0.1', resolve));
   const at = `http://127.0.0.1:${(live.address() as { port: number }).port}`;
-  // Its addresses, which no resolver knows, reach it through a fetch that knows.
   writeFileSync(
     join(dir, 'network.mjs'),
     `const real = globalThis.fetch;
@@ -60,18 +48,15 @@ globalThis.fetch = (input, init) => {
   );
   const deployment = join(dir, 'deployment');
   cpSync(templateDir('workers'), deployment, { recursive: true, filter: (path) => !path.includes('node_modules') });
-  // GitHub, as for GitHub Enterprise Server: at the addresses the app's vars give.
   editWorker(deployment, 'app/wrangler.jsonc', [
     { path: ['vars', 'GITHUB_URL'], value: github.github.web },
     { path: ['vars', 'GITHUB_API_URL'], value: github.github.api },
   ]);
   fakeWrangler(deployment, join(dir, 'wrangler'), TOKEN, realWrangler());
   fakeVite(deployment);
-  // The deployment's own CLI, as its install gives it: the GitHub App's logo is named from there.
   mkdirSync(join(deployment, 'node_modules', '@coffre', 'cli', 'assets'), { recursive: true });
   cpSync(fileURLToPath(new URL('../assets/github-app-logo.png', import.meta.url)), join(deployment, 'node_modules', '@coffre', 'cli', 'assets', 'github-app-logo.png'));
   fakeOpener(join(dir, 'bin'));
-  // Never the real gh, nor its login.
   fakeGh(join(dir, 'bin'), '127.0.0.1', GH);
   url = await database('setup_workers', 'owner');
   env = {
@@ -92,13 +77,11 @@ after(async () => {
   if (OTHER_CLUSTER !== undefined) await emptyCluster(OTHER_CLUSTER);
 });
 
-/** Whether each of the first deployment's Hyperdrive configs still logs in. */
 async function firstConnects(): Promise<boolean[]> {
   const configs = cloudflare.state.configs.get('acc-acme')!.filter(({ name }) => name === 'coffre' || name === 'coffre-vault');
   return Promise.all(configs.map(({ origin }) => connects(`postgresql://${origin.user}:${origin.password}@${origin.host}:${origin.port}/${origin.database}`)));
 }
 
-/** A copy of the template beside the first deployment, its GitHub the fake one, its wrangler the fake one. */
 function another(name: string): string {
   const where = join(dir, name);
   cpSync(templateDir('workers'), where, { recursive: true, filter: (path) => !path.includes('node_modules') });
@@ -117,29 +100,25 @@ function setup(play: (terminal: Session) => Promise<void>, where = deployment(),
   return inTerminal(args, env, typingUrl(databaseUrl, play), { columns: 160, rows: 48 }, where);
 }
 
-/** What the real wrangler said, in its dry run of a Worker's last deploy. */
 const dryRun = (name: string) => readFileSync(join(dir, 'wrangler', `dry-${name}`), 'utf8');
 
 type Call = { args: string[]; stdin: string; account: string | null };
 function calls(): Call[] {
   const path = join(dir, 'wrangler', 'calls.jsonl');
-  const all = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Call) : [];
+  const all = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((line) => parseJson(line) as Call) : [];
   rmSync(path, { force: true });
   return all;
 }
 
-// Each test's calls are its own: none left by one that failed before it read them.
 beforeEach(() => {
   if (!skip) rmSync(join(dir, 'wrangler', 'calls.jsonl'), { force: true });
 });
 
-/** The addresses starting with `prefix` the browser was asked to open. */
 function openedAll(prefix: string): string[] {
   const path = join(dir, 'bin', 'opened');
   return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter((line) => line.startsWith(prefix)) : [];
 }
 
-/** The address the browser was asked to open after the first `seen` starting with `prefix`, once it has been. */
 async function opened(prefix: string, seen = 0): Promise<string> {
   for (let tries = 0; ; tries += 1) {
     const found = openedAll(prefix)[seen];
@@ -149,7 +128,6 @@ async function opened(prefix: string, seen = 0): Promise<string> {
   }
 }
 
-/** Yes to Cloudflare; the address and the first Owner as they are offered, once signed in. */
 async function answer(terminal: Session, address = ''): Promise<void> {
   await terminal.waitFor('Set Cloudflare up too?');
   terminal.send('\r');
@@ -159,10 +137,8 @@ async function answer(terminal: Session, address = ''): Promise<void> {
   terminal.send('\r');
 }
 
-/** Whether the backup login may log in, as the catalog has it. */
 const canLogIn = () => asSuperuser('postgres', async (client) => [...await client.unsafe("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'coffre_backup_login'")]);
 
-/** Every secret this deployment has, none of which may reach the main screen, nor wrangler's arguments. */
 const secrets = new Set<string>();
 
 function assertKept(output: string, wrangler: Call[]): void {
@@ -173,7 +149,6 @@ function assertKept(output: string, wrangler: Call[]): void {
   }
 }
 
-/** What each screen showed, to read: escape codes out, lines ending as written. */
 const mainText = (output: string) => visible(screens(output).main).replace(/\r\n/g, '\n');
 const alternateText = (output: string) => visible(screens(output).alternate).replace(/\r\n/g, '\n');
 const keysIn = (output: string) => [...new Set(alternateText(output).match(/[A-Za-z0-9+/]{43}=/g))];
@@ -184,9 +159,8 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
   const { output, code } = await setup(async (terminal) => {
     await terminal.waitFor('Set Cloudflare up too?');
     terminal.send('\r');
-    // No browser reaches this machine: the address it failed at, pasted back.
     await terminal.waitFor('https://dash.cloudflare.com/oauth2/auth');
-    const login = JSON.parse(readFileSync(join(dir, 'wrangler', 'login'), 'utf8')) as { port: number; state: string };
+    const login = parseJson(readFileSync(join(dir, 'wrangler', 'login'), 'utf8')) as { port: number; state: string };
     terminal.send(`http://localhost:${login.port}/oauth/callback?code=cf-c0de&state=${login.state}\r`);
     await terminal.waitFor('Which Cloudflare account?');
     terminal.send('\r');
@@ -196,7 +170,6 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     terminal.send(`\x15${ADDRESS}\r`);
     await terminal.waitFor('First Owner');
     terminal.send('\r');
-    // A browser on this machine: setup's page, GitHub's, and back.
     await terminal.waitFor("GitHub: create coffre's app");
     const page = await opened('http://127.0.0.1:');
     await fetch(await submitManifest(await (await fetch(page)).text()));
@@ -205,7 +178,6 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     await terminal.waitFor('Backup database URL');
     terminal.send('q');
     await terminal.waitFor('Have you saved all four values?');
-    // Shown, not saved yet: the backup login cannot log in with it until then.
     assert.deepEqual(await canLogIn(), [{ rolcanlogin: false }]);
     terminal.send('y');
     await terminal.waitFor('Deploy the app');
@@ -219,7 +191,6 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
   assert.match(text, /✓ coffre_backup_login logs in with the password shown, and reads the log\n[\s\S]*✓ Deployed the vault/);
   assert.match(text, /✓ Hyperdrive configs coffre and coffre-vault, caching off, a connection limit of 20 each\n\s+coffre\s+made, for coffre_runtime\n\s+coffre-vault\s+made, for coffre_vault_runtime\n\s+max_connections 100, 3 reserved, 3 kept for the administrator and migrations: 47 each, capped at 20\n/);
   assert.match(text, /✓ Made coffre's GitHub App, coffre-secrets-acme-test/);
-  // Its logo, which only its page sets: the file from the deployment's own CLI, and where it goes.
   assert.match(
     text,
     new RegExp(`\\n {2}For its logo, upload node_modules/@coffre/cli/assets/github-app-logo\\.png, under Display information, at\\s${github.github.web}/settings/apps/coffre-secrets-acme-test\\n[\\s\\S]*✓ Made coffre's GitHub App`),
@@ -233,15 +204,12 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
   assert.equal(text.split('\n').filter((line) => line.includes('✗')).at(-1), '  ✗ Deploy the app', 'its failure, said once, and nothing after');
   assert.match(alternateText(output), /Save each one in your password manager now\. Next, setup gives the keys to Cloudflare, which never shows them again/);
   assert.ok(!/(App|Vault) database URL/.test(alternateText(output)), "the runtime logins' URLs live in Hyperdrive");
-  // The backup login's, which no Worker gets, shown with where it goes; and never on the main screen.
   assert.match(alternateText(output), /Backup database URL\s+postgresql:\/\/coffre_backup_login:[^\s]+\s+The backup login's: reads every row, the log's included, and writes none\. Goes where coffre backup runs, as a secret\./);
   const backup = /postgresql:\/\/coffre_backup_login:([A-Za-z0-9_-]{32})@[^\s']+/.exec(alternateText(output))!;
   secrets.add(backup[1]!);
   assert.ok(await connects(backup[0]));
 
-  // Hyperdrive has each login, with a password that works, and caching off.
   const configs = cloudflare.state.configs.get('acc-acme')!;
-  // And each opens an even share of the cluster's 97 connections at most, Free's 20, not Paid's default 60.
   assert.deepEqual(configs.map(({ name, origin, caching, origin_connection_limit }) => [name, origin.user, caching.disabled, origin_connection_limit]), [
     ['coffre', 'coffre_runtime', true, 20],
     ['coffre-vault', 'coffre_vault_runtime', true, 20],
@@ -250,7 +218,6 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     secrets.add(origin.password);
     assert.ok(await connects(`postgresql://${origin.user}:${origin.password}@${origin.host}:${origin.port}/${origin.database}`));
   }
-  // The keys shown are the ones the vault got, on stdin; the app's never went.
   const [appKey, vaultKey] = keysIn(output);
   const vaultId = /vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}/.exec(alternateText(output))![0];
   secrets.add(appKey!).add(vaultKey!);
@@ -260,18 +227,16 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin'],
     ['deploy', '-c', 'app/dist/server/wrangler.json', '--secrets-file', '/dev/stdin'],
   ]);
-  assert.deepEqual(JSON.parse(deploys[0]!.stdin), { VAULT_KEY: vaultKey });
-  // The real wrangler read the same files, and the key from its stdin, which it named and never showed.
+  assert.deepEqual(parseJson(deploys[0]!.stdin), { VAULT_KEY: vaultKey });
   assert.match(dryRun('coffre-vault'), /env\.VAULT_KEY \("\(hidden\)"\)/);
   assert.match(dryRun('coffre-vault'), new RegExp(`env\\.VAULT_HYPERDRIVE \\(${configs[1]!.id}\\)`));
   assert.ok(!dryRun('coffre-vault').includes(vaultKey!));
-  const sent = JSON.parse(deploys[1]!.stdin) as { APP_KEY: string; GITHUB_CLIENT_SECRET: string };
+  const sent = parseJson(deploys[1]!.stdin) as { APP_KEY: string; GITHUB_CLIENT_SECRET: string };
   assert.equal(sent.APP_KEY, appKey);
   secrets.add(sent.GITHUB_CLIENT_SECRET);
   assertKept(output, wrangler);
   assert.ok(!output.includes('cf-c0de'), 'the pasted address');
 
-  // Both files, filled in.
   const app = readWorker(deployment(), 'app/wrangler.jsonc');
   const vault = readWorker(deployment(), 'vault/wrangler.jsonc');
   assert.deepEqual([app.accountId, app.hyperdrive, app.route, app.vars.PUBLIC_URL], ['acc-acme', configs[0]!.id, ADDRESS, `https://${ADDRESS}`]);
@@ -282,7 +247,6 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
 
 test('the run after: the vault keeps its key; the app gets a new one, and a new client secret for the same GitHub App', { skip }, async () => {
   unlinkSync(join(dir, 'wrangler', 'fail-coffre'));
-  // The app's config at Cloudflare's default, as earlier setups left both.
   const [appConfig, vaultConfig] = cloudflare.state.configs.get('acc-acme')!;
   appConfig!.origin_connection_limit = 60;
   const clientSecret = 'f'.repeat(40);
@@ -318,7 +282,7 @@ test('the run after: the vault keeps its key; the app gets a new one, and a new 
   const wrangler = calls();
   const deploys = wrangler.filter(({ args }) => args[0] === 'deploy');
   assert.deepEqual(deploys.map(({ args }) => args.length), [3, 5]);
-  assert.deepEqual(JSON.parse(deploys[1]!.stdin), { APP_KEY: appKey, GITHUB_CLIENT_SECRET: clientSecret });
+  assert.deepEqual(parseJson(deploys[1]!.stdin), { APP_KEY: appKey, GITHUB_CLIENT_SECRET: clientSecret });
   assert.match(dryRun('coffre'), /env\.APP_KEY \("\(hidden\)"\)[\s\S]*env\.GITHUB_CLIENT_SECRET \("\(hidden\)"\)/);
   assert.match(dryRun('coffre'), /env\.VAULT \(coffre-vault\)/);
   for (const value of [appKey!, clientSecret]) assert.ok(!dryRun('coffre').includes(value));
@@ -329,7 +293,6 @@ test('the run after: the vault keeps its key; the app gets a new one, and a new 
 
 test('a run with everything done: nothing made, nothing shown, both deployed again as they are', { skip }, async () => {
   const before = cloudflare.state.configs.get('acc-acme')!.map(({ origin }) => origin.password);
-  // Limits someone set lower, each its own: kept, said as they are, and how to raise them to what the database leaves each.
   const [appConfig, vaultConfig] = cloudflare.state.configs.get('acc-acme')!;
   appConfig!.origin_connection_limit = 5;
   vaultConfig!.origin_connection_limit = 7;
@@ -337,7 +300,6 @@ test('a run with everything done: nothing made, nothing shown, both deployed aga
   const text = mainText(output);
   assert.equal(code, 0, text);
   assert.match(text, /✓ Hyperdrive configs coffre and coffre-vault, caching off, connection limits of 5 and 7\n\s+coffre\s+kept, 5 of 20\n\s+coffre-vault\s+kept, 7 of 20\n\s+max_connections 100/);
-  // The commands to copy, printed whole under the step, wrapped by the terminal and never cut.
   assert.ok(text.replace(/\s+/g, ' ').includes('coffre and coffre-vault are at 5 and 7 connections, below their share of 20. Hyperdrive splits'), text);
   for (const config of [appConfig!, vaultConfig!]) assert.ok(text.includes(`\n  pnpm exec wrangler hyperdrive update ${config.id} --origin-connection-limit=20\n`), text);
   assert.deepEqual([appConfig!.origin_connection_limit, vaultConfig!.origin_connection_limit], [5, 7]);
@@ -352,7 +314,6 @@ test('a run with everything done: nothing made, nothing shown, both deployed aga
     ['deploy', '-c', 'app/dist/server/wrangler.json'],
   ]);
   assert.deepEqual(cloudflare.state.configs.get('acc-acme')!.map(({ origin }) => origin.password), before);
-  // A directory that is no GitHub repository: how to deploy on push is said, and nothing done for it.
   assert.ok(!text.includes('deploy on every push\n'), 'no step for it');
   assert.match(text, /Deploys\s+This directory has no GitHub remote\. To deploy on every push, push it to a GitHub repository, with\s+\.github\/workflows\/deploy\.yml/);
   assert.match(text, /CLOUDFLARE_API_TOKEN,\s+CLOUDFLARE_ACCOUNT_ID\s+and\s+DATABASE_OWNER_URL/);
@@ -363,7 +324,6 @@ test('a deployment that is a GitHub repository: a token made on the form, checke
   execFileSync('git', ['init', '-q', deployment()]);
   execFileSync('git', ['-C', deployment(), 'remote', 'add', 'origin', `${github.github.web}/acme/secrets.git`]);
   github.state.tokens.set(GH, new Set(['acme/secrets']));
-  // What the person makes on the dashboard's form: the deploy's permissions, on the account and its zone.
   const made = `cf-deploys-${'d'.repeat(32)}`;
   cloudflare.state.scoped.set(made, new Set(['workers_scripts', 'account_settings', 'workers_kv_storage', 'hyperdrive', 'workers_routes:zone-1']));
   secrets.add(made).add(GH);
@@ -379,7 +339,6 @@ test('a deployment that is a GitHub repository: a token made on the form, checke
   assert.match(text, /https:\/\/dash\.cloudflare\.com\/profile\/api-tokens\?permissionGroupKeys=/);
   assert.match(text, /✓ acme\/secrets deploys on every push to main, signed in to GitHub with gh's login\n\s+CLOUDFLARE_API_TOKEN\s+the token you made, for the account's Workers, and acme\.test's routes\n/);
   assert.match(text, /Deploys\s+Every push to main migrates the database, then deploys both Workers, with\s+\.github\/workflows\/deploy\.yml\./);
-  // The repository's secrets, as GitHub Actions opens them.
   assert.deepEqual(Object.fromEntries(github.state.secrets.get('acme/secrets')!), { CLOUDFLARE_API_TOKEN: made, CLOUDFLARE_ACCOUNT_ID: 'acc-acme', DATABASE_OWNER_URL: new URL(url).href });
   assert.ok(github.state.calls.every(({ token }) => token === GH));
   assertKept(output, calls());
@@ -388,13 +347,11 @@ test('a deployment that is a GitHub repository: a token made on the form, checke
 test("a Hyperdrive config deleted during a run, its login's password kept: setup stops, and says to run it again", { skip }, async () => {
   const files = ['app', 'vault'].map((component) => readFileSync(join(deployment(), component, 'wrangler.jsonc'), 'utf8'));
   cloudflare.state.vanishing.add('coffre');
-  // As a deployment set up before setup made the backup login has it: none. This run makes it, and stops before it could show its password.
   await asSuperuser('postgres', (client) => client.unsafe('DROP ROLE coffre_backup_login'));
   const { output, code } = await setup((terminal) => answer(terminal));
   const text = mainText(output);
   assert.match(text, /✓ Kept coffre_runtime and coffre_vault_runtime, with their passwords\n\s+coffre_backup_login: made, unable to log in until you have saved the password the screen shows\n/);
   assert.ok(!output.includes(ENTER_ALT), 'no screen');
-  // So it cannot log in yet, with no password anyone has seen: the next run gives it one, and shows it.
   assert.deepEqual(await canLogIn(), [{ rolcanlogin: false }]);
   assert.equal(code, 1, text);
   assert.match(text, /✗ Point Hyperdrive at the database\n\s+The Hyperdrive config coffre was deleted during this run\. coffre_runtime kept its password/);
@@ -407,11 +364,9 @@ test("a Hyperdrive config deleted during a run, its login's password kept: setup
 test("the run after, the vault's config deleted under its update: both configs made again, each with its login's new password", { skip }, async () => {
   const before = readWorker(deployment(), 'vault/wrangler.jsonc').hyperdrive;
   cloudflare.state.vanishing.add('coffre-vault');
-  // The app's config, gone, gets its login a new password on its own; the vault's is listed, so only the flag gives its login one.
   const { output, code } = await setup(
     async (terminal) => {
       await answer(terminal);
-      // The backup login's new URL, alone: the keys are Cloudflare's already.
       await terminal.waitFor('reveal all');
       terminal.send('R');
       await terminal.waitFor('Backup database URL');
@@ -463,7 +418,6 @@ test("a second deployment on the same account: it takes names of its own, and th
     });
   const before = first();
   assert.deepEqual(await firstConnects(), [true, true]);
-  // Its database on a server of its own, as two deployments' must be: a login is the server's.
   await asSuperuser('postgres', (client) => client.unsafe('CREATE DATABASE setup_workers_two'), OTHER_CLUSTER);
   const second = another('second');
   const pages = openedAll('http://127.0.0.1:').length;
@@ -476,7 +430,6 @@ test("a second deployment on the same account: it takes names of its own, and th
       await terminal.waitFor("coffre's address");
       terminal.send('coffre-try.acme.test\r');
       await terminal.waitFor("This deployment's name");
-      // The first's name, refused; then the one offered, from the address.
       terminal.send('\x15coffre\r');
       await terminal.waitFor("another deployment's too");
       terminal.send('\x15coffre-try\r');
@@ -488,7 +441,6 @@ test("a second deployment on the same account: it takes names of its own, and th
       terminal.send('q');
       await terminal.waitFor('Have you saved all four values?');
       terminal.send('y');
-      // Both deploys, each with the real wrangler's dry run, which bundles: slow on a loaded host.
       await terminal.waitFor('coffre is at', 60_000);
     },
     second,
@@ -530,7 +482,6 @@ test("a deployment on another's database server: setup stops before giving their
   const third = another('third');
   await asSuperuser('postgres', (client) => client.unsafe('CREATE DATABASE setup_workers_three'));
   const { output, code } = await setup(
-    // Until it refuses: before the first Owner, now; once, after them.
     (terminal) =>
       answering(
         terminal,
@@ -549,7 +500,6 @@ test("a deployment on another's database server: setup stops before giving their
 });
 
 test("--reset-passwords on a database too small for both Hyperdrive configs: setup stops before Cloudflare's questions, and the running instance's logins keep their passwords", { skip: skip || (SMALL_CLUSTER === undefined && 'needs the small cluster') }, async () => {
-  // The logins a running instance logs in with, its Hyperdrive configs holding these passwords.
   await emptyCluster(SMALL_CLUSTER);
   await asSuperuser('postgres', async (client) => {
     await client.unsafe('CREATE DATABASE setup_workers_small');
@@ -564,7 +514,6 @@ test("--reset-passwords on a database too small for both Hyperdrive configs: set
   const small = another('small');
   try {
     const { output, code } = await setup(
-      // Cloudflare's questions, were setup to ask them: it stops before.
       (terminal) =>
         answering(
           terminal,

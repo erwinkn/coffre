@@ -1,34 +1,24 @@
-// The commands that manage an instance, beside its secrets: projects and
-// environments, members, bearer tokens and personal tokens, a secret's key,
-// and your own sessions and accounts. Each takes the API and where to write, so a test
-// drives it with a client of its own; each reads its arguments before it
-// asks for one, so a mistyped command needs no session to be told so. A refusal says what to type instead;
-// what would end something for good is shown first, and done with --apply.
 import { openSync, closeSync, writeSync, rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { INSTANCE_ROLES, isInstanceRole, MAX_PERSONAL_TOKEN_MINUTES, PROJECT_ONLY_PERMISSIONS, scopeInWords, unscoped, type Filter, type InstanceRole, type Scope } from '@coffre/core/access';
-import { apiMember, byFolder, CoffreError, serviceName, shownMember, type CoffreClient, type Deletion, type RoleView, type RouteInput } from '@coffre/client';
+import { apiMember, byFolder, CoffreError, serviceName, shownMember, type CoffreClient, type Deletion, type JsonObject, type RoleView, type RouteInput } from '@coffre/client';
 
 import { describeRemoval, reaches, scopeFrom, serviceMember } from './trust.ts';
 
-/** Where a command writes: what it answers on `out`, what it tells a person on `err`. */
 export type Io = {
-  out: { write(text: string): unknown };
-  err: { write(text: string): unknown; isTTY?: boolean };
+  out: { write(text: string): void };
+  err: { write(text: string): void; isTTY?: boolean };
 };
 
 const STDIO: Io = { out: process.stdout, err: process.stderr };
 
-/** A command used wrongly: the CLI says why, then the command's usage, and exits 2. */
 export class UsageError extends Error {}
 
-/** A check that ran and failed, `missing --check`: the CLI says why and exits 1, once what the command printed is out. */
 export class CheckFailed extends Error {}
 
 type Options = NonNullable<Parameters<typeof parseArgs>[0]>['options'];
 
-/** Strict options and positionals, each positional named: too few or too many is a usage error. */
 export function parse<O extends Options>(args: string[], options: O, names: readonly string[], optional = 0) {
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true, strict: true });
   if (positionals.length > names.length) throw new UsageError(`too many arguments: ${positionals.slice(names.length).join(' ')}`);
@@ -46,7 +36,6 @@ function asJson(io: Io, value: unknown): void {
   io.out.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** `market` and `market/prod`, checked: a project, or a place with its environment. */
 function place(text: string, environment: boolean): { project: string; environment?: string } {
   const parts = text.split('/');
   if (parts.length !== (environment ? 2 : 1) || parts.some((part) => part === '')) {
@@ -55,7 +44,6 @@ function place(text: string, environment: boolean): { project: string; environme
   return { project: parts[0]!, environment: parts[1] };
 }
 
-/** `market/prod/KEY`, checked. */
 function secret(text: string): string {
   const parts = text.split('/');
   if (parts.length !== 3 || parts.some((part) => part === '')) throw new UsageError(`expected <project>/<environment>/<KEY>, not "${text}"`);
@@ -64,29 +52,18 @@ function secret(text: string): string {
 
 const day = (iso: string | null) => (iso === null ? 'never' : iso.slice(0, 10));
 
-/**
- * A grant is on a project or an environment: what reaches every project is
- * a person's instance role, and `*` no project.
- */
 export function onAProject(project: string): void {
   if (project === '*') {
     throw new UsageError("grants are on a project or an environment: a person reaches every project by their instance role, `coffre admit <email> --role <role>`");
   }
 }
 
-/**
- * Someone's instance role in words: `Developer`, or `Developer, All projects · dev only`
- * when a scope narrows it. Only those who run the instance are told the scope (null otherwise).
- */
 export function roleInWords(member: { instanceRole: InstanceRole; scope: Scope | null }): string {
-  // A role this CLI does not know, as an instance of 0.5 says `root-admin`, is said as the instance says it.
   const known: { name: string } | undefined = INSTANCE_ROLES[member.instanceRole];
   if (known === undefined) return String(member.instanceRole);
   const { name } = known;
   return member.scope === null || unscoped(member.scope) ? name : `${name}, ${scopeInWords(member.scope)}`;
 }
-
-// --- projects and environments ------------------------------------------------
 
 export async function projects(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values } = parse(args, json, []);
@@ -100,7 +77,6 @@ export async function projects(connect: () => CoffreClient, args: string[], io: 
       const archived = project.archivedAt === null ? '' : ' (archived)';
       io.out.write(`${indent}${project.slug}${archived}\n`);
       for (const environment of project.environments) {
-        // Environments the caller may only know by name come without details.
         if (environment.details?.archivedAt) continue;
         const count = environment.details?.secretCount;
         const guarded = environment.protected === true ? '  protected' : '';
@@ -110,10 +86,6 @@ export async function projects(connect: () => CoffreClient, args: string[], io: 
   }
 }
 
-// A project or environment goes by its slug. `--name`, which gave it a label
-// before 0.6.2, is still taken, so that scripts passing it keep working, and
-// said to be ignored.
-/** `--undo`: what reset and remove did, undone. */
 const undo = { undo: { type: 'boolean', default: false } } as const;
 
 const naming = { name: { type: 'string' } } as const;
@@ -128,17 +100,14 @@ export async function projectsCreate(connect: () => CoffreClient, args: string[]
   const { project } = place(positionals[0]!, false);
   nameIgnored(values, 'project', io);
   const api = connect();
-  // The slug as its name too: an instance before 0.6.2 wants one.
   const created = await api.projects.create(project, { name: project }).then(({ created }) => created, unlessThere);
   io.out.write(created ? `created ${project}\n` : `${project} exists already: nothing changed\n`);
 }
 
-/** A place that is there already: refused, 409 `exists`, since 0.16; 0.14 answered it unchanged, `created: false`. */
 function isThere(error: unknown): boolean {
   return error instanceof CoffreError && error.status === 409 && error.reason === 'exists';
 }
 
-/** Creating what is there already changes nothing, as 0.14 said: not created, and no failure. */
 function unlessThere(error: unknown): false {
   if (isThere(error)) return false;
   throw error;
@@ -154,14 +123,6 @@ export async function environmentsCreate(connect: () => CoffreClient, args: stri
   io.out.write(created ? `created ${path}\n` : `${path} exists already: nothing changed\n`);
 }
 
-/**
- * `coffre fork market/prod staging`: a new environment beside it, with each
- * live key's value and folder, and none of its history. Copying is a read,
- * logged as one, and all of it in the one change that makes it: one that
- * is there already is refused (0.14 filled it). With --inherit, nothing is copied or read: the fork reads its
- * parent's keys live, but for those it sets or removes, and its readers
- * need read on the parent for those.
- */
 export async function fork(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, {
     ...naming,
@@ -174,7 +135,6 @@ export async function fork(connect: () => CoffreClient, args: string[], io: Io =
   if (values.reference && values.inherit) throw new UsageError('--reference or --inherit, not both: a fork holds references to its parent, or inherits from it');
   nameIgnored(values, 'environment', io);
   const api = connect();
-  // An instance before 0.7 drops `inherit` it does not know, and copies: asked first, as its list of the parent says.
   if (values.inherit && (await api.secrets.list(`${project}/${from}`)).parents === undefined) {
     throw new UsageError('this instance is older than forks that inherit (coffre 0.7): it would copy instead. Upgrade it, or fork without --inherit');
   }
@@ -202,11 +162,6 @@ export async function fork(connect: () => CoffreClient, args: string[], io: Io =
   if (values.reference && references > 0) io.out.write(`  whoever reads ${project}/${made.environment.slug} reads those values through them, as they change\n`);
 }
 
-/**
- * `coffre personal market`: its members' personal configs, for whoever
- * manages its environments: whose, of what, and their key names, never a
- * value. Each slug is what `coffre environments delete` takes.
- */
 export async function personal(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, json, ['<project>']);
   const { project } = place(positionals[0]!, false);
@@ -219,7 +174,6 @@ export async function personal(connect: () => CoffreClient, args: string[], io: 
   }
 }
 
-/** The patch `--slug` makes, or null for `--name` alone, which a script from before 0.6.2 may pass: nothing to change. */
 function renamed(values: { name?: string; slug?: string }, what: 'project' | 'environment', io: Io): { slug: string } | null {
   nameIgnored(values, what, io);
   if (values.slug !== undefined) return { slug: values.slug };
@@ -245,7 +199,6 @@ export async function environmentsRename(connect: () => CoffreClient, args: stri
   const api = connect();
   const { environment: now } = await api.environments.update(`${project}/${environment}`, patch);
   io.out.write(`${project}/${environment} is now ${project}/${now.slug}\n`);
-  // Scopes name environments by slug: a new one can bring in, or leave out, those scoped to it.
   if (now.slug !== environment) io.out.write(`  instance roles scoped to ${environment} no longer reach it; those scoped to ${now.slug} do\n`);
 }
 
@@ -266,11 +219,6 @@ export async function environmentsArchive(connect: () => CoffreClient, args: str
   io.out.write(archived ? `archived ${path}: \`coffre environments unarchive ${path}\` brings it back\n` : `unarchived ${path}\n`);
 }
 
-/**
- * An archived project or environment deleted for good: first shown, what it
- * would erase and revoke, then, with --apply, deleted. Asked again after a
- * deletion cut off partway, it finishes it.
- */
 export async function placeDelete(connect: () => CoffreClient, args: string[], environment: boolean, io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, [environment ? '<project>/<environment>' : '<project>']);
   const where = place(positionals[0]!, environment);
@@ -284,7 +232,6 @@ export async function placeDelete(connect: () => CoffreClient, args: string[], e
   io.out.write(describeDeletion((await places.delete(path)).deletion, true));
 }
 
-/** What a deletion takes, before or after: what it erases, revokes and keeps. */
 export function describeDeletion(deletion: Deletion, done: boolean): string {
   const { path, tombstone, environments, keys, versions, grants, stranded } = deletion;
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -308,8 +255,6 @@ export function describeDeletion(deletion: Deletion, done: boolean): string {
   return `${lines.join('\n')}\n`;
 }
 
-// --- a secret's key -----------------------------------------------------------
-
 export async function renameSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { positionals } = parse(args, {}, ['<project>/<environment>/<KEY>', '<NEW_KEY>']);
   const path = secret(positionals[0]!);
@@ -326,10 +271,6 @@ export async function archiveSecret(connect: () => CoffreClient, args: string[],
   io.out.write(archived ? `archived ${path}: \`coffre unarchive ${path}\` brings it back\n` : `unarchived ${path}\n`);
 }
 
-/**
- * `coffre reset market/prod-eu/KEY`: in a fork, the key reads its parent's
- * value again; its own is archived, with its history. --undo serves it again.
- */
 export async function resetSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, undo, ['<project>/<environment>/<KEY>']);
   const path = secret(positionals[0]!);
@@ -340,18 +281,12 @@ export async function resetSecret(connect: () => CoffreClient, args: string[], i
     : `${path} reads its parent's value again; its own is kept: \`coffre reset ${path} --undo\` serves it again\n`);
 }
 
-/**
- * `coffre remove market/prod-eu/KEY`: in a fork, it does without its
- * parent's key, a dismissal, which the missing keys list too. --undo
- * inherits it again.
- */
 export async function removeSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, undo, ['<project>/<environment>/<KEY>']);
   const path = secret(positionals[0]!);
   const environment = path.slice(0, path.lastIndexOf('/'));
   const key = path.slice(path.lastIndexOf('/') + 1);
   const api = connect();
-  // A fork's, and only one inherited: the server refuses a key the fork holds a value of, which a removal would not stop.
   const { parents } = await api.secrets.list(environment);
   if (parents === undefined || parents.length === 0) {
     throw new UsageError(`${environment} inherits from no environment: \`coffre archive ${path}\` takes a key out of it`);
@@ -363,9 +298,6 @@ export async function removeSecret(connect: () => CoffreClient, args: string[], 
     : `${environment} does without its parent's ${key}: \`coffre remove ${path} --undo\` inherits it again\n`);
 }
 
-// --- references --------------------------------------------------------------
-
-/** `coffre references market/prod`: what it lends and what it holds, and who reads through each. */
 export async function references(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, json, ['<project>[/<environment>[/<KEY>]]']);
   const api = connect();
@@ -382,11 +314,6 @@ export async function references(connect: () => CoffreClient, args: string[], io
   }
 }
 
-/**
- * `coffre references break billing/prod/DATABASE_URL`: who would stop
- * reading the source through it, and with --apply, the break. Whoever writes
- * the holder may, and whoever manages the source's project's access.
- */
 export async function referencesBreak(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<project>/<environment>/<KEY>']);
   const path = secret(positionals[0]!);
@@ -405,13 +332,6 @@ export async function referencesBreak(connect: () => CoffreClient, args: string[
   io.out.write(`broke ${reference.holder}: it no longer reads ${reference.source}\n`);
 }
 
-// --- missing keys ------------------------------------------------------------
-
-/**
- * `coffre missing market/dev`: the keys its sibling environments have and it
- * lacks, by name, whether you read them or not. With --check, a gate for CI:
- * it fails when one is missing, and a dismissed key never fails it.
- */
 export async function missing(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { ...json, dismissed: { type: 'boolean', default: false }, check: { type: 'boolean', default: false } }, ['<project>/<environment>']);
   if (values.check && values.dismissed) throw new UsageError('--check fails on the missing keys, --dismissed lists the others: one or the other');
@@ -420,7 +340,6 @@ export async function missing(connect: () => CoffreClient, args: string[], io: I
   const api = connect();
   const result = await api.environments.missing(path);
   const hint = `\`coffre set ${path}/<KEY>\` adds one; \`coffre missing dismiss ${path}/<KEY>\`, or --all, says it is not needed`;
-  // What the gate says once the list is out: on stderr, with exit 1, so a CI step stops on it.
   const incomplete = () => {
     const count = result.missing.length;
     return new CheckFailed(`${path} lacks ${count === 1 ? 'a key' : `${count} keys`} its sibling environments have: ${hint}`);
@@ -446,7 +365,6 @@ export async function missing(connect: () => CoffreClient, args: string[], io: I
   io.out.write(`\n${hint}\n`);
 }
 
-/** `coffre missing dismiss market/dev/KEY` (or `market/dev --all`), and `restore`: for the whole team, logged. */
 export async function missingDismiss(connect: () => CoffreClient, args: string[], dismiss: boolean, io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, dismiss ? { all: { type: 'boolean', default: false } } : {}, ['<project>/<environment>[/<KEY>]']);
   const parts = positionals[0]!.split('/');
@@ -465,11 +383,6 @@ export async function missingDismiss(connect: () => CoffreClient, args: string[]
   }
 }
 
-/**
- * `coffre version market/prod`: a version of what reading it would open,
- * which changes whenever a read would. No value is read and nothing is
- * logged, so a script may poll it, and read only once it changed.
- */
 export async function version(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, json, ['<project>/<environment>']);
   const { project, environment } = place(positionals[0]!, true);
@@ -478,9 +391,6 @@ export async function version(connect: () => CoffreClient, args: string[], io: I
   io.out.write(`${result.version}\n`);
 }
 
-// --- folders -----------------------------------------------------------------
-
-/** `coffre move acme Clients`, `coffre move market/prod/STRIPE_KEY stripe`, or `--none` for out of its folder. */
 export async function move(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { none: { type: 'boolean', default: false } }, ['<project> | <project>/<environment>/<KEY>', '<folder>'], 1);
   const [target, given] = positionals as [string, string | undefined];
@@ -498,13 +408,6 @@ export async function move(connect: () => CoffreClient, args: string[], io: Io =
   io.out.write(folder === null ? `${project} is in no folder now\n` : `${project} is in ${folder}/ now\n`);
 }
 
-// --- folders -----------------------------------------------------------------
-
-/**
- * What a folder command is about: the projects' folders, or, when its first
- * argument is a `<project>/<environment>`, that environment's key folders.
- * A folder's name has no `/`, so the two cannot be mistaken.
- */
 function folderScope(positionals: string[], folders: number): { environment: string | null; names: string[] } {
   const environment = positionals.length > folders ? positionals[0]! : null;
   if (environment !== null) place(environment, true);
@@ -517,7 +420,6 @@ function folderScope(positionals: string[], folders: number): { environment: str
   return { environment, names };
 }
 
-/** Each folder and what is filed in it, by name: the projects', or an environment's keys. */
 async function foldersIn(api: CoffreClient, environment: string | null): Promise<{ folder: string; items: string[] }[]> {
   const filed = environment === null
     ? (await api.projects.list()).projects.map((project) => ({ name: project.slug, folder: project.folder }))
@@ -527,7 +429,6 @@ async function foldersIn(api: CoffreClient, environment: string | null): Promise
   return [...folders].sort(([a], [b]) => a.localeCompare(b)).map(([folder, items]) => ({ folder, items }));
 }
 
-/** `coffre folders [<project>/<environment>]`: each folder, and what is in it. */
 export async function folders(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, json, ['<project>/<environment>'], 1);
   const { environment } = folderScope(positionals, 0);
@@ -543,7 +444,6 @@ export async function folders(connect: () => CoffreClient, args: string[], io: I
   for (const { folder, items } of listed) io.out.write(`${`${folder}/`.padEnd(width)}  ${items.join(', ')}\n`);
 }
 
-/** `coffre folders rename [<project>/<environment>] <folder> <new-folder>`: everything in it, re-filed. */
 export async function foldersRename(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { positionals } = parse(args, {}, ['<project>/<environment>', '<folder>', '<new-folder>'], 1);
   const { environment, names } = folderScope(positionals, 2);
@@ -553,11 +453,6 @@ export async function foldersRename(connect: () => CoffreClient, args: string[],
   io.out.write(`${folder}/ is ${name}/ now${environment === null ? '' : ` in ${environment}`}: ${moved.join(', ')}\n`);
 }
 
-/**
- * `coffre folders remove [<project>/<environment>] <folder> [--apply]`:
- * everything out of it, each staying where it is, in no folder. More than
- * one item is shown first; --apply does it.
- */
 export async function foldersRemove(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<project>/<environment>', '<folder>'], 1);
   const { environment, names } = folderScope(positionals, 1);
@@ -573,22 +468,14 @@ export async function foldersRemove(connect: () => CoffreClient, args: string[],
   io.out.write(`${moved.join(', ')} ${moved.length === 1 ? 'is' : 'are'} in no folder now; ${folder}/ is gone\n`);
 }
 
-// --- members -----------------------------------------------------------------
-
-/** A name that says it is a service account's: `service:deploy`, or `token:deploy` as before. */
 const SERVICE = /^(?:service|token):/;
 
-/**
- * A member as the API names it, `user:ada@acme.example` or `token:deploy`,
- * from what was typed: a `service:` name, or --service, is a service account.
- */
 export function memberOf(name: string, service: boolean): string {
   if (SERVICE.test(name)) return apiMember(name);
   return service ? serviceMember(name) : name.startsWith('user:') ? name : `user:${name}`;
 }
 
-/** A filter from its two flags, `--projects a,b` or `--except-projects a,b`; neither leaves it out. */
-function filterOf(values: Record<string, unknown>, what: 'projects' | 'environments'): Filter | undefined {
+function filterOf(values: JsonObject, what: 'projects' | 'environments'): Filter | undefined {
   const [only, except] = [values[what], values[`except-${what}`]] as (string | undefined)[];
   if (only !== undefined && except !== undefined) throw new UsageError(`--${what} or --except-${what}, not both`);
   const list = (text: string) => text.split(',').map((name) => name.trim()).filter((name) => name !== '');
@@ -604,13 +491,6 @@ const SCOPE_FLAGS = {
   'except-environments': { type: 'string' },
 } as const;
 
-/**
- * `coffre admit ada@acme.example --role developer --environments dev`: a
- * member, and for a person, their instance role and where it applies,
- * every project and environment unless the scope flags narrow it. A
- * service account takes its first grants with it, `--grant market/dev=developer`,
- * in one call: refused, it is not admitted either.
- */
 export async function admit(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(
     args,
@@ -633,7 +513,6 @@ export async function admit(connect: () => CoffreClient, args: string[], io: Io 
   if (scoped && role === undefined) throw new UsageError('a scope goes with a role: add --role');
   if (scoped && service) throw new UsageError('a service account holds project grants only: drop the scope flags, then coffre grant');
   if (service && role !== undefined && role !== 'member') throw new UsageError('a service account holds project grants only: drop --role, then coffre grant');
-  // A service account's one role, `member`, is sent as none: whoever sets one up and does not run the instance names no role.
   const asked = service ? undefined : role;
   const who = memberOf(name, service);
   const api = connect();
@@ -655,12 +534,6 @@ export async function admit(connect: () => CoffreClient, args: string[], io: Io 
   }
 }
 
-/**
- * `coffre settings`: the instance's settings. With `service-accounts` and
- * the scope flags, where people set up service accounts themselves, which
- * those who run the instance set: `--except-environments prod` keeps prod's
- * to an Admin whose scope takes prod in. No flag is everywhere again.
- */
 export async function settings(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { ...json, ...SCOPE_FLAGS }, ['service-accounts'], 1);
   const api = connect();
@@ -687,27 +560,17 @@ export async function revoke(connect: () => CoffreClient, args: string[], io: Io
   io.out.write(changes[scope] === 'revoked' ? `revoked ${shownMember(who)}'s grant on ${scope}\n` : `${shownMember(who)} held no grant on ${scope}: nothing changed\n`);
 }
 
-// --- roles and protected environments ----------------------------------------
-
 type RoleShown = RoleView;
 
-/** What sets a role apart in a list: one an Owner made, or edited, or nobody edits. */
 function marks(role: RoleShown): string {
   const said = [role.fixed ? 'fixed' : role.builtin ? (role.edited ? 'edited' : '') : 'custom'].filter((mark) => mark !== '');
   return said.length === 0 ? '' : `  [${said.join(', ')}]`;
 }
 
-/** A column of permissions, `read, use`: a secret's without its prefix, the rest whole. */
 function column(permissions: readonly string[]): string {
   return permissions.length === 0 ? 'nothing' : permissions.map((permission) => permission.replace(/^secret\./, '')).join(', ');
 }
 
-/**
- * `coffre roles`: every role, as the instance defines it, in its two
- * columns: what it holds where nothing is protected, and in a protected
- * environment, where a person holds the second.
- * `coffre roles developer` says one, permission by permission.
- */
 export async function roles(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { ...json, instance: { type: 'boolean', default: false } }, ['<role>'], 1);
   const listed = await connect().roles.list();
@@ -723,7 +586,6 @@ export async function roles(connect: () => CoffreClient, args: string[], io: Io 
     if (role.permissions.length === 0) io.out.write('  nothing\n');
     return;
   }
-  // As wide as the widest first column, so that every "protected:" lines up.
   const width = Math.max(...[...listed.instanceRoles, ...listed.roles].map((role) => column(role.permissions).length));
   const line = (role: RoleShown, project: boolean) => {
     const where = project ? (role.assignableToEnvironment ? 'project or env' : 'project only') : '';
@@ -743,7 +605,6 @@ function roleNamed(listed: { roles: RoleShown[]; instanceRoles: RoleShown[] }, i
   return found;
 }
 
-/** `read,use`, or `none`: permissions as a flag takes them, a secret's by its short name too. */
 function permissionsFrom(text: string, flag: string): string[] {
   if (text.trim() === '' || text.trim() === 'none') return [];
   return [...new Set(text.split(',').map((word) => word.trim()).filter((word) => word !== '').map((word) => (word.includes('.') ? word : `secret.${word}`)))].map((permission) => {
@@ -761,13 +622,6 @@ const roleFlags = {
   apply: { type: 'boolean', default: false },
 } as const;
 
-/**
- * `coffre roles set developer --protected use,write,read`: a role defined,
- * a built-in one edited or one an Owner makes, by an Owner of the whole
- * instance. What the flags leave out stays as it is; a new role holds
- * nothing it is not given. Says what it would do to everyone it reaches
- * first, and with --apply does it.
- */
 export async function rolesSet(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, roleFlags, ['<role>']);
   const id = positionals[0]!;
@@ -783,7 +637,6 @@ export async function rolesSet(connect: () => CoffreClient, args: string[], io: 
     name: values.name ?? current?.name ?? id,
     description: values.description ?? current?.description ?? '',
     permissions,
-    // Kept, the protected column holds no more than the other: `--permissions use` narrows both.
     protected: (values.protected === undefined ? (current?.protected ?? []).filter((permission) => permissions.includes(permission)) : permissionsFrom(values.protected, '--protected')) as Permissions,
   };
   const which = { instance: values.instance };
@@ -793,18 +646,12 @@ export async function rolesSet(connect: () => CoffreClient, args: string[], io: 
     io.out.write(`${what}\n  ${sentence}\nNothing changed. Re-run with --apply to save it.\n`);
     return;
   }
-  // Saved as previewed: the policy changed since, it is refused, and run again, previewed as it is now.
   await api.roles.set(id, definition, { ...which, revision });
   io.out.write(`saved ${what}\n  ${sentence}\n`);
 }
 
 type Permissions = RouteInput<'PUT /roles/:role'>['permissions'];
 
-/**
- * `coffre roles reset developer`: a built-in role back as it ships, what
- * that does shown first, and with --apply done. `coffre roles remove`
- * deletes one an Owner made.
- */
 export async function rolesReset(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { instance: roleFlags.instance, apply: roleFlags.apply }, ['<role>']);
   const id = positionals[0]!;
@@ -823,7 +670,6 @@ export async function rolesReset(connect: () => CoffreClient, args: string[], io
   io.out.write(`reset ${id}, as it ships\n  ${sentence}\n`);
 }
 
-/** `coffre roles remove release-manager`: a role an Owner made, deleted, once no grant names it. */
 export async function rolesRemove(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { positionals } = parse(args, {}, ['<role>']);
   const id = positionals[0]!;
@@ -834,12 +680,6 @@ export async function rolesRemove(connect: () => CoffreClient, args: string[], i
   io.out.write(`removed ${id}\n`);
 }
 
-/**
- * `coffre environments protect market/prod`: a person holds their role's
- * protected column there; whoever manages the
- * project's environments protects one, and only an Owner of the project,
- * or of the whole instance, unprotects it.
- */
 export async function environmentsProtect(connect: () => CoffreClient, args: string[], on: boolean, io: Io = STDIO): Promise<void> {
   const { positionals } = parse(args, {}, ['<project>/<environment>']);
   const { project, environment } = place(positionals[0]!, true);
@@ -850,12 +690,6 @@ export async function environmentsProtect(connect: () => CoffreClient, args: str
     : `${path} is not protected: each role holds there what it holds anywhere\n`);
 }
 
-// --- bearer tokens and personal tokens ---------------------------------------
-
-/**
- * Whose tokens a command is about: a service account's, named, or, with no
- * name, the person's own personal tokens, which act as them.
- */
 async function tokenHolder(api: CoffreClient, named: string | undefined): Promise<{ member: string; personal: boolean }> {
   if (named !== undefined) return { member: serviceMember(named), personal: false };
   const { principal } = await api.me();
@@ -863,7 +697,6 @@ async function tokenHolder(api: CoffreClient, named: string | undefined): Promis
   return { member: `user:${principal.id}`, personal: true };
 }
 
-/** When a token ends: its day for a service's, which last days; to the minute, in UTC, for a personal one, which lasts hours. */
 function ends(iso: string, personal: boolean): string {
   return personal ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : day(iso);
 }
@@ -886,15 +719,8 @@ export async function tokens(connect: () => CoffreClient, args: string[], io: Io
   }
 }
 
-/** A personal token's lifetime when `--expires-in` is left out: an hour. */
 const PERSONAL_MINUTES = 60;
 
-/**
- * What `--expires-in` takes: `30m`, `4h`, `2d`, or a number alone, which
- * is days, as a service token's always was. A service token lasts whole
- * days, 1 to 366, 90 unless told; a personal token a minute to a week, an
- * hour unless told. In days for a service token, in minutes for a personal one.
- */
 export function lifetime(text: string | undefined, personal: boolean): number {
   if (text === undefined) return personal ? PERSONAL_MINUTES : 90;
   const match = /^(\d+)([mhd]?)$/.exec(text.trim());
@@ -911,13 +737,6 @@ export function lifetime(text: string | undefined, personal: boolean): number {
   return minutes;
 }
 
-/**
- * A new token, once: on stdout, or written to a file made for it, 0600, and
- * never one already there. The file is made before the token is, so a path
- * that cannot be written costs no token. With no service named, a personal
- * token, acting as you within `--scope`, which it must say, as `--label`
- * must: every entry it makes names it.
- */
 export async function tokensIssue(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(
     args,
@@ -951,7 +770,6 @@ export async function tokensIssue(connect: () => CoffreClient, args: string[], i
       throw new Error(code === 'EEXIST' ? `${path} exists already: the token goes only into a new file` : `cannot make ${path}: ${code ?? String(error)}`);
     }
   }
-  // A file made for a token that never came goes: whether the request throws, or the CLI exits on its refusal.
   const unmake = () => {
     if (fd === null) return;
     closeSync(fd);
@@ -988,7 +806,6 @@ export async function tokensIssue(connect: () => CoffreClient, args: string[], i
 
 export async function tokensRevoke(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<service>', '<id>'], 1);
-  // One argument is the id of a personal token of yours; two, a service and one of its tokens.
   const [named, id] = positionals.length === 1 ? [undefined, positionals[0]!] : [positionals[0]!, positionals[1]!];
   const api = connect();
   const { member, personal } = await tokenHolder(api, named);
@@ -1008,10 +825,6 @@ export async function tokensRevoke(connect: () => CoffreClient, args: string[], 
   io.out.write(`revoked ${what}\n`);
 }
 
-/**
- * A trust binding removed: first shown, with the CI runs it would cut off,
- * then, with --apply, removed. The credentials it issued end with it.
- */
 export async function untrust(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<service>', '<binding-id>']);
   const service = serviceMember(positionals[0]!);
@@ -1026,8 +839,6 @@ export async function untrust(connect: () => CoffreClient, args: string[], io: I
   await api.bindings.remove(service, id);
   io.out.write(describeRemoval(service, binding, true));
 }
-
-// --- your own sessions and accounts -------------------------------------------
 
 export async function sessions(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values } = parse(args, json, []);
@@ -1058,10 +869,8 @@ export async function sessionsRevoke(connect: () => CoffreClient, args: string[]
   io.out.write(`signed out ${what}${current}\n`);
 }
 
-/** What `apps` says where the deployment serves no MCP, as `GET /me` reports its configuration. */
 const MCP_OFF = "MCP is off on this instance: no app connects here. Its deployment's signin({ mcp }) turns it on (docs/mcp.md)";
 
-/** The MCP clients you connected: Account › Connected apps. */
 export async function apps(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
   const { values } = parse(args, json, []);
   const api = connect();

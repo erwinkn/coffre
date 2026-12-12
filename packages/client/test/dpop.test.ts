@@ -1,11 +1,11 @@
+import { fromBase64 } from '../src/json.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { base64url, fromBase64url } from '../src/dpop.ts';
 
-// Reference check from the original decoder, including the full round trip.
 function canonical(text: string) {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return null;
-  const bytes = Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
+  const bytes = Uint8Array.from(fromBase64(text.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
   return base64url(bytes) === text ? bytes : null;
 }
 

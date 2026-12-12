@@ -10,27 +10,15 @@ import {
   type SigninProvider,
 } from './types.ts';
 
-/** Discovery documents change rarely; an hour keeps one fetch off every sign-in. */
 const DISCOVERY_TTL_MS = 60 * 60 * 1000;
 
 type Discovered = { server: oauth.AuthorizationServer; fetchedAt: number };
 
-/**
- * The authorization code flow with PKCE, against any OpenID Connect issuer.
- *
- * Protocol work is delegated to oauth4webapi: discovery with issuer
- * validation, the RFC 9207 `iss` check on the callback, the token request and
- * ID token claim validation (issuer, audience, expiry, nonce). The ID token is
- * received straight from the token endpoint over TLS with client
- * authentication, which OpenID Connect Core 3.1.3.7 accepts in place of
- * checking its signature.
- */
 export class OidcSigninProvider implements SigninProvider {
   readonly id: string;
   readonly issuer: string;
   readonly label: string;
   readonly brand: SigninBrand;
-  /** What it was made from, as checked. */
   readonly config: OidcProviderConfig;
   readonly #fetch: typeof fetch | undefined;
   readonly #insecure: boolean;
@@ -43,7 +31,6 @@ export class OidcSigninProvider implements SigninProvider {
     this.brand = config.brand;
     this.config = config;
     this.#fetch = options.fetch;
-    // Only ever true for the dev IdP: config rejects plain HTTP off loopback.
     this.#insecure = new URL(config.issuer).protocol === 'http:';
   }
 
@@ -59,7 +46,7 @@ export class OidcSigninProvider implements SigninProvider {
     return options;
   }
 
-  get #client(): oauth.Client {
+  #client(): oauth.Client {
     return { client_id: this.config.clientId };
   }
 
@@ -118,7 +105,7 @@ export class OidcSigninProvider implements SigninProvider {
 
     let params: URLSearchParams;
     try {
-      params = oauth.validateAuthResponse(server, this.#client, callbackUrl, pending.state);
+      params = oauth.validateAuthResponse(server, this.#client(), callbackUrl, pending.state);
     } catch (error) {
       if (error instanceof oauth.AuthorizationResponseError) {
         throw new SigninError('provider_denied', `${label} refused the sign-in: ${error.error}`);
@@ -130,14 +117,14 @@ export class OidcSigninProvider implements SigninProvider {
     try {
       const response = await oauth.authorizationCodeGrantRequest(
         server,
-        this.#client,
+        this.#client(),
         oauth.ClientSecretPost(this.config.clientSecret),
         params,
         redirectUri,
         pending.codeVerifier,
         this.#http<'POST', URLSearchParams>(),
       );
-      const result = await oauth.processAuthorizationCodeResponse(server, this.#client, response, {
+      const result = await oauth.processAuthorizationCodeResponse(server, this.#client(), response, {
         expectedNonce: pending.nonce ?? oauth.expectNoNonce,
         requireIdToken: true,
       });
@@ -165,15 +152,9 @@ export class OidcSigninProvider implements SigninProvider {
     }
 
     const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
-    // Generic OIDC must prove address ownership. Google is authoritative for
-    // Gmail and Workspace, but a third-party address can since have changed hands.
-    // https://developers.google.com/identity/sign-in/web/backend-auth
     const authoritative = this.config.brand !== 'google'
       || email.endsWith('@gmail.com')
       || (typeof claims.hd === 'string' && claims.hd !== '');
-    // Entra says email and preferred_username must not authorize access.
-    // Link its subject while signed in through another provider instead.
-    // https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference
     const emails = email !== '' && claims.email_verified === true
       && authoritative && this.config.brand !== 'microsoft' ? [email] : [];
 

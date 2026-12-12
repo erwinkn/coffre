@@ -1,5 +1,3 @@
-// `coffre grant` against an instance that refuses it: a member never
-// admitted is told how to admit them, by the server's reason, never its words.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -13,7 +11,6 @@ import { signedInWithToken } from './fakes.ts';
 
 const TOKEN = `coffre_cli_${'s'.repeat(43)}`;
 
-/** `coffre grant <args>` against a coffre answering every call with `status` and `body`; the calls it was sent. */
 async function grant(t: test.TestContext, status: number, body: unknown, args: string[]) {
   const home = mkdtempSync(join(tmpdir(), 'coffre-grant-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -52,10 +49,8 @@ test("a grant to someone never admitted, 0.16's 404 `not_a_member`, says to admi
 });
 
 test('any other refusal of a grant says no more than the server did', async (t) => {
-  // Another 404, without the reason: no hint, whatever its words.
   const other = await grant(t, 404, { error: 'not_found', message: 'no such member' }, ['market', 'deploy', '--service', '--role', 'viewer']);
   assert.equal(other.stderr, 'coffre: not found: no such member\n');
-  // 0.14's 409 is no longer 0.16's answer: it is said as any conflict.
   const old = await grant(t, 409, { error: 'conflict', message: 'not registered', reason: 'principal_not_registered' }, ['market', 'deploy', '--service', '--role', 'viewer']);
   assert.equal(old.stderr, 'coffre: request failed with status 409: not registered\n');
 });

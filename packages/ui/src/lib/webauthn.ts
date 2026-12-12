@@ -1,30 +1,21 @@
-// The browser's half of a passkey: WebAuthn's two ceremonies, each the
-// fields the server checks, unpadded base64url. No library: the browser
-// parses the authenticator's answer itself (`getPublicKey()`, the key as
-// SPKI), and the vault verifies the signature over it.
+import { fromBase64 } from '@coffre/client';
 import { isPasskeyAlgorithm, passkeyDefaultName, type NewPasskey, type PasskeyAlgorithm, type Touch } from '@coffre/core/passkey-policy';
 
 import { Refusal } from './coffre.ts';
 
-/** What the server hands a ceremony: its challenge, and the site and origin the passkey is for. */
 export type Ceremony = { challenge: string; rpId: string; origin: string };
 
-/** A ceremony that did not end in a passkey, said for the person: `failureMessage` shows it as it is. */
 export class PasskeyFailure extends Refusal {}
 
-/** Ed25519, then ES256, then RS256: the algorithms the vault verifies, the authenticator's pick in that order. */
 const ALGORITHMS: readonly PasskeyAlgorithm[] = [-8, -7, -257];
 export const ALGORITHM_NAMES: Record<PasskeyAlgorithm, string> = { [-8]: 'Ed25519', [-7]: 'ES256', [-257]: 'RS256' };
 
-/** The challenge's lifetime on the server: the prompt gives up with it. */
 const TIMEOUT_MS = 5 * 60 * 1000;
 
-/** Whether this page can use passkeys at all: a browser with WebAuthn, on HTTPS or localhost. */
 export function isWebAuthnSupported(): boolean {
   return typeof window !== 'undefined' && window.isSecureContext && typeof window.PublicKeyCredential === 'function' && typeof navigator.credentials?.get === 'function';
 }
 
-/** Touch an existing passkey: sign the challenge with whichever of the person's passkeys their device offers. */
 export async function assertPasskey({ challenge, rpId, origin }: Ceremony): Promise<Touch> {
   const credential = await ceremony(() =>
     navigator.credentials.get({
@@ -42,11 +33,6 @@ export async function assertPasskey({ challenge, rpId, origin }: Ceremony): Prom
   };
 }
 
-/**
- * Make a passkey, kept by the authenticator (`residentKey`), unlocked by a
- * fingerprint, face or PIN. Its name, unless given, is the authenticator's
- * (`iCloud Keychain`), from the AAGUID its data carries, or `Passkey <index>`.
- */
 export async function createPasskey({
   challenge,
   rpId,
@@ -60,7 +46,6 @@ export async function createPasskey({
       publicKey: {
         challenge: bytesOf(challenge),
         rp: { id: rpId, name: 'coffre' },
-        // A handle of its own for each passkey: a second one on the same device sits beside the first rather than replace it.
         user: { id: crypto.getRandomValues(new Uint8Array(16)), name: userName, displayName: userName },
         pubKeyCredParams: ALGORITHMS.map((alg) => ({ type: 'public-key' as const, alg })),
         authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
@@ -91,14 +76,12 @@ export async function createPasskey({
   };
 }
 
-/** The authenticator's model, bytes 37 to 53 of a new credential's data, as a UUID; null when there is none. */
 export function aaguidOf(authenticatorData: Uint8Array): string | null {
   if (authenticatorData.length < 53) return null;
   const hex = [...authenticatorData.subarray(37, 53)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** A ceremony's credential, or why there is none, in words. */
 async function ceremony(run: () => Promise<Credential | null>): Promise<PublicKeyCredential> {
   if (!isWebAuthnSupported()) {
     throw new PasskeyFailure('This browser cannot use passkeys here. Passkeys need a current browser, and coffre served over HTTPS.');
@@ -113,7 +96,6 @@ async function ceremony(run: () => Promise<Credential | null>): Promise<PublicKe
   return credential as PublicKeyCredential;
 }
 
-/** What a WebAuthn refusal means for the person. */
 export function passkeyErrorMessage(error: unknown): string {
   const name = error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException) ? (error as Error).name : '';
   switch (name) {
@@ -132,16 +114,14 @@ export function passkeyErrorMessage(error: unknown): string {
   }
 }
 
-/** Bytes as unpadded base64url, as the server reads them. */
 export function base64url(bytes: ArrayBuffer | Uint8Array): string {
   let binary = '';
   for (const byte of new Uint8Array(bytes)) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** Unpadded base64url, the server's challenge, as bytes. */
 export function bytesOf(text: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const binary = fromBase64(text.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;

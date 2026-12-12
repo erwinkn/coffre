@@ -1,11 +1,4 @@
-// `coffre run` end to end on the 0.16 proxy: the CLI's own `placeholders`
-// (packages/cli/src/main.ts), run as a person runs it, against the app
-// behind a listener of this test's. It asks whether the instance has the
-// proxy, makes one handle with the person's token, asks the plan with the
-// handle, runs the command with the plan's variables, and revokes the
-// handle once the command ends. What the plan holds is proxy-plan.test.ts's;
-// here, that the CLI and the server agree on it. The CLI is spawned from its
-// source, as its own tests run it: no package of the server's imports it.
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -50,7 +43,6 @@ test("a person's `coffre run` gets the plan's placeholders and values, and its h
   );
   const served = await listening(app);
   t.after(served.close);
-  // Signed in with the personal token, as `coffre login <url> --token` leaves it.
   const home = mkdtempSync(join(tmpdir(), 'coffre-plan-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, '.coffre'), { recursive: true, mode: 0o700 });
@@ -69,7 +61,7 @@ test("a person's `coffre run` gets the plan's placeholders and values, and its h
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
 
-  const got = JSON.parse(stdout) as Record<string, string | null>;
+  const got = parseJson(stdout) as Record<string, string | null>;
   const handle = got.COFFRE_HANDLE!;
   assert.match(handle, /^coffre_use_[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(got, {
@@ -84,7 +76,6 @@ test("a person's `coffre run` gets the plan's placeholders and values, and its h
   assert.match(stderr, /values as they are, which you may read: TWILIO_SID, WEBHOOK_SECRET$/m);
   assert.match(stderr, /left out, neither proxied nor yours to read: U_PASS/);
   assert.equal(stdout.includes(TOKEN) || stderr.includes(TOKEN), false);
-  // The handle made, the plan's peek and its use, and the handle revoked: nothing else of the vault's.
   assert.deepEqual(app.calls.slice(calls), ['change', 'peek', 'use', 'change']);
   const [made] = await rowsOf<{ revoked: boolean }>(world.owner, sql`SELECT revoked_at IS NOT NULL AS revoked FROM credentials WHERE kind = 'handle'`);
   assert.deepEqual(made, { revoked: true }, 'ended with its command');
@@ -124,18 +115,15 @@ test("`coffre run` in an environment the deployment generates for makes the pers
     child.stderr.setEncoding('utf8').on('data', (data: string) => (stderr += data));
     const [code] = await once(child, 'close');
     assert.equal(code, 0, stderr);
-    return { got: JSON.parse(stdout) as Record<string, string | null>, stderr, calls: app.calls.slice(calls) };
+    return { got: parseJson(stdout) as Record<string, string | null>, stderr, calls: app.calls.slice(calls) };
   };
 
-  // The handle, the plan (a peek: nothing in it is the app's to be handed yet), the one write of the person's own value, the
-  // plan again, which reads it at once, and the handle ended.
   const first = await run();
   assert.match(first.got.SEAL_KEY!, /^[0-9a-f]{64}$/);
   assert.equal(first.got.TYPED, null, 'typed by hand: no recipe to make one by');
   assert.deepEqual(first.calls, ['change', 'peek', 'change', 'peek', 'use', 'change']);
   const configs = await rowsOf<{ owner: string }>(world.owner, sql`SELECT owner FROM environments WHERE owner IS NOT NULL`);
   assert.deepEqual(configs, [{ owner: ADA }]);
-  // Made once: the next run, within the vault's memory too, reads it and writes nothing.
   const second = await run();
   assert.deepEqual([second.got.SEAL_KEY, second.calls], [first.got.SEAL_KEY, ['change', 'peek', 'use', 'change']]);
 });

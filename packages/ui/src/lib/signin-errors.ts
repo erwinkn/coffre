@@ -1,8 +1,4 @@
-/**
- * What went wrong with a sign-in, in words. The callback redirects with a
- * code rather than a sentence so the URL stays short and nothing the provider
- * said is reflected into the page.
- */
+import type { JsonObject } from '@coffre/client';
 const MESSAGES: Record<string, string> = {
   provider_denied: 'The sign-in was cancelled, or the provider refused it.',
   state_mismatch:
@@ -36,13 +32,7 @@ export function signinErrorMessage(code: string | undefined): string | null {
 
 export type LoginSearch = { next?: string; error?: string };
 
-/**
- * `/login`'s search: where to resume after signing in, same-origin paths
- * only, since an absolute URL accepted here would make the sign-in page an
- * open redirect; and the sign-in's `error`, shown once, then taken out of
- * the URL.
- */
-export function loginSearch(search: Record<string, unknown>): LoginSearch {
+export function loginSearch(search: JsonObject): LoginSearch {
   const out: LoginSearch = {};
   const { next, error } = search;
   if (typeof next === 'string' && next.startsWith('/') && !next.startsWith('//')) out.next = next;

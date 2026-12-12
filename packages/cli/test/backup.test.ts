@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
@@ -25,15 +26,11 @@ const port = process.env.COFFRE_POSTGRES_PORT ?? '55432';
 const clone = process.env.COFFRE_TEST_DATABASE ?? 'coffre_test';
 const url = (login: string, database: string) => `postgresql://${login}@127.0.0.1:${port}/${database}`;
 const owner = (database: string) => url('coffre_owner:local-dev-only', database);
-/** This file's own database, which the suite cloned for it, migrated: the instance the cases back up. */
 const source = clone;
 const backupLogin = (database: string) => url('coffre_backup_login:local-backup-only', database);
 
-// PostgreSQL's own tools, which the commands run: of the server's major version, as a deployment's pipeline has them.
 const tools = spawnSync('pg_restore', ['--version'], { encoding: 'utf8' });
 const postgres = { skip: tools.status !== 0 ? 'needs pg_dump and pg_restore on PATH' : false };
-
-// --- without a database --------------------------------------------------------------
 
 test('a dump names its manifest beside it', () => {
   assert.equal(manifestPath('backups/coffre-20261026T0800Z.dump'), 'backups/coffre-20261026T0800Z.manifest.json');
@@ -67,9 +64,6 @@ test('what a restore leaves to do names a signer no deployment has used, two res
   assert.notEqual(one, two);
 });
 
-// --- against Postgres -----------------------------------------------------------------
-
-/** The vault key the instance began under, and the one it moved to. */
 const earlier = randomBytes(32);
 const current = randomBytes(32);
 const work = mkdtempSync(join(tmpdir(), 'coffre-backup-test-'));
@@ -84,7 +78,6 @@ async function asOwner<T>(database: string, run: (client: PostgresClient) => Pro
   }
 }
 
-/** A new, empty database. */
 async function database(): Promise<string> {
   const name = `${clone}_${randomBytes(4).toString('hex')}`;
   await asOwner('postgres', (client) => client.unsafe(`CREATE DATABASE ${name}`));
@@ -92,16 +85,6 @@ async function database(): Promise<string> {
   return name;
 }
 
-/**
- * An instance as a vault writes it, adopted and signed: a project with an
- * environment and a personal config, values plain, secret, sensitive and
- * personal, a member and a grant. It begins under `earlier`, which wraps
- * one value and seals the first rows, then moves to `current`, keeping
- * `earlier` in previousKeks, as a rotation does, with a signer that goes on
- * from the first one's head, which signs 300 uses and 20 more entries,
- * then 91 days on, keeping uses 90, prunes their first block of 256. One version is erased, as a
- * deletion leaves it. What it holds, for the cases to count.
- */
 async function seed(): Promise<{ versions: number; entries: number }> {
   const config = (key: Buffer, id: string, previous: { id: string; key: string }[] = []) =>
     ({ kek: { id, key: key.toString('base64') }, previousKeks: previous, owners: ['admin@acme.example'], workloads: null });
@@ -125,7 +108,6 @@ async function seed(): Promise<{ versions: number; entries: number }> {
   try {
     let later = 0;
     const signer = await signerOf(world, { resume: true, keepUsesDays: 90, now: () => Date.now() + later });
-    // 300 uses, and 20 entries kept for good among them: a tree of more leaves than one digit counts.
     const entries = Array.from({ length: 320 }, (_, i) => waiting(i % 16 === 15));
     await asOwner(source, (client) => client.unsafe(`INSERT INTO log_pending (kept, body, mac) SELECT kept, body, decode(mac, 'hex') FROM jsonb_to_recordset($1::jsonb) AS t(kept boolean, body text, mac text)`, [JSON.stringify(entries)]));
     await signer.sign();
@@ -146,21 +128,18 @@ async function seed(): Promise<{ versions: number; entries: number }> {
     await world.close();
   }
   return asOwner(source, async (client) => {
-    // OLD_TOKEN's first version deleted for good, as a deletion erases one: the row stays, its value gone.
     await client.unsafe("UPDATE secret_versions v SET ciphertext = '', wrapped_dek = '', plaintext = NULL FROM secrets s WHERE s.id = v.secret_id AND s.key = 'OLD_TOKEN' AND v.version = 1");
     const [{ versions, entries }] = await client.unsafe<[{ versions: number; entries: number }]>('SELECT (SELECT count(*)::int FROM secret_versions) AS versions, (SELECT size::int FROM log_head) AS entries');
     return { versions, entries };
   });
 }
 
-/** An entry as the vault writes one to wait, a use's under the aging tree unless `kept`: MACed with the signing key `current` derives, which signs. */
 function waiting(kept: boolean, action = kept ? 'test.write' : 'secret.read'): { kept: boolean; body: string; mac: string } {
   const key = vaultKeys({ keks: [{ id: 'test-vault', key: current.toString('base64') }] }).macs[0]!.key;
   const body = JSON.stringify({ id: randomUUID(), at: Date.now(), action, actor: user('ada'), credential: null, request: null, ip: null, objects: [], rows: [], detail: {} });
   return { kept, body, mac: Buffer.concat([key.id, createHmac('sha256', key.entries).update(`${kept ? 'kept' : 'aging'}\n${body}`).digest()]).toString('hex') };
 }
 
-/** The CLI, with `stdin` piped in: no terminal, as in a pipeline. `started` is given the process once it runs. */
 function coffre(
   args: string[],
   stdin: string,
@@ -179,17 +158,13 @@ function coffre(
   });
 }
 
-/** stdin for --keys: the connection string, then the vault's keys on one line, each as `<ID>=<key>` or `signingKey:<key>`. */
 const withKeys = (database: string, keys: string[]) => `${owner(database)}\n${keys.join(' ')}\n`;
 const as = (name: string, key: Buffer) => `${name}=${key.toString('base64')}`;
-/** The keys as the instance's vault holds them: `current` its kek, `earlier` in previousKeks. */
 const both = () => [as('test-vault', current), as('old-vault', earlier)];
 
-/** The one seeded instance, backed up once, which the cases below restore. */
 let seeded: { versions: number; entries: number };
 const dump = join(work, 'coffre.dump');
 
-/** The backup, restored for a deployment, changed as `edit` says behind the vault, then backed up again: the dump. */
 async function tampered(file: string, edit: string): Promise<string> {
   const name = await database();
   const restored = await coffre(['restore', dump], owner(name));
@@ -217,7 +192,7 @@ after(async () => {
 });
 
 test('backup dumps as the backup login, and its manifest says what the snapshot held, the signed head whole', postgres, async () => {
-  const manifest = JSON.parse(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
+  const manifest = parseJson(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
   assert.equal(manifest.format, 'coffre.backup.v2');
   assert.equal(manifest.login, 'coffre_backup_login');
   assert.equal(manifest.database, `127.0.0.1/${source}`);
@@ -251,7 +226,6 @@ test('restore brings the backup back into an empty database with its grants, and
   assert.match(stderr, /Left to do before traffic/);
   assert.match(stderr, /`signerName: 'signer-\d{8}T\d{4}Z-[0-9a-f]{6}'`/);
   for (const key of [current, earlier]) assert.ok(!stderr.includes(key.toString('base64')));
-  // The grants came back with it: the vault's login writes, as before.
   const [{ granted }] = await asOwner(target, (client) => client.unsafe<[{ granted: boolean }]>("SELECT has_table_privilege('coffre_vault', 'public.secrets', 'INSERT') AS granted"));
   assert.equal(granted, true);
 
@@ -279,18 +253,15 @@ test('with the current vault key alone, what the earlier one sealed and wrapped 
   assert.match(alone.stderr, /✗ sealed rows {9}\d+ of \d+ sealed rows are not the vault's: \["environments",.*; no decision sees such a row: it was written behind the vault, or under a key not given/);
   assert.match(alone.stderr, /✗ values {14}1 version is under vault key old-vault, not given: give each as <ID>=<key>, as the vault's kek or previousKeks names it\n/);
 
-  // Which is current does not change what verifies: both sign, and each opens what its ID wrapped.
   const swapped = await coffre(['verify', 'backup', dump, '--keys'], withKeys(await database(), [as('old-vault', earlier), as('test-vault', current)]));
   assert.equal(swapped.code, 0, swapped.stderr);
   assert.match(swapped.stderr, /✓ head {16}the vault's, under the key derived from vault key test-vault/);
 
-  // Each key under the other's ID, as a deployment that swapped them would hold them: its MACs verify, and no value opens.
   const crossed = await coffre(['verify', 'backup', dump, '--keys'], withKeys(await database(), [as('test-vault', earlier), as('old-vault', current)]));
   assert.equal(crossed.code, 1);
   assert.match(crossed.stderr, /✓ head {16}the vault's, under the key derived from vault key old-vault/);
   assert.match(crossed.stderr, /✗ values {14}5 of 5 versions do not open: the keys given are not the ones their IDs name: /);
 
-  // The vault key given as the signing key, which the vault would take only as one: its head is under the key it derives, not under it.
   const role = await coffre(['verify', 'backup', dump, '--keys'], withKeys(await database(), [`signingKey:${current.toString('base64')}`]));
   assert.equal(role.code, 1);
   assert.match(role.stderr, /✗ head {16}its MAC is not the vault's under any key given/);
@@ -323,7 +294,6 @@ test('a log changed behind the vault does not reach its head, wherever the chang
     ['tiles', "UPDATE log_tiles SET hashes = overlay(hashes PLACING '\\x00'::bytea FROM 1) WHERE kept AND level = 0 AND number = 0", /the kept tree's tile 0\/0 is not what its entries make/],
     ['use', 'DELETE FROM log WHERE NOT kept AND leaf = 260', /the aging tree has no entry at leaf 260: the log is missing one/],
     ['pruned', 'DELETE FROM log_tiles WHERE NOT kept AND level = 1', /the aging tree's tiles above its first use kept, 256, are not there \(1\/0\): its pruned entries cannot be counted/],
-    // A use a pruning did not delete, its body not the one its tile proved: the head has moved past it.
     ['left', "INSERT INTO log (seq, kept, leaf, body) VALUES (1000000, false, 5, '{}')", /1 use is left below the first one kept, 256: pruning deletes each use its tiles hold, so this one is not those/],
   ];
   for (const [name, edit, broken] of cases) {
@@ -351,7 +321,6 @@ test('with the keys, a row or an entry waiting that the vault did not write is n
   assert.equal(waiting.code, 1);
   assert.match(waiting.stderr, /✗ waiting entries {5}1 of 1 are not the vault's: a vault deployed on it refuses them as forged, and alerts/);
 
-  // A head moved on by someone who holds no key: its trees still reach it, its MAC does not.
   const head = await tampered('head.dump', "UPDATE log_head SET signed_at = signed_at + interval '1 day'");
   const unsigned = await coffre(['verify', 'backup', head, '--keys'], withKeys(await database(), both()));
   assert.equal(unsigned.code, 1);
@@ -382,7 +351,7 @@ test('a dump that is not the one described, or a manifest that disagrees or is n
   assert.equal(of014.code, 1);
   assert.match(of014.stderr, /old\.manifest\.json is 0\.14's \(coffre\.backup\.v1\).*@coffre\/cli@0\.14\.7 restores and checks it/);
 
-  const manifest = JSON.parse(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
+  const manifest = parseJson(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
   const newer = join(work, 'newer.dump');
   writeFileSync(newer, readFileSync(dump));
   writeFileSync(manifestPath(newer), JSON.stringify({ ...manifest, coffre: '9.0.0', migrations: { ...manifest.migrations, applied: KNOWN_MIGRATIONS.length + 1 } }));
@@ -432,7 +401,6 @@ test('backup refuses a table under row-level security, as pg_dump does, and leav
 
 test('restore and the checks after it connect to one database, whatever else the URL names', postgres, async () => {
   const [target, other] = [await database(), await database()];
-  // libpq would read `dbname` in the query as the database; coffre's connections read the URL's path.
   const { code, stderr } = await coffre(['restore', dump], `${owner(target)}?dbname=${other}`);
   assert.equal(code, 0, stderr);
   const tables = (name: string) => asOwner(name, (client) => client.unsafe<[{ n: number }]>("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public'"));
@@ -441,15 +409,12 @@ test('restore and the checks after it connect to one database, whatever else the
 });
 
 test('before the vault adopts a database, its values in 0.14\'s envelope open as the adoption opens them, or the keys are not its', postgres, async () => {
-  // A version as 0.14 wrapped it, beside the others, and the log as it is before any adoption: none.
   const [ids] = await asOwner(source, (client) => client.unsafe<[{ secretId: string; projectId: string; environmentId: string }]>(`SELECT id AS "secretId", project_id AS "projectId", environment_id AS "environmentId" FROM secrets WHERE key = 'API_URL'`));
   const dek = randomBytes(32);
   const wrapped = await new LocalKekProvider(current, 'test-vault').wrap(dek, ids);
   const sealed = encrypt(Buffer.from('from 0.14'), ids, dek);
   const hex = (bytes: Buffer) => `\\x${bytes.toString('hex')}`;
   const changes = JSON.stringify({ id: randomUUID(), version: 99, envelope_version: 1, ciphertext: hex(sealed.ciphertext), iv: hex(sealed.iv), auth_tag: hex(sealed.authTag), wrapped_dek: hex(wrapped.bytes), kek_id: 'test-vault', plaintext: null, sensitive: false });
-  // What the adoption writes gone too: its roles, its policy and every row's MAC. And 0.14's policy, which its vault MACed under a
-  // signing key of its own, which the adoption holds it to.
   const signing = randomBytes(32);
   const file = await tampered(
     'unadopted.dump',
@@ -463,7 +428,6 @@ test('before the vault adopts a database, its values in 0.14\'s envelope open as
   assert.match(right.stderr, /✓ values {14}every one of 6 versions opens, under vault keys old-vault and test-vault, 1 of them in 0\.14's envelope, as the vault's adoption opens them/);
   assert.match(right.stderr, /✓ 0\.14's policy {7}0\.14's newest policy\.change carries its vault's MAC under the keys given: the vault adopts them/);
   assert.match(right.stderr, /Under the keys given, values: every one of 6 versions opens, .*\. The vault seals its rows and signs its first head as it adopts the database/);
-  // The values open under the vault keys alone; the policy's MAC is under the signing key, which the adoption needs too.
   const unsigned = await coffre(['verify', 'backup', file, '--keys'], withKeys(await database(), both()));
   assert.equal(unsigned.code, 1);
   assert.match(unsigned.stderr, /✓ values {14}every one of 6 versions opens/);
@@ -473,7 +437,6 @@ test('before the vault adopts a database, its values in 0.14\'s envelope open as
   assert.match(wrong.stderr, /✗ values {14}5 of 6 versions do not open: .*market\/prod\/API_URL v99 \(vault key test-vault\)/);
 });
 
-/** 0.14's newest policy.change, as its vault MACed it under `signing`, its signing key: an INSERT into the archive. */
 function policy014(signing: Buffer): string {
   const key = deriveLogKey('vault', signing);
   const fields: LogFields = {
@@ -488,7 +451,6 @@ function policy014(signing: Buffer): string {
     VALUES (1, 'vault', '${key.keyId}', ${fields.occurredAt}, '${fields.actor}', 'policy.change', 'allow', '${fields.metadata}', ${bytes(prevHash)}, ${bytes(mac)}, ${bytes(hash)})`;
 }
 
-/** A database as the vault finds it before adopting it: no log, and none of what the adoption writes, roles, policy and MACs. */
 const UNADOPTED = [
   'TRUNCATE log, log_pending, log_head, log_tiles, log_index, roles, policy, proxy_routes',
   ...[...SEALED.keys()].map((name) => `UPDATE public."${name}" SET mac = ''`),
@@ -515,12 +477,10 @@ test('a database the vault adopted, its log gone, is not one awaiting adoption; 
   const refused = await coffre(['verify', 'backup', lost], owner(await database()));
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /✗ log {17}no entry signed or waiting, and \d+ roles, its policy and \d+ sealed rows, which the vault writes as it adopts the database: it was adopted, and its log is gone/);
-  // A head of no entry kept begins no log, for the signer and the adoption: the same.
   const empty = await tampered('empty-head.dump', 'TRUNCATE log, log_pending, log_tiles, log_index; UPDATE log_head SET size = 0, kept_size = 0, aging_size = 0, aging_from = 0');
   const alike = await coffre(['verify', 'backup', empty], owner(await database()));
   assert.equal(alike.code, 1);
   assert.match(alike.stderr, /✗ log {17}no entry signed or waiting, and \d+ roles, .*it was adopted, and its log is gone/);
-  // The signer begins its log, and its mirror, from the adoption's entry: another first is no adoption.
   const other = waiting(true);
   const stray = await tampered('stray.dump', `TRUNCATE log, log_pending, log_head, log_tiles, log_index; INSERT INTO log_pending (kept, body, mac) VALUES (true, '${other.body}', decode('${other.mac}', 'hex'))`);
   const notAdopted = await coffre(['verify', 'backup', stray], owner(await database()));
@@ -548,7 +508,6 @@ test('a dump that leaves out a table its migrations make does not restore whole,
   assert.equal(checked.code, 1);
   assert.match(checked.stderr, /✗ migrations {10}\d+ applied, and public\.grants and public\.secrets's folder and check secrets_folder_check are not there, which they make/);
 
-  // A ledger left empty, or not the migrations this CLI ships, says no schema to hold the dump to: refused, not taken as an older one.
   for (const [file, edit, said] of [
     ['no-ledger.dump', 'DROP TABLE grants; DELETE FROM drizzle.__drizzle_migrations', /✗ migrations {10}none applied: the ledger is empty/],
     ['other-ledger.dump', "UPDATE drizzle.__drizzle_migrations SET hash = repeat('0', 64) WHERE id = (SELECT max(id) FROM drizzle.__drizzle_migrations)", new RegExp(`✗ migrations {10}its ledger is not of the migrations this CLI ships: migration history diverged at ${KNOWN_MIGRATIONS.at(-1)}`)],
@@ -584,11 +543,9 @@ test('a dump that holds large objects is refused before anything is restored: pg
   assert.match(stderr, /the dump holds large objects, which no table of coffre's makes, and which pg_restore would commit apart from the rest: nothing was restored/);
 });
 
-/** Tables in `public` and `drizzle`: none in a database a failed restore left as it was. */
 const restoredTables = async (name: string) =>
   (await asOwner(name, (client) => client.unsafe<[{ n: number }]>("SELECT count(*)::int AS n FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname IN ('public', 'drizzle')")))[0].n;
 
-/** PATH with a pg_restore first that writes the start of the dump's SQL, then does `then`: psql is in the restore's transaction by then. */
 function halfway(then: string): NodeJS.ProcessEnv {
   const bin = mkdtempSync(join(work, 'bin-'));
   const real = spawnSync('sh', ['-c', 'command -v pg_restore'], { encoding: 'utf8' }).stdout.trim();
@@ -609,7 +566,6 @@ test('a dump cut short restores nothing: COMMIT follows only a dump pg_restore w
   assert.equal(read.code, 1);
   assert.match(read.stderr, /pg_restore failed: .*\nNothing was restored: it could not read the dump's contents/s);
   assert.equal(await restoredTables(target), 0);
-  // One that pg_restore fails half-way through, the transaction begun: psql's input ends without COMMIT, and the server rolls back.
   const failed = await coffre(['restore', dump], owner(target), { env: halfway('exit 1') });
   assert.equal(failed.code, 1);
   assert.match(failed.stderr, /pg_restore failed: exit 1\nNothing was restored: the restore runs in one transaction/);
@@ -620,7 +576,6 @@ test('a restore stopped half-way, by a signal, leaves the database empty: COMMIT
   const target = await database();
   const writing = async () =>
     (await asOwner(target, (client) => client.unsafe<[{ n: number }]>('SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_xid IS NOT NULL')))[0].n > 0;
-  // Not exec'd: a wrapper's child, in the tool's process group, which goes with it.
   const env = halfway('sleep 30 & echo $! > "$(dirname "$0")/sleeping"; wait');
   let signalled = 0;
   const stopped = await coffre(['restore', dump], owner(target), {
@@ -635,12 +590,10 @@ test('a restore stopped half-way, by a signal, leaves the database empty: COMMIT
   assert.equal(stopped.code, 143, stopped.stderr);
   assert.ok(Date.now() - signalled < 10_000, 'the command waited on a tool it should have stopped');
   assert.ok(await gone(Number(readFileSync(join(env.PATH!.split(':')[0]!, 'sleeping'), 'utf8'))), "pg_restore's wrapper's child outlived the command");
-  // psql went with its connection, and the server rolled the transaction back.
   for (let i = 0; i < 100 && (await writing()); i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(await restoredTables(target), 0);
 });
 
-/** PATH with `tool` first, a script of `body`, in a folder of its own: the folder, and the environment. */
 function stubbed(tool: string, body: (bin: string) => string): { bin: string; env: NodeJS.ProcessEnv } {
   const bin = mkdtempSync(join(work, 'bin-'));
   writeFileSync(join(bin, tool), `#!/bin/sh\n${body(bin)}\n`, { mode: 0o755 });
@@ -648,7 +601,6 @@ function stubbed(tool: string, body: (bin: string) => string): { bin: string; en
 }
 const real = (tool: string) => spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
 
-/** Whether process `pid` is gone, within a few seconds: one whose parent went is reaped a moment after. */
 async function gone(pid: number): Promise<boolean> {
   for (let i = 0; i < 50; i += 1) {
     try {
@@ -710,7 +662,6 @@ test('restore reads the dump once: a file the path names anew half-way is not th
   const moving = join(work, 'latest.dump');
   writeFileSync(moving, readFileSync(dump));
   writeFileSync(manifestPath(moving), readFileSync(manifestPath(dump)));
-  // A nightly job's rotation, as pg_restore lists the dump: what it lists and restores is the copy hashed, not this.
   const { env } = stubbed('pg_restore', () => `case " $* " in *" --list "*) printf 'not a dump' > "${moving}";; esac\nexec "${real('pg_restore')}" "$@"`);
   const restored = await coffre(['verify', 'backup', moving], owner(await database()), { env });
   assert.equal(restored.code, 0, restored.stderr);
@@ -726,13 +677,10 @@ test('a dump without its constraints and indexes, which pg_dump writes after the
   const checked = await coffre(['verify', 'backup', file, '--no-manifest', '--keys'], withKeys(await database(), both()));
   assert.equal(checked.code, 1);
   assert.match(checked.stderr, /✗ migrations {10}\d+ applied, and public\.\w+'s .* \d+ more are not there, which they make: the dump did not bring the schema back/);
-  // One the signer's upsert names, alone: log_head's key, an index of its name in its place, which ON CONFLICT cannot name.
   const keyless = await tampered('keyless.dump', 'DO $$ BEGIN ALTER TABLE log_head DROP CONSTRAINT log_head_pkey; CREATE INDEX log_head_pkey ON log_head (only_row); END $$');
   const verdict = await coffre(['verify', 'backup', keyless], owner(await database()));
   assert.equal(verdict.code, 1);
   assert.match(verdict.stderr, /✗ migrations {10}\d+ applied, and public\.log_head's primary key log_head_pkey is not there, which they make/);
-  // Nor is a unique constraint an index: the one Postgres makes for it, of its name, is the constraint's, which a
-  // migration's DROP INDEX cannot drop.
   const constrained = await tampered('constrained.dump', 'DO $$ BEGIN DROP INDEX identities_active_subject; ALTER TABLE identities ADD CONSTRAINT identities_active_subject UNIQUE (provider, issuer_hash, active_subject); END $$');
   const indexless = await coffre(['verify', 'backup', constrained], owner(await database()));
   assert.equal(indexless.code, 1);

@@ -1,15 +1,9 @@
-// What anyone on the network sees of an instance, checked as no one: that
-// it is up, its headers, every route refusing a caller with no credential
-// and saying nothing more, a change from another site's page refused, and
-// no page showing anything. `coffre verify instance` runs these first.
 import { Unreachable, type AuthInfo } from '@coffre/client';
 import { everyRoute } from '@coffre/client/routes';
 
 import { expect, type Checks } from './checks.ts';
 
-/** The page anyone may open. Every other page sends no one to /login. */
 export const OPEN_PAGES = ['/login'];
-/** The pages behind sign-in, whatever the instance holds. */
 export const CLOSED_PAGES = [
   '/',
   '/account',
@@ -22,17 +16,10 @@ export const CLOSED_PAGES = [
   '/unregistered',
 ];
 
-/** A made-up place and member, which no instance has. */
 export const NOWHERE = { project: 'conformance-nowhere', environment: 'none' };
 export const NOBODY = 'token:conformance-nobody';
 
-/**
- * The checks anyone can run: no sign-in, nothing written. Whether the instance says it is behind Cloudflare Access,
- * which 0.16.0's CLI goes no further behind. `send` is the CLI's own fetch, which ends the run with what 0.16.0 says
- * there wherever Access answers first (`accessAnswered`).
- */
 export async function anonymousChecks(report: Checks, origin: string, send: typeof fetch): Promise<boolean> {
-  // One this machine cannot reach: health says why, and the rest would only say it again.
   let instance: string | undefined = origin;
   await report.check('health', {}, () =>
     reachable(origin, send).catch((error: unknown) => {
@@ -48,9 +35,6 @@ export async function anonymousChecks(report: Checks, origin: string, send: type
   return access === true;
 }
 
-// --- as no one ----------------------------------------------------------------
-
-/** An instance someone else runs: up, and its database migrated. */
 export async function reachable(origin: string, send: typeof fetch): Promise<string> {
   const live = await send(`${origin}/livez`).catch((error: unknown) => {
     throw new Unreachable(origin, error);
@@ -82,7 +66,6 @@ export async function headers(origin: string, send: typeof fetch): Promise<strin
     `${asset} answered ${script.status} ${script.headers.get('content-type')}`,
   );
 
-  // No other site's page may read an answer: no CORS for anyone.
   const foreign = await send(`${origin}/api/me`, { headers: { origin: 'https://attacker.example' } });
   const allowed = foreign.headers.get('access-control-allow-origin');
   expect(allowed === null, `the API allows another origin to read it: ${allowed}`);
@@ -104,7 +87,6 @@ function securityHeaders(response: Response, what: string): string {
   return csp;
 }
 
-/** Every route, whatever its method, turns away a caller with no credential, and says nothing else. */
 async function anonymousApi(origin: string, send: typeof fetch): Promise<string> {
   const routes = everyRoute(origin);
   for (const { key, method, url } of routes) {
@@ -120,12 +102,6 @@ async function anonymousApi(origin: string, send: typeof fetch): Promise<string>
   return `${routes.length} routes, every method: 401, and nothing but the refusal`;
 }
 
-/**
- * A change sent with a session cookie from another site's page is refused
- * before the cookie is even looked at, so a made-up one shows it: a real
- * cookie would get the same answer. Behind Cloudflare Access the same holds
- * for its cookie and assertion.
- */
 async function forgedCrossSite(origin: string, send: typeof fetch): Promise<string> {
   const changes = everyRoute(origin).filter((route) => route.method !== 'GET');
   const forged = {
@@ -143,7 +119,6 @@ async function forgedCrossSite(origin: string, send: typeof fetch): Promise<stri
   return `${changes.length + 1} changes, sign-out included, from another site with a session cookie: 403`;
 }
 
-/** `GET /api/auth` names how to sign in, and nothing more. Its value: whether Access is in front. */
 async function signinInfo(origin: string, send: typeof fetch): Promise<string | { detail: string; value: boolean }> {
   const response = await send(`${origin}/api/auth`, { redirect: 'manual' });
   expect(response.ok, `/api/auth answered ${response.status}`);
@@ -162,16 +137,9 @@ async function signinInfo(origin: string, send: typeof fetch): Promise<string | 
   return `coffre's sign-in through ${signin.providers.map((provider) => provider.id).join(', ')}, and nothing more`;
 }
 
-/**
- * Nothing that could be a stored value in what no one is shown. Without a
- * canary this is a best effort: the API's refusals are checked to be only
- * refusals above, every closed page must send no one to /login with an
- * empty body, and the open pages must carry no credential coffre issues.
- */
 async function anonymousAnswers(origin: string, send: typeof fetch): Promise<string> {
   const pages = [...CLOSED_PAGES, `/projects/${NOWHERE.project}`, `/projects/${NOWHERE.project}/${NOWHERE.environment}`];
   for (const path of pages) {
-    // Followed by hand, on this origin only, each hop without a body.
     let at = path;
     for (let hop = 0; at !== '/login'; hop++) {
       const response = await send(`${origin}${at}`, { redirect: 'manual' });
@@ -196,9 +164,6 @@ async function anonymousAnswers(origin: string, send: typeof fetch): Promise<str
   return `best effort, without a canary: ${pages.length} closed pages send no one to /login with nothing else; /login carries no credential`;
 }
 
-// --- helpers --------------------------------------------------------------------
-
-/** `{ error, message }` and nothing else. */
 function onlyRefusal(text: string): boolean {
   try {
     return sameKeys(JSON.parse(text), ['error', 'message']);

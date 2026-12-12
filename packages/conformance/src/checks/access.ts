@@ -1,5 +1,3 @@
-// Who reaches what: members only, each to the places granted, from coffre's
-// own pages, until they leave, and never too much at once.
 import { bearer } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, refused, until } from '../report.ts';
@@ -10,7 +8,7 @@ import { pollDevice, startDevice } from './signin.ts';
 export async function membersOnly(deployment: Deployment, { stranger }: People): Promise<string> {
   const attempt = await signIn(deployment, stranger.browser, stranger.email);
   expect(!attempt.ok, 'someone never admitted signed in');
-  expect(!stranger.browser.hasCookies, 'the refused sign-in left the browser a cookie');
+  expect(!stranger.browser.hasCookies(), 'the refused sign-in left the browser a cookie');
   expect((await stranger.browser.fetch('/api/me')).status === 401, 'the refused sign-in left a session');
 
   const nobody = bearer(deployment.origin, 'coffre_cli_conformanceforgedtokenconformanceforged');
@@ -39,7 +37,6 @@ export async function grantScoping({ reader, service, bulk }: People, canaries: 
   await refused('a viewer wrote a value', reader.api.secrets.set(DEV, { API_KEY: 'from the reader' }));
   await refused('a viewer granted themselves more', reader.api.access.set(reader.member, { [PROD]: 'owner' }));
   await refused('a viewer added a member', reader.api.members.add('user:friend@conformance.example'));
-  // A service account is set up by whoever holds all it holds: a viewer on bulk, who holds nothing on dev, may not.
   await refused("a viewer on bulk issued a token for a service on dev", bulk.api.tokens.issue(service.member, { expiresInDays: 1 }));
   await refused('a viewer on bulk gave a service dev', bulk.api.access.set(service.member, { [DEV]: 'viewer' }));
   await refused('a viewer on dev gave a service prod', reader.api.access.set(service.member, { [PROD]: 'viewer' }));
@@ -54,10 +51,6 @@ export async function grantScoping({ reader, service, bulk }: People, canaries: 
   return 'a viewer on dev reads dev and nothing else, in a browser or with a token, and changes nothing; nobody gives a service account, or a token for one, beyond what they hold';
 }
 
-/**
- * A change sent with the session cookie from another site's page, or from
- * no page coffre can vouch for, is refused (CSRF), and so is a reveal.
- */
 export async function crossSite({ admin }: People, canaries: Canaries): Promise<string> {
   const foreign: Record<string, string>[] = [
     { origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site' },
@@ -92,12 +85,9 @@ export async function crossSite({ admin }: People, canaries: Canaries): Promise<
 export async function offboarding(deployment: Deployment, { admin, leaver, service }: People, canaries: Canaries) {
   const device = await startDevice(deployment);
   await leaver.api.deviceLogins.decide(device.user_code, true);
-  // What they saw is what to rotate once they are gone.
   await leaver.cli.secrets.reveal(DEV);
-  // An app they connected is listed to an owner, and removal disconnects it.
   const app = await connectedApp(deployment, leaver);
   const before = await admin.api.members.get(leaver.member);
-  // A report that does not list apps (null) has not listed the app either.
   expect(before.live.apps === 1 && before.apps?.length === 1, "the owner's report does not list the app the leaver connected", before.apps);
   const { revoked, report } = await admin.api.members.remove(leaver.member);
   expect(report !== null, "an owner's removal does not answer with the leaver's report");
@@ -107,7 +97,6 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   const expected = Object.keys(valuesIn(canaries, DEV)).map((key) => `${DEV}/${key}`).sort();
   expect(same(exposed, expected), 'the offboarding report does not name what they read', report.exposed);
 
-  // Within the vault's memory of who they are, 2 seconds: no change clears it.
   await until("the refusal of a removed member's browser session", async () => (await leaver.browser.fetch('/api/me')).status === 401, 5);
   await until("the refusal of a removed member's CLI session", () => leaver.cli.secrets.list(DEV).then(() => false, () => true), 5);
   await refused("a removed member's CLI session read secrets", leaver.cli.secrets.list(DEV));
@@ -132,15 +121,7 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   return `the report names ${exposed.length} values and their connected app, which removal disconnects; re-admission revives no old session, token or approval; a fresh provider callback works`;
 }
 
-/**
- * Instance roles: a Developer scoped to dev reads and writes the dev of a
- * project made after it, and no prod; an Admin scoped to one environment
- * grants there and nowhere else, and sets no role, its own or anyone's; an
- * Admin of the whole instance changes no Owner's; and no grant is on every
- * project. The reader is a member again as it
- * ends, its service removed, its project archived.
- */
-export async function instanceRoles(deployment: Deployment, { admin, reader }: People, canaries: Canaries): Promise<string> {
+export async function instanceRoles(_deployment: Deployment, { admin, reader }: People, canaries: Canaries): Promise<string> {
   const scoped = 'token:conformance-scoped';
   await admin.api.members.add(scoped);
   await refused('a grant on every project was given', admin.api.access.set(scoped, { '*': 'viewer' }));
@@ -148,7 +129,6 @@ export async function instanceRoles(deployment: Deployment, { admin, reader }: P
   await refused('a service account was given an instance role', admin.api.members.add(scoped, { role: 'developer' }));
   await refused('a viewer gave themselves an instance role', reader.api.members.add(reader.member, { role: 'owner' }));
 
-  // Made after the role: a project with a dev and a prod.
   await admin.api.members.add(reader.member, { role: 'developer', scope: { environments: { only: ['dev'] } } });
   const later = `${PROJECT}-roles`;
   await admin.api.projects.create(later, { name: 'Made later' });
@@ -164,7 +144,6 @@ export async function instanceRoles(deployment: Deployment, { admin, reader }: P
   await refused('a Developer scoped to dev read a prod made later', reader.api.secrets.reveal(`${later}/prod`));
   await refused('a Developer scoped to dev read prod', reader.api.secrets.reveal(PROD));
 
-  // An admin scoped to one environment manages it alone.
   await admin.api.members.add(reader.member, { role: 'admin', scope: { projects: { only: [PROJECT] }, environments: { only: ['dev'] } } });
   await reader.api.access.set(scoped, { [DEV]: 'viewer' });
   await refused('a scoped admin granted outside its scope', reader.api.access.set(scoped, { [PROD]: 'viewer' }));
@@ -173,19 +152,16 @@ export async function instanceRoles(deployment: Deployment, { admin, reader }: P
   await refused('a scoped admin promoted someone', reader.api.members.add(scoped, { role: 'member' }));
   await refused('a scoped admin made a project', reader.api.projects.create(`${PROJECT}-scoped`, { name: 'Scoped' }));
   await refused('a scoped admin read a value no grant of its gives', reader.api.secrets.reveal(PROD));
-  // Nor does an admin of the whole instance set its own, nor make, change or remove an Owner: only an Owner does.
   await admin.api.members.add(reader.member, { role: 'admin' });
   await refused('an admin made itself an owner', reader.api.members.add(reader.member, { role: 'owner' }));
   for (const [what, call] of [
     ['an admin demoted the Owner', () => reader.api.members.add(admin.member, { role: 'admin' })],
     ['an admin removed the Owner', () => reader.api.members.remove(admin.member)],
   ] as const) {
-    // Not that the Owner is the last, which an Owner hears too: that only an Owner may, `not_allowed`, as in 0.14.7.
     const refusal = await refused(what, call());
     expect(refusal.status === 403 && refusal.reason === 'not_allowed', `${what}, or was refused for another reason`, refusal);
   }
 
-  // As it was: a member, with its viewer on dev; the service and the project gone.
   await admin.api.members.add(reader.member, { role: 'member' });
   await admin.api.members.remove(scoped);
   await admin.api.projects.update(later, { archived: true });
@@ -194,7 +170,6 @@ export async function instanceRoles(deployment: Deployment, { admin, reader }: P
   return 'a Developer scoped to dev reaches a dev made later and no prod; a scoped admin grants only inside its scope and sets no role; an admin demotes and removes no Owner; no grant is on every project';
 }
 
-/** Reading more values at once than the vault allows in its window is refused. */
 export async function bulkLimit({ admin, bulk }: People, limit: number): Promise<string> {
   const values: Record<string, string> = {};
   for (let i = 0; i <= limit; i++) values[`BULK_${i}`] = `bulk-${i}`;
@@ -202,7 +177,6 @@ export async function bulkLimit({ admin, bulk }: People, limit: number): Promise
   const refusal = await refused(`${limit + 1} values were revealed at once`, bulk.api.secrets.reveal(BULK));
   expect(refusal.status === 403 && refusal.code === 'bulk_limit' && refusal.reason === 'bulk_limit',
     'the bulk read was not refused as bulk_limit', refusal);
-  // Refused for how many, not for where: one of them still opens.
   const one = await bulk.api.secrets.reveal(`${BULK}/BULK_0`);
   expect(one.values.BULK_0 === 'bulk-0', 'a viewer on bulk could not read one of its values', one.values);
   return `${limit + 1} values at once: ${refusal.status} ${refusal.reason ?? refusal.code}; one still opens`;
@@ -212,7 +186,7 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 }
 
-function sorted(value: unknown): unknown {
+function sorted<T>(value: T) {
   if (Array.isArray(value) || value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
 }

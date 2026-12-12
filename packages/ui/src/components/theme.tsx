@@ -8,7 +8,6 @@ const OPTIONS: { value: Theme; label: string; Icon: typeof Sun }[] = [
   { value: 'dark', label: 'Dark', Icon: Moon },
 ];
 
-/** The theme as a radio group inside a dropdown menu (the account menu). */
 export function ThemeMenuItems() {
   const { theme, setTheme } = usePreferences();
   return (
@@ -27,10 +26,6 @@ export function ThemeMenuItems() {
   );
 }
 
-/**
- * Three glyphs, one of them pressed, for pages without the account menu.
- * A menu for a three-way choice costs a click to find out the current value.
- */
 export function ThemeToggle() {
   const { theme, setTheme } = usePreferences();
 
@@ -52,7 +47,6 @@ export function ThemeToggle() {
   );
 }
 
-/** The theme as three large choices, for the Settings page. */
 export function ThemeCards() {
   const { theme, setTheme } = usePreferences();
   return (

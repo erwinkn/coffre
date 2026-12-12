@@ -112,7 +112,7 @@ test('the Action refuses an unsupported Node before npx runs, with a clear minim
     const text = readFileSync(join(dir, 'action/action.yml'), 'utf8');
     const block = text.match(/      run: \|\n((?:        [^\n]*\n?)+)/)[1];
     const shell = block.replace(/^        /gm, '');
-    const ran = spawnSync('/bin/bash', ['-e', '-c', shell], { encoding: 'utf8', env: { PATH: bin }, timeout: 10_000 });
+    const ran = spawnSync('/bin/bash', ['--norc', '-e', '-c', shell], { encoding: 'utf8', env: { PATH: bin }, timeout: 10_000 });
     assert.equal(ran.status, 1);
     assert.match(ran.stderr, /requires Node.js 20 or newer/);
     assert.doesNotMatch(ran.stdout, /npx-must-not-run/);
@@ -132,7 +132,7 @@ test('the Action takes one of a token or a service, and a service only with the 
     // As GitHub passes them, a default included.
     const inputs = { INPUT_URL: 'https://coffre.example.com', INPUT_ENVIRONMENT: 'app/ci', INPUT_KEYS: 'DATABASE_URL STRIPE_*', INPUT_REQUIRE_COMPLETE: 'false' };
     const cli = `-y @coffre/cli@${text.match(/@coffre\/cli@(\S+)/)[1]}`;
-    const run = (env) => spawnSync('/bin/bash', ['-e', '-c', shell], { encoding: 'utf8', env: { PATH: path, ...inputs, ...env }, timeout: 10_000 });
+    const run = (env) => spawnSync('/bin/bash', ['--norc', '-e', '-c', shell], { encoding: 'utf8', env: { PATH: path, ...inputs, ...env }, timeout: 10_000 });
     for (const env of [{}, { INPUT_TOKEN: 'coffre_svc_x', INPUT_SERVICE: 'token:api-deploy' }]) {
         const ran = run(env);
         assert.equal(ran.status, 1);
@@ -159,7 +159,7 @@ test('the Action takes one of a token or a service, and a service only with the 
     assert.equal(several.stdout, `npx ran with: ${cli} --url https://coffre.example.com --service token:api-deploy --verbose export --format github --keys=DATABASE_URL STRIPE_* deploy/prod auth/prod www/prod\nstdin: \n`);
     // The keys, by spaces or lines too, go to the CLI as one argument, unexpanded: STRIPE_* is no file glob.
     writeFileSync(join(dir, 'STRIPE_KEY'), '');
-    const lines = spawnSync('/bin/bash', ['-e', '-c', shell], { cwd: dir, encoding: 'utf8', env: { PATH: path, ...inputs, INPUT_SERVICE: 'token:api-deploy', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://runner.example/token', INPUT_KEYS: 'STRIPE_*\n--format\n' }, timeout: 10_000 });
+    const lines = spawnSync('/bin/bash', ['--norc', '-e', '-c', shell], { cwd: dir, encoding: 'utf8', env: { PATH: path, ...inputs, INPUT_SERVICE: 'token:api-deploy', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://runner.example/token', INPUT_KEYS: 'STRIPE_*\n--format\n' }, timeout: 10_000 });
     assert.equal(lines.status, 0, lines.stderr);
     assert.equal(lines.stdout, `npx ran with: ${cli} --url https://coffre.example.com --service token:api-deploy --verbose export --format github --keys=STRIPE_*\n--format\n app/ci\nstdin: \n`);
     // Each step's CLI had a home of its own, not the runner user's, and it went with the step.
@@ -182,7 +182,7 @@ test('the Action needs the workflow to name the keys it exports, and stops befor
     // Left out, GitHub passes it empty; a YAML block of blank lines is as empty.
     for (const keys of [undefined, '', ' \n\n']) {
         const env = { PATH: `${bin}:/usr/bin:/bin`, INPUT_URL: 'https://coffre.example.com', INPUT_TOKEN: 'coffre_svc_x', INPUT_ENVIRONMENT: 'app/ci', INPUT_REQUIRE_COMPLETE: 'true' };
-        const ran = spawnSync('/bin/bash', ['-e', '-c', shell], { encoding: 'utf8', env: keys === undefined ? env : { ...env, INPUT_KEYS: keys }, timeout: 10_000 });
+        const ran = spawnSync('/bin/bash', ['--norc', '-e', '-c', shell], { encoding: 'utf8', env: keys === undefined ? env : { ...env, INPUT_KEYS: keys }, timeout: 10_000 });
         assert.equal(ran.status, 1);
         assert.match(ran.stderr, /^::error::coffre needs `keys:`, the keys to export to the later steps, by name or prefix: `keys: DATABASE_URL STRIPE_\*`\. To hand every key to one process instead, run it with `coffre run <environment> -- <cmd>`\.\n$/);
         assert.doesNotMatch(ran.stdout, /npx-must-not-run/);
@@ -214,7 +214,7 @@ exit 0
     const cli = `-y @coffre/cli@${text.match(/@coffre\/cli@(\S+)/)[1]}`;
     const run = (env) => {
         rmSync(join(dir, 'calls'), { force: true });
-        const ran = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', shell], {
+        const ran = spawnSync('/bin/bash', ['--norc', '-e', '-o', 'pipefail', '-c', shell], {
             encoding: 'utf8',
             env: { PATH: `${bin}:/usr/bin:/bin`, INPUT_URL: 'https://coffre.example.com', INPUT_TOKEN: 'coffre_svc_x', INPUT_KEYS: 'DATABASE_URL', ...env },
             timeout: 10_000,

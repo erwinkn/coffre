@@ -22,7 +22,6 @@ const key = (name: string, updatedAt: string | null): SecretKey => ({
   updatedBy: updatedAt === null ? null : 'ada@acme.example',
 });
 
-// As the list comes: by name.
 const LISTED = [
   key('API_KEY', '2026-03-01T00:00:00.000Z'),
   key('DATABASE_URL', '2024-11-20T00:00:00.000Z'),

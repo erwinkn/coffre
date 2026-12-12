@@ -13,13 +13,6 @@ import type { project } from '../options';
 
 const Route = pageRoute<typeof project>();
 
-/**
- * A project's page: its header, and its tabs, each a page of its own under
- * this one. Each tab is gated on its own permission, not on one blanket
- * "admin": an access manager can administer grants without being able to
- * rename the project, and the other way round. A tab the deployment left
- * out is not offered.
- */
 export function ProjectLayout() {
   const { project: slug } = Route.useParams();
   const mounted = useMounted();

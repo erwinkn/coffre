@@ -21,8 +21,6 @@ export function sendJson(
 export function sendHtml(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8',
-    // Everything is inline; nothing else may load. No form-action: browsers
-    // apply it to the redirect that follows a submission, which is the point.
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'",
     'x-frame-options': 'DENY',
     'cache-control': 'no-store',
@@ -44,10 +42,6 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
-/**
- * Read a form or JSON body as parameters. Returns null for a body that does
- * not parse, so callers can answer with their own protocol's error shape.
- */
 export async function readParams(req: IncomingMessage): Promise<URLSearchParams | null> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -76,7 +70,6 @@ export async function readParams(req: IncomingMessage): Promise<URLSearchParams 
   return null;
 }
 
-/** RFC 6749 §3.1: request parameters must not be included more than once. */
 export function repeatedParam(params: URLSearchParams): string | undefined {
   const seen = new Set<string>();
   for (const key of params.keys()) {
@@ -86,7 +79,6 @@ export function repeatedParam(params: URLSearchParams): string | undefined {
   return undefined;
 }
 
-/** The token from `Authorization: <scheme> <token>`, for any of the given schemes. */
 export function authorizationToken(
   req: IncomingMessage,
   schemes: readonly string[],

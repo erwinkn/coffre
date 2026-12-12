@@ -1,3 +1,4 @@
+import { isJsonObject, type JsonValue } from '@coffre/client';
 import { ApiError, badRequest, toErrorBody, UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 
 export function jsonResponse(
@@ -11,7 +12,6 @@ export function jsonResponse(
   });
 }
 
-/** Anything thrown, as the API's one error shape: `{ error, message }`; a moment's 503 says when to ask again. */
 export function errorResponse(error: unknown, headers: HeadersInit = {}): Response {
   const { status, body } = toErrorBody(error);
   const momentary = status === 503 && ((body.error === 'unavailable' && body.reason === undefined) || body.error === 'adopting') && !new Headers(headers).has('retry-after');
@@ -25,10 +25,6 @@ export function methodNotAllowed(allowed: readonly string[]): Response {
   );
 }
 
-/**
- * A body of at most `max` bytes, as UTF-8, read as it streams: past the
- * limit the rest is never read. For a route anyone may call.
- */
 export async function readLimitedText(request: Request, max: number): Promise<string> {
   const bytes = await readLimitedBytes(request, max);
   try {
@@ -38,7 +34,6 @@ export async function readLimitedText(request: Request, max: number): Promise<st
   }
 }
 
-/** A body's bytes, no more than `max` of them: past it, its stream is cancelled and it is refused. */
 export async function readLimitedBytes(request: Request, max: number): Promise<Uint8Array<ArrayBuffer>> {
   const reader = request.body?.getReader();
   const chunks: Uint8Array[] = [];
@@ -51,7 +46,7 @@ export async function readLimitedBytes(request: Request, max: number): Promise<U
       if (done) break;
       size += value.byteLength;
       if (size > max) {
-        await reader.cancel().catch(() => {});
+        await Promise.allSettled([reader.cancel()]);
         throw new ApiError('bad_request', `the body is larger than ${max} bytes`);
       }
       chunks.push(value);
@@ -60,41 +55,21 @@ export async function readLimitedBytes(request: Request, max: number): Promise<U
   return Buffer.concat(chunks);
 }
 
-/**
- * The most values a request body may hold, counted over the whole tree
- * (every object entry, array element and leaf). Validation builds work, and
- * sometimes an error, per value, so a body is held to this before it is
- * validated: well above the largest real one (a 1000-key bulk write of
- * generated values is about 11k), and far below what a megabyte of tiny
- * entries or array elements would reach, which cost seconds of CPU (R27).
- */
 const MAX_BODY_NODES = 20000;
 
-/**
- * Parse a JSON body, then walk it once under a node cap, refusing a
- * `__proto__` key anywhere. `JSON.parse` makes `__proto__` an own property,
- * not prototype pollution, but validation treats it inconsistently (a secret
- * named that would seem to write and store nothing), so it is refused. The
- * walk counts every value and stops the body — before validation — once it
- * is too large: a plain parse (not a per-node reviver) is bounded by the
- * byte cap, but validating a huge array or record is not, so the count is
- * what keeps a request within R27's CPU budget. The walk pushes a node's
- * children only while under the cap, so a 262k-element array is refused
- * after counting it, never after copying it.
- */
-function parseJsonBody(text: string): unknown {
-  let body: unknown;
+function parseJsonBody(text: string): JsonValue {
+  let body: JsonValue;
   try {
     body = JSON.parse(text);
   } catch {
     throw badRequest('the body is not JSON');
   }
   let nodes = 1;
-  const stack: unknown[] = [body];
+  const stack: (JsonValue | undefined)[] = [body];
   while (stack.length > 0) {
     const value = stack.pop();
     if (value === null || typeof value !== 'object') continue;
-    if (Array.isArray(value)) {
+    if (!isJsonObject(value)) {
       nodes += value.length;
       if (nodes > MAX_BODY_NODES) throw badRequest(`the body holds more than ${MAX_BODY_NODES} values`);
       for (const element of value) stack.push(element);
@@ -103,23 +78,17 @@ function parseJsonBody(text: string): unknown {
       const keys = Object.keys(value);
       nodes += keys.length;
       if (nodes > MAX_BODY_NODES) throw badRequest(`the body holds more than ${MAX_BODY_NODES} values`);
-      for (const key of keys) stack.push((value as Record<string, unknown>)[key]);
+      for (const key of keys) stack.push(value[key]);
     }
   }
   return body;
 }
 
-/** A JSON body of at most `max` bytes, as `readLimitedText` reads it. */
-export async function readLimitedJson(request: Request, max: number): Promise<unknown> {
+export async function readLimitedJson(request: Request, max: number): Promise<JsonValue> {
   return parseJsonBody(await readLimitedText(request, max));
 }
 
-/**
- * A JSON body of at most `max` bytes, or `fallback` when the body is empty.
- * Every body is bounded: the stream is abandoned past the limit, so an
- * oversize or endless body never buffers (the heart of R27's CPU budget).
- */
-export async function readJson(request: Request, max: number, fallback?: unknown): Promise<unknown> {
+export async function readJson<F = never>(request: Request, max: number, fallback?: F): Promise<JsonValue | F> {
   const text = await readLimitedText(request, max);
   if (text.length === 0 && fallback !== undefined) return fallback;
   return parseJsonBody(text);

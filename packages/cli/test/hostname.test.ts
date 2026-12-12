@@ -1,6 +1,4 @@
-// An address whose DNS is elsewhere, served through one of the account's
-// zones with Cloudflare for SaaS: against a stand-in for Cloudflare's API,
-// whose custom hostnames go active as the records they ask for appear.
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -68,8 +66,7 @@ test("one domain on the account: its fallback origin made, the custom hostname m
     ]);
     assert.deepEqual(fake.state.fallback.get('zone-1'), { origin: 'coffre-fallback.acme.test', status: 'pending_deployment' });
     const posted = fake.state.requests.find(({ method, path }) => method === 'POST' && path === '/client/v4/zones/zone-1/custom_hostnames')!;
-    assert.deepEqual(JSON.parse(posted.body), { hostname: ADDRESS, ssl: { method: 'txt', type: 'dv' } });
-    // Read again after its creation: the certificate's records, which the POST's answer lacks, are in.
+    assert.deepEqual(parseJson(posted.body), { hostname: ADDRESS, ssl: { method: 'txt', type: 'dv' } });
     assert.deepEqual(recordsToAdd(served.hostname, served.target).map(({ name }) => name), [ADDRESS, `_cf-custom-hostname.${ADDRESS}`, `_acme-challenge.${ADDRESS}`, `_acme-challenge.${ADDRESS}`]);
 
     fake.state.requests.length = 0;
@@ -127,12 +124,10 @@ test("a login that may not manage custom hostnames, as wrangler's may not: refus
     assert.match(why, /Cloudflare refused this login the custom hostnames of acme\.test: wrangler's login may not manage them, and has no scope for DNS records/);
     assert.match(why, /and Zone, for acme\.test: Zone Read, Workers Routes Edit, SSL and Certificates Edit and DNS Edit\. Setup goes on under it, and so does each wrangler it runs\./);
     assert.match(tokenNeeded(['acme.test', 'acme.dev']), /of acme\.test and acme\.dev: [\s\S]*and Zone, for the domain coffre goes through:/);
-    // DNS refused, custom hostnames not: refused at the fallback origin's record, before the custom hostname.
     fake.state.denied.clear();
     fake.state.denied.add('dns');
     await assert.rejects(serveThrough(api, fake.state.zones['acc-acme']![0]!, ADDRESS, 0), Refused);
     assert.deepEqual(changes(fake.state.requests), []);
-    // Under a token that may, the same goes through.
     fake.state.apiTokens.add('cf-dashboard-token-with-all-of-it');
     api.use('cf-dashboard-token-with-all-of-it');
     assert.equal((await serveThrough(api, fake.state.zones['acc-acme']![0]!, ADDRESS, 0)).target, 'coffre-fallback.acme.test');
@@ -194,7 +189,6 @@ test("the wait: the records shown, and shown again when Cloudflare's change; don
       {
         records: (lines) => {
           shown.push(lines);
-          // A certificate record Cloudflare issues anew; then all of them added, as their user would.
           if (shown.length === 1) stored().ssl.validation_records![1]!.txt_value = 'reissued';
           else for (const line of lines) fake.state.published.add(line.split(/\s+/)[1]!);
         },

@@ -5,7 +5,6 @@ import { writesAgree } from '../src/checks/audit.ts';
 import type { Deployment } from '../src/harness.ts';
 import { scratch } from './scratch.ts';
 
-/** A write entry's attribution, as the vault writes it: who, and through which request. */
 const BY = '"actor":"user:writer@acme.example","request":"request-1"';
 
 async function versions(t: test.TestContext, written: number[], by = BY): Promise<Deployment> {

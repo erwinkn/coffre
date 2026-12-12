@@ -1,7 +1,3 @@
-// A value leaves coffre through a reveal and nowhere else: not in any
-// answer to a GET, whoever asks, not in a page, and not in what it stores or
-// prints. Every value set is a random canary, so finding one is a leak.
-
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect } from '../report.ts';
@@ -67,8 +63,6 @@ export async function canaryScan(deployment: Deployment, people: People, canarie
     ['the service, removed', token(people.service.token)],
   ];
 
-  // These GETs are independent. Keep every route/caller pair, with a small
-  // number in flight so latency does not add up across all answers.
   const reads: { where: string; url: string; fetchAs: (url: string) => Promise<Response> }[] = [];
   const routes = calls(people);
   for (const { key, url } of getUrls(deployment.origin, routes)) {
@@ -87,14 +81,12 @@ export async function canaryScan(deployment: Deployment, people: People, canarie
       look(where, await (await fetchAs(url)).text());
     }
   }));
-  // Drain in-flight reads even on an error: none may overlap the next check.
   for (const worker of workers) if (worker.status === 'rejected') throw worker.reason;
   const answers = reads.length;
 
   const stored: string[] = [];
   await using(deployment.database(), async (sql) => {
     const names = await tables(sql);
-    // Prove the reader sees bytes before trusting an absence of plaintext.
     const control = canary();
     await sql.exec('CREATE TABLE conformance_canary_probe (value bytea)');
     try {

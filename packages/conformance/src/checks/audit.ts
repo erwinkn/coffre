@@ -1,10 +1,4 @@
-// What is written down: every value opened, by the vault that opened it;
-// every version stored, naming the vault's wrap of its key; and no value
-// without its entry; and each entry the audit page lists proven against the
-// head the vault signed. 0.14's checks that a log changed behind coffre's
-// back is caught asked `GET /audit/verification`, which 0.16 drops: the
-// page's proofs and `coffre verify --full` read the log now.
-import { judgeProofs, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
+import { judgeProofs, parseJson, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
 
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
@@ -12,14 +6,8 @@ import { expect, until, PUBLISHED_SECONDS } from '../report.ts';
 import { LOG_REFUSAL, logBodies, logRefuses, query, type Body } from './storage.ts';
 import { canary, DEV, PROJECT, replaced, valuesIn, type Canaries, type People } from './people.ts';
 
-/**
- * Every returned value read, committed by the vault under the response's
- * operation: one entry for the place, which lists each secret of a read of
- * several, and which a look for any one of them finds.
- */
 export async function revealAudited(deployment: Deployment, { admin, reader }: People, canaries: Canaries, purpose: 'reveal' | 'run'): Promise<string> {
   const path = purpose === 'reveal' ? `${DEV}/API_KEY` : DEV;
-  // 0.16 logs the first use of a version in a minute, by credential and purpose: a version the reader read a moment ago gets no new entry. Each value read is written afresh first.
   const fresh = Object.fromEntries(Object.keys(purpose === 'reveal' ? { API_KEY: '' } : valuesIn(canaries, DEV)).map((key) => [key, canary()]));
   await admin.api.secrets.set(DEV, fresh);
   for (const [key, value] of Object.entries(fresh)) replaced(canaries, `${DEV}/${key}`, value);
@@ -27,8 +15,6 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   expect(typeof operationId === 'string' && operationId.length > 0, 'the read returned no operation id');
   const expected = purpose === 'reveal' ? { API_KEY: canaries[`${DEV}/API_KEY`] } : valuesIn(canaries, DEV);
   expect(JSON.stringify(Object.entries(values).sort()) === JSON.stringify(Object.entries(expected).sort()), 'the read returned different values', values);
-  // 0.16 answers a change or a read with its request's id as its operation, and its entry names that request. The page
-  // lists what the signer has published, within its minute.
   let bundle: AuditEntryView[] = [];
   await until('the read on the audit page', async () => {
     bundle = (await everyAuditEntry(admin.api)).filter((entry) => entry.requestId === operationId);
@@ -43,7 +29,6 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   const { keys: listed } = await admin.api.secrets.list(DEV);
   for (const secret of read) {
     expect(secret.version === listed.find((key) => key.key === secret.key)?.version, `the entry for ${String(secret.key)} names another version`, entry);
-    // Who read this key: the entry of the place's read is among the key's own.
     const own = await admin.api.audit.list({ path: `${DEV}/${String(secret.key)}`, limit: 200 });
     expect(own.entries.some((found) => found.seq === entry.seq), `the read is not in ${String(secret.key)}'s log`, own.entries.slice(0, 5));
   }
@@ -62,20 +47,8 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   return `${read.length} values read by the vault for ${purpose}, in one entry under ${operationId}`;
 }
 
-/**
- * Each entry the audit page lists is held to the head the vault vouched for
- * in the page's own call: every entry the head numbers proves against it, only those
- * past it are not proven, and the page's stretch lacks none of either tree.
- * What 0.14 asked of `GET /audit/verification`, which 0.16 drops; judged as
- * `coffre verify instance` judges it (`judgeProofs`). The signer signs on
- * its own, so a head stands within its minute.
- */
 export async function auditProven({ admin }: People): Promise<string> {
   let judged: ProofJudgment | undefined;
-  // A batch the signer publishes, or a pruning committed, between the vault
-  // reading its head and the app reading the log can leave a page honestly
-  // racing (`judgeProofs`): asked again until it is not, and judged as it
-  // last read if it still is.
   await until('a page past the race between its head and its log', async () => {
     judged = judgeProofs(await admin.api.audit.list({ detail: '1', limit: 200 }));
     return !judged.racing;
@@ -91,21 +64,10 @@ export async function auditProven({ admin }: People): Promise<string> {
   return `${proven} entries proven against the head of ${head.size}, signed at ${head.signedAt}, and none missing`;
 }
 
-/**
- * The audit page is sent with what its proofs found, rendered by the
- * server, never a verdict to come: each entry's row says its proof in
- * `data-proof` (`proven`, `unproven` or `failed`), which the page's port
- * writes; at least one row proves, none fails, and a log that proves is
- * not shown as one coffre could not check.
- */
 export async function auditPageProofs({ admin }: People): Promise<string> {
   let status = 0;
   let html = '';
   let proofs: string[] = [];
-  // The race `auditProven` waits out, in the page's own call: a batch signed
-  // between its head and its rows can leave every row shown honestly
-  // unproven. So a page of rows none of which proves is asked again; an
-  // empty one, a failed proof or an error is final.
   await until('an audit page with a row its head numbers', async () => {
     const page = await admin.browser.fetch('/audit');
     status = page.status;
@@ -121,30 +83,14 @@ export async function auditPageProofs({ admin }: People): Promise<string> {
   return `the audit page sent with its proofs, rendered by the server: ${proven} of ${proofs.length} rows proven`;
 }
 
-/** A row of `log` as the database holds it: its bigints as text, put back as they were. */
 type LogRow = { seq: string; kept: boolean; leaf: string; body: string };
 
-/**
- * The newest signed entry of a tree cut out of the log, by the database's
- * owner:
- * the deployed signer's next check, within its minute, says `cut` of that
- * tree in its alert, in the processes' output, and the audit page proves
- * the entry nowhere, the gap a hole in its stretch. Put back, the page
- * proves it again. The change cut first, then the use, whose finding says
- * the alarm ran a later check. Each tree is cut once in a run, so no
- * earlier finding can stand for it. That a finding put right is let go and
- * said again is the vault's own tests' (signer-host.test.ts). An entry cut
- * further back, or the newest once another is signed after it, is the
- * re-check's, which reads the log a day after its last walk (D222): not
- * within a run (docs/conformance.md).
- */
 export async function logCut(deployment: Deployment, { admin }: People): Promise<string> {
   const said = (tree: string) => deployment.output().split(`- cut ${tree}:`).length - 1;
   const out: LogRow[] = [];
   const seqs = new Set<number>();
   await using(deployment.database(), async (sql) => {
     const cut = async (kept: boolean): Promise<LogRow> => {
-      // Nothing waits: an entry signed after the cut would end its tree again, and leave the cut to the walk.
       await until('nothing waiting to be signed', async () => (await query(sql, 'SELECT 1 FROM log_pending LIMIT 1')).length === 0, PUBLISHED_SECONDS);
       const tree = kept ? 'kept' : 'aging';
       expect(said(tree) === 0, `the signer named a cut of the ${tree} tree before one was made`);
@@ -152,7 +98,6 @@ export async function logCut(deployment: Deployment, { admin }: People): Promise
       expect(row !== undefined, `the log has no ${tree} entry to cut`);
       out.push(row);
       await until(`the signer's alert naming - cut ${tree}:`, async () => said(tree) > 0, PUBLISHED_SECONDS);
-      // The page's stretch lacks it, by its tree's count, and lists it nowhere as proven.
       const page = await admin.api.audit.list({ detail: '1', limit: 200 });
       const seq = Number(row.seq);
       seqs.add(seq);
@@ -172,7 +117,6 @@ export async function logCut(deployment: Deployment, { admin }: People): Promise
       for (const row of [...out]) await putBack(row);
     }
   });
-  // Every entry back, and proven against the head again.
   let judged: ProofJudgment | undefined;
   let listed: AuditEntryView[] = [];
   await until('a page past the race between its head and its log', async () => {
@@ -188,15 +132,6 @@ export async function logCut(deployment: Deployment, { admin }: People): Promise
   return "the newest change and use cut out of the log, each named in the signer's alert and proven nowhere on the audit page; put back, proven again";
 }
 
-/**
- * Every version stored is the vault's write: one entry of the log names
- * it, its secret and its number, among the keys the change wrote: a
- * `secret.write` or `secret.loosen`, or the `environment.create` of a fork
- * that copied it, naming who wrote it and the request. 0.14's app and vault each logged their
- * half of a write, the app's naming the vault's seal of its key; in 0.16
- * the vault writes the version and its one entry together, and the app
- * writes nothing.
- */
 const WRITES = new Set(['secret.write', 'secret.loosen', 'environment.create']);
 
 export async function writesAgree(deployment: Deployment): Promise<string> {
@@ -204,7 +139,6 @@ export async function writesAgree(deployment: Deployment): Promise<string> {
     const written = new Map<string, number>();
     for (const body of await logBodies(sql)) {
       if (!WRITES.has(body.action) || body.detail.refused !== undefined) continue;
-      // Each is someone's, through one request the server passed the vault.
       const named = (field: unknown) => typeof field === 'string' && field !== '';
       expect(named(body.actor) && named(body.request), `a committed ${body.action} names no actor or no request`, body);
       for (const line of (body.detail.keys ?? []) as { secret?: string; version?: number }[]) {
@@ -225,18 +159,10 @@ export async function writesAgree(deployment: Deployment): Promise<string> {
   });
 }
 
-/**
- * No value leaves without its entry: with the audit log refusing writes (a
- * trigger, as a full disk or a lost connection would), the vault cannot log
- * the read, so a reveal fails and carries nothing. The vault logs a
- * credential's read of a version once a minute, so the reveal asks for a key written just before, which no
- * entry has said yet; it is archived after.
- */
 const UNLOGGED = 'NO_AUDIT_NO_VALUE';
 
 export async function noAuditNoValue(deployment: Deployment, { admin }: People, canaries: Canaries): Promise<string> {
   let status = 0;
-  // Not a place's value for the checks after (it is gone at the end), but one for the scans to look for.
   const value = canary();
   canaries[`unlogged ${DEV}/${UNLOGGED}`] = value;
   await admin.api.secrets.set(DEV, { [UNLOGGED]: value });
@@ -245,13 +171,12 @@ export async function noAuditNoValue(deployment: Deployment, { admin }: People, 
     const response = await admin.browser.send('POST', '/api/reveals', { path: DEV });
     const text = await response.text();
     status = response.status;
-    const body = JSON.parse(text) as { error: string; message: string; reason?: string };
+    const body = parseJson(text) as { error: string; message: string; reason?: string };
     expect(status === 500 && body.error === 'internal_error' && body.reason === undefined,
       'the unlogged reveal did not fail as internal_error', { status, body });
     expect(body.message === 'something went wrong; see the server log', 'the audit failure exposed another reason', body);
     expect(!text.includes(value), 'a reveal that could not be logged carried the value it could not log', text);
     expect(!Object.values(canaries).some((known) => text.includes(known)), 'a reveal that could not be logged carried a value', text);
-    // A lost vault gives the same public error; the trigger must be its cause.
     await until('the injected audit refusal in the processes\' output', async () => deployment.output().split(LOG_REFUSAL).length > before, 5);
   }, 'secret.read'));
   const after = await admin.api.secrets.reveal(DEV);
@@ -260,7 +185,6 @@ export async function noAuditNoValue(deployment: Deployment, { admin }: People, 
   return `a reveal the audit log would not take: ${status} internal_error, its injected cause in the log, and no value`;
 }
 
-/** The whole log, detail included, newest first. */
 export async function everyAuditEntry(api: CoffreClient): Promise<AuditEntryView[]> {
   const all: AuditEntryView[] = [];
   for (let before: number | undefined; ; ) {

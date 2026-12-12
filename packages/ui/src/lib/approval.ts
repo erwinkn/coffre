@@ -1,11 +1,5 @@
 import type { ApprovalView } from '@coffre/client';
 
-/**
- * What the approval page says once an approval no longer waits: its title,
- * and what became of it. Approved with no outcome yet, coffre is making
- * the change; a minute on with none, the server reports it failed, its
- * outcome unknown, and the page says coffre doesn't know whether it was made.
- */
 export function settled(view: Pick<ApprovalView, 'status' | 'outcome'>): { title: string; text: string } {
   if (view.outcome?.error === 'unknown_outcome') {
     return { title: 'This change may not have been made', text: "You approved it, but coffre doesn't know whether it was made. Check before approving it again." };

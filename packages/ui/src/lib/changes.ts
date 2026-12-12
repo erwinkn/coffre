@@ -1,5 +1,5 @@
 import type { CoffreClient, ConnectedApp, IdentityRow, MissingKey, OffboardingReport, SecretKey, SessionRow, TokenRow } from '@coffre/client';
-import { EVERYWHERE, unscoped, type InstanceRole, type Role, type Scope } from '@coffre/core/access';
+import { EVERYWHERE, unscoped, type InstanceRole, type Scope } from '@coffre/core/access';
 import type { QueryKey } from '@tanstack/react-query';
 
 import { failureMessage, memberRef, Refusal } from './coffre.ts';
@@ -11,23 +11,16 @@ import { regeneratedKeys, renamePairs } from './recipes.ts';
 import { applySecretEditBatch, companionsOf, patchOf, secretChangeFor, type SecretChange, type SecretDraft, type SecretEditBatchResult } from './secret-edit-batch.ts';
 import type { DirectoryPrincipal, GrantRow, ProjectSummary } from '../shared/models.ts';
 
-/**
- * Every change the pages make before the server answers, one per kind, each
- * with the list it shows in (`lib/optimistic.ts`). Issuing a token is not
- * here: only the server can show what it issued.
- */
-
 type Failure = { ok: false; error: string };
 
-/** A list held in a read's `field`, when the read answered. */
-function listOf<TItem, TData extends { ok: boolean } | null>(
+function listOf<TItem, K extends string, TData extends ({ ok: true } & Record<K, TItem[]>) | Failure | null>(
   queryKey: QueryKey,
-  field: string,
+  field: K,
   id: (item: TItem) => string,
 ): ListShape<TData, TItem> {
   return {
     queryKey,
-    items: (data) => (data?.ok === true ? ((data as unknown as Record<string, TItem[]>)[field] ?? []) : []),
+    items: (data) => (data?.ok === true ? (data[field] ?? []) : []),
     withItems: (data, items) => (data?.ok === true ? { ...data, [field]: items } : data),
     id,
   };
@@ -42,21 +35,17 @@ const REGENERATING: Words = { pending: 'Regenerating…', done: 'regenerated', f
 const saving = (id: string): Target => ({ id, kind: 'saving' });
 const removing = (id: string): Target => ({ id, kind: 'removing' });
 
-// --- access --------------------------------------------------------------------
-
 type Grants = ({ ok: true; grants: GrantRow[] } | Failure);
 
-/** A grant's identity, before the server has given it an id: who, and where; or who, by their instance role. */
 export function grantId(grant: Pick<GrantRow, 'principalType' | 'principalId' | 'environmentSlug'> & { scope?: GrantRow['scope'] }): string {
   const member = memberRef(grant.principalType, grant.principalId);
   return grant.scope === 'instance-role' ? `${member}#role` : `${member}@${grant.environmentSlug ?? ''}`;
 }
 
 export function grantsList(project: string) {
-  return listOf<GrantRow, Grants>(keys.grants(project), 'grants', grantId);
+  return listOf<GrantRow, 'grants', Grants>(keys.grants(project), 'grants', grantId);
 }
 
-/** Where a grant applies, as the API names it: `market`, or `market/prod`. */
 export function grantPlace(project: string, environmentSlug: string | null): string {
   return environmentSlug === null ? project : `${project}/${environmentSlug}`;
 }
@@ -65,18 +54,12 @@ export type GrantVars = {
   principalType: GrantRow['principalType'];
   principalId: string;
   role: string;
-  /** How the role is shown while it saves. */
   roleName: string;
   environmentSlug: string | null;
   expiresAt: string | null;
-  /** A new service account, which the grant makes in the same call: refused, neither is made. */
   admit?: boolean;
 };
 
-/**
- * Give someone a role at one place. Access is declarative, so asking for what
- * they already hold is not an error, whoever asked first: `existed` says so.
- */
 export function grantAccess(client: CoffreClient, project: string): Change<Grants, GrantRow, GrantVars, { existed: boolean }> {
   const list = grantsList(project);
   return {
@@ -129,22 +112,17 @@ export function revokeGrant(client: CoffreClient, project: string): Change<Grant
   };
 }
 
-// --- the directory -------------------------------------------------------------
-
 type Directory = ({ ok: true; principals: DirectoryPrincipal[] } | Failure);
 
 const principalId = (principal: Pick<DirectoryPrincipal, 'principalType' | 'principalId'>) =>
   memberRef(principal.principalType, principal.principalId);
 
-/** The directory as admins and owners read it: the only ones who change it. */
-export const directoryList = listOf<DirectoryPrincipal, Directory>([...keys.directory, { owner: true }], 'principals', principalId);
+export const directoryList = listOf<DirectoryPrincipal, 'principals', Directory>([...keys.directory, { owner: true }], 'principals', principalId);
 
-/** A person's instance role and where it applies, projects by slug: what Add and Change role set. */
 export type RoleVars = { role: InstanceRole; scope: Scope };
 
 export type InviteVars = { principalType: DirectoryPrincipal['principalType']; principalId: string } & RoleVars;
 
-/** What the API takes for a role: the scope only when it narrows anything. */
 function roleInput({ role, scope }: RoleVars): RoleVars | { role: InstanceRole } {
   return role === 'member' || unscoped(scope) ? { role } : { role, scope };
 }
@@ -154,7 +132,6 @@ export function invite(client: CoffreClient): Change<Directory, DirectoryPrincip
     list: directoryList,
     label: (vars) => vars.principalId,
     targets: (vars) => [saving(principalId(vars))],
-    // Someone already listed is not added twice: the server will say they exist.
     apply: (principals, vars) =>
       principals.some((principal) => principalId(principal) === principalId(vars)) ? principals : [
       ...principals,
@@ -167,8 +144,6 @@ export function invite(client: CoffreClient): Change<Directory, DirectoryPrincip
     ],
     affects: (vars) => affects.admission(principalId(vars)),
     run: async (vars) => {
-      // Adding is an idempotent PUT that would also set the role of someone
-      // already here; this is only for someone new.
       const member = memberRef(vars.principalType, vars.principalId);
       const { members } = await client.members.list();
       if (members.some((entry) => entry.member === member)) throw new Refusal('That principal already exists.');
@@ -202,14 +177,11 @@ export function removeMember(client: CoffreClient): Change<Directory, DirectoryP
   };
 }
 
-// --- credentials, sessions, linked accounts --------------------------------------
-
 type Credentials = ({ ok: true; tokens: TokenRow[] } | Failure) | null;
 
-/** Revoking a member's token: a service account's bearer token, on its page, or a personal token of your own, on your account. */
 export function revokeCredential(client: CoffreClient, member: string): Change<Credentials, TokenRow, TokenRow, unknown> {
   return {
-    list: listOf<TokenRow, Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
+    list: listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
     label: (token) => `token ${token.hint}`,
     targets: (token) => [removing(token.id)],
     removing: REVOKING,
@@ -221,11 +193,10 @@ export function revokeCredential(client: CoffreClient, member: string): Change<C
 type Binding = { id: string; label: string | null };
 type Bindings = ({ ok: true; bindings: Binding[] } | Failure) | null;
 
-/** Removing a trust binding: its tombstone, as far as the page goes, is the row leaving. */
 export function removeBinding(client: CoffreClient, serviceId: string): Change<Bindings, Binding, Binding, unknown> {
   const member = memberRef('service', serviceId);
   return {
-    list: listOf<Binding, Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
+    list: listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
     label: (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`),
     targets: (binding) => [removing(binding.id)],
     removing: { pending: 'Removing…', done: 'removed', failed: 'Not removed.' },
@@ -238,7 +209,7 @@ type Sessions = ({ ok: true; sessions: SessionRow[] } | Failure);
 
 export function endSession(client: CoffreClient): Change<Sessions, SessionRow, SessionRow, unknown> {
   return {
-    list: listOf<SessionRow, Sessions>(keys.sessions, 'sessions', (session) => session.id),
+    list: listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', (session) => session.id),
     label: () => 'the session',
     targets: (session) => [removing(session.id)],
     removing: { pending: 'Ending…', done: 'ended', failed: 'Not ended.' },
@@ -251,7 +222,7 @@ type Apps = ({ ok: true; apps: ConnectedApp[] } | Failure);
 
 export function disconnectApp(client: CoffreClient): Change<Apps, ConnectedApp, ConnectedApp, unknown> {
   return {
-    list: listOf<ConnectedApp, Apps>(keys.apps, 'apps', (app) => app.id),
+    list: listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', (app) => app.id),
     label: (app) => app.name,
     targets: (app) => [removing(app.id)],
     removing: DISCONNECTING,
@@ -262,7 +233,6 @@ export function disconnectApp(client: CoffreClient): Change<Apps, ConnectedApp, 
 
 type Report = { ok: true; report: OffboardingReport | null } | Failure | null;
 
-/** Whoever runs the instance revoking someone's personal token, on their page: their report lists it, as they read it. */
 export function revokeMemberToken(client: CoffreClient, member: string): Change<Report, TokenRow, TokenRow, unknown> {
   return {
     list: {
@@ -274,13 +244,11 @@ export function revokeMemberToken(client: CoffreClient, member: string): Change<
     label: (token) => `token ${token.hint}`,
     targets: (token) => [removing(token.id)],
     removing: REVOKING,
-    // Their report counts what removing them would end; the list on their account is theirs to read again.
     affects: () => [keys.report(member), keys.credentials(member)],
     run: (token) => client.tokens.revoke(member, token.id),
   };
 }
 
-/** An owner disconnecting someone's app, on their page: their report lists it, as the owner reads it. */
 export function disconnectMemberApp(client: CoffreClient, member: string): Change<Report, ConnectedApp, ConnectedApp, unknown> {
   return {
     list: {
@@ -292,7 +260,6 @@ export function disconnectMemberApp(client: CoffreClient, member: string): Chang
     label: (app) => app.name,
     targets: (app) => [removing(app.id)],
     removing: DISCONNECTING,
-    // Their report counts what removing them would end; an owner's own apps may be among them.
     affects: () => [keys.report(member), ...affects.apps()],
     run: (app) => client.apps.disconnect(app.id),
   };
@@ -302,7 +269,7 @@ type Identities = ({ ok: true; identities: IdentityRow[] } | Failure);
 
 export function unlinkIdentity(client: CoffreClient): Change<Identities, IdentityRow, IdentityRow & { label: string }, unknown> {
   return {
-    list: listOf<IdentityRow, Identities>(keys.identities, 'identities', (identity) => identity.id),
+    list: listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', (identity) => identity.id),
     label: (identity) => `the ${identity.label} account`,
     targets: (identity) => [removing(identity.id)],
     removing: { pending: 'Unlinking…', done: 'unlinked', failed: 'Not unlinked.' },
@@ -311,11 +278,9 @@ export function unlinkIdentity(client: CoffreClient): Change<Identities, Identit
   };
 }
 
-// --- projects and environments ---------------------------------------------------
-
 type Projects = ({ ok: true; projects: ProjectSummary[] } | Failure);
 
-export const projectsList = listOf<ProjectSummary, Projects>(keys.projects, 'projects', (project) => project.slug);
+export const projectsList = listOf<ProjectSummary, 'projects', Projects>(keys.projects, 'projects', (project) => project.slug);
 
 export function createProject(client: CoffreClient): Change<Projects, ProjectSummary, { slug: string }, void> {
   return {
@@ -329,7 +294,6 @@ export function createProject(client: CoffreClient): Change<Projects, ProjectSum
         name: vars.slug,
         archivedAt: null,
         folder: null,
-        // Its maker manages it by their instance role, an Admin's or an Owner's.
         permissions: ['audit.read', 'environment.manage', 'grant.manage', 'project.manage'],
         environments: [],
         secretCount: null,
@@ -337,7 +301,6 @@ export function createProject(client: CoffreClient): Change<Projects, ProjectSum
     ],
     affects: () => affects.places(),
     run: async (vars) => {
-      // Creating is an idempotent PUT; a slug that is taken is refused here.
       const { created } = await client.projects.create(vars.slug);
       if (!created) throw new Refusal(`A project named "${vars.slug}" already exists.`);
     },
@@ -346,8 +309,6 @@ export function createProject(client: CoffreClient): Change<Projects, ProjectSum
 
 type Environment = ProjectSummary['environments'][number];
 
-/** One project's environments, held in the project list. */
-/** File a project in a folder, or in none: shown at once, under its new heading. */
 export function moveProject(client: CoffreClient): Change<Projects, ProjectSummary, { slug: string; folder: string | null }, unknown> {
   return {
     list: projectsList,
@@ -369,7 +330,6 @@ export function environmentsList(project: string): ListShape<Projects, Environme
       data.ok
         ? { ...data, projects: data.projects.map((entry) => (entry.slug === project ? { ...entry, environments } : entry)) }
         : data,
-    // Under the project's name: the projects list, in the same read, uses bare slugs.
     id: (environment) => environmentId(project, environment.slug),
   };
 }
@@ -378,7 +338,6 @@ export function environmentId(project: string, environment: string): string {
   return `${project}/${environment}`;
 }
 
-/** A new environment, empty or, `from` a sibling, forked: each of its keys copied. */
 export function createEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; from?: string; references?: boolean; inherit?: boolean }, void> {
   return {
     list: environmentsList(project),
@@ -391,9 +350,7 @@ export function createEnvironment(client: CoffreClient, project: string): Change
         name: vars.slug,
         accessible: false,
         parent: vars.inherit === true ? (vars.from ?? null) : null,
-        // A fork of a protected environment, however made, is protected from its first moment.
         protected: vars.from !== undefined && environments.some((environment) => environment.slug === vars.from && environment.protected),
-        // Who unprotects it is who unprotects any of the project's, as its siblings say, until the server answers.
         unprotectable: environments.some((environment) => environment.unprotectable),
         personal: false,
         details: { archivedAt: null, secretCount: 0 },
@@ -430,14 +387,6 @@ export function renameEnvironment(client: CoffreClient, project: string): Change
   };
 }
 
-/**
- * Protect an environment, or take its protection off:
- * shown at once, on its card and its page, which say if the server
- * refuses. Only an Owner of its project, or of the whole instance,
- * unprotects one, which the page offers to them alone (`unprotectable`).
- * What everyone holds there changes, so the
- * roles' readers are refetched too.
- */
 export function protectEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; protected: boolean }, unknown> {
   return {
     list: environmentsList(project),
@@ -450,10 +399,6 @@ export function protectEnvironment(client: CoffreClient, project: string): Chang
   };
 }
 
-/**
- * Archive an environment or bring it back. Archiving ends every read of it,
- * so it waits for the server, as a removal does; restoring shows at once.
- */
 export function archiveEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; archived: boolean }, unknown> {
   const archivedAt = (archived: boolean) => (archived ? new Date().toISOString() : null);
   const withArchived = (environment: Environment, archived: boolean): Environment =>
@@ -480,21 +425,17 @@ export function archiveEnvironment(client: CoffreClient, project: string): Chang
   };
 }
 
-// --- secrets ---------------------------------------------------------------------
-
 type Secrets = ({ ok: true; keys: SecretKey[] } | Failure);
 
 export function secretsList(place: { project: string; environment: string }) {
-  return listOf<SecretKey, Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
+  return listOf<SecretKey, 'keys', Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
 }
 
-/** A save that stopped partway: what is left to retry, as the ledger holds it. */
 export class UnsavedEdits extends Refusal {
   readonly outcome: SecretEditBatchResult;
 
   constructor(outcome: SecretEditBatchResult) {
     const message = outcome.error instanceof Error ? outcome.error.message : failureMessage(outcome.error);
-    // Only renames can have landed before a failure: the patch is all or nothing.
     super(
       outcome.applied === 0
         ? message
@@ -510,16 +451,9 @@ export type SaveSecretsVars = {
   changes: Record<string, SecretChange>;
 };
 
-/**
- * Write the ledger's pending edits, as `applySecretEditBatch` does: renames
- * one by one, then the rest as one patch that lands whole or not at all.
- * New and edited secrets show at once; archived ones stay, struck through,
- * until the server confirms.
- */
 export function saveSecrets(
   client: CoffreClient,
   place: { project: string; environment: string },
-  /** Who is saving, shown as the author until the list is read back. */
   author: string | null,
 ): Change<Secrets, SecretKey, SaveSecretsVars, number> {
   const path = `${place.project}/${place.environment}`;
@@ -528,7 +462,6 @@ export function saveSecrets(
       const change = secretChangeFor(vars.changes, entry.key);
       return change === undefined ? [] : [{ entry, change }];
     });
-  // A key pair's public key lands as a new row would, beside its private key.
   const written = (vars: SaveSecretsVars) => [...vars.drafts, ...companionsOf(vars.active, vars.drafts, vars.changes)];
   return {
     list: secretsList(place),
@@ -549,23 +482,18 @@ export function saveSecrets(
     removing: ARCHIVING,
     apply: (entries, vars) => {
       const now = new Date().toISOString();
-      // Read the same metadata as the wire patch, keeping only plain values in the list.
       const patch = patchOf(vars.active, vars.drafts, vars.changes);
       const bumped = (entry: SecretKey | undefined, key: string): SecretKey => {
-        // In a fork, a value written over the parent's is an override, whose own version the list read back says.
         const inherited = entry?.parent != null && entry.parent.state !== 'overridden' && entry.key === key;
         const write = patch[key];
         const sensitivity = write?.sensitivity ?? 'secret';
         const value = write?.sensitivity === 'plain' && 'value' in write ? write.value : null;
         return {
           key,
-          // A rename keeps its folder; a new secret is in none.
           folder: entry?.folder ?? null,
-          // A value of its own: no longer a reference.
           reference: null,
           archived: false,
           version: inherited ? null : (entry?.version ?? 0) + 1,
-          // Known once the list is read back: until then, nothing regenerates it, and no value read is shown.
           versionId: null,
           secret: null,
           updatedAt: now,
@@ -573,13 +501,11 @@ export function saveSecrets(
           generated: write && 'generated' in write ? write.generated : null,
           value,
           sensitivity,
-          // Until the list is read back: a plain value as it is listed, a secret over one its writer read here, and nothing else.
           readable: value !== null
             || (sensitivity === 'secret' && !inherited && entry?.sensitivity === 'secret' && entry.readable),
           parent: entry?.parent == null || entry.key !== key ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
         };
       };
-      // Only the old pairs follow renames. Newly generated pairs already name their final keys.
       const renames = new Map<string, string>();
       for (const entry of entries) {
         const change = secretChangeFor(vars.changes, entry.key);
@@ -591,18 +517,15 @@ export function saveSecrets(
         const change = secretChangeFor(vars.changes, entry.key);
         const key = renames.get(entry.key) ?? entry.key;
         if (writes.has(key)) {
-          // A draft or companion replaces every match, including an archived row.
           present.add(key);
           return bumped(key === entry.key ? entry : { ...entry, key }, key);
         }
         if (change === undefined || change.archived) return entry;
         if (change.value !== null) return bumped(entry, key);
-        // A mark: the same value, as a new version, stricter, so a plain one no longer listed, nor read until the list says so.
         return change.sensitivity === undefined
           ? { ...entry, key }
           : { ...entry, key, version: (entry.version ?? 0) + 1, versionId: null, updatedAt: now, updatedBy: author, value: null, sensitivity: change.sensitivity, readable: false };
       });
-      // As if each new row had been prepended in turn, drafts then companions.
       const added = [...writes].filter((key) => !present.has(key)).reverse().map((key) => bumped(undefined, key));
       return [...added, ...next];
     },
@@ -619,7 +542,6 @@ export function saveSecrets(
             try {
               await client.secrets.rename(`${path}/${key}`, nextKey);
             } catch (error) {
-              // A refused rename names the key it stopped at.
               throw new Refusal(`${key}: ${failureMessage(error)}`);
             }
           },
@@ -638,7 +560,6 @@ export function saveSecrets(
   };
 }
 
-/** File a secret in a folder, or in none: shown at once, under its new heading. */
 export function moveSecret(
   client: CoffreClient,
   place: { project: string; environment: string },
@@ -654,20 +575,11 @@ export function moveSecret(
   };
 }
 
-/** What Regenerate is asked: the key, its recipe, and the version id of each key it writes, as listed. */
 export type RegenerateVars = { key: string; generated: Generation; versions: Readonly<Record<string, string>> };
 
-/**
- * Regenerate a key by its recipe: the value made in this browser as the
- * change runs, and sent at once, never on the page. Each key it writes, a
- * key pair's two halves, shows it pending, so neither is edited, renamed
- * or regenerated again until it lands. The server holds it to the versions
- * listed, which settles a race with any other write.
- */
 export function regenerateSecret(
   client: CoffreClient,
   place: { project: string; environment: string },
-  /** Who is regenerating, shown as the author until the list is read back. */
   author: string | null,
 ): Change<Secrets, SecretKey, RegenerateVars, unknown> {
   const path = `${place.project}/${place.environment}`;
@@ -681,8 +593,6 @@ export function regenerateSecret(
       const now = new Date().toISOString();
       return entries.map((entry) => {
         if (!keys.has(entry.key)) return entry;
-        // In a fork, regenerating a key it inherits writes an override here, never the parent:
-        // its own version is the one the list read back says.
         const inherited = entry.parent != null && entry.parent.state !== 'overridden';
         return {
           ...entry,
@@ -693,7 +603,6 @@ export function regenerateSecret(
           updatedAt: now,
           updatedBy: author,
           generated: vars.generated,
-          // A generated value is a secret, and sensitive where the key is.
           value: null,
           sensitivity: entry.sensitivity === 'sensitive' ? 'sensitive' : 'secret',
           parent: entry.parent == null ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
@@ -701,12 +610,10 @@ export function regenerateSecret(
       });
     },
     affects: () => affects.secrets(place),
-    // Each key replaces the version the page listed, or the server refuses the write.
     run: async (vars) => client.secrets.set(path, await regenerateWrite(vars.key, vars.generated, (key) => (Object.hasOwn(vars.versions, key) ? vars.versions[key]! : null))),
   };
 }
 
-/** Restore an archived secret, from the Archived list. */
 export function restoreSecret(
   client: CoffreClient,
   place: { project: string; environment: string },
@@ -721,7 +628,6 @@ export function restoreSecret(
   };
 }
 
-/** Archive one secret, as Undo after a restore does: it stays, struck through, until confirmed. */
 export function archiveSecret(
   client: CoffreClient,
   place: { project: string; environment: string },
@@ -738,13 +644,6 @@ export function archiveSecret(
   };
 }
 
-/**
- * In a fork, a key's standing to its parent's:
- * `remove` does without the parent's key and `restore` inherits it again,
- * a dismissal and its end; `reset` drops an override for the parent's
- * value, its own kept, and `override` serves its own again. Each shows at
- * once, and is undone by its opposite.
- */
 export type ForkAction = 'remove' | 'restore' | 'reset' | 'override';
 
 const FORK_WORDS: Record<ForkAction, Words> = {
@@ -763,10 +662,8 @@ export function forkKey(
   const standing = (entry: SecretKey): SecretKey => {
     if (entry.parent === null) return entry;
     switch (action) {
-      // Not served: nothing of the parent's value is shown for it.
       case 'remove':
         return { ...entry, reference: null, version: null, updatedAt: null, updatedBy: null, parent: { ...entry.parent, state: 'removed' } };
-      // The parent's value, which the list read back brings.
       case 'restore':
       case 'reset':
         return { ...entry, parent: { ...entry.parent, state: 'inherited', changed: false, reset: action === 'reset' || entry.parent.reset } };
@@ -779,7 +676,6 @@ export function forkKey(
     saving: FORK_WORDS[action],
     label: (vars) => vars.key,
     targets: (vars) => [saving(vars.key)],
-    // A removal of a key the parent archived since, restored, leaves nothing to list.
     apply: (entries, vars) => entries.flatMap((entry) =>
       entry.key !== vars.key ? [entry] : action === 'restore' && entry.parent?.held === false ? [] : [standing(entry)]),
     affects: () => affects.secrets(place),
@@ -790,27 +686,19 @@ export function forkKey(
   };
 }
 
-// --- missing keys ----------------------------------------------------------------
-
 type Missing = ({ ok: true; missing: MissingKey[] } | Failure);
 
 export function missingList(place: { project: string; environment: string }) {
-  return listOf<MissingKey, Missing>(keys.missing(place), 'missing', (entry) => entry.key);
+  return listOf<MissingKey, 'missing', Missing>(keys.missing(place), 'missing', (entry) => entry.key);
 }
 
 const DISMISSING: Words = { pending: 'Dismissing…', done: 'dismissed', failed: 'Not dismissed.' };
 const RESTORING: Words = { pending: 'Restoring…', done: 'restored', failed: 'Not restored.' };
 
-/**
- * Dismiss missing keys for the whole team. It shows at once: a dismissal
- * hides nothing anyone may read, so it need not wait for the server, and a
- * refusal puts the keys back.
- */
 export function dismissMissing(client: CoffreClient, place: { project: string; environment: string }) {
   return missingChange(client, place, true);
 }
 
-/** Bring dismissed keys back, as Undo after a dismissal does: listed again at once. */
 export function restoreMissing(client: CoffreClient, place: { project: string; environment: string }) {
   return missingChange(client, place, false);
 }
@@ -828,7 +716,6 @@ function missingChange(
     apply: (entries, named) => {
       const names = new Set(named.map((entry) => entry.key));
       const others = entries.filter((entry) => !names.has(entry.key));
-      // Listed by name, as the server lists them.
       return dismissed ? others : [...others, ...named].sort((a, b) => (a.key < b.key ? -1 : 1));
     },
     affects: () => [],

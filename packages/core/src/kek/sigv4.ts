@@ -1,12 +1,10 @@
 import { createHash, createHmac } from 'node:crypto';
 
-/** An AWS access key, with `sessionToken` when it is temporary (a role's). */
 export type AwsCredentials = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
 export type SigningInput = {
   method: string;
   url: URL;
-  /** The headers to send, but for `host`, `x-amz-date` and the session token, which signing adds. */
   headers: Record<string, string>;
   body: string;
   region: string;
@@ -15,16 +13,8 @@ export type SigningInput = {
   date: Date;
 };
 
-/**
- * Every header a request signed with AWS Signature Version 4 sends: those
- * given, `host`, `x-amz-date`, the session token if any, and
- * `authorization`, which signs all of them and the body. The path is used as
- * it is, which is right for the only one KMS has, `/`.
- *
- * https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
- */
 export function signV4(input: SigningInput): Record<string, string> {
-  const stamp = input.date.toISOString().replace(/[-:]|\.\d{3}/g, ''); // 20260930T120000Z
+  const stamp = input.date.toISOString().replace(/[-:]|\.\d{3}/g, '');
   const day = stamp.slice(0, 8);
   const headers: Record<string, string> = { host: input.url.host, 'x-amz-date': stamp };
   for (const [name, value] of Object.entries(input.headers)) headers[name.toLowerCase()] = value;
@@ -61,7 +51,6 @@ function canonicalQuery(params: URLSearchParams): string {
     .join('&');
 }
 
-/** RFC 3986: everything but letters, digits and `-._~` percent-encoded. */
 function encode(text: string): string {
   return encodeURIComponent(text).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }

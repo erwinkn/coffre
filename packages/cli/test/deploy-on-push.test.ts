@@ -1,8 +1,4 @@
-// Deploys on every push, as `coffre setup` sets them up, against stand-ins
-// for Cloudflare's API, GitHub's and gh: the deploy's Cloudflare token, made
-// through the API or on the dashboard's form and checked, and the
-// repository's three secrets, which the stand-in for GitHub opens as GitHub
-// does. No value reaches a line setup shows.
+import { parseJson } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -17,9 +13,7 @@ import { templateDir } from '../src/init.ts';
 import type { Step } from '../src/steps.ts';
 import { fakeCloudflare, fakeGh, fakeGitHub } from './fakes.ts';
 
-/** wrangler's login, which may not make API tokens. */
 const OAUTH = `cf-oauth-${'o'.repeat(40)}`;
-/** A token that may, as one with API Tokens Edit. */
 const MAKER = `cf-maker-${'m'.repeat(40)}`;
 const GH = `gho_${'g'.repeat(36)}`;
 const PAT = `github_pat_${'p'.repeat(40)}`;
@@ -40,7 +34,6 @@ before(async () => {
   cloudflare = await fakeCloudflare(OAUTH);
   github = await fakeGitHub();
   process.env.CLOUDFLARE_API_BASE_URL = cloudflare.url;
-  // No gh here but the stand-in: never the real one, nor its login.
   process.env.PATH = `${join(dir, 'bin')}:${path}`;
 });
 
@@ -53,12 +46,10 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** gh signed in to `host`, or, with none, to another GitHub altogether. */
 function gh(host: string | null): void {
   fakeGh(join(dir, 'bin'), host ?? 'github.example.org', GH);
 }
 
-/** A step that answers as scripted: each choice, then each line pasted until one is taken. What it is shown, it keeps. */
 function scripted(script: { choose?: number[]; paste?: string[] }) {
   const said = { notes: [] as string[], asides: [] as string[], links: [] as string[], refusals: [] as string[], questions: [] as string[] };
   const step: Step = {
@@ -99,7 +90,6 @@ function context(where: string, overrides: Partial<Pushes> = {}): Pushes {
   };
 }
 
-/** No value anywhere on what setup showed. */
 function assertShown(shown: unknown, values: string[]): void {
   const text = JSON.stringify(shown);
   for (const value of values) assert.ok(!text.includes(value), `a secret shown: ${value.slice(0, 8)}…`);
@@ -115,12 +105,10 @@ test("a remote's repository, on the deployment's GitHub only", () => {
   for (const remote of ['https://gitlab.com/acme/secrets.git', 'git@gitlab.com:acme/secrets.git', 'https://github.com/acme', 'https://github.com/acme/secrets/tree/main', '/srv/git/secrets.git', '']) {
     assert.equal(repositoryOf(remote, com), null, remote);
   }
-  // GitHub Enterprise Server, as the app's vars name it.
   assert.equal(repositoryOf('git@git.acme.test:ops/secrets.git', { web: 'https://git.acme.test', api: 'https://git.acme.test/api/v3' }), 'ops/secrets');
 });
 
 test("a directory's remote: origin, or its only one; none without git", (t) => {
-  // As git has it here, with no one's own configuration: no address rewritten.
   const config = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
   Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' });
   t.after(() => {
@@ -143,7 +131,7 @@ test("a directory's remote: origin, or its only one; none without git", (t) => {
 test("the forms setup fills in: the dashboard's for the deploy's token, GitHub's for a day's token on the repository's secrets", () => {
   const form = new URL(tokenForm(tokenName(REPOSITORY), ZONE));
   assert.equal(form.origin + form.pathname, 'https://dash.cloudflare.com/profile/api-tokens');
-  assert.deepEqual(JSON.parse(form.searchParams.get('permissionGroupKeys')!), [
+  assert.deepEqual(parseJson(form.searchParams.get('permissionGroupKeys')!), [
     { key: 'workers_scripts', type: 'edit' },
     { key: 'account_settings', type: 'read' },
     { key: 'workers_kv_storage', type: 'edit' },
@@ -151,7 +139,7 @@ test("the forms setup fills in: the dashboard's for the deploy's token, GitHub's
     { key: 'workers_routes', type: 'edit' },
   ]);
   assert.deepEqual([form.searchParams.get('accountId'), form.searchParams.get('zoneId'), form.searchParams.get('name')], ['*', 'all', 'coffre deploys: acme/secrets']);
-  assert.ok(!JSON.parse(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!).some(({ key }: { key: string }) => key === 'workers_routes'));
+  assert.ok(!(parseJson(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!) as { key: string }[]).some(({ key }) => key === 'workers_routes'));
 
   const pat = new URL(githubTokenForm({ web: 'https://github.com', api: 'https://api.github.com' }, REPOSITORY));
   assert.equal(pat.href.split('?')[0], 'https://github.com/settings/personal-access-tokens/new');
@@ -187,7 +175,6 @@ test("wrangler's login may not make tokens: the dashboard's form, a token short 
   assert.equal(said.links[1], `Make it at ${tokenForm(tokenName(REPOSITORY), ZONE)}`);
   assert.deepEqual(said.refusals.slice(1), ['that is not a Cloudflare API token: copy it whole', 'that token lacks Hyperdrive Read, which the deploy needs']);
 
-  // What GitHub Actions sees: each value, opened with the repository's key.
   assert.deepEqual(Object.fromEntries(opened()), { CLOUDFLARE_API_TOKEN: full, CLOUDFLARE_ACCOUNT_ID: 'acc-acme', DATABASE_OWNER_URL: OWNER.href });
   assert.equal(cloudflare.state.tokens.length, 0, 'none made through the API');
   assert.deepEqual(done, {
@@ -199,7 +186,6 @@ test("wrangler's login may not make tokens: the dashboard's form, a token short 
       'Wrote .github/workflows/deploy.yml: commit it, with pnpm-lock.yaml, and push',
     ],
   });
-  // A deployment from before init wrote the workflow has the template's now.
   assert.equal(readFileSync(join(where, WORKFLOW), 'utf8'), readFileSync(join(templateDir('workers'), WORKFLOW), 'utf8'));
   for (const value of [PAT, wrong, partial, full]) assert.ok(shared.secrets.includes(value), 'each value, to take out of any error');
   assertShown([done, said], [PAT, wrong, partial, full, OWNER.password]);
@@ -248,7 +234,6 @@ test('run again: the token kept; asked to rotate, a new one, and the one it repl
   assert.equal(opened().get('CLOUDFLARE_API_TOKEN'), now!.value);
   assert.ok(rotated!.details.includes('Deleted the token it replaces, coffre deploys: acme/secrets'));
 
-  // Rotated under wrangler's login, the token made by hand: the one it replaces is the person's to delete.
   const full = `cf-full-${'c'.repeat(30)}`;
   cloudflare.state.scoped.set(full, new Set([...DEPLOY]));
   const { step, say } = scripted({ paste: [full] });

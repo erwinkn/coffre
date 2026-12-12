@@ -24,7 +24,6 @@ test('libpq checks the server against the very CAs coffre’s own connections tr
     }
     assert.equal(existsSync(made.env.PGSSLROOTCERT!), false);
   }
-  // A CA file of the URL's own is read by both.
   const dir = mkdtempSync(join(tmpdir(), 'coffre-libpq-test-'));
   try {
     writeFileSync(join(dir, 'ca.pem'), 'the CA');
@@ -57,13 +56,10 @@ test('libpq reads nothing of the user’s ~/.postgresql: TLS that checks nothing
   const none = libpqOf(new URL('postgresql://u:p@db.example.com/coffre?sslmode=no-verify'));
   assert.equal(none.env.PGSSLMODE, 'require');
   for (const variable of ['PGSSLROOTCERT', 'PGSSLCRL', 'PGSSLCRLDIR', 'PGSSLCERT', 'PGSSLKEY', 'PGPASSFILE']) assert.equal(none.env[variable], '/dev/null/none');
-  // Nor its ~/.pgpass, TLS or not.
   assert.equal(libpqOf(new URL('postgresql://u@db.example.com/coffre')).env.PGPASSFILE, '/dev/null/none');
   const dir = mkdtempSync(join(tmpdir(), 'coffre-libpq-test-'));
   try {
     for (const name of ['c.pem', 'k.pem']) writeFileSync(join(dir, name), 'the file');
-    // The URL's revocation lists, as coffre's own connections read them, in a file of the CLI's: the URL's, changed
-    // after, is not read again.
     writeFileSync(join(dir, 'crl.pem'), `${CRL}\n`);
     const revoking = libpqOf(new URL(`postgresql://u:p@db.example.com/coffre?sslcrl=${join(dir, 'crl.pem')}`));
     try {
@@ -84,14 +80,11 @@ test('libpq reads nothing of the user’s ~/.postgresql: TLS that checks nothing
 });
 
 test('what libpq cannot do as coffre’s own connections would is refused before any tool runs', () => {
-  // libpq ignores sslmode on a socket, where coffre's own connections would ask the server for TLS.
   assert.throws(() => libpqOf(new URL('postgresql://u@localhost/coffre?host=/var/run/postgresql&sslmode=require')), /a Unix socket carries no TLS/);
   assert.equal(libpqOf(new URL('postgresql://u@localhost/coffre?host=/var/run/postgresql')).env.PGSSLMODE, 'disable');
-  // A host that begins with @ is an abstract socket to libpq, a name to look up to coffre's own connections.
   for (const query of ['?host=@coffre', '?host=@coffre&sslmode=verify-full']) {
     assert.throws(() => libpqOf(new URL(`postgresql://u@localhost/coffre${query}`)), /an abstract Unix socket to libpq/);
   }
-  // libpq strips the end of a service file's line, a passphrase's last spaces with it.
   assert.throws(() => libpqOf(new URL('postgresql://u:p@db.example.com/coffre?sslmode=require&sslpassword=ends%20in%20a%20space%20')), /sslpassword that ends in a space/);
 });
 
@@ -128,7 +121,7 @@ test('hangup exits even if the terminal disconnected and a client tool could not
     process.stdin.setRawMode = () => { throw new Error('terminal disconnected'); };
     process.env.PATH = '/dev';
     const tool = pgTool('psql', [], null);
-    tool.done.catch(() => {});
+    void Promise.allSettled([tool.done]);
     if (tool.child.pid !== undefined) throw new Error('unexpected psql process');
     setInterval(() => {}, 1000);
     process.emit('SIGHUP');`;
@@ -136,7 +129,6 @@ test('hangup exits even if the terminal disconnected and a client tool could not
   assert.equal(child.status, 129, child.error?.message ?? child.stderr);
 });
 
-/** A revocation list of a test CA's, PEM, which revokes nothing. */
 const CRL = [
   '-----BEGIN X509 CRL-----',
   'MIGvMFcCAQEwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLY3JsLXRlc3QtY2EXDTI2',

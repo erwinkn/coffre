@@ -1,7 +1,3 @@
-// What the vault's keys vouch for at rest (src/offline.ts), as `coffre verify
-// backup` asks it: each key in the role the vault's configuration gives it,
-// a vault key for the signing key it derives, a signingKey for itself, and
-// never one as the other.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
@@ -22,13 +18,10 @@ const b64 = (key: Buffer) => key.toString('base64');
 test('a head is found under the key each given key stands for in its role, and under no other', () => {
   const [kek, earlier, own] = [randomBytes(32), randomBytes(32), randomBytes(32)];
   const keks = [{ id: 'vault-2', key: b64(kek) }, { id: 'vault-1', key: b64(earlier) }];
-  // A vault with local keys and no signingKey signs with the one its key derives, and verifies with every one's.
   assert.equal(headSignedBy(vaultKeys({ keks }), signed(derivedSigningKey(kek))), 'the key derived from vault key vault-2');
   assert.equal(headSignedBy(vaultKeys({ keks }), signed(derivedSigningKey(earlier))), 'the key derived from vault key vault-1');
-  // One given a signingKey of its own signs with it.
   assert.equal(headSignedBy(vaultKeys({ keks, signingKey: b64(own) }), signed(own)), 'its signingKey');
   assert.equal(headSignedBy(vaultKeys({ keks: [], signingKey: b64(own) }), signed(own)), 'its signingKey');
-  // A vault key is no signing key, nor a signing key a vault key: the vault would take neither so.
   assert.equal(headSignedBy(vaultKeys({ keks }), signed(kek)), null);
   assert.equal(headSignedBy(vaultKeys({ keks: [], signingKey: b64(kek) }), signed(derivedSigningKey(kek))), null);
 });
@@ -49,6 +42,5 @@ test('the keys are held to the configuration’s rules, and wiped', () => {
   assert.notEqual(keys.keks, null);
   keys.wipe();
   assert.ok(keys.macs.every(({ key }) => key.entries.every((byte) => byte === 0)));
-  // The vault keys are KeyObjects, which nothing zeroes: let go of, so nothing opens a value with them after.
   assert.equal(keys.keks, null);
 });

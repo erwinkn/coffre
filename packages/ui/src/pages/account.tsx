@@ -29,14 +29,6 @@ import type { accountProfile } from '../options';
 
 const Route = pageRoute<typeof accountProfile>();
 
-/**
- * Your own account, around its tabs: who coffre takes you for and, when
- * coffre runs its own sign-in, which accounts you sign in with, where you
- * are signed in, the MCP clients you connected, and how coffre looks here.
- * The sidebar's Settings is the instance's; this page is reached from your
- * account at the sidebar's foot. It keeps the name it had as one page, which
- * a deployment's `_coffre/account.tsx` mounts.
- */
 export function AccountPage() {
   const { principal, auth, features, passkeys } = useShell();
   const mounted = useMounted();
@@ -84,7 +76,6 @@ export function AccountPage() {
   );
 }
 
-/** Its first tab: who you are to coffre, and the accounts you sign in with. */
 export function AccountProfilePage() {
   const { principal, instanceRole, scope, auth } = useShell();
   if (principal === null) return null;
@@ -118,7 +109,6 @@ export function AccountProfilePage() {
   );
 }
 
-/** Where you are signed in, browsers and command lines, and the personal tokens that act as you. */
 export function AccountSessionsPage() {
   const { auth, principal, passkeys } = useShell();
   const { data: sessions } = useSuspenseQuery(queries.sessions(useCoffre()));
@@ -131,7 +121,6 @@ export function AccountSessionsPage() {
   );
 }
 
-/** Your passkeys: what signs you in beside your account, and confirms sensitive changes. */
 export function AccountPasskeysPage() {
   const { passkeys } = useShell();
   const { data: listed } = useSuspenseQuery(queries.passkeys(useCoffre(), passkeys !== null));
@@ -140,7 +129,6 @@ export function AccountPasskeysPage() {
   return <PasskeysCard passkeys={passkeys} listed={listed} />;
 }
 
-/** The personal tokens you made, for a script or an agent: each acts as you, within what it reaches, until it expires or you revoke it. */
 function PersonalTokens({ email }: { email: string }) {
   const client = useCoffre();
   const member = memberRef('user', email);
@@ -156,7 +144,6 @@ function PersonalTokens({ email }: { email: string }) {
   );
 }
 
-/** How to connect Claude, then the apps you connected. */
 export function AccountAppsPage() {
   const { features } = useShell();
   return (
@@ -167,15 +154,10 @@ export function AccountAppsPage() {
   );
 }
 
-/** How coffre looks in this browser. */
 export function AccountAppearancePage() {
   return <ThemeCards />;
 }
 
-/**
- * Sign-out is a form post: a GET could be triggered by any image tag on any
- * page, and the server's origin check covers form posts.
- */
 function SignOutButton() {
   return (
     <form method="post" action="/auth/signout">
@@ -193,7 +175,6 @@ function providerLabel(providers: Provider[], id: string | null) {
   return providers.find((provider) => provider.id === id)?.label ?? id ?? 'unknown';
 }
 
-/** Which accounts you sign in with. */
 function SigninAccounts({ email, providers }: { email: string; providers: Provider[] }) {
   const { data } = useSuspenseQuery(queries.identities(useCoffre()));
   if (!data.ok) return <ErrorLine error={data.error} />;
@@ -209,7 +190,6 @@ function SigninAccountsCard({
   providers: Provider[];
   identities: IdentityRow[];
 }) {
-  // Shown once: a reload shows the accounts, not the last link's outcome again.
   const { linked, error } = useOneTime(Route.useSearch(), ['linked', 'error']);
   const message = signinErrorMessage(error);
   const client = useCoffre();
@@ -338,7 +318,6 @@ function SigninAccountsCard({
               className="btn"
               href={`/auth/signin/${encodeURIComponent(provider.id)}?link=1`}
               onClick={(event) => {
-                // Linking needs a fresh passkey touch where passkeys are on: asked here, as the provider's page is a full navigation away.
                 event.preventDefault();
                 const href = event.currentTarget.href;
                 void linkWhenFresh().then((go) => go && window.location.assign(href));
@@ -361,7 +340,6 @@ function Sessions({
 }: {
   sessions: SessionRow[];
   providers: Provider[];
-  /** Whether to say which browsers a passkey confirmed, and when. */
   passkeys: boolean;
 }) {
   const change = endSession(useCoffre());
@@ -478,12 +456,7 @@ function Sessions({
   );
 }
 
-/**
- * When a passkey last confirmed a browser session: within 30 minutes, it
- * makes sensitive changes without asking again.
- */
 function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
-  // The browser's clock, read again with each confirmation; the server's may say otherwise across the 30 minutes, so the word opts out of the hydration check, as `Timestamp`'s does.
   const [now, setNow] = useState<number | null>(null);
   useEffect(() => setNow(Date.now()), [confirmedAt]);
   if (confirmedAt === null) return <>{' · no passkey yet'}</>;
@@ -496,7 +469,6 @@ function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
   );
 }
 
-/** How to connect an MCP client: this instance's endpoint, as `/me` reports it, and the steps for Claude Code and claude.ai. */
 function ConnectAnApp({ url }: { url: string }) {
   return (
     <Card
@@ -522,7 +494,6 @@ function ConnectAnApp({ url }: { url: string }) {
   );
 }
 
-/** A value to copy whole, in a box of its own. */
 function CopyLine({ value, label }: { value: string; label: string }) {
   return (
     <div className="copy-line">
@@ -532,7 +503,6 @@ function CopyLine({ value, label }: { value: string; label: string }) {
   );
 }
 
-/** The MCP clients you connected, such as Claude: each acts as you until it is disconnected or expires. */
 function ConnectedApps() {
   const client = useCoffre();
   const { data: apps } = useSuspenseQuery(queries.apps(client));

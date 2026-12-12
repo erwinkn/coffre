@@ -1,8 +1,3 @@
-// Generated from the route table in packages/server/src/api/routes.ts by
-// `pnpm --filter @coffre/client generate`. Do not edit: a test fails when it
-// is out of date.
-
-/** Every route, by `METHOD /path`: what a caller sends (the body, or the query of a GET) and gets back. */
 export type Api = {
   "GET /audit": {
     input: {
@@ -824,8 +819,8 @@ export type AuthInfo = {
 
 export type PendingPasskeyInfo = {
   pending: null | {
-    challenge: string;
     next: string;
+    challenge: string;
     step: "assert" | "enroll";
     rpId: string;
     origin: string;
@@ -1101,11 +1096,11 @@ export type OffboardingReport = {
   apps: null | ConnectedApp[];
   personalTokens: null | TokenRow[];
   references: null | {
-    id: string;
     version: number | null;
-    source: string;
+    id: string;
     state: "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
     holder: string;
+    source: string;
     endedBy: null;
     endedAt: null;
     createdBy: string;
@@ -1503,12 +1498,12 @@ type WireEncoding = {
 
 type WireImpact = RoleImpact | {
   role: null | {
-    fixed: boolean;
     name: string;
-    description: string;
-    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+    fixed: boolean;
     id: string;
     protected: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
+    description: string;
+    permissions: ("audit.read" | "environment.manage" | "grant.manage" | "project.manage" | "secret.archive" | "secret.read" | "secret.use" | "secret.write")[];
     default: null | RoleDefinition;
     builtin: boolean;
     edited: boolean;
@@ -1541,6 +1536,7 @@ type WirePath = {
 };
 
 type WirePolicy = null | {
+  approve?: true;
   sources?: string[];
   audience?: string;
   keyAudience?: true;
@@ -1549,7 +1545,6 @@ type WirePolicy = null | {
   sessionDays?: number;
   overlapMinutes?: number;
   mintedBy?: string;
-  approve?: true;
   onContention?: "alert";
   unsignedUploads?: true;
   repeats?: true;

@@ -26,16 +26,10 @@ const DESCRIPTION: Record<Passkeys['policy'], string> = {
     'This instance asks for a passkey at every sign-in, beside your account, and to confirm sensitive changes. One touch covers 30 minutes, renewed while you stay active.',
 };
 
-/**
- * Add a passkey from this device. A second one, like any guarded change,
- * needs a fresh touch first: asked before the device makes the new one, so
- * a cancelled confirmation leaves nothing behind on it.
- */
 function useAddPasskey(count: number) {
   const client = useCoffre();
   const queryClient = useQueryClient();
   const action = useAction();
-  // Busy from the click: the check before the ceremony, then the ceremony and its call, so a second click starts no second one.
   const [checking, setChecking] = useState(false);
   async function add() {
     if (checking || action.pending) return;
@@ -55,12 +49,10 @@ function useAddPasskey(count: number) {
   return { ...action, pending: checking || action.pending, add };
 }
 
-/** Account › Passkeys: yours, to add, rename and remove; and who reset them, when someone did. */
 export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed: Listed }) {
   const client = useCoffre();
   const adding = useAddPasskey(listed.passkeys.length);
   const { pending } = adding;
-  // A removal's refusal shows above the list, not in the row's narrow actions; the last action's, add or remove.
   const removal = useAction();
   const [removing, setRemoving] = useState<string | null>(null);
   const add = () => {
@@ -227,11 +219,6 @@ function RemovePasskey({ name, last, pending, disabled, onRemove }: { name: stri
   );
 }
 
-/**
- * A person's passkeys, on their page, for whoever runs the instance: how
- * many, and for an Owner, a reset, which removes every one and signs out
- * their browsers, for someone who lost their device.
- */
 export function MemberPasskeys({ member, email, count, resets }: { member: string; email: string; count: number; resets: boolean }) {
   const client = useCoffre();
   const { run, pending, error } = useAction();
@@ -272,7 +259,6 @@ export function MemberPasskeys({ member, email, count, resets }: { member: strin
   );
 }
 
-/** On Projects, while passkeys are optional and you have none: an invitation, once, to add one. */
 export function PasskeyPrompt() {
   const { add, pending, error } = useAddPasskey(0);
   const supported = useWebAuthnSupported();

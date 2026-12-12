@@ -12,22 +12,8 @@ import { Check, Plus, Search } from './icons';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 
-/** A name the vault takes for a new service account: no spaces, and no colon first. */
 const SERVICE_NAME = /^[^\s:]\S*$/;
 
-/**
- * Who a grant is for: picked from the registered users or service accounts, each shown
- * with what it already holds on this project, or typed when the list is not
- * yours to read. Whoever sets up service accounts may name a new one instead,
- * the last option, which the grant then makes (`admit`).
- *
- * Admins and owners list the directory, and whoever sets up service accounts
- * lists those they manage, and those on their projects. Asking on anyone
- * else's behalf would write a refusal to the audit log in their name, so they
- * get a text field and the server's answer instead. The list is asked for when the
- * dialog opens rather than with the page, since most visits never open it,
- * and shared with the Users and Service accounts pages through the cache.
- */
 export function PrincipalPicker({
   principalType,
   canList,
@@ -38,14 +24,10 @@ export function PrincipalPicker({
   onChange,
 }: {
   principalType: PrincipalType;
-  /** Whether you may list the directory: admins and owners, and for service accounts, whoever sets one up. */
   canList: boolean;
-  /** The project's grants, to show what each entry already holds. */
   grants: GrantRow[];
-  /** Whether a new service account may be named: whoever sets one up. */
   canCreate?: boolean;
   value: string;
-  /** Whether `value` is a new service account, to be made with the grant. */
   admit?: boolean;
   onChange: (principalId: string, admit: boolean) => void;
 }) {
@@ -84,7 +66,6 @@ export function PrincipalPicker({
   const matches = registered.filter((principal) =>
     principal.principalId.toLowerCase().includes(needle),
   );
-  // A name no account has: offered as a new one, which follows the filter as it is typed.
   const creatable = (text: string) =>
     canCreate && SERVICE_NAME.test(text.trim()) && !registered.some((principal) => principal.principalId === text.trim());
   const typed = query.trim();
@@ -109,7 +90,6 @@ export function PrincipalPicker({
             if (admit) onChange(creatable(event.target.value) ? event.target.value.trim() : '', creatable(event.target.value));
           }}
           onKeyDown={(event) => {
-            // Narrowed to one, Enter picks it rather than sending the form; to none, the new one.
             if (event.key !== 'Enter') return;
             if (matches.length === 1) {
               event.preventDefault();

@@ -20,7 +20,6 @@ import {
   accessPatch,
   dateFromExpiry,
   environmentAccess,
-  expiryFromDate,
   planFromGrants,
   withEnvironment,
   withLevel,
@@ -39,26 +38,18 @@ import { PersonalTokensCard } from './personal-tokens';
 import { MemberPasskeys } from './passkeys';
 import { PrincipalAvatar } from './principal';
 import { Tile } from './tile';
-import { Activity, Archive, Clock, Folder, Key, Link as LinkIcon, Pencil, Users, X } from './icons';
+import { Activity, Archive, Clock, Folder, Key, Link as LinkIcon, Pencil, Users } from './icons';
 import { PageTabs } from './tabs';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 
-/** The roles you may give at a project, or one of its environments: any where you manage access (`givable`). */
 type Offers = (project: ProjectSummary, environment: string | null) => readonly Role[];
 
-/** Who a user or service account is to the instance, as an owner reads it; null for anyone else. */
 function useReport(principalType: PrincipalType, principalId: string) {
   const { capabilities } = useShell();
   return useSuspenseQuery(queries.report(useCoffre(), memberRef(principalType, principalId), capabilities.runsInstance)).data;
 }
 
-/**
- * What `loadAccess` read in one request: their role and scope, and, for each
- * project where you manage access, the grants they hold there. For a
- * service account you manage, each project where you may give it
- * something, and what (`offers`).
- */
 function useMemberAccess(principalType: PrincipalType, principalId: string): {
   access: MemberAccess | null;
   error: string | null;
@@ -97,21 +88,13 @@ function useMemberAccess(principalType: PrincipalType, principalId: string): {
   };
 }
 
-/**
- * A user's or service account's page: who it is, its menu, and its tabs,
- * each a page of its own under this one. Access is a user's first tab; a
- * service account's is how it signs in, while it shows one. A tab the
- * deployment left out is not offered.
- */
 export function PrincipalLayout({ principalType, principalId }: { principalType: PrincipalType; principalId: string }) {
   const shell = useShell();
   const mounted = useMounted();
   const { capabilities } = shell;
   const report = useReport(principalType, principalId);
-  // A service account you manage, though you do not run the instance: what it holds, from its access.
   const { data: held } = useSuspenseQuery(queries.memberAccess(useCoffre(), memberRef(principalType, principalId), listsAccess(shell)));
   const yours = principalType === 'service' && held?.ok === true && held.managed;
-  // A role change or removal made from this page's menu, refused.
   const { status, dismiss } = useChangeStatus(directoryList.queryKey);
   const change = status(memberRef(principalType, principalId));
   const kind = KIND[principalType];
@@ -133,9 +116,6 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
         ? { principalType, principalId, instanceRole: 'member' as const, scope: null, tampered: false, managed: true }
         : undefined;
 
-  // Owners get a report about anyone ever registered, removed or not, so a
-  // miss there means there is no such user. Everyone else only reaches this
-  // page through projects they manage, or a service account they manage.
   const unknown = report?.ok === true && found === null;
   if (unknown || (report === null && managedProjects(shell.projects).length === 0 && !yours)) {
     return (
@@ -173,7 +153,6 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
         <Link key="access" to="/users/$user" params={{ user: principalId }} activeOptions={{ exact: true, includeSearch: false }}>
           {access}
         </Link>,
-        // Only an owner reads the report that lists them; removal disconnects them.
         hasAppsTab(shell, report) && mounted('/users/$user/apps') && (
           <Link key="apps" to="/users/$user/apps" params={{ user: principalId }}>
             <LinkIcon size={15} />
@@ -242,11 +221,6 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
   );
 }
 
-/**
- * A user's or service account's Access tab: its grants on every project
- * where you manage access, and on every project; once it is removed, what
- * its offboarding did instead.
- */
 export function PrincipalAccess({ principalType, principalId }: { principalType: PrincipalType; principalId: string }) {
   const shell = useShell();
   const report = useReport(principalType, principalId);
@@ -256,9 +230,7 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
   const found = report?.ok === true ? report.report : null;
   const removed = found?.status === 'removed';
 
-  // One request, so one error, said once in place of the rows (`UnreadAccess`).
   const rows = accessRows(access).flatMap((row) => (row.grant === null ? [] : [row]));
-  // Grants to someone removed are refused until they are added back.
   const editable = removed
     ? []
     : access.filter(
@@ -269,7 +241,6 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
     <>
       {removed && found !== null && <RemovedNotice report={found} />}
 
-      {/* Removal ends every grant, so there is no access left to show. */}
       {!removed && (
         <>
           {people && held !== null && <InstanceRoleNote access={held} />}
@@ -338,7 +309,6 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
         />
       )}
       {found !== null && <PrincipalReportCards report={found} />}
-      {/* A report from an instance before 0.7, mid-deploy or rolled back, lists none, nor does 0.16's yet (null). */}
       {found !== null && !removed && (found.personalTokens ?? []).length > 0 && (
         <MemberPersonalTokens member={memberRef(principalType, principalId)} tokens={found.personalTokens ?? []} total={found.totals.personalTokens} />
       )}
@@ -346,7 +316,6 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
   );
 }
 
-/** A person's personal tokens, for whoever runs the instance, who reads their report and may revoke any of them. */
 function MemberPersonalTokens({ member, tokens, total }: { member: string; tokens: TokenRow[]; total: number | null }) {
   return (
     <PersonalTokensCard
@@ -358,7 +327,6 @@ function MemberPersonalTokens({ member, tokens, total }: { member: string; token
   );
 }
 
-/** What a person's instance role gives them, above the grants that add to it: nothing for a Member. */
 function InstanceRoleNote({ access }: { access: MemberAccess }) {
   const { instanceRoles } = useRoles();
   if (access.instanceRole === 'member') return null;
@@ -374,7 +342,6 @@ function InstanceRoleNote({ access }: { access: MemberAccess }) {
   );
 }
 
-/** Their access could not be read: why, and another try, never an empty list that reads as no access. */
 function UnreadAccess({ member, error }: { member: string; error: string }) {
   const queryClient = useQueryClient();
   const [retrying, setRetrying] = useState(false);
@@ -397,14 +364,6 @@ function UnreadAccess({ member, error }: { member: string; error: string }) {
   );
 }
 
-/**
- * One principal's access to every project you manage, edited in one place.
- *
- * Each project opens set to what the principal holds: a project-wide level,
- * or read or write per environment, each with its own expiry. Saving sends
- * only the difference, every project in one `access.set`: the server applies
- * all of it in one transaction, or none of it.
- */
 function EditAccess({
   principalType,
   principalId,
@@ -428,13 +387,11 @@ function EditAccess({
   const rows = access.map(({ project, grants }) => {
     const environments = project.environments
       .filter(
-        // Your personal config takes no grant: it is no place to give access to.
         (environment) => environment.details !== null && environment.details.archivedAt === null && !environment.personal,
       )
       .map((environment) => environment.slug);
     const held = planFromGrants(grants, environments);
     const plan = Object.hasOwn(edits, project.slug) ? edits[project.slug] : held;
-    // What you may give here: every role where you manage access; a service account you manage, what you hold.
     const whole = offers(project, null);
     const each = Object.fromEntries(environments.map((slug) => [slug, offers(project, slug)]));
     return { project, grants, environments, held, plan, whole, each, changes: accessChanges(grants, plan) };
@@ -530,7 +487,6 @@ function EditAccess({
                   >
                     {held.level === 'custom' && <option value="custom">Keep as is</option>}
                     <option value="none">No access</option>
-                    {/* What you may give on the whole project, and what they hold there already, given or not. */}
                     {[...new Set([...whole, ...(plan.level === 'project' && plan.role !== null ? [plan.role] : [])])].map((role) => (
                       <option key={role} value={`role:${role}`}>
                         {role === 'owner' ? nameOf(role) : `${nameOf(role)}: all`}

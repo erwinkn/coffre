@@ -9,11 +9,6 @@ import { Card } from './page';
 import { RowFailure, RowPending, rowClass } from './row-state';
 import { ConfirmButton, EmptyState, ErrorLine, Timestamp } from './ui';
 
-/**
- * MCP clients connected as someone: your own on your account page, or a
- * person's on theirs, for an owner. Each row says what the app is, what it
- * may do, and when it was last used; Disconnect stops it at its next request.
- */
 export function ConnectedAppsCard<TData>({
   apps,
   change,

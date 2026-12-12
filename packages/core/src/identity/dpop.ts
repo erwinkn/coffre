@@ -1,22 +1,4 @@
-/**
- * Checking a workload's proof: the verifying half of `@coffre/client/dpop`, whose canonicalization
- * it runs, so both sides agree on every byte. Cheapest first:
- *
- *   1. shape     at most 2 KiB, `typ` exactly `dpop+jwt`, `alg` exactly `ES256`
- *   2. the key   `jwk` exactly `kty`, `crv`, `x` and `y`, a point on P-256
- *   3. claims    `jti` 16 bytes, `iat` an integer, `hdr` at most 32 names, none unsigned
- *                                                          (`parseProof`, no I/O)
- *   4. the session row, from the token's hash: the server's, between the two
- *   5. key and signature   the thumbprint is the row's `jkt`, then ES256
- *   6. what was signed     `htm`, `htu`, `ath`, `req`, then `iat` within ±300 s
- *                                                          (`verifyProof`)
- *   7. the gate's nonce and `jti`: the server's again (`Gate`)
- *
- * Each claim the caller expects (`ath` with a token, `hdr` and `req` with a
- * request's content) must be there, and one it does not expect must not.
- * Two signatures of one payload, `(r, s)` and `(r, n − s)`, both verify:
- * they carry one `jti`, which the gate takes once.
- */
+import type { JsonObject } from '@coffre/client';
 import {
   canonicalHtu,
   fetchMethod,
@@ -35,42 +17,30 @@ import {
 
 export { canonicalHtu, canonicalRequest, fetchMethod, MAX_PROOF_LENGTH, MAX_SIGNED_HEADERS, sentTarget, thumbprint, type ProofClaims, type PublicJwk } from '@coffre/client/dpop';
 
-/** How far a proof's `iat` may be from now: the nonce, not the clock, is what makes a proof fresh. */
 export const PROOF_SKEW_SECONDS = 300;
 
-/** Why a proof was refused, which a 401's `reason` names under `error="invalid_dpop_proof"`. */
 export type ProofReason = 'malformed' | 'key' | 'jkt' | 'signature' | 'htm' | 'htu' | 'ath' | 'req' | 'iat';
 
 export type ProofRefusal = { ok: false; reason: ProofReason; message: string };
 
-/** A proof whose shape, key and claims hold: what `verifyProof` checks against the request. */
 export type ParsedProof = {
   ok: true;
   jwk: PublicJwk;
   claims: ProofClaims;
-  /** The headers it signs, in `hdr`'s order; null for a proof that signs no content. */
   hdr: readonly string[] | null;
   signingInput: string;
   signature: Uint8Array;
 };
 
-/** A proof that holds for its request: its key's thumbprint, and what the gate checks. */
 export type VerifiedProof = { ok: true; jkt: string; jti: string; nonce: string | null; iat: number; hdr: readonly string[] | null };
 
-/** What the request says a proof must sign. */
 export type ProofExpectation = {
-  /** The request's method and URL, as received: `Request.method`, which the Fetch API has normalized as `fetchMethod` does. */
   method: string;
   url: string | URL;
-  /** The session row's `jkt`; none at the exchange, where the proof's key becomes the session's. */
   jkt?: string;
-  /** The session token the request carries, which `ath` signs; none at the exchange. */
   token?: string;
-  /** The request's headers and its body's digest, which `hdr` and `req` sign: for a request coffre forwards. */
   content?: { headers: Headers; body: string };
-  /** Seconds `iat` may be from now: 300 unless said, 60 at the exchange. */
   skewSeconds?: number;
-  /** Now, in milliseconds, for tests. */
   now?: number;
 };
 
@@ -81,26 +51,24 @@ const ENCODER = new TextEncoder();
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
 const CLAIMS = new Set(['jti', 'htm', 'htu', 'iat', 'ath', 'nonce', 'hdr', 'req']);
 
-/** A part of the proof as a JSON object, or null for anything else. */
-function jsonPart(part: string): Record<string, unknown> | null {
+function jsonPart(part: string): JsonObject | null {
   const bytes = fromBase64url(part);
   if (bytes === null) return null;
   try {
     const value: unknown = JSON.parse(DECODER.decode(bytes));
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : null;
   } catch {
     return null;
   }
 }
 
-function exactly(value: Record<string, unknown>, keys: readonly string[]): boolean {
+function exactly(value: JsonObject, keys: readonly string[]): boolean {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
 const isDigest = (value: unknown): value is string => typeof value === 'string' && fromBase64url(value)?.length === 32;
 
-/** Steps 1 to 3: the proof's shape, its key's and its claims', with no I/O. */
 export function parseProof(proof: string): ParsedProof | ProofRefusal {
   if (proof.length > MAX_PROOF_LENGTH) return refuse('malformed', `a proof is at most ${MAX_PROOF_LENGTH} characters`);
   const parts = proof.split('.');
@@ -110,7 +78,7 @@ export function parseProof(proof: string): ParsedProof | ProofRefusal {
   if (header === null || !exactly(header, ['typ', 'alg', 'jwk']) || header.typ !== 'dpop+jwt' || header.alg !== 'ES256') {
     return refuse('malformed', 'a proof\'s header is exactly { typ: "dpop+jwt", alg: "ES256", jwk }');
   }
-  const jwk = header.jwk as Record<string, unknown>;
+  const jwk = header.jwk as JsonObject;
   if (
     typeof jwk !== 'object' || jwk === null || Array.isArray(jwk) || !exactly(jwk, ['kty', 'crv', 'x', 'y'])
     || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !isCoordinate(jwk.x) || !isCoordinate(jwk.y)
@@ -146,16 +114,10 @@ function isCoordinate(value: unknown): value is string {
   return typeof value === 'string' && fromBase64url(value)?.length === 32;
 }
 
-/**
- * Steps 5 and 6: the proof against its request, `parseProof`'s first when
- * given a string. Nothing here reads a store, so the gate (step 7) still
- * decides whether this `jti` was seen.
- */
 export function verifyProof(proof: string | ParsedProof, expect: ProofExpectation): Promise<VerifiedProof | ProofRefusal> {
   return checkProof(proof, expect);
 }
 
-/** @internal The server already hashed the presented token to find this session. Use those same bytes for ath. */
 export function verifySessionProof(proof: ParsedProof, expect: Omit<ProofExpectation, 'token'> & { jkt: string; tokenHash: Buffer }): Promise<VerifiedProof | ProofRefusal> {
   return checkProof(proof, expect, expect.tokenHash);
 }
@@ -215,32 +177,15 @@ async function checkProof(proof: string | ParsedProof, expect: ProofExpectation,
   return { ok: true, jkt, jti: claims.jti, nonce: claims.nonce ?? null, iat: claims.iat, hdr };
 }
 
-/** A count a request asks the gate for: the requests under `key` in the last `windowMs`, at most `most`. */
 export type GateCount = { key: string; windowMs: number; most: number };
 
-/** What the gate answers a request: its nonce on success, or why not. */
 export type GateAdmission =
   | { ok: true; nonce: string }
   | { ok: false; reason: 'use_dpop_nonce'; nonce: string }
   | { ok: false; reason: 'replayed' | 'overloaded' }
-  /** `first`: the first refusal of this key in its window, which alerts. */
   | { ok: false; reason: 'limit'; key: string; retryAfterMs: number; first: boolean };
 
-/**
- * One workload's gate (section 5.2): a Durable Object on Workers, an object
- * in the process on Node. Its nonces are epochs: a gate accepts the current
- * and the previous one, remembers each epoch's `jti`s, and draws a new epoch
- * when it starts, so a restart forgets nothing that matters. It decides no
- * one's access: freezes, revocations and grants are the database's.
- */
 export interface Gate {
-  /** Its current nonce, `g<n>.<epoch>`, for an answer that admits no proof: the exchange's `DPoP-Nonce`. */
   nonce(): Promise<string>;
-  /**
-   * Replay and nonce, for a request that carries a proof (a Cloudflare call
-   * carries none, and has counts only); then, in the same call, every count
-   * the request asks for. A nonce of an epoch gone gets `use_dpop_nonce`; a
-   * proof with none never reaches the gate, and gets `nonce()`'s.
-   */
   admit(request: { replay?: { session: string; jti: string; nonce: string }; counts?: readonly GateCount[] }): Promise<GateAdmission>;
 }

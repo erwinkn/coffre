@@ -1,17 +1,3 @@
-/**
- * Writes the mark's files from `src/components/mark.ts`:
- *
- *   src/assets/          what the app links: the iOS icon
- *   docs/brand/          the README's mark, the SVG favicon on its own, and
- *                        16 and 48px PNGs
- *   ../cli/assets/       the 512px logo for the GitHub App setup makes,
- *                        which the CLI ships and names
- *
- *   node scripts/icons.ts
- *
- * It rasterizes the paths itself, antialiased like a browser (16 rows of
- * coverage per pixel, exact across), so it needs nothing but Node.
- */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -21,7 +7,6 @@ const assets = new URL('../src/assets/', import.meta.url);
 const brand = new URL('../../../docs/brand/', import.meta.url);
 const cli = new URL('../../cli/assets/', import.meta.url);
 
-/** Square: GitHub and iOS round the corners themselves. */
 const FILES: { dir: URL; name: string; size: number; square?: boolean }[] = [
   { dir: assets, name: 'apple-touch-icon.png', size: 180, square: true },
   { dir: brand, name: 'favicon-16.png', size: 16 },
@@ -44,7 +29,6 @@ function roundedSquare(r: number): string {
 
 type Point = [number, number];
 
-/** How much of each pixel the path covers, from 0 to 1, filled even-odd. */
 function coverage(path: string, size: number): Float64Array {
   const scale = size / 32;
   const edges: [Point, Point][] = [];
@@ -71,7 +55,6 @@ function coverage(path: string, size: number): Float64Array {
   return cover;
 }
 
-/** A path of M, H, V, L, A (circular) and Z, as closed polygons. */
 function outline(path: string): Point[][] {
   const tokens = path.match(/[A-Za-z]|-?[\d.]+/g)!;
   const rings: Point[][] = [];
@@ -94,7 +77,6 @@ function outline(path: string): Point[][] {
   return rings;
 }
 
-/** A circular arc as points, its start excluded (SVG 1.1, F.6.5). */
 function arc([x1, y1]: Point, [x2, y2]: Point, radius: number, large: boolean, sweep: boolean): Point[] {
   const [hx, hy] = [(x1 - x2) / 2, (y1 - y2) / 2];
   const half = hx * hx + hy * hy;
@@ -112,7 +94,6 @@ function arc([x1, y1]: Point, [x2, y2]: Point, radius: number, large: boolean, s
   });
 }
 
-/** The mark over its tile, blended as browsers do, in sRGB. */
 function png(size: number, tile: Float64Array, mark: Float64Array): Buffer {
   const [under, over] = [rgb(TILE), rgb(INK)];
   const rows = Buffer.alloc(size * (1 + size * 4));
@@ -130,7 +111,7 @@ function png(size: number, tile: Float64Array, mark: Float64Array): Buffer {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(size, 0);
   header.writeUInt32BE(size, 4);
-  header.set([8, 6, 0, 0, 0], 8); // 8 bits, RGBA
+  header.set([8, 6, 0, 0, 0], 8);
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', header),

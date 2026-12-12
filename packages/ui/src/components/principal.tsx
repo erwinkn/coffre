@@ -5,7 +5,6 @@ import { Key } from './icons';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 
-/** A person's initial, or a key for a machine. */
 export function PrincipalAvatar({
   type,
   id,
@@ -23,10 +22,6 @@ export function PrincipalAvatar({
   );
 }
 
-/**
- * A user or token, linking to its own page, if the deployment kept it.
- * `stretch` makes the link cover the whole table row it sits in.
- */
 export function PrincipalLink({
   type,
   id,

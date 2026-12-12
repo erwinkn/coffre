@@ -1,3 +1,4 @@
+import { parseJson } from '../src/json.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -43,7 +44,7 @@ test('a GET sends its input as the query, anything else as a JSON body', async (
   assert.equal(requests[0].body, '');
   assert.equal(requests[1].method, 'PATCH');
   assert.equal(requests[1].headers.get('content-type'), 'application/json');
-  assert.deepEqual(JSON.parse(requests[1].body), { A: '1', OLD: null });
+  assert.deepEqual(parseJson(requests[1].body), { A: '1', OLD: null });
 });
 
 test('reveal is a POST that names the path in the body', async () => {
@@ -51,7 +52,7 @@ test('reveal is a POST that names the path in the body', async () => {
   await client.secrets.reveal('market/prod/DATABASE_URL');
   assert.equal(requests[0].method, 'POST');
   assert.equal(requests[0].url, 'https://coffre.acme.example/api/reveals');
-  assert.deepEqual(JSON.parse(requests[0].body), { path: 'market/prod/DATABASE_URL' });
+  assert.deepEqual(parseJson(requests[0].body), { path: 'market/prod/DATABASE_URL' });
 });
 
 test('member ids are encoded as one segment', async () => {

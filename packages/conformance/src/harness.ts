@@ -1,15 +1,4 @@
-// Run a deployment made like `coffre init` makes one, unedited: settings go
-// in as the environment its wrangler.jsonc or .env would give it, with
-// GitHub's URLs pointed at a stand-in IdP running in this process.
-//
-//   workers  two Workers under `wrangler dev`
-//   node     the app's build under srvx and its vault process
-//
-// Either on a Postgres database of its own, created for the run and dropped
-// after, each component through its own login.
-//
-// Ports: coffre on `port`, the IdP on the next, wrangler's inspector on the
-// one after.
+import { parseJson } from '@coffre/client';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -28,11 +17,8 @@ export type Kind = 'workers' | 'node';
 
 export type HarnessOptions = {
   port: number;
-  /** Postgres as a login that may create databases. */
   postgres?: string;
-  /** The same server as coffre_runtime, the login the app runs as. */
   runtime?: string;
-  /** The same server as coffre_vault_runtime, the login the vault runs as. */
   vaultRuntime?: string;
 };
 
@@ -40,54 +26,26 @@ export type Deployment = {
   kind: Kind;
   origin: string;
   idp: DevIdp;
-  /** The one bootstrap Owner the vault is told of: the first to sign in, who owns the instance. */
   owner: string;
-  /** Whether it serves a database its vault has not adopted yet, so /readyz fails until it has. */
   fresh: boolean;
-  /** What the Cron trigger does every five minutes. */
   scheduled(options?: { allowFailure?: boolean }): Promise<void>;
-  /** Stop what serves the deployment and start it again on the same data: new isolates on Workers, new processes on Node. */
   restart(): Promise<void>;
-  /**
-   * Restart it with its vault's passkeys as `policy` (`PASSKEYS`), off
-   * until then. A browser offers passkeys at localhost but at no IP address,
-   * so while they are on, the deployment names itself by `localhost`: the
-   * origin returned, which browsers then use. `off` puts both back.
-   */
   passkeys(policy: 'off' | 'optional' | 'required'): Promise<string>;
-  /** The process group of each process serving it, by name, for whoever measures them: `wrangler` on Workers; `vault` and `server` on Node. */
   serving(): Record<string, number>;
-  /** The app's database, as its owner. */
   database(): Promise<Sql>;
-  /** The app's database as the login the app runs as. */
   runtime: () => Promise<Sql>;
-  /** The database as the login the vault runs as. */
   vaultRuntime: () => Promise<Sql>;
-  /** The browser's half of the app's build: its static files. */
   clientDir: string;
-  /** The processes' output: all of it, or the last `tail` characters of each. */
   output(tail?: number): string;
   stop(): Promise<void>;
 };
 
 const OWNER = 'root@conformance.example';
 
-/**
- * The vault's Owners, under each name a deployment's vault may read them by:
- * `OWNERS`, and `BOOTSTRAP_OWNERS` and 0.5's `ROOT_ADMINS`, read until 0.7,
- * as an older deployment's vault entry still does. Each Worker gets only the
- * vars its wrangler.jsonc declares.
- */
 export const OWNER_VARS = { OWNERS: OWNER, BOOTSTRAP_OWNERS: OWNER, ROOT_ADMINS: OWNER };
 
 type Child = { name: string; child: ChildProcess; daemon: boolean; exited: boolean; output: Buffer[] };
 
-/**
- * The CLI the deployment pins, as its pipeline runs it: `pnpm exec coffre`,
- * found from its folder, so only as one of its own packages. Its entry is
- * run with Node, so that it needs no bin linked, as a workspace links none
- * before its build.
- */
 function deploymentCli(dir: string): string {
   let manifest: string;
   try {
@@ -95,7 +53,7 @@ function deploymentCli(dir: string): string {
   } catch {
     throw new Failure(`${dir} has no @coffre/cli of its own: pin it among its devDependencies, as coffre init does, and install`);
   }
-  const bin = (JSON.parse(readFileSync(manifest, 'utf8')) as { bin?: Record<string, string> }).bin?.coffre;
+  const bin = (parseJson(readFileSync(manifest, 'utf8')) as { bin?: Record<string, string> }).bin?.coffre;
   if (bin === undefined) throw new Failure(`${manifest} names no coffre bin`);
   return join(dirname(manifest), bin);
 }
@@ -104,7 +62,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
   const { port } = options;
   const dir = resolve(at);
   const origin = `http://127.0.0.1:${port}`;
-  // What the deployment is started with: its passkeys, off but for the checks of them, and so the origin it names itself by.
   const settings = { passkeys: 'off', publicUrl: origin };
   for (const taken of [port, port + 1, port + 2]) {
     const busy = await fetch(`http://127.0.0.1:${taken}/`).then(
@@ -120,8 +77,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
   }
 
   const scratch = mkdtempSync(join(tmpdir(), `coffre-conformance-${kind}-`));
-  // The shell's own COFFRE_* (a sourced .env.dev, say) must not reach the
-  // deployment: it gets what it is handed here, and nothing else.
   const shell = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('COFFRE_')));
   const children: Child[] = [];
   const output = (tail = Infinity) =>
@@ -133,7 +88,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     const child = spawn(command, args, {
       cwd: dir,
       env: { ...shell, ...env },
-      // Its own process group, so stopping it stops what it started (workerd).
       detached: true,
       stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
@@ -145,7 +99,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     child.stdout!.on('data', (chunk: Buffer) => entry.output.push(chunk));
     child.stderr!.on('data', (chunk: Buffer) => entry.output.push(chunk));
     child.once('exit', () => (entry.exited = true));
-    // Not started at all: no 'exit' may follow.
     child.once('error', (error) => {
       entry.output.push(Buffer.from(`${error.message}\n`));
       entry.exited = true;
@@ -154,7 +107,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     return entry;
   }
 
-  /** Stop one of the daemons on purpose: its exit fails nothing. */
   async function halt(entry: Child): Promise<void> {
     entry.daemon = false;
     if (entry.exited) return;
@@ -197,13 +149,15 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
         if (!exited) {
           try {
             process.kill(-child.pid!, signal);
-          } catch {}
+          } catch {
+            continue;
+          }
         }
       }
       await sleep(500);
     }
-    await idp.stop().catch(() => {});
-    await cleanup().catch(() => {});
+    await Promise.allSettled([idp.stop()]);
+    await Promise.allSettled([cleanup()]);
     rmSync(scratch, { recursive: true, force: true });
   }
 
@@ -221,7 +175,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     throw error;
   }
 
-  /** Restart with passkeys as `policy`, at localhost while they are on: the origin a browser then uses. */
   async function withPasskeys(policy: 'off' | 'optional' | 'required', restart: () => Promise<void>): Promise<string> {
     settings.passkeys = policy;
     settings.publicUrl = policy === 'off' ? origin : `http://localhost:${port}`;
@@ -229,10 +182,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     return settings.publicUrl;
   }
 
-  /**
-   * The run's own database, made and migrated, as each login reaches it: migrated as the deployment's pipeline does
-   * before it deploys, by its own CLI's `coffre migrate`, in its folder, the owner's URL piped in.
-   */
   async function ownDatabase() {
     const name = `coffre_conformance_${randomBytes(4).toString('hex')}`;
     const owner = withDatabase(options.postgres!, name);
@@ -247,7 +196,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
 
   async function startWorkers(): Promise<Deployment> {
     const { owner, runtime, vaultRuntime } = await ownDatabase();
-    // The app as it deploys: its Start app, built by its own Vite, which wrangler runs unbundled.
     await run(bin('vite'), ['build', 'app']);
     const state = join(scratch, 'state');
     const startWrangler = () => start('wrangler', bin('wrangler'), [
@@ -255,13 +203,9 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
       ...['-c', drainingConfig(join(dir, 'app/dist/server')), '-c', 'vault/wrangler.jsonc'],
       ...['--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(port + 2)],
       ...['--persist-to', state, '--show-interactive-dev-session=false'],
-      // Not in wrangler.jsonc's vars, so not taken from the environment.
       ...['--var', `GITHUB_URL:${github.GITHUB_URL}`, '--var', `GITHUB_API_URL:${github.GITHUB_API_URL}`],
-      // The dev IdP's workload issuer is plain HTTP on loopback, which only a check may trust.
       ...['--var', 'ALLOW_LOOPBACK_ISSUERS_FOR_DEVELOPMENT:true'],
     ], {
-      // Wrangler hands each Worker the vars and secrets its own
-      // wrangler.jsonc declares, from here: the app never sees the vault key.
       PUBLIC_URL: settings.publicUrl,
       PASSKEYS: settings.passkeys,
       GITHUB_CLIENT_ID: github.GITHUB_CLIENT_ID,
@@ -319,9 +263,7 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
       return started;
     };
     let vault = await startVault();
-    // The pages as they run: the deployment's Start app, built by its own Vite.
     await run(bin('vite'), ['build', 'app']);
-    // As `pnpm start` runs it: the app's build, under srvx.
     const startServer = () =>
       start('server', bin('srvx'), ['--prod', '--host=127.0.0.1', 'app/dist/server/server.js'], {
         PORT: String(port),
@@ -346,9 +288,6 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
       idp,
       owner: OWNER,
       fresh: false,
-      // `serve` runs the job as it starts, and every five minutes after: so restart the server, as the Cron trigger's
-      // request does on Workers. 0.14's run ended with the vault's checkpoint entry, which this waited for; 0.16's app has
-      // no job left, the signer's minute does the upkeep, so the server answering is its end.
       async scheduled() {
         await halt(server);
         server = startServer();

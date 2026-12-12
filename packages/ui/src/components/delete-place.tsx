@@ -8,12 +8,6 @@ import { useAction } from '../lib/use-action';
 import { Trash } from './icons';
 import { ErrorLine, Modal, Notice, Spinner } from './ui';
 
-/**
- * Deleting an archived project or environment for good, `market` or
- * `market/prod`. The dialog first asks the server what the deletion would
- * take, then needs the place's path typed out before it deletes: nothing
- * brings it back, so the one click a slip can make is never enough.
- */
 export function DeletePlaceDialog({
   path,
   open,
@@ -23,7 +17,7 @@ export function DeletePlaceDialog({
   path: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onDeleted: (deletion: Deletion) => unknown;
+  onDeleted: (deletion: Deletion) => void;
 }) {
   const coffre = useCoffre();
   const plan = useQuery({ ...queries.deletion(coffre, path), enabled: open });
@@ -112,7 +106,6 @@ export function DeletePlaceDialog({
   );
 }
 
-/** What the deletion takes and what it keeps, in the server's numbers. */
 function DeletionSummary({ deletion, what }: { deletion: Deletion; what: 'project' | 'environment' }) {
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const environments = what === 'project' && deletion.environments.length > 0 ? (

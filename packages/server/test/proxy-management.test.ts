@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { CoffreError, createClient } from '@coffre/client';
+import { CoffreError, createClient, parseJson } from '@coffre/client';
 import { generateToken } from '@coffre/core/identity';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { credential, emptyDatabase, environment, grant, identity, instance, principal, project, role, rows, secret, value, write } from '@coffre/vault/testing';
@@ -72,7 +72,7 @@ test('each kind can be created, updated and removed with the digest of the liste
     const row = listing.routes.find((route) => route.name === name)!;
     assert.deepEqual(row, { definition, name, kind: definition.kind, source: 'database', digest: saved.routeDigest, savedAt: saved.savedAt, savedBy: owner });
     assert.equal(hash(JSON.stringify(row.definition)), saved.routeDigest);
-    const edited = JSON.parse(JSON.stringify(definition).replace('one.example', 'two.example').replace('"DB"', '"OTHER_DB"').replace('"TOKEN"', '"OTHER_TOKEN"').replace('"KEY"', '"OTHER_KEY"')) as Definition;
+    const edited = parseJson(JSON.stringify(definition).replace('one.example', 'two.example').replace('"DB"', '"OTHER_DB"').replace('"TOKEN"', '"OTHER_TOKEN"').replace('"KEY"', '"OTHER_KEY"')) as Definition;
     const updated = await cli.save(name, { definition: edited, digest: saved.digest });
     assert.notEqual(updated.digest, saved.digest);
     await assert.rejects(cli.save(name, { definition, digest: saved.digest }), refused(409, 'stale'));
@@ -120,7 +120,6 @@ test('stored routes confirm their revision on forward and compute, and the table
   const outOfBand = async (name: string, definition: string | null, routes: string) => {
     const saved = await app.vault.change({ token: hash('owner'), proof: null, ip: null, request: crypto.randomUUID(), op: 'proxy.save', name, definition, routes });
     assert.ok(!('refused' in saved));
-    // Expire the vault's remembered use while the app still has its settled snapshot.
     app.world.memory.reads.clear();
   };
   const saved = await cli.save('forward', { definition: forwarded, digest: empty });

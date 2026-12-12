@@ -5,10 +5,6 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter } from 
 
 import { parseSearch, stringifySearch, stringsOf } from '../src/lib/search.ts';
 
-// The router's search keeps every value a string (`lib/search.ts`), so the
-// consent page reads an MCP client's parameters as sent: its validateSearch
-// is `stringsOf` (options.ts, which loads pages, so not from Node).
-
 test('every value is read as the URL has it, and written back the same', () => {
   const sent = '?state=1e5&code=0123&detail=1&flag=true&empty=&scope=read+write';
   const search = parseSearch(sent);

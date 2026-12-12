@@ -1,7 +1,4 @@
-// Ending a credential, and linking and unlinking an account
-// (src/ops/signin.ts): changes a caller
-// asks. Through the contract as the app calls it, with the signer reading
-// what it wrote.
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -26,16 +23,8 @@ const [root, ada, bo, cy, dee] = [user('root'), user('ada'), user('bo'), user('c
 const [ci, bare] = ['token:ci', 'token:bare'];
 const GITHUB = 'issuer-of-github';
 let signer: Signer;
-/** The rows' ids, by label. */
 const ids: Record<string, string> = {};
 
-/**
- * Root runs the instance. Ada, Bo and Cy are members: Bo a Developer of
- * market/dev, Cy a Viewer there. Dee was removed and let back in. The
- * service account `ci` holds Developer on market/dev and was admitted by
- * Bo; `bare` holds nothing and was admitted by Ada. market protects prod.
- * Ada signs in with GitHub and Okta; Bo and Dee with GitHub.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -79,7 +68,6 @@ beforeEach(async () => {
     ...rows('identities', adaGithub, adaOkta, boGithub, deeGithub),
     ...rows('credentials', ...made),
   );
-  // The signer has signed the instance as made: what it finds after is a test's own.
   assert.deepEqual(await checked(), []);
 });
 
@@ -92,24 +80,20 @@ const link = (label: string, account: Account): Asked<'account.link'> => ({ ...s
 const unlink = (label: string, identity: string): Asked<'account.unlink'> => ({ ...shown(label), op: 'account.unlink', identity });
 const deciding = world;
 
-/** Who a token is, as the vault answers any request that shows it. */
 const who = async (label: string) => {
   world.memory.callers.clear();
   const answer = await vault.caller(shown(label));
   return 'refused' in answer ? answer.refused : `${answer.principal} ${answer.credential.kind}`;
 };
 const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => ({ kept: row.kept, ...entryOf(world.keys, row)! }));
-/** What an entry did to the rows it names: `<table> <made|read|replaced>`, sorted. */
 const touched = (entry: Awaited<ReturnType<typeof entries>>[number]) =>
-  [...new Set(entry.rows.filter(({ was, now }) => was !== now).map(({ row, was }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : 'replaced'}`))].sort();
+  [...new Set(entry.rows.filter(({ was, now }) => was !== now).map(({ row, was }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : 'replaced'}`))].sort();
 const revoked = async () => (await rowsOf<{ label: string }>(world.owner, sql`SELECT label FROM credentials WHERE revoked_at IS NOT NULL ORDER BY label`)).map((row) => row.label);
-/** Everything the vault told the signer of, signed, and the rows held to its mirror: what it found. */
 async function checked() {
   for (const hash of world.woken.splice(0)) await signer.wake(hash);
   await signer.run(true);
   return (await signer.take()).map((finding) => finding.found);
 }
-/** One change that deletes the rows a condition finds, as a revocation of a grant does. */
 async function dropped(table: keyof typeof TABLES, where: SQL) {
   const result = await change(world, {
     read: { found: part(TABLES[table], where) },
@@ -117,7 +101,6 @@ async function dropped(table: keyof typeof TABLES, where: SQL) {
   });
   assert.ok(!('refused' in result));
 }
-/** Rows edited behind the vault: their MAC no longer the vault's, so no decision sees them. Undone by what it returns, which puts each MAC back. */
 async function forged(table: string, where: SQL): Promise<() => Promise<void>> {
   const was = await rowsOf<{ mac: Buffer }>(world.owner, sql`SELECT mac FROM ${sql.identifier(table)} WHERE ${where}`);
   assert.equal(was.length, 1);
@@ -130,7 +113,6 @@ test('signing out while a caller records activity prevents that lookup from repo
   let finish!: () => void;
   const started = new Promise<void>((resolve) => { start = resolve; });
   const paused = new Promise<void>((resolve) => { finish = resolve; });
-  // The lookup itself runs in a transaction. Only its last-used update runs through execute.
   const execute = world.db.execute.bind(world.db);
   t.mock.method(world.db, 'execute', async (...args: Parameters<typeof execute>) => {
     start();
@@ -153,7 +135,6 @@ test('signing out ends the credential the request came in on: one row, an entry 
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.credential, entry.request, entry.ip], [false, 'sign_out', ada, ids['ada-web'], 'req-1', '192.0.2.7']);
   assert.deepEqual(entry.detail, { credential: ids['ada-web'], kind: 'browser', principal: ada });
   assert.deepEqual(touched(entry), ['credentials replaced']);
-  // A token a service, or a person's personal token, signs out the same way.
   for (const label of ['ci-token', 'ada-pat']) assert.ok(!('refused' in await vault.change(end(label, null))), label);
   assert.deepEqual(await revoked(), ['ada-ended', 'ada-pat', 'ada-web', 'ci-token']);
   assert.deepEqual(await checked(), []);
@@ -172,11 +153,9 @@ test('a person ends their own credentials by id, on a session: a session or a ha
   assert.ok(!('refused' in await vault.change(end('ada-cli', ids['ada-web']!))));
   let entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.action, entry.detail.kind, touched(entry)], [false, 'token.revoke', 'browser', ['credentials replaced']]);
-  // Their personal token, from the members route: kept.
   assert.ok(!('refused' in await vault.change(end('ada-cli', ids['ada-pat']!, { member: ada }))));
   entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.action, entry.detail.kind], [true, 'token.revoke', 'personal']);
-  // The credential they came in on, by its id: ended, as an ending and not a sign-out.
   assert.ok(!('refused' in await vault.change(end('ada-cli', ids['ada-cli']!))));
   assert.deepEqual([(await entries()).at(-1)!.action, await who('ada-cli')], ['token.revoke', 'unauthenticated']);
   assert.deepEqual(await revoked(), ['ada-cli', 'ada-ended', 'ada-pat', 'ada-web']);
@@ -216,10 +195,8 @@ test("a workload's session ends its service's tokens on the members route, as 0.
 });
 
 test('an environment unprotected behind the vault refuses, tampered: it may be protected, where whoever would manage the service holds less', async () => {
-  // A role that only uses what it holds in a protected environment: a Maker of all market, as ci is, holds less in prod than ci's grant gives.
   await write(world, ...rows('roles', role(false, 'maker', ['secret.read', 'secret.use', 'secret.write'], ['secret.use'])), ...rows('grants', grant(ci, 'maker', { project: { id: ids.market! } }), grant(bo, 'maker', { project: { id: ids.market! } })));
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' });
-  // prod's row, edited to say it is not protected: the caller's read, which takes the protected ones, no longer finds it.
   await world.owner.execute(sql`UPDATE environments SET protected = false WHERE id = ${ids.prod!}`);
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'tampered' });
   assert.deepEqual(await revoked(), ['ada-ended']);
@@ -229,7 +206,6 @@ test("someone else's credential is no member's to end: one answer, as for one th
   const before = (await entries()).length;
   const refusedAll = [ids['ada-cli']!, ids['ada-ended']!, ids['ada-old']!, '00000000-0000-4000-8000-000000000000'].map((id) => vault.change(end('bo-cli', id)));
   for (const answer of await Promise.all(refusedAll)) assert.deepEqual(answer, { refused: 'unknown_credential' });
-  // Bo's own token, named as Ada's: not hers, so not one of hers to end.
   assert.deepEqual(await vault.change(end('bo-cli', ids['bo-pat']!, { member: ada })), { refused: 'unknown_credential' });
   const logged = (await entries()).slice(before);
   assert.equal(logged.length, 1);
@@ -249,7 +225,6 @@ test("whoever runs the instance ends anyone's credential, a person's or a servic
 
 test('an Owner whose instance role has no row runs nothing: ends nobody else\'s credential', async () => {
   await forged('roles', sql`instance AND id = 'owner'`);
-  // Told so: the app scopes its pages by what the vault decides by, the role a member holds.
   const roleOf = async () => {
     world.memory.callers.clear();
     const answer = await vault.caller(shown('root-cli'));
@@ -264,19 +239,15 @@ test('an Owner whose instance role has no row runs nothing: ends nobody else\'s 
 });
 
 test("a service account's tokens are ended by whoever manages it: one who holds all it holds, where the setting lets people; or who admitted it while it holds nothing", async () => {
-  // Cy views market/dev: he does not hold what ci holds there.
   assert.deepEqual(await vault.change(end('cy-cli', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' });
-  // Bo, a Developer there, does: on the members route, never on the sessions route.
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!)), { refused: 'unknown_credential' });
   assert.deepEqual(await vault.change(end('bo-pat', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' }, 'on a session');
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: bare })), { refused: 'unknown_credential' }, "named as another's");
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { answer: { credential: ids['ci-token'] } });
   const entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.detail], [true, 'token.revoke', bo, { credential: ids['ci-token'], kind: 'service', principal: ci }]);
-  // What it read: the service, its grant and where, the setting, and Bo's grant there.
-  const read = entry.rows.map(({ row }) => (JSON.parse(row) as string[])[0]);
+  const read = entry.rows.map(({ row }) => (parseJson(row) as string[])[0]);
   for (const table of ['principals', 'grants', 'environments', 'policy']) assert.ok(read.includes(table), table);
-  // `bare` holds nothing: Ada admitted it, so she manages it, and Bo does not.
   assert.deepEqual(await vault.change(end('bo-cli', ids['bare-token']!, { member: bare })), { refused: 'unknown_credential' });
   assert.ok(!('refused' in await vault.change(end('ada-cli', ids['bare-token']!, { member: bare }))));
   assert.deepEqual(await checked(), []);
@@ -287,17 +258,13 @@ test('where the setting keeps people out, only whoever runs the instance manages
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' });
   await amend(world, 'policy', sql`${policy.onlyRow}`, { serviceAccounts: JSON.stringify({ projects: 'all', environments: 'all' }) });
   const staging = environment({ id: ids.market! }, 'staging');
-  // Bo holds all of market, where ci holds staging, a place none of Bo's rows names: his read finds it as ci's alone.
   await write(world, ...rows('environments', staging), ...rows('grants', grant(ci, 'viewer', { environment: staging }), grant(bo, 'developer', { project: { id: ids.market! } })));
   for (const [table, where] of [['policy', sql`true`], ['principals', sql`id = ${ci}`], ['environments', sql`id = ${staging.id}`], ['roles', sql`NOT instance AND id = 'viewer'`]] as const) {
     const undo = await forged(table, where);
-    // An environment of the service's projects written behind the vault may be a protected one: that refusal says so.
     assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: table === 'environments' ? 'tampered' : 'unknown_credential' }, table);
-    // Put back as the vault wrote it: the next one is tried alone, and it stands again.
     await undo();
     assert.ok(!('refused' in await prepare(world, OPERATIONS['credential.end'](end('bo-cli', ids['ci-token']!, { member: ci }), deciding))), table);
   }
-  // A service removed is managed by whoever runs the instance alone.
   await amend(world, 'principals', sql`${principals.id} = ${ci}`, { status: 'removed', generation: 1 });
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' });
   assert.deepEqual(await revoked(), ['ada-ended']);
@@ -351,7 +318,6 @@ test("a grant of the service's, or an environment the project protects, written 
     assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'tampered' }, table);
     await undo();
   }
-  // Whoever runs the instance manages it whatever it holds.
   await forged('grants', sql`principal = ${ci}`);
   assert.ok(!('refused' in await vault.change(end('root-cli', ids['ci-token']!, { member: ci }))));
 });
@@ -362,7 +328,6 @@ test('a grant the decision weighed, revoked between the read and the write, star
   await dropped('grants', sql`${grants.principal} = ${bo}`);
   assert.equal(await commit(world, prepared), false);
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { refused: 'unknown_credential' });
-  // And the service's own grant, which says what Bo must hold: one granted meanwhile starts it over too.
   await write(world, ...rows('grants', grant(bo, 'developer', { environment: { id: ids.dev! } })));
   const again = await prepare(world, OPERATIONS['credential.end'](end('bo-cli', ids['ci-token']!, { member: ci }), deciding));
   assert.ok(!('refused' in again));
@@ -381,7 +346,6 @@ test('two endings of one credential side by side end it once: the second starts 
 });
 
 test('a person links a second account from their browser session: it signs them in after; the entry is kept', async () => {
-  // Bo signs in with GitHub: an Okta account that verified his address binds to him from his browser alone.
   const done = await vault.change(link('bo-web', okta('okta-bo', 'bo@acme.example')));
   assert.ok(!('refused' in done), JSON.stringify(done));
   const entry = (await entries()).at(-1)!;
@@ -400,10 +364,8 @@ test('an account bound already is refused, to the one it is bound to too; a link
   assert.deepEqual(await vault.change(link('ada-web', okta('okta-ada'))), { refused: 'already_linked' });
   for (const label of ['ada-cli', 'ada-pat', 'ci-token']) assert.deepEqual(await vault.change(link(label, okta('okta-new', 'ada@acme.example'))), { refused: 'no_access' }, label);
   assert.deepEqual(await vault.change(link('nobody', okta('okta-new'))), { refused: 'unauthenticated' });
-  // Another issuer's account of the same subject is another account.
   assert.ok(!('refused' in await vault.change(link('ada-web', { ...okta('okta-ada'), issuer: 'another-tenant' }))));
   const refusals = (await entries()).filter((entry) => entry.detail.refused !== undefined);
-  // Refused to Ada four times within the minute, on three credentials: one entry for her, and one for ci.
   assert.deepEqual(refusals.map((entry) => `${entry.actor} ${entry.action} ${String(entry.detail.refused)}`), [`${ada} account.link already_linked`, `${ci} account.link no_access`]);
   assert.deepEqual(await checked(), []);
 });
@@ -440,7 +402,6 @@ test('unlinking an account revokes its identity alone: the sessions it opened en
   assert.deepEqual([entry.kept, entry.action, entry.actor, touched(entry)], [true, 'account.unlink', ada, ['identities replaced']]);
   assert.deepEqual(entry.detail, { identity: ids.adaGithub, provider: 'github', subject: 'gh-ada' });
   assert.deepEqual([await who('ada-web'), await who('ada-okta-web'), await who('ada-cli')], ['unauthenticated', `${ada} browser`, `${ada} cli`]);
-  // No credential's row was written.
   assert.deepEqual(await revoked(), ['ada-ended']);
   assert.deepEqual(await checked(), []);
 });
@@ -462,7 +423,6 @@ test("an account that is not the caller's, or is unlinked already, is one refusa
   assert.deepEqual(await vault.change(unlink('ada-pat', ids.adaGithub!)), { refused: 'no_access' });
   assert.deepEqual(await vault.change(unlink('ci-token', ids.adaGithub!)), { refused: 'no_access' });
   assert.equal(await who('bo-web'), `${bo} browser`);
-  // An identity hidden from the read is none of hers.
   await forged('identities', sql`id = ${ids.adaGithub}`);
   assert.deepEqual(await vault.change(unlink('ada-cli', ids.adaGithub!)), { refused: 'unknown_identity' });
 });

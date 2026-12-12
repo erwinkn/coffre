@@ -1,7 +1,4 @@
-// Making a token (src/ops/signin.ts): a
-// person's personal token, a handle, a service account's token, each with
-// its scope sealed on its row. Through the contract as the app calls it,
-// with the signer reading what it wrote.
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -26,23 +23,12 @@ after(() => world.close());
 const [root, ada, bo, cy, dee] = [user('root'), user('ada'), user('bo'), user('cy'), user('dee')];
 const [ci, both, bare, gone] = ['token:ci', 'token:both', 'token:bare', 'token:gone'];
 let signer: Signer;
-/** The rows' ids, by name. */
 const ids: Record<string, string> = {};
 
 const read = ['secret.read', 'secret.use'];
 const DEVELOPER = { normal: ['secret.read', 'secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] };
 const VIEWER = { normal: read, protected: ['secret.use'] };
 
-/**
- * Root owns the instance. market has dev, staging (a fork of dev) and a
- * protected prod; billing has dev. Ada is an Owner of market by a grant,
- * and a Viewer of billing/dev; Bo a Developer of market/dev; Cy a
- * Developer of all market; Dee a Developer of market/staging alone. market's
- * orphan is a fork of an environment since deleted. The service account `ci` holds Developer on
- * market/dev and Viewer on market/prod; `both` Viewer on market/dev and
- * billing/dev, admitted by Ada; `bare` nothing, admitted by Ada; `gone`
- * was removed. Each place holds DATABASE_URL.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -80,14 +66,12 @@ beforeEach(async () => {
     ...rows('policy', instance()),
     ...rows('credentials', ...made),
   );
-  // The signer has signed the instance as made: what it finds after is a test's own.
   assert.deepEqual(await checked(), []);
 });
 
 const from = { request: 'req-1', ip: '192.0.2.7' };
 const shown = (label: string): Presented => ({ token: tokenOf(label).toString('hex'), proof: null, ...from });
 const made = (minutes = 60, label: string | null = 'deploy') => ({ token: tokenOf('minted').toString('hex'), minutes, label });
-/** Whose credential `label` is, by its first word: the person a personal token is asked for, unless a test names another. */
 const whose = (label: string) => ({ root, ada, bo, cy, dee } as Record<string, string>)[label.split('-')[0]!] ?? 'user:nobody@acme.example';
 const personal = (label: string, scope: Record<string, string>, minutes = 60, member = whose(label)) => ({ ...shown(label), op: 'token.create', kind: 'personal', member, credential: made(minutes), hint: 'coffre_pat_…Ab_9', scope }) as Asked<'token.create'>;
 const handle = (label: string, paths: string[], minutes = 60) => ({ ...shown(label), op: 'token.create', kind: 'handle', credential: made(minutes, 'run'), hint: 'coffre_use_…Ab_9', paths }) as Asked<'token.create'>;
@@ -95,31 +79,26 @@ const serviceToken = (label: string, member: string, scope: Record<string, strin
   ({ ...shown(label), op: 'token.create', kind: 'service', credential: made(minutes, null), hint: 'coffre_svc_…Ab_9', member, scope }) as Asked<'token.create'>;
 const deciding = world;
 
-/** The token made, as the vault answers a request that shows it, and its row. */
 const minted = async () => {
   world.memory.callers.clear();
   const answer = await vault.caller(shown('minted'));
   const [row] = await rowsOf<{ kind: string; principal: string; generation: number; scope: string; places: string | null; label: string | null; token_hint: string; created_by: string; expires_at: Date }>(world.owner,
     sql`SELECT kind, principal, generation, scope, places, label, token_hint, created_by, expires_at FROM credentials WHERE token_hash = ${tokenOf('minted')}`);
-  return { who: 'refused' in answer ? answer.refused : `${answer.principal} ${answer.credential.kind}`, row: row!, scope: row === undefined ? [] : (JSON.parse(row.scope) as unknown[]) };
+  return { who: 'refused' in answer ? answer.refused : `${answer.principal} ${answer.credential.kind}`, row: row!, scope: row === undefined ? [] : (parseJson(row.scope) as unknown[]) };
 };
-/** What a use of `<place>`'s DATABASE_URL by the token made is answered: the value, or why not. */
 const uses = async (place: string, label = 'minted') => {
   const [projectSlug, environmentSlug] = place.split('/');
   const answer = await vault.use({ ...shown(label), project: projectSlug!, environment: environmentSlug!, mine: false, keys: ['DATABASE_URL'], purpose: 'reveal', upstream: null });
   return 'refused' in answer ? answer.refused : answer.values.map((item) => ('refused' in item ? item.refused : item.value))[0];
 };
-/** The entries written, oldest first; `made`, the last `token.create`. */
 const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => ({ kept: row.kept, ...entryOf(world.keys, row)! }));
 const lastMade = async () => (await entries()).filter((entry) => entry.action === 'token.create').at(-1)!;
 const count = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM credentials`))[0]!.n;
-/** Everything the vault told the signer of, signed, and the rows held to its mirror: what it found. */
 async function checked() {
   for (const hash of world.woken.splice(0)) await signer.wake(hash);
   await signer.run(true);
   return (await signer.take()).map((finding) => finding.found);
 }
-/** One change that deletes the rows a condition finds, as a revocation of a grant does. */
 async function dropped(table: keyof typeof TABLES, where: SQL) {
   const result = await change(world, {
     read: { found: part(TABLES[table], where) },
@@ -127,14 +106,12 @@ async function dropped(table: keyof typeof TABLES, where: SQL) {
   });
   assert.ok(!('refused' in result));
 }
-/** Rows edited behind the vault: their MAC no longer the vault's. Undone by what it returns, which puts each MAC back. */
 async function forged(table: string, where: SQL): Promise<() => Promise<void>> {
   const was = await rowsOf<{ mac: Buffer }>(world.owner, sql`SELECT mac FROM ${sql.identifier(table)} WHERE ${where}`);
   assert.equal(was.length, 1);
   await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = decode(repeat('00', 36), 'hex') WHERE ${where}`);
   return async () => void (await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = ${was[0]!.mac} WHERE ${where}`));
 }
-/** A row taken away behind the vault, as it was. Put back by what it returns, its MAC the vault's own. */
 async function hidden(table: string, where: SQL): Promise<() => Promise<void>> {
   await world.owner.execute(sql`DROP TABLE IF EXISTS hidden_rows`);
   await world.owner.execute(sql`CREATE TABLE hidden_rows AS SELECT * FROM ${sql.identifier(table)} WHERE ${where}`);
@@ -154,15 +131,12 @@ test('a personal token: a person on a session, for themselves, within what they 
   const { who, row, scope } = await minted();
   assert.equal(who, `${bo} personal`);
   assert.deepEqual([row.kind, row.principal, row.generation, row.label, row.token_hint, row.created_by, row.places], ['personal', bo, 0, 'deploy', 'coffre_pat_…Ab_9', bo, null]);
-  // Viewer as the role holds it, no more than Bo holds at dev in each column.
   assert.deepEqual(scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: VIEWER }]);
   assert.deepEqual([await uses('market/dev'), await uses('market/prod')], ['postgres://dev', 'no_access']);
   const entry = await lastMade();
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.credential, entry.request, entry.ip], [true, 'token.create', bo, ids['bo-cli'], 'req-1', '192.0.2.7']);
-  // Ids and kinds: never its label, which the caller typed, nor its token.
   assert.deepEqual(entry.detail, { credential: id, kind: 'personal', principal: bo, expiresAt, scope });
   assert.deepEqual(entry.objects, [`principal:${bo}`, `credential:${ids['bo-cli']}`, `credential:${id}`, `environment:${ids.dev}`]);
-  // A Reader reads where nothing is protected, and in a protected one: Bo only uses there, so the token keeps no read in its protected column.
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
   assert.ok(!('refused' in await vault.change(personal('bo-cli', { 'market/dev': 'reader' }))));
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'reader', permissions: { normal: ['secret.read'], protected: [] } }]);
@@ -170,14 +144,12 @@ test('a personal token: a person on a session, for themselves, within what they 
 });
 
 test("a personal token on a project keeps each column of what its person holds there, and reaches its protected environments only where they hold the role's protected column", async () => {
-  // Cy, a Developer of all market: Viewer of market uses prod, as Cy does.
   const done = await vault.change(personal('cy-cli', { market: 'viewer', 'billing': 'viewer' }));
   assert.deepEqual(done, { refused: 'no_access' });
   const ok = await vault.change(personal('cy-cli', { market: 'viewer' }));
   assert.ok(!('refused' in ok));
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: null, role: 'viewer', permissions: VIEWER }]);
   assert.deepEqual([await uses('market/dev'), await uses('market/prod')], ['postgres://dev', 'no_access']);
-  // A Reader reads prod too, which Cy does not: the token would reach past them.
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
   assert.deepEqual(await vault.change(personal('cy-cli', { market: 'reader' })), { refused: 'no_access' });
   assert.deepEqual(await vault.change(personal('cy-cli', { 'market/prod': 'reader' })), { refused: 'no_access' });
@@ -200,7 +172,6 @@ test('a personal token names what it reaches: a role there is, that its place ta
     assert.deepEqual(await vault.change(personal('bo-cli', scope)), { refused }, JSON.stringify(scope));
   }
   assert.equal(await count(), before);
-  // Refused to a caller who stands: logged once a minute for whoever asked and what, with the places found.
   const logged = (await entries()).filter((entry) => entry.action === 'token.create');
   assert.deepEqual(logged.map((entry) => [entry.kept, entry.actor, entry.detail.refused]), [[false, bo, 'invalid']]);
   assert.deepEqual(logged[0]!.objects, [`principal:${bo}`, `credential:${ids['bo-cli']}`, `environment:${ids.dev}`]);
@@ -211,21 +182,16 @@ test('only a person on a session makes a personal token: a token never makes ano
   const bound = binding(ci, { profile: 'kubernetes', policy: '{}' });
   await write(world, ...rows('bindings', bound), ...rows('credentials', session('ci-pod', bound)));
   const scope = { 'market/dev': 'viewer' };
-  // A personal token makes no other: told so by what it is, the same whoever it names, its person, another or nobody.
   for (const member of [cy, bo, user('zed')]) assert.deepEqual(await vault.change(personal('cy-pat', scope, 60, member)), { refused: 'personal_token' }, member);
-  // Nor a service's token, refused as anything beyond it is.
   assert.deepEqual(await vault.change(serviceToken('cy-pat', ci)), { refused: 'no_access' });
-  // For themselves alone: Bo, on his session, names Cy's, and is refused as for anything beyond him.
   assert.deepEqual(await vault.change(personal('bo-cli', scope, 60, cy)), { refused: 'no_access' });
   assert.deepEqual(await vault.change(personal('bo-cli', scope, 60, bo.replace('bo', 'BO'))), { refused: 'no_access' });
   assert.deepEqual(await vault.change(personal('ci-token', scope)), { refused: 'not_a_person' });
   assert.deepEqual(await vault.change({ ...personal('ci-pod', scope), proof: 'ci-pod' }), { refused: 'workload_cannot_issue' });
   assert.deepEqual(await vault.change({ ...handle('ci-pod', ['market/dev']), proof: 'ci-pod' }), { refused: 'workload_cannot_issue' });
   assert.deepEqual(await vault.change({ ...serviceToken('ci-pod', ci), proof: 'ci-pod' }), { refused: 'workload_cannot_issue' });
-  // A handle is the proxy's: it makes nothing, and is nobody here.
   assert.deepEqual(await vault.change(personal('cy-handle', scope)), { refused: 'unauthenticated' });
   assert.deepEqual(await vault.change(handle('cy-handle', ['market/dev'])), { refused: 'unauthenticated' });
-  // Nobody else's.
   assert.deepEqual(await vault.change(personal('nobody', scope)), { refused: 'unauthenticated' });
   assert.equal((await minted()).row, undefined);
 });
@@ -237,7 +203,6 @@ test("a handle reaches each environment named and each parent it inherits from t
   const { who, row, scope } = await minted();
   assert.equal(who, 'unauthenticated');
   assert.deepEqual([row.kind, row.principal, row.label, row.token_hint], ['handle', cy, 'run', 'coffre_use_…Ab_9']);
-  // Each place keeps what Cy holds there of reading and using, in each column: a Developer of a protected prod only uses it.
   const capped = { normal: read, protected: ['secret.use'] };
   const expected = [
     { projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: capped },
@@ -245,18 +210,16 @@ test("a handle reaches each environment named and each parent it inherits from t
     { projectId: ids.market, environmentId: ids.staging, role: 'viewer', permissions: capped },
   ].sort((a, b) => (`${a.projectId}/${a.environmentId}` < `${b.projectId}/${b.environmentId}` ? -1 : 1));
   assert.deepEqual(scope, expected);
-  assert.deepEqual(JSON.parse(row.places!), [{ environmentId: ids.staging, personal: false }, { environmentId: ids.prod, personal: true }]);
+  assert.deepEqual(parseJson(row.places!), [{ environmentId: ids.staging, personal: false }, { environmentId: ids.prod, personal: true }]);
   const entry = await lastMade();
   assert.deepEqual([entry.kept, entry.action, entry.actor], [false, 'token.create', cy]);
-  assert.deepEqual(entry.detail.places, JSON.parse(row.places!));
-  // A place its person holds nothing in, a parent included, is not one it reaches: Bo holds dev alone.
+  assert.deepEqual(entry.detail.places, parseJson(row.places!));
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
   assert.deepEqual(await vault.change(handle('bo-cli', ['market/staging'])), { refused: 'no_access' });
   assert.deepEqual(await vault.change(handle('bo-cli', ['market/nope'])), { refused: 'no_access' });
   const own = await vault.change(handle('bo-cli', ['market/dev']));
   assert.ok(!('refused' in own));
   assert.deepEqual(own.answer.scope, { 'market/dev': 'viewer' });
-  // A parent its person holds nothing in is left out, as a read leaves it; a deleted one is no parent.
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
   const staged = await vault.change(handle('dee-cli', ['market/staging']));
   assert.ok(!('refused' in staged));
@@ -272,16 +235,13 @@ test('a handle on a personal token reaches nothing past it, and ends when it doe
   assert.deepEqual(await vault.change(handle('cy-pat', ['market/staging'])), { refused: 'no_access' });
   const done = await vault.change(handle('cy-pat', ['market/dev'], 7 * 24 * 60));
   assert.ok(!('refused' in done));
-  // An hour left on the token: the handle ends with it.
   assert.equal(done.answer.expiresAt, new Date(world.now() + 3_600_000).toISOString());
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: { normal: read, protected: ['secret.use'] } }]);
-  // Nor does a service's token make one for anyone.
   assert.deepEqual(await vault.change(handle('ci-token', ['market/dev'])), { refused: 'not_a_person' });
   assert.deepEqual(await checked(), []);
 });
 
 test('a handle stands while the session or personal token it was made on does: that one revoked or expired, its handles are refused, and every other stands', async () => {
-  // Cy's second personal token, an hour's, made on her session; then a handle on each token and one on the session, each asked for twelve hours.
   const second = await vault.change(personal('cy-cli', { 'market/dev': 'viewer' }));
   assert.ok(!('refused' in second), JSON.stringify(second));
   const handles = { 'on-pat': 'cy-pat', 'on-second': 'minted', 'on-cli': 'cy-cli' };
@@ -297,18 +257,15 @@ test('a handle stands while the session or personal token it was made on does: t
   };
   assert.deepEqual(await all(), { 'on-pat': 'postgres://dev', 'on-second': 'postgres://dev', 'on-cli': 'postgres://dev' });
 
-  // Cy revokes her first token: its handle goes with it, and nothing else.
   const revoked = await vault.change({ ...shown('cy-cli'), op: 'credential.end', credential: ids['cy-pat']!, of: { member: cy } } as Asked<'credential.end'>);
   assert.ok(!('refused' in revoked), JSON.stringify(revoked));
   assert.deepEqual(await all(), { 'on-pat': 'unauthenticated', 'on-second': 'postgres://dev', 'on-cli': 'postgres://dev' });
 
-  // An hour on, the second token has expired, and its handle with it; the session's stands.
   world.tick(3_600_000 - 1);
   assert.deepEqual(await all(), { 'on-pat': 'unauthenticated', 'on-second': 'postgres://dev', 'on-cli': 'postgres://dev' });
   world.tick(1);
   assert.deepEqual(await all(), { 'on-pat': 'unauthenticated', 'on-second': 'unauthenticated', 'on-cli': 'postgres://dev' });
 
-  // Cy signs out: her session's handle ends with it.
   const out = await vault.change({ ...shown('cy-cli'), op: 'credential.end', credential: null, of: null } as Asked<'credential.end'>);
   assert.ok(!('refused' in out), JSON.stringify(out));
   assert.deepEqual(await all(), { 'on-pat': 'unauthenticated', 'on-second': 'unauthenticated', 'on-cli': 'unauthenticated' });
@@ -349,7 +306,6 @@ test("a service's token, asked a scope: each place one the service holds, every 
   assert.ok(!('refused' in ok));
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'viewer', permissions: VIEWER, sensitive: true }]);
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
-  // A role the service holds no grant of, by its own row.
   assert.ok(!('refused' in await vault.change(serviceToken('root-cli', ci, { 'market/dev': 'reader' }))));
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'reader', permissions: { normal: ['secret.read'], protected: ['secret.read'] }, sensitive: true }]);
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
@@ -368,25 +324,20 @@ test("a service's token, asked a scope: each place one the service holds, every 
 });
 
 test("who manages a service makes its tokens: who runs the instance, or a person who holds all it holds; nobody makes one of a service that holds nothing, or is gone", async () => {
-  // Bo holds dev, not prod; Cy holds prod's protected column, which gives a service nothing to read there.
   for (const label of ['bo-cli', 'cy-cli', 'ci-token']) assert.deepEqual(await vault.change(serviceToken(label, ci)), { refused: 'no_access' }, label);
-  // Ada admitted bare, which holds nothing: nothing to reach, for her as for root.
   assert.deepEqual(await vault.change(serviceToken('ada-cli', bare)), { refused: 'no_grants' });
   assert.deepEqual(await vault.change(serviceToken('root-cli', bare)), { refused: 'no_grants' });
   assert.deepEqual(await vault.change(serviceToken('bo-cli', bare)), { refused: 'no_access' });
-  // Removed, or never there: told so only who runs the instance; anyone else, as for one they do not manage.
   for (const member of [gone, 'token:nobody']) {
     assert.deepEqual(await vault.change(serviceToken('root-cli', member)), { refused: 'unknown_principal' }, member);
     assert.deepEqual(await vault.change(serviceToken('ada-cli', member)), { refused: 'no_access' }, member);
   }
-  // A strict instance makes no service a bearer token.
   const strict = openLocalVault(world.db, { ...world, workloads: { noReads: false, useOnly: true } }, { wake: world.wake, now: world.now });
   assert.deepEqual(await strict.change(serviceToken('root-cli', ci)), { refused: 'use_only' });
   assert.equal((await minted()).row, undefined);
 });
 
 test("a service's token manages no service, even one whose scope holds grant.manage: it makes no token, of another or of itself, and ends none but its own service's", async () => {
-  // ops is an Admin of market, and so is its token's scope: on a session, that would manage ci.
   const ops = 'token:ops';
   const admin = ['grant.manage', 'project.manage'];
   const token = credential('ops-token', ops, { scope: JSON.stringify([{ projectId: ids.market, environmentId: null, role: 'admin', permissions: { normal: admin, protected: admin } }]), createdBy: root });
@@ -399,22 +350,18 @@ test("a service's token manages no service, even one whose scope holds grant.man
 });
 
 test("a service's grant taken away while a token is made widens nothing: the token holds its sealed scope, each grant one its maker holds", async () => {
-  // The prod grant hidden, Bo, a Developer of dev, manages ci: the read says it holds dev alone.
   const putBack = await hidden('grants', sql`principal = ${ci} AND environment_id = ${ids.prod}::uuid`);
   const done = await vault.change(serviceToken('bo-cli', ci));
   assert.ok(!('refused' in done), JSON.stringify(done));
   assert.deepEqual(done.answer.scope, { 'market/dev': 'developer' });
   await putBack();
   assert.deepEqual((await minted()).scope, [{ projectId: ids.market, environmentId: ids.dev, role: 'developer', permissions: DEVELOPER, sensitive: false }]);
-  // Back, the grant reaches no token made without it.
   assert.deepEqual([await uses('market/dev'), await uses('market/prod')], ['postgres://dev', 'no_access']);
-  // The entry says who made it, kept.
   const entry = await lastMade();
   assert.deepEqual([entry.kept, entry.actor, entry.detail.principal], [true, bo, ci]);
 });
 
 test("a service's token on a whole project takes holding it where the project protects, as 0.14.7 did; a personal token made while a protected environment's row is hidden still never reads there", async () => {
-  // shop has dev and a protected safe; Dee is a Developer of shop, who only uses and writes safe; wide holds Developer on shop.
   const shop = project('shop');
   const [shopDev, safe] = [environment(shop, 'dev'), environment(shop, 'safe', { protected: true })];
   const wide = 'token:wide';
@@ -423,9 +370,6 @@ test("a service's token on a whole project takes holding it where the project pr
   assert.deepEqual(await vault.change(serviceToken('dee-cli', wide)), { refused: 'no_access' });
   assert.deepEqual(await vault.change(serviceToken('dee-cli', wide, { shop: 'developer' })), { refused: 'no_access' });
   assert.equal((await minted()).row, undefined);
-  // A personal token for a role that reads where shop protects is refused Dee, who only uses there; made while safe's
-  // row is hidden, its grant still keeps the protected column Dee holds on all of shop: safe back, it uses and never
-  // reads there, as Dee.
   const both = ['secret.read', 'secret.use'];
   await write(world, ...rows('roles', role(false, 'looker', both, both)));
   assert.deepEqual(await vault.change(personal('dee-cli', { shop: 'looker' })), { refused: 'no_access' });
@@ -451,7 +395,6 @@ test("a Developer of a project with nothing protected gives a service a whole-pr
     ...rows('grants', grant(dee, 'developer', { project: shop }), grant(ed, 'admin', { project: shop }), grant(wide, 'developer', { project: shop }),
       grant(split, 'developer', { environment: shopDev }), grant(split, 'developer', { environment: shopStaging })),
     ...rows('credentials', edCli));
-  // Dee holds all of shop, and nothing there is protected: she gives wide its token on all of it, or on dev alone.
   const all = await vault.change(serviceToken('dee-cli', wide));
   assert.ok(!('refused' in all), JSON.stringify(all));
   assert.deepEqual(all.answer.scope, { shop: 'developer' });
@@ -459,14 +402,12 @@ test("a Developer of a project with nothing protected gives a service a whole-pr
   const one = await vault.change(serviceToken('dee-cli', wide, { 'shop/dev': 'developer' }));
   assert.ok(!('refused' in one), JSON.stringify(one));
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
-  // A protected environment of shop, which she only uses: wide, which would read it, is no longer hers to mint for.
   await write(world, ...rows('environments', environment(shop, 'safe', { protected: true })));
   assert.deepEqual(await vault.change(serviceToken('dee-cli', wide)), { refused: 'no_access' });
   const each = await vault.change(serviceToken('dee-cli', split));
   assert.ok(!('refused' in each), JSON.stringify(each));
   assert.deepEqual(each.answer.scope, { 'shop/dev': 'developer', 'shop/staging': 'developer' });
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
-  // Ed, an Admin of shop, manages access there, and gives anything.
   const whole = await vault.change(serviceToken('ed-cli', wide));
   assert.ok(!('refused' in whole), JSON.stringify(whole));
   assert.deepEqual(whole.answer.scope, { shop: 'developer' });
@@ -494,36 +435,29 @@ test('a row the decision reads that is not the vault\'s refuses it, tampered: a 
 
 test('a grant of the caller revoked, a role edited, an environment protected or a service removed and back, between the read and the write, starts the change over', async () => {
   const make = (asked: Asked<'token.create'>) => prepare(world, OPERATIONS['token.create'](asked, deciding));
-  // Bo's grant revoked: refused when it starts over.
   let prepared = await make(personal('bo-cli', { 'market/dev': 'viewer' }));
   assert.ok(!('refused' in prepared));
   await dropped('grants', sql`${grants.principal} = ${bo}`);
   assert.equal(await commit(world, prepared), false);
   assert.deepEqual(await vault.change(personal('bo-cli', { 'market/dev': 'viewer' })), { refused: 'no_access' });
-  // The role asked edited.
   prepared = await make(personal('cy-cli', { 'market/dev': 'viewer' }));
   assert.ok(!('refused' in prepared));
   await amend(world, 'roles', sql`${roles.id} = 'viewer' AND NOT ${roles.instance}`, { permissions: ['secret.read', 'secret.use', 'secret.write'] });
   assert.equal(await commit(world, prepared), false);
-  // An environment of the project protected: Cy holds less in it.
   prepared = await make(personal('cy-cli', { market: 'developer' }));
   assert.ok(!('refused' in prepared));
   await amend(world, 'environments', sql`${environments.id} = ${ids.staging}::uuid`, { protected: true });
   assert.equal(await commit(world, prepared), false);
-  // A handle's parent protected: the parent it reads.
   prepared = await make(handle('cy-cli', ['market/staging']));
   assert.ok(!('refused' in prepared));
   await amend(world, 'environments', sql`${environments.id} = ${ids.dev}::uuid`, { protected: true });
   assert.equal(await commit(world, prepared), false);
-  // The service removed and let back in: a new generation, which the token must be of.
   prepared = await make(serviceToken('root-cli', ci));
   assert.ok(!('refused' in prepared));
   await amend(world, 'principals', sql`${principals.id} = ${ci}`, { status: 'removed', generation: 1 });
   await amend(world, 'principals', sql`${principals.id} = ${ci}`, { status: 'active' });
   assert.equal(await commit(world, prepared), false);
-  // Its grants were of the generation before: it holds nothing now.
   assert.deepEqual(await vault.change(serviceToken('root-cli', ci)), { refused: 'no_grants' });
-  // A grant given to the service meanwhile: what Bo must hold to manage it.
   await write(world, ...rows('grants', grant(bo, 'viewer', { environment: { id: ids.billingDev! } })));
   prepared = await make(serviceToken('ada-cli', both));
   assert.ok(!('refused' in prepared));

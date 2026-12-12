@@ -1,8 +1,3 @@
-// What setup relies on in wrangler, held against the real one, at the
-// version the Workers template pins: its token, its login's link and
-// listener, and a deploy's secrets on stdin and custom-domain route, in a
-// dry run. Nothing reaches Cloudflare: the login is answered with the wrong
-// state, which wrangler refuses before it asks Cloudflare for a token.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,16 +11,13 @@ import { templateDir } from '../src/init.ts';
 import { Steps } from '../src/steps.ts';
 import { cancelTerminals, fakeTerminal, realWrangler, settle } from './fakes.ts';
 
-// Whatever a failed test leaves waiting, a prompt, a wrangler on its port, goes: this file's process always ends.
 after(() => {
   cancelTerminals();
   stopWranglers();
 });
 
-/** The real wrangler starts in a second or two, and bundles in a few more: a test that takes a minute has failed. */
 const LIMIT = { timeout: 60_000 };
 
-/** A Workers deployment whose wrangler is the real one, with a home of its own, so that no login of yours is read or written. */
 function deployment(t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-wrangler-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -34,12 +26,10 @@ function deployment(t: { after: (fn: () => void) => void }): string {
   writeFileSync(join(dir, 'node_modules', '.bin', 'wrangler'), `#!/bin/sh\nexec '${process.execPath}' '${realWrangler()}' "$@"\n`);
   chmodSync(join(dir, 'node_modules', '.bin', 'wrangler'), 0o755);
   mkdirSync(join(dir, 'empty'));
-  // A Worker in place of the build, with the Durable Object classes the app's config binds.
   writeFileSync(join(dir, 'stub.js'), 'export default { fetch: () => new Response("ok") };\nexport class CoffreSockets {}\nexport class CoffreGates {}\n');
   return dir;
 }
 
-/** The environment wrangler runs in, here: a home in the deployment, no CI, no token unless given. */
 function isolated(dir: string, extra: NodeJS.ProcessEnv = {}): () => void {
   const saved = { ...process.env };
   for (const name of ['CI', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_BASE_URL', 'NODE_OPTIONS']) delete process.env[name];
@@ -65,7 +55,6 @@ test('with CLOUDFLARE_API_TOKEN, the token is wrangler\'s answer, and no login r
   }
 });
 
-/** Whether nothing listens on `port` on localhost, as wrangler's login needs. */
 function free(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = createServer().once('error', () => resolve(false));
@@ -73,7 +62,6 @@ function free(port: number): Promise<boolean> {
   });
 }
 
-/** Whether something accepts connections on localhost at `port`. */
 function listening(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect(port, 'localhost', () => {
@@ -93,7 +81,6 @@ test("wrangler's login prints the link setup reads, and its listener takes the a
   try {
     const links: string[] = [];
     signing = steps.run(0, async (step) => (await cloudflareToken(deploymentWrangler(dir), step, (_label, address) => links.push(address)), 'Signed in'));
-    signing.catch(() => {});
     const refused = assert.rejects(signing);
     for (let tries = 0; links.length === 0; tries += 1) {
       assert.ok(tries < 600, 'no link from wrangler login');
@@ -102,12 +89,10 @@ test("wrangler's login prints the link setup reads, and its listener takes the a
     const link = new URL(links[0]!);
     assert.equal(link.origin, 'https://dash.cloudflare.com');
     assert.equal(link.searchParams.get('redirect_uri'), 'http://localhost:8976/oauth/callback');
-    // wrangler prints its link before it listens: the test pastes once it does (setup itself would try again for a while).
     for (let tries = 0; !(await listening(8976)); tries += 1) {
       assert.ok(tries < 200, 'wrangler never listened on localhost:8976');
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    // The browser's way back, but for another login: wrangler hears it, refuses it, and stops, asking Cloudflare nothing.
     terminal.keys.write('http://127.0.0.1:8976/oauth/callback?code=not-a-code&state=another-login\r');
     await refused;
     await assert.rejects(signing, (error: Error) => {
@@ -116,7 +101,6 @@ test("wrangler's login prints the link setup reads, and its listener takes the a
       return true;
     });
   } finally {
-    // However it ended: the sign-in cancelled and wrangler stopped, off port 8976, before the directory goes (deployment's after).
     await settle(terminal.keys, signing, steps);
     restore();
   }
@@ -127,7 +111,6 @@ test('a dry run of the real wrangler reads the secrets on stdin, shows only thei
   const restore = isolated(dir);
   try {
     const wrangler = deploymentWrangler(dir);
-    // The app's wrangler.jsonc as setup fills it in.
     editWorker(dir, 'app/wrangler.jsonc', [
       { path: ['name'], value: 'coffre-try' },
       { path: ['account_id'], value: 'acc-acme', after: 'name' },
@@ -150,7 +133,6 @@ test('a dry run of the real wrangler reads the secrets on stdin, shows only thei
     assert.match(output, /env\.VAULT \(coffre-try-vault\)/);
     for (const value of Object.values(secrets)) assert.ok(!output.includes(value), 'a secret in what wrangler printed');
 
-    // The same with a path in the route: the rules hold in a dry run, so the run above passed them.
     editWorker(dir, 'app/wrangler.jsonc', [{ path: ['routes', 0, 'pattern'], value: 'coffre-try.acme.test/x' }]);
     const refused = await dry('app/wrangler.jsonc');
     assert.equal(refused.code, 1);

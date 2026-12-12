@@ -13,7 +13,6 @@ import {
   ROLES,
   runsInstance,
   type Holdings,
-  type InstanceRole,
   type Permission,
   type Place,
   type Policy,
@@ -31,63 +30,35 @@ import { ApiError, badRequest, notFound, refusal } from '../errors.ts';
 import { route } from '../route.ts';
 import { roleOf, standingOf, typeOf } from './members.ts';
 
-/**
- * The instance's roles, in 0.14.7's shapes: every role as the instance defines it, for
- * any member; a change of one, weighed first (`?dryRun=1`), then made as
- * weighed (`?revision=`), by an Owner of the whole instance. The list is
- * one call to the vault, `caller`, and one statement; a change is one
- * `policy.change` and no statement; weighing one is `caller` and three.
- */
-
-/** A role as `GET /roles` lists it: as the instance defines it now, beside how it ships. */
 export type RoleView = RoleDefinition & {
   id: string;
-  /** One coffre ships; false for one an Owner made. */
   builtin: boolean;
-  /** A role that ships, which an Owner changed: Reset to default puts it back. */
   edited: boolean;
-  /** Owner, and the instance's Member: nobody edits them. */
   fixed: boolean;
-  /** How it ships; null for one an Owner made. */
   default: RoleDefinition | null;
-  /** Whether a grant on an environment may name it: it holds nothing project-wide. Instance roles: false. */
   assignableToEnvironment: boolean;
-  /** Grants that name it, lapsed ones too; for an instance role, the people who hold it. */
   grants: number;
 };
 
-/** A role as a change answers it: as `GET /roles` lists it, but its grants null, uncounted, since a change reads no row. */
 export type ChangedRole = Omit<RoleView, 'grants'> & { grants: number | null };
 
-/** Every role, as `GET /roles` lists them: project roles, instance roles, and whether the caller edits them. */
 export type RolesView = { roles: RoleView[]; instanceRoles: RoleView[]; editable: boolean };
 
-/** What a change to a role would do to one permission, one way, where it is protected or not (`impactOf`). */
 export type ImpactLine = {
   change: 'widens' | 'narrows';
   permission: Permission;
-  /** In protected environments; always false for a project-wide permission. */
   protected: boolean;
   people: number;
-  /** Service accounts it reaches, which hold a role's first column, in a protected environment too. */
   services: number;
-  /** Environments it changes at; 0 for a project-wide permission, which `projects` counts. */
   environments: number;
   projects: number;
-  /** A few of them, `ada@acme.example on market/prod`, `ci on market/prod`. */
   examples: string[];
 };
 
-/**
- * What a change to a role would do, and the role it was weighed from, by
- * its revision (`roleRevision`): the change, confirmed with it, is made
- * from that role or refused `policy_changed`.
- */
 export type RoleImpact = { impact: ImpactLine[]; sentence: string; revision: string };
 
 type Kind = 'role' | 'instance-role';
 
-/** A role's definition, both columns: checked whole (`definitionProblem`) before the vault is asked. */
 const roleDefinition = z.object({
   name: z.string().max(40),
   description: z.string().max(200),
@@ -95,13 +66,10 @@ const roleDefinition = z.object({
   protected: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
 }).strict();
 
-/** `?dryRun=1` weighs a change and makes none; `?revision=` makes it from the role its preview weighed. */
 const roleChange = z.object({ dryRun: z.enum(['1', 'true']).optional(), revision: z.string().regex(ROLE_REVISION, 'a revision is what a preview of the change answered').optional() }).strict();
 
-/** Whether the caller edits roles: an Owner of the whole instance, signed in as themselves, on no credential's scope. */
 const editsRoles = ({ principal, holds }: Called) => typeOf(principal) === 'user' && runsInstance(holds) && ownsInstance(holds);
 
-/** A role as coffre ships it, or null for one an Owner made. */
 function shippedAs(kind: Kind, id: string): RoleDefinition | null {
   if (kind === 'instance-role') return isInstanceRole(id) ? INSTANCE_ROLES[id] : null;
   return isBuiltinRole(id) ? ROLES[id] : null;
@@ -125,7 +93,6 @@ function view<Grants extends number | null>(kind: Kind, id: string, definition: 
   };
 }
 
-/** Those that ship first, in the order they ship, then those an Owner made, by id. */
 function listed(kind: Kind, rows: readonly RoleRow[], counts: Record<string, number>): RoleView[] {
   const shipped = Object.keys(kind === 'role' ? ROLES : INSTANCE_ROLES);
   const rank = (id: string) => (shipped.includes(id) ? shipped.indexOf(id) : shipped.length);
@@ -135,11 +102,6 @@ function listed(kind: Kind, rows: readonly RoleRow[], counts: Record<string, num
     .map((row) => view(kind, row.id, definitionIn(row), counts[row.id] ?? 0));
 }
 
-/**
- * The change asked, checked as the vault checks it, so that what it would
- * take as a fault is a bad request: a fixed role, an instance role that
- * does not ship, an id no role may have, a definition it refuses.
- */
 function asked(kind: Kind, id: string, definition: RoleDefinition | null): RoleDefinition | null {
   if (kind === 'instance-role' && !isInstanceRole(id)) throw notFound(`no instance role ${id}: an Owner makes project roles`);
   if (kind === 'role' && !ROLE_ID.test(id)) throw badRequest('a role is named by lowercase letters, digits and dashes, 2 to 32, starting with a letter');
@@ -150,17 +112,6 @@ function asked(kind: Kind, id: string, definition: RoleDefinition | null): RoleD
   return normalDefinition(definition);
 }
 
-/**
- * Define a role, one that ships edited or one an Owner makes, or with
- * `definition` null put one that ships back as it ships, or delete one an
- * Owner made, while no grant names it. With `dryRun`, what it would do to
- * everyone it reaches, and nothing changes; with the `revision` that
- * answered, made from the role as it was weighed, or refused, 409
- * `policy_changed`, to be weighed again.
- *
- *   PUT /api/roles/release-manager?revision=9c41e07b5d2a8f13
- *     { "name": "Release manager", "description": "…", "permissions": ["secret.use", "secret.write"], "protected": ["secret.use"] }
- */
 async function changeRole(ctx: ApiContext, kind: Kind, id: string, definition: RoleDefinition | null, query: z.infer<typeof roleChange>): Promise<RoleImpact | { role: ChangedRole | null }> {
   const next = asked(kind, id, definition);
   if (query.dryRun !== undefined) return weigh(ctx, kind, id, next);
@@ -169,36 +120,19 @@ async function changeRole(ctx: ApiContext, kind: Kind, id: string, definition: R
   try {
     answer = await changed(ctx, { op: 'policy.change', instance, role: id, definition: next, ...(query.revision === undefined ? {} : { revision: query.revision }) }, id);
   } catch (error) {
-    // Deleting a role an Owner made that is not there: the vault's `invalid`, said as 0.14.7 said it.
     if (next === null && shippedAs(kind, id) === null && error instanceof ApiError && error.reason === 'invalid') throw notFound(`no role ${id}`);
     throw error;
   }
   return { role: answer.role === null ? null : view(kind, id, answer.role, null) };
 }
 
-/** How many examples an impact line names. */
 const EXAMPLES = 3;
 
-/**
- * The most of anything a change is weighed across: roles, members it
- * reaches, grants of one of them, environments where it reaches. Each read
- * takes one past it; past it, the change is refused 409
- * `too_many_to_weigh`, and is made without being weighed first.
- */
 export const WEIGHED_MOST = 1000;
 
 const tooMany = (what: string) =>
   new ApiError('conflict', `too much to weigh: more than ${WEIGHED_MOST.toLocaleString('en-US')} ${what}. Make the change without weighing it first`, 'too_many_to_weigh');
 
-/**
- * What a change to a role would do, weighed from the rows as stored: the
- * roles (and whether a grant names one being deleted), the active members
- * the role reaches with their live grants, and the places it reaches:
- * for a project role, the projects a grant naming it is on; for an
- * instance role, every one. A display of the rules (`allows`); the vault
- * decides. For an Owner of the whole instance: `caller` and three
- * statements, each of at most `WEIGHED_MOST` and one.
- */
 async function weigh(ctx: ApiContext, kind: Kind, id: string, next: RoleDefinition | null): Promise<RoleImpact> {
   const who = await ctx.caller();
   if (!editsRoles(who)) throw refusal('no_access', id);
@@ -208,7 +142,6 @@ async function weigh(ctx: ApiContext, kind: Kind, id: string, next: RoleDefiniti
   const row = roles.find((candidate) => candidate.instance === instance && candidate.id === id);
   const shipped = shippedAs(kind, id);
   if (next === null && shipped === null && row === undefined) throw notFound(`no role ${id}`);
-  // Deleting one an Owner made, or defining one that is not there, while a grant names it: refused, as the vault refuses it.
   if (granted > 0 && shipped === null && (next === null || row === undefined)) {
     const count = granted > WEIGHED_MOST ? `more than ${WEIGHED_MOST.toLocaleString('en-US')} grants name` : granted === 1 ? '1 grant names' : `${granted.toLocaleString('en-US')} grants name`;
     throw new ApiError('conflict', `${count} ${id}: revoke ${granted === 1 ? 'it' : 'them'} first`, 'role_granted');
@@ -225,7 +158,6 @@ async function weigh(ctx: ApiContext, kind: Kind, id: string, next: RoleDefiniti
   return { ...impactOf(kind, id, before, after, held, known), revision: roleRevision(row === undefined ? null : definitionIn(row)) };
 }
 
-/** The policy as the rows say it: every role, and every protected environment, which a personal config is protected as. */
 function policyOf(roles: readonly RoleRow[], known: Awaited<ReturnType<typeof places>>): Policy {
   const table = (instance: boolean) => Object.fromEntries(roles.filter((row) => row.instance === instance).map((row) => [row.id, definitionIn(row)]));
   const guarded = known.map((project) => ({ projectId: project.id, environments: project.environments.filter((environment) => environment.protected && environment.owner === null) }));
@@ -237,7 +169,6 @@ function policyOf(roles: readonly RoleRow[], known: Awaited<ReturnType<typeof pl
   };
 }
 
-/** The policy a change makes of `policy`: the role defined, put back as it ships, or gone. */
 function changedPolicy(policy: Policy, kind: Kind, id: string, definition: RoleDefinition | null): Policy {
   const key = kind === 'role' ? 'roles' : 'instanceRoles';
   const table: Record<string, RoleDefinition> = { ...policy[key] };
@@ -246,13 +177,6 @@ function changedPolicy(policy: Policy, kind: Kind, id: string, definition: RoleD
   return { ...policy, [key]: table };
 }
 
-/**
- * For every active member the role reaches, by a grant naming it or as
- * their instance role, at every place they could hold it, what they hold
- * as the policy is and as it would be, summed by permission, direction,
- * and whether the environment is protected. Personal configs are their
- * owners', and left out.
- */
 function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: Awaited<ReturnType<typeof members>>, known: Awaited<ReturnType<typeof places>>): Omit<RoleImpact, 'revision'> {
   type Lines = { line: Pick<ImpactLine, 'change' | 'permission' | 'protected'>; people: Set<string>; services: Set<string>; places: Set<string>; projects: Set<string>; examples: string[] };
   const lines = new Map<string, Lines>();
@@ -269,7 +193,6 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
     const member = { principal: row.id, service: typeOf(row.id) === 'service' };
     const role = roleOf(row);
     const grants = row.grants.map((grant) => ({ projectId: grant.project.id, environmentId: grant.environment?.id ?? null, role: grant.role }));
-    // A project role reaches only the projects its grants are on; an instance role, every one its scope may take in.
     const reached = kind === 'instance-role'
       ? (role === id ? known : [])
       : known.filter((project) => grants.some((grant) => grant.role === id && grant.projectId === project.id));
@@ -306,17 +229,11 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
   return { impact: weighed.map(({ impact }) => impact), sentence: sentenceOf(weighed) };
 }
 
-/** Whom an impact line reaches: `6 people`, `1 service account`, `2 people and 1 service account`. */
 function whoInWords({ people, services }: Pick<ImpactLine, 'people' | 'services'>): string {
   const named = [people > 0 ? `${people} ${people === 1 ? 'person' : 'people'}` : null, services > 0 ? `${services} service account${services === 1 ? '' : 's'}` : null];
   return named.filter((part) => part !== null).join(' and ');
 }
 
-/**
- * An impact in words: "Widens secret.read for 6 people on 4 protected
- * environments; narrows secret.write for 2 people on market/dev". One
- * place is named; more are counted.
- */
 function sentenceOf(weighed: readonly { impact: ImpactLine; only: string | null }[]): string {
   if (weighed.length === 0) return 'Changes what nobody holds';
   const sentence = weighed.map(({ impact: line, only }) => {
@@ -329,7 +246,6 @@ function sentenceOf(weighed: readonly { impact: ImpactLine; only: string | null 
 }
 
 export const roleRoutes = {
-  /** Every role, as the instance defines it, for any member: what a grant names, and what it holds. `caller` and one statement. */
   ...route('GET /roles', {
     run: async (ctx): Promise<RolesView> => {
       const who = await ctx.caller();
@@ -342,12 +258,10 @@ export const roleRoutes = {
     query: roleChange,
     run: (ctx, { params, input, query }) => changeRole(ctx, 'role', params.role, input, query),
   }),
-  /** A role that ships, back as it ships; one an Owner made, deleted, while no grant names it (409 `role_granted`). */
   ...route('DELETE /roles/:role', {
     query: roleChange,
     run: (ctx, { params, query }) => changeRole(ctx, 'role', params.role, null, query),
   }),
-  /** An Admin's or an Auditor's role, edited; Owner and Member are fixed (400), and the instance makes no other (404). */
   ...route('PUT /instance-roles/:role', {
     input: roleDefinition,
     query: roleChange,

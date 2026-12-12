@@ -1,19 +1,9 @@
-/**
- * Why an instance could not be reached, from what `fetch` threw. Node's
- * `fetch` says only `fetch failed`: what happened is in its `cause`, Node's
- * own error, with a code (`ENOTFOUND`, `ECONNREFUSED`, a certificate's) and
- * often the address it tried. A browser's says nothing more, and has no cause.
- */
-
-/** Node's error under a failed `fetch`; an AggregateError, with no message, when every address failed. */
 type Cause = Error & { code?: string; address?: string; port?: number; hostname?: string; errors?: Cause[] };
 
-/** Two colons or more, in hex: an IPv6 address, as `::1` or `2001:db8::1:443` with its port. */
 const IPV6 = /[0-9a-f]*:[0-9a-f]*:[0-9a-f:]*/i;
 
 const TIMEOUT_OR_REFUSAL = new Set(['ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'EHOSTUNREACH']);
 
-/** What to try for the common causes; null for the others. */
 function hint(cause: Cause): string | null {
   const code = cause.code ?? '';
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
@@ -29,7 +19,6 @@ function hint(cause: Cause): string | null {
   return null;
 }
 
-/** The cause's own words, with its code and address when they don't already say them. */
 function described(cause: Cause): string {
   const said = cause.message || (cause.errors ?? []).map((each) => each.message).join(', ');
   const address = cause.address === undefined ? undefined : cause.port === undefined ? cause.address : `${cause.address}:${cause.port}`;
@@ -38,11 +27,6 @@ function described(cause: Cause): string {
   return more.length === 0 ? said : `${said} (${more.join(', ')})`;
 }
 
-/**
- * `could not reach <origin>: <why>`, and what to try when the cause is a
- * common one: `could not reach https://x: getaddrinfo ENOTFOUND x; the name
- * does not resolve here: …`.
- */
 export function unreachable(origin: string, error: unknown): string {
   const cause = error instanceof Error && error.cause instanceof Error ? (error.cause as Cause) : null;
   if (cause === null) return `could not reach ${origin}: ${error instanceof Error ? error.message : String(error)}`;
@@ -50,7 +34,6 @@ export function unreachable(origin: string, error: unknown): string {
   return `could not reach ${origin}: ${described(cause)}${then === null ? '' : `; ${then}`}`;
 }
 
-/** A request that never reached the instance: its message says why, `cause` is what `fetch` threw. */
 export class Unreachable extends Error {
   readonly origin: string;
 

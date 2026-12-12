@@ -4,12 +4,10 @@ import { describeRecipe, parseRecipe, recipeProblem, type Generation } from '@co
 import { Generate } from './icons';
 import { ConfirmDialog, Tip } from './ui';
 
-/** What a generated key's recipe makes, in words; null for one this page does not know. */
 export function recipeInWords(generated: Generation): string | null {
   return recipeProblem(generated.recipe) === null ? describeRecipe(parseRecipe(generated.recipe)) : null;
 }
 
-/** Beside a key whose value was generated: how, on hover or focus. */
 export function RecipeMark({ generated }: { generated: Generation }) {
   const label = `Generated: ${recipeInWords(generated) ?? generated.recipe}`;
   return (
@@ -21,12 +19,6 @@ export function RecipeMark({ generated }: { generated: Generation }) {
   );
 }
 
-/**
- * Asks before regenerating a key by its recipe (`regenerateSecret`, which
- * the row runs on confirm): a new value made in this browser, written as
- * its next version, and never shown. A key pair's either half makes the
- * pair again, both keys in one write, in the environment the page is on.
- */
 export function RegenerateSecret({
   open,
   onOpenChange,
@@ -37,7 +29,6 @@ export function RegenerateSecret({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** `project/environment`, where it is written. */
   place: string;
   entry: SecretKey;
   generated: Generation;

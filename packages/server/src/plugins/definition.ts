@@ -1,5 +1,3 @@
-// The data a deployment or stored row supplies. Each object is closed so a
-// misspelled restriction (or a field that only code can supply) fails here.
 import { z } from 'zod';
 
 export const keyReference = /^\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$/;
@@ -44,7 +42,6 @@ export function parseDefinition(input: unknown): Definition {
     throw new Error(`credentialProxy: ${name} ${issue.path.join('.')}: ${issue.message}`);
   }
   const definition = parsed.data;
-  // Sort dynamic keys too (per-environment upstreams). Leave arrays in order.
   return JSON.parse(JSON.stringify(definition, (_, value: unknown) =>
     value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))

@@ -1,4 +1,3 @@
-// The driver on Node: Node's sockets, TLS and crypto (platform.ts).
 import crypto from 'node:crypto';
 import net from 'node:net';
 import { performance } from 'node:perf_hooks';
@@ -21,7 +20,6 @@ export const now: Platform['now'] = () => performance.now();
 
 export const randomBytes: Platform['randomBytes'] = (length) => crypto.randomBytes(length);
 
-// Synchronous, as upstream salts on Node: a few milliseconds once per connection.
 export const pbkdf2: Platform['pbkdf2'] = async (password, salt, iterations, length) => crypto.pbkdf2Sync(password, salt, iterations, length, 'sha256');
 
 export const hmac: Platform['hmac'] = async (key, text) => crypto.createHmac('sha256', key).update(text).digest();

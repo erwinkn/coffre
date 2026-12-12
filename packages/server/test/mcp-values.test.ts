@@ -1,8 +1,3 @@
-// Values through MCP on the 0.16 contract: what the approval page tells a person
-// whose connection holds Reveal values; a sensitive value, which no
-// connection is handed; and a person's own config, `dev@me`, theirs alone.
-// Cases from 0.14.7's mcp-values, credential-proxy and personal-overlay
-// tests, against the real vault.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
@@ -14,16 +9,9 @@ import { app, callRaw, connect, fromPage, type Result } from './mcp-fixture.ts';
 
 const { world } = app;
 const [root, dev, other] = [user('root'), user('dev'), user('other')];
-/** Every value the suite holds, each unique, so a leak is found by searching for it. */
 const [API_KEY, SEAL, REGION, MINE, MINE_PLAIN] = ['api', 'seal', 'region', 'mine', 'mine-plain'].map((name) => `${name}-${randomBytes(6).toString('hex')}`) as [string, string, string, string, string];
 approvalWait.ms = 50;
 
-/**
- * market/prod holds API_KEY, SEAL (sensitive) and REGION (plain);
- * market/prod-dev is Dev's personal config of prod: MINE, and MINE_PLAIN
- * (plain). Root owns the instance; Dev leads market; Other views it. Each
- * has a browser session, `<name>-web`, which connects apps.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -54,17 +42,14 @@ beforeEach(async () => {
 
 type View = { reveals: boolean; details: { label: string; value: string }[]; asks: { value: { note: string } } | null };
 const idOf = (result: { body: { result?: Result } }) => (result.body.result!.structuredContent!.approval as { id: string }).id;
-/** The approval as Dev's page shows it. */
 async function view(id: string): Promise<View> {
   const response = await app.request(`/api/approvals/${id}`, { headers: fromPage('dev-web') });
   assert.equal(response.status, 200);
   return ((await response.json()) as { approval: View }).approval;
 }
-/** Every value of the suite's that `text` holds. */
 const leaks = (text: string) => [API_KEY, SEAL, REGION, MINE, MINE_PLAIN].filter((held) => text.includes(held));
 
 test('with Reveal values, the page never says the app cannot see a value: it says the app can read it, as any the person can (L1)', async () => {
-  // Without it, a value made or typed on coffre is nobody's but coffre's.
   const writing = await connect('dev-web', 'read write');
   const made = await view(idOf(await callRaw(writing, 'generate_secret_value', { secret: 'market/prod/MADE' })));
   assert.equal(made.reveals, false);
@@ -109,7 +94,6 @@ test("on its owner's dev@me, MCP lists and reveals their own values, and dev's b
   const revealed = (await callRaw(token, 'reveal_secret_values', { path: 'market/prod@me' })).body.result!.structuredContent!;
   assert.deepEqual([revealed.values, revealed.sensitive], [{ API_KEY, MINE, MINE_PLAIN, REGION }, ['SEAL']]);
 
-  // Whoever else asks for it, by its own name, the Owner included: their dev@me is prod, and Dev's is not theirs.
   for (const session of ['root-web', 'other-web']) {
     const theirs = await connect(session, 'read reveal');
     const own = (await callRaw(theirs, 'reveal_secret_values', { path: 'market/prod@me' })).body.result!.structuredContent!;

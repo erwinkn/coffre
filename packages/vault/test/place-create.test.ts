@@ -1,7 +1,4 @@
-// Projects and environments made (src/ops/places.ts), through the contract
-// as the app calls it: who may, what is written, what its entry names, each
-// refusal writing nothing, two makings of one place at once, and a use in
-// the new place.
+import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -38,18 +35,15 @@ beforeEach(async () => {
   guarded = environment(market, 'guarded', { protected: true });
   const old = environment(market, 'old', { archivedAt: new Date(Date.UTC(2026, 10, 1)) });
   const adas = environment(market, 'adas', { parentId: prod.id, owner: ada });
-  // A chain: staging inherits from prod, qa from staging, and deep from qa, which is as deep as one goes.
   const staging = environment(market, 'staging', { parentId: prod.id });
   const qa = environment(market, 'qa', { parentId: staging.id });
   const deep = environment(market, 'deep', { parentId: qa.id });
-  // An archived parent under a live fork, as a row restored around the vault would leave it.
   const stale = environment(market, 'stale', { archivedAt: new Date(Date.UTC(2026, 10, 1)) });
   const orphan = environment(market, 'orphan', { parentId: stale.id });
   billing = project('billing');
   const there = environment(billing, 'prod');
   await write(world, ...rows('projects', market, shelved, billing), ...rows('environments', prod, guarded, old, adas, staging, qa, deep, stale, orphan, there),
     ...rows('secrets', value(world, secret(prod, 'DATABASE_URL'), 'postgres://prod')),
-    // A maintainer manages environments and reads them, but where one is protected, writes there only; a developer and a viewer manage none.
     ...rows('roles', role(false, 'maintainer', ['secret.read', 'secret.write', 'environment.manage'], ['secret.write']), role(false, 'developer', ['secret.read', 'secret.write']), role(false, 'viewer', ['secret.read']),
       role(true, 'owner', ['secret.read', 'secret.write', 'environment.manage', 'project.manage']), role(true, 'admin', ['environment.manage', 'project.manage'], []), role(true, 'member', [])),
     ...rows('principals', principal(ada), principal(bo), principal(cy), principal(dee, { role: 'owner' }), principal(eve), principal(fay, { role: 'admin', scope: JSON.stringify({ projects: { only: [market.id] }, environments: 'all' }) }), principal(api)),
@@ -70,20 +64,16 @@ const adding = (label: string, slug: string, more: { parent?: string | null; pro
 const mine = (label: string, of: string, more: { project?: string } = {}): Presented & EnvironmentCreate => ({ ...shown(label), op: 'environment.create', project: more.project ?? 'market', environment: of, mine: true });
 const count = async (table: 'projects' | 'environments') => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`))[0]!.n;
 const kept = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM log_pending WHERE kept`))[0]!.n;
-/** What is made: the entries kept, the projects and the environments. A refusal's entry ages out, and is none of them. */
 const counts = async () => [await kept(), await count('projects'), await count('environments')];
-/** The refusals logged, oldest first: who was refused what, where as they named it, and the rows it was about beyond who asked. */
 const denied = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE NOT kept ORDER BY id`))
   .map((row) => entryOf(world.keys, row)!)
-  // A read ages out too: a refusal is the entry that says why not.
   .filter((entry) => typeof entry.detail === 'object' && entry.detail !== null && 'refused' in entry.detail)
   .map((entry) => [entry.action, entry.actor, entry.detail, entry.objects.filter((object) => !object.startsWith('principal:') && !object.startsWith('credential:'))]);
 const written = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, row!)!;
 };
-/** What an entry's rows say, by table: read, made or replaced. */
-const named = async () => (await written()).rows.map(({ row, was, now }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
+const named = async () => (await written()).rows.map(({ row, was, now }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
 const environmentRow = async (id: string) => (await rowsOf<{ slug: string; parent_id: string | null; owner: string | null; protected: boolean; project_id: string }>(world.owner, sql`SELECT slug, parent_id, owner, protected, project_id FROM environments WHERE id = ${id}`))[0];
 const reveal = (label: string, place: string, keys: string[], more: Partial<UseInput> = {}): UseInput => {
   const [projectSlug, environmentSlug] = place.split('/') as [string, string];
@@ -108,7 +98,6 @@ test('an Owner of the instance makes a project, an environment in it, and writes
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.credential !== null, entry.request, entry.detail], ['project.create', dee, true, 'req-1', { slug: 'payments' }]);
   assert.ok(entry.objects.includes(`project:${id}`) && entry.objects.includes(`principal:${dee}`), entry.objects.join());
-  // Who asked, the instance role that decided, and the project made: no grant, no project's role, since it is about no project yet.
   assert.deepEqual(await named(), ['credentials read', 'principals read', 'projects made', 'roles read']);
 
   const made = answered(await vault.change(adding('dee-cli', 'live', { project: 'payments' })));
@@ -129,19 +118,15 @@ test('a project is made only by an Admin or Owner of the instance whose scope ta
   assert.deepEqual(await vault.change(making('dee-cli', 'market')), { refused: 'exists' });
   assert.deepEqual(await vault.change(making('dee-cli', 'shelved')), { refused: 'exists' }, "an archived project's slug");
   assert.deepEqual(await counts(), before);
-  // Each who stands is logged refused, once in the minute: Dee once, by her personal token, though refused three times. Not the handle, nor a token nobody holds.
   const asked = { project: 'payments', refused: 'no_access' };
   assert.deepEqual(await denied(), [['project.create', ada, asked, []], ['project.create', fay, asked, []], ['project.create', dee, asked, []], ['project.create', api, asked, []]]);
-  // A minute on, Dee is logged again, with the project there under that slug; one archived is not.
   world.tick(60_000);
   assert.deepEqual(await vault.change(making('dee-cli', 'market')), { refused: 'exists' });
   world.tick(60_000);
   assert.deepEqual(await vault.change(making('dee-cli', 'shelved')), { refused: 'exists' });
   assert.deepEqual((await denied()).slice(4), [['project.create', dee, { project: 'market', refused: 'exists' }, [`project:${market.id}`]], ['project.create', dee, { project: 'shelved', refused: 'exists' }, []]]);
-  // A scope that keeps all but some projects takes in new ones.
   await amend(world, 'principals', sql`id = ${fay}`, { scope: JSON.stringify({ projects: { except: [market.id] }, environments: 'all' }) });
   assert.ok('answer' in (await vault.change(making('fay-cli', 'payments'))));
-  // A role with no row is no role: the Owner's instance role deleted around the vault makes nothing.
   await world.owner.execute(sql`DELETE FROM roles WHERE id = 'owner' AND instance`);
   assert.deepEqual(await vault.change(making('dee-cli', 'other')), { refused: 'no_access' });
 });
@@ -156,11 +141,9 @@ test('an environment is made by whoever manages the project\'s environments, in 
   assert.deepEqual(await refused('dee-cli', 'dev', { project: 'shelved' }), { refused: 'no_access' }, 'an archived project');
   assert.deepEqual(await refused('ada-cli', 'prod'), { refused: 'exists' });
   assert.deepEqual(await refused('ada-cli', 'old'), { refused: 'exists' }, "an archived environment's slug");
-  // Who may not make one is told so before whether the slug is taken: a refusal says nothing of what is there.
   assert.deepEqual(await refused('cy-cli', 'prod'), { refused: 'no_access' });
   assert.deepEqual(await refused('dee-handle', 'dev'), { refused: 'unauthenticated' });
   assert.deepEqual(await counts(), before);
-  // Logged once a minute for each who stands, in the place as they named it, found from the project as far as it is there.
   const dev = { environment: 'dev', refused: 'no_access' };
   assert.deepEqual(await denied(), [
     ['environment.create', cy, { project: 'market', ...dev }, [`project:${market.id}`]],
@@ -169,7 +152,6 @@ test('an environment is made by whoever manages the project\'s environments, in 
     ['environment.create', ada, { project: 'nowhere', ...dev }, []],
     ['environment.create', dee, { project: 'shelved', ...dev }, []],
   ]);
-  // A minute on, Ada is logged again, with the environment there under that slug, so that its page finds it; one archived is not, as a project's.
   world.tick(60_000);
   assert.deepEqual(await refused('ada-cli', 'prod'), { refused: 'exists' });
   world.tick(60_000);
@@ -184,9 +166,7 @@ test('an environment is made by whoever manages the project\'s environments, in 
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['environment.create', ada, { slug: 'dev', protected: true }]);
   assert.ok(entry.objects.includes(`environment:${made.id}`) && entry.objects.includes(`project:${market.id}`), entry.objects.join());
-  // Her grant on market and its role, the project, the environment it protects, and the one made. Not her grant on billing.
   assert.deepEqual(await named(), ['credentials read', 'environments made', 'environments read', 'grants read', 'principals read', 'projects read', 'roles read', 'roles read']);
-  // An Owner of the instance with no grant, and a service's token whose scope manages the project.
   for (const [label, slug] of [['dee-cli', 'dee'], ['api-token', 'ci']]) assert.ok('answer' in (await refused(label, slug)), label);
 });
 
@@ -196,12 +176,9 @@ test('a fork inherits from a live environment its maker reads, three deep at mos
   const entry = await written();
   assert.deepEqual(entry.detail, { slug: 'preview', protected: false, inherits: 'prod' });
   assert.ok(entry.objects.includes(`environment:${prod.id}`), entry.objects.join());
-  // A use in the fork is given its parent's key.
   assert.deepEqual(await given(reveal('ada-cli', 'market/preview', ['DATABASE_URL'])), ['postgres://prod']);
-  // Three deep: qa inherits from two, so its fork from three.
   assert.ok('answer' in (await vault.change(adding('ada-cli', 'qa-2', { parent: 'qa' }))));
 
-  // Made protected by the owner of the instance, though not asked to be: its parent is.
   const safe = answered(await vault.change(adding('dee-cli', 'guarded-2', { parent: 'guarded', protected: false })));
   assert.equal(safe.protected, true);
   assert.equal((await environmentRow(safe.id))!.protected, true);
@@ -213,19 +190,15 @@ test('a fork inherits from a live environment its maker reads, three deep at mos
   assert.deepEqual(await refused('ada-cli', 'nowhere'), { refused: 'no_access' });
   assert.deepEqual(await refused('ada-cli', 'old'), { refused: 'no_access' }, 'an archived parent');
   assert.deepEqual(await refused('ada-cli', 'adas'), { refused: 'no_access' }, 'a personal config');
-  // Ada manages market's environments and, where one is protected, does not read it: she does not fork it.
   assert.deepEqual(await refused('ada-cli', 'guarded'), { refused: 'no_access' });
   assert.deepEqual(await counts(), before);
-  // Ada is logged once in the minute, with the parent she named, found as the environment it is.
   const [deep] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE project_id = ${market.id} AND slug = 'deep'`);
   assert.deepEqual(await denied(), [['environment.create', ada, { project: 'market', environment: 'next', parent: 'deep', refused: 'too_deep' }, [`project:${market.id}`, `environment:${deep!.id}`]]]);
   world.tick(60_000);
   assert.deepEqual(await refused('ada-cli', 'nowhere'), { refused: 'no_access' });
   assert.deepEqual((await denied()).slice(1), [['environment.create', ada, { project: 'market', environment: 'next', parent: 'nowhere', refused: 'no_access' }, [`project:${market.id}`]]]);
-  // A parent above it that is no row, edited around the vault, breaks the chain: a row that is not there never shortens it.
   await world.owner.execute(sql`UPDATE environments SET name = 'Staging!' WHERE slug = 'staging'`);
   assert.deepEqual(await refused('ada-cli', 'qa'), { refused: 'broken_chain' });
-  // A parent edited around the vault is no parent.
   await world.owner.execute(sql`UPDATE environments SET name = 'Prod!' WHERE id = ${prod.id}`);
   assert.deepEqual(await refused('ada-cli', 'prod'), { refused: 'no_access' });
 });
@@ -236,7 +209,6 @@ test('a personal config is a person\'s, of an environment they read or use, one 
   assert.deepEqual(await environmentRow(made.id), { slug: made.slug, parent_id: prod.id, owner: bo, protected: false, project_id: market.id });
   const entry = await written();
   assert.deepEqual([entry.action, entry.detail], ['environment.create', { slug: made.slug, protected: false, personal: 'prod' }]);
-  // His `@me` of prod is his config now, which inherits prod's keys.
   assert.deepEqual(await given(reveal('bo-cli', 'market/prod', ['DATABASE_URL'], { mine: true })), ['postgres://prod']);
 
   const before = await counts();
@@ -250,7 +222,6 @@ test('a personal config is a person\'s, of an environment they read or use, one 
   assert.deepEqual(await vault.change(mine('bo-cli', 'orphan')), { refused: 'broken_chain' });
   assert.deepEqual(await vault.change(mine('bo-cli', 'prod', { project: 'shelved' })), { refused: 'no_access' });
   assert.deepEqual(await counts(), before);
-  // A personal config is named by the environment it is of, the page its maker was on: logged once a minute for each who stands.
   const of = [`project:${market.id}`, `environment:${prod.id}`];
   assert.deepEqual(await denied(), [
     ['environment.create', bo, { project: 'market', environment: 'prod', refused: 'exists' }, of],
@@ -258,21 +229,17 @@ test('a personal config is a person\'s, of an environment they read or use, one 
     ['environment.create', api, { project: 'market', environment: 'prod', refused: 'not_a_person' }, of],
     ['environment.create', eve, { project: 'market', environment: 'prod', refused: 'no_access' }, of],
   ]);
-  // A viewer of one protected environment reads it: a personal config takes nothing more. It is protected through its environment, not by its own row,
-  // which its answer says.
   const hers = answered(await vault.change(mine('eve-cli', 'guarded')));
   assert.equal(hers.protected, true);
   assert.equal((await environmentRow(hers.id))!.protected, false);
 });
 
 test('a personal config is made by one who only uses the environment, and again once the last was deleted', async () => {
-  // Gus may use prod's values but not read them: a person all the same.
   const gus = user('gus');
   await write(world, ...rows('roles', role(false, 'runner', ['secret.use'])), ...rows('principals', principal(gus)), ...rows('grants', grant(gus, 'runner', { project: market })), ...rows('credentials', credential('gus-cli', gus)));
   const made = answered(await vault.change(mine('gus-cli', 'prod')));
   assert.deepEqual(await environmentRow(made.id), { slug: made.slug, parent_id: prod.id, owner: gus, protected: false, project_id: market.id });
   assert.deepEqual(await vault.change(mine('gus-cli', 'prod')), { refused: 'exists' });
-  // Deleted, it leaves a tombstone slug, which holds no place: he makes another.
   await amend(world, 'environments', sql`id = ${made.id}`, { slug: `${made.slug}~1` });
   const again = answered(await vault.change(mine('gus-cli', 'prod')));
   assert.notEqual(again.id, made.id);
@@ -293,7 +260,6 @@ test('two makings of one place decided on the same rows: the second finds the fi
     assert.equal(await commit(world, first as never), true);
     assert.equal(await commit(world, second as never), false, 'a row it read for has come');
     assert.deepEqual(await counts(), [before[0]! + 1, before[1]! + (inputs[0]!.op === 'project.create' ? 1 : 0), before[2]! + (inputs[0]!.op === 'project.create' ? 0 : 1)]);
-    // Asked again, as `change` does by itself, it is refused.
     assert.deepEqual(await vault.change(inputs[1] as never), { refused: 'exists' });
   }
 });
@@ -313,19 +279,17 @@ test("a workload's session makes an environment as its service may, with its key
 test('a making that is not what the contract says is a fault, before any read', async () => {
   const projectSlugs: unknown[] = ['', 'A', '-a', 'a_b', 'a~1', 'a'.repeat(64), 7, null];
   for (const slug of projectSlugs) await assert.rejects(vault.change({ ...making('dee-cli', 'x'), project: slug as string }), TypeError, String(slug));
-  const bad: Record<string, unknown>[] = [
+  const bad: JsonObject[] = [
     { environment: 'settings' }, { environment: 'users' }, { environment: 'Dev' }, { environment: 'dev~1' }, { environment: 'x'.repeat(64) },
     { parent: 7 }, { parent: 'x'.repeat(257) }, { protected: 'yes' }, { protected: undefined }, { mine: 'no' }, { project: null },
   ];
   for (const more of bad) await assert.rejects(vault.change({ ...adding('ada-cli', 'dev'), ...more } as never), TypeError, JSON.stringify(more));
   await assert.rejects(vault.change({ ...mine('bo-cli', 'prod'), environment: 'x'.repeat(257) }), TypeError);
   assert.equal(world.woken.length, 0);
-  // A slug of 63, which is the most.
   assert.ok('answer' in (await vault.change(making('dee-cli', 'a'.repeat(63)))));
 });
 
 test('the environment a fork names is read by its row: one edited to say it is not protected forks no protection away', async () => {
-  // The parent's row says it is protected under its MAC; edited around the vault, it is no row, and no parent.
   await world.owner.execute(sql`UPDATE environments SET protected = false WHERE id = ${guarded.id}`);
   assert.deepEqual(await vault.change(adding('dee-cli', 'guarded-2', { parent: 'guarded' })), { refused: 'no_access' });
   const [left] = await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM ${environments} WHERE slug = 'guarded-2'`);
@@ -333,7 +297,6 @@ test('the environment a fork names is read by its row: one edited to say it is n
 });
 
 test('a decision holds each row it uses to what it is used for, not only to the conditions it was read by', async () => {
-  // Rows the read's conditions would never give, put before the right ones in what the decision sees: none of them is taken for what it is not.
   const sealed = <T extends object>(row: T) => ({ ...row, mac: Buffer.alloc(36) });
   const theirs = environment(billing, 'prod');
   const deciding = world;
@@ -341,15 +304,11 @@ test('a decision holds each row it uses to what it is used for, not only to the 
     const operation = OPERATIONS['environment.create'](input, deciding) as Operation<Parts, { id: string }>;
     return change(world, { read: operation.read, decide: (seen, at, unsealed) => operation.decide(more(seen), at, unsealed, undefined) });
   };
-  // Another project, live, beside the one named.
   const there = answered(await seeing(adding('ada-cli', 'dev'), (seen) => ({ ...seen, project: [sealed(billing) as never, ...seen.project] })));
   assert.equal((await environmentRow(there.id))!.project_id, market.id);
-  // Another project's environment of the parent's slug.
   const fork = answered(await seeing(adding('ada-cli', 'preview', { parent: 'prod' }), (seen) => ({ ...seen, chain: [sealed(theirs) as never, ...seen.chain] })));
   assert.equal((await environmentRow(fork.id))!.parent_id, prod.id);
-  // Above the parent, a row of another project under the id the parent names.
   assert.deepEqual(await seeing(adding('ada-cli', 'next', { parent: 'staging' }), (seen) => ({ ...seen, chain: [sealed({ ...theirs, id: prod.id }) as never, ...seen.chain] })), { refused: 'broken_chain' });
-  // Another project's environment of the new slug holds no place here, nor, for a fork, a personal config of its parent.
   assert.ok('answer' in (await seeing(adding('ada-cli', 'other'), (seen) => ({ ...seen, taken: [sealed(environment(billing, 'other')) as never] }))));
   assert.ok('answer' in (await seeing(adding('ada-cli', 'again', { parent: 'prod' }), (seen) => ({ ...seen, taken: [sealed(environment(market, 'x', { parentId: prod.id, owner: ada })) as never] }))));
 });

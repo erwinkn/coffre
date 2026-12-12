@@ -1,9 +1,4 @@
-// What a trust binding names, looked up over HTTP on the 0.16 table: a
-// repository's, owner's or project's IDs, and the repositories the
-// deployment's GitHub App is installed on, each for whoever sets up a
-// service account, and asked of GitHub or GitLab by the app, never the
-// vault. 0.14.7's assertions (its test/workload-bindings.test.ts), and what
-// each costs; request-cost.test.ts holds the budgets.
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 
@@ -21,7 +16,6 @@ import { openApp, SESSION } from './app-fixture.ts';
 const idp = new DevIdp();
 await idp.start();
 
-/** What the public APIs answer, by URL: a document, or a status; every URL asked, in order. */
 const documents = new Map<string, unknown>();
 const fetched: string[] = [];
 const transport: WorkloadTransport = {
@@ -44,16 +38,6 @@ after(async () => {
 
 const [root, ada, bo, dee, al, ivy] = [user('root'), user('ada'), user('bo'), user('dee'), user('al'), user('ivy')];
 
-/**
- * Root owns the instance. Ada owns market by a grant, so manages its
- * access; Bo is a Developer of market/dev, inside the instance's setting,
- * so gives a service account what he holds there; Dee holds nothing, and
- * `ci` is a service account. Al and Ivy hold no grant, which the vault
- * names no role of: Al is an Admin scoped to market, so manages its
- * access; Ivy a Developer of the instance, so gives developer anywhere. `ada-token` is Ada's personal token, scoped
- * to market, and `ada-web` her browser's session. The policy row lets people set service accounts up anywhere;
- * `archived`, market is archived.
- */
 async function seed(setting = '{"projects":"all","environments":"all"}', archived = false): Promise<void> {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -75,7 +59,6 @@ async function seed(setting = '{"projects":"all","environments":"all"}', archive
       credential('ada-web', ada, { kind: 'browser', identityId: adas.id }),
       credential('ada-token', ada, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'owner' }]) })),
   );
-  // The schema's check, made once: no request below pays it.
   await app.request('/livez');
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
 }
@@ -89,8 +72,7 @@ beforeEach(() => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
-/** A GET as `label`, with what it cost: the vault's calls and the app's statements. */
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 async function get(label: string, path: string): Promise<{ status: number; body: Body; calls: string[]; statements: number }> {
   const [calls, statements] = [app.calls.length, app.statements];
   const got = await app.request(`/api${path}`, { headers: { authorization: `Bearer ${label}` } });
@@ -113,21 +95,15 @@ test("a public repository's, owner's or project's IDs, under the host's names; a
   documents.set('https://api.github.com/repos/Torvalds/Linux', { id: 2325298, full_name: 'torvalds/linux', owner: { id: 1024025 } });
   documents.set('https://gitlab.com/api/v4/projects/acme%2Fapi', { id: 345, path_with_namespace: 'acme/api', namespace: { id: 12 } });
   documents.set('https://gitlab.acme.example/api/v4/projects/infra%2Fdeploy', { id: 7, namespace: { id: 3 } });
-  // Outside the GitHub App, through GitHub's public API.
   assert.deepEqual(await ids({ github: 'torvalds/linux' }), { github: 'torvalds/linux', repositoryId: '2325298', ownerId: '1024025' });
-  // As GitHub names it, which its tokens' workflow_ref spells: a name typed in another case is the same repository.
   assert.deepEqual(await ids({ github: 'Torvalds/Linux' }), { github: 'torvalds/linux', repositoryId: '2325298', ownerId: '1024025' });
-  // An owner alone, for a reusable workflow called from any of its repositories.
   assert.deepEqual(await ids({ github: 'ACME' }), { github: 'acme', ownerId: '9919' });
   assert.deepEqual(await ids({ gitlab: 'acme/api' }), { gitlab: 'acme/api', projectId: '345', namespaceId: '12' });
-  // A project its host does not name back keeps the name asked.
   assert.deepEqual(await ids({ gitlab: 'infra/deploy', gitlabUrl: 'https://gitlab.acme.example' }), { gitlab: 'infra/deploy', projectId: '7', namespaceId: '3' });
-  // A public one the App is not installed on, nor GitHub knows: not installed, in words the pages show.
   const missing = await lookup({ github: 'globex/secret' });
   assert.deepEqual([missing.status, missing.body.reason], [404, 'not_installed']);
   assert.match(String(missing.body.message), /the GitHub App is not installed on it: install it on globex, or type its IDs/);
   assert.deepEqual(await refused({ github: 'nobody-here' }), [404, 'not_found', 'api.github.com did not find it: for a private one, type its IDs']);
-  // An answer without the IDs is a host that does not know it.
   documents.set('https://gitlab.com/api/v4/projects/acme%2Fodd', { id: '345' });
   assert.deepEqual(await refused({ gitlab: 'acme/odd' }), [404, 'not_found', 'GitLab does not know acme/odd']);
 });
@@ -166,13 +142,11 @@ test('what is asked is held first: a name of no shape, a GitLab URL a binding co
 test('the App lists the repositories it is installed on, private ones too, and resolves one of them by name, private or not', async () => {
   const listed = await get('root-cli', '/workloads/repositories');
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
-  const answer = listed.body as unknown as { app: unknown; installations: string[]; repositories: { github: string }[]; truncated: boolean };
+  const answer = listed.body as { app: unknown; installations: string[]; repositories: { github: string }[]; truncated: boolean };
   assert.deepEqual(answer.app, { name: 'Coffre (dev)', installUrl: `${idp.origin}/github/apps/coffre-dev/installations/new` });
-  // The suspended installation is left out.
   assert.deepEqual(answer.installations, ['acme', 'octo-dev']);
   assert.deepEqual(answer.repositories.find((each) => each.github === 'acme/infra'), { github: 'acme/infra', repositoryId: '41540', ownerId: '9919', private: true });
   assert.deepEqual([answer.repositories.length, answer.truncated], [6, false]);
-  // Nothing public was asked, and the vault only who is calling.
   assert.deepEqual([listed.calls, listed.statements, fetched], [['caller'], 0, []]);
 
   assert.deepEqual(await ids({ github: 'acme/payments' }), { github: 'acme/payments', repositoryId: '41541', ownerId: '9919' });
@@ -190,7 +164,6 @@ test('GitHub down is a 503 that says so, and to type the IDs; nothing the App ho
 });
 
 test("past the deadline, all of a call's requests to the App end, and it is 503 `deadline`", async () => {
-  /** An App whose every request hangs until it is ended. */
   const ended: string[] = [];
   const hangs = new GitHubApp({ appId: idp.githubApp.appId, apiUrl: 'https://api.github.example', pkcs8: pkcs8Of(idp.githubApp.privateKey) }, {
     fetch: (input, init) =>
@@ -215,7 +188,6 @@ test("past the deadline, all of a call's requests to the App end, and it is 503 
 
 test('only those who set up service accounts may: whoever runs the instance, for one call to the vault; a person who gives one a grant somewhere, for one statement more', async () => {
   documents.set('https://api.github.com/users/acme', { id: 9919, login: 'acme' });
-  // Al and Ivy by their instance roles alone, holding no grant.
   for (const [label, statements] of [['root-cli', 0], ['ada-cli', 1], ['bo-cli', 1], ['al-cli', 1], ['ivy-cli', 1]] as const) {
     for (const path of ['/workloads/lookup?github=acme', '/workloads/repositories']) {
       const got = await get(label, path);
@@ -223,7 +195,6 @@ test('only those who set up service accounts may: whoever runs the instance, for
     }
   }
   const before = fetched.length;
-  // Anyone else asks nothing outside: someone who holds nothing, a service account, a credential with a scope.
   for (const [label, statements] of [['dee-cli', 1], ['ci-cli', 0], ['ada-token', 0]] as const) {
     for (const path of ['/workloads/lookup?github=acme', '/workloads/repositories']) {
       const got = await get(label, path);
@@ -238,7 +209,6 @@ test("the instance's setting decides for whoever does not manage access: outside
   try {
     assert.equal((await get('bo-cli', '/workloads/repositories')).status, 403);
     assert.equal((await get('ivy-cli', '/workloads/repositories')).status, 403);
-    // Ada manages market's access, which the setting does not narrow; Al too, by his instance role.
     assert.equal((await get('ada-cli', '/workloads/repositories')).status, 200);
     assert.equal((await get('al-cli', '/workloads/repositories')).status, 200);
   } finally {
@@ -257,7 +227,6 @@ test('asked with the cookie from another site\'s page, both are refused before t
     const own = await app.request(`/api${path}`, { headers: { cookie: `${SESSION}=ada-web`, 'sec-fetch-site': 'same-origin' } });
     assert.equal(own.status, 200, path);
   }
-  // Only the own page's lookup reached GitHub.
   assert.deepEqual(fetched, ['https://api.github.com/users/acme']);
 });
 

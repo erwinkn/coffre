@@ -18,6 +18,6 @@ test('a check of a route not served yet is skipped, saying why, and never run', 
   });
   assert.equal(ran, false);
   assert.equal(skipped, undefined);
-  assert.deepEqual(report.failed, ['runs']);
+  assert.deepEqual(report.failed(), ['runs']);
   assert.match(lines[0]!, /^ {2}skip +waits +not served in 0\.16 yet: GET \/later answers 501 until served$/);
 });

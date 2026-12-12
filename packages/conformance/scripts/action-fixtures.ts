@@ -1,5 +1,3 @@
-// Public fake values, so another job can check masking without carrying
-// secrets between jobs or masking them before the Action itself runs.
 export const ACTION_VALUES: Record<string, string> = {
   ACTION_TEST_PLAIN: 'coffre-action-plain-875923b921',
   ACTION_TEST_MULTILINE: 'coffre-action-line-one-72389a\ncoffre-action-line-two-082fc1\n',

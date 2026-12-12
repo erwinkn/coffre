@@ -1,6 +1,3 @@
-// The CLI in a pseudo-terminal, as an operator runs it, through util-linux's
-// `script`: what it writes, byte for byte, and keys sent once it shows what
-// a step waits for. Linux only; elsewhere the tests that need it skip.
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -13,14 +10,12 @@ export const ENTER_ALT = '\x1b[?1049h';
 export const LEAVE_ALT = '\x1b[?1049l';
 
 export type Session = {
-  /** Resolve once the output holds `text`, or the first of several, after what the last wait matched: with which one. */
   waitFor(text: string | readonly string[], timeoutMs?: number): Promise<number>;
   send(keys: string): void;
 };
 
 const quote = (arg: string) => `'${arg.replace(/'/g, `'\\''`)}'`;
 
-/** Run `coffre <args>` in a terminal of `columns` by `rows`, in `cwd`, play `session`, and return everything it wrote. */
 export async function inTerminal(
   args: string[],
   env: NodeJS.ProcessEnv,
@@ -33,7 +28,6 @@ export async function inTerminal(
   let output = '';
   let seen = 0;
   const waiters: { texts: readonly string[]; resolve: (index: number) => void }[] = [];
-  /** The text of `texts` that comes first after `seen`, which moves past it; -1 for none yet. */
   const match = (texts: readonly string[]): number => {
     let first = -1;
     let at = Infinity;
@@ -72,12 +66,10 @@ export async function inTerminal(
     child.kill();
     throw error;
   }
-  // The exit first: `output` read before it would miss what came after the last key.
   const code = await exited;
   return { output, code };
 }
 
-/** The output outside the alternate screen, and inside it. */
 export function screens(output: string): { main: string; alternate: string } {
   let main = '';
   let alternate = '';
@@ -94,26 +86,18 @@ export function screens(output: string): { main: string; alternate: string } {
   }
 }
 
-/** Output without its escape codes, to read. */
 export function visible(output: string): string {
   return output.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, '');
 }
 
-/** On a terminal, the URL typed at setup's hidden prompt, then the rest as `play` goes. */
 export function typingUrl(url: string, play: (terminal: Session) => Promise<void>): (terminal: Session) => Promise<void> {
   return async (terminal) => {
-    // The first thing the CLI shows, after it starts: on a loaded host, that can take a while.
     await terminal.waitFor('connection string', 60_000);
     terminal.send(`${url}\r`);
     await play(terminal);
   };
 }
 
-/**
- * Each question `answers` names answered as it comes, once, in whatever order
- * the CLI asks, until the output holds one of `until`: a flow whose order is
- * what a test checks.
- */
 export async function answering(terminal: Session, answers: Record<string, string>, until: readonly string[]): Promise<void> {
   const left = new Map(Object.entries(answers));
   for (;;) {

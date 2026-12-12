@@ -34,9 +34,8 @@ async function auditFixture(t: test.TestContext, status: number, error: string, 
   await using(database(), (sql) => sql.exec('CREATE TABLE log_pending (body TEXT)'));
   let output = '';
   const deployment = { database, output: () => output } as Deployment;
-  // What the admin wrote, as a reveal reads it back.
   const stored: Record<string, string> = { API_KEY: 'canary' };
-  const admin = {
+  const admin: object = {
     browser: { send: async () => {
       if (!down) {
         await using(database(), async (sql) => {
@@ -57,7 +56,8 @@ async function auditFixture(t: test.TestContext, status: number, error: string, 
       reveal: async () => ({ values: { ...stored } }),
     } },
   };
-  return { deployment, people: { admin } as unknown as People, canaries: { [`${DEV}/API_KEY`]: 'canary' } };
+  // Safety: The audit check exercises only the admin browser and secret APIs provided here.
+  return { deployment, people: { admin: admin as People['admin'] } as People, canaries: { [`${DEV}/API_KEY`]: 'canary' } };
 }
 
 for (const [status, error] of [[403, 'forbidden'], [503, 'unavailable']] as const) {

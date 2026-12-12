@@ -1,6 +1,3 @@
-// A WebSocket's admission when the database cannot take the question: the
-// door's (`schemaReady`) or the plugin's own. No database here: the runtime's
-// is one that fails every query as told.
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -9,16 +6,17 @@ import { admitSocket } from '../src/socket-admission.ts';
 
 const ORIGIN = 'https://coffre.test';
 
-/** Hyperdrive's answer with every connection of its pool busy, as a query sees it. */
 const poolFull = () => new Error('Failed query: select 1', { cause: Object.assign(new Error('Timed out while waiting for an open slot in the pool.'), { code: '58000', severity: 'FATAL' }) });
 
-/** A runtime whose every query throws `failure`, with one plugin that takes WebSockets under /sockets. */
 function runtimeOf(failure: () => Error, socket: () => Promise<Response>, migrated = false): CoffreRuntime {
   const fails = () => {
     throw failure();
   };
-  const db = { execute: async () => fails(), select: () => ({ from: async () => fails() }) };
-  return { db, schema: { migrated }, plugins: [{ name: 'sockets', routes: { prefix: '/sockets', fetch: async () => new Response(), socket } }] } as unknown as CoffreRuntime;
+  const db: object = { execute: async () => fails(), select: () => ({ from: async () => fails() }) };
+  // Safety: This test reaches only the migration check and the failing database methods.
+  const runtime: Pick<CoffreRuntime, 'db' | 'plugins'> & { schema: { migrated: boolean } } = { db: db as CoffreRuntime['db'], schema: { migrated }, plugins: [{ name: 'sockets', routes: { prefix: '/sockets', fetch: async () => new Response(), socket } }] };
+  // Safety: Admission only needs the migration flag, plugins and the failing database.
+  return runtime as CoffreRuntime;
 }
 
 test("a pool with no connection to give, at the migration door, refuses a plugin's WebSocket with 503 and Retry-After, and its plugin is never asked", async () => {

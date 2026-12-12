@@ -3,11 +3,9 @@ import { byFolder, type SecretKey } from '@coffre/client';
 import { indexGenerations } from './recipes.ts';
 import type { SecretDraft } from './secret-edit-batch.ts';
 
-/** Number the complete ledger before filtering or sorting it for display. */
 export function indexLedger(keys: readonly SecretKey[], drafts: readonly SecretDraft[]) {
   const versions = new Map<string, number | null>();
   for (const entry of keys) {
-    // Drafts can also write archived names. Keep the first match, even a null version.
     if (!versions.has(entry.key)) versions.set(entry.key, entry.version);
   }
 
@@ -27,17 +25,8 @@ export function indexLedger(keys: readonly SecretKey[], drafts: readonly SecretD
   return { active, ordinals, versions, activeByName, draftNames, liveGeneration: indexGenerations(active) };
 }
 
-/**
- * How an environment's table is ordered: by name, as listed, or by when
- * each value was written, ascending the oldest first.
- */
 export type Sort = { by: 'key' | 'written'; descending: boolean };
 
-/**
- * The keys in `sort`'s order, from the listing's, by name. By age, those
- * without a value come last either way, and keys written together keep
- * their names' order.
- */
 export function sortKeys(entries: SecretKey[], sort: Sort): SecretKey[] {
   if (sort.by === 'key') return sort.descending ? [...entries].reverse() : entries;
   const direction = sort.descending ? -1 : 1;

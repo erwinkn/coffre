@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { createHash } from 'node:crypto';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { proxyRoutesDigest, type Answers, type Asked } from '@coffre/core/vault';
@@ -16,7 +17,7 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
   if (!text(name) || !text(routes) || !HASH.test(routes)) throw new TypeError('a proxy change names a route and the digest of the listed routes');
   if (definition !== null) {
     if (!CREDENTIAL_NAME.test(name) || !long(definition, 8192) || Buffer.byteLength(definition) > 8192) throw new TypeError('a proxy save needs a valid route name and at most 8 KiB of JSON');
-    JSON.parse(definition);
+    parseJson(definition);
   }
   const read = {
     ...callerParts(shown.token, NOWHERE),

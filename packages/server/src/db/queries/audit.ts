@@ -2,30 +2,12 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql, type SQL } from 'drizzle-orm';
 
-/**
- * The audit page's statements: the places a
- * page is about, a stretch of the log, and the tiles that prove what it
- * shows. Read as they are: the page proves each entry it shows against the
- * head the vault vouched for, and the places only scope and name what it
- * lists.
- */
-
-/** An entry of `log` as stored: its place in the log's order, its tree and its place there, and its body, which its hash covers. */
 export type LogRow = { seq: number; kept: boolean; leaf: number; body: string };
 
-/** An environment as a permission check names it, with the one it is a config of or inherits from. */
 export type LogEnvironment = { id: string; projectId: string; slug: string; protected: boolean; owner: string | null; parent: { id: string; slug: string; protected: boolean } | null };
 
-/** A project's places, deletions' tombstones included: an entry about one stays as readable as the place was. */
 export type LogPlaces = { projects: Map<string, string>; environments: Map<string, LogEnvironment> };
 
-/**
- * The places a page is about, in one statement: the project `slug` names,
- * and those `within` names by id (every one for null), each with every
- * environment. With `key`,
- * the ids of every secret of that key in the named project, archived and
- * deleted ones too, by environment: a path to a key reads the log of each.
- */
 export async function logPlaces(db: Queryable, at: { slug: string; key?: string; within?: readonly string[] | null } | { within: readonly string[] | null }): Promise<LogPlaces & { secrets: { id: string; environmentId: string }[] }> {
   const within = at.within === undefined ? null : at.within === null ? sql`true` : sql`p.id = ANY(${sql.param([...at.within])}::uuid[])`;
   const named = 'slug' in at ? sql`p.slug = ${at.slug}` : null;
@@ -58,38 +40,12 @@ export async function logPlaces(db: Queryable, at: { slug: string; key?: string;
   return found;
 }
 
-/**
- * The most objects a page reads `log_index` by. Each is one index probe and
- * one subquery of the statement, which Postgres nests: at ten thousand it
- * runs out of stack. A page about more reads the log itself.
- */
 export const MOST_OBJECTS = 1000;
 
-/**
- * How many index rows the merge reads for each entry it keeps: an entry is
- * in the index under every object it mentions, and a page's objects are a
- * project's and its environments', which an entry about an environment
- * both mentions.
- */
 const COPIES = 2;
 
-/**
- * A stretch of the log, newest first, and whether it stopped before the end
- * of what it reads; and, by credential, the first entry naming each
- * credential a service's entry in it was written on.
- */
 export type Stretch = { rows: LogRow[]; more: boolean; firsts: Map<string, LogRow> };
 
-/**
- * A stretch of the log, newest first: up to `rows` entries at or below
- * `below`. From `log` itself, by its key; or, for `objects`, from
- * `log_index` (`stretchOf`). An entry that mentions two of them comes once.
- * In the same statement, for each credential a service's entry in it names,
- * other than by an exchange, the first entry that names it: a CI run's is
- * its exchange, whose claims say the run, once the head proves it. Read
- * here, its tiles come with the page's own, in the next statement. A body
- * that is not a JSON object names nothing.
- */
 export async function logStretch(db: Queryable, at: { objects: readonly string[] | null; below: number | null; rows: number }): Promise<Stretch> {
   const { objects, rows } = at;
   if (objects !== null && objects.length === 0) return { rows: [], more: false, firsts: new Map() };
@@ -112,32 +68,10 @@ export async function logStretch(db: Queryable, at: { objects: readonly string[]
   return { rows: stretch.map(({ merged: _, first: __, ...row }) => row), more, firsts };
 }
 
-/**
- * `logStretch`'s statement. For `objects`, each one's newest `rows`, merged
- * newest first under a `LIMIT` of `COPIES` × `rows`: what it returns is
- * bounded whatever the plan, what it reads is the plan Postgres picks. Where
- * the objects hold more than the merge takes, it streams each one's from its
- * index and stops with the merge: `COPIES` × `rows` index rows and one more
- * per object, however long the log. Where its statistics say they hold about
- * what the merge takes, it may sort each one's instead, which reads all the
- * object holds below `below`: ten environments of 300 entries each read
- * 3,000 for a merge of 2,000. It reads more than that only as far as its
- * statistics are wrong: a table grown seventeenfold since its last `ANALYZE`
- * still streamed, Postgres scaling its counts by the table's size
- * (audit.test.ts holds both plans). Only then does it drop an entry two
- * objects share, from those it read. A `DISTINCT` over the merge would read
- * the same, but Postgres plans it as a hash of every object's `rows` once
- * the objects are a few dozen: 210 objects at a thousand rows, 210,000 index
- * rows in 175 ms, where this reads 2,210 in 16 ms; and without each object's
- * `LIMIT`, it sorts them all, 60,000 rows where this reads 2,199 (drive:
- * W419-plans/audit-stretch-explain.txt). `merged` says how many the merge
- * read, for `more`: fewer than it may, and it reached the end.
- */
 export function stretchOf(at: { objects: readonly string[] | null; below: number | null; rows: number }): SQL {
   const { objects, below, rows } = at;
   if (objects === null) {
     const where = below === null ? sql`` : sql`WHERE l.seq <= ${below}`;
-    // By the column, not the number it is read as: the key's order, read backwards.
     return sql`SELECT l.seq::float8 AS seq, l.kept, l.leaf::float8 AS leaf, l.body, 0 AS merged FROM log l ${where} ORDER BY l.seq DESC LIMIT ${rows}`;
   }
   const where = below === null ? sql`` : sql`AND seq <= ${below}`;
@@ -150,15 +84,8 @@ export function stretchOf(at: { objects: readonly string[] | null; below: number
     ORDER BY l.seq DESC`;
 }
 
-/** A tile of a tree's hashes, by its level and its number (`@coffre/core/log`). */
 export type TileAt = { kept: boolean; level: number; index: number };
 
-/**
- * What proves and names a page's entries, in one statement: the tiles, as
- * stored, and the names of the projects, environments, secrets and
- * credentials its entries mention, by id. Ids are checked as UUIDs before:
- * a body names what it likes.
- */
 export async function logProofs(
   db: Queryable,
   tiles: readonly TileAt[],

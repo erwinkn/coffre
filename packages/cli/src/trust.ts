@@ -1,23 +1,6 @@
-/**
- * `coffre trust` and `coffre untrust`: which CI runs may sign in as a
- * service account by OIDC, the ID token their platform signs.
- *
- *   coffre trust api-deploy --github acme/api --workflow deploy.yml --branch main
- *
- * builds the binding's claims from flags, looks up the IDs it names when
- * not given, and shows what the server would save: the claims in full, the
- * issuer and the keys it names. `--apply` saves it.
- *
- * A workload's binding is made
- * the same way, by its platform's flag, and carries a policy: what its
- * key-bound sessions may read, where from, and for how long.
- *
- *   coffre trust ingest --aws arn:aws:iam::671742253563:role/ingest-task
- *   coffre trust api-prod --enrollment --replicas 2 --source 162.220.232.0/24 --minted-by deploy
- */
 import { execFile } from 'node:child_process';
 
-import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type KeysPlan, type WorkloadIds } from '@coffre/client';
+import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type JsonObject, type JsonValue, type KeysPlan, type WorkloadIds } from '@coffre/client';
 import { credentialScopeInWords, ROLE_ID, type Role } from '@coffre/core/access';
 import {
   BindingInvalid,
@@ -53,21 +36,17 @@ export type TrustFlags = {
   'github-environment'?: string;
   gitlab?: string;
   'gitlab-url'?: string;
-  /** Repeated, or a comma list. */
   source?: string[];
   issuer?: string;
   claim?: string[];
-  /** A custom binding's claims matched by their start: `sub=org/1/project/2/`. */
   'claim-prefix'?: string[];
   branch?: string;
   tag?: string;
-  /** Repeated, or a comma list. */
   event?: string[];
   'repository-id'?: string;
   'owner-id'?: string;
   'project-id'?: string;
   'namespace-id'?: string;
-  // A workload's platform, one of these.
   aws?: string;
   'role-id'?: string;
   kubernetes?: string;
@@ -84,10 +63,7 @@ export type TrustFlags = {
   'vercel-environment'?: string;
   enrollment?: boolean;
   cloudflare?: boolean;
-  /** A key-bound session's binding for --github, --gitlab or --issuer, which make a bearer one without it. */
   workload?: boolean;
-  // Its policy.
-  /** Repeated: `<project>/<environment>=<KEY>,<KEY>`, or `=*`. */
   reads?: string[];
   'session-hours'?: string;
   'unsigned-uploads'?: boolean;
@@ -101,7 +77,6 @@ export type TrustFlags = {
   'on-contention'?: string;
 };
 
-/** `coffre trust`'s flags, as `parseArgs` reads them. */
 export const TRUST_OPTIONS = {
   github: { type: 'string' },
   workflow: { type: 'string' },
@@ -158,10 +133,6 @@ export const TRUST_OPTIONS = {
   apply: { type: 'boolean', default: false },
 } as const;
 
-/**
- * A binding's policy as the CLI sends it: `checkPolicy`'s fields, but
- * `reads` by path and key name, which the server resolves to IDs.
- */
 export type PolicyRequest = {
   audience?: string;
   reads?: Record<string, string[] | '*'>;
@@ -178,22 +149,12 @@ export type PolicyRequest = {
   tokenMinutes?: number;
 };
 
-/** A binding as the CLI asks for it: a bearer one, with no policy; a workload's, with one. */
 export type BindingRequest = { profile: WorkloadProfile; issuer: string | null; claims: BindingClaims; policy?: PolicyRequest };
 
-/**
- * The platform's own CLI, where one turns a name into the ID a binding
- * names: `aws`, `kubectl` and `gcloud`, as the person running `coffre
- * trust` is signed in to them. Each throws a sentence.
- */
 export type PlatformLookup = {
-  /** An IAM role's unique ID, `AROA…`, and its ARN, by its name. */
   awsRole(name: string): Promise<{ roleId: string; arn: string }>;
-  /** The current cluster's issuer, as its discovery says it. */
   kubernetesIssuer(): Promise<string>;
-  /** A service account's UID. */
   kubernetesUid(namespace: string, name: string): Promise<string>;
-  /** A Google service account's unique ID, by its email. */
   gcpUniqueId(email: string): Promise<string>;
 };
 
@@ -267,23 +228,16 @@ A workload signs in for a key-bound session, by its platform's proof:
          it must live --token-minutes at most, iat to exp (60 unless set, 1440 at most), and each
          session it makes ends at its exp`;
 
-/** A service account as the API names it, `token:api-deploy`, from `api-deploy`, `service:api-deploy` or `token:api-deploy`. */
 export function serviceMember(value: string): string {
   const member = apiMember(value);
   return member.startsWith('token:') ? member : `token:${member}`;
 }
 
-/**
- * A token's or a binding's scope, from `--scope market/dev=developer,market/prod=viewer`,
- * repeated or a comma list; undefined, all its account holds, when not given.
- * `admit --grant` takes places and roles the same way.
- */
 export function scopeFrom(values: string[] | undefined, flag = '--scope'): Record<string, Role> | undefined {
   const pairs = listOf(values);
   if (pairs === undefined) return undefined;
   return Object.fromEntries(pairs.map((pair) => {
     const [path, role, ...rest] = pair.split('=');
-    // A role by id: which the instance defines, it says, and `coffre roles` lists.
     if (!path || role === undefined || rest.length > 0 || !ROLE_ID.test(role)) {
       throw new Error(`${flag} takes <project>[/<environment>]=<role>, a role \`coffre roles\` lists, such as viewer or developer; not "${pair}"`);
     }
@@ -291,23 +245,15 @@ export function scopeFrom(values: string[] | undefined, flag = '--scope'): Recor
   }));
 }
 
-/** A token's scope in words. 0.16 lists one with none as `{}`, nothing; null is an older server's, for one it had not sealed yet. A binding's null reaches nothing (`describeBinding`). */
 export function reaches(scope: Record<string, string> | null): string {
   return scope === null ? 'all its account holds' : credentialScopeInWords(scope);
 }
 
-/** `push,workflow_dispatch` and `--event schedule`, as one list, each once. */
 function listOf(values: string[] | undefined): string[] | undefined {
   if (values === undefined) return undefined;
   return [...new Set(values.flatMap((value) => value.split(',')).map((value) => value.trim()).filter((value) => value !== ''))];
 }
 
-/**
- * What the binding accepts, by the event (GitHub) or the pipeline source
- * (GitLab) that started the run; the flag that adds the others the ref
- * allows (a schedule runs on a branch, a release at a tag), short of those
- * that run unreviewed code; and what each of those chosen exposes.
- */
 export function describeEvents(binding: Pick<BindingPlan, 'profile' | 'claims'>): string | null {
   if (!binding.profile.startsWith('github') && binding.profile !== 'gitlab') return null;
   const gitlab = binding.profile === 'gitlab';
@@ -328,11 +274,9 @@ function listing(items: readonly string[], last: 'and' | 'or' = 'and'): string {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} ${last} ${items.at(-1)}`;
 }
 
-/** The flags that name a workload's platform, each its profile. */
 const PLATFORMS = ['aws', 'kubernetes', 'gcp', 'azure', 'fly', 'vercel', 'enrollment', 'cloudflare'] as const satisfies readonly WorkloadProfile[];
 type Platform = (typeof PLATFORMS)[number];
 
-/** The flags only some platforms take, and which. */
 const PLATFORM_ONLY: Partial<Record<keyof TrustFlags, readonly string[]>> = {
   'role-id': ['aws'],
   uid: ['kubernetes'],
@@ -346,10 +290,8 @@ const PLATFORM_ONLY: Partial<Record<keyof TrustFlags, readonly string[]>> = {
   'project-id': ['gitlab', 'vercel'],
 };
 
-/** The flags that say which CI runs a binding takes, which no workload's platform has. */
 const CI_ONLY = ['workflow', 'reusable', 'sha', 'any-repository', 'github-environment', 'gitlab-url', 'branch', 'tag', 'event', 'repository-id', 'namespace-id'] as const satisfies readonly (keyof TrustFlags)[];
 
-/** Each policy flag, by the field it sets. */
 const POLICY_FLAGS = {
   reads: 'reads',
   source: 'sources',
@@ -365,13 +307,6 @@ const POLICY_FLAGS = {
   'on-contention': 'onContention',
 } as const satisfies Partial<Record<keyof TrustFlags, keyof PolicyRequest>>;
 
-/**
- * The binding the flags describe, its IDs looked up where they were not
- * given: one, whatever the events (GitHub) or pipeline sources (GitLab) it
- * names; `push` unless told. A workload's platform, or `--workload`, makes
- * one with a policy, for a key-bound session; `uploaded` when its keys are
- * uploaded with it (`--jwks-file`). Throws a sentence.
- */
 export async function bindingFrom(
   flags: TrustFlags,
   lookup: Lookup,
@@ -393,7 +328,6 @@ export async function bindingFrom(
   if (flags.issuer !== undefined && named.length > 0 && !['kubernetes', 'azure', 'vercel'].includes(kind)) {
     throw new Error(`--issuer names a custom binding's issuer, or a cluster's, a tenant's or a team's: --${kind} names its own`);
   }
-  // A GitLab pipeline's source is a word, a session's a CIDR.
   const given = listOf(flags.source);
   const cidrs = given?.filter((value) => /[./:]/.test(value));
   const pipelines = given?.filter((value) => !/[./:]/.test(value));
@@ -434,7 +368,6 @@ export async function bindingFrom(
   return binding;
 }
 
-/** The policy the flags give, `reads` by path and key name; undefined when they give none. */
 function policyFrom(flags: TrustFlags, sources: string[] | undefined): PolicyRequest | undefined {
   const policy: PolicyRequest = {};
   const whole = (flag: keyof TrustFlags): number | undefined => {
@@ -461,11 +394,6 @@ function policyFrom(flags: TrustFlags, sources: string[] | undefined): PolicyReq
   return Object.keys(policy).length === 0 ? undefined : policy;
 }
 
-/**
- * `--reads market/prod=STRIPE_WEBHOOK_SECRET,DATABASE_URL`, repeated, or
- * `market/prod=*` for every key of it, by path and name: the server finds
- * their IDs, which the binding keeps, so that a rename moves nothing.
- */
 export function readsFrom(values: string[]): Record<string, string[] | '*'> {
   const reads: Record<string, string[] | '*'> = {};
   for (const value of values) {
@@ -482,12 +410,6 @@ export function readsFrom(values: string[]): Record<string, string[] | '*'> {
   return reads;
 }
 
-/**
- * A workload's binding with its policy, checked here as far as the CLI
- * can: each flag is one the profile's policy takes, and every field but
- * `reads`, which names keys only the server can find, as `checkPolicy`
- * checks it.
- */
 function checked(binding: BindingRequest, policy: PolicyRequest, service: string | undefined, uploaded: boolean): BindingRequest {
   const allowed = POLICY_FIELDS[binding.profile] as readonly string[];
   for (const [flag, field] of Object.entries(POLICY_FLAGS)) {
@@ -505,12 +427,6 @@ function checked(binding: BindingRequest, policy: PolicyRequest, service: string
   return { ...binding, policy };
 }
 
-/**
- * The claims `--claim` adds, to narrow a binding, and those `--claim-prefix`
- * matches by their start. A prefix the server would refuse, such as one that
- * stops in the middle of a segment, is refused here by the same rule
- * (`claimPrefix`), before anything is asked.
- */
 function claimsFrom(flags: TrustFlags): BindingClaims {
   const claims: BindingClaims = {};
   const pairs = [...(flags.claim ?? []).map((pair) => ['claim', pair] as const), ...(flags['claim-prefix'] ?? []).map((pair) => ['claim-prefix', pair] as const)];
@@ -535,16 +451,12 @@ function claimsFrom(flags: TrustFlags): BindingClaims {
 
 const ROLE_ARN = /^arn:aws:iam::(\d{12}):role\/(?:[\w+=,.@-]+\/)*([\w+=,.@-]{1,64})$/;
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
-/** A Kubernetes service account's name, a DNS subdomain, as its tokens' `sub` names it. */
 const DNS_SUBDOMAIN = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
-/** A Google service account's email: none begins with `-`, which gcloud would read as a flag. */
 const GOOGLE_ACCOUNT = /^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9.-]*\.gserviceaccount\.com$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** A workload's binding, by its platform's flags: IDs given, or looked up with its CLI. */
 async function platformBinding(platform: Platform, flags: TrustFlags, lookup: PlatformLookup): Promise<BindingRequest> {
   const extra = claimsFrom(flags);
-  /** The platform's claims, and those `--claim` adds: never one the platform's flags set, which would be dropped. */
   const claimed = (own: BindingClaims): BindingClaims => {
     const taken = Object.keys(extra).find((name) => Object.hasOwn(own, name));
     if (taken !== undefined) throw new Error(`--${platform} sets ${taken} from its own flags: --claim adds other claims`);
@@ -560,7 +472,7 @@ async function platformBinding(platform: Platform, flags: TrustFlags, lookup: Pl
       if (Object.keys(extra).length > 0) throw new Error('an aws binding names the role alone: its proof carries no other claim');
       const arn = ROLE_ARN.exec(flags.aws!);
       if (arn === null) throw new Error(`--aws takes a role's ARN, arn:aws:iam::<account>:role/<name>, not ${flags.aws}`);
-      const [, account, name] = arn as unknown as [string, string, string];
+      const [, account, name] = arn;
       let roleId = flags['role-id'];
       if (roleId === undefined) {
         const found = await lookup.awsRole(name);
@@ -612,7 +524,6 @@ async function platformBinding(platform: Platform, flags: TrustFlags, lookup: Pl
   }
 }
 
-/** The platforms' CLIs, as the person running `coffre trust` is signed in to them. */
 export function platformLookup(): PlatformLookup {
   return {
     async awsRole(name) {
@@ -642,8 +553,7 @@ export function platformLookup(): PlatformLookup {
   };
 }
 
-/** A platform CLI's JSON, or a sentence saying what to add instead. */
-function parsed(out: string, what: string, instead: string): unknown {
+function parsed(out: string, what: string, instead: string): JsonValue {
   try {
     return JSON.parse(out);
   } catch {
@@ -651,7 +561,6 @@ function parsed(out: string, what: string, instead: string): unknown {
   }
 }
 
-/** A platform CLI's output, or a sentence saying what to add instead. */
 function run(command: string, args: string[], instead: string): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
@@ -679,7 +588,6 @@ function refFrom(flags: TrustFlags, form: 'full' | 'name'): { ref: string; type:
 async function github(flags: TrustFlags, events: string[], lookup: Lookup): Promise<BindingRequest> {
   const { ref } = refFrom(flags, 'full');
   const environment = flags['github-environment'];
-  /** IDs given, or looked up: then the name as GitHub spells it, as its tokens do. */
   const found = async (name: string, ids: string, flagsToAdd: string): Promise<Extract<WorkloadIds, { github: string }>> => {
     try {
       const answer = await lookup({ github: name });
@@ -707,7 +615,6 @@ async function github(flags: TrustFlags, events: string[], lookup: Lookup): Prom
     if (flags.sha === undefined) throw new Error('a reusable workflow is trusted at one commit: --sha <commit>');
     const called = { ref, events, called: flags.reusable, sha: flags.sha, environment };
     if (flags['any-repository'] === true) {
-      // The organization, `acme`, or any of its repositories, `acme/api`: its ID, given or looked up.
       const owner = flags.github!.split('/')[0]!;
       const ownerId = flags['owner-id'] ?? (await found(owner, '"--owner-id \\(.id)"', 'the flag it prints, --owner-id <n>')).ownerId;
       const caller = flags.workflow === undefined ? undefined : { repository: flags.github!, workflow: flags.workflow };
@@ -754,11 +661,7 @@ function custom(flags: TrustFlags): BindingRequest {
   return { profile: 'custom', issuer: flags.issuer!, claims: claimsFrom(flags) };
 }
 
-/**
- * The JWKS `--jwks-file` holds, as the API takes it; the server checks each
- * key. Throws a sentence.
- */
-export function keySetFrom(text: string, path: string): { keys: Record<string, unknown>[] } {
+export function keySetFrom(text: string, path: string): { keys: JsonObject[] } {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -767,46 +670,34 @@ export function keySetFrom(text: string, path: string): { keys: Record<string, u
   }
   const keys = (value as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(keys)) throw new Error(`${path} is no key set: --jwks-file takes { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it`);
-  return { keys: keys as Record<string, unknown>[] };
+  return { keys: keys as JsonObject[] };
 }
 
-/** Where a binding's keys come from: the URL coffre fetches them from, or those uploaded with it, by `kid` (or thumbprint) and algorithm. */
 export function keysLine(binding: Pick<BindingPlan, 'jwksUri' | 'keys'>): string {
-  // A server before 0.7 says nothing of uploaded keys.
   if (binding.keys == null) return binding.jwksUri;
   return `uploaded: ${binding.keys.map((key) => `${key.kid ?? `thumbprint ${key.thumbprint}`} (${key.alg})`).join(', ')}`;
 }
 
-/** A binding's policy as the server shows it: `checkPolicy`'s, with `reads` by path and key name. */
 export type PolicyView = PolicyRequest & { keyAudience?: true };
 
-/** A binding, as the lines describing it take it: a plan, a saved one, and a workload's with its policy. A null scope, one 0.4 made and never sealed, reaches nothing. */
 type Described = Pick<BindingPlan, 'profile' | 'issuer' | 'jwksUri' | 'keys' | 'claims'> & { scope: BindingPlan['scope'] | null; policy?: PolicyView | null };
 
-/** A binding, or a plan for one, as lines: what it trusts, every claim in full, and a workload's policy. */
 export function describeBinding(binding: Described): string[] {
   const width = Math.max(0, ...Object.keys(binding.claims).map((name) => name.length));
   const claims = Object.entries(binding.claims).map(([name, value], i) => `  ${i === 0 ? 'claims ' : '       '}  ${name.padEnd(width)}  ${shownClaim(value)}`);
-  // A proof that is no ID token has no issuer to ask, and no keys.
   const urn = (Object.values(PROFILE_URNS) as string[]).includes(binding.issuer);
   const signer = urn ? [] : [`  issuer   ${binding.issuer}`, `  keys     ${keysLine(binding)}`];
   return [`  profile  ${binding.profile}`, ...signer, ...claims, `  reaches  ${credentialScopeInWords(binding.scope ?? {})}`, ...policyLines(binding.profile, binding.policy ?? null)];
 }
 
-/** A repeating token's lifetime as a person reads it: `an hour`, `2 hours`, `90 minutes`. */
 function tokenLife(minutes: number): string {
   if (minutes === 60) return 'an hour';
   return minutes % 60 === 0 ? `${minutes / 60} hours` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
 }
 
-/**
- * A workload binding's policy, a line for each thing it says, and what
- * each costs: a key listed in `reads` is a value its platform then holds.
- */
 export function policyLines(profile: string, policy: PolicyView | null): string[] {
   if (policy === null) return [];
   const uploads = policy.unsignedUploads === true ? '; streamed uploads no digest binds go through' : '';
-  // An enrollment's session lives as long as its code, renewed or dead within 90 s; a Worker's call is no session.
   const sessions = profile === 'enrollment'
     ? `  sessions key-bound, each renewed every 30 s and ended at its code's expiry, ${policy.sessionDays ?? 30} days after minting${uploads}`
     : profile === 'cloudflare' ? null : `  sessions key-bound, at most ${policy.sessionHours ?? 24} h from each proof${uploads}`;
@@ -831,11 +722,6 @@ export function policyLines(profile: string, policy: PolicyView | null): string[
   return lines;
 }
 
-/**
- * What `coffre trust --replace-keys` would do, or did: the keys, and each
- * binding on the issuer a new one replaces, as the server planned it or, once
- * saved, as it answered, whatever changed between the two.
- */
 export function describeKeys(member: string, plan: KeysPlan, saved: { bindings: readonly { id: string }[]; replaced: string[] } | null): string {
   const replaced = saved?.replaced ?? plan.replaces;
   const count = replaced.length === 1 ? 'binding' : `${replaced.length} bindings`;
@@ -865,29 +751,17 @@ export function describePlan(member: string, plan: BindingPlan & { policy?: Poli
   return `${lines.join('\n')}\n`;
 }
 
-/**
- * What a service's new token or binding will not read, as the server said
- * (`withheld`): the sensitive values of these places, which only one an
- * Owner of their project issues reads. Null when there are none.
- */
 export function withheldLine(withheld: readonly string[] | undefined): string | null {
   if (withheld === undefined || withheld.length === 0) return null;
   return `reads no sensitive value of ${withheld.join(', ')}: only one an Owner of ${withheld.length === 1 ? 'its project' : 'their projects'} issues does`;
 }
 
-/** `refs/heads/main` as `branch main`, `refs/tags/v1` as `tag v1`; anything else as it is. */
 function refName(ref: string): string {
   const [, kind, name] = /^refs\/(heads|tags)\/(.+)$/.exec(ref) ?? [];
   return kind === undefined ? ref : `${kind === 'heads' ? 'branch' : 'tag'} ${name}`;
 }
 
-/**
- * The CI runs a binding lets sign in, in a sentence, from its claims: the
- * platform, the repository or project, the workflow, the ref. Bindings keep
- * IDs where a name could change hands; a name is shown where a claim has one.
- */
 export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims'>): string {
-  // Every claim is one value, but what started the run, which may be several.
   const claims = binding.claims as Record<string, string | undefined>;
   const on = (ref: string | undefined, how: ClaimValue | undefined) => {
     const into = claimValues(how).includes('pull_request') ? ' or a pull request into it' : '';
@@ -897,7 +771,6 @@ export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims
       claims.environment === undefined || binding.profile === 'custom' ? null : `in environment ${claims.environment}`,
     ].filter(Boolean).join(', ');
   };
-  /** `acme/api/.github/workflows/deploy.yml@refs/heads/main` as its repository and workflow file. */
   const workflow = (ref: string) => /^([^/]+\/[^/]+)\/(?:\.github\/workflows\/)?(.+)@/.exec(ref);
   switch (binding.profile) {
     case 'github': {
@@ -921,7 +794,6 @@ export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims
     }
     case 'custom':
       return `runs whose ID token, from ${binding.issuer}, says ${Object.entries(binding.claims).map(([name, value]) => (typeof value === 'string' ? `${name}=${value}` : `${name} ${shownClaim(value)}`)).join(', ')}`;
-    // A workload's, by what its proof names.
     case 'aws':
       return `AWS workloads running as role ${claims.role_id} of account ${claims.account}`;
     case 'kubernetes': {
@@ -947,7 +819,6 @@ export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims
   }
 }
 
-/** What `coffre untrust` shows: the binding, the runs it would cut off, and, unless done, how to do it. */
 export function describeRemoval(service: string, binding: BindingView, removed: boolean): string {
   const member = shownMember(service);
   const used = binding.lastUsedAt === null ? 'never used' : `last used ${binding.lastUsedAt.slice(0, 16).replace('T', ' ')}`;

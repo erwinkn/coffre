@@ -19,7 +19,6 @@ import {
   loadSignIn,
   queries,
   refresh,
-  shellOf,
   tabOpens,
 } from '../src/lib/queries.ts';
 
@@ -44,7 +43,6 @@ const me = {
   environments: [],
 };
 
-/** A client that answers every read and counts the calls, by route. */
 function fakeClient() {
   const calls: string[] = [];
   const answer = <T>(route: string, value: T) => async () => {
@@ -62,11 +60,10 @@ function fakeClient() {
       },
     },
     secrets: { list: answer('GET /secrets/market/dev', { keys: [], permissions: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, calls };
 }
 
-/** Each loader a navigation runs, as the router runs them: the root's, then the page's. */
 const navigate = {
   projects: (queryClient: QueryClient, client: CoffreClient) =>
     Promise.all([loadShell(queryClient, client), queryClient.fetchQuery(queries.projects(client))]),
@@ -76,7 +73,6 @@ const navigate = {
     Promise.all([loadShell(queryClient, client), loadDirectory(queryClient, client)]),
 };
 
-/** A query a mounted component is reading, which an invalidation refetches at once. */
 function onScreen(queryClient: QueryClient, options: Parameters<QueryClient['fetchQuery']>[0]) {
   const observer = new QueryObserver(queryClient, options as never);
   const stop = observer.subscribe(() => {});
@@ -118,7 +114,6 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
   t.mock.timers.enable({ apis: ['Date'] });
   const calls: string[] = [];
   let offline = false;
-  // Every read answers at once, until the network stops answering at all.
   const answer = <T>(route: string, value: T) => () => {
     calls.push(route);
     return offline ? new Promise<T>(() => {}) : Promise.resolve(value);
@@ -129,7 +124,7 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
     me: answer('GET /me', me),
     projects: { list: answer('GET /projects', { projects: [market] }) },
     members: { get: answer('GET /members/token:ci-deploy', {}), access: answer('GET /members/token:ci-deploy/access', access) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   await loadPrincipal(queryClient, client, 'service', 'ci-deploy');
   calls.length = 0;
@@ -142,7 +137,6 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
   ]);
   assert.equal(shell.capabilities.canReadAudit, true);
   assert.deepEqual(held, { ok: true, ...access });
-  // Asked again all the same, behind the page.
   assert.deepEqual(calls.sort(), ['GET /auth', 'GET /me', 'GET /members/token:ci-deploy/access', 'GET /projects']);
 });
 
@@ -156,12 +150,11 @@ test('a tab sends nobody away on a stale no: a service account added back opens 
       access: async () => ({ member: 'token:ci-deploy', principalType: 'service', principalId: 'ci-deploy', status, instanceRole: 'member', scope: null, managed: true, grants: [] }),
     },
     tokens: { list: async () => ({ tokens: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   const shows = async (freshness: 'fresh' | 'cached') => (await loadSignIn(queryClient, client, 'token:ci-deploy', freshness)) !== null;
   assert.equal(await tabOpens(shows), false, 'removed: nothing to issue');
 
-  // Added back here: the change marks what was read of it stale, and the cache still says removed.
   status = 'active';
   await refresh(queryClient, affects.admission('token:ci-deploy'));
   assert.equal(await tabOpens(shows), true);
@@ -178,7 +171,7 @@ test('the audit log is read on every visit, with its proofs, in one call', async
         return { entries: [], more: false, next: null, head: null, holes: null };
       },
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const result = await loadAudit(createQueryClient(), coffre, {});
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ['GET /audit']);
@@ -237,11 +230,9 @@ test('a change refetches what is off screen on its next use, not before', async 
   await navigate.users(queryClient, client);
   calls.length = 0;
 
-  // Removing someone from another page: the directory is not on screen.
   await refresh(queryClient, affects.removal('user:dev@acme.example'));
   assert.deepEqual(calls, []);
 
-  // The projects too: they list the grants on every project, which removal ends.
   await navigate.users(queryClient, client);
   assert.deepEqual(calls, ['GET /projects', 'GET /members']);
   assert.ok(queryClient.getQueryState([...keys.directory, { owner: true }])?.isInvalidated === false);
@@ -255,7 +246,6 @@ test('nobody but an owner is asked for the directory', async () => {
   assert.deepEqual(calls, []);
 });
 
-
 test('the directory keeps which Owners the deployment names, for the tag and the lock', async () => {
   const client = {
     members: {
@@ -266,19 +256,15 @@ test('the directory keeps which Owners the deployment names, for the tag and the
         removed: [],
       }),
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const result = await queries.directory(client, true).queryFn!({} as never);
   assert.ok(result.ok);
   assert.equal(result.principals[0]?.declared, true);
 });
 
-/**
- * The environment page's reads, each held until the test answers it: the
- * order they are asked in, and how many are asked before the secrets answer.
- */
-function environmentClient({ accessible, secrets, archivedAt = null }: { accessible: boolean; secrets: () => Promise<unknown>; archivedAt?: string | null }) {
+function environmentClient({ accessible, secrets, archivedAt = null }: { accessible: boolean; secrets: () => ReturnType<CoffreClient['secrets']['list']>; archivedAt?: string | null }) {
   const calls: string[] = [];
-  const asked = (route: string, value: () => Promise<unknown>) => () => {
+  const asked = <T>(route: string, value: () => Promise<T>) => () => {
     calls.push(route);
     return value();
   };
@@ -288,12 +274,12 @@ function environmentClient({ accessible, secrets, archivedAt = null }: { accessi
     secrets: { list: asked('GET /secrets/market/dev', secrets) },
     references: { list: asked('GET /references', async () => ({ references: [] })) },
     environments: { missing: asked('GET /missing', async () => ({ missing: [], dismissed: [] })) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, calls };
 }
 
 test('an environment you read is read in one round trip: its secrets, references and missing keys at once', async () => {
-  let answer!: (value: unknown) => void;
+  let answer!: (value: Awaited<ReturnType<CoffreClient['secrets']['list']>>) => void;
   const { client, calls } = environmentClient({
     accessible: true,
     secrets: () => new Promise((resolve) => (answer = resolve)),

@@ -1,11 +1,3 @@
-// A workload's session on the API, on the 0.16 contract: its token
-// sent as `Authorization: DPoP`, with a proof its key signed for the
-// request. The app reads the session's row to find its service's gate and
-// its key, holds the proof to the request, has the gate take it once, and
-// only then asks the vault, which decides on its own rows. What the vault
-// decides of a session is its own suite's (packages/vault/test/caller.test.ts);
-// here, the app's part, what each refusal costs, and that an edited row
-// opens nothing.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -22,7 +14,6 @@ import { openApp, PUBLIC_URL } from './app-fixture.ts';
 const DEPLOY = 'token:deploy';
 const API = 'token:api';
 
-/** The deployment's gates, in process; `restart` loses them all, as a new process does. Each service whose gate was asked, in order. */
 let held = processGates();
 const asked: string[] = [];
 const gates: Gates = (service) => {
@@ -40,7 +31,6 @@ const market = project('market');
 const prod = environment(market, 'prod');
 const VIEWER = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]);
 
-/** A session: its service, its token, its key, and the row's id. */
 type Held = { service: string; token: string; key: ProofKey; id: string };
 let deploy: Held;
 let api: Held;
@@ -52,7 +42,6 @@ async function signedIn(service: string, of: ReturnType<typeof binding>): Promis
   return [{ service, token, key, id: row.id }, row];
 }
 
-/** `deploy` and `api` hold Developer on market; each has a binding of a workload's (a policy) and a session of it, reaching market as a Viewer. */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -74,7 +63,6 @@ beforeEach(async () => {
     ...rows('credentials', deployRow, apiRow),
   );
   await app.request('/livez');
-  // The first API call checks the schema, once.
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
   asked.length = 0;
@@ -84,13 +72,8 @@ type Answer = { status: number; body: { error?: string; reason?: string; message
 
 const read = async (response: Response): Promise<Answer> => ({ status: response.status, body: (await response.json()) as Answer['body'], headers: response.headers });
 
-/** The current nonce of `service`'s gate, as its last answer would carry it. */
 const nonceOf = (service: string) => held(service).nonce();
 
-/**
- * `GET /api/me` as `who`, through `through`: with a fresh proof of its key under its gate's current nonce, unless told
- * another nonce (null for none), key, proof (null for none) or scheme.
- */
 async function me(who: Held, options: { nonce?: string | null; key?: ProofKey; proof?: string | null; scheme?: string; through?: typeof app } = {}): Promise<Answer> {
   const url = `${PUBLIC_URL}/api/me`;
   const nonce = options.nonce === null ? undefined : (options.nonce ?? (await nonceOf(who.service)));
@@ -100,7 +83,6 @@ async function me(who: Held, options: { nonce?: string | null; key?: ProofKey; p
   return read(await (options.through ?? app).request('/api/me', { headers }));
 }
 
-/** What a request cost: the vault's calls, the app's statements and the gates asked, by service. */
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number, string[]]> {
   const [calls, statements, gated] = [app.calls.length, app.statements, asked.length];
   const result = await run();
@@ -110,7 +92,6 @@ async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number, str
 const reasonOf = (answer: Answer) => [answer.status, answer.body.reason];
 
 test("a session's request: one statement finds its gate and key, the gate takes its proof once, then one vault call; every answer carries the gate's nonce", async () => {
-  // No nonce yet: the gate gives one, and nothing of the vault's is asked.
   const [first, firstCalls, firstStatements, firstGates] = await cost(() => me(deploy, { nonce: null }));
   assert.deepEqual(reasonOf(first), [401, 'use_dpop_nonce']);
   assert.match(first.headers.get('www-authenticate') ?? '', /use_dpop_nonce/);
@@ -122,10 +103,8 @@ test("a session's request: one statement finds its gate and key, the gate takes 
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
   assert.deepEqual(answer.body.principal, { type: 'service', id: 'deploy' });
   assert.equal(answer.headers.get('dpop-nonce'), await nonceOf(DEPLOY));
-  // The session's row, then /me's own statement; the vault once.
   assert.deepEqual([calls, statements, gated], [['caller'], 2, [DEPLOY]]);
 
-  // A refusal of the vault's, past the gate, carries the nonce too.
   const missing = await read(await app.request('/api/no-such-path', { headers: { authorization: `DPoP ${deploy.token}`, dpop: await createProof(deploy.key, { method: 'GET', url: `${PUBLIC_URL}/api/no-such-path`, token: deploy.token, nonce: await nonceOf(DEPLOY) }) } }));
   assert.equal(missing.status, 404);
   assert.equal(missing.headers.get('dpop-nonce'), await nonceOf(DEPLOY));
@@ -141,7 +120,6 @@ test("a session's token is worthless without its key: as a bearer, with another 
   assert.match(otherKey.headers.get('www-authenticate') ?? '', /invalid_dpop_proof/);
   assert.equal(otherKey.headers.get('dpop-nonce'), null);
   assert.deepEqual([otherCalls, otherGates], [[], []]);
-  // A proof of the holder's, captured, for another URL, method, token or none.
   const nonce = await nonceOf(DEPLOY);
   const url = `${PUBLIC_URL}/api/me`;
   for (const [proof, reason] of [
@@ -155,18 +133,15 @@ test("a session's token is worthless without its key: as a bearer, with another 
     assert.deepEqual(reasonOf(answer), [401, reason]);
     assert.deepEqual(calls, []);
   }
-  // No proof, or one that does not parse: refused before anything is read.
   for (const [proof, reason] of [[null, 'dpop'], ['not.a.proof', 'malformed']] as const) {
     const [answer, calls, statements, gated] = await cost(() => me(deploy, { proof }));
     assert.deepEqual(reasonOf(answer), [401, reason]);
     assert.deepEqual([calls, statements, gated], [[], 0, []]);
   }
-  // A token of another kind, or of no kind, sent as a session's: nothing is read.
   for (const token of [generateToken('service'), 'coffre_wl_short']) {
     const [answer, calls, statements] = await cost(() => me({ ...deploy, token }));
     assert.deepEqual([answer.status, answer.body.error, calls, statements], [401, 'unauthenticated', [], 0]);
   }
-  // A token no session has: the vault's own words, with nothing asked of the gate or the vault.
   const [unknown, unknownCalls, , unknownGates] = await cost(() => me({ ...deploy, token: generateToken('workload') }));
   assert.deepEqual([unknown.status, unknown.body.error, unknown.body.message], [401, 'unauthenticated', 'that credential is unknown, expired or revoked']);
   assert.deepEqual([unknownCalls, unknownGates], [[], []]);
@@ -179,7 +154,6 @@ test("each proof is taken once, under its gate's nonce: a replay is refused befo
   const [replayed, calls] = await cost(() => me(deploy, { proof }));
   assert.deepEqual(reasonOf(replayed), [401, 'replayed']);
   assert.deepEqual(calls, []);
-  // A proof made before a restart carries a nonce no gate holds now.
   const before = await createProof(deploy.key, { method: 'GET', url: `${PUBLIC_URL}/api/me`, token: deploy.token, nonce: await nonceOf(DEPLOY) });
   restart();
   const stale = await me(deploy, { proof: before });
@@ -200,12 +174,10 @@ test("each service has its own gate: a proof under another service's nonce is as
 test("the row only routes: one edited behind the vault, to another key or another service, gets past the gate and no further", async () => {
   const thief = await generateProofKey();
   const edit = (set: ReturnType<typeof sql>, who: Held) => rowsOf(world.owner, sql`UPDATE credentials SET ${set} WHERE token_hash = ${tokenOf(who.token)} RETURNING id`);
-  // The thief's key written into the row: the app takes the thief's proof, and the vault holds the session to its own.
   await edit(sql`jkt = ${await thumbprint(thief.jwk)}`, deploy);
   const [stolen, stolenCalls, , stolenGates] = await cost(() => me(deploy, { key: thief }));
   assert.equal(stolen.status, 401, JSON.stringify(stolen.body));
   assert.deepEqual([stolenCalls, stolenGates], [['caller'], [DEPLOY]]);
-  // Another service written into the row: the proof goes to that service's gate, which takes its own nonce, and the vault says no.
   await edit(sql`principal = ${DEPLOY}`, api);
   const [moved, movedCalls, , movedGates] = await cost(() => me({ ...api, service: DEPLOY }));
   assert.equal(moved.status, 401, JSON.stringify(moved.body));
@@ -238,7 +210,6 @@ test('a deployment that runs no gate takes no session, and one that takes no wor
   }
 });
 
-/** `method path` as `who`, with a fresh proof under its gate's current nonce, through `through`. */
 async function sent(who: Held, method: string, path: string, body?: unknown, through: typeof app = app): Promise<Answer> {
   const proof = await createProof(who.key, { method, url: `${PUBLIC_URL}${path}`, token: who.token, nonce: await nonceOf(who.service) });
   const headers: Record<string, string> = { authorization: `DPoP ${who.token}`, dpop: proof };
@@ -247,7 +218,6 @@ async function sent(who: Held, method: string, path: string, body?: unknown, thr
 }
 
 test("a session reading the audit page asks the vault for its caller with the head, its own call each request, with the session's proof", async () => {
-  // The session reaches one environment, so it reads no project's log: the page asks the vault first all the same.
   const heads: { proof: string | null; request: string }[] = [];
   for (let n = 0; n < 2; n++) {
     const [answer, calls, , gated] = await cost(() => sent(deploy, 'GET', '/api/audit'));
@@ -266,7 +236,7 @@ test("a session the vault stops is answered as 0.14.7 answered it, at its caller
   const noReads = await openApp({ auth, workloads: { noReads: true }, gates });
   try {
     const of = sql`principal = ${DEPLOY}`;
-    const stops: [string, () => Promise<unknown>, number, string, RegExp, typeof app][] = [
+    const stops: [string, () => ReturnType<typeof amend>, number, string, RegExp, typeof app][] = [
       ['pending', () => amend(world, 'bindings', of, { policy: '{"approve":true}' }), 401, 'unauthenticated', /waits for a manager/, app],
       ['source', () => amend(world, 'bindings', of, { policy: '{"sources":["198.51.100.0/24"]}' }), 401, 'unauthenticated', /^192\.0\.2\.7 is outside the binding's sources$/, app],
       ['frozen', () => amend(world, 'credentials', sql`token_hash = ${tokenOf(deploy.token)}`, { frozenAt: new Date() }), 403, 'forbidden', /^frozen: a manager stopped this use/, app],
@@ -293,7 +263,6 @@ test("a session's dry run never tells it whether its guess at a value it only us
   const stripe = value(world, secret(prod, 'STRIPE_KEY'), 'sk_live_0123');
   const hook = value(world, secret(prod, 'WEBHOOK'), 'whsec_0123');
   const flag = value(world, secret(prod, 'FLAG'), 'on', { plain: true });
-  // A session that writes on market, its binding listing WEBHOOK, with the grant of its own at prod a binding that lists gets.
   const writes = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }, { projectId: market.id, environmentId: prod.id, role: 'viewer' }]);
   const bound = binding(DEPLOY, { policy: JSON.stringify({ reads: { [prod.id]: { keys: [hook.id] } } }), scope: writes });
   const key = await generateProofKey();
@@ -309,8 +278,6 @@ test("a session's dry run never tells it whether its guess at a value it only us
 });
 
 test("a session whose role writes and archives, and reads nothing, sets a key and archives it, and reads neither it nor any other", async () => {
-  // The ops rehearser's grant on rehearsals/<env>, a role of the deployment's own: it stores a copy's access there and
-  // archives it at teardown, and people read it. A session's scope lists a custom role's permissions, as issued.
   const rehearsals = project('rehearsals');
   const there = environment(rehearsals, 'prod');
   const keeps = ['secret.write', 'secret.archive'];
@@ -328,12 +295,10 @@ test("a session whose role writes and archives, and reads nothing, sets a key an
   const access = JSON.stringify({ password: 'p-0123', cert: '-----BEGIN CERTIFICATE-----' });
   const set = await sent(keeper, 'PATCH', '/api/secrets/rehearsals/prod', { COPY_7F3K: access });
   assert.deepEqual([set.status, (set.body as { keys?: unknown }).keys], [200, { COPY_7F3K: { version: 1, sensitivity: 'secret' } }], JSON.stringify(set.body));
-  // What it wrote it cannot read back, and the plan of the place gives it no value.
   const reveal = await sent(keeper, 'POST', '/api/reveals', { path: 'rehearsals/prod' });
   assert.equal(reveal.status, 403, JSON.stringify(reveal.body));
   assert.doesNotMatch(JSON.stringify(reveal.body), /p-0123/);
   const archived = await sent(keeper, 'PATCH', '/api/secrets/rehearsals/prod', { COPY_7F3K: null });
   assert.deepEqual([archived.status, (archived.body as { keys?: unknown }).keys], [200, { COPY_7F3K: { archived: true } }], JSON.stringify(archived.body));
-  // And it writes nowhere else: market/prod is no place of its session's.
   assert.equal((await sent(keeper, 'PATCH', '/api/secrets/market/prod', { KEY: 'v' })).status, 403);
 });

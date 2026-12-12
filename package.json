@@ -26,7 +26,7 @@
     "test:consumer": "./scripts/consumer-test.sh",
     "test:compat": "./scripts/compat-check.sh",
     "test:image": "./scripts/test-image.sh",
-    "lint": "eslint \"packages/*/{src,test,scripts}/**/*.{ts,tsx}\"",
+    "lint": "node scripts/lint/switches.mjs && eslint \"packages/*/{src,test,scripts}/**/*.{ts,tsx}\"",
     "check:pins": "node scripts/check-pins.mjs",
     "bump": "node scripts/bump.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",

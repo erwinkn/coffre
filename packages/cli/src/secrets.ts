@@ -1,17 +1,10 @@
-// The screen a new deployment's secrets are shown on, once. It is the
-// terminal's alternate screen, as `less` and `vim` use: leaving it puts back
-// what was there, and nothing it showed stays in the scrollback. Values are
-// masked until revealed, copied with a key, and a second view says where
-// each goes. Leaving asks first, since they will not be shown again.
 import { Clipboard, CLEAR_AFTER_MS } from './clipboard.ts';
 import { type Key, type Keyboard, type Output, readKeys, type Style, style, truncate, width, wrap } from './tty.ts';
 
-/** A value to save, how much of it to hide, and one line on what it is for and where it goes. */
 export type Value = { label: string; value: string; mask: 'all' | 'password' | 'none'; about: string };
 
 export type Section = { title: string; values: Value[] };
 
-/** A command to copy, in the guide. It holds no secret: one it needs, it asks for. */
 export type Command = { command: string };
 
 export type GuideBlock = { title: string; lines: (string | Command)[] };
@@ -19,9 +12,7 @@ export type GuideBlock = { title: string; lines: (string | Command)[] };
 export type Screen = {
   title: string;
   sections: Section[];
-  /** Above the values, what to do with them; by default, to save them now. */
   intro?: string;
-  /** The 'where these go' view. */
   guide: GuideBlock[];
 };
 
@@ -31,7 +22,6 @@ export type ScreenState = {
   view: View;
   selected: Record<View, number>;
   scroll: Record<View, number>;
-  /** By item: a value's label, or a command's text. */
   revealed: Set<string>;
   revealAll: boolean;
   copied: Set<string>;
@@ -54,7 +44,6 @@ export function initialState(): ScreenState {
 
 type Item = { id: string; text: string; secret: boolean; name: string };
 
-/** What the arrows move between: a view's values, or its commands. */
 export function items(screen: Screen, view: View): Item[] {
   if (view === 'values') {
     return screen.sections.flatMap(({ values }) =>
@@ -75,18 +64,11 @@ function masked(value: string, mask: Value['mask']): string {
   return value;
 }
 
-/** The values' count in words, for the question before leaving. */
 function saved(count: number): string {
   return count === 1 ? 'the value' : count === 2 ? 'both values' : `all ${['three', 'four', 'five', 'six'][count - 3] ?? count} values`;
 }
 
-/**
- * The screen as `rows` lines of at most `columns`: a header, the view's
- * lines, scrolled to keep the selected item in sight, and the keys. Sets
- * the view's scroll in `state`.
- */
 export function render(screen: Screen, state: ScreenState, columns: number, rows: number, s: Style): string[] {
-  // Two columns of margin, and two more for the selection's bar.
   const inner = Math.max(20, columns - 6);
   const rule = `  ${s.dim('─'.repeat(Math.max(10, columns - 4)))}`;
   const count = screen.sections.reduce((n, { values }) => n + values.length, 0);
@@ -133,7 +115,6 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
       let after = false;
       for (const line of block.lines) {
         if (typeof line === 'string') {
-          // Prose after commands starts a paragraph of its own.
           if (after) body.push('');
           for (const part of wrap(line, inner)) body.push(`    ${part}`);
           after = false;
@@ -156,7 +137,6 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
     }
   }
 
-  // The keys, on as many lines as the width takes: a narrow terminal still shows how to leave.
   const keys = (pairs: [string, string][]) => {
     const lines: string[] = [];
     let line = '';
@@ -204,14 +184,8 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
   return [...header, ...visible, ...filler, scrolled, ...footer].slice(0, rows).map((line) => truncate(line, columns));
 }
 
-/** Where a screen is drawn and read from. */
 export type Terminal = { keys: Keyboard; out: Output };
 
-/**
- * Show `screen` on the alternate screen until the operator leaves it,
- * having said the values are saved. Nothing it shows reaches the main
- * screen, on any way out: q, Ctrl-C, a signal or an error.
- */
 export async function showSecrets(terminal: Terminal, screen: Screen, clipboard?: Clipboard): Promise<void> {
   const { keys, out } = terminal;
   const s = style(out);
@@ -243,8 +217,7 @@ export async function showSecrets(terminal: Terminal, screen: Screen, clipboard?
     return () => process.off(signal, handler);
   });
   process.on('exit', leave);
-  const resize = () => draw();
-  out.on('resize', resize);
+  out.on('resize', draw);
 
   out.write('\x1b[?1049h\x1b[?25l\x1b[2J');
   try {
@@ -257,17 +230,15 @@ export async function showSecrets(terminal: Terminal, screen: Screen, clipboard?
   } finally {
     await board.settle();
     leave();
-    out.off('resize', resize);
+    out.off('resize', draw);
     process.off('exit', leave);
     for (const off of signals) off();
   }
 }
 
-/** Act on one key; true to leave. */
 async function press(key: Key, screen: Screen, state: ScreenState, clipboard: Clipboard, s: Style): Promise<boolean> {
   const quit = key.name === 'q' || key.name === 'escape' || (key.ctrl === true && key.name === 'c');
   if (state.confirming) {
-    // A second Ctrl-C leaves too: whoever presses it twice means it.
     if (key.name === 'y' || (key.ctrl === true && key.name === 'c')) return true;
     state.confirming = false;
     return false;
@@ -307,7 +278,6 @@ async function press(key: Key, screen: Screen, state: ScreenState, clipboard: Cl
   return false;
 }
 
-/** Masking dots, dimmed: what is hidden recedes. */
 function dimDots(text: string, s: Style): string {
   return text.replace(/•+/g, (dots) => s.dim(dots));
 }

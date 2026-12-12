@@ -81,7 +81,6 @@ test('GitHub Enterprise and a Google domain', () => {
 });
 
 test('issuers keep their exact spelling apart from a trailing slash', () => {
-  // Compared byte for byte with `iss`: normalizing more would break real issuers.
   assert.equal(
     oidc({ ...CREDENTIALS, id: 'x', label: 'X', issuer: 'https://Example.com/tenant/' }).config.issuer,
     'https://Example.com/tenant',
@@ -245,7 +244,6 @@ test("a deployment's own provider is checked like coffre's", () => {
   assert.throws(() => define({ ...own, finish: undefined as never }), /acme needs start\(\) and finish\(\)/);
 });
 
-/** Two limiters, as a deployment passes them: on Workers, rate-limiting bindings. */
 const limiter = { limit: async () => ({ success: true }) };
 const LIMITS = { perSource: limiter, total: limiter };
 const withWorkloads = (workloads: unknown, publicUrl = 'https://secrets.acme.example') =>
@@ -257,15 +255,13 @@ test('workloads take both their limits, each a limiter, and type-check every opt
   }
   assert.deepEqual(withWorkloads({ limits: LIMITS }), { allowLoopback: false, limits: LIMITS, github: null, useOnly: false, noReads: false, alert: null });
   assert.equal(defineSignin({ publicUrl: 'https://secrets.acme.example', providers: [github(CREDENTIALS)] }).workloads, null);
-  // A flag is true or false, not a string a config file would leave: 'false' would turn it on.
-  for (const flag of ['useOnly', 'noReads']) {
+  for (const flag of ['useOnly', 'noReads'] as const) {
     assert.throws(() => withWorkloads({ limits: LIMITS, [flag]: 'false' }), new RegExp(`workloads\\.${flag} is true or false`));
-    assert.equal((withWorkloads({ limits: LIMITS, [flag]: true }) as Record<string, unknown>)[flag], true);
+    assert.equal(withWorkloads({ limits: LIMITS, [flag]: true })![flag], true);
   }
   assert.throws(() => withWorkloads({ limits: LIMITS, alert: 'https://hooks.acme.example' }), /workloads\.alert is a function, given each alert/);
   const alert = () => {};
   assert.equal(withWorkloads({ limits: LIMITS, alert })!.alert, alert);
-  // The GitHub App is githubApp()'s, for github.com.
   const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   assert.throws(() => withWorkloads({ limits: LIMITS, github: { appId: 1001, privateKey } }), /workloads\.github is the deployment's GitHub App: githubApp/);
   const app = githubApp({ appId: 1001, privateKey });
@@ -278,7 +274,6 @@ test('loopback issuers are for development: an instance off loopback refuses the
   assert.throws(() => at('https://secrets.acme.example'), /workloads\.allowLoopbackIssuersForDevelopment is for an instance on loopback, and https:\/\/secrets\.acme\.example is not one: turn it off/);
   assert.throws(() => at('https://127.0.0.1.nip.io'), /is not one/);
   for (const publicUrl of ['http://127.0.0.1:3000', 'http://localhost:3000', 'http://[::1]:3000']) assert.equal(at(publicUrl)!.allowLoopback, true, publicUrl);
-  // As a deployment writes it: signin() takes it, and the instance's own URL decides.
   const auth = signin({ providers: [github(CREDENTIALS)], workloads: { limits: LIMITS, allowLoopbackIssuersForDevelopment: true } });
   assert.throws(() => auth.resolve('https://secrets.acme.example'), /is not one: turn it off/);
   const local = auth.resolve('http://127.0.0.1:3082');

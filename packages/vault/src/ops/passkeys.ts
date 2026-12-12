@@ -20,8 +20,6 @@ export function keyPart(input: NewPasskey | Touch | undefined) {
   return part(passkeys, typeof id === 'string' && id.length <= 1364 ? eq(passkeys.credentialId, Buffer.from(id, 'base64url')) : sql`false`);
 }
 
-// An enrollment retry encounters its newly inserted credential before it reaches
-// the write's atomic spend. Distinguish that retry from a new challenge for a taken id.
 export function priorRegistration(add: NewPasskey | undefined) {
   if (typeof add?.challenge !== 'string' || add.challenge.length !== 98) return undefined;
   const digest = createHash('sha256').update(Buffer.from(add.challenge, 'base64url')).digest('hex');

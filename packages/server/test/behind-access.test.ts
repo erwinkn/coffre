@@ -1,8 +1,3 @@
-// Signing in behind Cloudflare Access: every request's assertion verified against the team's
-// keys, a browser's first request signed in to a session of coffre's, the
-// companion cookie that ties it to the Access subject, and what the CLI,
-// machines and people coffre does not know are told. The dev IdP plays
-// Access: its keys, its assertions.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
@@ -11,7 +6,7 @@ import { createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { DevIdp } from '@coffre/conformance/idp';
 import { generateToken, type Auth, type AuthConfig } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
-import { binding, credential, emptyDatabase, identity, instance, principal, role, rows, session, user, write } from '@coffre/vault/testing';
+import { binding, credential, emptyDatabase, instance, principal, role, rows, session, user, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
 import { ACCESS_SUBJECT_COOKIE, BROWSERS_ONLY } from '../src/behind-access.ts';
@@ -24,7 +19,6 @@ const idp = new DevIdp();
 await idp.start();
 after(() => idp.stop());
 
-/** The team's keys, fetched through the app's transport: counted, and failing when told to. */
 const keys = { fetched: 0, down: false };
 const transport: WorkloadTransport = {
   async json(url) {
@@ -33,10 +27,8 @@ const transport: WorkloadTransport = {
     return (await fetch(url)).json();
   },
 };
-// `cloudflareAccess()` takes a `*.cloudflareaccess.com` team alone; the dev IdP's is on loopback.
 const config: AuthConfig = { mode: 'cloudflare', access: { issuer: idp.issuer, jwksUrl: idp.jwksUrl, audience: AUD }, browserSessionHours: 12 };
 const auth: Auth = { resolve: () => config };
-/** The deployment's workload gates, each service asked of them in order: behind Access, none ever is. */
 const gated: string[] = [];
 const held = processGates();
 const gates: Gates = (service) => {
@@ -49,12 +41,9 @@ after(() => app.close());
 
 const [ada, bo, cy] = [user('ada'), user('bo'), user('cy')];
 const hex = (token: string) => createHash('sha256').update(token).digest('hex');
-/** Access's own cookie, which a browser it signed in carries. */
 const CF = 'CF_Authorization=cf-browser';
 
-/** Ada and Bo are members, Cy was removed; none signed in through Access yet, as a 0.14 Access deployment upgrades. Bo has a CLI session. */
 before(async () => {
-  // The schema's question and the keys, asked once of a fresh app.
   await app.request('/api/auth');
 });
 beforeEach(async () => {
@@ -72,13 +61,10 @@ beforeEach(async () => {
   gated.length = 0;
 });
 
-/** A key Access never published, signing as RS256 does. */
 const strangerKey = () => crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
 
-/** An assertion Access would send for this person. */
 const assertion = (email: string, sub = `cf-${email.split('@')[0]}`) => idp.mintUserToken({ audience: AUD, email, sub });
 
-/** A browser's request through Access: its assertion, Access's cookie, and the cookies coffre set it. */
 async function browser(path: string, as: string | null, cookies: string[] = [], init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (as !== null) headers.set('cf-access-jwt-assertion', as);
@@ -86,7 +72,6 @@ async function browser(path: string, as: string | null, cookies: string[] = [], 
   return app.request(path, { ...init, headers });
 }
 
-/** The cookies a response sets, by name: their value and their attributes. */
 function cookiesOf(response: Response): Record<string, { value: string; attributes: string }> {
   return Object.fromEntries(response.headers.getSetCookie().map((line) => {
     const [pair, ...attributes] = line.split('; ');
@@ -94,10 +79,8 @@ function cookiesOf(response: Response): Record<string, { value: string; attribut
     return [pair!.slice(0, at), { value: pair!.slice(at + 1), attributes: attributes.join('; ') }];
   }));
 }
-/** What a browser keeps of a response's cookies, to send with its next request. */
 const kept = (response: Response) => Object.entries(cookiesOf(response)).filter(([, { value }]) => value !== '').map(([name, { value }]) => `${name}=${value}`);
 
-/** What a request cost: the vault's calls and the app's statements. */
 async function cost<T>(request: () => Promise<T>): Promise<[T, string[], number]> {
   app.calls.length = 0;
   const before = app.statements;
@@ -134,11 +117,9 @@ test("a browser's first request through Access signs its person in: one `signin`
     assert.ok(maxAge > 12 * 3600 - 60 && maxAge <= 12 * 3600, cookies[name]!.attributes);
     assert.match(cookies[name]!.attributes, /^Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+; Secure$/);
   }
-  // Bound once, by the email Access vouched for, to the account Access names: its subject, under the team's issuer.
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT provider, issuer_hash, subject FROM identities WHERE principal = ${ada}`), [{ provider: 'cloudflare-access', issuer_hash: hex(idp.issuer), subject: 'cf-ada' }]);
   const [next, nextCalls] = await cost(async () => browser('/api/me', ada1, kept(first)));
   assert.deepEqual([await who(next), nextCalls, next.headers.getSetCookie()], ['ada@acme.example', ['caller'], []]);
-  // A fresh assertion of hers, as Access sends one on each request, is the same person.
   assert.deepEqual(await cost(async () => who(await browser('/api/me', await assertion('ada@acme.example'), kept(first)))).then(([id, c]) => [id, c]), ['ada@acme.example', ['caller']]);
 });
 
@@ -148,7 +129,6 @@ test('a page renders as the person Access admitted, and its response sets the co
   const [page, calls] = await cost(async () => app.render({ headers: { 'cf-access-jwt-assertion': ada1, cookie: CF } }, async ({ client }) => (seen = (await client.me()).principal.id)));
   assert.deepEqual([page.status, seen, calls], [200, 'ada@acme.example', ['change', 'caller']]);
   assert.deepEqual(Object.keys(cookiesOf(page)).sort(), [ACCESS_SUBJECT_COOKIE, SESSION].sort());
-  // Its shell reads how the instance signs in of the page's own request, which carried Access's assertion.
   const shell = await app.render({ headers: { 'cf-access-jwt-assertion': ada1, cookie: CF } }, async ({ client }) => client.auth());
   assert.deepEqual(await shell.json(), { signin: null, access: { assertion: true } });
 });
@@ -159,8 +139,6 @@ test("someone else's assertion with the session on a shared browser signs them i
   const [bos, calls] = await cost(async () => browser('/api/me', await assertion('bo@acme.example'), adas));
   assert.deepEqual([await who(bos), calls], ['bo@acme.example', ['change', 'caller']]);
   assert.deepEqual(await rowsOf(world.owner, sql`SELECT count(*)::int AS live FROM credentials WHERE principal = ${ada} AND revoked_at IS NULL`), [{ live: 0 }]);
-  // Ada's cookies, back with Ada: her session ended, so the browser is told to sign in again, and does on its next request.
-  // Past the two seconds the vault remembers a caller for (`Memory`, @coffre/vault's use.ts).
   world.memory.callers.clear();
   const ended = await browser('/api/me', await assertion('ada@acme.example'), adas);
   assert.equal(await who(ended), '401 unauthenticated');
@@ -177,7 +155,6 @@ test('a session counts only beside the companion sealed for it: a forged, missin
     const [response, calls] = await cost(async () => browser('/api/me', await assertion('ada@acme.example'), cookies));
     assert.deepEqual([await who(response), calls], ['ada@acme.example', ['change', 'caller']], cookies.join('; '));
   }
-  // Bo's session, which Ada came by, beside her own companion and her own assertion: she is signed in as herself, never as Bo.
   const adasCompanion = kept(await browser('/api/me', await assertion('ada@acme.example'))).find((cookie) => cookie.startsWith(`${ACCESS_SUBJECT_COOKIE}=`))!;
   const bosSession = bos.find((cookie) => cookie.startsWith(`${SESSION}=`))!;
   const [taken, calls] = await cost(async () => browser('/api/me', await assertion('ada@acme.example'), [bosSession, adasCompanion]));
@@ -204,7 +181,6 @@ test('with no assertion, or one that does not verify, a session counts for nothi
 test('the CLI through cloudflared, an Access service token and a bearer token are told behind Access only browsers sign in, and nobody signs in', async () => {
   const ada1 = await assertion('ada@acme.example');
   const asked = [
-    // cloudflared: an assertion, and no Access cookie.
     app.request('/api/me', { headers: { 'cf-access-jwt-assertion': ada1 } }),
     browser('/api/me', await idp.mintServiceToken({ audience: AUD })),
     browser('/api/me', ada1, [], { headers: { authorization: 'Bearer bo-cli' } }),
@@ -226,7 +202,6 @@ test("a workload's DPoP session, its proof good, is a machine's credential: refu
     return { ...headers, authorization: `DPoP ${token}`, dpop };
   };
   const ada1 = await assertion('ada@acme.example');
-  // As a machine through cloudflared would send it, and beside a browser's Access cookie: neither signs in.
   const asked = [
     await proven({ 'cf-access-jwt-assertion': ada1 }),
     await proven({ 'cf-access-jwt-assertion': ada1, cookie: CF }),
@@ -251,7 +226,6 @@ test("someone Access vouches for and coffre has no member for, or a removed memb
 
 test("an Access account other than the one a membership is bound to is refused, and the membership's own still signs in", async () => {
   await browser('/api/me', await assertion('ada@acme.example', 'cf-ada'));
-  // Her IdP user made again: the same email, another subject.
   const [response, calls] = await cost(async () => browser('/api/me', await assertion('ada@acme.example', 'cf-ada-again')));
   const [status, answer] = await body(response);
   assert.deepEqual([status, answer.error, calls], [401, 'unauthenticated', ['change']]);
@@ -272,7 +246,6 @@ test("signing out ends coffre's session, clears both cookies and sends the brows
 
 test("signing out on the request that signs in clears the session it just made, and sets nothing else", async () => {
   const ada1 = await assertion('ada@acme.example');
-  // No cookies of coffre's, or a companion that does not open: the check signs in, and the sign-out ends that session.
   for (const path of ['/auth/signout', '/api/auth/logout']) for (const cookies of [[], [`${ACCESS_SUBJECT_COOKIE}=x`]]) {
     const [response, calls] = await cost(async () => browser(path, ada1, [...cookies], { method: 'POST', headers: { 'sec-fetch-site': 'same-origin' } }));
     assert.deepEqual([path, calls], [path, ['change', 'change']]);

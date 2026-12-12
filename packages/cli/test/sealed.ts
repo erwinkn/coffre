@@ -1,8 +1,3 @@
-// The packed CLI seals a secret as its sources do. The consumer test runs
-// this with the unpacked tarball's dist/deploy-on-push.js: it sets a
-// secret through the stand-in for GitHub, which opens it with libsodium,
-// as GitHub does. Nothing is installed beside the tarball, so what seals is
-// the libsodium the CLI bundles.
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 

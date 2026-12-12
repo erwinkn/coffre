@@ -1,6 +1,4 @@
-/** `COFFRE_TEST_DATABASE` points a run at another scratch database. */
 const database = process.env.COFFRE_TEST_DATABASE ?? 'coffre_test';
-/** `COFFRE_POSTGRES_PORT`, at another compose Postgres. */
 const port = process.env.COFFRE_POSTGRES_PORT ?? '55432';
 
 export const TEST_OWNER_DATABASE_URL =

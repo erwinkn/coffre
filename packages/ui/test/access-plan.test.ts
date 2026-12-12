@@ -91,7 +91,6 @@ test('the plan read from what is held changes nothing', () => {
 });
 
 test('asking for access already held creates only what is missing', () => {
-  // The case that used to fail: write on dev was held, and asked for again.
   const grants = [held('g1', 'developer', 'dev')];
   assert.deepEqual(
     accessChanges(grants, perEnvironment({ dev: 'developer', prod: 'viewer', staging: 'viewer' })),
@@ -164,9 +163,7 @@ test('switching from everywhere to per environment starts from the same access',
 });
 
 test('a role an environment does not take starts per environment from nothing; picking one sets the role', () => {
-  // Owner holds what only a project holds, so no environment takes it.
   assert.deepEqual(withLevel(project('owner'), 'env', environments), { level: 'env', role: null, expiresAt: null, environments: {} });
-  // A custom role, as the instance's policy says it may be granted on an environment.
   assert.deepEqual(
     Object.keys(withLevel(project('release-manager'), 'env', environments, { assignable: (role) => role === 'release-manager' }).environments),
     environments,

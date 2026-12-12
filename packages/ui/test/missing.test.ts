@@ -16,7 +16,6 @@ const list = missingList(place);
 
 const key = (name: string): MissingKey => ({ key: name, in: ['prod'], folder: null });
 
-/** An answer the test gives when it chooses. */
 function later<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -27,11 +26,6 @@ function later<T>() {
   return { promise, resolve, reject };
 }
 
-/**
- * The server, as far as market/dev's missing keys go: what prod has and dev
- * lacks, what the team dismissed, and each dismissal patch held until the
- * test answers it.
- */
 function server(names: string[]) {
   const dismissed = new Set<string>();
   const held: { patch: Record<string, true | null>; answer: ReturnType<typeof later<unknown>> }[] = [];
@@ -55,17 +49,15 @@ function server(names: string[]) {
     },
     me: async () => null,
     projects: { list: async () => ({ projects: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, held };
 }
 
-/** The panel's read, on screen as the environment page has it. */
 async function onScreen(queryClient: QueryClient, client: CoffreClient) {
   await queryClient.fetchQuery(queries.missing(client, place));
   return new QueryObserver(queryClient, queries.missing(client, place)).subscribe(() => {});
 }
 
-/** What the panel lists: when nothing, it does not show at all. */
 function listed(queryClient: QueryClient): string[] {
   const data = queryClient.getQueryData(list.queryKey) as Parameters<typeof list.items>[0] | undefined;
   return data === undefined ? [] : list.items(data).map((entry) => entry.key);
@@ -81,7 +73,6 @@ function changes(queryClient: QueryClient) {
     }));
 }
 
-/** Until whatever the change set off has run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('dismissing every missing key empties the panel at once, and it stays empty with the dismissed keys read back', async () => {
@@ -111,7 +102,7 @@ test('a refused dismissal puts its key back where it was and says why, in the AP
   const stop = await onScreen(queryClient, client);
   const dismiss = new MutationObserver(queryClient, changeOptions(queryClient, dismissMissing(client, place)));
 
-  const done = dismiss.mutate([key('MAILGUN_KEY')]).catch(() => {});
+  const done = assert.rejects(dismiss.mutate([key('MAILGUN_KEY')]), CoffreError);
   await settle();
   assert.deepEqual(listed(queryClient), ['FEATURE_FLAGS', 'SENTRY_DSN']);
 
@@ -154,7 +145,7 @@ test('undo lists dismissed keys again at once, in name order, and a refused one 
   held[2]!.answer.resolve({});
   await again;
   await settle();
-  const refused = restore.mutate([key('SENTRY_DSN')]).catch(() => {});
+  const refused = assert.rejects(restore.mutate([key('SENTRY_DSN')]), CoffreError);
   await settle();
   assert.deepEqual(listed(queryClient), ['FEATURE_FLAGS', 'MAILGUN_KEY', 'SENTRY_DSN']);
   held[3]!.answer.reject(new CoffreError(500, 'internal', 'the database is unavailable'));
@@ -172,7 +163,7 @@ test('a dismissal refused as the connection drops still says why, though reading
       missing: () => (online ? Promise.resolve({ missing: [key('MAILGUN_KEY')], dismissed: [] }) : offline()),
       dismiss: () => offline(),
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   const stop = await onScreen(queryClient, client);
   const dismiss = new MutationObserver(queryClient, changeOptions(queryClient, dismissMissing(client, place)));

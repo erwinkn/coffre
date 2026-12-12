@@ -51,17 +51,14 @@ type ShellProps = {
 
 const REPOSITORY = 'https://github.com/erwinkn/coffre';
 
-/** Wide enough for the sidebar to sit beside the page; narrower, it is a drawer. */
 const WIDE = '(width > 60rem)';
 
-/** Whether the sidebar is folded down to its icons, as the visitor left it, and the switch. */
 function useSidebarCollapsed(): [boolean, () => void] {
   const { sidebar, setSidebar } = usePreferences();
   const collapsed = sidebar === 'collapsed';
   return [collapsed, () => setSidebar(collapsed ? 'expanded' : 'collapsed')];
 }
 
-/** Marks the current route without each link having to compare paths itself. */
 const CURRENT = { 'aria-current': 'page' } as const;
 
 function roleLabel(principal: Principal, instanceRole: InstanceRole): string {
@@ -69,7 +66,6 @@ function roleLabel(principal: Principal, instanceRole: InstanceRole): string {
   return INSTANCE_ROLES[instanceRole ?? 'member'].name;
 }
 
-/** The product's mark and name, for the pages you see before signing in. */
 export function Brand() {
   return (
     <span className="brand">
@@ -79,17 +75,6 @@ export function Brand() {
   );
 }
 
-/**
- * The application frame: a sidebar of sections, headed by coffre's mark and
- * footed by your account, and a bar across the content with search on the
- * right. The sidebar folds down to its icons (⌘B, or the button at the left
- * of the bar) and stays folded across visits.
- *
- * Inside a project, the left of that bar is the path to where you are, and
- * each step of it switches: that is the only place project and environment
- * navigation lives outside the pages themselves. Everywhere else the page's
- * own title says where you are, so the bar leaves it out rather than repeat it.
- */
 export function Shell({ projects, principal, instanceRole, capabilities, children }: ShellProps) {
   const { portal } = usePreferences();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -97,11 +82,8 @@ export function Shell({ projects, principal, instanceRole, capabilities, childre
   const drawerClose = useRef<HTMLButtonElement>(null);
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
 
-  // Following a link in the drawer should land on the page, not leave the
-  // navigation covering it.
   useEffect(() => setDrawerOpen(false), [pathname]);
 
-  // ⌘B, as in most editors, and only where there is a sidebar to fold.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'b' && (event.metaKey || event.ctrlKey) && matchMedia(WIDE).matches) {
@@ -154,7 +136,6 @@ export function Shell({ projects, principal, instanceRole, capabilities, childre
             </Dialog.Trigger>
             <Dialog.Portal container={portal}>
               <Dialog.Backdrop className="overlay" />
-              {/* The close button rather than the first link, the logo. */}
               <Dialog.Popup className="drawer" initialFocus={drawerClose}>
                 <Dialog.Title className="visually-hidden">Navigation</Dialog.Title>
                 <Sidebar
@@ -205,7 +186,6 @@ export function Shell({ projects, principal, instanceRole, capabilities, childre
   );
 }
 
-/** The sidebar's contents, shared by the wide layout and the narrow drawer. */
 function Sidebar({
   principal,
   instanceRole,
@@ -216,7 +196,6 @@ function Sidebar({
   principal: Principal;
   instanceRole: InstanceRole;
   capabilities: UiCapabilities;
-  /** Folded down to its icons: each then names itself on hover. */
   collapsed?: boolean;
   close?: ReactNode;
 }) {
@@ -256,7 +235,6 @@ function Sidebar({
         />
       </nav>
 
-      {/* Settings above is the instance's; yours are here, with you. */}
       {principal !== null && (
         <div className="sidebar-foot">
           <AccountMenu principal={principal} instanceRole={instanceRole} collapsed={collapsed} />
@@ -278,7 +256,6 @@ function Sidebar({
   );
 }
 
-/** A folded sidebar's stand-in for the labels it hides. */
 function CollapsedTip({
   collapsed,
   label,
@@ -308,11 +285,8 @@ function NavLink({
   icon: ReactNode;
   collapsed: boolean;
 }) {
-  // A page the deployment left out has no link.
   const mounted = useMounted();
   if (!mounted(to)) return null;
-  // Matching is by prefix, so Projects stays current inside a project and
-  // Audit stays current whatever its filters.
   return (
     <CollapsedTip collapsed={collapsed} label={label}>
       <Link className="nav-link" to={to} activeProps={CURRENT}>
@@ -323,12 +297,6 @@ function NavLink({
   );
 }
 
-/**
- * Sign out with a real form post, built on the spot: the menu item unmounts
- * as the menu closes, so it cannot hold the form itself, and the response is
- * a redirect the browser should follow (to Access's logout, in Cloudflare
- * mode).
- */
 function signOut() {
   const form = document.createElement('form');
   form.method = 'post';
@@ -372,10 +340,6 @@ function AccountMenu({
   );
 }
 
-/**
- * The path to the project or environment you are in, where each step also
- * switches: one click on `prod` lists its siblings. Absent everywhere else.
- */
 function Breadcrumbs({
   pathname,
   projects,
@@ -389,12 +353,8 @@ function Breadcrumbs({
     .split('/')
     .filter((segment) => segment !== '')
     .map(decodeURIComponent);
-  // A project's tab sits where an environment would, and no environment takes its name.
   const environmentSlug = place !== undefined && (PROJECT_PAGES as readonly string[]).includes(place) ? undefined : place;
 
-  // A user's or token's own page sits under its list, like an environment
-  // under its project. Someone who manages one project's access reaches the
-  // page without being able to open the list, so the root is then just a label.
   if ((section === 'users' || section === 'service-accounts') && projectSlug !== undefined) {
     const label = <span>{section === 'users' ? 'Users' : 'Service accounts'}</span>;
     return (
@@ -420,7 +380,6 @@ function Breadcrumbs({
 
   if (section !== 'projects' || projectSlug === undefined) return null;
 
-  // The active projects, and this one even archived: its page is its entry in the list.
   const listed = projects.filter((project) => project.archivedAt === null || project.slug === projectSlug);
   const project = projects.find((entry) => entry.slug === projectSlug);
 
@@ -451,11 +410,6 @@ function Breadcrumbs({
   );
 }
 
-/**
- * The project you are in, one button that lists every project. Its own
- * page, all its environments, is the current one in that list. Each entry
- * is a link, so the router fetches its page as it is pointed at or focused.
- */
 function ProjectCrumb({
   slug,
   current,
@@ -497,7 +451,6 @@ function ProjectCrumb({
   );
 }
 
-/** The environment you are in, one button that lists its siblings you can open, as links like the project's. */
 function EnvironmentCrumb({
   projectSlug,
   slug,
@@ -507,7 +460,6 @@ function EnvironmentCrumb({
   slug: string;
   environments: ProjectSummary['environments'];
 }) {
-  // Protected, it says so where you are and in the list.
   const guarded = environments.some((environment) => environment.slug === slug && environment.protected);
   const lock = <Lock size={12} className="crumb-lock" label="protected" />;
   if (environments.length === 0) {

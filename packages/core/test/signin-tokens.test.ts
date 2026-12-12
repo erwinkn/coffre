@@ -33,7 +33,6 @@ test('isCoffreToken accepts generated tokens and nothing shaped otherwise', () =
 
 test('tokenKind reads the kind a token says, and nothing from anything else', () => {
   for (const kind of ['browser', 'cli', 'service', 'personal', 'mcp', 'mcp-refresh'] as const) assert.equal(tokenKind(generateToken(kind)), kind);
-  // An MCP client's two tokens say which they are, for a person or a secret scanner who finds one.
   assert.match(generateToken('mcp'), /^coffre_mcp_/);
   assert.match(generateToken('mcp-refresh'), /^coffre_mcr_/);
   assert.match(generateToken('personal'), /^coffre_pat_/);
@@ -60,8 +59,6 @@ test('tokenHint shows the kind and the last four characters only', () => {
 });
 
 test('tokenHint does not leak a random part that contains underscores', () => {
-  // Regression: the hint used to cut at the last `_`, which base64url also
-  // uses, so a token like this one showed everything after its first `_`.
   const secret = 'Qm9Y_a1b2c3d4e5f6g7h8i9j0k_l1m2n3o4p5q6r7s8';
   const token = `coffre_cli_${secret}`;
   assert.equal(isCoffreToken(token), true);

@@ -1,33 +1,16 @@
-/**
- * Every route of the API, and where a person does it in coffre's pages: the
- * counterpart of the CLI's PARITY (`packages/cli/src/commands.ts`). The map
- * is typed over the route table, so a route added to the server fails the
- * typecheck here until it names the page that performs it, or says why no
- * page does, or which work in flight brings its page. `test/parity.test.ts`
- * holds each entry to it: the file exists, the pages make the call, and the
- * call sends that route.
- */
 import type { CoffreClient, RouteKey } from '@coffre/client';
 
-/** A client call, as the pages make it: `secrets.reveal`, `me`. */
 export type ClientCall = {
-  [N in keyof CoffreClient & string]: CoffreClient[N] extends (...args: never[]) => unknown
+  [N in keyof CoffreClient & string]: CoffreClient[N] extends (...args: never[]) => void
     ? N
     : `${N}.${keyof CoffreClient[N] & string}`;
 }[keyof CoffreClient & string];
 
-/**
- * Where a person does it: the control, in words, its file under `src/`, and
- * the call it makes; with `args`, what the test calls it with, where the
- * stand-ins it uses for every other call would send another route.
- */
 export type Affordance = { readonly does: string; readonly in: string; readonly call: ClientCall; readonly args?: readonly unknown[] };
 
 export type Reach =
   | { readonly ui: readonly Affordance[] }
-  /** No page performs it, and why not. */
   | { readonly not: string }
-  /** Its page is being built elsewhere: the pull request or thread that brings it. */
   | { readonly inFlight: string };
 
 export const UI_PARITY: { [K in RouteKey]: Reach } = {
@@ -166,7 +149,6 @@ export const UI_PARITY: { [K in RouteKey]: Reach } = {
     ],
   },
   'DELETE /members/:member/bindings/:id': { ui: [{ does: 'a trust binding › Remove', in: 'components/trusted-workloads.tsx', call: 'bindings.remove' }] },
-  // A service's enrollment codes, their scope and the sessions waiting for approval; the Freeze buttons and what is frozen.
   'GET /members/:member/bindings/:id/enrollments': { inFlight: '#289: the service page' },
   'POST /members/:member/bindings/:id/enrollments': { inFlight: '#289: the service page' },
   'POST /members/:member/bindings/:id/enrollments/:enrollment/promote': { inFlight: '#289: the service page' },

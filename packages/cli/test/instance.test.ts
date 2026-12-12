@@ -47,8 +47,6 @@ function storeWith(): Store {
   return store;
 }
 
-// --- addresses ----------------------------------------------------------------
-
 test('an address is normalised to its origin, HTTPS by default', () => {
   assert.equal(instanceOrigin('coffre.example.com'), OURS);
   assert.equal(instanceOrigin('https://coffre.example.com/'), OURS);
@@ -72,8 +70,6 @@ test('addresses with a path, query, or embedded password are refused', () => {
   assert.throws(() => instanceOrigin('ftp://coffre.example.com'), /not a coffre address/);
   assert.throws(() => instanceOrigin('not a url at all'), /not a coffre address/);
 });
-
-// --- the credentials file -----------------------------------------------------
 
 test('a file in another shape reads as signed out, not as a session', () => {
   assert.deepEqual(parseStore('{"token":"eyJ…","obtainedAt":"2026-01-01"}'), emptyStore());
@@ -104,8 +100,6 @@ test('signing out of the current instance falls back to another one', () => {
   assert.equal(withoutSession(store, THEIRS).current, null);
 });
 
-// --- resolution ---------------------------------------------------------------
-
 test('with no session flags, the current instance and its session are used', () => {
   assert.deepEqual(resolveTarget({}, storeWith(), null, NOW), {
     origin: OURS,
@@ -125,21 +119,16 @@ test("--url picks another saved instance; 0.14's session behind Cloudflare Acces
 test('a CI run signs in with `coffre login`, and its session is used as a person’s is', () => {
   const token = withSession(emptyStore(), OURS, { mode: 'signin', kind: 'token', token: 'coffre_svc_ci', expiresAt: null, obtainedAt: '2026-09-26T00:00:00Z' });
   assert.deepEqual(resolveTarget({}, token, null, NOW), { origin: OURS, by: 'token', credential: { kind: 'token', token: 'coffre_svc_ci' } });
-  // 0.14's Access service token, saved: read, so that it is refused as Access's, never sent.
   const access = parseStore(JSON.stringify({ version: 2, current: THEIRS, instances: { [THEIRS]: { mode: 'cloudflare', kind: 'access', clientId: 'id.access', clientSecret: 'shh', obtainedAt: '2026-09-26T00:00:00Z' } } }));
   assert.throws(() => resolveTarget({}, access, null, NOW), { message: browsersOnly(THEIRS) });
-  // Its kind alone says Access's, whatever mode a hand-edited file gives it: never sent as a bearer token.
   const relabelled = parseStore(JSON.stringify({ version: 2, current: THEIRS, instances: { [THEIRS]: { mode: 'signin', kind: 'access', token: 'shh', obtainedAt: '2026-09-26T00:00:00Z' } } }));
   assert.throws(() => resolveTarget({}, relabelled, null, NOW), { message: browsersOnly(THEIRS) });
-  // Nor does a run's ID token go there, by --service.
   assert.throws(() => resolveTarget({ service: 'deploy' }, access, null, NOW), { message: browsersOnly(THEIRS) });
-  // What a command that talks to an instance says first, before it reads a secret.
   assert.equal(accessRefusal({}, access, null), browsersOnly(THEIRS));
   assert.equal(accessRefusal({ service: 'deploy' }, access, null), browsersOnly(THEIRS));
   assert.equal(accessRefusal({ authMode: 'cloudflare' }, emptyStore(), null), browsersOnly());
   assert.equal(accessRefusal({}, token, null), null);
   assert.equal(accessRefusal({}, emptyStore(), null), null, 'signed in nowhere: the command says so itself');
-  // A run's credential lasts five minutes, and says how to get another.
   const run = withSession(emptyStore(), OURS, {
     mode: 'signin',
     kind: 'run',
@@ -153,7 +142,6 @@ test('a CI run signs in with `coffre login`, and its session is used as a person
     () => resolveTarget({}, run, null, new Date('2026-09-26T12:06:00Z')),
     /lasted until 12:05:00: sign in again, `coffre login https:\/\/coffre\.example\.com --service token:api-deploy`/,
   );
-  // An unknown kind, from a later CLI say, is no session at all.
   assert.deepEqual(parseStore(JSON.stringify({ version: 2, current: OURS, instances: { [OURS]: { mode: 'signin', kind: 'robot', token: 't' } } })), emptyStore());
 });
 
@@ -169,7 +157,7 @@ test('every message that sends someone to `coffre login` has the one-line agent 
   assert.equal(SIGN_IN_HINT, 'agents: run the command in the background and provide the link it prints to the user');
   assert.equal(signInError('not signed in: run `coffre login https://coffre.example.com`'), `not signed in: run \`coffre login https://coffre.example.com\`\n${SIGN_IN_HINT}`);
 
-  const sentTo = (call: () => unknown, line: string) =>
+  const sentTo = (call: () => void, line: string) =>
     assert.throws(call, (error: Error) => {
       assert.equal(error.message.split('\n')[0], line, 'the first line is the one grep finds');
       assert.equal(error.message, signInError(line));
@@ -178,23 +166,19 @@ test('every message that sends someone to `coffre login` has the one-line agent 
   sentTo(() => resolveTarget({}, emptyStore(), null, NOW), 'not signed in anywhere yet: run `coffre login <url>`');
   sentTo(() => choose({}, emptyStore(), null), 'not signed in anywhere yet: run `coffre login <url>`');
   sentTo(() => resolveTarget({ url: 'https://other.example.com' }, storeWith(), null, NOW), 'not signed in: run `coffre login https://other.example.com`');
-  // Named a sign-in instance by --auth-mode: known.
   sentTo(() => resolveTarget({ url: 'https://other.example.com', authMode: 'signin' }, storeWith(), null, NOW), 'not signed in: run `coffre login https://other.example.com`');
   sentTo(
     () => resolveTarget({}, storeWith(), null, new Date('2026-11-01T00:00:00Z')),
     `your session on ${OURS} ended on 2026-10-26: run \`coffre login ${OURS}\``,
   );
-  // A person's session with no token left in it; a bearer token's or a CI run's is signed in again another way.
   const tokenless = (kind?: 'token' | 'run') => withSession(emptyStore(), OURS, { mode: 'signin', ...(kind === undefined ? {} : { kind }), obtainedAt: '2026-09-26T00:00:00Z' });
   sentTo(() => resolveTarget({}, tokenless(), null, NOW), `not signed in: run \`coffre login ${OURS}\``);
   for (const kind of ['token', 'run'] as const) {
     assert.throws(() => resolveTarget({}, tokenless(kind), null, NOW), (error: Error) => !error.message.includes('\n'));
   }
-  // Behind Cloudflare Access, the CLI signs in nowhere in 0.16.0: the sentence, no hint.
   assert.throws(() => resolveTarget({ authMode: 'cloudflare' }, storeWith(), null, NOW), { message: browsersOnly() });
   assert.throws(() => resolveTarget({ authMode: 'cloudflare' }, emptyStore(), null, NOW), { message: browsersOnly() });
   sentTo(() => choose({ authMode: 'signin' }, emptyStore(), null), 'not signed in anywhere yet: run `coffre login <url>`');
-  // A mode that is none is the command's to refuse, not the hint's.
   sentTo(() => choose({ authMode: 'dev' }, emptyStore(), null), 'not signed in anywhere yet: run `coffre login <url>`');
 });
 
@@ -209,8 +193,6 @@ test('an expired session is refused locally with the date it ended', () => {
     /ended on 2026-10-26: run `coffre login https:\/\/coffre\.example\.com`/,
   );
 });
-
-// --- pinned directories -------------------------------------------------------
 
 function pinned(): Pins {
   let pins = withPin(emptyPins(), '/home/ada/Code/acme', THEIRS);
@@ -252,8 +234,6 @@ test('the pins file is read whole or not at all: one this CLI cannot read is an 
   assert.throws(() => parsePins(JSON.stringify({ version: 1, directories: { '/a': 'http://devbox:3000' } })), /plain HTTP/);
 });
 
-// --- coffre.json -------------------------------------------------------------
-
 test("a repository's coffre.json names an origin, and nothing else", () => {
   assert.equal(parseRepoFile('{ "url": "https://coffre.acme.example" }\n'), THEIRS);
   assert.equal(parseRepoFile('{"url":"http://127.0.0.1:3000"}'), 'http://127.0.0.1:3000', 'this machine, over HTTP, as login takes it');
@@ -289,14 +269,12 @@ test('walking up from a directory, the nearest pin or coffre.json names the inst
   assert.deepEqual(at('/home/ada/Code/acme/web/src'), { origin: OURS, by: 'file', directory: '/home/ada/Code/acme/web' }, 'a file below the pin');
   assert.deepEqual(at('/home/ada/Code/other'), { origin: 'https://code.example', by: 'file', directory: '/home/ada/Code' }, 'a file above');
   assert.deepEqual(at('/srv/repo/app'), { origin: THEIRS, by: 'file', directory: '/srv/repo' }, 'outside your home, too');
-  // Your home and above it, and the root, are no repository's.
   assert.equal(at('/home/ada'), null);
   assert.equal(at('/home'), null);
   assert.equal(at('/srv'), null);
   read.length = 0;
   at('/home/ada/Code/acme/side/x');
   assert.deepEqual(read, ['/home/ada/Code/acme/side/x/coffre.json'], 'a pin nearer than a broken file: the file is not read');
-  // The nearest file, unusable, is an error: never the file or the pin above it.
   assert.throws(() => at('/srv/broken/app'), /^Error: cannot use \/srv\/broken\/coffre\.json: it holds only "url"/);
   assert.throws(() => localFor(emptyPins(), '/home/ada/Code/acme/side', '/home/ada', (path) => files[path] ?? null), /^Error: cannot use \/home\/ada\/Code\/acme\/side\/coffre\.json: it is not JSON$/);
 });
@@ -310,7 +288,6 @@ test('a coffre.json names the instance, and the session sent there is its own: w
     () => resolveTarget({}, emptyStore(), file, NOW),
     /^Error: not signed in: run `coffre login https:\/\/coffre\.acme\.example` \(named by \/home\/ada\/Code\/acme\/coffre\.json\)\n/,
   );
-  // A CI run's ID token is asked for that origin alone, which no other instance takes: it needs no --url.
   assert.deepEqual(resolveTarget({ service: 'deploy' }, emptyStore(), file, NOW), {
     origin: THEIRS, by: 'service', credential: { kind: 'workload', service: 'token:deploy' },
   });
@@ -321,9 +298,7 @@ test('--url, then the pin that applies, then the default', () => {
   assert.deepEqual(choose({ url: 'coffre.example.com' }, storeWith(), pin), { origin: OURS, by: 'url' });
   assert.deepEqual(choose({}, storeWith(), pin), { origin: THEIRS, by: 'pin', directory: '/home/ada/Code/acme' });
   assert.deepEqual(choose({}, storeWith(), null), { origin: OURS, by: 'default' });
-  // The pin's instance, whose saved session is 0.14's behind Access: refused there, never the default's sent.
   assert.throws(() => resolveTarget({}, storeWith(), pin, NOW), { message: browsersOnly(THEIRS) });
-  // A CI run's ID token goes where the directory is pinned too, as it went to the default.
   assert.equal(resolveTarget({ service: 'deploy' }, emptyStore(), pin, NOW).origin, THEIRS);
 });
 
@@ -345,14 +320,10 @@ test('a directory pinned to an instance with no session asks for a login there, 
   );
 });
 
-// --- headers ------------------------------------------------------------------
-
 test('a credential goes as a bearer token, and nothing else: no Access header', () => {
   assert.deepEqual(credentialHeaders({ kind: 'token', token: 't' }), { authorization: 'Bearer t' });
   assert.deepEqual(credentialHeaders({ kind: 'workload', service: 'token:deploy' }, 'coffre_svc_issued'), { authorization: 'Bearer coffre_svc_issued' });
 });
-
-// --- login ----------------------------------------------------------------------
 
 test('login signs in the way GET /api/auth says, or the way Access turns it away', () => {
   const signin = { signin: { title: 'coffre', note: null, providers: [] }, access: null };

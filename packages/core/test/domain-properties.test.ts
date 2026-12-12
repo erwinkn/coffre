@@ -5,9 +5,6 @@ import * as hegel from '@hegeldev/hegel';
 import * as domain from '../../../scripts/properties/domain.ts';
 import { propertySettings } from './properties.ts';
 
-// The shared generators make worlds the database would take, row for row:
-// a world it refuses fails a property on the generator, not the code. Each
-// check names the constraint of packages/db/src/schema.ts it transcribes.
 const PLACE_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const ROLE_ID = /^[a-z][a-z0-9-]{1,31}$/;
@@ -55,7 +52,6 @@ test(`every generated world satisfies the schema's keys and checks, seed ${setti
   unique(world.dismissals.map((dismissal) => [dismissal.environmentId, dismissal.key]), 'dismissed_keys_pkey', world);
   for (const dismissal of world.dismissals) assert.notEqual(byId.get(dismissal.environmentId)?.parentId ?? null, null, 'a removal is a fork\'s');
   for (const member of [...world.people, ...world.services]) {
-    // `vault_grants_on_project` and `_on_environment`: one grant a place a member.
     unique(member.grants.map((grant) => [grant.projectId, grant.environmentId]), 'vault_grants_on_project, vault_grants_on_environment', world);
     for (const grant of member.grants) {
       assert.match(grant.role, ROLE_ID, 'vault_grants_role_check');

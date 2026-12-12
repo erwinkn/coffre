@@ -13,23 +13,19 @@ import type { serviceAccount } from '../options';
 
 const Route = pageRoute<typeof serviceAccount>();
 
-/** A service account's page, around its tabs. */
 export function ServiceAccountLayout() {
   return <PrincipalLayout principalType="service" principalId={Route.useParams().account} />;
 }
 
-/** Its first tab, while it shows one: the ways it signs in, OIDC first, the one with nothing to store. */
 export function ServiceAccountSignInPage() {
   const { account } = Route.useParams();
   const client = useCoffre();
   const shell = useShell();
   const member = memberRef('service', account);
   const { data: access } = useSuspenseQuery(queries.memberAccess(client, member, listsAccess(shell)));
-  // Nothing to issue once it is removed, which its loader sent elsewhere; its layout then shows no such tab.
   const ways = signInWays(shell, access) ?? { tokens: false, workloads: false };
   const { data: credentials } = useSuspenseQuery(queries.credentials(client, member, ways.tokens));
   const { data: bindings } = useSuspenseQuery(queries.bindings(client, member, ways.workloads));
-  // What a new token or binding reaches, unless narrowed: everything the account holds, which its manager reaches.
   const grants = access?.ok === true ? access.grants : [];
   return (
     <>
@@ -41,12 +37,10 @@ export function ServiceAccountSignInPage() {
   );
 }
 
-/** Its access, or once removed, its offboarding. */
 export function ServiceAccountAccessPage() {
   return <PrincipalAccess principalType="service" principalId={Route.useParams().account} />;
 }
 
-/** Everything it did, from the audit log. */
 export function ServiceAccountActivityPage() {
   return <ActionsLog member={memberRef('service', Route.useParams().account)} />;
 }

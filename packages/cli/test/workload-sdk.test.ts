@@ -1,9 +1,4 @@
-// `@coffre/client/workload` against a fake coffre that speaks the design's
-// wire format and checks every proof with core's `verifyProof`
-// (workload-fake.ts): the exchange and what it waits out, renewal, a fresh
-// proof before `notAfter`, the nonce, every request signed as the server
-// recomputes it, OpenAI's SDK and node-postgres through it, and a key that
-// never leaves memory.
+import { parseJson, parseJsonObject, type JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -25,7 +20,6 @@ import { postgresClient } from '@coffre/db/connect';
 import { fakeCoffre, fakePostgres, type FakeOptions } from './workload-fake.ts';
 
 const quiet = () => undefined;
-// Teardown closes each session after its fake coffre is gone, so a logout cannot be confirmed: close() says so, and it is not the test's point.
 
 async function signedIn(t: test.TestContext, options: FakeOptions = {}, proof = oidc(() => 'id-token')) {
   const coffre = await fakeCoffre(options);
@@ -37,7 +31,6 @@ async function signedIn(t: test.TestContext, options: FakeOptions = {}, proof = 
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** postgres.js through the tunnel `db`: coffre logs in to the database, so the URL names no password, and its host is never dialled. */
 const throughTunnel = (session: Workload, options: { max?: number; WebSocket?: typeof WebSocket } = {}) =>
   postgresClient('postgres://app@tunnel/app', { max: options.max ?? 1, socket: () => connect(session, 'db', options.WebSocket === undefined ? {} : { WebSocket: options.WebSocket }) });
 
@@ -53,11 +46,9 @@ test('a request is signed whole and forwarded as the app made it: only the heade
   assert.equal(sent!.method, 'POST');
   assert.equal(sent!.path, '/use/stripe/v1/charges');
   assert.equal(sent!.query, 'expand[]=balance_transaction&a=%2F');
-  // The content-type fetch adds for a form is the app's, and signed, as is the body's digest; fetch's own transport headers, and the app's stand-in key, are not.
   const digest = `sha-256=:${createHash('sha256').update('amount=2000&currency=eur').digest('base64')}:`;
   assert.deepEqual(sent!.headers, { 'content-digest': digest, 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8', 'idempotency-key': '5f1c', 'stripe-account': 'acct_1' });
   assert.equal(sent!.body, 'amount=2000&currency=eur');
-  // The credential's own fetch, the same; and a Request object, its body read once.
   await session.credential('stripe').fetch('v1/balance', { headers: { accept: 'application/json' } });
   await session.fetch(new Request(`${session.url('openai')}/files`, { method: 'PUT', body: new Uint8Array([0, 1, 2, 255]) }));
   assert.equal(coffre.forwarded[1]!.path, '/use/stripe/v1/balance');
@@ -88,9 +79,7 @@ test('a streamed upload to an AWS-signed credential is bound by its declared dig
     const response = await session.fetch(`${session.url('s3')}/bucket/key`, { method: 'PUT', headers: { 'x-amz-content-sha256': declared }, body: stream(), duplex: 'half' } as RequestInit);
     assert.equal(response.status, 200, await response.text());
   }
-  // A request with no body signs the empty body's digest, whatever it declares.
   assert.equal((await session.fetch(`${session.url('s3')}/bucket/key`, { headers: { 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' } })).status, 200);
-  // A Request object's stream streams too.
   const request = new Request(`${session.url('s3')}/bucket/other`, { method: 'PUT', headers: { 'x-amz-content-sha256': digest }, body: stream(), duplex: 'half' } as RequestInit);
   assert.equal((await session.fetch(request)).status, 200);
   assert.deepEqual(coffre.forwarded.map((sent) => sent.body), ['object bytes', 'object bytes', '', 'object bytes']);
@@ -104,31 +93,26 @@ test("a body read whole declares its own SHA-256; a stream that declares it stre
   const upload = (headers: Record<string, string>, body: BodyInit) => session.fetch(`${session.url('yousign')}/v3/documents`, { method: 'POST', headers, body, duplex: 'half' } as RequestInit);
   assert.equal((await upload({}, bytes)).status, 200);
   assert.equal(coffre.forwarded.at(-1)!.headers['content-digest'], declared);
-  // Declared by whoever holds the bytes (`coffre serve`): its stream is never read here, and coffre holds the bytes to it.
   const response = await upload({ 'content-digest': declared, 'content-length': String(bytes.length) }, stream());
   assert.equal(response.status, 200, await response.text());
   assert.equal(coffre.forwarded.at(-1)!.body, '%PDF-1.7 a signature document');
   const tampered = await upload({ 'content-digest': declared, 'content-length': String(bytes.length) }, stream(new TextEncoder().encode('%PDF-1.7 another document!!!!')));
   assert.equal(tampered.status, 400);
   assert.equal(coffre.forwarded.length, 2);
-  // An app's own sha-512 declares nothing to coffre: it goes on as the app set it, signed, and the body is read whole.
   const sha512 = `sha-512=:${createHash('sha512').update(bytes).digest('base64')}:`;
   assert.equal((await upload({ 'content-digest': sha512 }, stream())).status, 200);
   assert.equal(coffre.forwarded.at(-1)!.headers['content-digest'], sha512);
-  // A sha-256 member that is no SHA-256 binds nothing, and is sent nowhere.
   await assert.rejects(upload({ 'content-digest': 'sha-256=:bm90IGEgZGlnZXN0:' }, bytes), /Content-Digest declares a body's SHA-256 once/);
   assert.equal(coffre.forwarded.length, 3);
 });
 
 test('a nonce the gate no longer knows is refused once, and the request sent again with the new one; the newest is always used', async (t) => {
   const { coffre, session } = await signedIn(t);
-  // Each answer carries the gate's current nonce: two rotations later, the SDK still holds a nonce the gate takes.
   coffre.gate.rotate();
   await session.fetch(session.url('openai'));
   coffre.gate.rotate();
   await session.fetch(session.url('openai'));
   assert.ok(!coffre.log.some((line) => line.endsWith('use_dpop_nonce')), coffre.log.join('\n'));
-  // A restarted gate knows no nonce: one refusal, then the same request, body and all.
   coffre.gate.restart();
   const response = await session.fetch(session.url('openai'), { method: 'POST', body: 'again' });
   assert.equal(response.status, 200);
@@ -136,10 +120,6 @@ test('a nonce the gate no longer knows is refused once, and the request sent aga
   assert.equal(coffre.forwarded.at(-1)!.body, 'again');
 });
 
-/**
- * Time, mocked, moved on by `ms`; then the I/O that set off, on real time, until `done` holds and a little after, so that what
- * the SDK does with an answer (its next timer) is done too.
- */
 async function advance(t: test.TestContext, ms: number, done: () => boolean) {
   t.mock.timers.tick(ms);
   const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -154,7 +134,6 @@ test('a session renews at half-life, and outlives its first expiry', async (t) =
   const { coffre, session } = await signedIn(t);
   for (let i = 1; i <= 3; i++) await advance(t, 1800_000, () => count(coffre.log, 'POST /api/auth/workload/renew 200') === i);
   assert.equal(count(coffre.log, 'POST /api/auth/workload/renew 200'), 3, coffre.log.join('\n'));
-  // Two hours on, past the first hour's expiry: the same session.
   assert.equal((await session.fetch(session.url('openai'))).status, 200);
   assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 1);
 });
@@ -195,7 +174,6 @@ test('a superseded code is final: requests say why, and no exchange is tried aga
     },
     enrollment(`coffre_enr_${'s'.repeat(43)}`),
   );
-  // An enrollment renews every 30 s, so its expiry, a second here, finds the session gone first.
   await sleep(1500);
   await assert.rejects(session.fetch(session.url('openai')), (error) => error instanceof CoffreError && error.reason === 'superseded');
   const tried = coffre.log.filter((line) => line.startsWith('POST /api/auth/workload ')).length;
@@ -223,7 +201,6 @@ test('a session awaiting approval is asked for again every 5 seconds, with the s
   const session = await workload({ url: coffre.url, service: 'api-prod', proof: enrollment(`coffre_enr_${'p'.repeat(43)}`), log: (line) => said.push(line) });
   t.after(() => session.close().catch(() => undefined));
   assert.equal(new Set(jkts).size, 1);
-  // In its own words: the answer's link stays out of the log.
   assert.deepEqual(said, ["coffre: api-prod's session waits for a person to approve it in coffre"]);
 });
 
@@ -252,9 +229,7 @@ test('a long-running process waits for the kubelet to write the next token befor
   writeFileSync(file, 'token-1\n');
   const sent: unknown[] = [];
   const seen = new Set<unknown>();
-  // A projected token is spent once used, as the server's replay check has it.
   const coffre = await fakeCoffre({
-    // The session re-proves at 90% of its 2 seconds; the kubelet's next comes a second later.
     notAfterMs: 2000,
     lifetimeMs: 60_000,
     exchange: (proof) => {
@@ -320,7 +295,6 @@ test('nothing is written to disk or the environment, and SIGTERM logs every sess
   `;
   const home = mkdtempSync(join(tmpdir(), 'coffre-sdk-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  // Node's permission model: any write to the file system throws.
   const child = spawn(process.execPath, ['--conditions=coffre:source', '--permission', '--allow-fs-read=*', '--input-type=module', '-e', script], {
     env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, COFFRE_ENROLL: code },
     cwd: new URL('.', import.meta.url).pathname,
@@ -344,7 +318,7 @@ test("OpenAI's SDK, given coffre's fetch and URL, holds no key: coffre gets its 
   assert.equal(completion.choices[0]!.message.content, 'bonjour');
   const [sent] = coffre.forwarded;
   assert.equal(sent!.path, '/use/openai/chat/completions');
-  assert.deepEqual(JSON.parse(sent!.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hello' }] });
+  assert.deepEqual(parseJson(sent!.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hello' }] });
   assert.equal(sent!.headers['content-type'], 'application/json');
   assert.equal(sent!.headers.authorization, undefined);
 });
@@ -359,7 +333,6 @@ for (const paced of [true, false]) {
     const big = await pool.unsafe<{ value: string }[]>('select 3000 1000');
     assert.equal(big.length, 3000);
     assert.equal(big[2999]!.value.length, 1000);
-    // A query larger than the window goes in frames, each within the credit left.
     const query = `select ${'q'.repeat(3 * 1024 * 1024)}`;
     assert.equal((await pool.unsafe<{ value: string }[]>(query))[0]!.value.length, query.length);
     assert.ok(coffre.log.includes('GET /use/market/prod/db upgrade'), coffre.log.join('\n'));
@@ -381,7 +354,7 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
     plan: { environment: 'market/prod', values: { TWILIO_SID: 'AC012' }, credentials: ['stripe'], tunnels: {} },
     upstream: (sent) => {
       if (sent.query === 'sign=sumsub-key') return { status: 200, body: { signature: 'cmF3' } };
-      const asked = JSON.parse(sent.body) as Record<string, unknown>;
+      const asked = parseJson(sent.body) as JsonObject;
       if ('sign' in asked) return { status: 200, body: { signature: 'c2ln' } };
       if ('verify' in asked) return { status: 200, body: { valid: true } };
       if ('presign' in asked) return { status: 200, body: { url: 'https://s3/x?X-Amz-Signature=1', expiresAt: '2026-10-24T03:00:00Z' } };
@@ -394,20 +367,17 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   const provider = fromCoffre(session, 'aws');
   assert.equal((await provider()).accessKeyId, 'ASIA1');
   await provider();
-  assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, JSON.parse(sent.body)]), [
+  assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, parseJson(sent.body)]), [
     ['/compute', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
     ['/compute', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
     ['/compute', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
-    // A minted child is kept until a minute before it expires.
     ['/compute', { mint: { credential: 'aws' } }],
   ]);
   assert.equal(await session.read('TWILIO_SID'), 'AC012');
   await assert.rejects(session.read('STRIPE_SECRET_KEY'), (error) => error instanceof CoffreError && error.reason === 'use_only');
-  // Credential names start with a letter.
   const before = coffre.log.length;
   await assert.rejects(session.credential('_invalid').fetch('/market/prod'), TypeError);
   assert.equal(coffre.log.length, before);
-  // Past 1 MiB, a message goes raw: its bytes as the body, its digest declared and signed by the proof.
   const message = new Uint8Array(1024 * 1024 + 1).fill(7);
   const asked = coffre.forwarded.length;
   await session.credential('sumsub-key').sign(message);
@@ -426,7 +396,6 @@ test("write sets a key as the session, in its place or one it names; null archiv
     { place: 'rehearsals/prod', keys: { COPY_7F3K: '{"password":"q","cert":"c"}' } },
     { place: 'rehearsals/prod', keys: { COPY_7F3K: null } },
   ]);
-  // A refusal is coffre's, its status and message; a path neither a key nor <project>/<environment>/KEY is the app's mistake.
   await assert.rejects(session.write('market/staging/KEY', 'v'), (error) => error instanceof CoffreError && error.status === 403 && /writes nothing in market\/staging/.test(error.message));
   for (const path of ['market/KEY', 'a/b/c/KEY', '']) await assert.rejects(session.write(path, 'v'), TypeError);
   assert.equal(coffre.written.length, 3);
@@ -443,7 +412,6 @@ test('with several environments, URLs name the one chosen, and read takes a key 
   assert.equal(named.url('openai'), `${coffre.url}/use/market/staging/openai`);
   assert.deepEqual([await named.read('APP_NAME'), await named.read('market/prod/APP_NAME'), await unnamed.read('market/staging/APP_NAME')], ['market/staging', 'market/prod', 'market/staging']);
   await assert.rejects(unnamed.read('APP_NAME'), /name the one to use/);
-  // A place the session does not reach is refused here, before coffre is asked.
   const asked = coffre.log.length;
   await assert.rejects(named.read('market/dev/APP_NAME'), (error) => error instanceof CoffreError && error.status === 404 && /reaches market\/prod, market\/staging, not market\/dev/.test(error.message));
   for (const path of ['market/APP_NAME', 'a/b/c/KEY', 'market/prod/', '']) await assert.rejects(named.read(path), TypeError);
@@ -453,10 +421,8 @@ test('with several environments, URLs name the one chosen, and read takes a key 
 });
 
 test("read keeps the reasons coffre names, a proof's clock or a vault still adopting, and never their words", async (t) => {
-  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary_cut_5b1a';
-  // The plan's gate refuses the proof for its iat, as coffre's sessions do (`ProofReason`): the reason is the fix, a clock.
   const { session } = await signedIn(t, { planStatus: () => 401, plan: { error: 'unauthenticated', reason: 'iat', message: `the proof's iat is off, says ${CUT}` } });
   await assert.rejects(session.read('TWILIO_SID'), (error) => {
     assert.ok(error instanceof CoffreError);
@@ -464,7 +430,6 @@ test("read keeps the reasons coffre names, a proof's clock or a vault still adop
     assert.ok(!error.message.includes(CUT) && error.message.includes('(iat)'), error.message);
     return true;
   });
-  // A sign-in while the vault has not taken the database over: 503 `adopting`, which says to wait, kept.
   const adopting = { status: 503, body: { error: 'adopting', reason: 'adopting', message: `not yet, says ${CUT}` } };
   const { session: early } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : adopting) });
   t.mock.timers.tick(600);
@@ -476,11 +441,9 @@ test("read keeps the reasons coffre names, a proof's clock or a vault still adop
 });
 
 test("read's refusal of a sign-in it could not renew is in its own words: its status and coffre's codes, never the exchange's message", async (t) => {
-  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary_cut_8e3f';
   const refused = { status: 403, body: { error: 'forbidden', reason: 'frozen', message: `frozen, says ${CUT}` } };
-  // The session's expiry is near at once, so the read proves it again first, and that exchange is refused.
   const { session } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
   t.mock.timers.tick(600);
   await assert.rejects(session.read('TWILIO_SID'), (error) => {
@@ -488,7 +451,6 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
     assert.deepEqual([error.status, error.code, error.reason, error.message], [403, 'forbidden', 'frozen', 'api-prod could not sign in to read in market/prod (frozen): status 403']);
     return true;
   });
-  // An issuer out of reach, as coffre's sign-in says it: its reason kept, which no binding's failure shares.
   const outage = { status: 503, body: { error: 'unavailable', reason: 'issuer_unavailable', message: `keys out of reach, says ${CUT}` } };
   const { session: out } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : outage) });
   t.mock.timers.tick(600);
@@ -501,7 +463,6 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
   const { session: other } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
   t.mock.timers.tick(600);
   await assert.rejects(other.read('TWILIO_SID'), (error) => error instanceof CoffreError && error.code === 'refused' && error.reason === undefined && !error.message.includes(CUT));
-  // A 200 with no session is no refusal, whose status an app could take for a success: no plan, in read's words.
   refused.status = 200;
   refused.body = { error: 'forbidden', reason: 'frozen', message: CUT };
   const { session: third } = await signedIn(t, { lifetimeMs: 5_500, exchange: (_proof, _jkt, attempt) => (attempt === 1 ? null : refused) });
@@ -510,13 +471,11 @@ test("read's refusal of a sign-in it could not renew is in its own words: its st
 });
 
 test('a session keeps the places coffre names that are paths: a string that is none, at sign-in or again, is no place, nor in any error', async (t) => {
-  // Date alone mocked: a session's expiry nears when the clock is moved on, with no wait; its timers and I/O run on real time.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const CUT = 'canary place 51ab';
   const plan = { environment: 'market/prod', values: { TWILIO_SID: 'AC_1' }, credentials: [], tunnels: {} };
   const { coffre, session } = await signedIn(t, { lifetimeMs: 5_500, places: ['market/prod', CUT], plan: () => plan });
   assert.deepEqual(session.places, ['market/prod']);
-  // Near its expiry at once: the read proves it again, with the same places.
   t.mock.timers.tick(600);
   assert.equal(await session.read('TWILIO_SID'), 'AC_1');
   assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 2, coffre.log.join('\n'));
@@ -533,7 +492,6 @@ test('a narrowed session signs with its own key, and ends with its parent', asyn
   assert.equal(coffre.forwarded.at(-1)!.session, childSession!.id);
   await session.close();
   assert.equal((await child.fetch(`${child.url('stripe')}/v1/refunds`, { method: 'POST' })).status, 401);
-  // A key made elsewhere: the child's token, for the process that holds the key.
   const { jwk } = await generateProofKey();
   const handed = await (await signedIn(t)).session.narrow({ key: jwk, credentials: ['stripe'] });
   assert.match(handed.token, /^coffre_wl_/);
@@ -543,7 +501,6 @@ test('closing after a new proof ends every session it proved, and their children
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const { coffre, session } = await signedIn(t, { lifetimeMs: 48 * 3_600_000 });
   const child = await session.narrow({ credentials: ['stripe'] });
-  // At 90% of the way to its 24-hour end, the parent proves again: the child's root is the old session, alive until then.
   await advance(t, 22 * 3_600_000, () => count(coffre.log, 'POST /api/auth/workload 200') === 2);
   assert.equal(count(coffre.log, 'POST /api/auth/workload 200'), 2, coffre.log.join('\n'));
   await session.close();
@@ -577,11 +534,9 @@ test('a redirect is followed hop by hop: signed afresh within coffre, and withou
   assert.equal(await response.text(), 'elsewhere');
   assert.deepEqual(coffre.forwarded.map((sent) => [sent.method, sent.path, sent.body]), [['POST', '/use/openai/start', 'payload'], ['POST', '/use/openai/next', 'payload']]);
   assert.equal(seen[0]!['x-app'], '1');
-  // As fetch does, credentials the app set go to no other origin; nor does the session's.
   assert.equal(seen[0]!.authorization, undefined);
   assert.equal(seen[0]!.cookie, undefined);
   assert.equal(seen[0]!.dpop, undefined);
-  // Asked not to follow, the redirect is the answer.
   assert.equal((await session.fetch(`${session.url('openai')}/start`, { method: 'POST', redirect: 'manual' })).status, 307);
 });
 
@@ -647,7 +602,7 @@ test("narrow's body is signed with its proof: a copy of the request carrying ano
   await session.narrow({ credentials: ['stripe'] });
   const [asked] = seen;
   const { jwk } = await generateProofKey();
-  const forged = JSON.stringify({ ...JSON.parse(asked!.body), key: jwk, constraints: {} });
+  const forged = JSON.stringify({ ...parseJsonObject(asked!.body), key: jwk, constraints: {} });
   const replayed = await fetch(asked!.url, { method: 'POST', headers: asked!.headers, body: forged });
   assert.equal(replayed.status, 401);
   assert.equal(((await replayed.json()) as { reason: string }).reason, 'req');
@@ -664,7 +619,6 @@ test("a tunnel refused before it opened makes the next one ask for the gate's ne
   const client = throughTunnel(session);
   assert.deepEqual([...await client.unsafe('select seven')], [{ value: 'select seven' }]);
   await client.end();
-  // The refused one, perhaps twice (undici's WebSocket tries its handshake again), then a renewal for the newest nonce, then the upgrade.
   assert.deepEqual(coffre.log.slice(-3), ['POST /api/auth/workload/renew use_dpop_nonce', 'POST /api/auth/workload/renew 200', 'GET /use/market/prod/db upgrade']);
 });
 
@@ -675,7 +629,6 @@ test("a credential's fetch reaches its own upstream only: a path that climbs out
     await assert.rejects(s3.fetch(path, { method: 'POST' }), /leaves s3's URL/, path);
   }
   assert.equal(coffre.forwarded.length, 0);
-  // Within it, dot segments are the path's own business.
   assert.equal((await s3.fetch('/bucket/a/../b')).status, 200);
   assert.equal(coffre.forwarded[0]!.path, '/use/s3/bucket/b');
 });
@@ -692,7 +645,6 @@ test('a proof given once, found spent when proving again, is final: no retry sto
 });
 
 test("a session proved again waits at least the Retry-After coffre answers, not its own backoff", async (t) => {
-  // No spread: its backoff its least, coffre's 4 s exactly.
   t.mock.method(Math, 'random', () => 0);
   const busy = { status: 503, body: { error: 'unavailable', message: 'coffre cannot reach what it depends on right now' }, headers: { 'retry-after': '4' } };
   const coffre = await fakeCoffre({ notAfterMs: 1000, exchange: (_proof, _jkt, attempt) => (attempt === 2 || attempt === 3 ? busy : null) });
@@ -700,8 +652,6 @@ test("a session proved again waits at least the Retry-After coffre answers, not 
   const session = await workload({ url: coffre.url, service: 'api-prod', proof: oidc('id-token'), log: () => undefined });
   t.after(() => session.close().catch(() => undefined));
   const exchanges = () => coffre.log.filter((line) => line.startsWith('POST /api/auth/workload ')).length;
-  // Proved again at 90% of its second, refused; lost at its end, proved again at once, refused: then asked again 4 s on,
-  // where its own backoff said 1.5 to 2.5 s; checked before that session's own proof again, at 90% of its second.
   await sleep(3800);
   assert.equal(exchanges(), 3, coffre.log.join('\n'));
   await sleep(1600);
@@ -709,10 +659,10 @@ test("a session proved again waits at least the Retry-After coffre answers, not 
 });
 
 test('workload credential(name) supports purpose, version, details, and jwks while staying backwards compatible', async (t) => {
-  const bodies: Record<string, unknown>[] = [];
+  const bodies: JsonObject[] = [];
   const { session } = await signedIn(t, {
     upstream: (sent) => {
-      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      const body = parseJson(sent.body) as JsonObject;
       bodies.push(body);
       if (body.encrypt) return { status: 200, body: { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' } };
       if (body.decrypt) return { status: 200, body: { plaintext: 'cGxhaW4', version: 1, stale: true } };
@@ -736,7 +686,6 @@ test('workload credential(name) supports purpose, version, details, and jwks whi
   assert.equal(opened.stale, true);
   assert.deepEqual(bodies.at(-1), { decrypt: { credential: 'auth-key', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', aad: 'YQ', purpose: 'tok', version: 2 } });
 
-  // Positional aad remains backwards-compatible.
   assert.equal(Buffer.from((await cred.decrypt({ iv: sealed.iv, ciphertext: sealed.ciphertext, tag: sealed.tag }, 'a'))!).toString(), 'plain');
 
   assert.equal(await cred.sign('hello'), 'sig-v2');
@@ -752,7 +701,7 @@ test('workload HMAC batches send one signed compute request and return per-item 
   const verified = [{ valid: true, version: 1, stale: true }, { valid: false }];
   const { session } = await signedIn(t, {
     upstream(sent) {
-      const body = JSON.parse(sent.body);
+      const body = parseJsonObject(sent.body);
       bodies.push(body);
       return { status: 200, body: { items: body.sign ? signed : verified } };
     },
@@ -769,10 +718,10 @@ test('workload HMAC batches send one signed compute request and return per-item 
 });
 
 test('workload credential(name) supports sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch', async (t) => {
-  const bodies: Record<string, unknown>[] = [];
+  const bodies: JsonObject[] = [];
   const { session } = await signedIn(t, {
     upstream: (sent) => {
-      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      const body = parseJson(sent.body) as JsonObject;
       bodies.push(body);
       if (body.sign) return { status: 200, body: { signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' } };
       if (body.encrypt && 'items' in (body.encrypt as object)) {

@@ -1,9 +1,4 @@
-// A Worker's database through Hyperdrive: one connection for the whole
-// call, which its queries and transactions take turns on, and each query
-// one round trip. On Cloudflare, a
-// call that opened several connections at once was now and then cancelled
-// as hung, so the count of connections is what these hold it to, through a
-// proxy that sees each one, in front of the suite's Postgres.
+import type { JsonObject } from '@coffre/core/schemas';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import test, { after } from 'node:test';
@@ -20,21 +15,18 @@ import { postgresProxy } from '../../../scripts/postgres-proxy.ts';
 
 const DATABASE = `postgresql://coffre_owner:local-dev-only@127.0.0.1:${process.env.COFFRE_POSTGRES_PORT ?? '55432'}/${process.env.COFFRE_TEST_DATABASE ?? 'coffre_test'}`;
 
-/** The proxy in front of the suite's Postgres (`postgresProxy`), closed once the file's tests are done. */
 async function counted() {
   const proxy = await postgresProxy(DATABASE);
-  // Whatever a failed test left open goes, so that the file ends.
   after(() => proxy.close());
   return proxy;
 }
 
-const n = (rows: Record<string, unknown>[]) => Number(rows[0]!.n);
+const n = (rows: { n?: unknown }[]) => Number(rows[0]!.n);
 
 test('a call opens one connection, and its queries and transactions take turns on it', async () => {
   const proxy = await counted();
   const pool = new HyperdrivePool(proxy.url);
   const db = createDatabase(pool);
-  // As a vault call does: reads at once, one after another, and a transaction among them.
   const [a, b, c] = await Promise.all([1, 2, 3].map((value) => db.execute(sql`select ${value}::int as n`)));
   assert.deepEqual([n(a), n(b), n(c)], [1, 2, 3]);
   const [inside, beside] = await Promise.all([
@@ -50,11 +42,6 @@ test('a call opens one connection, and its queries and transactions take turns o
   }
 });
 
-/**
- * A relay to the suite's Postgres, each connection as `opening` says by its
- * number from 0: held `ms` before its first answer, the startup's, a
- * connection slow to open; or closed after `ms`, one that fails to.
- */
 async function relay(opening: (n: number) => { ms: number; fails?: true }): Promise<string> {
   const target = new URL(DATABASE);
   let count = 0;
@@ -98,11 +85,9 @@ test("`end` says what the call's turns took: the connection's opening apart from
   assert.ok(timing !== null);
   const { connect: opening, statements, total } = timing;
   assert.equal(statements.length, 3, JSON.stringify(timing));
-  // Neither holds the other: the opening waited 1000 ms, the first statement 100, far below what both make.
   assert.ok(opening >= 1000 && statements[0]! >= 100 && statements[0]! < 1000, JSON.stringify(timing));
   assert.ok(statements[1]! >= 100, JSON.stringify(timing));
   assert.ok(total >= opening + statements.reduce((sum, ms) => sum + ms, 0), JSON.stringify(timing));
-  // Nothing asked, nothing said; nor by a pool that outlives calls, which keeps nothing.
   assert.equal(await new HyperdrivePool(DATABASE).end(), null);
   const lasting = new HyperdrivePool(DATABASE, { closeIdleMs: 1000 });
   await createDatabase(lasting).execute(sql`select 1`);
@@ -121,12 +106,10 @@ test('an opening that fails is the opening\'s time, not a statement\'s, the firs
   await assert.rejects(db.execute(sql`select pg_terminate_backend(pg_backend_pid())`));
   await assert.rejects(db.execute(sql`select 2`));
   const timing = await lost.end();
-  // The first opening, then two statements; the second opening failed, after 300 ms.
   assert.ok(timing !== null && timing.statements.length === 2 && timing.connect >= 300, JSON.stringify(timing));
 });
 
 test('`end`, asked to ping, times a bare `select 1` on the connection the turns left, apart from them; none on one they lost, nor for a call that asked nothing', async () => {
-  // Through a relay that holds the startup's answer 300 ms: a ping that opened a connection again would take as long.
   const pool = new HyperdrivePool(await relay(() => ({ ms: 300 })));
   await createDatabase(pool).execute(sql`select pg_sleep(0.1)`);
   const timing = await pool.end({ ping: true });
@@ -168,7 +151,6 @@ test('a query asked while a transaction holds the connection waits for it, and i
   const proxy = await counted();
   const pool = new HyperdrivePool(proxy.url);
   const db = createDatabase(pool);
-  // A table of the session's own: the one connection is the session.
   await db.execute(sql`create temporary table turns (v text)`);
   const order: string[] = [];
   let begun!: () => void;
@@ -185,7 +167,6 @@ test('a query asked while a transaction holds the connection waits for it, and i
     })
     .catch((error: Error) => error.message);
   await inTransaction;
-  // Asked while the transaction is open: it waits, and the rollback does not take it.
   const beside = db.execute(sql`insert into turns values ('beside it')`).then(() => order.push('beside'));
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(order, [], 'the query ran inside the open transaction');
@@ -213,10 +194,9 @@ test('a statement of a group that fails: those before it answer, it fails with i
     ]);
   }), { code: '22P02' });
   assert.equal(settled[0]!.status, 'fulfilled');
-  assert.deepEqual([...(settled[0] as PromiseFulfilledResult<Record<string, unknown>[]>).value], [{ n: 1 }]);
+  assert.deepEqual([...(settled[0] as PromiseFulfilledResult<JsonObject[]>).value], [{ n: 1 }]);
   const causes = settled.slice(1).map((outcome) => ((outcome as PromiseRejectedResult).reason as { cause?: { code?: string } }).cause?.code);
   assert.deepEqual(causes, ['22P02', '25P02']);
-  // The group, then its ROLLBACK; nothing kept, and the connection goes on.
   assert.equal(proxy.syncs - syncs, 2);
   assert.deepEqual([...await db.execute(sql`select count(*)::int as n from failing`)], [{ n: 0 }]);
   await pool.end();
@@ -226,15 +206,12 @@ test('closing waits for what is under way; a connection lost or closed is opened
   const proxy = await counted();
   const pool = new HyperdrivePool(proxy.url);
   const db = createDatabase(pool);
-  // Drizzle runs a query when it is awaited: `then` starts it now.
   const slow = db.execute(sql`select pg_sleep(0.1), 7 as n`).then(n);
   const closed = pool.end();
   assert.equal(await slow, 7, 'end cut a query short');
   await closed;
-  // Closed, then asked again, as a Worker's background work may: a new connection.
   assert.equal(n(await db.execute(sql`select 8 as n`)), 8);
   assert.equal(proxy.opened, 2);
-  // Lost under a query: that query fails, and the next connects again.
   const cutShort = db.execute(sql`select pg_sleep(1), 9 as n`).then(n);
   await new Promise((resolve) => setTimeout(resolve, 50));
   proxy.cut();
@@ -249,7 +226,6 @@ test('a query on the database from inside its own transaction is refused at once
   const pool = new HyperdrivePool(proxy.url);
   const db = createDatabase(pool);
   await db.execute(sql`create temporary table turns (v text)`);
-  // On the database, not on tx: refused, and the transaction rolls back.
   await assert.rejects(
     db.transaction(async (tx) => {
       await tx.execute(sql`insert into turns values ('rolled back')`);
@@ -257,11 +233,8 @@ test('a query on the database from inside its own transaction is refused at once
     }),
     (error: Error) => error instanceof QueryOutsideTransaction && /^query outside its transaction: use tx/.test(error.message),
   );
-  // A transaction opened inside one would wait for it just the same.
   await assert.rejects(db.transaction(async () => db.transaction(async (inner) => inner.execute(sql`select 1`))), QueryOutsideTransaction);
 
-  // Another flow's query waits its turn, as before; and what a transaction left running queries freely
-  // once its work is done, even before its COMMIT has come back: held here, as a slow network would.
   let commit!: () => void;
   proxy.holdCommits(new Promise<void>((resolve) => (commit = resolve)));
   let release!: () => void;
@@ -270,19 +243,17 @@ test('a query on the database from inside its own transaction is refused at once
   const transaction = db.transaction(async (tx) => {
     await tx.execute(sql`insert into turns values ('committed')`);
     left = held.then(() => new Promise((resolve) => setTimeout(resolve, 20))).then(() => db.execute(sql`select count(*)::int as n from turns`));
-    // Awaited below, after the transaction: a refusal meanwhile is this test's failure, not an unhandled rejection.
-    left.catch(() => {});
+    void Promise.allSettled([left]);
     await held;
   });
   const elsewhere = db.execute(sql`select 1 as n`).then(n);
   await new Promise((resolve) => setTimeout(resolve, 30));
   release();
-  // The work is done, the COMMIT held, and what it left running asks for its query at 20 ms.
   await new Promise((resolve) => setTimeout(resolve, 40));
   commit();
   await transaction;
   assert.equal(await elsewhere, 1);
-  assert.equal(n((await left) as Record<string, unknown>[]), 1);
+  assert.equal(n((await left) as JsonObject[]), 1);
   assert.equal(proxy.opened, 1);
   await pool.end();
 });
@@ -299,7 +270,6 @@ test("Node's pool refuses the same query, so that the suites catch it before a W
 
 test("with closeIdleMs, what outlives a call closes its connection once idle, and the next query connects again", async () => {
   const proxy = await counted();
-  // As a Durable Object's coffre does: a check now and then, none of them a call that ends the pool.
   const pool = new HyperdrivePool(proxy.url, { closeIdleMs: 50 });
   const db = createDatabase(pool);
   const closed = async () => {
@@ -308,25 +278,16 @@ test("with closeIdleMs, what outlives a call closes its connection once idle, an
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   };
-  // One check's queries, each after the last, share one connection: the gap between them is shorter than the idle time.
   assert.equal(n(await db.execute(sql`select 1 as n`)), 1);
   assert.equal(n(await db.transaction(async (tx) => tx.execute(sql`select 2 as n`))), 2);
   assert.equal(proxy.opened, 1);
   await closed();
-  // The next check connects again, and lets go again.
   assert.equal(n(await db.execute(sql`select 3 as n`)), 3);
   assert.equal(proxy.opened, 2);
   await closed();
   await pool.end();
 });
 
-/**
- * Each kind of value coffre sends, as a statement's parameter, and what
- * comes back: the same value, in one round trip. postgres.js asks the server
- * for a statement's types before it sends its values, a round trip more,
- * unless every value goes as text the server types, as node-postgres sends
- * them; coffre's copy asks only for an array or an object (src/postgres-js).
- */
 const KINDS: { kind: string; query: ReturnType<typeof sql>; back: unknown; trips?: number }[] = [
   { kind: 'text', query: sql`select ${'héllo, "wörld"'}::text as v`, back: 'héllo, "wörld"' },
   { kind: 'int', query: sql`select ${-42}::int as v`, back: -42 },
@@ -348,7 +309,6 @@ const KINDS: { kind: string; query: ReturnType<typeof sql>; back: unknown; trips
 ];
 
 async function eachKindIn(db: ReturnType<typeof createDatabase>, proxy: { readonly trips: number }) {
-  // The connection made first: what is counted is each statement's own.
   await db.execute(sql`select 1`);
   const seen: Record<string, { back: unknown; trips: number }> = {};
   for (const { kind, query } of KINDS) {
@@ -364,9 +324,6 @@ test('on Workers, each kind of value comes back as it was sent, each statement i
   const pool = new HyperdrivePool(proxy.url);
   try {
     await eachKindIn(createDatabase(pool), proxy);
-    // A transaction: its statements, the first with BEGIN, then COMMIT, each one round trip and one Sync, whichever
-    // shape the first goes in: with parameters, BEGIN's Parse, Bind and Execute ahead of its own; without, one Query
-    // of both, as the vault's SET LOCAL goes.
     for (const first of [sql`select ${1}::int`, sql`select 1`, sql.raw('SET LOCAL lock_timeout = 1000')]) {
       const before = { trips: proxy.trips, syncs: proxy.syncs };
       await createDatabase(pool).transaction(async (tx) => {
@@ -419,10 +376,8 @@ test('an array or a date sent as a parameter goes as node-postgres sends one: as
       same: true,
     });
     assert.equal(proxy.trips - before, 1);
-    // In a transaction, and a savepoint in it, the same.
     const [inside] = await client.begin(async (tx) => tx.savepoint(async (sp) => sp.unsafe('select $1::bytea[] as bytes', [[Buffer.from([7])]])));
     assert.deepEqual(inside!.bytes, [Buffer.from([7])]);
-    // Arrays the driver would bind as their first element's type, a boolean's included, in a savepoint too.
     let trips = proxy.trips;
     const firsts = [[1, 2], [true, false], [Buffer.from([1]), Buffer.from([2])], ['x', 'y']] as never[];
     const typed = 'select $1::int[] as ints, $2::bool[] as bools, $3::bytea[] as bytes, $4::text[] as texts';
@@ -430,7 +385,6 @@ test('an array or a date sent as a parameter goes as node-postgres sends one: as
     assert.deepEqual({ ...(await client.unsafe(typed, firsts))[0] }, back);
     assert.equal(proxy.trips - trips, 1);
     assert.deepEqual({ ...(await client.begin(async (tx) => tx.savepoint(async (sp) => sp.unsafe(typed, firsts))))[0] }, back);
-    // Bytes of any view, and undefined, as node-postgres sends them.
     trips = proxy.trips;
     const view = new Uint8Array([9, 8, 7, 6]);
     const [bytes] = await client.unsafe('select $1::bytea as buffer, $2::bytea as view, $3::bytea as data, $4::text as none', [
@@ -447,13 +401,12 @@ test("a statement asked of the pool is a statement as postgres.js's is: started 
   const proxy = await counted();
   const pool = new HyperdrivePool(proxy.url);
   try {
-    // Started now, without an await, as a caller holding it for later starts it.
     const started = pool.unsafe('select 1 as n').execute();
     for (let tries = 0; proxy.trips === 0; tries += 1) {
       assert.ok(tries < 100, 'execute() sent nothing');
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.equal(n((await started) as Record<string, unknown>[]), 1);
+    assert.equal(n((await started) as JsonObject[]), 1);
     let finished = false;
     assert.match(String(await pool.unsafe('select nonsense').catch((error: Error) => error.message)), /nonsense/);
     await pool.unsafe('select 2').finally(() => (finished = true));

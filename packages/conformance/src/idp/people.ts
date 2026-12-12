@@ -3,15 +3,9 @@ import { createHash } from 'node:crypto';
 export interface Persona {
   email: string;
   name: string;
-  /** What the seed grants them, shown on the sign-in page. */
   note: string;
 }
 
-/**
- * The people the sign-in pages offer. Mirrors the users in
- * `dev/seed-config.mjs` (a test keeps the two in step), so each button
- * lands on a seeded account.
- */
 export const PERSONAS: readonly Persona[] = Object.freeze([
   { email: 'admin@acme.example', name: 'Ada Admin', note: 'owner of coffre' },
   { email: 'lead@acme.example', name: 'Lea Lead', note: 'owner of market' },
@@ -33,11 +27,6 @@ export function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-/**
- * Stable for an email but deliberately not the email, the way real providers
- * key accounts: a client that binds to `sub` survives an address changing
- * hands, one that binds to `email` does not.
- */
 export function defaultSubject(email: string): string {
   return `dev-${sha256Hex(email).slice(0, 24)}`;
 }
@@ -61,7 +50,6 @@ export interface GitHubAccount {
   login: string;
   name: string;
   emails: GitHubEmail[];
-  /** Organizations the account is an active member of. */
   orgs: string[];
 }
 
@@ -69,15 +57,10 @@ export interface GitHubAccountPatch {
   id?: number;
   login?: string;
   name?: string;
-  /** Replaces the list. The first is primary unless one says so; all verified unless they say not. */
   emails?: ReadonlyArray<{ email: string } & Partial<Omit<GitHubEmail, 'email'>>>;
   orgs?: readonly string[];
 }
 
-/**
- * Outsider's GitHub account also lists lead's address, unverified: a client
- * that trusts unverified emails signs Otto in as Lea.
- */
 const UNVERIFIED_GITHUB_EMAILS: Readonly<Record<string, readonly string[]>> = {
   'outsider@acme.example': ['lead@acme.example'],
 };
@@ -92,7 +75,6 @@ export function gitHubEmails(list: NonNullable<GitHubAccountPatch['emails']>): G
   }));
 }
 
-/** Stable per email, so a persona keeps its numeric id across runs. */
 export function defaultGitHubAccount(email: string): GitHubAccount {
   const unverified = UNVERIFIED_GITHUB_EMAILS[email] ?? [];
   return {
