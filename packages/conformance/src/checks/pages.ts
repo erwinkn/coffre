@@ -1,8 +1,3 @@
-// coffre's pages in a real browser, signed in: each renders its heading,
-// and its scripts run without an error. What a bundler does to the code a
-// page receives shows only there: wrangler's keep_names once wrapped the
-// functions seroval writes into a page in an `__name` that only the Worker
-// had, and a signed-in page rendered, then went blank.
 import { randomBytes } from 'node:crypto';
 
 import { Browser } from '../browser.ts';
@@ -11,7 +6,6 @@ import type { Deployment } from '../harness.ts';
 import { expect, Skip } from '../report.ts';
 import { DEV, type Person, PROJECT, signIn } from './people.ts';
 
-/** Each page, the heading it shows, and the tab it is, for a page with tabs. */
 const PAGES: [path: string, heading: string, tab: string | null][] = [
   ['/projects', 'Projects', null],
   [`/projects/${PROJECT}`, PROJECT, 'Environments'],
@@ -21,10 +15,6 @@ const PAGES: [path: string, heading: string, tab: string | null][] = [
   ['/audit', 'Audit', null],
 ];
 
-/**
- * A project's tabs walked as a person would: Users, then Settings, by their
- * links, then back twice and forward once, which ends on Users.
- */
 const WALK_TABS = `(async () => {
   const wait = () => new Promise((resolve) => setTimeout(resolve, 1000));
   const open = (label) => [...document.querySelectorAll('.tabs a')].find((link) => link.textContent.trim() === label)?.click();
@@ -39,11 +29,6 @@ const WALK_TABS = `(async () => {
   history.forward();
 })()`;
 
-/**
- * A menu item's dialog opened as a person would: the menu by its button,
- * then the item, by its words. Base UI's menu opens on a pointer press, not
- * a bare click.
- */
 const openFromMenu = (menu: string, item: string) => `(async () => {
   const press = { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0 };
   const trigger = document.querySelector(${JSON.stringify(menu)});
@@ -54,12 +39,10 @@ const openFromMenu = (menu: string, item: string) => `(async () => {
   [...document.querySelectorAll('[role=menuitem]')].find((entry) => entry.textContent.includes(${JSON.stringify(item)}))?.click();
 })()`;
 
-/** A service account of the pages' own, whose page shows how it signs in. */
 const SERVICE = 'token:conformance-pages';
 
 const CONSENT_CLIENT = 'Conformance pages client';
 
-/** A registered client's authorization request, as the consent page receives it. */
 async function consentUrl(deployment: Deployment): Promise<string> {
   const redirect = 'http://127.0.0.1:33419/callback';
   const registered = await fetch(`${deployment.origin}/api/oauth/register`, {
@@ -81,7 +64,6 @@ async function consentUrl(deployment: Deployment): Promise<string> {
   return `${deployment.origin}/oauth/authorize?${request}`;
 }
 
-/** The Chrome to run, the one given or the one found; skips the check when there is none. */
 export function chromeOrSkip(browser: string | null): string {
   const executable = browser ?? findChrome();
   if (executable === null) throw new Skip('no Chrome or Chromium here: --browser <path> names one');
@@ -92,7 +74,6 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   const executable = chromeOrSkip(browser);
   await admin.api.members.add(SERVICE);
   const name = SERVICE.slice('token:'.length);
-  // A service account is service:<name> to people; the API and the log keep token:<name>.
   const account = `/service-accounts/${name}`;
   const person = `/users/${encodeURIComponent(admin.email)}`;
   const pages = [
@@ -114,11 +95,9 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   const chrome = await Chrome.open(executable);
   try {
     for (const [path, heading, tab] of pages) {
-      // On the service account's page, its removal is opened, and not confirmed: the dialog says first what it would revoke.
       const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : undefined;
       const loaded = await chrome.load(new URL(path, deployment.origin).href, admin.browser.cookies(), undefined, then);
       expect(loaded.errors.length === 0, `${path}, signed in, reported errors in the browser`, loaded.errors.join('\n'));
-      // The heading, then what may follow it in the h1.
       expect(loaded.heading?.startsWith(heading), `${path}, signed in, shows ${JSON.stringify(loaded.heading)}, not the heading ${JSON.stringify(heading)}`);
       expect(loaded.tab === tab, `${path}, signed in, shows the tab ${JSON.stringify(loaded.tab)}, not ${JSON.stringify(tab)}`);
       if (path.startsWith('/service-accounts')) expect(!/(?<![\w-])token:[A-Za-z0-9]/.test(loaded.text), `${path} shows a service account as token:<name>`, loaded.text);
@@ -136,12 +115,10 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
         }
       }
     }
-    // A project's tabs are routes: their links, back and forward move between them in the page.
     const project = new URL(`/projects/${PROJECT}`, deployment.origin).href;
     const walked = await chrome.load(project, admin.browser.cookies(), undefined, WALK_TABS);
     expect(walked.errors.length === 0, `${project}'s tabs reported errors in the browser`, walked.errors.join('\n'));
     expect(walked.href === `${project}/users` && walked.tab === 'Users', `Users, Settings, back, back and forward from ${project} ended on ${walked.href}, the tab ${JSON.stringify(walked.tab)}`);
-    // Its access, project by project: a grant on one of its environments, and none on every project to give.
     const access = `${account}/access`;
     await admin.api.access.set(SERVICE, { [DEV]: 'viewer' });
     try {
@@ -153,7 +130,6 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     } finally {
       await admin.api.access.set(SERVICE, { [DEV]: null });
     }
-    // The page an MCP client sends a person to: who asks, where the answer goes, and what it may do.
     const consent = await consentUrl(deployment);
     const loaded = await chrome.load(consent, admin.browser.cookies());
     expect(loaded.errors.length === 0, '/oauth/authorize reported errors in the browser', loaded.errors.join('\n'));
@@ -167,21 +143,13 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   return `${pages.map(([path]) => path).join(', ')}, signed in, in Chrome: each rendered, on its tab, no error from their scripts; a project's tabs by their links, back and forward; a service account shown as service:${name}, OIDC then bearer tokens, its removal previewed; the keys' checks in Settings; its grant on dev, project by project; the account's Connected apps tab, with this instance's MCP URL and Claude Code's command; the MCP consent page, a registered client shown as unverified`;
 }
 
-/** Where values are pasted in: an environment of their own, the others' values being the canaries'. */
 const PASTED = `${PROJECT}/pasted`;
 
-/** A private key as a PEM file holds it, made up: random base64 in lines of 64, each ending in a line break, the last too. */
 function pem(): string {
   const body = randomBytes(120).toString('base64').match(/.{1,64}/g)!.join('\n');
   return `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
 }
 
-/**
- * A row's value field, opened by the button `open` names, and `text`
- * pasted into it as the clipboard would, over the characters `select`
- * picks; then the row saved by its own button. A new secret is named first.
- * Answers which field has the focus after the paste, and where its caret is.
- */
 const pasteInto = (steps: { open: string; name?: string; field: string; select?: [number, number]; text: string; save: string }) => `(async () => {
   const { open, name, field, select, text, save } = ${JSON.stringify(steps)};
   const wait = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -215,11 +183,6 @@ const pasteInto = (steps: { open: string; name?: string; field: string; select?:
   return answer;
 })()`;
 
-/**
- * A new secret's value typed as a person would: `first`, Shift+Enter while composing (which does nothing), Shift+Enter, then
- * `second` into whichever field the page has by then; then the row saved.
- * Answers which field has the focus after the line break, and where its caret is.
- */
 const typeLines = (steps: { name: string; field: string; first: string; second: string; save: string }) => `(async () => {
   const { name, field, first, second, save } = ${JSON.stringify(steps)};
   const wait = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -258,14 +221,6 @@ const typeLines = (steps: { name: string; field: string; first: string; second: 
   return answer;
 })()`;
 
-/**
- * A multi-line value pasted into a secret's value field keeps its line
- * breaks. A text input drops them, so the page puts the paste into the
- * value itself and turns the field into a textarea, the caret after the
- * paste. A new secret's PEM key saves byte for byte; one pasted over part
- * of an existing value replaces just that part, its \r\n saved as \n.
- * Values never shown: a failure says their lengths and line counts.
- */
 export async function pastedValues(deployment: Deployment, admin: Person, browser: string | null): Promise<string> {
   const executable = chromeOrSkip(browser);
   await admin.api.environments.create(PASTED, { name: 'Pasted' });
@@ -312,12 +267,6 @@ export async function pastedValues(deployment: Deployment, admin: Person, browse
   return `in Chrome, a ${added.split('\n').length - 1}-line PEM key pasted into a new secret's value and into part of an edited one: each field a textarea after, focused, its caret after the paste; the new value saved byte for byte, the edited one with the paste in place and its \r\n as \n; and a value typed with Shift+Enter between two words saved as two lines`;
 }
 
-/**
- * A refused sign-in, said once: the page coffre sends the browser back to
- * shows why, rendered by the server, then takes it out of the address, so a
- * reload is a clean retry. The refusal is a real one: a member's address
- * that GitHub now gives another account, said bare: 0.16 names no provider.
- */
 export async function signinErrorOnce(deployment: Deployment, admin: Person, browser: string | null): Promise<string> {
   const executable = chromeOrSkip(browser);
   const email = 'recycled@conformance.example';
@@ -329,7 +278,6 @@ export async function signinErrorOnce(deployment: Deployment, admin: Person, bro
   const refused = await signIn(deployment, visitor, email);
   expect(!refused.ok && refused.error === 'account_mismatch', 'another GitHub account with a member\'s address was not refused as account_mismatch', refused);
   const back = new URL(refused.location, deployment.origin);
-  // 0.16's refusal is bare: it names no provider, where 0.14.7 added `with` and `via`.
   expect(back.pathname === '/login' && back.search === '?error=account_mismatch', `the refusal is not sent back to /login?error=account_mismatch: ${refused.location}`);
 
   const said = 'already signs in with a different account';

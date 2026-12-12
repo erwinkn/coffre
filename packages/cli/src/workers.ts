@@ -1,24 +1,3 @@
-// `coffre setup` on a Workers deployment, the Cloudflare half: it signs in
-// to Cloudflare through wrangler, points a Hyperdrive config at each login,
-// makes the GitHub App people sign in with, fills in both wrangler.jsonc,
-// and, once the keys have been shown, deploys both Workers with them as
-// secrets. Nothing is written but the two configs. Cloudflare and the
-// database are the record: a second run finds what the first made, keeps
-// it, and carries on where it stopped. It never makes a key for a Worker
-// that has one, nor for a database already in use.
-//
-// An address whose DNS is elsewhere is served through one of the account's
-// domains, with Cloudflare for SaaS (hostname.ts); with no domain on the
-// account, setup offers to add one, or the Worker's workers.dev address.
-//
-// When the deployment is a GitHub repository, setup then has it deploy on
-// every push to main (deploy-on-push.ts): a Cloudflare token for the deploys,
-// and the repository's secrets, which .github/workflows/deploy.yml reads.
-//
-// An account may hold other deployments of coffre. A Worker or a Hyperdrive
-// config is this deployment's only when this directory says so, and setup
-// never touches another's: when one already has this deployment's names,
-// it asks for new ones.
 import {
   type Account,
   type Binding,
@@ -47,42 +26,26 @@ import { hiddenLine, type Keyboard, listed, type Output, paragraph, row, select,
 export type Component = 'app' | 'vault';
 const COMPONENTS = ['app', 'vault'] as const;
 
-/** How long a new deployment has to answer, its domain's certificate perhaps still on its way. */
 const ANSWER_WITHIN_MS = 90_000;
 
-/** An address such as secrets.example.com, from what was typed: no scheme, no path, lower case. */
 export function addressOf(answer: string): string {
   return answer.trim().replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').toLowerCase();
 }
 
-/** Why an address will not do: not a host name. Null when it will. */
 export function addressProblem(address: string): string | null {
   return /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address) ? null : 'an address such as secrets.example.com';
 }
 
-/** A Worker's workers.dev address: `<name>.<subdomain>.workers.dev`. */
 export const workersDev = (name: string, subdomain: string) => `${name}.${subdomain}.workers.dev`;
 
-/** The domain to add for an address: its last two labels, `example.com` for secrets.example.com, to change where that is not it. */
 export const domainOf = (address: string) => address.split('.').slice(-2).join('.');
 
-/**
- * Setup stopped for what only its user can do, such as setting a domain's
- * nameservers at its registrar: nothing failed, and a run after carries on.
- */
 export class Later extends Error {}
 
-/**
- * How the app Worker is reached: at a custom domain, under one of the
- * account's zones; as a custom hostname of one, for an address whose DNS is
- * elsewhere; or at its workers.dev address.
- */
 export type Serving = { kind: 'domain' } | ({ kind: 'saas' } & Served) | { kind: 'workers.dev' };
 
-/** What this directory's wrangler.jsonc records of the deployment it is: the Hyperdrive configs it binds, and a vault ID setup made. */
 export type Records = { hyperdrive: Record<Component, string | null>; vaultKeyId: string | null };
 
-/** A vault ID as setup makes them, which names one vault; not the template's `vault-1`, which any deployment may keep. */
 const MADE_VAULT_ID = /^vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}$/;
 
 export function recordsOf(workers: Record<Component, WorkerConfig>): Records {
@@ -93,7 +56,6 @@ export function recordsOf(workers: Record<Component, WorkerConfig>): Records {
   };
 }
 
-/** Whether a Worker that exists is this deployment's: it binds a Hyperdrive config this directory records, or, the vault, its vault ID. */
 export function isOurs(component: Component, bindings: readonly Binding[], records: Records): boolean {
   const config = records.hyperdrive[component];
   if (config !== null && bindings.some(({ type, id }) => type === 'hyperdrive' && id === config)) return true;
@@ -104,70 +66,46 @@ export function isOurs(component: Component, bindings: readonly Binding[], recor
   );
 }
 
-/** Whether a Hyperdrive config points at this run's database: the same host, the same database. */
 export function sameDatabase(origin: HyperdriveConfig['origin'], administrator: URL): boolean {
   return origin.host === administrator.hostname && origin.database === decodeURIComponent(administrator.pathname.slice(1));
 }
 
-/**
- * A Worker's Hyperdrive config: the one this directory records; else one
- * named after the Worker that points at this run's database, made by a
- * run that stopped before recording it. One under the name that points
- * elsewhere is another deployment's.
- */
 export function ourConfig(configs: readonly HyperdriveConfig[], name: string, recorded: string | null, administrator: URL): HyperdriveConfig | undefined {
   return configs.find(({ id }) => id === recorded) ?? configs.find((config) => config.name === name && sameDatabase(config.origin, administrator));
 }
 
-/**
- * A name for this deployment, from its address: `coffre-` and its first
- * label, `coffre-secrets` for secrets.example.com, the prefix not doubled:
- * `coffre-try` for coffre-try.example.com.
- */
 export function nameFrom(address: string): string {
   const label = address.split('.')[0]!.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   return (label === 'coffre' || label.startsWith('coffre-') ? label : `coffre-${label}`.replace(/-$/, '')).slice(0, 57).replace(/-+$/, '');
 }
 
-/** Why a deployment's name will not do as a Worker's, with `-vault` after it for the vault's. Null when it will. */
 export function nameProblem(name: string): string | null {
   return /^[a-z0-9]([a-z0-9-]{0,55}[a-z0-9])?$/.test(name) ? null : 'lower-case letters, digits and dashes, at most 57';
 }
 
-/** Why a list of Owners will not do. Null when it will. */
 export function adminsProblem(answer: string): string | null {
   const wrong = answer.split(',').map((email) => email.trim()).filter((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
   return wrong.length === 0 ? null : `not an email: ${wrong.map((email) => email || '(empty)').join(', ')}`;
 }
 
-/** The vault's var naming its Owners: an older name while a deployment's vault reads that one still, 0.5's `ROOT_ADMINS` among them. */
 type OwnersVar = 'OWNERS' | 'BOOTSTRAP_OWNERS' | 'ROOT_ADMINS';
 
 export function ownersVar(vars: Record<string, string | undefined>): OwnersVar {
   return (['OWNERS', 'BOOTSTRAP_OWNERS', 'ROOT_ADMINS'] as const).find((name) => vars[name] !== undefined) ?? 'OWNERS';
 }
 
-/**
- * The database, as setup read it: its administrator, whether it holds
- * data, and each runtime login, by what it logs in as, and whether it
- * exists.
- */
 export type Database = { administrator: URL; used: boolean; logins: Record<Component, { login: string; exists: boolean }> };
 
-/** What setup found on Cloudflare, before it changes anything. */
 type Found = {
   api: CloudflareApi;
   account: Account;
   zones: Zone[];
   configs: HyperdriveConfig[];
-  /** What under this deployment's names is another deployment's, in a few words each. */
   others: string[];
-  /** Each Worker's secrets, by name: none for a Worker not deployed yet. */
   secrets: Record<Component, Set<string>>;
   email: string | null;
 };
 
-/** What under these names, on the account, is another deployment's: its Workers, and its Hyperdrive configs. */
 async function othersUnder(
   api: CloudflareApi,
   account: string,
@@ -188,26 +126,15 @@ async function othersUnder(
   return others;
 }
 
-/** Whether a Hyperdrive config points at this run's database server: the same host, the same port. */
 function sameServer(origin: HyperdriveConfig['origin'], administrator: URL): boolean {
   return origin.host === administrator.hostname && (origin.port ?? 5432) === Number(administrator.port || 5432);
 }
 
-/**
- * Which logins get a new password: Hyperdrive must have it, and the
- * database keeps only its verifier. So each whose config is missing, or
- * logs in elsewhere, or both, when asked. Setup stops before a login that
- * exists gets one, when it is also the login of another deployment's
- * Hyperdrive config, on the same server: a login is the server's, not a
- * database's, and that deployment would be cut off. On PlanetScale, a
- * login names its branch, and never is.
- */
 function newPasswords(configs: readonly HyperdriveConfig[], workers: Record<Component, WorkerConfig>, database: Database, all: boolean): Record<Component, boolean> {
   const { administrator } = database;
   const ourOwn = (component: Component) => ourConfig(configs, workers[component].name, workers[component].hyperdrive, administrator);
   const ours = new Set(COMPONENTS.map(ourOwn));
   const resets = {} as Record<Component, boolean>;
-  // Both checked before either changes.
   for (const component of COMPONENTS) {
     const { login, exists } = database.logins[component];
     const origin = ourOwn(component)?.origin;
@@ -224,12 +151,6 @@ function newPasswords(configs: readonly HyperdriveConfig[], workers: Record<Comp
   return resets;
 }
 
-/**
- * Which Workers have no key, for which this run makes one: for a database
- * that holds no data yet. One that does has its keys already, and a new
- * one would leave what it holds unreadable: setup stops, before changing
- * anything.
- */
 function missingKeys(workers: Record<Component, WorkerConfig>, secrets: Record<Component, Set<string>>, used: boolean): Record<Component, boolean> {
   const missing = { app: !secrets.app.has('APP_KEY'), vault: !secrets.vault.has('VAULT_KEY') };
   for (const component of COMPONENTS) {
@@ -244,7 +165,6 @@ function missingKeys(workers: Record<Component, WorkerConfig>, secrets: Record<C
   return missing;
 }
 
-/** What setup does to this deployment's keys and logins, given the database as read; or the refusal, before any of it. */
 function checked(found: Found, workers: Record<Component, WorkerConfig>, database: Database, all: boolean): Checked {
   return { missing: missingKeys(workers, found.secrets, database.used), newPasswords: newPasswords(found.configs, workers, database, all) };
 }
@@ -257,29 +177,19 @@ export class Cloudflare {
   readonly #found: Found;
   readonly #administrator: URL;
   readonly #github: GitHub;
-  /** Each secret this run handles, to take out of any error shown. */
   readonly #secrets: string[];
   readonly workers: Record<Component, WorkerConfig>;
   readonly address: string;
-  /** The vault's var that names them, and its value: `OWNERS`, or `ROOT_ADMINS` in a deployment 0.5 or earlier wrote. */
   readonly owners: { name: OwnersVar; value: string };
   readonly serving: Serving;
-  /** The keys this run makes, for the Workers without theirs. */
   readonly keys: Keys | null;
   readonly #missing: Record<Component, boolean>;
-  /** Which logins this run gives a new password (`newPasswords`). */
   readonly newPasswords: Record<Component, boolean>;
-  /** Whether every login gets a new password: --reset-passwords. */
   readonly #resetPasswords: boolean;
-  /** The GitHub App's client secret, when this run has it to install. */
   #clientSecret: string | null = null;
-  /** The Cloudflare API token setup was given, for what wrangler's login was refused: its wranglers deploy under it. */
   readonly #token: string | null;
-  /** What this run changed in each wrangler.jsonc, in a few words each. */
   readonly #wrote: Record<Component, Set<string>> = { app: new Set(), vault: new Set() };
-  /** The deployment's GitHub repository, `owner/name`, from its remote: what deploys on every push. */
   readonly repository: string | null;
-  /** Whether the repository deploys on every push now; null until the deploy has asked. */
   pushes: boolean | null = null;
 
   private constructor(
@@ -314,13 +224,6 @@ export class Cloudflare {
     this.repository = remote === null ? null : repositoryOf(remote, this.#github);
   }
 
-  /**
-   * Sign in to Cloudflare, choose the account, read what is there, and ask
-   * what setup cannot know: coffre's address, its first Owner, and, when
-   * another deployment has its names, a name of its own. Every refusal
-   * comes before its first change, a domain added or a custom hostname
-   * made: a run refused leaves nothing behind.
-   */
   static async connect(
     dir: string,
     out: Output,
@@ -359,7 +262,6 @@ export class Cloudflare {
     }
 
     const { api, account } = found;
-    // A domain serves coffre once Cloudflare serves its DNS: one still waiting for its nameservers does not, yet.
     const active = found.zones.filter(({ status }) => status === undefined || status === 'active');
     const zones = active.map(({ name }) => name);
     const url = workers.app.vars.PUBLIC_URL;
@@ -381,7 +283,6 @@ export class Cloudflare {
       throw new Later(nameservers(out, under, 'is on Cloudflare, waiting for its nameservers'));
     }
     if (found.others.length > 0) {
-      // Another deployment's, under these names: setup leaves it be, and this one takes names of its own.
       const one = found.others.length === 1;
       out.write(`${s.dim(paragraph(out, `On this account, ${listed(found.others, 'and')} ${one ? 'is' : 'are'} another deployment's. Setup leaves ${one ? 'it as it is' : 'them as they are'}.`, 2))}\n`);
       const name = await textLine(keys, out, s, "This deployment's name", 'its Workers are <name> and <name>-vault', {
@@ -399,7 +300,6 @@ export class Cloudflare {
     for (const component of COMPONENTS) {
       found.secrets[component] = new Set((await found.api.secretNames(found.account.id, workers[component].name)) ?? []);
     }
-    // Its names settled, what this deployment has on Cloudflare is known: whatever refuses the run does so here, before anything changes.
     const settled = checked(found, workers, database, options.resetPasswords);
     let kind: Serving['kind'] = 'domain';
     if (address.endsWith('.workers.dev')) {
@@ -415,7 +315,6 @@ export class Cloudflare {
         kind = await noDomain(api, account, address, workers.app.name, ownSubdomain, out, keys, secrets);
       }
     }
-    // The workers.dev address names the app Worker: its name, once settled.
     if (kind === 'workers.dev') address = workersDev(workers.app.name, (await ownSubdomain())!);
     const name = ownersVar(workers.vault.vars);
     const admins = workers.vault.vars[name];
@@ -423,7 +322,6 @@ export class Cloudflare {
     const owners = (
       await textLine(keys, out, s, 'First Owner', 'their GitHub email, or several, comma-separated: each owns coffre', {
         initial: placeholder(admins) ? (found.email ?? '') : admins,
-        // Sign-in checks the GitHub account's emails: one that is not among them leaves nobody able to sign in as the Owner.
         note: `${prefilled ? "That's your Cloudflare email. " : ''}Each must be an email on the GitHub account its owner will sign in with, or nobody can take coffre over.`,
         check: adminsProblem,
       })
@@ -436,30 +334,17 @@ export class Cloudflare {
     return new Cloudflare(dir, wrangler, workers, found, administrator, { address, owners: { name, value: owners }, serving, token }, settled, options.resetPasswords, secrets);
   }
 
-  /**
-   * The same refusals again, right before the logins change, against the
-   * database as it is now: while setup asked its questions, it may have
-   * come to hold data, or another deployment may have made the logins.
-   * Cloudflare is as read, so a run they let through does as decided then.
-   */
   recheck(database: Database): void {
     checked(this.#found, this.workers, database, this.#resetPasswords);
   }
 
-  /** A Worker's Hyperdrive config, when there is one of this deployment's (`ourConfig`). */
   #config(component: Component): HyperdriveConfig | undefined {
     const worker = this.workers[component];
     return ourConfig(this.#found.configs, worker.name, worker.hyperdrive, this.#administrator);
   }
 
-  /** What each Cloudflare step does while it runs. */
   static readonly TITLES = ['Point Hyperdrive at the database', "Make coffre's GitHub App", 'Fill in app/ and vault/wrangler.jsonc'];
 
-  /**
-   * Make `changes`, each named in a few words, to a Worker's wrangler.jsonc,
-   * and with them, what this deployment is: its account, its names, and, the
-   * app, the vault it binds.
-   */
   #edit(component: Component, changes: (Change & { what: string })[]): void {
     const worker = this.workers[component];
     const all = [
@@ -473,19 +358,10 @@ export class Cloudflare {
     worker.accountId = this.#found.account.id;
   }
 
-  /**
-   * A Hyperdrive config for each login, made, given its new password, or
-   * kept; with caching off, always, and opening at most `limit` connections
-   * to the database, or fewer when someone set it lower. Setup listed the
-   * configs as it began: one deleted since is made again when its login has
-   * a new password, and stops the run when it does not, Hyperdrive needing
-   * a password setup can't read.
-   */
   async hyperdrive(logins: Record<Component, Login>, limit: number): Promise<{ text: string; details: string[]; low: { name: string; id: string; limit: number }[] }> {
     const { api, account } = this.#found;
     const width = Math.max(...COMPONENTS.map((component) => this.workers[component].name.length)) + 2;
     const details: string[] = [];
-    /** Each config's connection limit, as this run leaves it. */
     const limits = {} as Record<Component, number>;
     for (const component of COMPONENTS) {
       const { name } = this.workers[component];
@@ -494,7 +370,6 @@ export class Cloudflare {
       let what: string;
       if (login.url !== null) {
         const origin = originOf(login.url);
-        // A PUT replaces the whole config: the limit it has goes back in, lowered to `limit` when above it.
         const kept = cappedLimit(config?.origin_connection_limit, limit) ?? config?.origin_connection_limit ?? limit;
         if (config !== undefined && (await api.updateHyperdrive(account.id, config.id, name, origin, kept))) {
           what = `given ${login.login}'s new password`;
@@ -530,19 +405,12 @@ export class Cloudflare {
       this.#edit(component, [{ path: ['hyperdrive', 0, 'id'], value: config.id, what: 'Hyperdrive' }]);
       this.workers[component].hyperdrive = config.id;
     }
-    // A limit someone set lower is kept: each config's own, then. It may be theirs, for a database that serves more than
-    // coffre, or setup's own, made for a smaller one: the caller says how to raise it.
     const low = COMPONENTS.filter((component) => limits[component] < limit)
       .map((component) => ({ name: this.workers[component].name, id: this.workers[component].hyperdrive!, limit: limits[component] }));
     const each = limits.app === limits.vault ? `a connection limit of ${limits.app} each` : `connection limits of ${limits.app} and ${limits.vault}`;
     return { text: `Hyperdrive configs ${this.workers.app.name} and ${this.workers.vault.name}, caching off, ${each}`, details, low };
   }
 
-  /**
-   * The GitHub App people sign in with: kept when the app Worker has its
-   * secret; made, in the browser, when there is none yet. One made before
-   * whose secret never reached Cloudflare takes a new secret, from its page.
-   */
   async github(step: Step, say: { aside: (text: string) => void; link: Link }): Promise<Outcome> {
     const id = this.workers.app.vars.GITHUB_CLIENT_ID;
     const url = `https://${this.address}`;
@@ -574,17 +442,14 @@ export class Cloudflare {
     this.#secrets.push(app.clientSecret);
     this.#edit('app', [{ path: ['vars', 'GITHUB_CLIENT_ID'], value: app.clientId, what: "GitHub's client ID" }]);
     this.workers.app.vars.GITHUB_CLIENT_ID = app.clientId;
-    // Its logo is the one thing neither the manifest nor GitHub's API can set: uploaded on its page, by hand.
     say.link(`For its logo, upload ${logoPath(this.#dir)}, under Display information, at`, app.settings);
     return { text: `Made coffre's GitHub App, ${app.slug}`, details: app.url === '' ? [] : [app.url] };
   }
 
-  /** The rest of each wrangler.jsonc: the address and its route, the Owners, and the vault ID of a new vault key. */
   write(): Outcome {
     const url = `https://${this.address}`;
     const app = this.workers.app;
     const serving = this.serving;
-    // A custom hostname is served by a route on the zone it goes through, the zone named by its id: the address is under none of the account's.
     const [route, what] =
       serving.kind === 'saas'
         ? [{ pattern: `${this.address}/*`, zone_id: serving.zone.id }, `its route through ${serving.zone.name}`]
@@ -612,13 +477,6 @@ export class Cloudflare {
       : { text: `Filled in ${files}`, details: changed.map((component) => `${component.padEnd(7)}${listed([...this.#wrote[component]], 'and')}`) };
   }
 
-  /**
-   * The keys to save, before they go to Cloudflare: only the ones this run
-   * made. A set half installed, or a vault ID setup wrote for a key the
-   * vault never got, says an earlier run showed keys that never reached
-   * Cloudflare: these replace them. And the backup login's URL, when this
-   * run set its password, which no Worker gets.
-   */
   screen(backup: { values: Value[]; guide: GuideBlock } | null): Screen {
     const sections = backup === null ? [] : [{ title: 'Backup', values: backup.values }];
     const guide = backup === null ? [] : [backup.guide];
@@ -653,11 +511,6 @@ export class Cloudflare {
     };
   }
 
-  /**
-   * Deploy the vault, then the app, which binds to it, each with the secrets
-   * it lacks; have the repository deploy on every push, when there is one;
-   * then wait for coffre to answer.
-   */
   async deploy(out: Output, describe: (error: unknown) => string, keys: Keyboard, options: { rotateDeployToken: boolean }): Promise<string> {
     const url = `https://${this.address}`;
     const serving = this.serving;
@@ -679,7 +532,6 @@ export class Cloudflare {
         return `Deployed the vault, ${this.workers.vault.name}${this.#missing.vault ? ', with its key' : ''}`;
       });
       await steps.run(1, async (step) => {
-        // The app as Vite builds it, which wrangler then uploads as it is.
         step.note('Build the app, with Vite');
         await buildApp(this.#dir);
         step.note('Deploy the app');
@@ -741,13 +593,11 @@ export class Cloudflare {
   }
 }
 
-/** The records to add where an address's DNS is, under what they are for, to copy as they are. */
 function records(out: Output, address: string, lines: string[]): string {
   const s = style(out);
   return [`  ${s.bold(`Add these records where ${address}'s DNS is:`)}`, ...lines.map((line) => `    ${line}`)].join('\n');
 }
 
-/** A domain waiting for its nameservers: which to set, at its registrar, and what then. */
 function nameservers(out: Output, zone: Zone, state: string): string {
   const s = style(out);
   return [
@@ -760,12 +610,6 @@ function nameservers(out: Output, zone: Zone, state: string): string {
   ].join('\n');
 }
 
-/**
- * No domain on the account to serve an address through: the two ways on,
- * neither taken unless chosen. Add the address's domain to Cloudflare,
- * which then serves its DNS, setup stopping until its nameservers move; or
- * use the app Worker's workers.dev address for now.
- */
 async function noDomain(
   api: CloudflareApi,
   account: Account,
@@ -801,7 +645,6 @@ async function noDomain(
     return 'workers.dev';
   }
   const chosen = addressOf(await textLine(keys, out, s, 'The domain to add', 'the one you registered', { initial: domain, check: (answer) => addressProblem(addressOf(answer)) }));
-  // Refused, as wrangler's login is: a token that may, asked for, and the domain added under it.
   let zone: Zone | null = null;
   let refused = false;
   while (zone === null) {
@@ -824,12 +667,6 @@ async function noDomain(
   throw new Later(nameservers(out, zone, 'is on this Cloudflare account now'));
 }
 
-/**
- * Serve an address whose DNS is elsewhere through one of the account's
- * domains, and show the records to add there. Refused, as wrangler's login
- * may be, it asks for a token that may, and goes on under it: so does
- * every wrangler it runs after.
- */
 async function serveElsewhere(
   found: Found,
   zones: readonly Zone[],
@@ -844,7 +681,6 @@ async function serveElsewhere(
   let token: string | null = null;
   try {
     await steps.run(0, async (step) => {
-      // Chosen once: a run of the rest under a token asks no second time.
       let zone: Zone | undefined;
       for (;;) {
         try {
@@ -869,7 +705,6 @@ async function serveElsewhere(
         );
       }
     });
-    // Once Cloudflare has seen them, a run after has none to show.
     if (!standing(served.hostname).done) {
       steps.print(records(out, address, recordLines(recordsToAdd(served.hostname, served.target))));
       steps.aside('Setup carries on meanwhile, and waits for Cloudflare to see them once coffre is deployed.');
@@ -881,7 +716,6 @@ async function serveElsewhere(
   return { serving: { kind: 'saas', ...served }, token };
 }
 
-/** Whether `url` answers 200 within ANSWER_WITHIN_MS, asking every few seconds. */
 async function answers(url: string, waiting: (seconds: number) => void): Promise<boolean> {
   const start = Date.now();
   for (;;) {
@@ -889,7 +723,6 @@ async function answers(url: string, waiting: (seconds: number) => void): Promise
       const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
       if (response.status === 200) return true;
     } catch {
-      // Not yet: no address, no certificate, or no Worker behind it.
     }
     const elapsed = Date.now() - start;
     if (elapsed >= ANSWER_WITHIN_MS) return false;
@@ -898,7 +731,6 @@ async function answers(url: string, waiting: (seconds: number) => void): Promise
   }
 }
 
-/** How the deployment deploys from now on: on every push, or what to do for it. */
 function deploys(cloudflare: Cloudflare): string {
   const secrets = `its Actions secrets ${listed([...SECRETS], 'and')}`;
   if (cloudflare.pushes === true) return `Every push to main migrates the database, then deploys both Workers, with ${WORKFLOW}.`;
@@ -911,7 +743,6 @@ function deploys(cloudflare: Cloudflare): string {
   );
 }
 
-/** After the deploy: where coffre is, and what is left, with no secret in it. */
 export function deployedSummary(cloudflare: Cloudflare, out: Output, backup: boolean): string {
   const s = style(out);
   const url = `https://${cloudflare.address}`;

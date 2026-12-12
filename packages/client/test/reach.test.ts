@@ -5,10 +5,8 @@ import { createClient, Unreachable, unreachable } from '../src/index.ts';
 
 const ORIGIN = 'https://secrets.acme.example';
 
-/** What Node's `fetch` throws: `fetch failed`, and Node's own error as its cause. */
 const failed = (message: string, fields: Record<string, unknown> = {}) => new TypeError('fetch failed', { cause: Object.assign(new Error(message), fields) });
 
-/** Each way a request can fail to reach the instance, as Node 24 says it, and what the client says of it. */
 const CASES: [what: string, thrown: unknown, said: string][] = [
   [
     'a name that does not resolve',

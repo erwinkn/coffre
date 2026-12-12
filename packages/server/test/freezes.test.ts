@@ -1,8 +1,3 @@
-// Freezes over HTTP on the 0.16 contract: a workload's use frozen
-// and the freeze lifted, each one change of the vault's, the target in any
-// spelling `freezeTarget` takes and answered in its one; and the freezes
-// standing, each listed to whoever may know of it. What each costs,
-// request-cost.test.ts holds.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -21,7 +16,6 @@ const ci = 'token:ci';
 let bound: ReturnType<typeof binding>;
 let pod: ReturnType<typeof session>;
 
-/** Cy owns the instance; Bo manages market, which ci, a service account, maintains through a binding and a workload's session; Eve views market. */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -39,7 +33,6 @@ beforeEach(async () => {
     ...rows('grants', grant(bo, 'manager', { project: market }), grant(eve, 'viewer', { project: market }), grant(ci, 'maintainer', { project: market })),
     ...rows('bindings', bound),
     ...rows('credentials', ...[cy, bo, eve].map((who) => credential(`${who.slice(5, who.indexOf('@'))}-cli`, who)), pod,
-      // Bo's personal token, scoped to market: a scoped credential manages no service account.
       credential('bo-market', bo, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'manager' }]) })),
   );
   await app.request('/livez');
@@ -69,13 +62,11 @@ test("a service account's manager freezes it, and lifts the freeze, the target i
   assert.deepEqual([status, body.target], [200, ci]);
   assert.equal(typeof body.frozenAt, 'string');
   assert.ok((await frozenAt('principals', ci)) !== null);
-  // Frozen again, it keeps its time.
   assert.deepEqual((await freeze('bo-cli', ci, 'again'))[0], [200, body]);
   assert.deepEqual(await lift('bo-cli', 'token:ci'), [[200, { target: ci, frozenAt: null }], ['change'], 0]);
   assert.equal(await frozenAt('principals', ci), null);
   assert.deepEqual((await lift('bo-cli', 'token:ci'))[0], [200, { target: ci, frozenAt: null }]);
 
-  // One of its bindings, named in capitals, and one of its workloads' sessions.
   const [[, onBinding]] = await freeze('bo-cli', `binding:${bound.id.toUpperCase()}`);
   assert.equal(onBinding.target, `binding:${bound.id}`);
   assert.ok((await frozenAt('bindings', bound.id)) !== null);
@@ -90,7 +81,6 @@ test('every workload frozen by an Owner of the whole instance alone; anyone else
   assert.deepEqual([status, body.target, typeof body.frozenAt], [200, 'instance', 'string']);
   assert.deepEqual((await lift('cy-cli', 'instance'))[0], [200, { target: 'instance', frozenAt: null }]);
 
-  // Eve views market: she manages no service. A service account, binding or session not there is the same answer.
   for (const target of [ci, `binding:${bound.id}`, `session:${pod.id}`]) assert.deepEqual(refused((await freeze('eve-cli', target))[0]), NO_ACCESS, target);
   for (const target of ['token:gone', 'binding:00000000-0000-4000-8000-000000000000', 'session:00000000-0000-4000-8000-000000000000']) {
     assert.deepEqual(refused((await freeze('cy-cli', target))[0]), NO_ACCESS, target);
@@ -105,7 +95,6 @@ test('what the vault would take as a fault is told before any call; an upstream 
   for (const bad of [
     { target: 'Token:ci', reason: 'x' }, { target: 'binding:not-a-uuid', reason: 'x' }, { target: 'everything', reason: 'x' }, { target: ci, reason: '  ' }, { target: ci },
     { target: ci, reason: 'x'.repeat(401) }, { target: ci, reason: 'x', extra: 1 },
-    // What Postgres keeps no part of: a NUL, half of a surrogate pair.
     { target: ci, reason: 'leaked\u0000' }, { target: ci, reason: 'leaked \ud800' }, { target: 'instance', reason: '\udc00' },
   ]) assert.deepEqual(refused(await call('cy-cli', 'POST', '/freezes', bad)), [400, 'bad_request', undefined], JSON.stringify(bad));
   assert.deepEqual(refused(await call('cy-cli', 'DELETE', '/freezes/nothing')), [400, 'bad_request', undefined]);
@@ -124,23 +113,18 @@ test("the freezes standing: every workload's for anyone, a service account's for
   await freeze('cy-cli', 'instance');
   for (const target of [ci, `binding:${bound.id}`, `session:${pod.id}`]) assert.equal((await freeze('bo-cli', target))[0][0], 200, target);
   const all = [['instance', null, 'string'], [`binding:${bound.id}`, ci, 'string'], [`session:${pod.id}`, ci, 'string'], [ci, ci, 'string']];
-  // Cy runs the instance, Bo manages ci; Eve, who views market, manages no service: she sees the instance's alone.
   assert.deepEqual(await listed('cy-cli'), all);
   assert.deepEqual(await listed('bo-cli'), all);
   assert.deepEqual(await listed('eve-cli'), [all[0]]);
   assert.deepEqual(await listed('bo-market'), [all[0]]);
-  // Each as its row keeps the time it was frozen at.
   const [, body] = await call('bo-cli', 'GET', '/freezes');
   assert.deepEqual((body.freezes as { frozenAt: string }[])[3]!.frozenAt, new Date((await frozenAt('principals', ci))!).toISOString());
 
-  // A frozen credential that is no workload's session, which the vault never freezes, is no freeze standing.
   await write(world, ...rows('credentials', credential('ci-token', ci, { kind: 'service', frozenAt: new Date(), notAfter: new Date(Date.UTC(2027, 0, 1)) })));
   assert.deepEqual(await listed('cy-cli'), all);
-  // Of ci's generation before it was let back in: none of its bindings or sessions stands.
   await world.owner.execute(sql`UPDATE principals SET generation = 1 WHERE id = ${ci}`);
   assert.deepEqual(await listed('cy-cli'), [all[0], all[3]]);
   await world.owner.execute(sql`UPDATE principals SET generation = 0 WHERE id = ${ci}`);
-  // A revoked binding, an ended session: no longer there to stop, no longer listed. Then ci removed: none of its.
   await world.owner.execute(sql`UPDATE bindings SET revoked_at = now() WHERE id = ${bound.id}`);
   await world.owner.execute(sql`UPDATE credentials SET not_after = now() - interval '1 second' WHERE id = ${pod.id}`);
   assert.deepEqual(await listed('cy-cli'), [all[0], all[3]]);
@@ -162,10 +146,8 @@ test("past 1,000 grants of the service accounts frozen to weigh, a manager's lis
   const places = Array.from({ length: 1000 }, (_, i) => environment(market, `e${i}`));
   await write(world, ...rows('environments', ...places), ...rows('grants', ...places.map((place) => grant(ci, 'viewer', { environment: place }))));
   await freeze('bo-cli', ci);
-  // ci holds its project's grant and 1,000 more: 1,001 to weigh.
   assert.deepEqual(refused(await call('bo-cli', 'GET', '/freezes')), [409, 'conflict', 'too_many_to_list']);
   assert.deepEqual(await listed('cy-cli'), [[ci, ci, 'string']]);
-  // Eve may manage some service account, and is weighed as Bo is; on a scoped token Bo may manage none, and reads no grant.
   assert.deepEqual(refused(await call('eve-cli', 'GET', '/freezes')), [409, 'conflict', 'too_many_to_list']);
   assert.deepEqual(await listed('bo-market'), []);
 });

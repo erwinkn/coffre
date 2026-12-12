@@ -39,12 +39,6 @@ import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
 import { ConfirmButton, EmptyState, ErrorLine, Modal, Notice, Spinner, Timestamp } from './ui';
 import { CheckCircle, GitHub, Key, Link, Plus, X } from './icons';
 
-/**
- * The CI runs that may sign in as a service, by the ID token their platform
- * signs for each run. A run is trusted only when
- * every claim of a binding matches, so the claims are what the page shows,
- * in full, before anything is saved.
- */
 export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: string; bindings: BindingView[]; grants: HeldGrant[] }) {
   const change = removeBinding(useCoffre(), serviceId);
   const remove = useChange(change);
@@ -156,7 +150,6 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
   );
 }
 
-/** A claim's row by name, for a screen reader: `sub`, the name typed, or its place until it has one. */
 function claimLabel(claim: ClaimField, index: number): string {
   return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
 }
@@ -169,7 +162,6 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
           <tr key={row.key}>
             <th className={row.match === undefined ? undefined : 'mono'}>{row.name}</th>
             <td className={row.words ? undefined : 'mono'}>
-              {/* How a claim matches, apart from its value: the exact value `starts with team/` is no prefix. */}
               {row.match !== undefined && <span className="claim-match">{row.match} </span>}
               {row.value}
             </td>
@@ -180,15 +172,9 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
   );
 }
 
-/**
- * New keys, pasted, for the service's bindings on an issuer whose keys they
- * carry: when the issuer rotates its keys. Each binding is replaced by one
- * the same but for them, as the review says before anything is saved.
- */
 function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issuer: string; bindings: BindingView[] }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
-  // The plan, with the keys it was made for: Save sends those, whatever the field says by then.
   const [preview, setPreview] = useState<{ plan: KeysPlan; jwks: KeySet } | null>(null);
   const plan = preview?.plan ?? null;
   const unread = withheldInWords(plan?.withheld, 'binding');
@@ -305,15 +291,10 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
   );
 }
 
-/** Beside `pull_request` and `workflow_run` in the events' list: they run code nobody reviewed, said in full once chosen. */
 function exposureNote(event: string) {
   return EVENT_EXPOSURE[event] === undefined ? null : <span className="tag tag-amber">unreviewed code</span>;
 }
 
-/**
- * What GitHub said of the repository or owner the form names: who it is,
- * as confirmation, or why it could not say, with the way to type its IDs.
- */
 function GitHubFound({ lookup, kind }: { lookup: GitHubLookup | null; kind: 'repository' | 'owner' }) {
   if (lookup === null) return null;
   if (lookup.state === 'looking') {
@@ -343,14 +324,8 @@ function GitHubFound({ lookup, kind }: { lookup: GitHubLookup | null; kind: 'rep
   );
 }
 
-/**
- * What the deployment's GitHub App could not list, said under the field (`listingGap`): it
- * is installed nowhere yet, or reaches no repository, with where to change
- * that, or GitHub did not answer. Nothing without an app, or while it lists.
- */
 function Listing({ listing, owner }: { listing: { data?: Awaited<ReturnType<CoffreClient['bindings']['repositories']>>; error: unknown }; owner: boolean }) {
   if (listing.error !== null && listing.error !== undefined) {
-    // A 503 says what GitHub answered, for the person; anything else is no more use to them than that it failed.
     const why = statusOf(listing.error) === 503 ? `: ${(listing.error as Error).message}` : '. Type the name: it is still looked up.';
     return <p className="hint">The GitHub App's repositories could not be listed{why}</p>;
   }
@@ -373,7 +348,6 @@ function Listing({ listing, owner }: { listing: { data?: Awaited<ReturnType<Coff
   }
 }
 
-/** What trusting `pull_request` or `workflow_run` exposes, said where the owner chooses it and again before saving. */
 function Exposure({ events }: { events: string[] }) {
   const exposed = events.filter((event) => EVENT_EXPOSURE[event] !== undefined);
   if (exposed.length === 0) return null;
@@ -389,7 +363,6 @@ function Exposure({ events }: { events: string[] }) {
   );
 }
 
-/** What the bindings a plan replaces reached, beside what the new one reaches: the same, unless the person chose again. */
 function Reached({ plan, bindings }: { plan: BindingPlan; bindings: BindingView[] }) {
   const before = [...new Set(plan.replaces.flatMap((replaced) => {
     const scope = bindings.find((binding) => binding.id === replaced.id)?.scope;
@@ -405,24 +378,19 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   const whole = (): ScopeChoice => ({ scope: wholeScope(grants), chosen: false });
   const [choice, setChoice] = useState(whole);
   const [plan, setPlan] = useState<BindingPlan | null>(null);
-  // The sensitive values its credentials would not read, as the server planned it (R32).
   const unread = withheldInWords(plan?.withheld, 'binding');
-  // What the plan was made from: Save sends it, whatever the form says by then.
   const [reviewed, setReviewed] = useState<ReturnType<typeof input> | null>(null);
   const coffre = useCoffre();
   const member = memberRef('service', serviceId);
   const { pending, error, setError, run } = useAction();
   const lookup = useAction();
   const target = githubTarget(form);
-  // Not asked while IDs are typed in: the name is then a private repository's, which GitHub would not show.
   const github = useGitHubLookup(form.typedIds ? { ...target, name: '' } : target);
   const found = github.lookup?.state === 'found' ? github.lookup.ids : null;
-  // What the deployment's GitHub App is installed on, asked once the dialog shows a GitHub binding: names the field offers, their IDs known.
   const listing = useQuery({ ...queries.githubRepositories(coffre), enabled: open && form.platform === 'github' });
   const listed = listing.data !== undefined && 'repositories' in listing.data ? listing.data : null;
   useEffect(() => {
     if (listed !== null) github.remember(...listedIds(listed.repositories));
-    // Once per listing: `remember` is new each render.
   }, [listed]);
   const set = (changes: Partial<Form>) => {
     setForm((current) => ({ ...current, ...changes }));
@@ -449,7 +417,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     }
     void run(() => coffre.bindings.preview(member, request), {
       affects: [],
-      // One that replaces bindings reaches what they did unless told: the picker says so, should the person go back.
       onSuccess: (next) => {
         setPlan(next);
         setReviewed(request);
@@ -463,7 +430,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   const repeatsHint = useId();
   const setClaim = (index: number, changes: Partial<ClaimField>) =>
     set({ claims: form.claims.map((claim, at) => (at === index ? { ...claim, ...changes } : claim)) });
-  // A claim's name and value are printable ASCII on one line: a paste or a drop of anything else is refused, never silently changed.
   const asciiOnly = (event: { preventDefault: () => void }, text: string) => {
     const refused = notAscii(text);
     if (refused === null) return;
@@ -486,7 +452,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     </label>
   );
 
-  // The repository, or the organization, its IDs looked up as it settles; typed in only where GitHub shows nothing.
   const owner = target.kind === 'owner';
   const lookedUp = github.lookup;
   const named = owner
@@ -498,7 +463,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
         label={named.label}
         value={form[named.key]}
         onChange={(name) => set({ [named.key]: name })}
-        // Its IDs are the list's, never IDs typed for another name.
         onPick={(name) => set({ [named.key]: name, typedIds: false, repositoryId: '', ownerId: '' })}
         onBlur={github.settle}
         options={
@@ -542,7 +506,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
           value={form.refKind}
           onChange={(event) => {
             const refKind = event.target.value as RefKind;
-            // A release runs at a tag; a schedule, a pull request or a workflow_run on a branch.
             set({ refKind, events: form.events.filter((each) => githubEventsAt(refKind).includes(each)) });
           }}
         >
@@ -674,7 +637,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                 <fieldset className="field claim-fields">
                   <legend className="label">Claims its tokens carry</legend>
                   {form.claims.map((claim, index) => (
-                    // Rows only grow at the end or lose one: their index keys them, and their fields hold what the form does.
                     <div className="claim-field" key={index}>
                       {index === 0 ? (
                         <span className="claim-field-name mono">sub</span>
@@ -812,7 +774,6 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
                 className="btn btn-primary"
                 type="button"
                 disabled={pending}
-                // What the review said it reaches, whatever the account holds by now.
                 onClick={() => void run(() => coffre.bindings.create(member, { ...reviewed!, scope: plan.scope }), { affects: affects.bindings(member), onSuccess: close })}
               >
                 {pending && <Spinner />}

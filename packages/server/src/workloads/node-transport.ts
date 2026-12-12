@@ -6,15 +6,6 @@ import type { LookupFunction } from 'node:net';
 import { isPublicAddress } from '@coffre/core/workloads';
 import { claimsJSON, FETCH_DEADLINE_MS, FetchRefused, MAX_BODY_BYTES, parsed, USER_AGENT, type WorkloadTransport } from './transport.ts';
 
-/**
- * The transport on Node, where a fetch could reach the server's own network.
- * Its resolver admits only public addresses (`isPublicAddress`), and refuses a
- * name with any other among its answers. It runs when connecting, for every
- * address the connection may use, so a name that resolves elsewhere a
- * moment later gains nothing; TLS still checks the certificate against the
- * name. Plain HTTP reaches only loopback, which the binding's own check
- * allows only for a deployment that says so (`checkFetchUrl` in core).
- */
 export function nodeTransport(): WorkloadTransport {
   return {
     json: (url, cacheControl) =>
@@ -44,7 +35,6 @@ export function nodeTransport(): WorkloadTransport {
   };
 }
 
-/** `dns.lookup`, refusing a name with any answer that is not public. */
 export const publicLookup: LookupFunction = (hostname, options, callback) => {
   dnsLookup(hostname, { ...options, all: true }, (error, addresses: LookupAddress[]) => {
     if (error) {
@@ -61,7 +51,6 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-/** A header as one string, or null. Node joins a repeated `cache-control` itself; the list is the type's. */
 function headerValue(value: string | string[] | undefined): string | null {
   return value === undefined ? null : Array.isArray(value) ? value.join(', ') : value;
 }
@@ -69,7 +58,6 @@ function headerValue(value: string | string[] | undefined): string | null {
 function read(url: URL, response: IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     if (response.statusCode !== 200) {
-      // Closed, not drained: its body would be read past every bound.
       response.destroy();
       reject(FetchRefused.answered(url, response.statusCode ?? 0));
       return;
@@ -81,7 +69,6 @@ function read(url: URL, response: IncomingMessage): Promise<unknown> {
       return;
     }
     try {
-      // Before the body: a 200 that is not JSON is a definite answer, whatever its body does next.
       claimsJSON(url, response.headers['content-type'] ?? null);
     } catch (error) {
       response.destroy();

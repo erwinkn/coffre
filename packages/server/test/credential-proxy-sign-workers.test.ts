@@ -1,6 +1,3 @@
-// A raw sign in workerd, as on Cloudflare: a 12 MiB message, the ceiling (SumSub's document upload is 10.1 MiB at most), signs as Node's createHmac signs it, and the
-// isolate holds none of it. `workers/sign-worker.ts` mounts the credential proxy's own route, under wrangler's local
-// workerd, with a stand-in for coffre's side.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
@@ -20,7 +17,6 @@ const AES_ROOT_KEY_V2 = Buffer.alloc(32, 0x84).toString('hex');
 const ED_PRIVATE_KEY = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
 const P256_PRIVATE_KEY = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const HANDLE = `coffre_use_${'h'.repeat(43)}`;
-/** ts + method + path, then the file: the message SumSub's document upload signs, 12 MiB in all, the ceiling. */
 const MESSAGE = (() => {
   const head = Buffer.from('1761480000POST/resources/applicants/abc/info/idDoc');
   const file = Buffer.alloc(12 * 1024 * 1024 - head.length);
@@ -31,7 +27,6 @@ const MESSAGE = (() => {
 let dir: string;
 let worker: Unstable_DevWorker;
 let at: string;
-/** workerd's inspector, for the heap its isolate holds. */
 let inspector: number;
 
 before(async () => {
@@ -42,7 +37,6 @@ before(async () => {
     compatibility_flags: ['nodejs_compat'],
     vars: { SUMSUB_SECRET_KEY: SECRET, ED_PRIVATE_KEY, P256_PRIVATE_KEY, AES_ROOT_KEY, AES_ROOT_KEY_V2 },
   }));
-  // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   const free = createServer().listen(0, '127.0.0.1');
   await once(free, 'listening');
@@ -61,7 +55,6 @@ after(async () => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 });
 
-/** `bytes` in parts of 64 KiB, as an app's upload sends them; past `pause.at` bytes, nothing more until `pause.until` resolves. */
 function parts(bytes: Uint8Array, pause?: { at: number; until: Promise<unknown>; reached: () => void }): ReadableStream<Uint8Array> {
   let sent = 0;
   return new ReadableStream<Uint8Array>({
@@ -78,7 +71,6 @@ function parts(bytes: Uint8Array, pause?: { at: number; until: Promise<unknown>;
   });
 }
 
-/** A raw sign of `message` (`MESSAGE`) by sumsub-key, its digest declared, as `@coffre/client` sends it. */
 function sign(body: ReadableStream<Uint8Array>, message: Uint8Array = MESSAGE): Promise<Response> {
   return fetch(`${at}/use/market/dev?sign=sumsub-key`, {
     method: 'POST',
@@ -106,7 +98,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
       body: JSON.stringify(body),
     });
 
-  // privateKey sign + jwks in workerd (Ed25519 + P-256 live versions, zero private JWK fields).
   const msg = new TextEncoder().encode('workerd-jwt-payload');
   const signedResp = await post({ sign: { credential: 'auth-key', message: Buffer.from(msg).toString('base64url') } });
   assert.equal(signedResp.status, 200, await signedResp.clone().text());
@@ -126,7 +117,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   const pub = await crypto.subtle.importKey('jwk', jwks.keys[0]!, { name: 'Ed25519' }, false, ['verify']);
   assert.equal(await crypto.subtle.verify({ name: 'Ed25519' }, pub, Buffer.from(signed.signature, 'base64url'), msg), true);
 
-  // HKDF-SHA256 hmac & aesGcm in workerd match Node's hkdfSync.
   const macResp = await post({ sign: { credential: 'hkdf-mac', message: Buffer.from('hello').toString('base64url'), purpose: 'cookie' } });
   assert.equal(macResp.status, 200);
   const mac = (await macResp.json()) as { signature: string; version: number; alg: string };
@@ -142,7 +132,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   const decResp = await post({ decrypt: { credential: 'hkdf-cipher', iv: enc.iv, ciphertext: enc.ciphertext, tag: enc.tag, purpose: 'vault-token', version: 2 } });
   assert.deepEqual(await decResp.json(), { plaintext: Buffer.from('secret').toString('base64url'), version: 2, stale: false });
 
-  // HMAC SHA-512 in workerd matches Node's createHmac('sha512').
   const mac512Resp = await post({ sign: { credential: 'sha512-mac', message: Buffer.from('hello').toString('base64url') } });
   assert.equal(mac512Resp.status, 200);
   const expected512 = `sha512=${createHmac('sha512', SECRET).update('hello').digest('hex')}`;
@@ -150,7 +139,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   const verify512Resp = await post({ verify: { credential: 'sha512-mac', message: Buffer.from('hello').toString('base64url'), signature: expected512 } });
   assert.deepEqual(await verify512Resp.json(), { valid: true, version: 1, stale: false });
 
-  // ES256 format: 'p1363' in workerd produces 64-byte IEEE P1363 r||s directly verifiable by WebCrypto.
   const p256JwksResp = await post({ jwks: { credential: 'p256-key' } });
   const p256Jwks = (await p256JwksResp.json()) as { keys: Record<string, unknown>[] };
   const p1363Resp = await post({ sign: { credential: 'p256-key', message: Buffer.from(msg).toString('base64url'), format: 'p1363' } });
@@ -162,7 +150,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   const p256Pub = await crypto.subtle.importKey('jwk', p256Jwks.keys[0]!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
   assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, p256Pub, p1363Bytes, msg), true);
 
-  // Batch encrypt, rewrap, and batch decrypt in workerd.
   const batchEncResp = await post({
     encrypt: {
       credential: 'hkdf-cipher',
@@ -197,11 +184,6 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   assert.deepEqual(await batchDecResp.json(), { items: [{ plaintext: Buffer.from('alpha').toString('base64url'), version: 2, stale: false }] });
 });
 
-/**
- * What workerd's isolate holds, in bytes, through its inspector: its objects and the buffers behind them, outside its
- * heap, which would hold a body's bytes. Garbage not collected (`HeapProfiler.collectGarbage` gets no answer here, from a
- * Worker's isolate): a raw sign reads into one buffer, so it makes little, and a body held would only add to it.
- */
 async function heapHeld(): Promise<number> {
   const [target] = (await (await fetch(`http://127.0.0.1:${inspector}/json`)).json()) as { webSocketDebuggerUrl: string }[];
   const cdp = new WebSocket(target!.webSocketDebuggerUrl);
@@ -218,7 +200,6 @@ async function heapHeld(): Promise<number> {
       cdp.send(JSON.stringify({ id: mine, method, params: {} }));
     });
   try {
-
     const { usedSize, backingStorageSize } = (await call('Runtime.getHeapUsage')).result!;
     assert.equal(typeof backingStorageSize, 'number', "the inspector says what the isolate's buffers hold");
     return usedSize + backingStorageSize;
@@ -228,8 +209,6 @@ async function heapHeld(): Promise<number> {
 }
 
 test('the isolate holds none of a raw message as it signs it: 9 MiB in, its heap is as it was', { timeout: 60_000 }, async () => {
-  // A sign first: the isolate, and its inspector's target, start with its first request. A short one, so that `before`
-  // holds no body-sized garbage a collection during the next sign could hide a held body behind.
   const warm = Buffer.from('warm');
   assert.equal((await sign(parts(warm), warm)).status, 200);
   const before = await heapHeld();
@@ -238,8 +217,6 @@ test('the isolate holds none of a raw message as it signs it: 9 MiB in, its heap
   const paused = new Promise<void>((resolve) => (reached = resolve));
   const answer = sign(parts(MESSAGE, { at: 9 * 1024 * 1024, until: new Promise<void>((resolve) => (resume = resolve)), reached: () => reached() }));
   await paused;
-  // What was sent has reached the isolate, and been signed and let go: a body held would show 9 MiB here (it does, with
-  // each part kept).
   await new Promise((resolve) => setTimeout(resolve, 500));
   const during = await heapHeld();
   resume();

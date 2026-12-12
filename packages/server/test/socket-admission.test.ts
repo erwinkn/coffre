@@ -1,6 +1,3 @@
-// A WebSocket's admission when the database cannot take the question: the
-// door's (`schemaReady`) or the plugin's own. No database here: the runtime's
-// is one that fails every query as told.
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -9,10 +6,8 @@ import { admitSocket } from '../src/socket-admission.ts';
 
 const ORIGIN = 'https://coffre.test';
 
-/** Hyperdrive's answer with every connection of its pool busy, as a query sees it. */
 const poolFull = () => new Error('Failed query: select 1', { cause: Object.assign(new Error('Timed out while waiting for an open slot in the pool.'), { code: '58000', severity: 'FATAL' }) });
 
-/** A runtime whose every query throws `failure`, with one plugin that takes WebSockets under /sockets. */
 function runtimeOf(failure: () => Error, socket: () => Promise<Response>, migrated = false): CoffreRuntime {
   const fails = () => {
     throw failure();

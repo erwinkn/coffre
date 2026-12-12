@@ -4,29 +4,10 @@ import { announce } from './announce.ts';
 import { failureMessage } from './coffre.ts';
 import { refresh } from './queries.ts';
 
-/**
- * Changes that show before the server answers.
- *
- * An add or an edit shows at once, as it will be, marked as saving; a removal
- * keeps its row, struck through, until the server confirms it, since access
- * must never look gone while it still holds. Either way, if the server
- * refuses, the list goes back to what it was and the row says why
- * (`failureMessage`: the API's own sentence where it gives one), until
- * dismissed or retried.
- *
- * Several changes can be in flight at once, so a failure undoes its own
- * items only, not the whole list as it was when it started; and the list is
- * read back from the server once the last change to it has landed, so one
- * landing does not erase another still on its way.
- */
-
-/** What a row is waiting for. */
 export type Pending = 'saving' | 'removing';
 
-/** One item a change touches, and how. */
 export type Target = { id: string; kind: Pending };
 
-/** How a change is worded on its row: "Archiving…", "Not archived." */
 export type Words = { pending: string; done: string; failed: string };
 
 const WORDS: Record<Pending, Words> = {
@@ -34,7 +15,6 @@ const WORDS: Record<Pending, Words> = {
   removing: { pending: 'Removing…', done: 'removed', failed: 'Not removed.' },
 };
 
-/** How one cached query holds a list of items, each with an identity. */
 export type ListShape<TData, TItem> = {
   queryKey: QueryKey;
   items: (data: TData) => TItem[];
@@ -44,30 +24,18 @@ export type ListShape<TData, TItem> = {
 
 export type Change<TData, TItem, TVars, TResult> = {
   list: ListShape<TData, TItem>;
-  /** What the change is called, for the screen reader: "access for dev@acme.example". */
   label: (vars: TVars) => string;
-  /**
-   * The items it touches, whose rows show it: saved ones as they will be,
-   * removed ones as they are until confirmed. A rename touches both names.
-   */
   targets: (vars: TVars) => Target[];
-  /** How saves are worded, when not as saves: dismissing. */
   saving?: Words;
-  /** How removals are worded, when not as removals: archiving, revoking. */
   removing?: Words;
-  /** The items as they will be once the saves land; removals are left for the server. */
   apply?: (items: TItem[], vars: TVars) => TItem[];
-  /** The items once the server confirms; by default, without those removed. Archiving keeps them, archived. */
   confirmed?: (items: TItem[], vars: TVars, removed: ReadonlySet<string>) => TItem[];
-  /** Anything else it touches, refetched once it lands (`affects` in `queries.ts`). */
   affects: (vars: TVars, result: TResult | undefined) => QueryKey[];
   run: (vars: TVars) => Promise<TResult>;
 };
 
-/** What `onMutate` keeps: the list as it was, and what the rows should show. */
 export type ChangeContext = { previous: unknown; targets: Target[]; words: Record<Pending, Words> };
 
-/** Every optimistic change is keyed under this, then its list's key. */
 export const CHANGE = 'change';
 
 export function changeKey(list: QueryKey): QueryKey {
@@ -87,7 +55,6 @@ export function changeOptions<TData, TItem, TVars, TResult>(
       const targets = change.targets(vars);
       const words = { saving: change.saving ?? WORDS.saving, removing: change.removing ?? WORDS.removing };
       announce(`${change.label(vars)}: ${words[mainKind(targets)].pending}`);
-      // A read already on its way would land over the change.
       await queryClient.cancelQueries({ queryKey: list.queryKey });
       const previous = queryClient.getQueryData<TData>(list.queryKey);
       if (change.apply !== undefined && previous !== undefined) {
@@ -114,7 +81,6 @@ export function changeOptions<TData, TItem, TVars, TResult>(
     onSuccess: (_result, vars, context) => {
       if (context === undefined) return;
       announce(`${capitalize(change.label(vars))} ${context.words[mainKind(context.targets)].done}`);
-      // Confirmed: the rows removed can go now, before the list is read back.
       const gone = new Set(
         context.targets.filter((target) => target.kind === 'removing').map((target) => target.id),
       );
@@ -127,20 +93,12 @@ export function changeOptions<TData, TItem, TVars, TResult>(
       }
     },
     onSettled: (result, _error, vars) => {
-      // This one still counts as in flight here.
       if (queryClient.isMutating({ mutationKey }) > 1) return;
-      // Not awaited: the row settles when the server answers, and the list
-      // is read back behind it.
       void refresh(queryClient, [list.queryKey, ...change.affects(vars, result)]);
     },
   };
 }
 
-/**
- * The list with one change undone: each target as it was before, wherever
- * it now is, and gone if it was not there. Everything else stays as it is,
- * including other changes still in flight.
- */
 export function revert<TData, TItem>(
   list: ListShape<TData, TItem>,
   current: TData,
@@ -152,7 +110,6 @@ export function revert<TData, TItem>(
   for (const id of targets) {
     const index = before.findIndex((item) => list.id(item) === id);
     if (index === -1) continue;
-    // Back where it was, counting only what is still there before it.
     const after = before
       .slice(0, index)
       .filter((item) => items.some((kept) => list.id(kept) === list.id(item))).length;
@@ -161,12 +118,10 @@ export function revert<TData, TItem>(
   return list.withItems(current, items);
 }
 
-/** What a change mostly does, to word it as a whole: a save, unless it only removes. */
 function mainKind(targets: Target[]): Pending {
   return targets.length > 0 && targets.every((target) => target.kind === 'removing') ? 'removing' : 'saving';
 }
 
-/** What a row shows: nothing, a change on its way, or one the server refused. */
 export type ItemStatus =
   | { state: 'idle' }
   | { state: 'pending'; kind: Pending; words: Words }
@@ -174,10 +129,6 @@ export type ItemStatus =
 
 type Tracked = Pick<Mutation<unknown, unknown, unknown, ChangeContext>, 'mutationId' | 'state'>;
 
-/**
- * An item's status, from the changes to its list: the latest one that
- * touches it decides, so retrying clears an old failure.
- */
 export function itemStatus(changes: readonly Tracked[], id: string): ItemStatus {
   let latest: Tracked | undefined;
   for (const change of changes) {
@@ -196,20 +147,13 @@ export function itemStatus(changes: readonly Tracked[], id: string): ItemStatus 
   return { state: 'idle' };
 }
 
-/** A refused add: no row is left to say so, so it gets one of its own. */
 export type FailedAdd<TVars> = {
   mutationId: number;
   vars: TVars;
-  /** The ids it would have added. */
   ids: string[];
   status: Extract<ItemStatus, { state: 'failed' }>;
 };
 
-/**
- * The adds the server refused whose items are not listed: each is shown as
- * a row of its own. Asked again and refused again, an add is listed once,
- * as the latest refusal.
- */
 export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly string[]): FailedAdd<TVars>[] {
   return changes.flatMap((change) => {
     const context = change.state.context;
@@ -223,7 +167,6 @@ export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly
   });
 }
 
-/** Forget a failure once its row has said so and been dismissed. */
 export function dismiss(queryClient: QueryClient, mutationId: number): void {
   const cache = queryClient.getMutationCache();
   const mutation = cache.getAll().find((entry) => entry.mutationId === mutationId);

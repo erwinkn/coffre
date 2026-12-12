@@ -19,13 +19,11 @@ import { Cancelled } from '../src/tty.ts';
 import { addressOf, addressProblem, adminsProblem, domainOf, isOurs, nameFrom, nameProblem, ourConfig, ownersVar, recordsOf } from '../src/workers.ts';
 import { cancelTerminals, fakeCloudflare, fakeGitHub, fakeOpener, fakeTerminal, fakeWrangler, manifestForm, settle, submitManifest } from './fakes.ts';
 
-// Whatever a failed test leaves waiting, a prompt, a wrangler, a listener, goes: this file's process always ends.
 after(() => {
   cancelTerminals();
   stopWranglers();
 });
 
-/** For a test that runs a process or listens: it fails, rather than waits for ever. */
 const LIMIT = { timeout: 30_000 };
 
 const TOKEN = `cf-oauth-${'t'.repeat(40)}`;
@@ -34,7 +32,6 @@ function scratch(): string {
   return mkdtempSync(join(tmpdir(), 'coffre-cloudflare-'));
 }
 
-/** Keys typed, one tick each, as a person would. */
 async function type(keys: NodeJS.WritableStream, text: string): Promise<void> {
   keys.write(text);
   await new Promise((resolve) => setImmediate(resolve));
@@ -49,8 +46,6 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>, time
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
-
-// --- what a paste may make setup fetch ---------------------------------------------------
 
 test('a pasted callback is fetched only on this machine: localhost or 127.0.0.1, the port and path expected, with its parameters', () => {
   const ok = 'http://localhost:8976/oauth/callback?code=abc&state=xyz';
@@ -80,8 +75,6 @@ test("wrangler's callback is where its link says, if on this machine; otherwise 
   assert.equal(callbackOf(link('https://evil.example/oauth/callback')).href, 'http://localhost:8976/oauth/callback');
   assert.equal(callbackOf('https://dash.cloudflare.com/oauth2/auth').href, 'http://localhost:8976/oauth/callback');
 });
-
-// --- the deployment's files ----------------------------------------------------------------
 
 test("a directory's kind: empty, a deployment of either kind, or something else", () => {
   const dir = scratch();
@@ -126,7 +119,6 @@ test('wrangler.jsonc is read for what setup needs, and edited in place, its comm
       { accountId: after.accountId, hyperdrive: after.hyperdrive, route: after.route, url: after.vars.PUBLIC_URL },
       { accountId: 'acc-1', hyperdrive: 'hd-1', route: 'secrets.acme.test', url: 'https://secrets.acme.test' },
     );
-    // The rest, as it was.
     const parsed = parse(text) as { services: unknown; triggers: unknown };
     assert.deepEqual(parsed.services, [{ binding: 'VAULT', service: 'coffre-vault' }]);
   } finally {
@@ -138,21 +130,17 @@ test('the address and the first Owner: what will do, and why not', () => {
   assert.equal(addressOf(' HTTPS://Secrets.Acme.test/login?x=1 '), 'secrets.acme.test');
   assert.equal(addressProblem('secrets.acme.test'), null);
   assert.equal(addressProblem('acme.test'), null);
-  // Under none of the account's domains will do too: it is served through one (hostname.ts).
   assert.equal(addressProblem('secrets.other.test'), null);
   assert.match(addressProblem('secrets')!, /an address such as/);
   assert.match(addressProblem('secrets.acme.test:8443')!, /an address such as/);
   assert.equal(domainOf('secrets.example.org'), 'example.org');
   assert.equal(adminsProblem('a@acme.test, b@acme.test'), null);
   assert.match(adminsProblem('a@acme.test, nobody')!, /not an email: nobody/);
-  // A deployment 0.5 wrote names its Owners ROOT_ADMINS, which its vault still reads: setup fills in that one.
   assert.equal(ownersVar({ OWNERS: 'you@example.com' }), 'OWNERS');
   assert.equal(ownersVar({ BOOTSTRAP_OWNERS: 'you@example.com' }), 'BOOTSTRAP_OWNERS');
   assert.equal(ownersVar({ ROOT_ADMINS: 'ops@acme.test' }), 'ROOT_ADMINS');
   assert.equal(ownersVar({}), 'OWNERS');
 });
-
-// --- whose a Worker and a Hyperdrive config are ---------------------------------------------
 
 test('what a directory records of its deployment: the Hyperdrive ids it binds, and a vault ID setup made, not the template\'s', () => {
   const dir = scratch();
@@ -201,14 +189,11 @@ test("a deployment's name: from its address, as a Worker's name can be", () => {
   for (const bad of ['Coffre', '-x', 'x-', 'a_b', 'x'.repeat(58)]) assert.match(nameProblem(bad)!, /lower-case letters, digits and dashes/, bad);
 });
 
-// --- Cloudflare's API ------------------------------------------------------------------------
-
 test("Cloudflare's API: the token as a bearer, a database password only in a body, never in an error, and caching off", LIMIT, async () => {
   const cloudflare = await fakeCloudflare(TOKEN);
   try {
     const api = new CloudflareApi(TOKEN, cloudflare.url);
     assert.deepEqual((await api.accounts()).map(({ name }) => name), ['Acme', 'Home']);
-    // An account with more domains than a page holds: every one of them.
     cloudflare.state.zones['acc-acme'] = Array.from({ length: 120 }, (_, i) => ({ id: `zone-${i}`, name: `acme-${i}.test` }));
     assert.equal((await api.zones('acc-acme')).length, 120);
     assert.equal(await api.email(), 'ops@acme.test');
@@ -261,8 +246,6 @@ test('a Hyperdrive config deleted once listed: its update and its read say it is
   }
 });
 
-// --- wrangler ---------------------------------------------------------------------------------
-
 test("wrangler deploys with the secrets on its stdin, as its secrets file: never in its arguments, and none when there are none", LIMIT, async () => {
   const dir = scratch();
   const cloudflare = await fakeCloudflare(TOKEN);
@@ -296,7 +279,6 @@ test("wrangler deploys with the secrets on its stdin, as its secrets file: never
   }
 });
 
-/** A Workers deployment with the fake wrangler, and an opener that only notes what it opens; all gone after the test. */
 function signInSetup(t: { after: (fn: () => Promise<void>) => void }) {
   const dir = scratch();
   const state = join(dir, '.state');
@@ -319,9 +301,7 @@ function signInSetup(t: { after: (fn: () => Promise<void>) => void }) {
   const steps = new Steps(terminal.out, ['Sign in to Cloudflare'], () => terminal.keys, String);
   const printed: [string, string][] = [];
   const signing = steps.run(0, async (step) => (await cloudflareToken(deploymentWrangler(dir), step, (label, address) => printed.push([label, address])), 'Signed in'));
-  // Settled one way or another by the end, by the test or by the Ctrl-C after it: never an unhandled rejection.
   signing.catch(() => {});
-  // However the test ends: the sign-in cancelled and its wrangler stopped, and only then the directory gone.
   t.after(async () => {
     await settle(terminal.keys, signing, steps);
     remove();
@@ -331,7 +311,6 @@ function signInSetup(t: { after: (fn: () => Promise<void>) => void }) {
   return { dir, state, opener, terminal, printed, signing, login };
 }
 
-/** Whether a process is still there. */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -347,7 +326,6 @@ test("Cloudflare sign-in: wrangler's login, finished by its callback pasted back
   await until(() => (terminal.drawn().includes('paste that address here') && printed.length > 0 ? true : undefined));
   assert.equal(printed[0]![0], 'If no browser opened, sign in to Cloudflare at');
   assert.match(printed[0]![1], /^https:\/\/dash\.cloudflare\.com\/oauth2\/auth\?/);
-  // The opener runs on its own: what it was asked to open shows up when it does.
   const opened = await until(() => (existsSync(join(opener, 'opened')) ? readFileSync(join(opener, 'opened'), 'utf8') || undefined : undefined));
   assert.match(opened, /^https:\/\/dash\.cloudflare\.com\/oauth2\/auth\?/);
 
@@ -378,7 +356,6 @@ test('wrangler not listening yet, two seconds on: the prompt says so, and takes 
   const address = `http://localhost:${port}/oauth/callback?code=c0de&state=${nonce}\r`;
   await type(setup.terminal.keys, address);
   await until(() => (setup.terminal.drawn().includes('wrangler is not answering at that address yet: paste it again in a moment') ? true : undefined));
-  // Once it answers, the same address, again: the sign-in goes on.
   await new Promise((resolve) => setTimeout(resolve, 1_500));
   await type(setup.terminal.keys, address);
   await setup.signing;
@@ -410,7 +387,6 @@ test('setup ended by a signal, as when its terminal closes: wrangler, in a sessi
   try {
     cpSync(templateDir('workers'), dir, { recursive: true, filter: (each) => !each.includes('node_modules') });
     fakeWrangler(dir, join(dir, '.state'), TOKEN);
-    // A process standing for setup: it starts wrangler's login, then waits, until a SIGHUP ends it.
     const cli = fileURLToPath(new URL('../src/cloudflare.ts', import.meta.url));
     standIn = spawn(
       process.execPath,
@@ -424,7 +400,6 @@ test('setup ended by a signal, as when its terminal closes: wrangler, in a sessi
     assert.equal(await exited, 129);
     await until(() => (alive(pid) ? undefined : true));
   } finally {
-    // A stand-in still up after a failure ends as setup would, its wrangler with it; then the directory.
     if (standIn !== undefined && standIn.exitCode === null && standIn.signalCode === null) {
       const gone = new Promise((resolve) => standIn!.once('exit', resolve));
       standIn.kill('SIGHUP');
@@ -453,14 +428,11 @@ test('a deploy cancelled stops all of it: sh, cat and wrangler, its secrets with
     await deploying;
     await until(() => (alive(pid) ? undefined : true));
   } finally {
-    // Cancelled, and awaited, before its directory goes, whatever happened above.
     stop.abort();
     await Promise.race([deploying.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5_000).unref())]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-// --- GitHub ------------------------------------------------------------------------------------
 
 test("the GitHub App's manifest: named for the address, private, coffre's callback, emails only, no webhook", () => {
   assert.equal(appName('secrets.erwinkn.com'), 'coffre-secrets-erwinkn-com');
@@ -530,13 +502,11 @@ test("the app's logo: a PNG the CLI ships, square, 512px, every pixel opaque, un
     const header = chunks[0]!.data;
     const [width, height] = [header.readUInt32BE(0), header.readUInt32BE(4)];
     assert.deepEqual([width, height, header[8], header[9]], [512, 512, 8, 6], 'square, 512px, 8-bit RGBA');
-    // A solid background, which reads on GitHub's light and dark themes alike: no pixel lets the page through.
     const rows = inflateSync(Buffer.concat(chunks.filter(({ type }) => type === 'IDAT').map(({ data }) => data)));
     for (let y = 0; y < height; y++) {
       assert.equal(rows[y * (1 + width * 4)], 0, 'unfiltered rows, as the mark script writes them');
       for (let x = 0; x < width; x++) assert.equal(rows[y * (1 + width * 4) + 1 + x * 4 + 3], 255, `a see-through pixel at ${x},${y}`);
     }
-    // In a deployment, its own CLI's copy, by a path it can open from there.
     const pinned = join(dir, 'node_modules', '@coffre', 'cli', 'assets');
     mkdirSync(pinned, { recursive: true });
     writeFileSync(join(pinned, 'github-app-logo.png'), png);
@@ -577,7 +547,6 @@ for (const road of ['the browser here', 'the address pasted back'] as const) {
         assert.equal(done.status, 200);
         assert.match(await done.text(), /coffre's GitHub App is made/);
       } else {
-        // A browser elsewhere: the data: address, then GitHub's way back, which fails there, pasted here.
         const data = printed[1]![1];
         const back = new URL(await submitManifest(decodeURIComponent(data.slice('data:text/html,'.length))));
         const other = new URL(back.href);
@@ -594,7 +563,6 @@ for (const road of ['the browser here', 'the address pasted back'] as const) {
       assert.ok(!terminal.drawn().includes('code='), 'nor the code');
       await assert.rejects(fetch(here), 'the page is gone once the app is made');
     } finally {
-      // Cancelled first, its page closed with it; then the rest.
       await settle(terminal.keys, making, steps);
       process.env.PATH = path;
       fake.close();

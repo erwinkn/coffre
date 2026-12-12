@@ -1,4 +1,3 @@
-// Inputs stay in memory. Report only fixed labels, timings and status codes, including on failure.
 import { base64url, bodyDigest, createProof, type ProofKey } from '@coffre/client/dpop';
 
 export type Fixture = { origin: string; publicUrl: string; handle: string; token: string };
@@ -12,7 +11,6 @@ export async function hotPaths({ origin, publicUrl, handle, token }: Fixture, ke
   let nonce: string | undefined;
   type Via = 'handle' | 'DPoP' | 'binding';
 
-  // Fresh proof per sample. Sign before the clock starts and pick up the next nonce with the answer.
   function request(via: Via, path: string, input?: unknown) {
     const body = JSON.stringify(input);
     const method = body === undefined ? 'GET' : 'POST';
@@ -55,7 +53,6 @@ export async function hotPaths({ origin, publicUrl, handle, token }: Fixture, ke
     }
   }
 
-  // Generate valid pinned ciphertext and signatures once, outside measurement, under the same credential.
   const text = 'x'.repeat(32);
   const message = base64url(text);
   const seed = (input: Row) => once(request('handle', '/compute/' + place, input));

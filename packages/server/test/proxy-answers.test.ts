@@ -1,11 +1,3 @@
-// What a request through the credential proxy sends, and what comes back, on the 0.16 fixture:
-// 0.14.7's assertions (credential-proxy.test.ts, -properties,
-// -placeholders, -egress-workers and plain-values.test.ts) ported. A
-// credential's egress is its only way out; a redirect stays on the proxy or
-// goes nowhere; every form of a secret the request carried is redacted from
-// the answer however it is split; nothing leaves the upstream, and the
-// handle goes nowhere but where the key goes; the configuration is checked;
-// and a placeholder fills exactly its slot, a plain key's included.
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test } from 'node:test';
 
@@ -23,15 +15,12 @@ import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
 const KEY = 'sk_schumann_real_0123456789abcdef';
-/** A key a JSON echo escapes; one with a Latin-1 letter; one Headers trims on the way out. */
 const QUOTED = 'q"uo\\te/d<&>0123';
 const ACCENT = 'clé-0123456789';
 const PADDED = '  padded-key-0123456789  ';
-/** Twilio's plain account id, and a token whose Basic base64 has a `/`; a password past Latin-1. */
 const SID = 'AC0123456789';
 const TOKEN = 'twilio_real_token_0??0123456789';
 const U_PASS = 'pāssword-0123456789';
-/** A user name the password begins with. */
 const P_USER = 'acct_one';
 const P_PASS = 'acct_one_unknownabcdefgh0123456789';
 const STRIPE = 'sk_live_0123456789';
@@ -78,7 +67,6 @@ const other = environment(market, 'other');
 let handle: string;
 let handleId: string;
 
-/** A handle of ADA's for `places`, as `coffre run` makes one. */
 async function handleFor(...places: { id: string; projectId: string }[]): Promise<string> {
   const token = generateToken('handle');
   const row = credential(token, ADA, { kind: 'handle', scope: JSON.stringify(places.map((place) => ({ projectId: place.projectId, environmentId: place.id, role: 'developer' }))), places: JSON.stringify(places.map((place) => ({ environmentId: place.id, personal: false }))), expiresAt: new Date(Date.now() + 3_600_000) });
@@ -113,10 +101,8 @@ const call = (path: string, init: RequestInit = {}, token = handle) => app.reque
 const message = async (response: Response) => ((await response.clone().json()) as { message: string }).message;
 const redirect = (location: string) => new Response(null, { status: 302, headers: { location } });
 const text = (body: string | ReadableStream<Uint8Array>, type = 'application/json', init: ResponseInit = {}) => new Response(body, { ...init, headers: { 'content-type': type, ...(init.headers as Record<string, string> | undefined) } });
-/** `body` in parts of `size` bytes, as a network may hand it. */
 const chunked = (body: string, size: number) => new ReadableStream<Uint8Array>({ start(out) { const bytes = Buffer.from(body); for (let at = 0; at < bytes.length; at += size) out.enqueue(bytes.subarray(at, at + size)); out.close(); } });
 const basicOf = (user: string, password: string) => `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
-/** What tells the upstream about coffre's caller, its cookies, its Access sign-in or this hop: none of it goes on. */
 const CALLER = {
   cookie: 'coffre=1', 'x-forwarded-for': '198.51.100.1', 'x-forwarded-host': 'coffre.example', forwarded: 'for=198.51.100.1', 'x-real-ip': '198.51.100.1', 'true-client-ip': '198.51.100.1',
   'cf-access-jwt-assertion': 'eyJ.access.jwt', 'cf-connecting-ip': '198.51.100.1', 'cf-ray': '8a0b1c2d3e4f-CDG', 'cdn-loop': 'cloudflare', 'proxy-authorization': 'Basic cHJveHk6cGFzcw==', te: 'trailers',
@@ -134,7 +120,6 @@ test("a credential with an egress leaves through it and never the global fetch, 
     assert.deepEqual(Object.keys(CALLER).filter((name) => one!.headers.has(name)), [], "nothing about coffre's caller or the hop goes on");
     assert.ok(![...one!.headers].some(([, said]) => said.includes(handle)));
     assert.equal(global.mock.callCount(), 0);
-    // A credential without one leaves through the global fetch, its redirects not followed either.
     assert.equal((await app.request('/use/open/companies', { headers: { 'x-api-key': handle } })).status, 200);
     assert.deepEqual([global.mock.callCount(), (global.mock.calls[0]!.arguments[1] as RequestInit).redirect], [1, 'manual']);
   } finally {
@@ -159,8 +144,6 @@ test('a redirect under the upstream is the proxy\'s URL for it, the stable URL\'
     assert.deepEqual([refused.status, refused.headers.get('location')], [502, null], location);
     assert.ok(!said.includes('evil') && !said.includes(KEY), said);
   }
-  // The credential's own URL is its upstream's, with no slash added; with one, the upstream's redirect back to it is the
-  // proxy's URL again, as 0.14.7 answered, so a client that follows it is not sent in a loop.
   answer = (url) => (url.pathname === '/v1/' ? new Response(null, { status: 308, headers: { location: 'https://api.schumann.example/v1' } }) : Response.json({ ok: true }));
   const own = await app.request('/use/market/dev/schumann', { headers: { 'x-api-key': handle } });
   assert.deepEqual([own.status, sent.at(-1)!.url.pathname], [200, '/v1']);
@@ -173,7 +156,6 @@ test("an answer comes back no-store, sandboxed, without cookies, its headers and
   const got = await call('/echo');
   assert.deepEqual(await got.json(), { youSent: REDACTED });
   assert.deepEqual([got.statusText, got.headers.get('x-echo'), got.headers.get('set-cookie'), got.headers.get('cache-control'), got.headers.get('expires')], [`bad ${REDACTED}`, REDACTED, null, 'no-store', null]);
-  // On coffre's origin, an upstream's document runs nothing: sandboxed, which coffre's own headers keep, and one that allows anything back is replaced.
   assert.equal(got.headers.get('content-security-policy'), "sandbox; default-src 'none'; frame-ancestors 'none'");
   assert.match(setSecurityHeaders(new Response('x', { headers: got.headers }), { nonce: 'n', publicUrl: PUBLIC_URL }).headers.get('content-security-policy')!, /^sandbox; default-src 'none'/);
   assert.match(setSecurityHeaders(new Response('x', { headers: { 'content-security-policy': 'sandbox allow-scripts allow-same-origin' } }), { nonce: 'n', publicUrl: PUBLIC_URL }).headers.get('content-security-policy')!, /^default-src 'self'/);
@@ -208,7 +190,6 @@ test("redaction is the same however the answer is split: a password that begins 
     answer = () => text(chunked(said, size), 'text/plain');
     assert.equal(await (await app.request('/use/prefixed/x', { headers: { authorization: basicOf(handle, handle) } })).text(), `user ${REDACTED} password ${REDACTED} end, acct_`, `parts of ${size}`);
   }
-  // Text past ASCII comes back whole, however its characters are cut.
   const intl = `café 🎉 ${KEY} ñandú`;
   for (let size = 1; size <= 5; size += 1) {
     answer = () => text(chunked(intl, size), 'text/plain; charset=utf-8');
@@ -225,9 +206,7 @@ test("redaction is the same however the answer is split: a password that begins 
 });
 
 test('nothing the app writes leaves the upstream, the handle goes nowhere but where the key goes, and a body is read no further than its limit', async () => {
-  // A dot segment, encoded or not, is resolved before coffre sees it, out of the credential's path altogether.
   for (const path of ['/../admin', '/%2e%2e/admin', '/.%2E/admin']) assert.equal((await call(path)).headers.get('coffre-proxy'), 'refused', path);
-  // One with parameters, encoded twice, a control byte, blanks or an overlong dot, and an encoded slash: refused as climbing.
   for (const path of ['/a%2Fb', '/a%5Cb', '/..;/admin', '/companies/%2e%2e;x/admin', '/companies/..%3B', '/companies/%252e%252e/admin', '/a%252Fb', '/companies/..%00/admin', '/companies/..%20/admin', '/companies/%c0%ae%c0%ae/admin']) {
     const climbed = await call(path);
     assert.deepEqual([climbed.status, climbed.headers.get('coffre-proxy')], [400, 'refused'], path);
@@ -242,7 +221,6 @@ test('nothing the app writes leaves the upstream, the handle goes nowhere but wh
   assert.equal((await call('/upload', { method: 'POST', body: endless, duplex: 'half' } as RequestInit)).status, 413);
   assert.ok(read <= 20 * 1024 * 1024, `read ${read} bytes`);
   assert.equal(sent.length, 0);
-  // Basic takes a password past Latin-1, as UTF-8.
   assert.equal((await app.request('/use/ubasic/x', { headers: { authorization: basicOf(SID, handle) } })).status, 200);
   assert.equal(sent.at(-1)!.headers.get('authorization'), basicOf(SID, U_PASS));
 });
@@ -302,7 +280,6 @@ test('/use/<a>/<b>/… names an environment exactly when <a>/<b> is one the hand
     assert.equal((await app.request(url, { headers: { 'x-api-key': ours } })).status, 200, url);
     assert.deepEqual([sent.at(-1)!.url.pathname, sent.at(-1)!.headers.get('x-api-key')], ['/v1/companies', 'sk_schumann_own_0123456789']);
   }
-  // For a run of market/dev, schumann/dev is no environment of the handle's: a path under Schumann's upstream.
   assert.equal((await app.request('/use/schumann/dev/companies', { headers: { 'x-api-key': handle } })).status, 200);
   assert.deepEqual([sent.at(-1)!.url.pathname, sent.at(-1)!.headers.get('x-api-key')], ['/v1/dev/companies', KEY]);
 });
@@ -326,7 +303,6 @@ test('the configuration is checked: HTTPS, no private address however written, r
   assert.throws(at('https://api.example.com', { baseUrl: 'SCHUMANN_BASE_URL' }), /a's baseUrl is gone in 0\.9.*SCHUMANN_BASE_URL.*<publicUrl>\/use\/a/);
   // @ts-expect-error -- renamed in 0.10
   assert.throws(at('https://api.example.com', { standIn: jwt() }), /a's standIn is called placeholder in 0\.10: rename it/);
-  // An egress named is one that fetches: a binding the Worker lacks is `undefined`, its key still there.
   const env: { EGRESS?: Egress } = {};
   assert.throws(at('https://api.example.com', { egress: env.EGRESS }), /a's egress is undefined, as a Worker's binding is when wrangler\.jsonc lacks it: add the binding, or remove egress/);
   for (const given of [{}, null]) assert.throws(at('https://api.example.com', { egress: given as never }), /a's egress has no fetch method/);
@@ -337,7 +313,6 @@ test('a shaped placeholder fills exactly its slot, a query\'s and a header\'s: t
   assert.deepEqual([env.STRIPE_KEY, env.DFNS_TOKEN!.split('.')[2], JSON.parse(Buffer.from(env.DFNS_TOKEN!.split('.')[1]!, 'base64url').toString()).org], [`sk_test_${handle}`, handle, 'or-sandbox']);
   assert.equal((await app.request('/use/stripe/charges', { headers: { authorization: `Bearer ${env.STRIPE_KEY}` } })).status, 200);
   assert.equal(sent.at(-1)!.headers.get('authorization'), `Bearer ${STRIPE}`);
-  // Any JWT header and payload, as the proxy reads neither: the handle in the third part is what lets it in.
   for (const token of [env.DFNS_TOKEN!, `e30.e30.${handle}`]) {
     assert.equal((await app.request(`/use/dfns/wallets?token=${token}`)).status, 200, token);
     assert.equal(sent.at(-1)!.url.searchParams.get('token'), DFNS);
@@ -348,7 +323,6 @@ test('a shaped placeholder fills exactly its slot, a query\'s and a header\'s: t
   assert.equal((await app.request('/use/stripe/charges', { method: 'POST', headers: { authorization: `Bearer ${env.STRIPE_KEY}` }, body: JSON.stringify({ token: env.STRIPE_KEY }) })).status, 400);
   answer = () => Response.json({ error: `token ${DFNS} is not allowed here` });
   assert.deepEqual(await (await app.request(`/use/dfns/echo?token=${env.DFNS_TOKEN}`)).json(), { error: `token ${REDACTED} is not allowed here` });
-  // A redirect under a query rule's upstream gives back the app's placeholder, or one of the same shape where the app sent none.
   answer = () => redirect(`/v1/wallets?token=${DFNS}`);
   assert.equal(new URL((await app.request(`/use/dfns/moved?token=${env.DFNS_TOKEN}`)).headers.get('location')!).searchParams.get('token'), env.DFNS_TOKEN);
   const helped = await app.request('/use/market/dev/dfns/moved?token=unused', { headers: { 'x-coffre-handle': handle } });
@@ -368,7 +342,6 @@ test('a JWT placeholder for a key that holds no JWT fails the plan, quoting noth
   assert.throws(make({ a: { upstream, inject: header('x', '{K}{K}'), placeholder: prefix('a') } }), /several keys, or one twice/);
   assert.throws(make({ a: { upstream, inject: header('x', '{K}'), placeholder: prefix('has space') } }), /prefix\(\) is up to 64/);
   assert.throws(make({ a: { upstream, inject: header('x', '{K}'), placeholder: jwt({ claims: ['exp'] }) } }), /exp is the handle's end/);
-  // The app holds one value for a key: two credentials that read it give it one placeholder.
   assert.throws(make({ a: { upstream, inject: header('authorization', 'Bearer {K}'), placeholder: jwt({ claims: ['org'] }) }, b: { upstream, inject: query('k', '{K}') } }), /a and b read K with different placeholders/);
 });
 
@@ -401,13 +374,11 @@ test("credential(name).fetch, the app's helper, sends the handle as x-coffre-han
   assert.equal(got.status, 200, await got.clone().text());
   assert.deepEqual([asked[0]!.get('x-coffre-handle'), asked[0]!.get('accept')], [handle, 'application/json']);
   assert.deepEqual([sent.length, sent[0]!.url.href, sent[0]!.headers.get('x-api-key'), sent[0]!.headers.has('x-coffre-handle')], [1, 'https://api.schumann.example/v1/companies?q=acme', KEY, false]);
-  // The same URL with no handle anywhere: refused, and nothing goes.
   assert.equal((await app.request(new URL(plan.credentials.schumann!).pathname + '/companies')).status, 401);
   assert.equal(sent.length, 1);
 });
 
 test("the proxy's own 503 says when to ask again, and only when coffre could not answer for a moment", async () => {
-  /** A context whose vault use fails with `error`, and that answers nothing else a forwarded request does not ask. */
   const failing = (error: CoffreError) => new Proxy({} as PluginContext, {
     get: (_target, name) => {
       if (name === 'workload') return async () => null;

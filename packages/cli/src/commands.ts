@@ -1,18 +1,7 @@
-/**
- * Every command the CLI has, once: `coffre help` is made from this list,
- * `coffre <command> --help` prints its entry, and PARITY holds the API to
- * it. Every route of the API is a command here, or is listed as the
- * browser's, with why: a route added to the server fails the typecheck
- * until it is one or the other, and test/parity.test.ts runs each command
- * named.
- */
 import type { RouteKey } from '@coffre/client';
 
-/** A command: how it is written, and what it does, a line or more beside it. */
 export type Entry = {
-  /** The words that name it, as typed: `projects create`. */
   readonly command: string;
-  /** Its synopsis, without `coffre`: a line, or more for a long one. */
   readonly usage: readonly string[];
   readonly about?: readonly string[];
 };
@@ -450,7 +439,6 @@ export const SECTIONS = [
   },
 ] as const satisfies readonly Section[];
 
-/** Each command's words, as `coffre help` lists them: what main.ts runs, one to one. */
 export type Command = (typeof SECTIONS)[number]['entries'][number]['command'];
 
 export const ENTRIES: readonly Entry[] = SECTIONS.flatMap(({ entries }): readonly Entry[] => entries);
@@ -473,12 +461,9 @@ const SESSION_FLAGS = `  Session flags, before the command: coffre [flags] <comm
   coffre <command> --help says more of each; coffre --version, which version this is.
 `;
 
-/** Where the line beside a synopsis starts. */
 const COLUMN = 44;
 
-/** An entry's lines, as `coffre help` shows them: the synopsis, and beside it or under it, what it does. */
 function lines(entry: Entry): string[] {
-  // A synopsis's later lines line up under its first's words, after `coffre `.
   const usage = entry.usage.map((line, i) => `    ${i === 0 ? 'coffre ' : '       '}${line}`);
   const about = entry.about ?? [];
   const last = usage.at(-1)!;
@@ -488,17 +473,11 @@ function lines(entry: Entry): string[] {
   return [...usage, ...about.map((line) => `${' '.repeat(COLUMN)}${line}`)];
 }
 
-/** `coffre help`. */
 export function usage(): string {
   const sections = SECTIONS.map(({ title, entries }) => [`  ${title}`, ...entries.flatMap(lines)].join('\n'));
   return `coffre - secrets, with an audit log\n\n${sections.join('\n\n')}\n\n${SESSION_FLAGS}`;
 }
 
-/**
- * What `argv` names: a command, its words the longest that match
- * (`projects create` before `projects`), and the arguments after them; or a
- * group of commands, `tokens` or `environments`, alone; or nothing.
- */
 export function lookup(argv: readonly string[]): { command: Command; args: string[] } | { group: string } | null {
   for (let count = Math.min(argv.length, 2); count > 0; count--) {
     const words = argv.slice(0, count).join(' ');
@@ -508,24 +487,13 @@ export function lookup(argv: readonly string[]): { command: Command; args: strin
   return first !== undefined && ENTRIES.some((entry) => entry.command.startsWith(`${first} `)) ? { group: first } : null;
 }
 
-/** `coffre <command> --help`: the command's entries, and those under it. */
 export function help(command: string): string {
   const entries = ENTRIES.filter((entry) => entry.command === command || entry.command.startsWith(`${command} `));
   return `usage:\n${entries.flatMap(lines).join('\n')}\n`;
 }
 
-/** What a route of the API is for the CLI: the commands that call it, or why only a browser does. */
-/**
- * The commands that call a route; or why only a browser does; or, for a
- * route 0.14.7 declared and no release ever built (`unserved.ts`), that
- * nothing calls it until it is built.
- */
 export type Reach = { commands: readonly Command[] } | { browser: string } | { unbuilt: string };
 
-/**
- * Every route, and the commands that call it. Typed over the route table:
- * a route added to the server is an error here until it is listed.
- */
 export const PARITY: { [K in RouteKey]: Reach } = {
   'GET /me': { commands: ['whoami'] },
   'GET /projects': { commands: ['projects'] },

@@ -5,8 +5,6 @@ import { PAIRS } from '@coffre/core/recipe';
 
 import { pairLabel, pairNameProblem } from '../src/lib/generate.ts';
 
-// The values and their recipes are @coffre/core/recipe's, tested there.
-
 test('every key pair option labels cleanly with no curve for Ed25519', () => {
   assert.equal(pairLabel({ algorithm: 'Ed25519' }), 'Ed25519');
   assert.equal(pairLabel({ algorithm: 'ECDSA', curve: 'P-256' }), 'ECDSA, P-256');

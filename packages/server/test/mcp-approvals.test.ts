@@ -1,9 +1,3 @@
-// Changes through MCP on the 0.16 contract: nothing changes until the person approves on coffre's
-// page, and Approve makes the change, once, on their browser session with the
-// connection and the approval named, which the vault holds to them and marks
-// approved in the change's own write. A client that opens URLs is asked by
-// elicitation and retries with its requestState; any other gets the link and
-// calls again naming the approval. Values come only from the page, and go only to it.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
@@ -21,11 +15,6 @@ const VALUE = `value-${randomBytes(6).toString('hex')}`;
 const CAPABLE = { elicitation: { url: {} } };
 approvalWait.ms = 50;
 
-/**
- * market/prod holds API_KEY. Root owns the instance; dev leads market, and
- * writes; other views market/prod. Each has a browser session,
- * `<name>-web`; dev has a CLI's too.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -54,13 +43,11 @@ beforeEach(async () => {
 type View = { digest: string; basis: string | null; status: string; summary: string; kind: string; details: { label: string; value: string }[]; asks: unknown; ready: boolean; outcome: { text: string } | null };
 type Decided = { status: string; outcome: { text: string; result?: Record<string, unknown> }; shown: { label: string; value: string }[]; message?: string; error?: string };
 
-/** The person, on coffre's page: what the approval shows them, as their browser session sees it. */
 async function view(id: string, session = 'dev-web', headers = fromPage(session)) {
   const response = await app.request(`/api/approvals/${id}`, { headers });
   return { status: response.status, body: (await response.json()) as { approval: View; message?: string } };
 }
 
-/** The person's decision on that page, sent with the digest and basis it showed. */
 async function decide(id: string, approve: boolean, extra: { value?: string; digest?: string; shown?: View } = {}, session = 'dev-web', headers = fromPage(session)) {
   const shown = extra.shown ?? (await view(id, session)).body.approval;
   const response = await app.request(`/api/approvals/${id}`, {
@@ -71,20 +58,17 @@ async function decide(id: string, approve: boolean, extra: { value?: string; dig
   return { status: response.status, body: (await response.json()) as Decided };
 }
 
-/** A secret's value now, as root reads it, past what the vault remembers of an earlier read. */
 async function valueOf(key: string): Promise<string | null> {
   world.memory.reads.clear();
   const response = await app.request('/api/reveals', { method: 'POST', headers: { ...fromPage('root-web'), 'content-type': 'application/json' }, body: JSON.stringify({ path: `market/prod/${key}` }) });
   return response.status === 200 ? ((await response.json()) as { values: Record<string, string> }).values[key]! : null;
 }
 
-/** The vault's entries of `action`, as written. */
 async function entries(action: string): Promise<{ actor: string; credential: string; detail: Record<string, unknown>; objects: string[] }[]> {
   return (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body)).filter((entry) => entry.action === action);
 }
 
 const approvals = () => rowsOf<{ id: string; status: string; outcome: string | null; arguments: string }>(world.owner, sql`SELECT id::text, status, outcome, arguments FROM mcp_approvals ORDER BY created_at`);
-/** What the vault wrote: its entries and the approvals' rows, as a count and a fingerprint. */
 const written = async () => JSON.stringify([(await rowsOf(world.owner, sql`SELECT count(*)::int AS n FROM log_pending`))[0], await approvals()]);
 const asRoot = { ...fromPage('root-web'), 'content-type': 'application/json' };
 const idOf = (result: { body: { result?: Result } }) => (result.body.result!.structuredContent!.approval as { id: string }).id;
@@ -96,7 +80,6 @@ test('with URL elicitation, the official client is asked to open the page, and i
   mcp.setRequestHandler('elicitation/create', async (request) => {
     const params = request.params as { mode: string; url: string; message: string };
     prompts.push(params);
-    // Asked: nothing has changed yet. The person opens the page, reads it, types the value and approves.
     assert.equal(await valueOf('NEW_KEY'), null);
     const id = params.url.split('/').at(-1)!;
     const shown = await view(id);
@@ -119,7 +102,6 @@ test('with URL elicitation, the official client is asked to open the page, and i
   assert.equal(prompts[0]!.message, 'Approve on coffre: set market/prod/NEW_KEY to a value you type on coffre');
   assert.equal(await valueOf('NEW_KEY'), 'typed-on-the-page');
 
-  // The change's entry is the person's, on their browser session, and names the connection and the approval; made once.
   const [made, ...more] = await entries('secret.write');
   assert.equal(more.length, 0, 'made once');
   const [connection] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id::text FROM credentials WHERE kind = 'mcp' AND ancestors IS NULL`);
@@ -129,7 +111,6 @@ test('with URL elicitation, the official client is asked to open the page, and i
   assert.ok(made!.objects.includes(`credential:${connection!.id}`));
   assert.deepEqual([row!.status, row!.outcome], ['approved', null], "approved in the change's own write, with no outcome kept");
   assert.ok(!row!.arguments.includes('typed-on-the-page'), 'no row holds the value');
-  // The ask is the client's, on its access token: its tool, place and digest, never its arguments.
   const [asked] = await entries('mcp.ask');
   assert.deepEqual([asked!.actor, asked!.detail.tool, asked!.detail.names, asked!.detail.digest], [dev, 'request_secret_value', ['market/prod/NEW_KEY'], callDigest('request_secret_value', SET)]);
   assert.ok(!JSON.stringify(asked).includes('Stripe'));
@@ -145,7 +126,6 @@ test('without URL elicitation, the result carries the link and the id; calling a
   assert.match(result.content[0]!.text!, new RegExp(approval.url.replace(/[./]/g, '\\$&')));
   assert.ok(result.content[0]!.text!.includes(`with the same arguments and approval: "${approval.id}"`));
 
-  // Asked again without the id before the person decided: it joins the same approval, waits a little, and says so.
   const waiting = await callRaw(token, 'request_secret_value', SET);
   assert.equal(idOf(waiting), approval.id, 'the same call joins its approval');
   assert.equal(waiting.body.result!.structuredContent!.status, 'pending');
@@ -153,7 +133,6 @@ test('without URL elicitation, the result carries the link and the id; calling a
   assert.equal(await valueOf('NEW_KEY'), null);
 
   assert.equal((await decide(approval.id, true, { value: 'v1' })).body.status, 'approved');
-  // Named, three times over: the same answer, and nothing written.
   const before = await written();
   for (let time = 0; time < 3; time += 1) {
     const after = await callRaw(token, 'request_secret_value', { ...SET, approval: approval.id });
@@ -162,14 +141,12 @@ test('without URL elicitation, the result carries the link and the id; calling a
   }
   assert.equal(await written(), before, 'hearing writes nothing');
 
-  // Without the id, after the decision: a new approval, whose page says the same was approved a moment ago.
   const again = await callRaw(token, 'request_secret_value', SET);
   assert.equal(again.body.result!.structuredContent!.status, 'pending');
   assert.notEqual(idOf(again), approval.id);
   const shown = (await view(idOf(again))).body.approval;
   assert.ok(shown.details.some((line) => line.label === 'Asked before' && line.value === 'You approved this same request less than a minute ago.'), JSON.stringify(shown.details));
   assert.equal((await entries('secret.write')).length, 1);
-  // Another call's approval says nothing of it.
   const other = (await view(idOf(await callRaw(token, 'request_secret_value', { secret: 'market/prod/OTHER' })))).body.approval;
   assert.ok(!other.details.some((line) => line.label === 'Asked before'));
 });
@@ -196,16 +173,13 @@ test("a call names its approval by requestState or by its argument, alike: anoth
   }
   assert.equal((await callRaw(token, 'request_secret_value', { ...SET, approval: 'not-an-id' })).body.result!.isError, true, "the tool's arguments refuse it");
 
-  // Pending: the retry waits, then asks for nothing new, with the state again.
   const held = await callRaw(token, 'request_secret_value', SET, { requestState: state }, CAPABLE);
   assert.deepEqual([held.body.result!.resultType, held.body.result!.inputRequests, held.body.result!.requestState], ['input_required', undefined, state]);
 
-  // Cancelled, the prompt was dismissed, or answered by a client that can ask no one: the link instead, still pending.
   const cancelled = await callRaw(token, 'request_secret_value', SET, { requestState: state, inputResponses: { approve: { action: 'cancel' } } }, CAPABLE);
   assert.equal(cancelled.body.result!.structuredContent!.status, 'pending');
   assert.match(String(cancelled.body.result!.structuredContent!.message), /Show the person the approval's url/);
 
-  // Declined: the client hears it, and the approval waits on, its place held, for its person or its expiry.
   const before = await written();
   const declined = await callRaw(token, 'request_secret_value', SET, { requestState: state, inputResponses: { approve: { action: 'decline' } } }, CAPABLE);
   assert.equal(declined.body.result!.isError, true);
@@ -213,7 +187,6 @@ test("a call names its approval by requestState or by its argument, alike: anoth
   assert.equal(await written(), before);
   assert.equal((await decide(id, true, { value: 'v' })).body.status, 'approved', 'the person may still approve it');
 
-  // Past the outcome's ten minutes, a named approval says to ask anew.
   await world.owner.execute(sql`UPDATE mcp_approvals SET created_at = created_at - interval '11 minutes' WHERE id = ${id}::uuid`);
   const old = await callRaw(token, 'request_secret_value', { ...SET, approval: id });
   assert.match(old.body.result!.content[0]!.text!, /This approval has expired: call request_secret_value again without approval/);
@@ -244,7 +217,6 @@ test('only its person decides, on their browser session and from coffre\'s page;
   assert.equal(cli.status, 403, "the CLI's session decides nothing");
   const shown = (await view(id)).body.approval;
   assert.equal((await decide(id, true, { value: 'v', shown }, 'dev-cli', { authorization: 'Bearer dev-cli' })).status, 403);
-  // Another site's page is refused before anything is read.
   app.calls.length = 0;
   const crossSite = await app.request(`/api/approvals/${id}`, { headers: { ...fromPage('dev-web'), 'sec-fetch-site': 'cross-site' } });
   assert.deepEqual([crossSite.status, app.calls], [403, []]);
@@ -266,7 +238,6 @@ test('Approve runs only the ask the page rendered: a digest that is not it, or a
   assert.equal(shown.digest, callDigest('request_secret_value', SET));
   assert.equal((await decide(id, true, { value: 'v', digest: '0'.repeat(64), shown })).status, 409);
 
-  // A writer of the app's database points the approval at another key, its digest left as it was: the page showed NEW_KEY.
   await world.owner.execute(sql`UPDATE mcp_approvals SET arguments = ${JSON.stringify({ secret: 'market/prod/API_KEY' })} WHERE id = ${id}::uuid`);
   app.calls.length = 0;
   const edited = await decide(id, true, { value: 'v', shown });
@@ -303,7 +274,6 @@ test("Approve refuses a change whose page is stale: a version set since it was s
   assert.equal(stale.status, 409);
   assert.match(stale.body.message!, /changed since you opened it/);
   assert.equal(await valueOf('API_KEY'), 'by-root');
-  // Still pending: the page opened again shows the version now, and Approve takes it.
   assert.equal((await decide(id, true, { value: 'v' })).body.status, 'approved');
   assert.equal(await valueOf('API_KEY'), 'v');
 });
@@ -314,7 +284,6 @@ test('Approve refuses a page shown for a key since renamed, whose name another k
   const shown = (await view(id)).body.approval;
   assert.equal((await app.request('/api/secrets/market/prod/API_KEY', { method: 'PATCH', headers: asRoot, body: JSON.stringify({ key: 'MOVED' }) })).status, 200);
   assert.equal((await app.request('/api/secrets/market/prod', { method: 'PATCH', headers: asRoot, body: JSON.stringify({ API_KEY: 'another' }) })).status, 200);
-  // The new API_KEY is at version 1 too: the page read another key.
   assert.ok((await view(id)).body.approval.details.some((line) => line.label === 'Now' && /version 1/.test(line.value)));
   const stale = await decide(id, true, { value: 'v', shown });
   assert.equal(stale.status, 409);
@@ -324,7 +293,6 @@ test('Approve refuses a page shown for a key since renamed, whose name another k
 
 test("a value written between Approve's read and its change refuses the change in the vault: nothing is written over it, and the approval still waits", async () => {
   const token = await connect('dev-web', 'read write');
-  // Over a version, and over none: a key made in that moment is not written over either.
   for (const [secret, key] of [['market/prod/API_KEY', 'API_KEY'], ['market/prod/NEW_KEY', 'NEW_KEY']] as const) {
     const id = idOf(await callRaw(token, 'request_secret_value', { secret }));
     const shown = (await view(id)).body.approval;
@@ -356,23 +324,15 @@ test("a reference made, or pointed elsewhere, between Approve's read and its cha
     assert.equal(await valueOf(key), reads, 'still the reference made between');
     assert.equal((await view(id)).body.approval.status, 'pending');
   }
-  // Read again, a reference is written over: the one the page shows now.
   const id = idOf(await callRaw(token, 'request_secret_value', { secret: 'market/prod/LINK' }));
   assert.ok((await view(id)).body.approval.details.some((line) => line.label === 'Now' && line.value === 'a reference to market/prod/OTHER'));
   assert.equal((await decide(id, true, { value: 'v' })).body.status, 'approved');
   assert.equal(await valueOf('LINK'), 'v');
 });
 
-/**
- * Can an approval be applied twice, or a change other than the one the page
- * showed be applied under it? Each race lands between Approve's checks on
- * the app and the vault's change: the vault, deciding on the approval's
- * row as it reads it then, refuses the change, and writes nothing.
- */
 test("Approve racing another Approve, a denial, the expiry, or the connection's end, between the page's checks and the change: the vault refuses it", async () => {
   const token = await connect('dev-web', 'read write');
   const races: [string, (id: string, shown: View) => Promise<void>, RegExp, string][] = [
-    // Its write moved the version on too: the change's own decision refuses it first (`stale`), the approval's second.
     ['another Approve', async (id, shown) => assert.equal((await decide(id, true, { value: 'from-the-other-tab', shown })).body.status, 'approved'), /changed since you were asked|decided already/, 'from-the-other-tab'],
     ['a denial', async (id, shown) => assert.equal((await decide(id, false, { shown })).body.status, 'denied'), /decided already/, VALUE],
     ['the expiry', async (id) => void (await world.owner.execute(sql`UPDATE mcp_approvals SET expires_at = now() + interval '2 seconds' WHERE id = ${id}::uuid`)), /has expired/, VALUE],
@@ -390,7 +350,6 @@ test("Approve racing another Approve, a denial, the expiry, or the connection's 
     assert.equal(decided.status, 409, race);
     assert.match(decided.body.message!, refused, race);
     assert.equal(await valueOf('API_KEY'), left, race);
-    // Set back for the next race.
     if (left !== VALUE) assert.equal((await app.request('/api/secrets/market/prod', { method: 'PATCH', headers: asRoot, body: JSON.stringify({ API_KEY: VALUE }) })).status, 200);
   }
   assert.equal((await entries('secret.write')).filter((entry) => entry.detail.approval !== undefined && entry.detail.refused === undefined).length, 1, "one change made under an approval: the other tab's");
@@ -431,7 +390,6 @@ test('a disconnected app\'s approvals can no longer be decided; one expired neit
 });
 
 test('a change the person could not make is refused before anyone is asked; without Write, the step-up starts', async () => {
-  // Other views market/prod: the call fails as the API would, and no approval is opened.
   const theirs = await callRaw(await connect('other-web', 'read write'), 'request_secret_value', SET);
   assert.equal(theirs.body.result!.isError, true);
   assert.match(theirs.body.result!.content[0]!.text!, /you need secret.write on market\/prod/);
@@ -470,7 +428,6 @@ test("show_secret_value shows the value to the person on the page, on Read, and 
   assert.match(told.body.result!.content[0]!.text!, /shown to the person on coffre .* It was not sent here\./);
   assert.ok(!JSON.stringify(told.body).includes(VALUE));
   assert.ok((await approvals()).every((row) => !JSON.stringify(row).includes(VALUE)));
-  // The read is the person's, on their session, as any reveal on the page is.
   const [read] = await entries('secret.read');
   assert.equal(read!.actor, dev);
 });

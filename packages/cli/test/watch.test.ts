@@ -25,7 +25,6 @@ test('replaceFile writes a file only you can read, whole, and leaves one that al
   assert.equal(replaceFile(file, 'A=1\n'), false);
   assert.equal(replaceFile(file, 'A=2\n'), true);
   assert.equal(readFileSync(file, 'utf8'), 'A=2\n');
-  // A file others could read is replaced, though it says the same.
   chmodSync(file, 0o644);
   assert.equal(replaceFile(file, 'A=2\n'), true);
   assert.equal(statSync(file).mode & 0o777, 0o600);
@@ -36,15 +35,9 @@ test('replaceFile writes a file only you can read, whole, and leaves one that al
 
 test('--interval takes seconds, minutes or hours, from five seconds to a day', () => {
   assert.deepEqual(['60', '60s', '5m', '1h', '24h'].map(interval), [60_000, 60_000, 300_000, 3_600_000, 86_400_000]);
-  // Past 2^31 - 1 ms, Node would fire at once: 600h would poll without pause.
   for (const wrong of ['4s', '0', '1d', '-5', '1.5m', '', 'm', '25h', '600h', '86401']) assert.throws(() => interval(wrong), /--interval takes a duration from 5s to 24h/);
 });
 
-/**
- * A watch over scripted versions, until they run out: what it read, wrote,
- * ran and said, and how long it waited. Each read is of the version last
- * asked, unless `readAs` says what the next reads saw instead.
- */
 async function rounds(t: TestContext, versions: (string | Error)[], onChange: string | null = null, readAs: string[] = []) {
   const dir = scratch(t);
   const file = join(dir, '.env');
@@ -81,7 +74,6 @@ test('a watch reads once a version is new, runs the hook after each new file, an
 });
 
 test('a watch remembers the version of what it read: a change undone after the read is read again', async (t) => {
-  // Asked A, KEY archived; it is unarchived before the read, which sees B; archived again, the version is A once more.
   const watched = await rounds(t, ['A', 'A', 'A'], null, ['B']);
   assert.equal(watched.reads, 2, 'A again is not what was read');
   assert.equal(watched.file, 'VERSION=2\n');

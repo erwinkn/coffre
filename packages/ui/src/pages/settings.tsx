@@ -14,8 +14,6 @@ import { RolesSettings } from '../components/role-editor';
 import { ErrorLine, Modal, Spinner, Toggletip } from '../components/ui';
 import { Info, Pencil } from '../components/icons';
 
-/** The instance's settings. Your own are under Account, at the sidebar's foot. */
-
 export function SettingsPage() {
   const { auth, capabilities } = useShell();
   const client = useCoffre();
@@ -79,11 +77,6 @@ export function SettingsPage() {
   );
 }
 
-/**
- * Who sets up service accounts without running the instance: anyone who
- * holds access, inside this scope, giving one at most what they hold there.
- * Narrowed, the rest takes an Admin whose own scope reaches it.
- */
 function ServiceSetup({ scope }: { scope: Scope }) {
   const client = useCoffre();
   const [open, setOpen] = useState(false);
@@ -148,11 +141,6 @@ function ServiceSetup({ scope }: { scope: Scope }) {
   );
 }
 
-/**
- * What the keys you keep are checked against: no secret, so shown. The keys
- * themselves are checked by `coffre verify keys`, on your machine: a vault
- * key typed into a web page would be within reach of everything running in it.
- */
 function Keys({ keys }: { keys: RouteOutput<'GET /audit/keys'> }) {
   const { kek, previous } = keys;
   return (
@@ -180,4 +168,3 @@ function Keys({ keys }: { keys: RouteOutput<'GET /audit/keys'> }) {
     </Card>
   );
 }
-

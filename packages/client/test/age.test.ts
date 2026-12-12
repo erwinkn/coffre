@@ -10,7 +10,6 @@ test("a value's age is in whole days, and it is older than N days from day N + 1
   assert.equal(ageInDays(key('2026-10-16T01:00:00.000Z'), NOW), 0);
   assert.equal(ageInDays(key('2026-10-15T12:00:00.000Z'), NOW), 1);
   assert.equal(ageInDays(key(null), NOW), null);
-  // A clock behind the database's never makes a value younger than new.
   assert.equal(ageInDays(key('2026-10-16T12:00:01.000Z'), NOW), 0);
 
   const year = key('2025-10-16T12:00:00.000Z');

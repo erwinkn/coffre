@@ -1,11 +1,3 @@
-// `coffre verify keys`: whether the key in escrow is this instance's,
-// checked on this machine. The instance gives what it is checked against,
-// which is no secret (`GET /audit/keys`, for admins and owners of the whole
-// instance): the vault's keys by ID, and a check of each key it signs with
-// (`keyCheckOf`), the one it signs with now first. A pasted key is right if
-// its check, taken as the signing key or as the vault key it stands for, is
-// that first one. The key is never sent, shown or written down: it comes
-// from a hidden prompt or stdin, never the command line.
 import { parseArgs } from 'node:util';
 
 import type { CoffreClient, RouteOutput } from '@coffre/client';
@@ -27,14 +19,8 @@ machine: it is not sent. As an admin or owner of the whole instance.
 In a script, the key comes on stdin's first line; never as an argument.
 Exits 1 when it is not the key the instance signs with now.`;
 
-/** What the keys are checked against, as the instance gives it. */
 export type KeyMaterial = RouteOutput<'GET /audit/keys'>;
 
-/**
- * A key's text, as an operator pastes it: 32 bytes in base64, and nothing
- * more. Node's decoder, which the deployment uses, stops where it can, so a
- * key pasted twice would decode to the key: the text must be the key's own.
- */
 export function decoded(text: string): Buffer | null {
   const key = Buffer.from(text, 'base64');
   const unpadded = text.replace(/=+$/, '');
@@ -45,21 +31,12 @@ function malformed(what: string, text: string): Failure {
   return new Failure(`not ${what}: one is 32 bytes in base64, 44 characters, and these ${text.length} characters are not`);
 }
 
-/**
- * The key: right if its check is the first, that of the key the vault signs
- * with now, taken as that signing key or as the local vault key it is
- * derived from; one the vault only verifies with if it is a later one,
- * which is said; otherwise none of this instance's. A check proves a
- * signing key, never a vault ID: the ID is the instance's word, shown to be
- * compared with the one kept beside the key.
- */
 export function keyVerdict(text: string, about: KeyMaterial, vaultId?: string): string {
   if (text === '') throw new Skip('not given: not checked');
   const key = decoded(text);
   if (key === null) throw malformed('a key', text);
   const derived = derivedSigningKey(key);
   try {
-    // Both readings, the earlier check winning: a key-service deployment's signingKey may also be a vault key it kept, whose check is a later one.
     const readings = [
       { what: 'vault key', at: about.checks.indexOf(keyCheckOf(derived)) },
       { what: 'signing key', at: about.checks.indexOf(keyCheckOf(key)) },
@@ -80,7 +57,6 @@ export function keyVerdict(text: string, about: KeyMaterial, vaultId?: string): 
 
 type Source = { text: string; from: string; more: boolean };
 
-/** The key: stdin's first line when it is piped, or a hidden prompt on a terminal. */
 async function readKey(): Promise<Source> {
   if (!process.stdin.isTTY) {
     let text = '';
@@ -88,7 +64,6 @@ async function readKey(): Promise<Source> {
     const [first = '', ...rest] = text.split(/\r?\n/);
     return { text: first.trim(), from: 'stdin', more: rest.some((line) => line.trim() !== '') };
   }
-  // On the terminal stdin is, as every prompt: stdout may be a pipe, as `coffre verify keys | tee report`.
   const s = style(process.stderr);
   const text = await hiddenLine(process.stdin, process.stderr, s, 'Vault key, or signing key?', 'Paste it: it stays hidden, and on this machine.');
   return { text, from: 'the prompt', more: false };
@@ -102,7 +77,6 @@ export async function verifyKeys(args: string[], api: CoffreClient, origin: stri
   });
   if (values.help) stop(0, KEYS_USAGE);
   const vaultId = values['vault-id']?.trim() || undefined;
-  // What it is checked against comes first: someone who may not read it is told before pasting a key.
   const material = await api.audit.keys();
   const s = style(out);
   out.write(`${s.bold(`Checking your key against ${origin}`)}\n`);
@@ -110,7 +84,6 @@ export async function verifyKeys(args: string[], api: CoffreClient, origin: stri
   const key = await readKey();
   const report = new Checks(out);
   await report.check('key', {}, () => said(key, () => keyVerdict(key.text, material, vaultId)));
-  // 0.14 asked for the app key on the second line: 0.16's signs nothing a copy of it would be checked against.
   if (key.more) out.write(s.dim("  stdin's other lines are not read: the app key has nothing to be checked against since 0.16, as it signs nothing.\n"));
   const [result] = report.results;
   out.write(
@@ -123,7 +96,6 @@ export async function verifyKeys(args: string[], api: CoffreClient, origin: stri
   process.exitCode = result?.status === 'ok' ? 0 : 1;
 }
 
-/** A key's verdict, and where the key came from when not a prompt: so that a script's run says it read stdin. */
 async function said(source: Source, verdict: () => string | Promise<string>): Promise<string> {
   const where = source.from === 'the prompt' ? '' : ` (from ${source.from})`;
   try {

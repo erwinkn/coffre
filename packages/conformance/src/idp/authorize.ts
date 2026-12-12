@@ -6,35 +6,22 @@ import type { DevIdp, RegisteredClient } from './idp.ts';
 import { consentPage, errorPage } from './pages.ts';
 import { isEmail, normalizeEmail } from './people.ts';
 
-/**
- * What differs between the OIDC and GitHub authorization endpoints. The rest
- * -- client and redirect checks, PKCE, the persona page, codes and tokens --
- * is one implementation.
- */
 export interface Flavor {
   name: 'oidc' | 'github';
-  /** The authorization endpoint; the persona page posts back to it. */
   path: string;
-  /** Shown above the page title. */
   label: string;
-  /** Seconds a code stays redeemable. */
   codeTtl: number;
-  /** Adds RFC 9207 `iss` to every response when set. GitHub sends none. */
   issuer: (() => string) | null;
-  /** Checks the flavor's own parameters; returns an RFC 6749 error or what they ask for. */
   parse(params: URLSearchParams): FlavorRequest | { error: string; description: string };
-  /** Extra response parameters when the person clicks "Deny". */
   denied: Record<string, string>;
 }
 
 export interface FlavorRequest {
   scope: string[];
   nonce?: string;
-  /** Who the client suggests signing in; an email once resolved. */
   hint?: string;
 }
 
-/** An approved request: who signed in, for which client, with what. */
 export interface Grant {
   flavor: Flavor['name'];
   clientId: string;
@@ -43,7 +30,6 @@ export interface Grant {
   nonce?: string;
   codeChallenge: string;
   email: string;
-  /** Seconds since the epoch. */
   authTime: number;
 }
 
@@ -61,9 +47,7 @@ interface TokenRecord {
 
 type Parsed =
   | { kind: 'ok'; client: RegisteredClient; redirectUri: string; state: string; codeChallenge: string; request: FlavorRequest }
-  // The client or its redirect URI is not trusted: say so on a page, never redirect.
   | { kind: 'untrusted'; message: string }
-  // Trusted redirect URI, bad request: report it back to the client.
   | { kind: 'error'; redirectUri: string; state?: string; error: string; description: string };
 
 export type ExchangeResult =
@@ -74,11 +58,6 @@ export function randomToken(): string {
   return randomBytes(32).toString('base64url');
 }
 
-/**
- * The built-in client accepts any loopback URI, because local dev ports vary,
- * and any URI under an origin it was given (a tunnel to the app); every other
- * redirect URI must match a registered one exactly.
- */
 export function allowsRedirect(client: RegisteredClient, uri: string): boolean {
   if (client.redirectUris.includes(uri)) return true;
   if (!client.anyLoopbackRedirect) return false;
@@ -93,13 +72,11 @@ export function allowsRedirect(client: RegisteredClient, uri: string): boolean {
   return loopback || client.redirectOrigins.includes(url.origin);
 }
 
-/** RFC 7636 §4.6, S256 only. */
 function verifies(verifier: string, challenge: string): boolean {
   if (!/^[A-Za-z0-9\-._~]{43,128}$/.test(verifier)) return false;
   return createHash('sha256').update(verifier).digest('base64url') === challenge;
 }
 
-/** Codes and the access tokens they turn into, for both flavors. In memory only. */
 export class AuthorizationServer {
   #idp: DevIdp;
   #codes = new Map<string, CodeRecord>();
@@ -109,7 +86,6 @@ export class AuthorizationServer {
     this.#idp = idp;
   }
 
-  /** The GET (show the page, or auto-approve) and POST (the page's answer) routes. */
   routes(flavor: Flavor): Route[] {
     return [
       {
@@ -139,7 +115,6 @@ export class AuthorizationServer {
           params.delete('email');
           params.delete('deny');
 
-          // The carried parameters came back through the browser: check them again.
           const parsed = this.#parse(flavor, params);
           if (parsed.kind !== 'ok') return this.#fail(flavor, res, parsed);
 
@@ -162,16 +137,11 @@ export class AuthorizationServer {
     ];
   }
 
-  /**
-   * Redeem a code. Codes are single-use even when the attempt fails, and
-   * presenting a spent code revokes the token it produced (RFC 6749 §4.1.2).
-   */
   exchange(
     flavor: Flavor['name'],
     opts: {
       client: RegisteredClient;
       code: string;
-      /** Undefined skips the check (GitHub makes the parameter optional). */
       redirectUri: string | undefined;
       codeVerifier: string;
       accessTokenTtl: number;
@@ -201,7 +171,6 @@ export class AuthorizationServer {
     return { ok: true, grant, accessToken, expiresIn: opts.accessTokenTtl };
   }
 
-  /** The grant behind a live access token of this flavor. */
   grantFor(flavor: Flavor['name'], accessToken: string): Grant | undefined {
     const record = this.#tokens.get(accessToken);
     if (!record || record.grant.flavor !== flavor || record.expiresAt <= Date.now()) return undefined;
@@ -234,8 +203,6 @@ export class AuthorizationServer {
     const request = flavor.parse(params);
     if ('error' in request) return fail(request.error, request.description);
 
-    // Required here even where GitHub only recommends them, so a client that
-    // drops CSRF or PKCE protection fails its tests rather than production.
     const state = params.get('state');
     if (!state) return fail('invalid_request', 'state is required');
     const method = params.get('code_challenge_method');

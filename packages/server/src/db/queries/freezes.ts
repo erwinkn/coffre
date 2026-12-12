@@ -4,28 +4,14 @@ import { sql } from 'drizzle-orm';
 
 import { GRANT_JSON, GRANT_PLACES, grantRow, liveFor, type RawGrant, type ServiceGrantRow } from './bindings.ts';
 
-/**
- * The freezes standing, as
- * the rows keep them: the policy row's for every workload, and a service
- * account's, one of its bindings' or one of its workloads' sessions'. The
- * rows are read as they are, their MACs unchecked: a listing decides
- * nothing, and the vault decides each use and each change on its own read.
- */
-
-/** A freeze standing, in `freezeTarget`'s one spelling, with the service account it is of; null for the instance's. */
 export type FreezeRow = { target: string; service: string | null; frozenAt: string };
 
-/** A service account a freeze is of, with what says who manages it, as `serviceBindings` reads it. */
 export type FrozenService = { status: string; admittedBy: string; grants: ServiceGrantRow[] };
 
 export type Freezes = {
-  /** The instance's first, then by service account and target; at most one past `most`. */
   freezes: FreezeRow[];
-  /** The instance's setting of where people set service accounts up, as its row keeps it; null without the row. */
   setting: string | null;
-  /** Each service account a freeze listed is of, by id, with its live grants; empty when `weighed` is false. */
   services: Record<string, FrozenService>;
-  /** How many grants were read for them, at most one past `most`: past it, `services` holds some of them, and weighs nothing. */
   held: number;
 };
 
@@ -36,18 +22,6 @@ type Raw = {
   held: number | string;
 };
 
-/**
- * Every freeze standing, at most one past `most`, of what is still there to
- * stop: an active service account, a live binding of its generation, a
- * workload's session of its generation neither revoked nor past its end.
- * With `weighed`, each service account they are of, with its live grants
- * and their roles, by which the app weighs whether the caller manages it:
- * at most one past `most` grants in all. One statement. It reads no
- * person's row, whatever the database's collation: the active service
- * accounts come from their own partial index (`principals_services_idx`,
- * whose predicate both of their branches repeat), and each's sessions by
- * its id, on an index the credentials' member leads.
- */
 export async function freezes(db: Queryable, opts: { weighed: boolean; most: number; now: Date }): Promise<Freezes> {
   const { weighed, most, now } = opts;
   const [row] = await rowsOf<Raw>(db, sql`

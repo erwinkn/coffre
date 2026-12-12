@@ -15,11 +15,6 @@ import {
   type SigninProvider,
 } from '../src/identity/signin/index.ts';
 
-// Real round trips against the dev IdP: coffre's providers run their
-// production code paths against a local OpenID Connect provider and a local
-// imitation of GitHub, with nothing stubbed but, where a test says so, one
-// field of one response.
-
 const REDIRECT_URI = 'http://127.0.0.1:3000/auth/callback/dev';
 const CREDENTIALS = { clientId: 'coffre-local', clientSecret: 'coffre-local-secret' };
 
@@ -51,7 +46,6 @@ function githubProvider(options: { organization?: string; clientSecret?: string 
   });
 }
 
-/** Follow the provider's redirect back to coffre, as the browser would. */
 async function authorize(url: URL): Promise<URL> {
   const response = await fetch(url, { redirect: 'manual' });
   const location = response.headers.get('location');
@@ -59,7 +53,6 @@ async function authorize(url: URL): Promise<URL> {
   return new URL(location);
 }
 
-/** Press "Deny" on the provider's page. */
 async function deny(url: URL): Promise<URL> {
   const body = new URLSearchParams(url.searchParams);
   body.set('deny', '1');
@@ -88,12 +81,6 @@ async function refusal(promise: Promise<unknown>, code: SigninErrorCode): Promis
   });
 }
 
-/**
- * A fetch that edits the ID token's claims on the way back from the token
- * endpoint. The signature is left stale on purpose: coffre takes the ID token
- * straight from the token endpoint and does not check it (OIDC Core 3.1.3.7),
- * so only the claims matter.
- */
 function editIdToken(edit: (claims: Record<string, unknown>) => void): typeof fetch {
   return async (input, init) => {
     const response = await fetch(input, init);
@@ -107,8 +94,6 @@ function editIdToken(edit: (claims: Record<string, unknown>) => void): typeof fe
     return new Response(JSON.stringify(body), { status: 200, headers: response.headers });
   };
 }
-
-// --- OpenID Connect ---------------------------------------------------------
 
 test('OIDC: a round trip yields the subject and the verified email', async () => {
   const provider = new OidcSigninProvider(oidcConfig());
@@ -301,8 +286,6 @@ test('OIDC: an issuer that cannot be reached is provider_unavailable', async () 
   await refusal(provider.start(REDIRECT_URI), 'provider_unavailable');
 });
 
-// --- GitHub -----------------------------------------------------------------
-
 test('GitHub: a round trip yields the numeric id and verified emails, primary first', async () => {
   const provider = githubProvider();
   const { url, pending } = await provider.start(REDIRECT_URI, { loginHint: 'lead@acme.example' });
@@ -334,7 +317,6 @@ test('GitHub: a round trip yields the numeric id and verified emails, primary fi
 });
 
 test('GitHub: an unverified address on the account is never reported', async () => {
-  // The fake outsider account lists lead's address, unverified.
   assert.ok(idp.gitHubUserFor('outsider@acme.example').emails.some((e) => e.email === 'lead@acme.example'));
   const profile = await signIn(githubProvider(), 'outsider@acme.example');
   assert.deepEqual(profile.emails, ['outsider@acme.example']);
@@ -350,7 +332,6 @@ test('GitHub: an account with no verified email yields none', async () => {
 });
 
 test('GitHub: the name falls back to the login', async () => {
-  // The fake always has a name; GitHub sends null for an account without one.
   const provider = new GitHubSigninProvider(
     github({ ...CREDENTIALS, id: 'dev-github', webUrl: `${idp.origin}/github`, apiUrl: `${idp.origin}/github/api` }).config,
     {
@@ -391,9 +372,7 @@ test("GitHub App: one app signs people in with its user tokens, and its organiza
   const fake = idp.githubApp;
   const permissions = fake.permissions;
   try {
-    // A member of an organization the app is installed on, with Members and Email addresses, read.
     assert.deepEqual((await signIn(provider('acme'), 'dev@acme.example')).emails, ['dev@acme.example']);
-    // A user token of the app, not an OAuth app's, answered as GitHub answers an expiring one.
     const answer = tokens[0]!;
     assert.match(String(answer.access_token), /^ghu_/);
     assert.match(String(answer.refresh_token), /^ghr_/);
@@ -402,17 +381,14 @@ test("GitHub App: one app signs people in with its user tokens, and its organiza
     idp.setGitHubUser('contractor-app@acme.example', { orgs: ['elsewhere'] });
     await refusal(signIn(provider('acme'), 'contractor-app@acme.example'), 'not_in_organization');
 
-    // A member of an organization the app is not installed on: GitHub will not say, and nobody signs in.
     idp.setGitHubUser('globex@acme.example', { orgs: ['globex'] });
     await assert.rejects(signIn(provider('globex'), 'globex@acme.example'), (error: unknown) =>
       error instanceof SigninError && error.code === 'not_in_organization' && /installed on globex/.test(error.message));
 
-    // Without the Members permission, not even its own organization's members.
     fake.permissions = { metadata: 'read', emails: 'read' };
     await assert.rejects(signIn(provider('acme'), 'dev@acme.example'), (error: unknown) =>
       error instanceof SigninError && error.code === 'not_in_organization' && /Members organization permission/.test(error.message));
 
-    // Without Email addresses, GitHub lists none: the sign-in cannot say who it is.
     fake.permissions = { metadata: 'read', members: 'read' };
     await refusal(signIn(provider('acme'), 'dev@acme.example'), 'invalid_response');
   } finally {

@@ -34,7 +34,6 @@ test("today's five profiles are the bearer ones, and a profile that is no ID tok
     assert.throws(() => checkBinding({ profile, issuer: urn, claims: {} }, { uploaded: true }), BindingInvalid, `${profile}: keys`);
   }
   assert.throws(() => checkBinding({ profile: 'enrollment', issuer: null, claims: { sub: 'x' } }), /names no claims/);
-  // An ID token's binding never takes coffre's own URNs, nor defaults to GitHub's issuer.
   assert.throws(() => checkBinding({ profile: 'custom', issuer: 'urn:coffre:aws', claims: { sub: 'x' } }, { uploaded: true }), /coffre's own/);
   assert.equal(defaultIssuer('kubernetes'), null);
   assert.equal(defaultIssuer('gcp'), 'https://accounts.google.com');
@@ -43,8 +42,6 @@ test("today's five profiles are the bearer ones, and a profile that is no ID tok
   assert.deepEqual(cluster.claims, { 'kubernetes.io.serviceaccount.uid': '4f1c', sub: 'system:serviceaccount:api:api' });
   assert.throws(() => checkBinding({ profile: 'azure', issuer: 'https://sts.windows.net/t/', claims: { tid: 't' } }), /requires oid/);
   for (const profile of WORKLOAD_PROFILES) assert.ok(Array.isArray(REQUIRED_CLAIMS[profile]));
-  // Google's, Fly's, Vercel's and Entra's issuers force their profiles: a custom binding of theirs would drop the
-  // key-naming audience, or spend a token they hand out again. And every gcp binding is Google's.
   for (const issuer of ['https://accounts.google.com', 'https://oidc.fly.io/acme', 'https://oidc.vercel.com', 'https://oidc.vercel.com/acme', 'https://sts.windows.net/t/', 'https://login.microsoftonline.com/t/v2.0']) {
     assert.throws(() => checkBinding({ profile: 'custom', issuer, claims: { sub: 'x' } }), /signs only for the/, issuer);
   }
@@ -65,12 +62,10 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
     approve: false,
   }, { service: SERVICE });
   assert.equal(policyText(policy), `{"mintedBy":"token:deploy","reads":{"${ENV}":{"keys":["${KEY}"]}},"replicas":2,"sources":["162.220.232.0/24","2001:db8::/32"]}`);
-  // The same, said otherwise, is the same text; and checking it again changes nothing.
   const again = checkPolicy('enrollment', { replicas: 2, sources: ['2001:db8::/32', '162.220.232.0/24'], mintedBy: 'token:deploy', reads: { [ENV]: { keys: [KEY] } } }, { service: SERVICE });
   assert.equal(policyText(again), policyText(policy));
   assert.deepEqual(checkPolicy('enrollment', JSON.parse(policyText(policy)), { service: SERVICE }), policy);
 
-  // A platform whose caller picks the audience always names the key in it, said or not; never off.
   for (const profile of ['github', 'github-reusable', 'github-reusable-organization', 'gcp', 'fly', 'vercel'] as const) {
     assert.equal(policyText(checkPolicy(profile, {}, { service: SERVICE })), '{"keyAudience":true}', profile);
     assert.equal(policyText(checkPolicy(profile, { keyAudience: true, sessionHours: 24 }, { service: SERVICE })), '{"keyAudience":true}', profile);
@@ -79,7 +74,6 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
   assert.equal(policyText(checkPolicy('custom', {}, { service: SERVICE })), '{}');
   assert.equal(policyText(checkPolicy('custom', { keyAudience: false }, { service: SERVICE })), '{}');
   assert.equal(policyText(checkPolicy('custom', { keyAudience: true }, { service: SERVICE })), '{"keyAudience":true}');
-  // An issuer that hands out the same token again, opted into on a custom binding alone, and never beside a key-naming audience.
   assert.equal(policyText(checkPolicy('custom', { repeats: true }, { service: SERVICE })), '{"repeats":true}');
   assert.equal(policyText(checkPolicy('custom', { repeats: false }, { service: SERVICE })), '{}');
   assert.throws(() => checkPolicy('custom', { repeats: true, keyAudience: true }, { service: SERVICE }), /never spent already/);
@@ -87,7 +81,6 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
   for (const profile of ['github', 'gitlab', 'kubernetes', 'gcp', 'fly', 'vercel', 'aws', 'enrollment', 'cloudflare'] as const) {
     assert.throws(() => checkPolicy(profile, { repeats: true, ...(profile === 'enrollment' ? { replicas: 1 } : {}) }, { service: SERVICE }), /not repeats/, profile);
   }
-  // A repeating token's lifetime, in whole minutes up to a day: 60 unless said, and said only where tokens repeat.
   assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 120 }, { service: SERVICE })), '{"repeats":true,"tokenMinutes":120}');
   assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 60 }, { service: SERVICE })), '{"repeats":true}');
   assert.equal(policyText(checkPolicy('custom', { repeats: true, tokenMinutes: 1440 }, { service: SERVICE })), '{"repeats":true,"tokenMinutes":1440}');
@@ -106,7 +99,6 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
     assert.throws(() => checkPolicy(profile, { tokenMinutes: 120, ...more }, { service: SERVICE }), /not tokenMinutes/, profile);
   }
   assert.equal(policyText(checkPolicy('azure', { audience: 'api://coffre-acme', reads: { [ENV]: { keys: '*' } } }, { service: SERVICE })), `{"audience":"api://coffre-acme","reads":{"${ENV}":{"keys":"*"}}}`);
-  // A place listing nothing reads nothing, and is left out.
   assert.equal(policyText(checkPolicy('aws', { reads: { [ENV]: { keys: [] } }, sources: [] }, { service: SERVICE })), '{}');
 
   const refused: [Parameters<typeof checkPolicy>[0], unknown, RegExp][] = [
@@ -140,7 +132,6 @@ test('a CIDR has one spelling, and an address is within it or not, IPv4 and IPv6
   assert.equal(parseCidr('10.0.0.0/8')?.text, '10.0.0.0/8');
   assert.equal(parseCidr('2001:0DB8:0000:0000:0000:0000:0000:0000/32')?.text, '2001:db8::/32');
   assert.equal(parseCidr('2001:db8:0:1:0:0:0:0/64')?.text, '2001:db8:0:1::/64');
-  // RFC 5952: the longest run of zero groups is `::`, and of two as long, the first.
   assert.equal(parseCidr('2001:db8:0:0:1:0:0:0/80')?.text, '2001:db8:0:0:1::/80');
   assert.equal(parseCidr('2001:db8:0:0:1:0:0:1/128')?.text, '2001:db8::1:0:0:1/128');
   assert.equal(parseCidr('2001:db8:1:0:1:1:1:1/128')?.text, '2001:db8:1:0:1:1:1:1/128');
@@ -151,7 +142,6 @@ test('a CIDR has one spelling, and an address is within it or not, IPv4 and IPv6
   assert.ok(addressWithin('162.220.232.17', ['162.220.232.0/24']));
   assert.ok(!addressWithin('162.220.233.17', ['162.220.232.0/24']));
   assert.ok(addressWithin('2001:db8::5', ['10.0.0.0/8', '2001:db8::/32']));
-  // An IPv4 client of a server on `::`, as Node reports it, is the IPv4 address it is; in hex groups, it fails closed.
   assert.ok(addressWithin('::ffff:203.0.113.9', ['203.0.113.0/24']));
   assert.ok(addressWithin('::FFFF:10.1.2.3', ['10.0.0.0/8']));
   assert.ok(!addressWithin('::ffff:a00:1', ['10.0.0.0/8']));
@@ -211,7 +201,6 @@ test("a child's constraints are checked and canonical, and its operations held t
   assert.ok(at('https://api.stripe.com/v1/refunds', 'post'), 'post is POST, as Fetch sends it');
   assert.ok(!constraintsAllow({ methods: ['PATCH'] }, { place: 'market/prod', credential: 'stripe', request: { method: 'patch', url: 'https://api.stripe.com/v1' } }), 'patch is not PATCH');
   assert.ok(!constraintsAllow(child, { place: 'market/prod', credential: 'openai', request: { method: 'POST', url: 'https://api.openai.com/v1/refunds' } }));
-  // No request to check: sign, verify, mint and the tunnel are refused wherever methods or paths are limited.
   assert.ok(!constraintsAllow(child, { place: 'market/prod', credential: 'stripe' }));
   assert.ok(constraintsAllow({ credentials: ['stripe'] }, { place: 'market/prod', credential: 'stripe' }));
   assert.ok(constraintsAllow(null, { place: 'market/prod', credential: 'anything' }));

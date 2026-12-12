@@ -2,23 +2,12 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
-/**
- * The secrets area's page reads: keys, their
- * versions and references, never a value but a plain one's copy for the
- * pages. Each is one statement, whatever
- * the instance holds; the rows it reads are those of the place it names.
- * Read as they are, their MACs unchecked: they say what a page lists, and
- * decide no use and no change.
- */
-
 export type Nature = 'plain' | 'secret' | 'sensitive';
 
-/** A project as these reads find it. `deleted`: the tombstone a deletion leaves. */
 export type ProjectRow = { id: string; slug: string; archived: boolean; deleted: boolean };
 
 export type EnvironmentRow = { id: string; projectId: string; slug: string; parentId: string | null; owner: string | null; archived: boolean; deleted: boolean; protected: boolean };
 
-/** A secret's row with its current version's, which says who wrote it and when: no value, no ciphertext. Times are ISO 8601. */
 export type SecretRow = {
   id: string;
   projectId: string;
@@ -27,7 +16,6 @@ export type SecretRow = {
   archived: boolean;
   folder: string | null;
   sourceId: string | null;
-  /** Who pointed it at its source, and when, while it is a reference. */
   sourceSetBy: string | null;
   sourceSetAt: string | null;
   currentVersion: number | null;
@@ -35,21 +23,9 @@ export type SecretRow = {
   recipe: string | null;
   pairId: string | null;
   pairHalf: 'private' | 'public' | null;
-  /**
-   * Its current version's row, null when it has none or that row is not
-   * there. `plaintext`, the copy for the pages a plain value keeps: only
-   * while the secret's row says it is plain, never a secret's.
-   */
   current: { id: string; createdAt: string; createdBy: string; plaintext: string | null } | null;
 };
 
-/**
- * An environment as a read of it resolves: the project, the environment
- * named, the caller's personal config of it when asked, the environments
- * it inherits from, the keys all of them hold, archived ones included, the
- * live dismissals among them, and what the references among those keys
- * read, with where that is.
- */
 export type ChainRead = {
   project: ProjectRow | null;
   base: EnvironmentRow | null;
@@ -64,7 +40,6 @@ type Wire = Record<string, unknown>;
 
 const iso = (value: unknown): string => new Date(value as string).toISOString();
 
-/** A project's, an environment's and a secret's rows as JSON, of the row aliased `t`, and the rows they read back as. */
 export const PROJECT = sql`jsonb_build_object('id', t.id, 'slug', t.slug, 'archived', t.archived_at IS NOT NULL)`;
 export const ENVIRONMENT = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'slug', t.slug, 'parentId', t.parent_id, 'owner', t.owner, 'archived', t.archived_at IS NOT NULL, 'protected', t.protected)`;
 export const SECRET = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'environmentId', t.environment_id, 'key', t.key, 'archived', t.archived_at IS NOT NULL, 'folder', t.folder,
@@ -104,13 +79,6 @@ export const secretOf = (row: Wire): SecretRow => {
   };
 };
 
-/**
- * `project/environment`, read as a use reads it (`@coffre/vault`'s use.ts),
- * every key: one statement. `owner`, when the caller asked for their
- * personal config of it (`dev@me`): theirs, if they have one. The chain is
- * followed by `parent_id` until it ends or closes on itself; whether it is
- * whole, and not too long, is the reader's to say.
- */
 export async function chainOf(db: Queryable, project: string, environment: string, owner: string | null): Promise<ChainRead> {
   const rows = await rowsOf<{ part: 'project' | 'base' | 'mine' | 'environment' | 'secret' | 'dismissed'; row: Wire }>(
     db,
@@ -143,17 +111,8 @@ export async function chainOf(db: Queryable, project: string, environment: strin
   return read;
 }
 
-/** A version of a key as its history lists it: who wrote it and when, how it is kept, never its value. */
 export type VersionRow = { version: number; createdAt: string; createdBy: string; kek: string; plain: boolean; sensitive: boolean };
 
-/**
- * `key` in `project/environment` (or the caller's personal config of it,
- * for `owner`), and its versions below `before` (all, for null), newest
- * first, `limit` of them: one statement. `place` is null when there is no
- * such project or environment; `secret` when the environment holds no row
- * of that key, archived or not. `parent`: the environment's parent, which
- * decides who reads a personal config named by its own slug.
- */
 export async function historyOf(
   db: Queryable,
   at: { project: string; environment: string; owner: string | null; key: string },
@@ -189,18 +148,10 @@ export async function historyOf(
     else if (part === 'secret') found.secret = secretOf(row);
     else found.versions.push({ version: row.version as number, createdAt: iso(row.createdAt), createdBy: row.createdBy as string, kek: row.kek as string, plain: row.plain as boolean, sensitive: row.sensitive as boolean });
   }
-  // UNION ALL keeps no order between its parts: the versions are put back in theirs.
   found.versions.sort((a, b) => b.version - a.version);
   return found;
 }
 
-/**
- * The references of `project`: every secret of it that reads another, and
- * every secret elsewhere that reads one of it, each with its source; with
- * the project's environments and every place either end is in, a personal
- * config's parent too, which its access is read through. One statement; the
- * rows it reads are the project's keys and the references.
- */
 export async function referencesOf(db: Queryable, project: string): Promise<{ project: ProjectRow | null; projects: Map<string, ProjectRow>; environments: Map<string, EnvironmentRow>; secrets: Map<string, SecretRow>; holders: string[] }> {
   const rows = await rowsOf<{ part: 'project' | 'environment' | 'secret' | 'holder'; row: Wire }>(
     db,
@@ -229,12 +180,6 @@ export async function referencesOf(db: Queryable, project: string): Promise<{ pr
   return found;
 }
 
-/**
- * `project`'s environments, the team's and `owner`'s personal configs, each
- * with its keys (name, folder, archived) and its live dismissals: what the
- * missing keys compare. One statement; nobody else's personal config is
- * read past its row.
- */
 export async function keyNamesOf(db: Queryable, project: string, owner: string | null): Promise<{ project: ProjectRow | null; environments: EnvironmentRow[]; keys: { environmentId: string; key: string; folder: string | null; archived: boolean }[]; dismissed: { environmentId: string; key: string; dismissedBy: string; dismissedAt: string }[] }> {
   const rows = await rowsOf<{ part: 'project' | 'environment' | 'key' | 'dismissed'; row: Wire }>(
     db,

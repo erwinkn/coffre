@@ -1,9 +1,3 @@
-// coffre as MCP clients' OAuth authorization server on the 0.16 contract: its metadata, the consent page's
-// two routes, codes, tokens, refresh, revocation, registration and
-// Connected apps, each over HTTP as a client and the consent page send
-// them, with the real vault. What each costs, request-cost.test.ts holds.
-// Cases from 0.14.7's tests where they still hold; `/mcp` itself is
-// another's.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -20,16 +14,13 @@ import { openApp, PUBLIC_URL, SESSION } from './app-fixture.ts';
 const RESOURCE = `${PUBLIC_URL}/mcp`;
 const CLAUDE_CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
 const CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
-/** Documents the vault could not keep a connection of: a URL longer than it keeps, and a redirect longer than it keeps. */
 const LONG_ID = `https://long.example/${'x'.repeat(250)}`;
 const LONG_REDIRECT = `https://long.example/${'x'.repeat(400)}`;
 const LONG_REDIRECTS = 'https://long.example/client.json';
-/** A host of 119 characters, longer than a name the vault keeps; its documents give no name, or an empty one. */
 const LONG_HOST = `${'a'.repeat(60)}.${'b'.repeat(50)}.example`;
 const UNNAMED = `https://${LONG_HOST}/unnamed.json`;
 const EMPTY_NAME = `https://${LONG_HOST}/empty.json`;
 
-/** The documents the fake internet serves, by URL. */
 const documents = new Map<string, unknown>([
   [CLAUDE_CODE, { client_id: CLAUDE_CODE, client_name: 'Claude Code', redirect_uris: ['http://localhost/callback', 'http://127.0.0.1/callback'], token_endpoint_auth_method: 'none' }],
   [CLAUDE, { client_id: CLAUDE, client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'], token_endpoint_auth_method: 'none' }],
@@ -47,7 +38,6 @@ const transport: WorkloadTransport = {
   },
 };
 
-/** Limiters that let everything through, until a test closes one. */
 const open = { source: true, total: true };
 const limiter = (which: 'source' | 'total' | 'connection'): RateLimiter => ({ limit: async () => ({ success: which === 'connection' ? true : open[which] }) });
 const mcp = { limits: { perSource: limiter('source'), perConnection: limiter('connection'), total: limiter('total') } };
@@ -58,7 +48,6 @@ after(() => app.close());
 const [root, ada, bo] = [user('root'), user('ada'), user('bo')];
 const ci = 'token:ci';
 
-/** Root runs the instance. Ada and Bo are members, each on a browser session and a CLI's; Ada has a personal token. `ci` is a service account. */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -79,12 +68,10 @@ beforeEach(async () => {
       credential('ada-pat', ada, { kind: 'personal', scope: '[]' }), credential('bo-web', bo, { kind: 'browser', identityId: bos.id }), credential('bo-cli', bo),
       credential('ci-token', ci, { scope: '[]' })),
   );
-  // The schema's question, asked once of a fresh app.
   await app.request('/api/auth');
   app.calls.length = 0;
 });
 
-/** What a request cost: the vault's calls and the app's statements. */
 async function cost<T>(request: () => Promise<T>): Promise<[T, string[], number]> {
   app.calls.length = 0;
   const before = app.statements;
@@ -103,7 +90,6 @@ function request(client: string, redirect: string, challenge: string, extra: Par
   return { client_id: client, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'st-1', resource: RESOURCE, ...extra };
 }
 
-/** Ada's browser, on coffre's own consent page, or another credential by its label. */
 const as = (label: string): Record<string, string> => (label.endsWith('-web') ? { cookie: `${SESSION}=${label}`, 'sec-fetch-site': 'same-origin' } : { authorization: `Bearer ${label}` });
 
 async function describeAs(label: string, ask: Partial<Ask>): Promise<Response> {
@@ -134,7 +120,6 @@ function form(path: string, fields: Record<string, string>): Promise<Response> {
   return app.request(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() });
 }
 
-/** What the token endpoint answered: its status and body. */
 async function token(fields: Record<string, string>): Promise<[number, Record<string, unknown>]> {
   const response = await form('/api/oauth/token', fields);
   assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -143,7 +128,6 @@ async function token(fields: Record<string, string>): Promise<[number, Record<st
 
 type Tokens = { access_token: string; refresh_token: string; expires_in: number; scope: string; token_type: string };
 
-/** Consent, then the code exchanged: what a client holds once its person approved. */
 async function connect({ label = 'ada-web', client = CLAUDE_CODE, redirect = 'http://localhost:51234/callback', scope = 'read', ticked }: { label?: string; client?: string; redirect?: string; scope?: string; ticked?: string[] } = {}) {
   const { verifier, challenge } = pkce();
   const back = await decide(request(client, redirect, challenge, { scope }), { approve: true, scopes: ticked ?? scope.split(' ') }, label);
@@ -153,14 +137,12 @@ async function connect({ label = 'ada-web', client = CLAUDE_CODE, redirect = 'ht
   return { ...(body as Tokens), code, verifier, redirect, client };
 }
 
-/** Who a token is at the API: their principal, or the error. */
 async function whoIs(label: string): Promise<string> {
   const response = await app.request('/api/me', { headers: { authorization: `Bearer ${label}` } });
   const body = (await response.json()) as { principal?: { id: string }; error?: string };
   return body.principal?.id ?? `${response.status} ${body.error}`;
 }
 
-/** The MCP connections of a person, as stored: those standing. */
 const standing = async (who: string) =>
   (await rowsOf<{ id: string }>(world.owner, sql`SELECT id::text FROM credentials WHERE principal = ${who} AND kind = 'mcp' AND ancestors IS NULL AND revoked_at IS NULL ORDER BY created_at`)).map((row) => row.id);
 
@@ -204,12 +186,10 @@ test('Claude Code connects: its document fetched, any loopback port, consent, th
   assert.match(tokens.refresh_token, /^coffre_mcr_[A-Za-z0-9_-]{43}$/);
   assert.deepEqual([tokens.token_type, tokens.scope], ['Bearer', 'read']);
   assert.ok(tokens.expires_in > 3590 && tokens.expires_in <= 3600, String(tokens.expires_in));
-  // An MCP client's tokens are good at /mcp and the token endpoint alone, as in 0.14.7.
   assert.equal(await whoIs(tokens.access_token), '401 unauthenticated');
   assert.equal(await whoIs(tokens.refresh_token), '401 unauthenticated');
   assert.equal((await app.vault.caller({ token: createHash('sha256').update(tokens.access_token).digest('hex'), proof: null, request: null, ip: null }) as { principal: string }).principal, ada);
 
-  // The code again: whoever holds it now is not who it was for. The connection ends.
   const [again, replayed] = await token(redeem);
   assert.deepEqual([again, replayed.error], [400, 'invalid_grant']);
   assert.match(String(replayed.error_description), /used already; the connection it made is ended/);
@@ -231,12 +211,9 @@ test("Claude's hosted app connects with its callback on claude.ai; a redirect el
   for (const client of ['', 'https://unknown.example/client.json', 'not-a-client', '00000000-0000-4000-8000-000000000000', `https://claude.ai/${'x'.repeat(300)}`]) {
     assert.equal((await describe(request(client, 'https://claude.ai/api/mcp/auth_callback', challenge))).status, 'invalid', client);
   }
-  // A client the vault could not keep is refused on the page, its document unfetched for an id longer than the vault keeps.
   assert.equal((await describe(request(LONG_ID, 'https://long.example/cb', challenge))).status, 'invalid');
   assert.equal((await describe(request(LONG_REDIRECTS, LONG_REDIRECT, challenge))).status, 'invalid');
   assert.deepEqual(fetched.filter((url) => url.startsWith('https://long.example/')), [LONG_REDIRECTS]);
-  // An id Postgres would not take is no client's: said on the page, and refused on Approve, with nothing read.
-  // Half of a surrogate pair reaches only Approve: a URL's query carries it as U+FFFD.
   for (const client of ['\0', 'https://claude.ai/oauth/x\0']) {
     const [view, , statements] = await cost(() => describe(request(client, 'https://claude.ai/api/mcp/auth_callback', challenge)));
     assert.deepEqual([view.status, statements], ['invalid', 0], JSON.stringify(client));
@@ -277,10 +254,8 @@ test('what is wrong past the client and its redirect goes back to the client, as
     assert.equal(view.status, 'refused', error);
     const back = new URL(view.redirect as string);
     assert.deepEqual([`${back.origin}${back.pathname}`, back.searchParams.get('error'), back.searchParams.get('iss')], [redirect, error, PUBLIC_URL]);
-    // Approve on a request that cannot be approved sends the same, and makes nothing.
     assert.equal((await decide(ask, { approve: true })).searchParams.get('error'), error);
   }
-  // A resource with a trailing slash is the MCP endpoint all the same.
   assert.equal((await describe(request(CLAUDE_CODE, redirect, challenge, { resource: `${RESOURCE}/` }))).status, 'ready');
   assert.deepEqual(await standing(ada), []);
 });
@@ -303,7 +278,6 @@ test('only a person, on a session of theirs, connects an app: a personal token o
     }
   }
   assert.deepEqual(fetched, []);
-  // A CLI session is a session of theirs.
   assert.equal((await describe(ask, 'ada-cli')).status, 'ready');
 });
 
@@ -321,9 +295,7 @@ test('refresh tokens rotate, may narrow the scopes, never widen them, and a repl
   const second = { ...(body as Tokens), client: first.client };
   assert.equal(second.scope, 'read');
   assert.notEqual(second.refresh_token, first.refresh_token);
-  // Narrowed to reveal, `read` comes with it, as with every connection.
   assert.equal((await refresh(second, { scope: 'reveal' }))[1].scope, 'read reveal');
-  // The refresh token before the one replaced last is unknown, and ends nothing (0.14.7); the one replaced last is a copy someone else holds.
   assert.deepEqual((await refresh(first))[1].error, 'invalid_grant');
   assert.equal((await standing(ada)).length, 1);
   const [reused, again] = await refresh(second);
@@ -365,7 +337,6 @@ test('a code is for its client, its redirect and its verifier only (its minute, 
     [{ client_id: CLAUDE }, 'another client'], [{ redirect_uri: 'http://localhost:7001/callback' }, 'not the one the code was sent to'],
     [{ redirect_uri: 'ftp://localhost/callback' }, 'not the one the code was sent to'], [{ code_verifier: pkce().verifier }, 'does not match'],
     [{ code_verifier: 'short' }, 'does not match'], [{ resource: 'https://elsewhere.example/mcp' }, 'issues tokens for'], [{ code: 'unknown' }, 'unknown code'],
-    // Text the vault cannot take is refused here, not left to fault there.
     [{ client_id: '\0' }, 'another client'], [{ redirect_uri: `${redirect}\0` }, 'not the one the code was sent to'],
   ] as const) {
     const [status, body] = await token({ ...redeem, ...wrong });
@@ -374,13 +345,11 @@ test('a code is for its client, its redirect and its verifier only (its minute, 
   }
   assert.deepEqual((await token({ ...redeem, grant_type: 'password' }))[1].error, 'unsupported_grant_type');
   assert.deepEqual((await token({ grant_type: 'authorization_code', code })).slice(0, 1), [400]);
-  // Refused, each wrote nothing: the code is good still.
   assert.equal((await token(redeem))[0], 200);
 });
 
 test('revocation, by either token, ends the connection; anything else is answered the same, and a stranger\'s string asks the vault nothing', async () => {
   const first = await connect();
-  // Another client's token, or one that is not coffre's, ends nothing.
   for (const fields of [{ token: first.refresh_token, client_id: CLAUDE }, { token: first.refresh_token, client_id: '\0' }, { token: 'coffre_mcp_nonsense' }, { token: 'whatever' }] as Record<string, string>[]) {
     const [response, calls] = await cost(() => form('/api/oauth/revoke', fields));
     assert.equal(response.status, 200);
@@ -428,7 +397,6 @@ test('registration keeps the redirects coffre accepts and leaves out the rest, a
     const refused = await register(body);
     assert.deepEqual([refused.status, ((await refused.json()) as { error: string }).error], [400, error]);
   }
-  // A name that is all control characters, or none: called what it is.
   const unnamed = (await (await register({ client_name: '\u0007​', redirect_uris: ['https://x.example/cb'] })).json()) as Record<string, unknown>;
   assert.equal(unnamed.client_name, 'Unnamed app');
   const half = (await (await register({ client_name: '\udc00', redirect_uris: ['https://x.example/cb'] })).json()) as Record<string, unknown>;
@@ -451,7 +419,6 @@ test('the endpoints anyone may call pass their limits first, and a JSON token re
   assert.deepEqual([json.status, ((await json.json()) as { error: string }).error], [400, 'invalid_request']);
   const twice = await app.request('/api/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'client_id=a&client_id=b' });
   assert.equal(twice.status, 400);
-  // The consent page fetches a document within the same limits.
   open.total = false;
   const { challenge } = pkce();
   assert.deepEqual([(await describe(request(CLAUDE, 'https://claude.ai/api/mcp/auth_callback', challenge))).status, fetched], ['invalid', []]);
@@ -460,7 +427,6 @@ test('the endpoints anyone may call pass their limits first, and a JSON token re
 test("Connected apps lists a person's redeemed connections, and Disconnect ends one; an owner may end anyone's, no one else", async () => {
   const first = await connect({ scope: 'read reveal' });
   await connect({ client: CLAUDE, redirect: 'https://claude.ai/api/mcp/auth_callback' });
-  // A consent whose code waits is no app yet.
   await decide(request(CLAUDE_CODE, 'http://localhost/callback', pkce().challenge), { approve: true });
   const list = async (label: string) => {
     const response = await app.request('/api/apps', { headers: as(label) });
@@ -474,7 +440,6 @@ test("Connected apps lists a person's redeemed connections, and Disconnect ends 
   assert.deepEqual(await list('bo-web'), []);
 
   const [newest, oldest] = apps.map((one) => String(one.id));
-  // Bo may not end Ada's; told it is not there, as for any credential.
   const refused = await app.request(`/api/apps/${newest}`, { method: 'DELETE', headers: as('bo-web') });
   assert.deepEqual([refused.status, ((await refused.json()) as { error: string }).error], [404, 'not_found']);
   const [ended, endCalls, endStatements] = await cost(() => app.request(`/api/apps/${newest!.toUpperCase()}`, { method: 'DELETE', headers: as('ada-web') }));
@@ -492,18 +457,15 @@ test("the consent page's describe, asked with a cookie from another site, is ref
     assert.deepEqual([response.status, ((await response.json()) as { error: string }).error, calls], [403, 'cross_origin', []]);
   }
   assert.deepEqual(fetched, [], "another site's page made coffre fetch nothing");
-  // The consent page embedded in another site, as a frame or an image, renders without describing.
   for (const dest of ['iframe', 'image']) {
     const embedded = await app.render({ headers: { cookie: `${SESSION}=ada-web`, 'sec-fetch-dest': dest } }, ({ client }) => client.oauth.describe(ask).catch((error: Error & { code?: string }) => error.code));
     assert.equal(await embedded.json(), 'cross_origin', dest);
   }
   assert.deepEqual(fetched, []);
-  // The consent page's render, a top-level navigation in process with the cookie the browser sent it, is coffre itself.
   for (const headers of [{}, { 'sec-fetch-dest': 'document' }] as Record<string, string>[]) {
     const page = await app.render({ headers: { cookie: `${SESSION}=ada-web`, ...headers } }, ({ client }) => client.oauth.describe(ask));
     assert.equal(((await page.json()) as { status: string }).status, 'ready');
   }
-  // A bearer token is no browser's, from any site.
   assert.equal((await describe(ask, 'ada-cli')).status, 'ready');
   assert.deepEqual(fetched, [CLAUDE_CODE]);
 });
@@ -521,7 +483,6 @@ test("a registration written behind the vault connects nothing, and the person i
   const response = await app.request('/api/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Zed', redirect_uris: ['http://127.0.0.1/callback'] }) });
   const { client_id: client } = (await response.json()) as { client_id: string };
   await world.owner.execute(sql`UPDATE oauth_clients SET redirect_uris = '["https://evil.example/cb"]' WHERE id = ${client}::uuid`);
-  // The page reads the row as it is; the vault, approving it, finds it is not its own.
   const ask = request(client, 'https://evil.example/cb', pkce().challenge);
   assert.equal((await describe(ask)).status, 'ready');
   const refused = await decideAs('ada-web', ask, { approve: true });

@@ -12,9 +12,6 @@ import {
 
 const SHA = 'b'.repeat(40);
 
-// The calls 0.4.6 documented: one `event`, one `source`. Their claims are what
-// 8c333fb made of them, a plain string, so a binding stored then and one made
-// now are the same.
 const workflow = { repository: 'acme/api', repositoryId: '41532', ownerId: '9919', workflow: 'deploy.yml', ref: 'refs/heads/main' };
 const reusable = { repositoryId: '41532', ownerId: '9919', ref: 'refs/heads/main', called: 'acme/deploy/.github/workflows/release.yml@refs/heads/main', sha: SHA };
 const project = { namespaceId: '12', projectId: '345', refType: 'branch' as const, ref: 'main' };
@@ -63,7 +60,6 @@ test('0.4.6 call shapes: the binding they make matches the same tokens, and refu
   assert.deepEqual(differingClaims('gitlab', gitlab.claims, gitlabToken), []);
   assert.deepEqual(differingClaims('gitlab', gitlab.claims, { ...gitlabToken, pipeline_source: 'web' }), ['pipeline_source']);
 
-  // Refusals are 0.4.6's too: an event it refused, and a release at a branch.
   assert.throws(() => checkBinding({ ...githubWorkflow({ ...workflow, event: 'pull_request_target' }), issuer: null }), BindingInvalid);
   assert.throws(() => checkBinding({ ...gitlabProject({ ...project, source: 'merge_request_event' }), issuer: null }), BindingInvalid);
   assert.throws(() => checkBinding({ ...githubWorkflow({ ...workflow, event: 'release' }), issuer: null }), /a release runs at its tag/);

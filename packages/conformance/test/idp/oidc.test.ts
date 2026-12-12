@@ -30,7 +30,6 @@ function authorizeUrl(params: Record<string, string>): URL {
   return url;
 }
 
-/** Run the front channel with auto-approve; returns the code and what redeems it. */
 async function authorize(opts: { email?: string; nonce?: string; redirectUri?: string } = {}) {
   const { verifier, challenge } = pkce();
   const params: Record<string, string> = {
@@ -336,7 +335,6 @@ test('behind a tunnel, it names itself by its public origin and accepts redirect
   });
   await tunnelled.start();
   try {
-    // It still listens on loopback; what it publishes names the tunnel.
     assert.equal(tunnelled.origin, 'https://idp.example');
     assert.equal(tunnelled.issuer, 'https://idp.example');
     assert.equal(tunnelled.jwksUrl, 'https://idp.example/cdn-cgi/access/certs');
@@ -347,7 +345,6 @@ test('behind a tunnel, it names itself by its public origin and accepts redirect
     for (const uri of ['https://evil.example/cb', 'http://app.example/cb', 'https://user@app.example/cb', 'https://app.example/cb#x']) {
       assert.equal(allowsRedirect(client, uri), false, uri);
     }
-    // Registered clients are not widened by it.
     tunnelled.registerClient({ clientId: 'strict', clientSecret: 's', redirectUris: [] });
     assert.equal(allowsRedirect(tunnelled.client('strict')!, 'https://app.example/cb'), false);
   } finally {

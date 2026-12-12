@@ -1,8 +1,3 @@
-// Generated from the route table in packages/server/src/api/routes.ts by
-// `pnpm --filter @coffre/client generate`. Do not edit: a test fails when it
-// is out of date.
-
-/** Every route, by `METHOD /path`: what a caller sends (the body, or the query of a GET) and gets back. */
 export type Api = {
   "GET /audit": {
     input: {

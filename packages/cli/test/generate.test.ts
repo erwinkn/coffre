@@ -19,17 +19,11 @@ type Held = {
   generated?: Generation | null;
   value?: string | null;
   sensitivity?: Sensitivity | null;
-  // A key read from elsewhere: a reference to another environment's, or a parent's, in a fork.
   reference?: { source: string; state: 'live' | 'source_deleted' };
   parent?: { from: string; state: 'inherited' | 'overridden' | 'removed' };
 };
 type Written = { value?: string; generated?: Generation; replaces?: string; plain?: true; sensitivity?: Sensitivity };
 
-/**
- * A coffre with one environment, app/prod, which lists its keys with their
- * recipes and keeps what each write sends, answering each key's level. `unsaid` plays an instance
- * before 0.7, whose listing says nothing of recipes.
- */
 async function instance(t: test.TestContext, held: Record<string, Held>, { unsaid = false, loosenable = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'coffre-generate-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -47,7 +41,6 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
       prunes.push({ key, minVersion });
       return send(200, { operationId: 'op', key, minVersion, currentVersion: held[key]?.version ?? minVersion });
     }
-    // app/prod@me answers as app/prod: one set of keys, which is all a write's answer here needs.
     if (decodeURIComponent(req.url!).replace(/@me$/, '') !== '/api/secrets/app/prod') return send(404, { error: 'not_found', message: 'unknown project or environment' });
     if (req.method === 'GET') {
       return send(200, {
@@ -66,7 +59,6 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
     writes.push(patch);
     const keys: Record<string, { version: number; sensitivity: string }> = {};
     for (const [key, written] of Object.entries(patch)) {
-      // A mark keeps the value and how it was made; a write says its own, plain as 0.9 says it too.
       const sensitivity = written.plain === true ? 'plain' : written.sensitivity ?? (held[key]?.sensitivity === 'sensitive' ? 'sensitive' : 'secret');
       held[key] = written.value === undefined
         ? { ...held[key]!, version: (held[key]!.version ?? 0) + 1, sensitivity, value: null }
@@ -85,7 +77,6 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
   return {
     writes,
     prunes,
-    /** `input`, piped in: a value `coffre set` reads from stdin. */
     async coffre(args: string[], input?: string) {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('COFFRE_')));
       Object.assign(env, { COFFRE_STATE_DIR: home, HOME: home });
@@ -101,7 +92,6 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
   };
 }
 
-/** No value written went to the terminal. */
 function unseen(run: { stdout: string; stderr: string }, writes: readonly Record<string, Written>[]): void {
   for (const patch of writes) {
     for (const [key, { value }] of Object.entries(patch)) {
@@ -122,7 +112,6 @@ test('set --generate writes a value made here, with its recipe, and shows only t
   assert.deepEqual(SESSION_SECRET!.generated, { recipe: 'bytes:32:hex' });
   unseen(run, coffre.writes);
 
-  // The shortest recipe, in any case, is sent canonical.
   const again = await coffre.coffre(['set', 'app/prod/SESSION_SECRET', '--generate', 'BYTES:24']);
   assert.equal(again.code, 0, again.stderr);
   assert.match(coffre.writes[1]!.SESSION_SECRET!.value!, /^[0-9A-Za-z]{33}$/);
@@ -163,7 +152,6 @@ test('set --generate of a key pair writes both keys in one patch, each naming bo
 
 test('set --generate refuses what makes no sense before anything is sent', async (t) => {
   const coffre = await instance(t, {});
-  // A flag that cannot be used is a usage error, 2; two that cannot go together, 1, as --ref's.
   const refusals: [string[], number, RegExp][] = [
     [['--generate', 'bytes:0'], 2, /^coffre: --generate: bytes takes a length from 1 to 256, not "0": a recipe is bytes:<1-256>/],
     [['--generate', 'rsa:2048'], 2, /"rsa:2048" is no recipe/],
@@ -196,7 +184,6 @@ test('regenerate makes a new value by the recipe the key has, and a key pair who
   assert.equal(run.stdout, 'TOKEN regenerated as version 5: 16 random bytes as 22 base64 URL characters (bytes:16:base64url)\n');
   assert.match(coffre.writes[0]!.TOKEN!.value!, /^[A-Za-z0-9_-]{22}$/);
   assert.deepEqual(coffre.writes[0]!.TOKEN!.generated, { recipe: 'bytes:16:base64url' });
-  // It replaces the version listed, which the server holds it to.
   assert.equal(coffre.writes[0]!.TOKEN!.replaces, 'TOKEN-v4');
 
   const halves = await coffre.coffre(['regenerate', 'app/prod/VERIFY_KEY']);
@@ -260,7 +247,6 @@ test('set says the level a value saying none got: the sensitive key it is writte
   const mine = await coffre.coffre(['set', 'app/prod@me/DATABASE_URL'], 'postgres://localhost/me\n');
   assert.equal(mine.code, 0, mine.stderr);
   assert.match(mine.stdout, /^DATABASE_URL written as version 2, sensitive: .*, as the key it overrides; --secret makes it a secret your app is given\n$/);
-  // Said, it is as said, with nothing more.
   const said = await coffre.coffre(['set', 'app/prod@me/DATABASE_URL', '--secret'], 'postgres://localhost/me\n');
   assert.match(said.stdout, /^DATABASE_URL written as version 3\n$/);
 });
@@ -272,7 +258,6 @@ test('set --plain writes a value that is no secret, given as an argument; list s
   assert.deepEqual(coffre.writes, [{ ACCOUNT_ID: { value: 'acct_42', sensitivity: 'plain' } }]);
   assert.match(run.stdout, /^ACCOUNT_ID written as version 1, plain: shown to whoever lists app\/prod\n$/);
   assert.match((await coffre.coffre(['list', 'app/prod'])).stdout, /^ACCOUNT_ID\tv1\t.*plain: acct_42\n$/);
-  // Not with a value made here or a reference, and a secret is still never an argument.
   assert.equal((await coffre.coffre(['set', 'app/prod/KEY', '--plain', '--generate', 'bytes:32'])).code, 1);
   assert.match((await coffre.coffre(['set', 'app/prod/KEY', 'hunter2'])).stderr, /never as an argument/);
 });
@@ -299,7 +284,6 @@ test('mark makes a key stricter, or every looser key of an environment, its valu
   assert.equal(one.code, 0, one.stderr);
   assert.deepEqual(coffre.writes, [{ API_KEY: { sensitivity: 'sensitive' } }]);
   assert.equal(one.stdout, 'API_KEY: secret → sensitive, as version 4, its value kept\n');
-  // The whole environment: only what is looser now, in one write.
   const all = await coffre.coffre(['mark', 'app/prod', 'sensitive']);
   assert.equal(all.code, 0, all.stderr);
   assert.deepEqual(coffre.writes[1], { ACCOUNT_ID: { sensitivity: 'sensitive' } });
@@ -331,26 +315,22 @@ test('mark of an environment names the keys it reads from elsewhere and leaves, 
     TOKEN: { version: 2, sensitivity: 'secret' },
     API_KEY: { version: null, sensitivity: 'secret', reference: { source: 'backend/shared/API_KEY', state: 'live' } },
     SENTRY_DSN: { version: 1, sensitivity: 'secret', parent: { from: 'base', state: 'inherited' } },
-    // Strict enough already, reading nothing, or removed here: nothing to say.
     SEAL_KEY: { version: null, sensitivity: 'sensitive', reference: { source: 'backend/shared/SEAL_KEY', state: 'live' } },
     GONE: { version: null, sensitivity: null, reference: { source: 'backend/old/GONE', state: 'source_deleted' } },
     DROPPED: { version: null, sensitivity: null, parent: { from: 'base', state: 'removed' } },
   });
   const run = await coffre.coffre(['mark', 'app/prod', 'sensitive']);
   assert.equal(run.code, 0, run.stderr);
-  // Only the environment's own value is written.
   assert.deepEqual(coffre.writes, [{ TOKEN: { sensitivity: 'sensitive' } }]);
   assert.equal(run.stdout, 'TOKEN: secret → sensitive, as version 3, its value kept\n');
   assert.equal(
     run.stderr,
     'coffre: left as they are: API_KEY, a reference to backend/shared/API_KEY: mark it there; SENTRY_DSN, inherited from app/base: mark it there, or write prod\'s own\n',
   );
-  // With nothing of its own to mark, it still names them; asked no stricter than they are, it names none.
   const again = await coffre.coffre(['mark', 'app/prod', 'sensitive']);
   assert.equal(again.stdout, 'nothing to mark in app/prod: every value of its own is sensitive or stricter\n');
   assert.match(again.stderr, /^coffre: left as they are: API_KEY, .*; SENTRY_DSN, /);
   assert.equal((await coffre.coffre(['mark', 'app/prod', 'secret'])).stderr, '');
-  // The listing says each key's level, what it reads from elsewhere included.
   const listed = (await coffre.coffre(['list', 'app/prod'])).stdout;
   assert.match(listed, /^SEAL_KEY\t→ backend\/shared\/SEAL_KEY\tv1\t.*  sensitive\n/m);
   assert.match(listed, /^API_KEY\t→ backend\/shared\/API_KEY\tv1\t[^\n]*-\n/m);
@@ -367,7 +347,6 @@ test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pai
     [`LONG_${'A'.repeat(120)}`]: { version: 1 },
   });
 
-  // Cross-algorithm rotation of an existing key pair: ecdsa:p-256 -> ed25519.
   const rotated = await coffre.coffre(['regenerate', 'app/prod/AUTH_SIGNING_PRIVATE_KEY', '--recipe', 'ed25519']);
   assert.equal(rotated.code, 0, rotated.stderr);
   assert.equal(
@@ -382,26 +361,22 @@ test('regenerate --recipe rotates a key onto a new algorithm/recipe, keeping pai
     [[newPair, 'AUTH_SIGNING_PRIVATE_KEY-v1'], [newPair, 'AUTH_SIGNING_PUBLIC_KEY-v1']],
   );
 
-  // Rotating a hand-typed symmetric key onto a recipe.
   const sym = await coffre.coffre(['regenerate', 'app/prod/TYPED_KEY', '--recipe', 'bytes:32:hex']);
   assert.equal(sym.code, 0, sym.stderr);
   assert.match(coffre.writes[1]!.TYPED_KEY!.value!, /^[0-9a-f]{64}$/);
   assert.deepEqual(coffre.writes[1]!.TYPED_KEY!.generated, { recipe: 'bytes:32:hex' });
   assert.equal(coffre.writes[1]!.TYPED_KEY!.replaces, 'TYPED_KEY-v2');
 
-  // Rotating a hand-typed private key onto ed25519 creates the companion public key with replaces: null.
   const handPair = await coffre.coffre(['regenerate', 'app/prod/HAND_PRIVATE_KEY', '--recipe', 'ed25519']);
   assert.equal(handPair.code, 0, handPair.stderr);
   assert.deepEqual(Object.keys(coffre.writes[2]!), ['HAND_PRIVATE_KEY', 'HAND_PUBLIC_KEY']);
   assert.equal(coffre.writes[2]!.HAND_PRIVATE_KEY!.replaces, 'HAND_PRIVATE_KEY-v1');
   assert.equal(coffre.writes[2]!.HAND_PUBLIC_KEY!.replaces, null);
 
-  // Invalid --recipe fails with usage error (exit 2) before hitting the server.
   const before = coffre.writes.length;
   const bad = await coffre.coffre(['regenerate', 'app/prod/TYPED_KEY', '--recipe', 'rsa:2048']);
   assert.equal(bad.code, 2);
   assert.match(bad.stderr, /--recipe:.*"rsa:2048" is no recipe/);
-  // Derived public key name past 128 chars fails locally before writing.
   const tooLong = await coffre.coffre(['regenerate', `app/prod/LONG_${'A'.repeat(120)}`, '--recipe', 'ed25519']);
   assert.equal(tooLong.code, 1);
   assert.match(tooLong.stderr, /is no key name/);

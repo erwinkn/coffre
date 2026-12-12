@@ -1,12 +1,3 @@
-// A credential's egress in workerd, as on Cloudflare: its requests leave
-// through a binding, here a service binding to the Worker itself in place of
-// a VPC Service's, which local workerd cannot run. The binding is handed the
-// URL and init the proxy made, and what it answers goes back to the app as
-// an upstream's: a redirect kept on the proxy, an upload streamed, never
-// held whole. A binding the Worker lacks fails the configuration. And a
-// workload's body that declares its Content-Digest streams out of workerd to
-// an upstream on this machine, which gets it whole only if it is that digest.
-// 0.14.7's suite, on 0.16's plugin contract (`workers/egress-worker.ts`).
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -27,7 +18,6 @@ const NAME = 'coffre-egress-workers-test';
 
 let dir: string;
 let worker: Unstable_DevWorker;
-/** The upstream on this machine: each request it got whole, and how much it got of each it did not. */
 let upstream: Server;
 const whole: { headers: IncomingHttpHeaders; length: number; sha256: string }[] = [];
 const broken: number[] = [];
@@ -56,7 +46,6 @@ before(async () => {
       vars: { UPSTREAM: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v3` },
     }),
   );
-  // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   worker = await unstable_dev(fileURLToPath(new URL('./workers/egress-worker.ts', import.meta.url)), {
     config: join(dir, 'wrangler.json'),
@@ -76,7 +65,6 @@ test('a request leaves through the binding with the real key, and its redirect s
   const sent = await worker.fetch('/use/schumann/companies?q=acme', { method: 'POST', headers: { 'x-api-key': HANDLE, 'content-type': 'application/json' }, body: '{"siren":"123"}' });
   assert.equal(sent.status, 200);
   assert.deepEqual(await sent.json(), { url: 'https://dev.api.europ.schuman.io/companies?q=acme', method: 'POST', key: true, signed: false, contentLength: '15', length: 15 });
-  // The binding answers the 3xx as it is, not followed: the proxy makes it its own URL for it.
   const moved = await worker.fetch('/use/schumann/moved', { headers: { 'x-api-key': HANDLE }, redirect: 'manual' });
   assert.equal(moved.status, 302);
   assert.equal(moved.headers.get('location'), 'https://secrets.acme.example/use/market/dev/schumann/companies?page=2');
@@ -107,7 +95,6 @@ test('a binding the Worker lacks, undefined in its env, fails the configuration'
 test("a workload's 55 MB document that declares its Content-Digest streams out of workerd whole, with its length; other bytes never arrive whole", { timeout: 120_000 }, async () => {
   const body = randomBytes(55_000_000);
   const sha256 = createHash('sha256').update(body).digest('hex');
-  // Straight to workerd, as Cloudflare's edge hands a Worker a request, with its content-length: `worker.fetch` sends any body chunked.
   const send = (bytes: Uint8Array<ArrayBuffer>) =>
     fetch(`http://${worker.address}:${worker.port}/use/yousign/documents`, {
       method: 'POST',
@@ -121,7 +108,6 @@ test("a workload's 55 MB document that declares its Content-Digest streams out o
   assert.equal(whole.at(-1)!.headers['content-digest'], contentDigest(sha256));
   assert.equal(whole.at(-1)!.headers['x-dropped'], undefined);
   assert.equal(whole.at(-1)!.headers.authorization, 'Bearer sk_schumann_real_0123456789abcdef');
-  // The same length, one bit else: refused once all of it has passed, and the upstream, cut off before its last byte, has none of it whole.
   const tampered = Buffer.from(body);
   tampered[body.length >> 1]! ^= 1;
   const refused = await send(tampered);
@@ -130,7 +116,6 @@ test("a workload's 55 MB document that declares its Content-Digest streams out o
   assert.equal(whole.length, 1);
   assert.equal(broken.length, 1);
   assert.ok(broken[0]! < body.length, `the upstream got ${broken[0]} bytes of ${body.length}`);
-  // An empty body under that digest: whole once its headers are sent, so refused before they are.
   const empty = await send(new Uint8Array(0));
   assert.deepEqual([empty.status, ((await empty.json()) as { message: string }).message], [400, 'the body is not what its Content-Digest says']);
   await new Promise((resolve) => setTimeout(resolve, 100));

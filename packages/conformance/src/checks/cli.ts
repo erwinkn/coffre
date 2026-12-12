@@ -1,10 +1,3 @@
-// `coffre verify`, as an operator runs it against this deployment: the
-// CLI's own entry, as @coffre/cli ships it, in a child process with a home
-// of its own and none of this process's COFFRE_ variables. `verify
-// instance` with a token from CI, signed in with `coffre login --token`; with `coffre login`, as a user,
-// who is turned away, and as the admin, twice, then interrupted, its
-// session left signed in each time; and `verify keys` with this
-// deployment's keys, a wrong one and a malformed one.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -20,16 +13,12 @@ import { KEYS } from '../fixtures.ts';
 import { expect, Failure } from '../report.ts';
 import type { Person } from './people.ts';
 
-/** What `coffre verify instance` makes and finds on an instance, as an owner: its own place, service and key. */
 export const PROBE = { project: 'conformance', environment: 'live', service: 'token:conformance-probe', key: 'SIGN_IN_CANARY' } as const;
 
-/** A canary the token reads, as `--canary` names it. */
 export type Canary = { project: string; environment: string; key: string; value: string };
 
-/** What a credential coffre issues, or a canary, looks like in a run's output. */
 const SHOWN = /coffre_(svc|cli|web)_[A-Za-z0-9_-]{8,}|coffre-canary-[0-9a-f]{8,}/;
 
-/** The CLI's entry, as its package ships it: built, as a deployment installs it. */
 function entry(): string {
   const main = join(dirname(createRequire(import.meta.url).resolve('@coffre/cli/package.json')), 'dist', 'main.js');
   if (!existsSync(main)) throw new Failure('@coffre/cli is not built: run `pnpm build` at the root of the coffre repository');
@@ -38,10 +27,8 @@ function entry(): string {
 
 type Run = { code: number | null; output: string };
 
-/** A running command: what it has printed so far, stdout and stderr as one, and its exit. */
 type Running = { output: () => string; exited: Promise<number | null>; kill: (signal: NodeJS.Signals) => void; waitFor: (pattern: RegExp, what: string) => Promise<RegExpExecArray> };
 
-/** The CLI with a home of its own, where `coffre login` keeps its session: one person's terminal. */
 export class Cli {
   readonly origin: string;
   readonly home: string;
@@ -85,7 +72,6 @@ export class Cli {
     return { code, output: running.output() };
   }
 
-  /** The session `coffre login` keeps here, for this run to check it is still signed in. */
   session(): string {
     const store = JSON.parse(readFileSync(join(this.home, '.coffre', 'credentials.json'), 'utf8')) as { instances: Record<string, { token?: string }> };
     const token = store.instances[this.origin]?.token;
@@ -98,7 +84,6 @@ export class Cli {
   }
 }
 
-/** `coffre login`, approved by `person` in their browser, as they would: the CLI's own session. */
 export async function cliLogin(cli: Cli, person: Person): Promise<{ detail: string; value: Cli }> {
   const login = cli.start(['login', cli.origin, '--no-browser']);
   const [, code] = await login.waitFor(/shows the code\s+(\S+)/, 'its device login');
@@ -109,16 +94,13 @@ export async function cliLogin(cli: Cli, person: Person): Promise<{ detail: stri
   return { detail: `${person.email}, through \`coffre login\` approved in the browser`, value: cli };
 }
 
-/** The marks a run printed, by check: `✓`, `✗` or `–`. */
 function marks(output: string): Record<string, string> {
   const lines = [...output.matchAll(/^ {2}([✓✗–]) (\S.{18}) /gm)];
   return Object.fromEntries(lines.map(([, mark, name]) => [name!.trim(), mark!]));
 }
 
-/** The token's run, from CI: as no one, then as the token, which reads no audit log but its project's, so holds none to its head. */
 export async function verifyWithToken(cli: Cli, live: { token: string; canary: Canary }): Promise<string> {
   const { canary } = live;
-  // As a CI step does: the token piped to `coffre login --token`, then the canary's value to the check.
   const login = await cli.run(['login', cli.origin, '--token'], {}, `${live.token}\n`);
   expect(login.code === 0, `coffre login --token exited ${login.code}`, login.output);
   const run = await cli.run(['verify', 'instance', cli.origin, '--canary', `${canary.project}/${canary.environment}/${canary.key}`], {}, `${canary.value}\n`);
@@ -130,7 +112,6 @@ export async function verifyWithToken(cli: Cli, live: { token: string; canary: C
   return `${ok} checks ok as no one and as the token; neither the token nor the canary shown`;
 }
 
-/** What a run as an owner must leave as it was: every member and their grants, but its service; every project and environment. */
 async function everythingElse(api: CoffreClient): Promise<string> {
   const { members } = await api.members.list();
   const { projects } = await api.projects.list();
@@ -140,7 +121,6 @@ async function everythingElse(api: CoffreClient): Promise<string> {
   });
 }
 
-/** Signed in as a user, the run says so, and makes nothing; their session stays. Returns what it must leave as it was. */
 export async function verifyAsUser(cli: Cli, user: Person, admin: Person): Promise<{ detail: string; value: string }> {
   const before = await everythingElse(admin.api);
   const run = await cli.run(['verify', 'instance']);
@@ -157,13 +137,11 @@ export async function verifyAsUser(cli: Cli, user: Person, admin: Person): Promi
   return { detail: `${user.email}, a user, is told plainly; nothing made, the session still signed in`, value: before };
 }
 
-/** One run as the admin, with their `coffre login` session: every check passes, none skipped, and the session stays. Returns its setup's line. */
 export async function verifyAsOwner(cli: Cli): Promise<{ detail: string; value: string }> {
   const session = cli.session();
   const run = await cli.run(['verify', 'instance']);
   const seen = marks(run.output);
   expect(run.code === 0, `coffre verify instance as the admin exited ${run.code}`, run.output);
-  // Signed in, nothing is out of reach: a check skipped would only be noise.
   expect(seen['owner log proofs'] === '✓', "the run did not hold the log's newest entries to the head the vault signed", run.output);
   const skipped = Object.entries(seen).filter(([, mark]) => mark !== '✓').map(([name]) => name);
   expect(skipped.length === 0, `the run skipped ${skipped.join(', ')}`, run.output);
@@ -174,11 +152,6 @@ export async function verifyAsOwner(cli: Cli): Promise<{ detail: string; value: 
   return { detail: `${Object.keys(seen).length} checks ok, the session still signed in; ${setup.split(';')[0]}`, value: setup };
 }
 
-/**
- * `coffre verify instance` interrupted mid-run by a Ctrl-C: it exits 130
- * with its credential revoked, the session still signed in, and nothing it
- * printed shows either, or its canary.
- */
 export async function verifyInterrupted(cli: Cli, admin: Person): Promise<string> {
   const session = cli.session();
   const running = cli.start(['verify', 'instance']);
@@ -197,14 +170,7 @@ export async function verifyInterrupted(cli: Cli, admin: Person): Promise<string
   return 'Ctrl-C mid-run: exit 130, its credential revoked, the session still signed in; nothing it printed shows either, or its canary';
 }
 
-/**
- * After the runs: the second found everything the first made; the service
- * holds no credential; the session is the one `coffre login` made, still
- * signed in; the canary an operator keeps beside is as it was; nothing
- * else changed; the runs' reads are in the audit log.
- */
 export async function verifyLeftovers(cli: Cli, admin: Person, setups: string[], before: string, kept: Canary): Promise<string> {
-  // Shown as people read it, service:<name>, though the API keeps token:<name>.
   expect(setups[0]!.includes(`the service account ${PROBE.service.replace(/^token:/, 'service:')}`), 'the first run did not make its service account', setups[0]);
   expect(setups.slice(1).every((line) => line.startsWith('all found')), 'a later run made something again', setups);
   const { tokens } = await admin.api.tokens.list(PROBE.service);
@@ -221,11 +187,6 @@ export async function verifyLeftovers(cli: Cli, admin: Person, setups: string[],
   return `the second run found all; ${PROBE.service} holds no credential; the CLI's session signed in; ${place}/${kept.key} untouched; nothing else changed; ${entries.length} entries by ${PROBE.service} stay`;
 }
 
-/**
- * `coffre verify keys`, with the admin's session, the key piped in: this
- * deployment's vault key passes, its vault ID as given; a wrong key and a
- * malformed one each fail, named. No key is ever printed.
- */
 export async function verifyKeys(cli: Cli): Promise<string> {
   const wrong = Buffer.alloc(32, 7).toString('base64');
   const runs: { args: string[]; input: string; code: number; key: string; said?: RegExp }[] = [
@@ -242,18 +203,6 @@ export async function verifyKeys(cli: Cli): Promise<string> {
   return "this deployment's vault key passes, vault ID included; a wrong key and a malformed one are each named; no key shown";
 }
 
-/**
- * Everything the API does, the CLI does: with the admin's `coffre login`
- * session, a project and its environment, made twice, the second time
- * changing nothing, a secret set and renamed, a
- * service admitted and granted, a token issued into a 0600 file, then
- * piped to `coffre login --token` in a CLI of the service's own, read
- * with, revoked after its preview, and refused from then on; the grant
- * revoked, the secret and the project archived. A personal token too, for
- * an agent's CLI of its own: it reads within its scope, writes nothing
- * past it, makes no token, and is refused once revoked. No token shows in
- * what any prints.
- */
 export async function manageByCli(cli: Cli): Promise<string> {
   const steps: string[] = [];
   const ci = new Cli(cli.origin);
@@ -265,8 +214,6 @@ export async function manageByCli(cli: Cli): Promise<string> {
     return run.output;
   };
   const [coffre, service, agent] = [as(cli, ''), as(ci, ', as the service'), as(helper, ', with a personal token')];
-  // A revocation takes up to the vault's memory, 2 seconds (D218): the token was asked about a moment ago. Asked every
-  // 250 ms until refused, for that and a second more.
   const revoked = async (who: Cli, label: string, args: string[]): Promise<void> => {
     for (const started = Date.now(); ; await sleep(250)) {
       const run = await who.run(args, {});
@@ -282,7 +229,6 @@ export async function manageByCli(cli: Cli): Promise<string> {
     const value = `cli-value-${randomBytes(8).toString('hex')}`;
     await coffre(['projects', 'create', 'conformance-cli', '--name', 'CLI']);
     await coffre(['environments', 'create', 'conformance-cli/ci']);
-    // Made again, as a script that makes what it needs does: the server refuses it, `exists`, and the CLI says nothing changed.
     const again = (await coffre(['projects', 'create', 'conformance-cli'])) + (await coffre(['environments', 'create', 'conformance-cli/ci']));
     expect(again.includes('conformance-cli exists already: nothing changed') && again.includes('conformance-cli/ci exists already: nothing changed'),
       'making a project or an environment that is there already did not say nothing changed', again);
@@ -300,7 +246,6 @@ export async function manageByCli(cli: Cli): Promise<string> {
     const token = readFileSync(file, 'utf8').trim();
     expect(/^coffre_svc_/.test(token) && (statSync(file).mode & 0o777) === 0o600, 'the token file is not a 0600 file holding a service token', statSync(file).mode);
     expect(!wrote.includes(token), 'tokens issue --output-file printed the token');
-    // The token as CI uses it: piped to `coffre login --token`.
     const signedIn = await service(['login', cli.origin, '--token'], `${token}\n`);
     expect(!signedIn.includes(token), 'coffre login --token printed the token');
     const read = await service(['get', 'conformance-cli/ci/API_TOKEN']);
@@ -314,7 +259,6 @@ export async function manageByCli(cli: Cli): Promise<string> {
     await coffre(['tokens', 'revoke', 'conformance-deploy', listed!.id, '--apply']);
     await revoked(ci, ', as the service', ['get', 'conformance-cli/ci/API_TOKEN']);
 
-    // A personal token, for an agent with a CLI of its own: it reads as the admin, within its scope, and makes no token.
     const personal = join(cli.home, 'agent-token');
     await coffre(['tokens', 'issue', '--label', 'conformance-agent', '--scope', 'conformance-cli/ci=viewer', '--expires-in', '30m', '--output-file', personal]);
     const pat = readFileSync(personal, 'utf8').trim();

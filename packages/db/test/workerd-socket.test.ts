@@ -1,5 +1,3 @@
-// The driver's socket on workerd (platform.workerd.ts), over a stand-in for `cloudflare:sockets`, which Node has not.
-// packages/vault/test/workers-socket.test.ts holds the real socket to the same in workerd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -7,7 +5,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { WorkerdSocket } from '../src/postgres-js/platform.workerd.ts';
 
-/** A raw socket whose writes never finish, as under backpressure, saying what was done to it. */
 function stuck() {
   const done: string[] = [];
   const raw = {
@@ -29,8 +26,6 @@ test("destroyed, a socket aborts its writes, a write stuck under backpressure or
   const socket = new WorkerdSocket();
   socket.raw = raw;
   socket.writer = raw.writable.getWriter();
-  // A JS stream aborts its sink only once the write under way is done, which this one never is; workerd's native one
-  // drops it (workers-socket.test.ts): what is asked of the writer is what counts here.
   const abort = socket.writer.abort.bind(socket.writer);
   socket.writer.abort = (reason?: unknown) => {
     done.push('writes aborted');
@@ -41,7 +36,6 @@ test("destroyed, a socket aborts its writes, a write stuck under backpressure or
   socket.on('close', () => said.push('close'));
   socket.on('error', () => said.push('error'));
   socket.write(Buffer.from('Q'));
-  // Terminate written first, as an orderly end does: held behind the write.
   socket.end(Buffer.from('X'));
   await sleep(10);
   assert.deepEqual(done, []);
@@ -49,7 +43,6 @@ test("destroyed, a socket aborts its writes, a write stuck under backpressure or
   socket.destroy();
   await sleep(10);
   assert.deepEqual(done, ['writes aborted', 'reads cancelled', 'closed'], 'nothing buffered left to send before the close');
-  // The writes the abort failed say nothing more: one close, no error after it.
   assert.deepEqual(said, ['close']);
 });
 

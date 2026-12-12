@@ -1,7 +1,3 @@
-// A credential's rules, `rules: [allow(…), deny(…)]`: the first that matches a request's method and path decides, and
-// a request none matches is refused, before the vault opens anything or a byte goes upstream. The credential here is
-// shaped like a database provider's, whose key reaches every instance of a project, the live one included: its rules
-// let a holder snapshot the live instance and do anything to the others, and nothing else to the live one.
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -23,7 +19,6 @@ const LIVE = '0d6f2c4e-8b1a-4c3d-9e5f-a7b6c5d4e3f2';
 const COPY = '7f3ab21c-5d4e-4f60-8a9b-0c1d2e3f4a5b';
 const UPSTREAM = 'https://rdb.example/v1';
 
-/** Every request the egress was asked to send. */
 const sent: { method: string; url: URL; body: string | null; headers: Headers }[] = [];
 const egress: Egress = {
   async fetch(input, init) {
@@ -34,10 +29,8 @@ const egress: Egress = {
 const upstreamFetch = mock.method(globalThis, 'fetch', egress.fetch);
 after(() => upstreamFetch.mock.restore());
 
-/** The addresses a copy's endpoint may take, by environment: a body that names another, the live instance's or another environment's, never goes. */
 const POOLS: Record<string, string[]> = { prod: ['192.168.255.240', '192.168.255.241'], dev: ['192.168.255.224'] };
 const NETWORK = '5b1c9e0a-3f2d-4c8b-9a7e-6d5c4b3a2f10';
-/** An endpoint on the private network, at one of its environment's pool addresses, and nothing else in the body. */
 const onPool = (body: unknown, { environment }: Place) => {
   const spec = (body as { endpoint_spec?: { private_network?: Record<string, unknown> } }).endpoint_spec;
   const network = spec?.private_network;
@@ -47,7 +40,6 @@ const onPool = (body: unknown, { environment }: Place) => {
 };
 const endpoint = (ip: string) => ({ endpoint_spec: { private_network: { private_network_id: NETWORK, service_ip: ip } } });
 
-/** What `counted` was given, and its rule: a limit that is a number. */
 const given: { body: unknown; place: Place }[] = [];
 const counted = (body: unknown, place: Place) => {
   given.push({ body, place });
@@ -61,18 +53,14 @@ const rules: Rule[] = [
   deny('*', `/instances/${LIVE}/**`),
   allow('POST', '/instances'),
   allow('POST', '/snapshots/{uuid}/create-instance'),
-  // Any other instance, itself and everything under it.
   allow('*', '/instances/{uuid}/**'),
 ];
 
 const proxy = testProxy({
   credentials: {
     rdb: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules },
-    // Rules beside methods and paths: each holds, and the rules decide what the other two let through.
     narrow: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), methods: ['GET', 'POST'], paths: ['/instances'], rules: [deny('POST', '/instances'), allow('*', '/**')] },
-    // A body rule: a copy's endpoint only at a pool address, and the rules after it never reached for that path.
     endpoints: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/instances/{uuid}/endpoints', { body: onPool }), allow('*', '/**')] },
-    // A body rule that keeps what it was given, to show which value and place it checks.
     limited: { upstream: UPSTREAM, inject: header('x-auth-token', '{RDB_KEY}'), rules: [allow('POST', '/limit', { body: counted })] },
     s3: {
       upstream: 'https://s3.example',
@@ -123,11 +111,9 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-/** `method path` through a credential with Ada's handle, the stable URL's. */
 const asHandle = (method: string, path: string, init: RequestInit = {}) =>
   app.request(`/use/${path.replace(/^\//, '')}`, { ...init, method, headers: { ...(init.headers as Record<string, string>), "x-auth-token": handle }, ...(method === 'GET' || method === 'HEAD' ? {} : { body: '{}' }) });
 
-/** The same as the deploy service's session, its proof under the gate's nonce: `{}`, unless `sending` says the body and its type. */
 async function asSession(method: string, path: string, sending?: { body: string | Uint8Array<ArrayBuffer>; type?: string; headers?: Record<string, string> }): Promise<Response> {
   const url = `${PUBLIC_URL}/use/${path.replace(/^\//, '')}`;
   const given = sending?.body ?? (method === 'GET' || method === 'HEAD' ? '' : '{}');
@@ -137,7 +123,6 @@ async function asSession(method: string, path: string, sending?: { body: string 
   return app.request(`/use/${path.replace(/^\//, '')}`, { method, headers: { ...headers, authorization: `DPoP ${deploy.token}`, dpop: proof }, ...(body.length === 0 ? {} : { body }) });
 }
 
-/** What a refusal says, and that nothing opened or went. */
 async function refused(answer: Response, message: RegExp, opened: number) {
   const body = (await answer.json()) as { error: string; reason: string; message: string };
   assert.deepEqual([answer.status, body.reason, answer.headers.get('coffre-proxy')], [403, 'rule', 'refused'], JSON.stringify(body));
@@ -182,7 +167,6 @@ test('a request no rule matches is refused: a path the rules do not name, a meth
   for (const [method, path] of [['DELETE', '/endpoints/aa'], ['POST', '/backups'], ['POST', `/endpoints/${COPY}/migrate`], ['DELETE', '/instances'], ['PUT', `/snapshots/${COPY}`], ['POST', `/snapshots/${COPY}`], ['GET', '/'], ['HEAD', '/snapshots']]) {
     await refused(await asHandle(method!, `/rdb${path}`), new RegExp(`^rdb has no rule that allows ${method} `), 0);
   }
-  // The credential itself, with no path or a bare slash.
   await refused(await asHandle('GET', '/rdb'), /^rdb has no rule that allows GET \/$/, 0);
   await refused(await asHandle('GET', '/rdb/'), /^rdb has no rule that allows GET \/$/, 0);
 });
@@ -203,7 +187,6 @@ test('a method is read in capitals: a lowercase patch is held to the rules for P
   const lowercase = testProxy({ credentials: { x: { upstream: UPSTREAM, inject: header('x', '{K}'), rules: [deny('PATCH', '/a'), allow('*', '/**')] } } });
   assert.ok(lowercase);
   assert.deepEqual(decide([deny('PATCH', '/a'), allow('*', '/**')], 'patch', '/a'), { allowed: false, rule: 'deny(PATCH, /a)' });
-  // Through the proxy, as fetch sends it: `patch` as written.
   await refused(await asHandle('patch', `/rdb/instances/${LIVE}`), /^rdb refuses PATCH \/instances\//, 0);
 });
 
@@ -240,7 +223,6 @@ test('decide answers as the proxy does, naming the rule that decided', () => {
   assert.deepEqual(decide(rules, 'DELETE', `/instances/${LIVE}`), { allowed: false, rule: `deny(*, /instances/${LIVE}/**)` });
   assert.deepEqual(decide(rules, 'DELETE', `/instances/${COPY}`), { allowed: true, rule: 'allow(*, /instances/{uuid}/**)' });
   assert.deepEqual(decide(rules, 'DELETE', '/endpoints/x'), { allowed: false, rule: null });
-  // `**` takes nothing too: the instance itself, and everything under it.
   assert.equal(decide([allow('*', '/a/**')], 'GET', '/a').allowed, true);
   assert.equal(decide([allow('*', '/a/**')], 'GET', '/a/b/c').allowed, true);
   assert.equal(decide([allow('*', '/a/**')], 'GET', '/ab').allowed, false);
@@ -263,24 +245,20 @@ test('rules are a list of allow and deny, each methods and a pattern of segments
   assert.doesNotThrow(made([allow(['get', 'post'], '/a/*/{uuid}/**'), deny('*', '/')]));
 });
 
-/** A POST to a copy's endpoints with `body` as the app wrote it, as a handle. */
 const postEndpoint = (body: string | Uint8Array<ArrayBuffer>, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
   app.request(`/use/endpoints/instances/${COPY}/endpoints`, { method: 'POST', headers: { ...headers, 'x-auth-token': handle }, body });
 
 test('an allow with body lets a body it passes go on, as the JSON it read, as a handle and as a session', async () => {
   const written = JSON.stringify(endpoint('192.168.255.240/22'));
-  // As the app wrote it, spaced and with an escape: what goes is the value, written again.
   const given = `{ "endpoint_spec": { "private_network": { "private_network_id": "${NETWORK}", "service\\u005fip": "192.168.255.240/22" } } }`;
   const handled = await postEndpoint(given, { 'content-type': 'application/json; charset=utf-8' });
   assert.equal(handled.status, 200, await handled.clone().text());
   assert.deepEqual([sent.length, sent[0]!.body, sent[0]!.headers.get('content-type')], [1, written, 'application/json']);
   sent.length = 0;
-  // A session's body declares its digest, so it would stream: one a rule checks is read whole, and its digest made again.
   const session = await asSession('POST', `/endpoints/instances/${COPY}/endpoints`, { body: given });
   assert.equal(session.status, 200, await session.clone().text());
   assert.deepEqual([sent.length, sent[0]!.body, sent[0]!.headers.get('content-type')], [1, written, 'application/json']);
   assert.equal(sent[0]!.headers.get('content-digest'), `sha-256=:${Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(written))).toString('base64')}:`);
-  // The rules after it are for other paths: a body is read for none of theirs.
   sent.length = 0;
   assert.equal((await asHandle('POST', `/endpoints/instances/${COPY}/users`)).status, 200);
 });
@@ -309,7 +287,6 @@ test('an allow with body refuses, before anything opens, a body it does not pass
   ]) {
     await refused(await postEndpoint(JSON.stringify(body)), none, 0);
   }
-  // A check that throws refuses: here, on a body with no endpoint_spec.
   await refused(await postEndpoint('{}'), none, 0);
   await refused(await postEndpoint(''), json, 0);
   await refused(await postEndpoint('{"endpoint_spec":'), json, 0);
@@ -319,9 +296,7 @@ test('an allow with body refuses, before anything opens, a body it does not pass
   for (const headers of types) {
     await refused(await postEndpoint(good, headers), json, 0);
   }
-  // Another environment's address, from prod: each environment's pool is its own.
   await refused(await postEndpoint(JSON.stringify(endpoint('192.168.255.224/22'))), none, 0);
-  // As a session too, the proof valid: the body is what the rule holds, not who sent it.
   await refused(await asSession('POST', `/endpoints/instances/${COPY}/endpoints`, { body: JSON.stringify(endpoint('192.168.0.2/22')) }), none, 0);
   await refused(await asSession('POST', `/endpoints/instances/${COPY}/endpoints`, { body: JSON.stringify(endpoint('192.168.255.224/22')) }), none, 0);
   await refused(await asSession('POST', `/endpoints/instances/${COPY}/endpoints`, { body: good, type: 'application/json; charset = iso-8859-1' }), json, 0);
@@ -331,23 +306,19 @@ test('an allow with body refuses, before anything opens, a body it does not pass
 test('a body is checked as it goes: written, read again, from its place, its type said again', async () => {
   const limited = (body: string, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
     app.request('/use/limited/limit', { method: 'POST', headers: { ...headers, 'x-auth-token': handle }, body });
-  // 1e400 parses as Infinity and goes as null: the check is given null, and refuses it, as a handle and as a session.
   await refused(await limited('{"limit":1e400}'), /^limited refuses POST \/limit: its body is none its allow takes$/, 0);
   await refused(await asSession('POST', '/limited/limit', { body: '{"limit":1e400}' }), /^limited refuses POST \/limit: its body is none its allow takes$/, 0);
   assert.deepEqual(given.map((one) => one.body), [{ limit: null }, { limit: null }]);
   given.length = 0;
-  // -0 goes as 0, which is what the check is given; the type goes as application/json whatever its parameters said.
   const answer = await limited('\uFEFF{"limit":-0}', { 'content-type': 'Application/JSON ; Charset = "UTF-8"; profile="v1; charset; v2"' });
   assert.equal(answer.status, 200, await answer.clone().text());
   assert.deepEqual([sent[0]!.body, sent[0]!.headers.get('content-type')], ['{"limit":0}', 'application/json']);
   assert.ok(Object.is((given[0]!.body as { limit: number }).limit, 0));
-  // The place is the handle's, and the session's.
   sent.length = 0;
   assert.equal((await asSession('POST', '/limited/limit', { body: '{"limit":2}' })).status, 200);
   assert.deepEqual(given.map((one) => one.place), [{ project: 'ops', environment: 'prod' }, { project: 'ops', environment: 'prod' }]);
   const nested = '['.repeat(2600) + '1' + ']'.repeat(2600);
   assert.equal((await limited(`{"limit":1,"nested":${nested}}`)).status, 200);
-  // decide gives its check the same value and place.
   given.length = 0;
   assert.equal(decide([allow('POST', '/limit', { body: counted })], 'POST', '/limit', { body: { limit: Infinity }, place: 'ops/dev@me' }).allowed, false);
   assert.deepEqual(given, [{ body: { limit: null }, place: { project: 'ops', environment: 'dev' } }]);
@@ -368,11 +339,9 @@ test('decide checks a body as the proxy does: the value written and read again, 
   const prod = (body: unknown) => ({ body, place: 'ops/prod' });
   assert.deepEqual(decide(checked, 'POST', at, prod(endpoint('192.168.255.241/22'))), { allowed: true, rule: 'allow(POST, /instances/{uuid}/endpoints, { body })' });
   assert.deepEqual(decide(checked, 'POST', at, prod(endpoint('192.168.0.2/22'))), { allowed: false, rule: 'allow(POST, /instances/{uuid}/endpoints, { body })' });
-  // Each environment's pool: dev's address from dev, and not from prod.
   assert.equal(decide(checked, 'POST', at, { body: endpoint('192.168.255.224/22'), place: 'ops/dev' }).allowed, true);
   assert.equal(decide(checked, 'POST', at, prod(endpoint('192.168.255.224/22'))).allowed, false);
   assert.equal(decide(checked, 'POST', at).allowed, false);
-  // Written and read again: what JSON drops, the check never sees.
   assert.equal(decide([allow('POST', '/a', { body: (body) => !('gone' in (body as object)) })], 'POST', '/a', prod({ gone: undefined })).allowed, true);
   assert.equal(decide(checked, 'GET', at).allowed, false);
 });

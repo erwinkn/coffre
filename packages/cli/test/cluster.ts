@@ -1,13 +1,7 @@
-// Disposable Postgres clusters, for the tests of `coffre setup`: roles are
-// cluster-wide, so these make and drop coffre's own. scripts/test-setup.sh
-// starts them, from `pnpm test:schema`: one, another, for a second
-// deployment on a server of its own, and a small one.
 import { postgresClient, quoteIdentifier, type PostgresClient } from '@coffre/db/connect';
 
-/** The cluster's superuser URL, without a database; and the other's. */
 export const CLUSTER = process.env.COFFRE_TEST_SETUP_CLUSTER;
 export const OTHER_CLUSTER = process.env.COFFRE_TEST_SETUP_OTHER_CLUSTER;
-/** One that lets in only 15 connections, 3 of them for superusers: too few for coffre's two Hyperdrive configs. */
 export const SMALL_CLUSTER = process.env.COFFRE_TEST_SETUP_SMALL_CLUSTER;
 export const needsCluster = { skip: CLUSTER === undefined && 'needs a disposable cluster: scripts/test-setup.sh' };
 
@@ -20,7 +14,6 @@ export async function asSuperuser<T>(database: string, work: (client: PostgresCl
   }
 }
 
-/** Connect as `url`, and say whether it worked. */
 export async function connects(url: string): Promise<boolean> {
   const client = postgresClient(url, { max: 1 });
   try {
@@ -33,7 +26,6 @@ export async function connects(url: string): Promise<boolean> {
   }
 }
 
-/** The cluster as a fresh managed service's: no coffre roles, no databases of ours. */
 export async function emptyCluster(cluster = CLUSTER): Promise<void> {
   await asSuperuser('postgres', async (client) => {
     for (const { datname } of await client.unsafe<{ datname: string }[]>("SELECT datname FROM pg_database WHERE datname LIKE 'setup\\_%'")) {
@@ -43,11 +35,6 @@ export async function emptyCluster(cluster = CLUSTER): Promise<void> {
   }, cluster);
 }
 
-/**
- * A database, and the URL of its administrator: the superuser, or an owner
- * as PlanetScale and other managed hosts give one, with CREATEROLE and
- * CREATEDB but neither superuser nor any role's membership.
- */
 export async function database(name: string, as: 'superuser' | 'owner'): Promise<string> {
   if (as === 'superuser') {
     await asSuperuser('postgres', (client) => client.unsafe(`CREATE DATABASE ${name}`));

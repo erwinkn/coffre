@@ -8,10 +8,8 @@ import { join } from 'node:path';
 import { workload } from '../src/workload.ts';
 import { aws, azure, enrollment, gcp, github, keyAudience, kubernetes, oidc, sigv4, vercel, type ProofContext } from '../src/workload-proofs.ts';
 
-/** The real one, for the tests that mock time: their I/O (a token's file, WebCrypto) runs on it. */
 const realSetTimeout = globalThis.setTimeout;
 
-/** A proof's context, its platform's answers given by `reply`, each request it made kept. */
 function context(reply: (url: string, init: RequestInit) => Response) {
   const asked: { url: string; init: RequestInit }[] = [];
   const given: ProofContext = {
@@ -45,7 +43,6 @@ test('aws() signs a GetCallerIdentity naming the instance and the key, and sends
   assert.ok('aws' in proof);
   assert.equal(proof.aws.url, 'https://sts.eu-west-3.amazonaws.com/');
   assert.equal(proof.aws.body, 'Action=GetCallerIdentity&Version=2011-06-15');
-  // Exactly the headers the exchange allows; the audience and the key under the signature.
   assert.deepEqual(Object.keys(proof.aws.headers).sort(), ['authorization', 'content-type', 'host', 'x-amz-date', 'x-amz-security-token', 'x-coffre-audience', 'x-coffre-key']);
   assert.equal(proof.aws.headers['x-coffre-key'], given.jkt);
   assert.equal(proof.aws.headers['x-coffre-audience'], given.audience);
@@ -115,7 +112,6 @@ test('enrollment() takes the code out of the environment, under whatever name he
   assert.throws(() => enrollment(undefined), /no enrollment code/);
 });
 
-/** A projected token's file, in a directory the test removes. */
 function tokenFile(t: test.TestContext, token: string) {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-k8s-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -131,13 +127,11 @@ test('kubernetes() never sends a token coffre took: it waits for the kubelet to 
   given.log = (line) => said.push(line);
   const proof = kubernetes(file);
   assert.deepEqual(await proof.prove(given), { oidc: 'token-1' });
-  // Not taken (a 503, a network failure): sent again.
   assert.deepEqual(await proof.prove(given), { oidc: 'token-1' });
   proof.accepted!();
   setTimeout(() => writeFileSync(file, 'token-2\n'), 1500);
   assert.deepEqual(await proof.prove(given), { oidc: 'token-2' });
   assert.deepEqual(said, [`coffre: the token at ${file} is already used; waiting for the next one (up to 10 minutes)`]);
-  // The next is not waited for when the kubelet wrote it before the renewal.
   proof.accepted!();
   writeFileSync(file, 'token-3\n');
   assert.deepEqual(await proof.prove(given), { oidc: 'token-3' });
@@ -165,7 +159,6 @@ test('kubernetes() gives up after 10 minutes of the same token, with what to che
   await proof.prove(given);
   proof.accepted!();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  /** Time, moved on a second at a time, with the file reads in between on real I/O, until the wait ends. */
   const waitOut = async <T>(running: Promise<T>) => {
     let done = false;
     const settled = running.then(
@@ -183,17 +176,9 @@ test('kubernetes() gives up after 10 minutes of the same token, with what to che
   assert.equal(await waitOut(proof.spent!(given)), false);
 });
 
-/**
- * A wait for the test's real I/O to end: each request Node hands its thread
- * pool (a file's read, a WebCrypto signature) is in flight from
- * its start until its callback has run, and the code that callback resumes
- * starts its next one in the same turn. So once none is in flight, the code
- * waits on mocked time alone, however slow the disk or the CPU.
- */
 function settled(t: test.TestContext) {
   const flying = new Map<number, string>();
   const hook = createHook({
-    // But random bytes: `getRandomValues` runs its job at once, with no callback, and only collection ends it.
     init: (id, type) => void (type.includes('REQ') && type !== 'RANDOMBYTESREQUEST' && flying.set(id, type)),
     after: (id) => void flying.delete(id),
     destroy: (id) => void flying.delete(id),
@@ -209,12 +194,6 @@ function settled(t: test.TestContext) {
   };
 }
 
-/**
- * A pod's sidecar on mocked time: `workload()` with `kubernetes()` on a
- * token file, signed in with `token-1`, against a fake coffre whose
- * sign-ins `answer` decides (200, for 100 seconds, unless it gives one).
- * The session proves again at 90% of that, 90 seconds on.
- */
 async function sidecar(t: test.TestContext, answer: (token: string) => Response | undefined = () => undefined, proofOf: (path: string) => ReturnType<typeof kubernetes> = kubernetes) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const file = tokenFile(t, 'token-1');
@@ -231,7 +210,6 @@ async function sidecar(t: test.TestContext, answer: (token: string) => Response 
   const session = await workload({ url: 'https://secrets.acme.example', service: 'api-prod', proof: proofOf(file), fetch: fetch as typeof globalThis.fetch, log: (line) => said.push(line), sigterm: false });
   t.after(() => session.close().catch(() => undefined));
   const idle = settled(t);
-  /** Mocked time moved on a second at a time, each once the file's reads and the requests' signatures it started are done. */
   const advance = async (ms: number) => {
     for (let at = 0; at < ms; at += 1000) {
       t.mock.timers.tick(1000);
@@ -296,11 +274,9 @@ test('a rotating OIDC file can still hold the spent token at re-proof and supply
 test('a token coffre answered 503 to is sent again at the retry: the sidecar signs in again with no new token from the kubelet', async (t) => {
   const answers = [unavailable()];
   const { file, sent, said, advance } = await sidecar(t, (token) => (token === 'token-2' ? answers.shift() : undefined));
-  // The kubelet's next, written before the session proves again.
   writeFileSync(file, 'token-2\n');
   await advance(90_000);
   assert.deepEqual(sent, ['token-1', 'token-2']);
-  // The retry, a second or so on, sends the token coffre did not take, and coffre takes it.
   await advance(2000);
   assert.deepEqual(sent, ['token-1', 'token-2', 'token-2']);
   assert.deepEqual(said, []);

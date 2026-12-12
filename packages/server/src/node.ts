@@ -1,31 +1,3 @@
-/**
- * coffre on Node, in the deployment's own TanStack Start app, built by Vite
- * as on Workers. The configuration, once:
- *
- *   // app/src/coffre.ts
- *   import { createCoffre, github, signin } from '@coffre/server/node';
- *   import { connectVault } from '@coffre/vault/node';
- *
- *   export const coffre = createCoffre({
- *     publicUrl: 'https://secrets.acme.example',
- *     database: process.env.DATABASE_URL,
- *     vault: connectVault('/run/coffre/vault.sock'),
- *     auth: signin({ providers: [github({ clientId: …, clientSecret: … })] }),
- *     auditChainKey: process.env.APP_KEY,
- *   });
- *
- * and Start's server entry, which hands each request coffre and runs the
- * scheduled job:
- *
- *   // app/src/server.ts
- *   coffre.schedule();
- *   export default { fetch: (request: Request) => handler.fetch(request, { context: coffre.request(request) }) };
- *
- * `vite build app` puts the server in `app/dist/server/server.js` and the
- * static files in `app/dist/client`, which any server that calls the
- * entry's `fetch` runs: `srvx --prod -s ../client app/dist/server/server.js`,
- * as TanStack Start documents for Node.
- */
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 
@@ -43,46 +15,27 @@ import { nodeTransport } from './workloads/node-transport.ts';
 
 export * from './index.ts';
 export type { CoffreContext, CoffreRequest, PageContext, Preferences } from './scope.ts';
-/** Limits for workload exchanges that count in this process: `signin({ workloads: { limits: processLimits() } })`. */
 export { processLimits } from './workloads/limits.ts';
 
-/** Bring the database up to date: what `coffre-server migrate` runs. */
 export function migrate(database: string): Promise<void> {
   return migrateDatabase(database);
 }
 
-/** coffre on Node: what the deployment's server entry runs. */
 export type CoffreNode = {
-  /** This request's coffre, for Start's handler to carry as its context: `handler.fetch(request, { context: coffre.request(request) })`. */
   request(request: Request): CoffreContext;
-  /** Run the scheduled job, the audit heartbeat and the vault's checkpoint of it: now, and every five minutes after. */
   schedule(): void;
-  /**
-   * A WebSocket a plugin answers, the credential proxy's database tunnel:
-   * the deployment's own HTTP server hands its `upgrade` events here,
-   * `server.on('upgrade', (request, socket, head) => coffre.upgrade(request, socket, head))`.
-   */
   upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
 };
 
 const SCHEDULE_MINUTES = 5;
 
-/** Walks of the audit watch's backlog after a scheduled run, at most: 10,000 entries each, a million a run. */
 const BACKLOG_WALKS = 100;
 
-/** How long before the next run the backlog's walks stop: a walk's time, with room to spare. */
 const BACKLOG_MARGIN_MS = 30_000;
 
-/**
- * coffre on Node, its configuration checked now. The database opens with
- * the first request or the first run of the scheduled job, and serves the
- * process's every request from then on.
- */
 export function createCoffre(config: NodeConfig): CoffreNode {
   const resolved = checkNodeConfig(config);
   let runtime: Promise<CoffreRuntime> | undefined;
-  // A rotation to a new app key goes on to its end as the process starts, beside the requests, which answer 503
-  // `rotating` meanwhile, `/livez` and `/readyz` aside: a Worker's CPU limit is not Node's.
   const ready = () =>
     (runtime ??= openDatabase(config.database).then((database) => {
       const rt = createRuntime(resolved, database.db, config.vault, nodeTransport(), undefined, processGates());
@@ -92,7 +45,6 @@ export function createCoffre(config: NodeConfig): CoffreNode {
   let timer: NodeJS.Timeout | undefined;
   return {
     request(request) {
-      // The caller's address, as srvx gives it on Node; behind a proxy, the proxy's.
       const sourceIp = (request as { ip?: string }).ip ?? null;
       const scope = ready().then((rt) => requestScope(rt, () => sourceIp));
       return {
@@ -103,7 +55,6 @@ export function createCoffre(config: NodeConfig): CoffreNode {
       };
     },
     upgrade(incoming, socket, head) {
-      // From the first moment: Node no longer handles this socket's errors, and the database may still be opening.
       socket.on('error', () => socket.destroy());
       ready()
         .then((rt) => upgrade(rt, incoming, socket, head))
@@ -114,14 +65,11 @@ export function createCoffre(config: NodeConfig): CoffreNode {
     },
     schedule() {
       if (timer !== undefined) return;
-      // Then the audit watch's backlog, a walk after another, until none is left, `BACKLOG_WALKS`, or a little
-      // before the next run is due.
       const tick = () => {
         const until = Date.now() + SCHEDULE_MINUTES * 60_000 - BACKLOG_MARGIN_MS;
         return ready()
           .then(async (rt) => {
             const ran = await runScheduled(rt).then(() => null, (error: unknown) => error);
-            // Each failure its own line: the walk's never hides the run's.
             await walkAuditBacklog(rt, BACKLOG_WALKS, until).catch((error: unknown) => console.error('the audit backlog could not be walked', logged(error)));
             if (ran !== null) throw ran;
           })
@@ -134,19 +82,11 @@ export function createCoffre(config: NodeConfig): CoffreNode {
   };
 }
 
-/** coffre's configuration on Node. */
 export type NodeConfig = CoffreConfig & {
-  /** `postgres://…`. */
   database: string;
-  /**
-   * The client's address, for a deployment behind a load balancer, whose
-   * own address is all the socket shows: from its `X-Forwarded-For`, say,
-   * which only it can set. A binding with `sources` needs it. Not read yet.
-   */
   clientAddress?: (request: Request) => string | null;
 };
 
-/** Check coffre's configuration on Node, failing on the first problem. */
 function checkNodeConfig(options: NodeConfig) {
   const config = resolveConfig(options);
   if (typeof options.database !== 'string' || options.database.length === 0) {

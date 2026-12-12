@@ -1,10 +1,6 @@
 import { dateFromExpiry, expiryFromDate } from '../lib/access-plan';
 import { X } from './icons';
 
-/**
- * When one grant ends, as a date: access lasts through that day, UTC. Blank
- * reads "Never" where the browser lets the empty field be restyled.
- */
 export function ExpiryField({
   label,
   expiresAt,

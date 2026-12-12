@@ -1,4 +1,3 @@
-// The server functions Start finds by id: one, which redirects.
 import { redirect } from '@tanstack/react-router';
 
 export async function getServerFnById(id: string) {

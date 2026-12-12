@@ -1,66 +1,21 @@
-/**
- * The deployment's own GitHub App, made once with `githubApp(…)` and passed
- * to each side that uses it (docs/github-app.md):
- *
- *   const app = githubApp({ appId, privateKey, clientId, clientSecret });
- *   signin({ providers: [github({ app })], workloads: { limits, github: app } })
- *
- * Sign-in uses its OAuth client, `clientId` and `clientSecret`, as it would
- * an OAuth app's (`github({ app })`). The forge side, `workloads.github`,
- * uses its ID and private key: it lists the repositories the app is
- * installed on, private ones too, where an owner trusts a workflow, and
- * resolves `owner/name` to the IDs a binding names, with Metadata:
- * read-only, so what it reaches there is the names and IDs of those
- * repositories. Either side may go without the other: `github({ clientId,
- * clientSecret })` signs in alone, and an app with no client lists alone.
- *
- * The app's private key lives with the app, the rest of the deployment's
- * configuration, not in the vault: it opens no secret, and the vault's
- * isolation is for the keys that do. It and the client secret stay in this
- * object's private fields, and no message, log line or answer carries them,
- * the JWTs it signs or the installation tokens they buy.
- *
- * The object lives as long as its configuration: the isolate's, on Workers,
- * or the process's. It keeps settled values only (AGENTS.md, "What an
- * isolate keeps"): the imported key, the app's name, and each
- * installation's token until shortly before it expires. Concurrent first
- * calls each import and ask for their own.
- */
-
 export type GitHubAppOptions = {
-  /** The app's ID, on its settings page ("App ID"): a number, not its client ID. */
   appId: string | number;
-  /** A private key generated on its settings page: the PEM file, as downloaded. */
   privateKey: string;
-  /** Its OAuth client, on the same page: for signing people in with it, `github({ app })`. Both, or neither. */
   clientId?: string;
   clientSecret?: string;
-  /** https://github.com, or a GitHub Enterprise Server host: where people sign in. */
   webUrl?: string;
-  /**
-   * https://api.github.com, or `${host}/api/v3` on Enterprise Server. The
-   * forge side takes github.com's only, or the dev IdP's on loopback: an
-   * Enterprise Server's runs sign their tokens under another issuer than
-   * the one its lookups bind to.
-   */
   apiUrl?: string;
 };
 
-/** A repository, by the IDs a binding names: what `GET /workloads/lookup` answers. */
 export type GitHubRepository = { github: string; repositoryId: string; ownerId: string; private: boolean };
 
-/** What the app reaches: its name and where to install it, the accounts it is installed on, and their repositories. */
 export type GitHubAppRepositories = {
   app: { name: string; installUrl: string };
-  /** The accounts it is installed on, by login. */
   installations: string[];
-  /** By name. */
   repositories: GitHubRepository[];
-  /** More than one listing reaches: the others are typed by name. */
   truncated: boolean;
 };
 
-/** GitHub could not be asked, or refused the app: the message says which, for a person, and carries no credential. */
 export class GitHubAppUnavailable extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
@@ -68,13 +23,9 @@ export class GitHubAppUnavailable extends Error {
   }
 }
 
-/** GitHub answers 100 per page at most. */
 const PAGE = 100;
-/** Requests one listing makes at most, tokens included: well under a Worker's subrequest limit. */
 export const MAX_LISTING_REQUESTS = 40;
-/** A token GitHub issues for an hour is used until this long before it ends, so that none expires mid-call. */
 export const TOKEN_MARGIN_MS = 5 * 60 * 1000;
-/** Each request, from DNS to the last byte. */
 const DEADLINE_MS = 10_000;
 
 type Installation = { id: number; account: string };
@@ -84,7 +35,6 @@ export class GitHubApp {
   readonly appId: string;
   readonly webUrl: string;
   readonly apiUrl: string;
-  /** Its OAuth client's ID, which is no secret; null when it was given none. */
   readonly clientId: string | null;
   readonly #clientSecret: string | null;
   readonly #pkcs8: Uint8Array<ArrayBuffer>;
@@ -108,27 +58,17 @@ export class GitHubApp {
     this.#now = io.now ?? Date.now;
   }
 
-  /** Its OAuth client, for `github({ app })`; null when it was given none. */
   signinClient(): { clientId: string; clientSecret: string } | null {
     return this.clientId === null || this.#clientSecret === null ? null : { clientId: this.clientId, clientSecret: this.#clientSecret };
   }
 
-  /**
-   * Every repository of every account the app is installed on, as many as
-   * `MAX_LISTING_REQUESTS` reach. `signal` ends every request still going
-   * when it aborts, and the listing with `GitHubAppUnavailable`: the caller's
-   * deadline for the whole of it, beside each request's own.
-   */
   async repositories(options: { signal?: AbortSignal } = {}): Promise<GitHubAppRepositories> {
-    // One installation's failure fails the listing, and ends its siblings' requests, settled before it answers.
     const failed = new AbortController();
     const signal = options.signal === undefined ? failed.signal : AbortSignal.any([options.signal, failed.signal]);
-    // Every request the listing makes spends from it, tokens and retries included.
     const budget: Budget = { left: MAX_LISTING_REQUESTS };
     this.#app ??= await this.#appInfo(budget, signal);
     const { installations, more } = await this.#installations(budget, signal);
     let truncated = more;
-    /** An installation's repositories, its first page paid from `own`, and the rest from what the listing has left. */
     const list = async (installation: Installation, own: Budget): Promise<GitHubRepository[]> => {
       const repositories: GitHubRepository[] = [];
       try {
@@ -145,9 +85,6 @@ export class GitHubApp {
         return repositories;
       }
     };
-    // In waves, at once within each: every installation of a wave reserves what its first page can cost at
-    // worst, a token and the page, or a kept token refused, a new one and the page again, so that each one
-    // started finishes its first page. What a wave did not spend goes to the next.
     const listed: GitHubRepository[][] = [];
     for (let rest = installations; rest.length > 0; ) {
       const wave: { installation: Installation; own: Budget }[] = [];
@@ -162,7 +99,6 @@ export class GitHubApp {
         break;
       }
       rest = rest.slice(wave.length);
-      // The first to fail says why, once every other has settled: those it ended fail only for it.
       const failures: unknown[] = [];
       const pages = await Promise.all(wave.map(({ installation, own }) => list(installation, own).catch((error: unknown) => {
         failures.push(error);
@@ -182,7 +118,6 @@ export class GitHubApp {
     };
   }
 
-  /** `owner/name`'s IDs, when the app is installed on it; null when it is not, its installation is suspended, or GitHub knows no such repository. `signal` as for `repositories`. */
   async repository(fullName: string, options: { signal?: AbortSignal } = {}): Promise<GitHubRepository | null> {
     const { signal } = options;
     const { id, suspended_at: suspended } = record(await this.#asApp(`/repos/${fullName}/installation`, { missing: true, signal }));
@@ -196,7 +131,6 @@ export class GitHubApp {
     return { name: app.name, installUrl: `${app.html_url}/installations/new` };
   }
 
-  /** The installations not suspended, of the first page: `more` when there may be others. */
   async #installations(budget: Budget, signal: AbortSignal | undefined): Promise<{ installations: Installation[]; more: boolean }> {
     const answer = await this.#asApp(`/app/installations?per_page=${PAGE}`, { budget, signal });
     const items = Array.isArray(answer) ? answer : [];
@@ -212,7 +146,6 @@ export class GitHubApp {
     return this.#call(path, { method: 'GET', token: await this.#jwt(), ...options });
   }
 
-  /** As the installation, with its token; once more with a fresh one should GitHub refuse the one kept (the app was reinstalled, say). */
   async #asInstallation(id: number, path: string, options: Asked = {}): Promise<unknown> {
     const kept = this.#kept(id);
     const fresh = kept === null;
@@ -222,13 +155,11 @@ export class GitHubApp {
     return this.#call(path, { method: 'GET', token: await this.#issueToken(id, options), ...options });
   }
 
-  /** The installation's token, while it has more than `TOKEN_MARGIN_MS` to live. */
   #kept(id: number): string | null {
     const kept = this.#tokens.get(id);
     return kept !== undefined && kept.expiresAt - TOKEN_MARGIN_MS > this.#now() ? kept.token : null;
   }
 
-  /** https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app */
   async #issueToken(id: number, { budget, signal }: Asked): Promise<string> {
     this.#tokens.delete(id);
     const answer = record(await this.#call(`/app/installations/${id}/access_tokens`, { method: 'POST', token: await this.#jwt(), budget, signal }));
@@ -238,11 +169,6 @@ export class GitHubApp {
     return answer.token;
   }
 
-  /**
-   * The app's JWT: RS256 over its ID, for nine minutes, issued a minute
-   * back for a clock running ahead (GitHub refuses more than ten).
-   * https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app
-   */
   async #jwt(): Promise<string> {
     const key = this.#key ?? (this.#key = await importKey(this.#pkcs8));
     const now = Math.floor(this.#now() / 1000);
@@ -251,14 +177,6 @@ export class GitHubApp {
     return `${input}.${base64url(new Uint8Array(signature))}`;
   }
 
-  /**
-   * One request, spent from `budget` when it has one, and thrown as
-   * `SPENT` when none is left. A 404 is null where `missing` allows it; a
-   * 401 is `REFUSED` where `refused` asks, for a token to be issued again;
-   * any other answer than a 2xx says GitHub's status and the path, and a
-   * redirect is never followed. It ends at its own deadline, or at the
-   * caller's `signal`, whichever comes first.
-   */
   async #call(path: string, request: Asked & { method: 'GET' | 'POST'; token: string; refused?: boolean }): Promise<unknown> {
     if (request.budget !== undefined && !spend(request.budget)) throw SPENT;
     let response: Response;
@@ -292,12 +210,9 @@ export class GitHubApp {
   }
 }
 
-/** What a request is asked with: a 404 as null, the listing's budget, the caller's deadline. */
 type Asked = { missing?: boolean; budget?: Budget; signal?: AbortSignal };
 
-/** A kept token GitHub refused. */
 const REFUSED = Symbol('refused');
-/** A listing's requests, left to make: an installation's own reserve first, then the listing's. */
 type Budget = { left: number; then?: Budget };
 
 function spend(budget: Budget | undefined): boolean {
@@ -309,15 +224,8 @@ function spend(budget: Budget | undefined): boolean {
   }
   return false;
 }
-/** None left: the listing stops there, and says it is partial. */
 const SPENT = Symbol('spent');
 
-/**
- * A private key's PEM as PKCS #8, which Web Crypto imports: GitHub's
- * download is PKCS #1 (`BEGIN RSA PRIVATE KEY`), wrapped here as an RSA
- * key's PKCS #8. Escaped newlines, as an environment variable sometimes
- * holds them, are newlines. Never says what the key was.
- */
 export function pkcs8Of(pem: string): Uint8Array<ArrayBuffer> {
   const text = typeof pem === 'string' ? pem.replaceAll('\\n', '\n').trim() : '';
   const match = /^-----BEGIN (RSA )?PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]+?)\s*-----END \1PRIVATE KEY-----$/.exec(text);
@@ -326,7 +234,6 @@ export function pkcs8Of(pem: string): Uint8Array<ArrayBuffer> {
   }
   const der = new Uint8Array(Buffer.from(match[2]!.replace(/\s+/g, ''), 'base64'));
   if (match[1] === undefined) return der;
-  // PrivateKeyInfo: version 0, rsaEncryption with no parameters, and the PKCS #1 key as an octet string.
   const algorithm = [0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
   const octets = [0x04, ...derLength(der.length)];
   const body = algorithm.length + octets.length + der.length;
@@ -359,7 +266,6 @@ function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** A repository as GitHub's API answers it, by the IDs a binding names. */
 function repository(value: unknown): GitHubRepository | null {
   const { id, full_name: name, owner, private: hidden } = record(value);
   const ownerId = record(owner).id;

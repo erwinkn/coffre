@@ -6,8 +6,6 @@ import { environmentSlug, folderName, secretKey, slug } from '@coffre/core/schem
 
 import { environmentSlugProblem, folderProblem, secretKeyProblem, slugProblem } from '../src/lib/validation.ts';
 
-// The form hints are a copy of the server's rules. If the two ever disagree, a
-// form either blocks a valid name or waves through one the server refuses.
 const SLUGS = [
   'market',
   'm',

@@ -21,7 +21,6 @@ const grid = (permissions: Permission[], guarded: Permission[] = []): Columns =>
 test('checking Read checks Use, and unchecking Use unchecks Read, in each column', () => {
   assert.deepEqual(toggle(grid([]), 'secret.read', 'normal', true), grid(['secret.read', 'secret.use']));
   assert.deepEqual(toggle(grid(['secret.read', 'secret.use']), 'secret.use', 'normal', false), grid([]));
-  // Unchecking Read leaves Use.
   assert.deepEqual(toggle(grid(['secret.read', 'secret.use']), 'secret.read', 'normal', false), grid(['secret.use']));
   assert.deepEqual(
     toggle(grid(['secret.read', 'secret.use'], ['secret.read', 'secret.use']), 'secret.use', 'protected', false),
@@ -33,7 +32,6 @@ test('the protected column holds no more than the other: checking one checks bot
   assert.deepEqual(toggle(grid([]), 'secret.write', 'protected', true), grid(['secret.write'], ['secret.write']));
   assert.deepEqual(toggle(grid([]), 'secret.read', 'protected', true), grid(['secret.read', 'secret.use'], ['secret.read', 'secret.use']));
   assert.deepEqual(toggle(grid(['secret.write'], ['secret.write']), 'secret.write', 'normal', false), grid([]));
-  // Unchecking a protected box leaves the other.
   assert.deepEqual(toggle(grid(['secret.write'], ['secret.write']), 'secret.write', 'protected', false), grid(['secret.write']));
 });
 
@@ -43,7 +41,6 @@ test('a project-wide permission has one column: its protected box changes nothin
 });
 
 test('whatever is clicked, in any order, the grid holds a role the vault accepts', () => {
-  // Every two clicks in a row, from every built-in role: the rules hold after each.
   const clicks = GRID_PERMISSIONS.flatMap((permission) =>
     (['normal', 'protected'] as const).flatMap((column) => [true, false].map((on) => [permission, column, on] as const)));
   for (const start of Object.values(ROLES)) {

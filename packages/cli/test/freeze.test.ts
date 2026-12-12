@@ -1,5 +1,3 @@
-// `coffre freeze` and `coffre unfreeze`: each one request, the target as the
-// person typed it, `service:<name>` as people name a service account.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

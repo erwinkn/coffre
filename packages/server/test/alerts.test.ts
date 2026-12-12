@@ -1,5 +1,3 @@
-// An unknown key's alert, capped in its service's gate (`unknownKeyAlert`),
-// against a gate that fails and one that admits: no database here.
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 
@@ -12,7 +10,6 @@ const SERVICE = 'token:deploy';
 const refusal = { service: SERVICE, binding: { id: 'binding-1', profile: 'github' }, issuer: 'https://token.actions.githubusercontent.com', kid: 'rotated' };
 const HOUR = 60 * 60 * 1000;
 
-/** A deployment's workloads that alert into `alerts`: a configuration of its own each, as an isolate's. */
 function alerting(alerts: WorkloadAlert[]): WorkloadsConfig {
   return { alert: (alert: WorkloadAlert) => void alerts.push(alert) } as unknown as WorkloadsConfig;
 }
@@ -55,12 +52,9 @@ test("with no gate, or one that fails, the isolate caps each service on its own 
       const workloads = alerting(alerts);
       const raise = (service: string, kid: string) => unknownKeyAlert(workloads, gates, { ...refusal, service, kid }, null, () => {});
       await raise(SERVICE, 'a');
-      // Another key of the same service within the hour: quiet, whatever the key.
       await raise(SERVICE, 'b');
-      // Another service is capped on its own.
       await raise('token:worker', 'c');
       assert.deepEqual(alerts.map((alert) => alert.service), [SERVICE, 'token:worker']);
-      // Past the clock's hour, short of an hour from the alert: still quiet. An hour on, said again.
       mock.timers.tick(59 * 60_000);
       await raise(SERVICE, 'd');
       assert.equal(alerts.length, 2);

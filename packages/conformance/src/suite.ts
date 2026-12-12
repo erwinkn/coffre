@@ -1,5 +1,3 @@
-// The checks, in the order they build on each other: people first, then
-// what they may do, then what was written down, and last the tampering.
 import type { Deployment } from './harness.ts';
 import { Report } from './report.ts';
 import { UNSERVED } from './unserved.ts';
@@ -19,7 +17,6 @@ import { passkeysInBrowser } from './checks/passkeys.ts';
 import { browserBundle, headers, health, readyOnceAdopted } from './checks/surface.ts';
 import { cliSignsIn, exchangesLimited, keysUploaded, runSignsIn, runsRefused, runUnbound, spentOnce, tokensUnlogged, trustRun } from './checks/workloads.ts';
 
-/** The names of the checks that failed. */
 export async function conform(deployment: Deployment, options: { bulkLimit: number; browser: string | null }): Promise<string[]> {
   const report = new Report(undefined, UNSERVED);
   await report.check('ready once adopted', {}, () => readyOnceAdopted(deployment));
@@ -44,7 +41,6 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('references', all, ({ people, canaries }) => references(deployment, people, canaries));
   await report.check('loosening', { people }, ({ people }) => loosening(people));
   await report.check('missing keys', { people }, ({ people }) => missingKeys(people));
-  // Before offboarding: the leaver's CLI session is one of the credentials /mcp must refuse.
   await report.check('MCP connect', { people }, ({ people }) => mcpConnect(deployment, people));
   await report.check('MCP read', all, ({ people, canaries }) => mcpRead(deployment, people, canaries));
   await report.check('MCP changes', all, ({ people, canaries }) => mcpChanges(deployment, people, canaries));
@@ -53,9 +49,6 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('runs audited', all, ({ people, canaries }) => revealAudited(deployment, people, canaries, 'run'));
   await report.check('cross-site', all, ({ people, canaries }) => crossSite(people, canaries));
   const live = await report.check('live setup', { admin, canaries }, ({ admin, canaries }) => setUpLive(admin, canaries));
-  // `coffre verify`, as an operator runs it against an instance: with a
-  // token from CI; then signed in with `coffre login`, a user turned away,
-  // the admin twice, interrupted, and what stays; and the keys.
   const clis = [new Cli(deployment.origin), new Cli(deployment.origin), new Cli(deployment.origin)] as const;
   try {
     await report.check('verify with a token', { live }, ({ live }) => verifyWithToken(clis[0], live));
@@ -77,8 +70,6 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('offboarding', all, ({ people, canaries }) => offboarding(deployment, people, canaries));
   await report.check('instance roles', all, ({ people, canaries }) => instanceRoles(deployment, people, canaries));
   await report.check('bulk limit', { people }, ({ people }) => bulkLimit(people, options.bulkLimit));
-  // A CI run signing in with its ID token, through a binding. The limit
-  // comes last of these: it spends this address's exchanges for the minute.
   const binding = await report.check('trust a run', { admin }, ({ admin }) => trustRun(deployment, admin));
   const credential = await report.check('run signs in', { admin, canaries, binding }, ({ admin, canaries }) => runSignsIn(deployment, admin, canaries));
   await report.check('run token spent', { binding }, () => spentOnce(deployment));
@@ -108,7 +99,6 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('edited generation', { people }, ({ people }) => editedGeneration(deployment, people));
   await report.check('log cut', { people }, ({ people }) => logCut(deployment, people));
   await report.check('canary scan', all, ({ people, canaries }) => canaryScan(deployment, people, canaries));
-  // Last: it restarts the deployment with passkeys on, at localhost, then off again.
   await report.check('passkeys in a browser', { admin }, ({ admin }) => passkeysInBrowser(deployment, admin, options.browser));
   return report.failed;
 }

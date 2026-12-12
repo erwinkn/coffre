@@ -54,21 +54,10 @@ import {
 } from 'lucide-react';
 import { markPath } from './mark';
 
-/**
- * One icon vocabulary for the whole app: Lucide, at one stroke weight.
- *
- * Mixing icon families is the fastest way to make a product UI feel assembled
- * rather than designed, so every glyph comes through here and call sites never
- * import Lucide themselves: changing one is a line in this file. The
- * exceptions are marks that are not ours to redraw: coffre's mark and the
- * sign-in providers' logos.
- */
-
 type IconProps = {
   size?: number;
   className?: string;
   style?: React.CSSProperties;
-  /** Icons are decorative by default; pass a label when one carries meaning. */
   label?: string;
 };
 
@@ -100,10 +89,6 @@ function Svg({
   );
 }
 
-/**
- * The mark, bare, in the text's colour, so it follows the theme. The tiled
- * favicon and app icons are drawn from the same paths, in `./mark`.
- */
 export function Mark({ size = 16, className, style, label }: IconProps) {
   return (
     <svg
@@ -121,14 +106,9 @@ export function Mark({ size = 16, className, style, label }: IconProps) {
   );
 }
 
-/**
- * Lucide draws on a 24-unit grid with a 2-unit stroke. At the 14-16px these
- * are shown, 1.75 sits closer to Inter's weight beside them.
- */
 const STROKE = 1.75;
 
 function lucide(Glyph: LucideIcon) {
-  // Lucide hides a glyph from assistive technology unless it is labelled.
   return function Icon({ size = 16, className, style, label }: IconProps) {
     return (
       <Glyph
@@ -142,18 +122,15 @@ function lucide(Glyph: LucideIcon) {
   };
 }
 
-// Places
 export const Folder = lucide(FolderGlyph);
 export const Layers = lucide(LayersGlyph);
 export const Users = lucide(UsersGlyph);
 export const User = lucide(UserGlyph);
-/** Your own settings, so they never share the instance's gear. */
 export const UserCog = lucide(UserRoundCog);
 export const Key = lucide(KeyRound);
 export const Ledger = lucide(ScrollText);
 export const Settings = lucide(SettingsGlyph);
 
-// Secrets
 export const Eye = lucide(EyeGlyph);
 export const EyeOff = lucide(EyeOffGlyph);
 export const Copy = lucide(CopyGlyph);
@@ -172,7 +149,6 @@ export const Terminal = lucide(TerminalGlyph);
 export const Hash = lucide(HashGlyph);
 export const Clock = lucide(ClockGlyph);
 
-// Outcomes
 export const Check = lucide(CheckGlyph);
 export const CheckCircle = lucide(CircleCheck);
 export const SlashCircle = lucide(Ban);
@@ -185,7 +161,6 @@ export const Activity = lucide(ActivityGlyph);
 export const Inbox = lucide(InboxGlyph);
 export const Loader = lucide(LoaderCircle);
 
-// Controls
 export const X = lucide(XGlyph);
 export const Plus = lucide(PlusGlyph);
 export const Search = lucide(SearchGlyph);
@@ -199,15 +174,10 @@ export const ArrowRight = lucide(ArrowRightGlyph);
 export const Link = lucide(LinkGlyph);
 export const SignOut = lucide(LogOut);
 
-// Theme
 export const Sun = lucide(SunGlyph);
 export const Moon = lucide(MoonGlyph);
 export const Monitor = lucide(MonitorGlyph);
 
-/**
- * GitHub's mark, drawn as GitHub publishes it: a filled shape on its own
- * 16-unit grid, since a brand is not ours to redraw in the stroke style.
- */
 export function GitHub({ size = 16, className, style }: IconProps) {
   return (
     <svg
@@ -224,7 +194,6 @@ export function GitHub({ size = 16, className, style }: IconProps) {
   );
 }
 
-/** Google's "G", in its four colours, as Google's sign-in guidelines require. */
 export function Google({ size = 16, className, style }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" className={className} style={style} aria-hidden>
@@ -236,7 +205,6 @@ export function Google({ size = 16, className, style }: IconProps) {
   );
 }
 
-/** Microsoft's four squares. */
 export function Microsoft({ size = 16, className, style }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 21 21" className={className} style={style} aria-hidden>
@@ -248,7 +216,6 @@ export function Microsoft({ size = 16, className, style }: IconProps) {
   );
 }
 
-/** The mark on a provider's button; any other OpenID Connect issuer gets a key. */
 export function ProviderMark({ brand, size = 16 }: { brand: string; size?: number }) {
   switch (brand) {
     case 'github':

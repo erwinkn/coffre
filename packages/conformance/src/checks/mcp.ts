@@ -1,8 +1,3 @@
-// An MCP client connecting as Claude does: told to sign in by a 401, it reads both metadata
-// documents, registers, sends a person to the consent page, and redeems the
-// code. Its token is good at /mcp and nowhere else, nothing else is good
-// there, a reused code or refresh token ends the connection, disconnecting
-// ends it at the next call, and every step is in the log under the client.
 import { createHash, randomBytes } from 'node:crypto';
 
 import { CoffreError, type AuditEntryView } from '@coffre/client';
@@ -16,12 +11,9 @@ import { bearer } from '../browser.ts';
 import { canary, deviceLogin, DEV, personaOn, PROD, PROJECT, valuesIn, type Canaries, type People, type Person } from './people.ts';
 
 const NAME = 'Conformance MCP client';
-/** A native client's redirect, on loopback. A custom scheme is left out of a registration (D37). */
 const REDIRECT = 'http://127.0.0.1:33418/callback';
-/** A `state` the router would read as a number: it must come back as sent. */
 const STATE = '1e5';
 
-/** What every 2026-07-28 request carries: its revision and the client's capabilities. */
 const ENVELOPE = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} };
 
 type Tokens = { access_token: string; refresh_token: string; scope: string; token_type: string; expires_in: number };
@@ -37,7 +29,6 @@ async function json(response: Response): Promise<Record<string, unknown>> {
   }
 }
 
-/** A JSON-RPC message to /mcp, with the headers a client sends. */
 function mcp(deployment: Deployment, headers: Record<string, string>, method = 'server/discover', params: Record<string, unknown> = {}): Promise<Response> {
   return fetch(`${deployment.origin}/mcp`, {
     method: 'POST',
@@ -54,11 +45,6 @@ function token(deployment: Deployment, fields: Record<string, string>): Promise<
   });
 }
 
-/**
- * The person approves on the consent page, as its Approve does, with what
- * they ticked: by default what the client asked for. The code comes back on
- * the redirect.
- */
 async function connect(deployment: Deployment, person: Person, clientId: string, scope = 'read', ticked = scope.split(' ')): Promise<{ code: string; verifier: string }> {
   const verifier = base64url(randomBytes(32));
   const request = {
@@ -107,7 +93,6 @@ async function refused(deployment: Deployment, what: string, fields: Record<stri
   expect(answer.status === 400 && body.error === 'invalid_grant', `${what} answered ${answer.status}, not invalid_grant`, body);
 }
 
-/** Whether a connection's access token still reaches /mcp. */
 export async function discovers(deployment: Deployment, access: string): Promise<boolean> {
   const answer = await mcp(deployment, { authorization: `Bearer ${access}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' }, 'server/discover', { _meta: ENVELOPE });
   if (answer.status === 401) return false;
@@ -120,7 +105,6 @@ export async function discovers(deployment: Deployment, access: string): Promise
 export async function mcpConnect(deployment: Deployment, people: People): Promise<string> {
   const { origin } = deployment;
 
-  // Without a token: 401, and where to find out how to get one.
   const anonymous = await mcp(deployment, {});
   const challenge = anonymous.headers.get('www-authenticate') ?? '';
   expect(anonymous.status === 401, `/mcp answered ${anonymous.status} without a token, not 401`);
@@ -140,7 +124,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   }
   expect(server.client_id_metadata_document_supported === true, 'the authorization server metadata does not offer metadata documents', server);
 
-  // A client registers: the custom scheme is left out, the loopback kept.
   const registered = await fetch(`${origin}/api/oauth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -151,7 +134,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   expect(JSON.stringify(client.redirect_uris) === JSON.stringify([REDIRECT]), 'the registration kept a redirect it should have left out', client);
   const clientId = client.client_id as string;
 
-  // The consent page renders for the person; another site cannot answer it for them.
   const page = await people.reader.browser.fetch(`/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: REDIRECT })}`);
   expect(page.status === 200, `the consent page answered ${page.status}`);
   const forged = await people.reader.browser.fetch('/api/oauth/authorizations', {
@@ -161,13 +143,11 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   });
   expect(forged.status === 403, `another site's approval answered ${forged.status}, not 403`);
 
-  // The first connection: its code redeemed, then its refresh token rotated.
   const first = await redeem(deployment, clientId, await connect(deployment, people.reader, clientId));
   expect(first.access_token.startsWith('coffre_mcp_') && first.refresh_token.startsWith('coffre_mcr_') && first.scope === 'read',
     'the tokens are not the shapes and scope coffre issues', { scope: first.scope });
   expect(await discovers(deployment, first.access_token), 'a fresh access token was refused at /mcp');
 
-  // Audience: the MCP token is no API credential, and no other is good at /mcp.
   const atApi = await fetch(`${origin}/api/me`, { headers: { authorization: `Bearer ${first.access_token}` } });
   expect(atApi.status === 401, `an MCP token at /api answered ${atApi.status}, not 401`);
   const cli = await mcp(deployment, { authorization: `Bearer ${people.leaver.cliToken}` });
@@ -186,16 +166,12 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   const next = (await json(rotated)) as unknown as Tokens;
   expect(rotated.status === 200 && next.refresh_token !== first.refresh_token, `refreshing answered ${rotated.status}, or the same refresh token`);
   expect(await discovers(deployment, next.access_token), 'a refreshed access token was refused');
-  // The replaced refresh token, again: the connection ends, and everything under it.
   await refused(deployment, 'a replaced refresh token', { grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: clientId });
   await refused(deployment, 'the current refresh token, after a reuse', { grant_type: 'refresh_token', refresh_token: next.refresh_token, client_id: clientId });
-  // A revocation takes up to the vault's memory, 2 seconds (D218): the token was asked about a moment ago. Asked every
-  // 250 ms until refused, for that and a second more.
   for (const started = Date.now(); await discovers(deployment, next.access_token); await new Promise((resolve) => setTimeout(resolve, 250))) {
     expect(Date.now() - started < 3000, `an access token outlived its connection, ended by a reused refresh token, by ${Date.now() - started} ms`);
   }
 
-  // A second: its code, presented twice, ends it.
   const asked = await connect(deployment, people.reader, clientId);
   const second = await redeem(deployment, clientId, asked);
   await refused(deployment, 'a code redeemed already', {
@@ -203,7 +179,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   });
   expect(!(await discovers(deployment, second.access_token)), 'an access token outlived its connection, ended by a reused code');
 
-  // A third, listed under Connected apps, and disconnected there.
   const third = await redeem(deployment, clientId, await connect(deployment, people.reader, clientId));
   const listed = (await people.reader.api.apps.list()).apps;
   expect(listed.length === 1 && listed[0]!.name === NAME && listed[0]!.registration === 'dcr', 'Connected apps does not list the one live connection', listed);
@@ -211,8 +186,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   expect(!(await discovers(deployment, third.access_token)), 'an access token outlived its disconnection');
   expect((await people.reader.api.apps.list()).apps.length === 0, 'a disconnected app is still listed');
 
-  // Every step in the log, under the client. 0.16 names it `client`; a reused code or refresh token is the vault's
-  // own disconnect, with no actor, so the whole log is read; Connected apps' is the credential's end, `token.revoke`. The page lists an entry once the signer has published it, within its minute.
   let entries: AuditEntryView[] = [];
   let mine: AuditEntryView[] = [];
   let counts = {};
@@ -230,7 +203,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   expect(done(), 'the log does not hold each connection, token and disconnection', counts);
   const reasons = mine.filter((entry) => entry.action === 'mcp.disconnect').map((entry) => entry.metadata.reason).sort();
   expect(JSON.stringify(reasons) === JSON.stringify(['code_reused', 'refresh_reused']), 'the disconnections do not say why', reasons);
-  // The reader connected, redeemed and disconnected; a reuse's disconnect is the vault's own, with no one's name on it.
   const by = (entry: AuditEntryView) => `${entry.action} ${entry.actorType}:${entry.actorId}`;
   const reader = (entry: AuditEntryView) => entry.actorType === 'user' && entry.actorId === people.reader.email;
   const vault = (entry: AuditEntryView) => entry.actorType === 'system' && entry.actorId === 'vault';
@@ -241,7 +213,6 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   return '401 and both metadata documents; registered, approved, redeemed and discovered; only at /mcp, and only its token there; a reused refresh token, a reused code and a disconnection each end the connection, and the log says so';
 }
 
-/** A 2026-07-28 request as a client sends it: its headers say what its body does; `capabilities` are the client's. */
 async function modern(deployment: Deployment, access: string, method: string, params: Record<string, unknown> = {}, name?: string, capabilities: Record<string, unknown> = {}) {
   const response = await mcp(deployment, {
     authorization: `Bearer ${access}`,
@@ -252,7 +223,6 @@ async function modern(deployment: Deployment, access: string, method: string, pa
   return { response, body: await json(response) };
 }
 
-/** A client registered for one check, by the name every check's client has. */
 async function register(deployment: Deployment): Promise<string> {
   const registered = await json(await fetch(`${deployment.origin}/api/oauth/register`, {
     method: 'POST',
@@ -262,31 +232,22 @@ async function register(deployment: Deployment): Promise<string> {
   return registered.client_id as string;
 }
 
-/** A client registered and connected as the person, with Read, for a check of another's: its access token. */
 export async function connectedApp(deployment: Deployment, person: Person): Promise<string> {
   const clientId = await register(deployment);
   return (await redeem(deployment, clientId, await connect(deployment, person, clientId))).access_token;
 }
 
-/**
- * The Read tools, as a client calls them: on 2026-07-28 and through a 2025-11-25 `initialize`, as the
- * reader, who sees dev and not prod. No value appears in any answer, the
- * headers must agree with the body, and every call is in the log under the
- * client, the API's own entries naming the connection.
- */
 export async function mcpRead(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const clientId = await register(deployment);
   const { access_token: access } = await redeem(deployment, clientId, await connect(deployment, people.reader, clientId));
   const answers: string[] = [];
 
-  // 2026-07-28: discover, list, call.
   const discovered = await modern(deployment, access, 'server/discover');
   answers.push(JSON.stringify(discovered.body));
   expect(discovered.response.status === 200, `server/discover answered ${discovered.response.status}`, discovered.body);
   const listed = await modern(deployment, access, 'tools/list');
   const result = listed.body.result as { tools?: { name: string; annotations?: { readOnlyHint?: boolean } }[]; cacheScope?: string; ttlMs?: number } | undefined;
   const names = result?.tools?.map((tool) => tool.name) ?? [];
-  // The reader's list: their role's tools, and none of an instance owner's; theirs alone to cache, and not for long, so a role's change shows.
   expect(names.includes('list_secrets') && !names.includes('run_with_secrets') && !names.includes('create_project') && !names.includes('read_audit_log') && result?.cacheScope === 'private' && typeof result.ttlMs === 'number' && result.ttlMs <= 600_000,
     "tools/list does not list the reader's tools alone, cached for them only and briefly", listed.body);
   const callTool = async (tool: string, args: Record<string, unknown>) => {
@@ -303,14 +264,12 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   for (const tool of ['whoami', 'list_projects']) await callTool(tool, {});
   await callTool('secret_history', { secret: `${DEV}/API_KEY` });
 
-  // The headers say what the body does, or the request is refused.
   const mismatched = await mcp(deployment, {
     authorization: `Bearer ${access}`, 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': 'list_projects',
   }, 'tools/call', { name: 'whoami', arguments: {}, _meta: ENVELOPE });
   const mismatch = await json(mismatched);
   expect(mismatched.status === 400 && (mismatch.error as { code?: number } | undefined)?.code === -32020, `a Mcp-Name naming another tool answered ${mismatched.status}`, mismatch);
 
-  // 2025-11-25: initialize, with no session, then the same tools.
   const initialized = await mcp(deployment, { authorization: `Bearer ${access}` }, 'initialize', {
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'coffre-conformance', version: '1' },
   });
@@ -323,13 +282,9 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   answers.push(JSON.stringify(legacyBody));
   expect(legacy.status === 200 && (legacyBody.result as { isError?: boolean } | undefined)?.isError !== true, `a 2025-11-25 tools/call answered ${legacy.status}`, legacyBody);
 
-  // No value in any answer.
   const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
   expect(leaked.length === 0, 'a Read tool answered with a secret value', leaked);
 
-  // 0.16 writes no entry for a tools/call: the vault's use and change log what matters, and these calls read names alone. 0.14.7 logged each, `mcp.read` and `mcp.call`, under the client.
-  // Its connection's own entries aside, nothing names the client (`client`) or its connection (`via`): not on the
-  // page, once the connection's entry is published, nor among the entries signed or waiting, read from the database.
   let entries: AuditEntryView[] = [];
   const connections = new Set<unknown>();
   await until('the connection on the log', async () => {
@@ -338,11 +293,9 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
     return connections.size > 0;
   }, PUBLISHED_SECONDS).catch(() => undefined);
   expect(connections.size === 1, 'the connection is not in the log under its client', connections.size);
-  // Registering the client and connecting it log under the client: those are the connection's, not the calls'.
   const own = new Set(['oauth.register', 'mcp.connect', 'mcp.token']);
   const mine = entries.filter((entry) => (entry.metadata.client === clientId && !own.has(entry.action)) || connections.has(entry.metadata.via));
   expect(mine.length === 0, 'a read-only tools/call left an entry under the client', mine.map((entry) => entry.action));
-  // The page lists only what the signer has published; an entry the calls wrote may still wait in `log_pending`.
   const waiting = (await using(deployment.database(), logBodies)).filter((body) =>
     (body.detail.client === clientId && !own.has(body.action)) || connections.has(body.detail.via));
   expect(waiting.length === 0, 'a read-only tools/call left an entry under the client, signed or waiting to be', waiting.map((body) => body.action));
@@ -358,16 +311,6 @@ type ToolAnswer = {
   requestState?: string;
 };
 
-/**
- * Changes, as a client asks for them:
- * Read cannot ask at all, and with Write nothing changes until the person
- * approves on coffre's page. A client without URL elicitation gets the link
- * and calls again; one with it is asked to open the page, and retries with
- * its requestState, which no other call may use. Only the person decides,
- * in their browser, never with a CLI session, with the digest the page
- * showed; the page makes the change, once, and its entries name the client
- * and the approval. A value comes from the page.
- */
 export async function mcpChanges(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const { admin } = people;
   const place = `${PROJECT}-mcp/dev`;
@@ -386,7 +329,6 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   };
   const archived = async (key: string) => (await admin.api.secrets.history(`${place}/${key}`)).archived;
 
-  // Read cannot ask for a change: 403, the step-up's scopes, and for a client that does not step up, how to grant Write; nothing reached the API.
   const reading = (await redeem(deployment, clientId, await connect(deployment, changer, clientId))).access_token;
   const stepUp = await call(reading, 'archive_secret', { secret: `${place}/OLD` });
   expect(stepUp.status === 403 && stepUp.challenge.includes('error="insufficient_scope"') && stepUp.challenge.includes('scope="read write"'),
@@ -395,12 +337,10 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
     'archive_secret with Read does not say, as its result, how to grant Write', stepUp.result);
   expect(!(await archived('OLD')), 'archive_secret with Read archived the secret');
 
-  // Write ticked on the consent page, though the client asked for Read only, as Claude does; the token says so.
   const granted = await redeem(deployment, clientId, await connect(deployment, changer, clientId, 'read', ['write']));
   expect(granted.scope === 'read write', `a connection ticked Write answered scope "${granted.scope}", not "read write"`, granted.scope);
   const write = granted.access_token;
 
-  // With Write, and no URL elicitation: the link, and nothing changed.
   const linked = await call(write, 'archive_secret', { secret: `${place}/OLD` });
   const approval = linked.result?.structuredContent?.approval;
   expect(linked.status === 200 && linked.result?.structuredContent?.status === 'pending' && approval?.url === `${deployment.origin}/approvals/${approval?.id}`,
@@ -408,7 +348,6 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(linked.result?.content?.[0]?.text?.includes(approval!.url) === true, 'the link is not in the text the model reads', linked.result);
   expect(!(await archived('OLD')), 'a change was made before its approval');
 
-  // Only its person decides it, and only the change the page showed.
   const theirs = await people.reader.api.approvals.get(approval!.id).then(() => null, (error: unknown) => error);
   expect(theirs instanceof CoffreError && theirs.status === 403, "another person opened someone else's approval", theirs);
   const page = await changer.browser.fetch(`/approvals/${approval!.id}`);
@@ -423,7 +362,6 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
     body: JSON.stringify({ approve: true, digest: shown.digest }),
   });
   expect(forgedSite.status === 403, `another site's approval answered ${forgedSite.status}, not 403`);
-  // On coffre's page only: the person's CLI session, which an app on their machine may hold, can neither open nor decide it.
   const cli = bearer(deployment.origin, await deviceLogin(deployment, changer.browser));
   const fromCli = await cli.approvals.get(approval!.id).then(() => null, (error: unknown) => error);
   const decidedFromCli = await cli.approvals.decide(approval!.id, { approve: true, digest: shown.digest }).then(() => null, (error: unknown) => error);
@@ -435,11 +373,9 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(decided.status === 'approved' && (await archived('OLD')), 'Approve did not make the change', decided);
   const again = await changer.api.approvals.decide(approval!.id, { approve: true, digest: shown.digest, basis: shown.basis }).then(() => null, (error: unknown) => error);
   expect(again instanceof CoffreError && again.status === 409, 'an approval was decided twice', again);
-  // A client with no requestState names its approval to be told how it ended.
   const reported = await call(write, 'archive_secret', { secret: `${place}/OLD`, approval: approval!.id });
   expect(reported.result?.structuredContent?.status === 'approved' && reported.result.isError !== true, 'calling again does not report the approved change', reported.result);
 
-  // With URL elicitation: asked to open the page, and the retry's requestState is that call's only.
   const elicits = { elicitation: { url: {} } };
   const asked = await call(write, 'rename_secret', { secret: `${place}/KEEP`, newKey: 'KEPT' }, {}, elicits);
   const request = asked.result?.inputRequests?.approve;
@@ -455,7 +391,6 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   const retried = await call(write, 'rename_secret', { secret: `${place}/KEEP`, newKey: 'KEPT' }, { requestState: asked.result!.requestState, inputResponses: { approve: { action: 'accept' } } }, elicits);
   expect(retried.result?.structuredContent?.status === 'approved', 'the retry does not report the approved change', retried.result);
 
-  // A value, from the page only.
   const typed = canary();
   canaries[`${place}/TYPED`] = typed;
   const valueAsked = await call(write, 'request_secret_value', { secret: `${place}/TYPED` });
@@ -466,7 +401,6 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect((await admin.api.secrets.reveal(`${place}/TYPED`)).values.TYPED === typed, 'the value typed on the page was not written');
   await call(write, 'request_secret_value', { secret: `${place}/TYPED` });
 
-  // A value coffre makes, approved by the person, reaches nobody.
   const generating = await call(write, 'generate_secret_value', { secret: `${place}/GENERATED`, alphabet: 'hex' });
   const generatedId = generating.result!.structuredContent!.approval!.id;
   const generatedPage = (await changer.api.approvals.get(generatedId)).approval;
@@ -476,17 +410,13 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   expect(/^[0-9a-f]{64}$/.test(made) && generated.shown.length === 0 && !JSON.stringify(generated).includes(made), 'generate_secret_value did not make a 64-character hex value, shown to no one');
   await call(write, 'generate_secret_value', { secret: `${place}/GENERATED`, alphabet: 'hex' });
 
-  // No value in any answer; each change made once, by the person, via the client and its approval.
   const leaked = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
   expect(leaked.length === 0, 'a change tool answered with a secret value', leaked);
-  // 0.16's change entry names the connection (`via`) and the approval (`approval`) by their IDs; the page lists
-  // each once the signer has published it, within its minute.
   let entries: AuditEntryView[] = [];
   let once = {};
   const changed = () => {
     const connections = new Set(entries.filter((entry) => entry.action === 'mcp.connect' && entry.metadata.client === clientId).map((entry) => entry.metadata.connection));
     const viaApproval = (action: string) => entries.filter((entry) => entry.action === action && entry.decision === 'allow' && connections.has(entry.metadata.via) && typeof entry.metadata.approval === 'string');
-    // 0.16 logs an archiving as a write whose key's line says `archived` (0.14.7 logged it as `secret.archive`).
     const archives = (entry: AuditEntryView) => Array.isArray(entry.metadata.keys) && entry.metadata.keys.some((line: { archived?: unknown }) => line.archived === true);
     const writes = viaApproval('secret.write');
     once = { archive: writes.filter(archives).length, rename: viaApproval('secret.rename').length, write: writes.filter((entry) => !archives(entry)).length };
@@ -497,20 +427,11 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
     return changed();
   }, PUBLISHED_SECONDS).catch(() => undefined);
   expect(changed(), 'the changes are not each made once, via the client and its approval', once);
-  // 0.16 logs a change's Approve as the change itself, naming its approval, and no `mcp.approve` beside it (that is a
-  // shown value's alone); the app refuses a decision already made or for another digest before the vault, which writes
-  // nothing. 0.14.7 logged four approvals and those two refusals.
   const decisions = entries.filter((entry) => entry.action === 'mcp.approve' || entry.action === 'mcp.deny').map((entry) => `${entry.action} ${entry.decision} ${entry.reason ?? ''}`.trim());
   expect(decisions.length === 0, 'an approved change or a refused decision wrote an entry of its own', decisions);
   return `Read stepped up to Write, saying how as its result; Write ticked beyond what was asked; with Write, the link without URL elicitation and an elicitation with it; nothing changed until ${changer.email} approved on coffre's page, another person, another site and a CLI session refused, a replayed requestState refused; each change made once, via the client and its approval; a value typed on the page only, and one coffre made reaching no one`;
 }
 
-/**
- * Values: Read cannot get one, Reveal
- * values gets what the person may, a value shown on coffre's page goes to
- * the person and not the client, and one a client asks coffre to make
- * reaches no one.
- */
 export async function mcpValues(deployment: Deployment, people: People, canaries: Canaries): Promise<string> {
   const { reader } = people;
   const clientId = await register(deployment);
@@ -522,7 +443,6 @@ export async function mcpValues(deployment: Deployment, people: People, canaries
   };
   const dev = valuesIn(canaries, DEV);
 
-  // Read: no value to the model, but one shown to the person on coffre's page.
   const reading = (await redeem(deployment, clientId, await connect(deployment, reader, clientId))).access_token;
   const stepUp = await call(reading, 'reveal_secret_values', { path: DEV });
   expect(stepUp.status === 403 && stepUp.challenge.includes('scope="read reveal"'), `reveal_secret_values with Read answered ${stepUp.status}, not a step-up`, stepUp.challenge);
@@ -538,7 +458,6 @@ export async function mcpValues(deployment: Deployment, people: People, canaries
   const readLeaks = Object.entries(canaries).filter(([, value]) => answers.some((answer) => answer.includes(value))).map(([path]) => path);
   expect(readLeaks.length === 0, 'a Read answer held a value', readLeaks);
 
-  // Reveal values: the values the person may read, and no others.
   const revealing = (await redeem(deployment, clientId, await connect(deployment, reader, clientId, 'read reveal'))).access_token;
   const read = await call(revealing, 'reveal_secret_values', { path: DEV });
   expect(JSON.stringify(read.result?.structuredContent?.values) === JSON.stringify(dev), `reveal_secret_values on ${DEV} did not answer its values`);

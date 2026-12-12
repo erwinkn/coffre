@@ -1,9 +1,3 @@
-// A service account set up, given grants and removed by a person who does not
-// run the instance (src/ops/access.ts: `member.put`, `access.grant`,
-// `member.remove`), as 0.14.7 let them, by core's rules: where they could give
-// it something (`setsUpServices`), what they hold (`givesService`), of an
-// account they manage (`managesService`); and a row of what those weigh that
-// the vault did not write, refused `tampered`.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -40,23 +34,17 @@ beforeEach(async () => {
   await write(world, ...rows('projects', market, billing), ...rows('environments', dev, prod, billingProd),
     ...rows('roles', role(true, 'owner', ['grant.manage']), role(true, 'admin', ['grant.manage']), role(true, 'member', []),
       role(false, 'viewer', ['secret.read']), role(false, 'contributor', ['secret.use']), role(false, 'admin', ['grant.manage', 'project.manage']),
-      // A Developer only uses a protected environment's values.
       role(false, 'developer', ['secret.read', 'secret.use', 'secret.write'], ['secret.use'])),
-    // Ada and Fay run the instance, Sam is an Admin of market alone; Dv is a Developer of market/dev and a Viewer of billing/prod, Mk a Developer of all of market; Bo holds nothing.
     ...rows('principals', principal(ada, { role: 'owner' }), principal(fay, { role: 'admin' }),
       principal(sam, { role: 'admin', scope: JSON.stringify({ projects: { only: [market.id] }, environments: 'all' }) }), principal(dv), principal(mk), principal(bo),
-      // CI holds developer on market/dev and Dv set it up; another holds viewer on market/prod; Dv set up one that holds nothing yet,
-      // and removed another; Fay removed the last. Dv set up one more, which holds something in both projects.
       principal(ci, { statusChangedBy: dv }), principal(prodOnly, { statusChangedBy: fay }), principal(empty, { statusChangedBy: dv }),
       principal(gone, { status: 'removed', generation: 1, statusChangedBy: dv }), principal(theirs, { status: 'removed', generation: 1, statusChangedBy: fay }),
       principal(both, { statusChangedBy: dv }), principal(ops, { statusChangedBy: fay })),
     ...rows('policy', instance()),
     ...rows('grants', grant(dv, 'developer', { environment: dev }), grant(dv, 'viewer', { environment: billingProd }), grant(mk, 'developer', { project: market }),
       grant(ci, 'developer', { environment: dev }), grant(prodOnly, 'viewer', { environment: prod }), grant(both, 'developer', { environment: dev }), grant(both, 'viewer', { environment: billingProd }),
-      // Ops, a service account, manages access on market.
       grant(ops, 'admin', { project: market })),
     ...rows('credentials', ...[ada, fay, sam, dv, mk, bo].map((who) => credential(`${who.slice(5, who.indexOf('@'))}-cli`, who)),
-      // A personal token of Dv's, scoped as tokens are: what it sets up would outlive it.
       credential('dv-pat', dv, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: dev.id, role: 'developer' }]) }),
       credential('ops-token', ops, { scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'admin', permissions: { normal: ['grant.manage', 'project.manage'], protected: ['grant.manage', 'project.manage'] } }]) })));
   world.woken.length = 0;
@@ -84,7 +72,6 @@ const written = async () => {
   const [found] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, found!)!;
 };
-/** Nothing written by `run`: no change's entry, no grant, no member's row moved. */
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await allGrants(), JSON.stringify(await members())];
   await run();
@@ -111,13 +98,11 @@ test('a person who does not run the instance sets up a service account where the
   assert.deepEqual(await row(fresh), { id: fresh, status: 'active', role: 'member', generation: 0, status_changed_by: dv });
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['member.add', dv, { member: fresh, role: 'member', scope: null, generation: 0 }]);
-  // It holds nothing, and Dv set it up: theirs to give what they hold, and nobody else's but whoever runs the instance.
   assert.deepEqual(await set('dv-cli', fresh, onDev('viewer')), { answer: { changes: ['created'] } });
   assert.deepEqual(await put('dv-cli', fresh), { answer: { role: 'member', scope: null, created: false } }, 'asked again, it changes nothing');
   await nothingWritten(async () => {
     assert.deepEqual(await put('dv-cli', fresh, 'member'), { refused: 'no_access' }, 'one who does not run the instance names no role, `member` included (0.14.7)');
   });
-  // Mk, a Developer of all of market, gives developer on market/dev, so sets one up too.
   assert.deepEqual(await put('mk-cli', 'token:mine'), { answer: { role: 'member', scope: null, created: true } });
 
   await nothingWritten(async () => {
@@ -127,7 +112,6 @@ test('a person who does not run the instance sets up a service account where the
     assert.deepEqual(await put('dv-pat', 'token:other'), { refused: 'no_access' }, 'nor sets one up on a token: it would outlive it');
   });
 
-  // The instance's setting narrows where people set them up: not in dev or prod. Whoever manages access somewhere still does.
   assert.ok('answer' in await asked('fay-cli', { op: 'settings.change', serviceAccounts: { projects: 'all', environments: { except: ['dev', 'prod'] } } } as never));
   await nothingWritten(async () => {
     assert.deepEqual(await put('dv-cli', 'token:other'), { refused: 'no_access' });
@@ -152,12 +136,10 @@ test('a person gives a service account they manage what they hold, takes it away
   assert.deepEqual(await set('dv-cli', ci, onDev('viewer')), { answer: { changes: ['updated'] } });
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['access.grant', dv, { member: ci, changes: [{ environment: dev.id, role: 'viewer', expiresAt: null, was: 'developer' }] }]);
-  // A Developer of all of market manages it too, and gives it what they hold on all of market, prod included, where they only use.
   assert.deepEqual(await set('mk-cli', ci, { project: 'market', role: 'contributor' }), { answer: { changes: ['created'] } });
   assert.deepEqual((await held(ci)).map((grant) => [grant.role, grant.project_id ?? grant.environment_id, grant.granted_by]), [['contributor', market.id, mk], ['viewer', dev.id, dv]]);
 
   await nothingWritten(async () => {
-    // Dv holds nothing on all of market, nor in prod: it now holds contributor on market, so it is not Dv's any more.
     assert.deepEqual(await set('dv-cli', ci, onDev('developer')), { refused: 'no_access' }, 'it holds what Dv does not');
     assert.deepEqual(await set('mk-cli', ci, { project: 'market', role: 'developer' }), { refused: 'no_access' }, 'on a whole project, its protected environments weigh: Mk only uses prod (D241)');
     assert.deepEqual(await set('mk-cli', ci, { project: 'market', environment: 'prod', role: 'viewer' }), { refused: 'no_access' }, 'nor reads it');
@@ -170,13 +152,10 @@ test('a person gives a service account they manage what they hold, takes it away
   });
   assert.deepEqual(await set('mk-cli', ci, { project: 'market', role: null }, onDev(null)), { answer: { changes: ['revoked', 'revoked'] } });
   assert.equal((await written()).action, 'access.revoke');
-  // Holding nothing now, it is Dv's again, who set it up.
   assert.deepEqual(await set('dv-cli', ci, onDev('developer')), { answer: { changes: ['created'] } });
   assert.deepEqual(await set('dv-cli', empty, onDev('viewer')), { answer: { changes: ['created'] } });
-  // What it holds in another project weighs too: Dv holds that, and Mk does not.
   assert.deepEqual(await set('dv-cli', both, onDev('viewer')), { answer: { changes: ['updated'] } });
   await nothingWritten(async () => assert.deepEqual(await set('mk-cli', both, onDev('developer')), { refused: 'no_access' }));
-  // Whoever manages access everywhere asked gives a service account anything there, as a person.
   assert.deepEqual(await set('fay-cli', prodOnly, onDev('developer')), { answer: { changes: ['created'] } });
   assert.deepEqual(await set('sam-cli', prodOnly, { project: 'market', role: 'developer' }), { answer: { changes: ['created'] } });
 });
@@ -190,11 +169,9 @@ test('a service account admitted with its first grants in one change, all or non
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['access.grant', dv, { member: fresh, changes: [{ environment: dev.id, role: 'viewer', expiresAt: null, was: null }], admitted: 'member.add', generation: 0 }]);
   assert.ok(entry.objects.includes(`principal:${fresh}`), entry.objects.join());
 
-  // Brought back by its remover, in the generation its removal moved on to.
   assert.deepEqual(await admit('dv-cli', gone, onDev('developer')), { answer: { changes: ['created'], created: true } });
   assert.deepEqual([(await row(gone))!.status, (await held(gone)).map((grant) => grant.generation)], ['active', [1]]);
   assert.deepEqual((await written()).detail, { member: gone, changes: [{ environment: dev.id, role: 'developer', expiresAt: null, was: null }], admitted: 'member.restore', generation: 1 });
-  // Asked of a member, it admits nobody, and says so.
   assert.deepEqual(await admit('dv-cli', ci, onDev('viewer')), { answer: { changes: ['updated'], created: false } });
 
   await nothingWritten(async () => {
@@ -204,7 +181,6 @@ test('a service account admitted with its first grants in one change, all or non
     assert.deepEqual(await admit('dv-pat', 'token:other', onDev('viewer')), { refused: 'no_access' });
     assert.deepEqual(await set('sam-cli', 'token:other', onDev('viewer')), { refused: 'not_a_member' }, 'without admit, to whoever manages access there, what 0.14 said');
     assert.deepEqual(await admit('sam-cli', theirs, onDev('viewer')), { refused: 'no_access' }, 'one Fay removed, whoever manages access there but does not run the instance does not bring back');
-    // A service account's token that manages access gives grants, but sets up no service account: it would outlive it.
     assert.deepEqual(await admit('ops-token', 'token:child', { project: 'market', role: 'viewer' }), { refused: 'no_access' });
     assert.deepEqual(await put('ops-token', 'token:child'), { refused: 'no_access' });
   });
@@ -227,17 +203,14 @@ test('a person removes a service account they manage, and no other member', asyn
   assert.deepEqual(await held(ci), []);
   assert.deepEqual([(await written()).action, (await written()).actor], ['member.remove', dv]);
   assert.deepEqual(await remove('dv-cli', empty), { answer: { revoked: 0, sessions: 0, tokens: 0, apps: 0, identities: 0, runs: false } });
-  // Its remover brings it back.
   assert.deepEqual(await put('dv-cli', ci), { answer: { role: 'member', scope: null, created: true } });
 });
 
 test('a row of what these weigh, written behind the vault, refuses them, tampered', async () => {
-  // A grant of the service's edited: it might hold more than it says, which would make Dv manage it more easily.
   await world.owner.execute(sql`UPDATE grants SET role = 'viewer' WHERE principal = ${ci}`);
   await nothingWritten(async () => {
     assert.deepEqual(await remove('dv-cli', ci), { refused: 'tampered' });
     assert.deepEqual(await set('dv-cli', ci, onDev('developer')), { refused: 'tampered' });
-    // Told only to whoever could make the change: not on a token, nor to Bo, who holds nothing.
     assert.deepEqual(await remove('dv-pat', ci), { refused: 'no_access' });
     assert.deepEqual(await set('dv-pat', ci, onDev('developer')), { refused: 'no_access' });
     assert.deepEqual(await remove('bo-cli', ci), { refused: 'no_access' });
@@ -245,10 +218,8 @@ test('a row of what these weigh, written behind the vault, refuses them, tampere
   });
   assert.deepEqual(await set('dv-cli', empty, onDev('viewer')), { answer: { changes: ['created'] } }, 'another service account\'s rows weigh nothing here');
 
-  // Prod unprotected behind the vault: its row, whatever it says, is read and found unsealed.
   await world.owner.execute(sql`UPDATE environments SET protected = false WHERE id = ${prod.id}`);
   await nothingWritten(async () => {
-    // Dv's own, which holds dev alone: the project asked weighs, whatever else the service holds.
     assert.deepEqual(await set('dv-cli', empty, onDev('developer')), { refused: 'tampered' });
     assert.deepEqual(await set('mk-cli', prodOnly, onDev('viewer')), { refused: 'no_access' }, 'not Mk\'s: told nothing');
     assert.deepEqual(await put('dv-cli', 'token:other'), { refused: 'tampered' });
@@ -260,8 +231,6 @@ test('a row of what these weigh, written behind the vault, refuses them, tampere
   await world.owner.execute(sql`UPDATE environments SET protected = true WHERE id = ${prod.id}`);
   assert.ok('answer' in await put('dv-cli', 'token:other'), 'as it was, it is the vault\'s again');
 
-  // The setting edited behind the vault: it may say more than it said. Without it, nobody sets one up by it, and is told
-  // no more; whoever manages access somewhere needs none, and is told.
   await world.owner.execute(sql`UPDATE policy SET service_accounts = '{"projects":"all","environments":{"except":["prod"]}}'`);
   await nothingWritten(async () => {
     assert.deepEqual(await put('dv-cli', 'token:third'), { refused: 'no_access' });
@@ -269,7 +238,6 @@ test('a row of what these weigh, written behind the vault, refuses them, tampere
   });
   assert.ok('answer' in await put('fay-cli', 'token:third'), 'whoever runs the instance weighs none of it');
 
-  // A person's row edited: whoever does not run the instance removes no person, and is told nothing of their row.
   await world.owner.execute(sql`UPDATE principals SET created_by = ${dv} WHERE id = ${bo}`);
   await nothingWritten(async () => assert.deepEqual(await remove('dv-cli', bo), { refused: 'no_access' }));
 });
@@ -283,7 +251,6 @@ test('a grant beside another that takes the service account out of their hands: 
   assert.equal(await commit(world, second), true);
   assert.equal(await commit(world, first), false, 'the grants it read are no longer the account\'s');
   assert.deepEqual(await set('dv-cli', ci, onDev('viewer')), { refused: 'no_access' });
-  // The same beside its removal: Dv no longer manages it.
   const removing = OPERATIONS['member.remove']({ ...shown('dv-cli'), op: 'member.remove', principal: empty }, deciding);
   const giving = OPERATIONS['access.grant'](granting('fay-cli', empty, [{ project: 'market', environment: 'prod', role: 'viewer' }]), deciding);
   const [removal, given] = await Promise.all([prepare(world, removing), prepare(world, giving)]);

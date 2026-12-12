@@ -1,8 +1,3 @@
-// coffre's whole route tree, mounted as a deployment mounts it, in plain
-// TanStack, for this package's own typecheck: its links are checked against
-// every route it defines. Nothing imports this file, so the build, and a
-// deployment, never runs it: there the deployment's tree is the one
-// registered.
 import { createRootRouteWithContext, createRoute } from '@tanstack/react-router';
 
 import type { createRouter } from './router';
@@ -61,7 +56,6 @@ const nav = createRoute({ getParentRoute: () => root, id: '_coffre', ...shell })
 const frame = createRoute({ getParentRoute: () => root, id: '_solo', ...solo });
 const under = <T extends string>(path: T) => ({ getParentRoute: () => nav, path });
 
-// A page with tabs is a layout, each tab a route under it, the first its index.
 const projectPage = createRoute({ ...under('/projects/$project'), ...project, component: ProjectLayout });
 const userPage = createRoute({ ...under('/users/$user'), ...user, component: UserLayout });
 const serviceAccountPage = createRoute({ ...under('/service-accounts/$account'), ...serviceAccount, component: ServiceAccountLayout });

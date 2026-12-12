@@ -1,12 +1,3 @@
-// A CI run signing in as a service with the ID token its platform signs
-// for it, through a trust binding an owner made. The
-// dev IdP plays GitHub Actions under /workloads: discovery, keys over
-// HTTP, a runner's token endpoint, and a token for whatever run a check
-// describes. What the exchange must never do: take a token twice, in
-// either spelling of its signature; take one for another instance, expired,
-// or from a run the binding does not name; keep a credential working once
-// its binding is gone; or take more exchanges from one address than its
-// limit.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -19,10 +10,8 @@ import { expect, Skip, until, PUBLISHED_SECONDS } from '../report.ts';
 import { Cli } from './cli.ts';
 import { DEV, type Canaries, type Person } from './people.ts';
 
-/** The service the runs sign in as: a viewer on dev. */
 export const RUNNER = 'token:conformance-run';
 
-/** `coffre trust conformance-run --github acme/api --workflow deploy.yml --branch main`, with the dev IdP as GitHub's issuer. */
 const DEPLOY = {
   repository_owner_id: GITHUB_RUN.repository_owner_id,
   repository_id: GITHUB_RUN.repository_id,
@@ -31,17 +20,14 @@ const DEPLOY = {
   event_name: GITHUB_RUN.event_name,
 };
 
-/** Every ID token the checks sent and credential they were given: none may show in the processes' output. */
 const sent: string[] = [];
 
-/** A run's ID token from the dev IdP, for this deployment unless `audience` says otherwise. */
 async function mint(deployment: Deployment, claims: Record<string, unknown> = {}, options: { alg?: 'RS256' | 'ES256'; audience?: string } = {}): Promise<string> {
   const token = await deployment.idp.workloads.mint(options.audience ?? deployment.origin, claims, options.alg);
   sent.push(token);
   return token;
 }
 
-/** What `POST /api/auth/oidc` answered, without the credential it may hold. */
 type Answer = { status: number; reason?: string; message?: string; retryAfter: string | null };
 
 async function exchange(deployment: Deployment, token: string, service = RUNNER): Promise<Answer & { token?: string; expiresAt?: string }> {
@@ -55,10 +41,8 @@ async function exchange(deployment: Deployment, token: string, service = RUNNER)
   return { ...body, status: response.status, retryAfter: response.headers.get('retry-after') };
 }
 
-/** What a failure may show of an answer: never its credential. */
 const shown = ({ status, reason, message }: Answer) => ({ status, reason, message });
 
-/** The other spelling of an ES256 signature, (r, n − s), which verifies the same claims. */
 function twin(jwt: string): string {
   const at = jwt.lastIndexOf('.');
   const signature = Buffer.from(jwt.slice(at + 1), 'base64url');
@@ -68,7 +52,6 @@ function twin(jwt: string): string {
   return `${jwt.slice(0, at)}.${Buffer.concat([signature.subarray(0, 32), flipped]).toString('base64url')}`;
 }
 
-/** A viewer on dev, and a binding that trusts deploy.yml pushed to main of acme/api. */
 export async function trustRun(deployment: Deployment, admin: Person) {
   if (!(await admin.api.me()).features.workloads) throw new Skip("this deployment trusts no workloads: its signin({ workloads }) is off");
   await admin.api.members.add(RUNNER);
@@ -77,11 +60,6 @@ export async function trustRun(deployment: Deployment, admin: Person) {
   return { detail: `${RUNNER}, viewer on ${DEV}, trusts deploy.yml pushed to main of acme/api, from the dev IdP`, value: made.binding.id };
 }
 
-/**
- * A run's token buys a credential of five minutes, which reads as the
- * service; its read is logged with the credential, and the log leads from
- * it to the run.
- */
 export async function runSignsIn(deployment: Deployment, admin: Person, canaries: Canaries) {
   const issued = await exchange(deployment, await mint(deployment));
   const { token } = issued;
@@ -91,7 +69,6 @@ export async function runSignsIn(deployment: Deployment, admin: Person, canaries
   const { values } = await bearer(deployment.origin, token).secrets.reveal(`${DEV}/API_KEY`);
   expect(values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
 
-  // The signer moves what the vault wrote into the log within its minute.
   let entries: AuditEntryView[] = [];
   const exchangedIn = () => entries.find((entry) => entry.action === 'token.exchange');
   const readIn = () => entries.find((entry) => entry.author === 'vault' && entry.action === 'secret.read' && entry.key === 'API_KEY');
@@ -113,7 +90,6 @@ export async function runSignsIn(deployment: Deployment, admin: Person, canaries
   };
 }
 
-/** A token buys one credential, in either spelling of its signature. */
 export async function spentOnce(deployment: Deployment): Promise<string> {
   const token = await mint(deployment);
   expect((await exchange(deployment, token)).status === 200, 'a fresh token was refused');
@@ -126,7 +102,6 @@ export async function spentOnce(deployment: Deployment): Promise<string> {
   return "taken once each: an RS256 token sent again, and an ES256 token's (r, n − s) twin, refused as replayed";
 }
 
-/** Tokens for another instance, expired, or from a run the binding does not name: refused, for a reason, and not logged. */
 export async function runsRefused(deployment: Deployment, admin: Person): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const feature = 'refs/heads/feature';
@@ -134,7 +109,6 @@ export async function runsRefused(deployment: Deployment, admin: Person): Promis
     ['for another instance', await mint(deployment, {}, { audience: 'https://secrets.elsewhere.example' }), 'audience'],
     ['expired', await mint(deployment, { iat: now - 600, nbf: now - 600, exp: now - 120 }), 'expired'],
     ['from a feature branch', await mint(deployment, { ref: feature, workflow_ref: GITHUB_RUN.workflow_ref.replace(/@.*/, `@${feature}`), sub: `repo:acme/api:ref:${feature}` }), 'no_match'],
-    // Into the very branch the binding names: it lists push alone.
     ['from a pull request', await mint(deployment, { event_name: 'pull_request', ref: 'refs/pull/1/merge', base_ref: 'main', workflow_ref: GITHUB_RUN.workflow_ref.replace(/@.*/, '@refs/pull/1/merge'), sub: 'repo:acme/api:pull_request' }), 'no_match'],
     ['from another repository', await mint(deployment, { repository_id: '1', repository: 'acme/fork' }), 'no_match'],
   ] as const;
@@ -146,7 +120,6 @@ export async function runsRefused(deployment: Deployment, admin: Person): Promis
   }
   const stranger = await exchange(deployment, await mint(deployment), 'token:conformance-nobody');
   expect(stranger.status === 401 && stranger.reason === 'no_match', 'a token was taken for a service no binding names', shown(stranger));
-  // The signer moves entries into the log in order: once an exchange taken after the refusals is in, any refusal logged would be too.
   const to = Date.now();
   expect((await exchange(deployment, await mint(deployment))).status === 200, 'a fresh token was refused');
   let exchanges: AuditEntryView[] = [];
@@ -159,12 +132,6 @@ export async function runsRefused(deployment: Deployment, admin: Person): Promis
   return `${cases.length + 1} refused, each for its reason, none saying what the binding expects, none logged: ${cases.map(([what]) => what).join(', ')}, for another service`;
 }
 
-/**
- * The CLI, as a CI job runs it, as a service by its ID token: on GitHub
- * Actions, `--service` and the runner's token endpoint, nothing else and
- * nothing kept; elsewhere, the token piped to `coffre login --service
- * --id-token`, whose credential the next command uses. No token printed.
- */
 export async function cliSignsIn(deployment: Deployment, canaries: Canaries): Promise<string> {
   const issuer = deployment.idp.workloads;
   const cli = new Cli(deployment.origin);
@@ -189,25 +156,16 @@ export async function cliSignsIn(deployment: Deployment, canaries: Canaries): Pr
   }
 }
 
-/** A pod of a private cluster, whose issuer coffre cannot reach: a viewer on dev. */
 export const POD = 'token:conformance-pod';
 const CLUSTER = 'https://kubernetes.default.svc.cluster.local';
 const POD_ACCOUNT = { sub: 'system:serviceaccount:ci:deploy', uid: '4f1c8d2a-7b3e-4c1d-9a2f-0e6b5c4d3a21' };
 
-/**
- * A binding that carries its issuer's keys: the dev IdP's, uploaded under an
- * issuer at a `.local` host, which no binding could fetch from. A pod's
- * token buys a credential by its service account's UID, a nested claim; one
- * of another UID, or that lives past the hour, does not. Its keys replaced
- * by the ES256 key alone, an RS256 token is refused and an ES256 one taken.
- */
 export async function keysUploaded(deployment: Deployment, admin: Person, canaries: Canaries): Promise<string> {
   await admin.api.members.add(POD);
   await admin.api.access.set(POD, { [DEV]: 'viewer' });
   const { keys } = (await (await fetch(deployment.idp.workloads.jwksUrl)).json()) as { keys: Record<string, unknown>[] };
   const claims = { sub: POD_ACCOUNT.sub, 'kubernetes.io.serviceaccount.uid': POD_ACCOUNT.uid };
   const made = await admin.api.bindings.create(POD, { profile: 'custom', issuer: CLUSTER, claims, jwks: { keys }, label: 'conformance pod' });
-  // The answer names the binding made; its keys are in the service's list of bindings.
   const listed = (await admin.api.bindings.list(POD)).bindings.find((binding) => binding.id === made.binding.id);
   expect(listed?.keys?.length === 2 && /^sha256:/.test(listed.jwksUri), 'the binding does not show the keys uploaded with it', { made, listed });
   const now = Math.floor(Date.now() / 1000);
@@ -231,11 +189,6 @@ export async function keysUploaded(deployment: Deployment, admin: Person, canari
   return `${POD} trusts ${CLUSTER} by its uploaded keys: a pod's token taken by its account's UID; another UID, and a token living past the hour, refused; the RS256 key replaced away, its tokens refused and ES256's taken`;
 }
 
-/**
- * Removing the binding ends the credentials it issued within the vault's
- * memory of who they are, 2 seconds, and the
- * next run gets none at once.
- */
 export async function runUnbound(deployment: Deployment, admin: Person, bindingId: string, credential: string): Promise<string> {
   const me = (token: string) => fetch(`${deployment.origin}/api/me`, { headers: { authorization: `Bearer ${token}` } }).then((response) => response.status);
   expect((await me(credential)) === 200, 'the credential did not work before its binding was removed');
@@ -248,11 +201,6 @@ export async function runUnbound(deployment: Deployment, admin: Person, bindingI
   return 'its credential refused within the vault\'s memory, and the next run refused as no binding matching';
 }
 
-/**
- * One address may exchange only so often: tokens that would be refused
- * anyway still count, before anything about them is read. Fixed windows
- * of a minute, so the 429 may wait for the next one.
- */
 export async function exchangesLimited(deployment: Deployment): Promise<string> {
   const most = 200;
   for (let sent = 1; sent <= most; sent++) {
@@ -266,10 +214,8 @@ export async function exchangesLimited(deployment: Deployment): Promise<string> 
   throw new Error(`${most} exchanges from one address, and none was turned away`);
 }
 
-/** No ID token the checks sent, nor credential they were given, in what the deployment's processes printed. */
 export async function tokensUnlogged(deployment: Deployment): Promise<string> {
   const output = deployment.output();
-  // A token's header is the same for every token; its claims and signature are its own.
   const found = sent.filter((token) => token.split('.').slice(1).some((part) => output.includes(part)) || (token.startsWith('coffre_') && output.includes(token)));
   expect(found.length === 0, `${found.length} of the tokens and credentials the checks used are in the processes' output`);
   expect(!/coffre_svc_[A-Za-z0-9_-]{8,}/.test(output), "a service credential is in the processes' output");

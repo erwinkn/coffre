@@ -8,11 +8,6 @@ import type { Fresh } from '../src/rows.ts';
 import type { Ask } from '../src/use.ts';
 import type { TestVault } from './database.ts';
 
-/**
- * A small instance for the use's tests, written as the vault writes: every
- * sealed row by a change, every value sealed under the test vault's key.
- * Each helper returns a write, and `World.write` makes them one change.
- */
 const at = new Date(Date.UTC(2026, 10, 13, 9));
 const root = 'user:root@acme.example';
 
@@ -27,7 +22,6 @@ export function environment(of: { id: string }, slug: string, more: Partial<Fres
   return { id: randomUUID(), projectId: of.id, slug, name: slug, createdAt: at, archivedAt: null, parentId: null, owner: null, protected: false, frozenCredentials: [], ...more };
 }
 
-/** A secret's row; a reference (`sourceId`) is pointed by root at `at`, unless `more` says who and when. */
 export function secret(of: { id: string; projectId: string }, key: string, more: Partial<Fresh<typeof secrets>> = {}): Fresh<typeof secrets> {
   const pointed = more.sourceId == null ? { sourceSetAt: null, sourceSetBy: null } : { sourceSetAt: at, sourceSetBy: root };
   return { id: randomUUID(), projectId: of.projectId, environmentId: of.id, key, createdAt: at, updatedAt: at, versions: 0, currentVersion: null, minVersion: null, archivedAt: null, folder: null, sourceId: null, ...pointed, nature: null, recipe: null, pairId: null, pairHalf: null, ...more };
@@ -45,7 +39,6 @@ export function role(instance: boolean, id: string, permissions: string[], guard
   return { instance, id, name: id, description: '', permissions, protected: guarded };
 }
 
-/** A credential whose token is `tokenOf(label)`: a CLI session unless told. */
 export function credential(label: string, of: string, more: Partial<Fresh<typeof credentials>> = {}): Fresh<typeof credentials> {
   return {
     id: randomUUID(), kind: of.startsWith('token:') ? 'service' : 'cli', tokenHash: tokenOf(label), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: 0, principal: of, identityId: null,
@@ -54,7 +47,6 @@ export function credential(label: string, of: string, more: Partial<Fresh<typeof
   };
 }
 
-/** A trust binding of a service: one `/api/auth/oidc` takes, unless given a policy, which makes it a workload's. */
 export function binding(of: string, more: Partial<Fresh<typeof bindings>> = {}): Fresh<typeof bindings> {
   return {
     id: randomUUID(), principal: of, generation: 0, profile: 'github', issuer: 'https://token.actions.githubusercontent.com', jwksUri: 'https://token.actions.githubusercontent.com/.well-known/jwks', jwks: null,
@@ -62,12 +54,10 @@ export function binding(of: string, more: Partial<Fresh<typeof bindings>> = {}):
   };
 }
 
-/** A workload's session a binding issued. Its key's thumbprint is its label, so `ask(label, …, { proof: label })` is the session used with its key. */
 export function session(label: string, by: Fresh<typeof bindings>, more: Partial<Fresh<typeof credentials>> = {}): Fresh<typeof credentials> {
   return credential(label, by.principal, { kind: 'workload', createdBy: `binding:${by.id}`, jkt: label, notAfter: new Date(Date.UTC(2027, 0, 1)), ...more });
 }
 
-/** The instance's one policy row. */
 export function instance(more: Partial<Fresh<typeof policy>> = {}): Fresh<typeof policy> {
   return { onlyRow: true, serviceAccounts: '{"projects":"all","environments":"all"}', workloadsFrozenAt: null, changedAt: at, changedBy: root, ...more };
 }
@@ -80,20 +70,16 @@ export function dismissed(of: { id: string }, key: string): Fresh<typeof dismiss
   return { environmentId: of.id, key, dismissedAt: at, dismissedBy: root, restoredAt: null, restoredBy: null };
 }
 
-/** A registered OAuth client, made at `at` unless told: its redirect a loopback one. */
 export function oauthClient(name: string, more: Partial<Fresh<typeof oauthClients>> = {}): Fresh<typeof oauthClients> {
   return { id: randomUUID(), name, redirectUris: '["http://127.0.0.1/callback"]', createdAt: at, createdIp: null, revokedAt: null, ...more };
 }
 
 export const TABLES = { proxyRoutes, projects, environments, secrets, principals, grants, roles, credentials, identities, dismissedKeys, bindings, policy, deviceLogins, enrollmentCodes, oauthClients };
 
-/** Rows of one table, as writes of a change. */
 export const rows = <K extends keyof typeof TABLES>(table: K, ...of: Fresh<(typeof TABLES)[K]>[]): Write[] => of.map((row) => put(TABLES[table], row as never));
 
-/** Values for the next `write` to seal, each with its environment: a version's row is written with its secret's. */
 const values: { value: Value; environment: string }[] = [];
 
-/** One change that writes them all, with the values given for them. It reads the values' environments, where it does not make them: a value is sealed under what its environment's row says. */
 export async function write(vault: TestVault, ...writes: Write[]): Promise<void> {
   const queued = values.splice(0);
   const result = await change(vault, {
@@ -103,7 +89,6 @@ export async function write(vault: TestVault, ...writes: Write[]): Promise<void>
   if ('refused' in result) throw new Error(result.refused);
 }
 
-/** One change that puts `more` on the rows of a table a condition finds: a revocation, a freeze, an approval. */
 export async function amend<K extends keyof typeof TABLES>(vault: TestVault, table: K, where: SQL, more: Partial<Fresh<(typeof TABLES)[K]>>): Promise<void> {
   const result = await change(vault, {
     read: { found: part(TABLES[table], where) },
@@ -112,11 +97,6 @@ export async function amend<K extends keyof typeof TABLES>(vault: TestVault, tab
   if ('refused' in result) throw new Error(result.refused);
 }
 
-/**
- * A secret with its next version, as the vault writes one: the value
- * sealed under its secret, number and nature, and the secret's row moved on
- * to it. The next `write` seals and stores it.
- */
 export function value(_vault: TestVault, of: Fresh<typeof secrets>, text: string, more: { sensitive?: boolean; plain?: boolean } = {}): Fresh<typeof secrets> {
   const version = of.versions + 1;
   values.push({
@@ -126,11 +106,9 @@ export function value(_vault: TestVault, of: Fresh<typeof secrets>, text: string
   return { ...of, versions: version, currentVersion: version, nature: more.sensitive === true ? 'sensitive' : more.plain === true ? 'plain' : 'secret', recipe: null, pairId: null, pairHalf: null };
 }
 
-/** A secret's next value, in a change of its own, over the row that is there: one change writes one version of a secret. */
 export async function rewrite(vault: TestVault, of: { id: string }, text: string): Promise<Fresh<typeof secrets>> {
   let written!: Fresh<typeof secrets>;
   const result = await change(vault, {
-    // Its environment too: the engine seals a value under what that row says.
     read: { found: part(secrets, eq(secrets.id, of.id)), place: part(environments, sql`${environments.id} = (SELECT s.environment_id FROM secrets s WHERE s.id = ${of.id})`) },
     decide: ({ found: [was] }) => {
       const { mac: _, ...kept } = was!;

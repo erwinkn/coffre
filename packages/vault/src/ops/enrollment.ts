@@ -16,7 +16,6 @@ import type { Operations } from './index.ts';
 import { HASH, presented, text, traced } from './input.ts';
 import { managesSealed, onSession, projectsOf, runs, serviceParts } from './services.ts';
 
-/** A service uses the normal permission column even in protected environments. Cap each place at what the minter could actually do there. */
 function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, caller: Asking, places: readonly Row<typeof environments>[]): CredentialScope {
   const scope: unknown = JSON.parse(binding.scope ?? '[]');
   if (!isCredentialScope(scope)) return [];
@@ -28,7 +27,6 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
     const [first] = grants;
     if (!first) return;
     const held = environmentId === null ? heldColumns(caller.holds, place) : null;
-    // A project grant reaches future protected environments too. Their additional rights in an existing environment go on its own grant.
     const may = (p: Parameters<typeof allows>[1]) => held !== null
       ? held.normal.includes(p) && held.protected.includes(p)
       : !PROJECT_ONLY_PERMISSIONS.includes(p) && allows(caller.holds, p, place);
@@ -65,7 +63,6 @@ function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, calle
   return result;
 }
 
-/** Promotion verifies and reseals every outstanding scope in one change, expired codes included. */
 const MAX_ACTIVE_CODES = 32;
 
 type Manage = Asked<'enrollment.mint' | 'enrollment.promote'>;
@@ -89,7 +86,6 @@ function management(input: Manage, vault: Deciding) {
     const policy = JSON.parse(target.policy) as BindingPolicy;
     const mayManage = caller.holds.service ? caller.principal === policy.mintedBy : onSession(caller) && managesSealed(caller, seen, member, at);
     if (!mayManage) return { refused: 'no_access' };
-    // A named CI service and an instance manager need no grant to promote. Only minting weighs their holdings.
     const needsManagementGrants = !caller.holds.service && !runs(caller);
     const grants = needsManagementGrants ? seen.grant.concat(seen.held) : input.op === 'enrollment.mint' ? seen.grant : [];
     const credentialEnd = Math.min(caller.credential.expiresAt.getTime(), caller.credential.notAfter?.getTime() ?? Infinity);
@@ -99,13 +95,9 @@ function management(input: Manage, vault: Deciding) {
     }, credentialEnd);
     let until = deadline(at);
     if (until <= at + WRITE_MS && credentialEnd > at + WRITE_MS) {
-      // Keep every grant that will still stand through the write. A redundant, expiring
-      // grant costs no authority if the minter still manages the service and issues the same scope.
       const later = at + WRITE_MS;
       const standing = asking(seen, shown, vault, later);
       if (!('refused' in standing)) {
-        // A service may lose its final grant in this interval. At that point its admitting
-        // user manages it. The caller must manage both the original and the remaining grants.
         const stillManages = !needsManagementGrants || (managesSealed(standing, seen, member, at) && managesSealed(standing, seen, member, later));
         const sameScope = input.op !== 'enrollment.mint'
           || JSON.stringify(mintedScope(target, policy, caller, seen.beside)) === JSON.stringify(mintedScope(target, policy, standing, seen.beside));
@@ -132,7 +124,6 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
     const { caller, target, policy, until } = auth;
     const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
     const end = expiresAt === undefined ? limit : Date.parse(expiresAt);
-    // Leave time for both the mint's bounded write and an exchange of the resulting code.
     const mintBy = end - 2 * WRITE_MS;
     if (mintBy <= at || end > limit) return { refused: 'invalid' };
     const scope = mintedScope(target, policy, caller, seen.beside);
@@ -146,9 +137,6 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
 function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation<Parts, Answers['enrollment.promote']> {
   if (!text(input.enrollment) || !ROW_ID.test(input.enrollment)) throw new TypeError('promote needs an enrollment id');
   const { read, authorized, shown, denied, objects } = management(input, vault);
-  // Every superseded root must drain within one liveness period of the recorded promotion.
-  // Exchange and renewal can extend that horizon without changing the code row. Recheck
-  // its maximum at the write, including roots that have already logged out.
   const beside = { drain: sql`SELECT jsonb_build_object('end', max(c.expires_at)) AS row FROM credentials c
     WHERE c.kind = 'workload' AND c.ancestors IS NULL AND c.enrollment_id IN
       (SELECT id FROM enrollment_codes WHERE binding_id = ${input.binding} AND id <> ${input.enrollment} AND superseded_at IS NULL)` };
@@ -175,9 +163,6 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   const bindingId = sql`(SELECT binding_id FROM enrollment_codes WHERE id = ${enrollment})`;
   const marker = sql`('binding-transition:' || ${bindingId}::text)`;
   const cutoff = sql`statement_timestamp() - interval '1 hour'`;
-  // Keep the latest ends. With R = MAX_REPLICAS, at most 2R roots can straddle any cutoff.
-  // If an omitted root reaches the window, all retained ends reach it too: at least
-  // 4R+1 retained roots then started inside, proving churn regardless of the excess.
   const roots = sql`credentials.id IN (SELECT c.id FROM credentials c
     WHERE c.enrollment_id = ${enrollment} AND c.kind = 'workload' AND c.ancestors IS NULL AND c.expires_at > ${cutoff}
     ORDER BY least(c.expires_at, c.revoked_at) DESC, c.id
@@ -187,16 +172,10 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     binding: part(bindings, sql`${bindings.id} = ${bindingId}`),
     roots: rootTimes(roots),
   };
-  // The history here is for contention detection. Like other log indexes, a database writer can hide an entry until the signer finds the edit.
-  // The pending log follows the signed log. Compare entry ids so a signer moving the fence between the two leaves it intact.
-  // The signer indexes only real transitions under this object. Ordinary renewals and no-op lifts never enter this history.
-  // The lift's sealed prepare-time timestamp is the cutoff. The transition id fences the write.
   const beside = { fence: sql`SELECT jsonb_build_object('id', body::jsonb->>'id', 'at', body::jsonb->'detail'->'transitionAt') AS row FROM (
     (SELECT body, 1 AS pending FROM log_pending WHERE kept AND (body::jsonb->'objects') ? ${marker} ORDER BY id DESC LIMIT 1)
     UNION ALL (SELECT body, 0 AS pending FROM log_index i JOIN log l USING (seq) WHERE i.object = ${marker} ORDER BY seq DESC LIMIT 1)
   ) latest ORDER BY pending DESC LIMIT 1` };
-  // All arms of readParts share a statement snapshot. The first count therefore sees exactly this fence.
-  // Pin it for this invocation across change's retries, including a freeze followed by a lift of the same row.
   let first: string | null | undefined;
   return { read, beside, observe(snapshot) {
     if (first === undefined) first = snapshot.fence?.[0] ? String(snapshot.fence[0].id) : null;

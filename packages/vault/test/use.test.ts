@@ -17,18 +17,11 @@ import { amend, ask, binding, credential, dismissed, environment, grant, identit
 
 const vault = await openTestVault();
 after(() => vault.close());
-/** The vault's own database and key service, which a test may take away (`unreachable`). */
 const { db, keks } = vault;
 
 const [ada, bo, cy, dee, ci] = [user('ada'), user('bo'), user('cy'), user('dee'), 'token:ci'];
 const READS = ['secret.read', 'secret.use'];
 
-/**
- * market: prod, staging (a fork of prod), Ada's personal config of staging,
- * and vault, protected. billing: prod, which market/prod's LINK refers to.
- * Ada views market; Bo, staging alone; Cy owns the instance; Dee holds
- * nothing; ci, a service account, views market.
- */
 async function world() {
   const [market, billing] = [project('market'), project('billing')];
   const prod = environment(market, 'prod');
@@ -75,32 +68,26 @@ beforeEach(async () => {
 });
 
 const given = (values: Value[]) => Object.fromEntries(values.map((each) => [each.key, 'refused' in each ? `refused: ${each.refused}` : each.value.toString()]));
-/** A use's values by key, or the reason the whole of it is refused. */
 async function got(asked: Ask): Promise<Record<string, string> | string> {
   const result = await use(vault, asked);
   return 'refused' in result ? result.refused : given(result.values);
 }
 const logged = async (): Promise<Entry[]> => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(vault.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => entryOf(vault.keys, row)!);
 const exposed = () => rowsOf<{ principal: string; secret_id: string }>(vault.owner, sql`SELECT principal, secret_id FROM exposures ORDER BY principal, secret_id`);
-/** Nothing written: no entry, no exposure, nobody woken. */
 async function untouched(): Promise<void> {
   assert.deepEqual([await logged(), await exposed(), vault.woken], [[], [], []]);
 }
 
 test('a use is dated as its entry is written, and its write gives up after two seconds behind a lock', async () => {
-  // Every look at the clock is a second later: the read, the decision, values opened through a slow key service, the write.
   let [last, step] = [vault.now(), 1000];
   const slow = { ...vault, now: () => (last += step) };
   assert.ok('values' in (await use(slow, ask('ada', 'market/prod', ['DATABASE_URL']))));
   assert.equal((await logged())[0]!.at, last);
-  // What says Ada has seen the key is dated as the entry is.
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT (extract(epoch FROM seen_at) * 1000)::float8 AS at FROM exposures`), [{ at: last }]);
-  // The minute it is logged once in starts at the entry's date: more than a minute after it was decided, it is not logged again.
   [last, step] = [last + 59_999, 0];
   assert.ok('values' in (await use(slow, ask('ada', 'market/prod', ['DATABASE_URL']))));
   assert.equal((await logged()).length, 1);
 
-  // Past the minute a use is logged once in, behind someone who holds the row that says Ada has seen the key.
   vault.tick(120_000);
   let release!: () => void;
   const held = vault.owner.transaction(async (tx) => {
@@ -116,7 +103,6 @@ test('a use is dated as its entry is written, and its write gives up after two s
     release();
     await held;
   }
-  // Nothing of it was written, nobody was told, and the next use is logged.
   assert.deepEqual([(await logged()).length, vault.woken.length], [1, 1]);
   assert.ok('values' in (await use(vault, ask('ada', 'market/prod', ['DATABASE_URL']))));
   assert.equal((await logged()).length, 2);
@@ -138,7 +124,6 @@ test('a reader is handed a key, and the use is logged once: who, with what, wher
   );
   assert.deepEqual(await exposed(), [{ principal: ada, secret_id: w.database.id }]);
   assert.equal(vault.woken.length, 1);
-  // A use ages out of the log, and its credential says when it was last used.
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT kept FROM log_pending`), [{ kept: false }]);
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT last_used_ip FROM credentials WHERE last_used_at IS NOT NULL`), [{ last_used_ip: '192.0.2.7' }]);
 });
@@ -163,7 +148,6 @@ test('whoever the credential does not make a caller gets one answer, and nothing
       credential('exchanged', ci, { createdBy: 'binding:7' }),
     ),
   );
-  // Rows written around the vault: one with no MAC, and a real one whose expiry was moved.
   await vault.owner.execute(sql`INSERT INTO credentials (id, kind, token_hash, generation, principal, created_at, created_by, expires_at) SELECT gen_random_uuid(), 'cli', sha256('forged'), 0, ${cy}, now(), ${cy}, now() + interval '1 day'`);
   await write(vault, ...rows('credentials', credential('edited', ada, { expiresAt: new Date(0) })));
   await vault.owner.execute(sql`UPDATE credentials SET expires_at = now() + interval '1 year' WHERE label = 'edited'`);
@@ -191,7 +175,6 @@ test('each key is its own answer: unknown, archived, empty, sensitive, a referen
   assert.deepEqual(await got(ask('ada', 'market/prod', ['DATABASE_URL', 'NOPE', 'OLD', 'HOLLOW', 'STRIPE_KEY', 'FLAG'])), {
     DATABASE_URL: 'postgres://prod', NOPE: 'refused: unknown_key', OLD: 'refused: unknown_key', HOLLOW: 'refused: no_value', STRIPE_KEY: 'refused: sensitive', FLAG: 'on',
   });
-  // Only what was handed over is logged and counted, in the order asked.
   assert.deepEqual((await logged())[0]!.detail.keys, [w.database, w.flag].map((row) => ({ key: row.key, secret: row.id, version: row.currentVersion })));
   assert.deepEqual((await exposed()).map((row) => row.secret_id).sort(), [w.database.id, w.flag.id].sort());
 });
@@ -203,7 +186,6 @@ test('each value says the nature it opened under: plain, secret, or sensitive', 
     return Object.fromEntries(result.values.map((each) => [each.key, 'refused' in each ? `refused: ${each.refused}` : each.nature]));
   };
   assert.deepEqual(await natures(ask('ada', 'market/prod', ['FLAG', 'DATABASE_URL'])), { FLAG: 'plain', DATABASE_URL: 'secret' });
-  // A sensitive value opens only where it is used or handed to a service an Owner issued for.
   assert.deepEqual(await natures(ask('ada', 'market/prod', ['STRIPE_KEY'], { purpose: 'use' })), { STRIPE_KEY: 'sensitive' });
   assert.deepEqual(await natures(ask('ci-sensitive', 'market/prod', ['STRIPE_KEY', 'FLAG'])), { STRIPE_KEY: 'sensitive', FLAG: 'plain' });
 });
@@ -216,7 +198,6 @@ test('a sensitive value is used for a person and never handed to them, and hande
 });
 
 test('a cross-project reference to a sensitive secret uses the reference project permissions at read time, while remaining sensitive to humans', async () => {
-  // billing/prod holds SHARED_STRIPE -> market/prod/STRIPE_KEY (sensitive).
   const shared = secret(w.billed, 'SHARED_STRIPE', { sourceId: w.stripe.id });
   const destSvc = 'token:billing-svc';
   const billingScope = (more: object = {}) => JSON.stringify([{ projectId: w.billing.id, environmentId: null, role: 'viewer', ...more }]);
@@ -229,23 +210,17 @@ test('a cross-project reference to a sensitive secret uses the reference project
       credential('billing-owner-svc', destSvc, { scope: billingScope({ sensitive: true }) }),
       credential('billing-dev-svc', destSvc, { scope: billingScope() })),
   );
-  // Service with Owner-of-dest-issued token scoped only to billing (zero grant on market) reads SHARED_STRIPE.
   assert.deepEqual(await got(ask('billing-owner-svc', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'sk_live' });
-  // Service with non-Owner-of-dest-issued token is refused `not_owner_issued`.
   assert.deepEqual(await got(ask('billing-dev-svc', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'refused: not_owner_issued' });
-  // Human (even instance Owner Cy) is still refused `sensitive` on reveal, while proxy `use` works.
   assert.deepEqual(await got(ask('cy', 'billing/prod', ['SHARED_STRIPE'])), { SHARED_STRIPE: 'refused: sensitive' });
   assert.deepEqual(await got(ask('cy', 'billing/prod', ['SHARED_STRIPE'], { purpose: 'use' })), { SHARED_STRIPE: 'sk_live' });
 });
 
 test('a token reaches no further than its scope, and a person in a protected environment holds their role\'s other column', async () => {
-  // ci holds billing by a grant, and its tokens were issued for market alone.
   assert.equal(await got(ask('ci', 'billing/prod', ['API_TOKEN'])), 'no_access');
-  // A Viewer uses a protected environment's values, and reads none; a service account's grant is not narrowed.
   assert.equal(await got(ask('ada', 'market/vault', ['ROOT'])), 'no_access');
   assert.deepEqual(await got(ask('ada', 'market/vault', ['ROOT'], { purpose: 'use' })), { ROOT: 'root-key' });
   assert.deepEqual(await got(ask('ci', 'market/vault', ['ROOT'])), { ROOT: 'root-key' });
-  // A role with no row is no role.
   await vault.owner.execute(sql`DELETE FROM roles WHERE id = 'viewer'`);
   vault.tick(2000);
   assert.equal(await got(ask('ada', 'market/prod', ['DATABASE_URL'])), 'no_access');
@@ -255,26 +230,21 @@ test('a fork has its own keys, then its parent\'s, but for those it dismissed; i
   assert.deepEqual(await got(ask('ada', 'market/staging', null)), { DATABASE_URL: 'postgres://staging', HOLLOW: 'refused: no_value', LINK: 'billing-token', STRIPE_KEY: 'refused: sensitive' });
   assert.deepEqual(await got(ask('ada', 'market/staging', ['FLAG', 'DATABASE_URL'])), { FLAG: 'refused: unknown_key', DATABASE_URL: 'postgres://staging' });
   assert.deepEqual(await got(ask('bo', 'market/staging', ['DATABASE_URL', 'LINK'])), { DATABASE_URL: 'postgres://staging', LINK: 'refused: parent_unreadable' });
-  // A dismissal written around the vault hides nothing, and one deleted around it is caught by the signer, not here.
   await vault.owner.execute(sql`INSERT INTO dismissed_keys (environment_id, key, dismissed_at, dismissed_by) VALUES (${w.staging.id}, 'LINK', now(), ${ada})`);
   vault.tick(2000);
   assert.deepEqual(await got(ask('ada', 'market/staging', ['LINK', 'FLAG'])), { LINK: 'billing-token', FLAG: 'refused: unknown_key' });
-  // Three parents at most.
   const chain = [environment(w.market, 'fork-1', { parentId: w.staging.id })];
   for (const n of [2, 3]) chain.push(environment(w.market, `fork-${n}`, { parentId: chain.at(-1)!.id }));
   await write(vault, ...rows('environments', ...chain));
   assert.deepEqual(await got(ask('ada', 'market/fork-2', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://staging' });
   assert.equal(await got(ask('ada', 'market/fork-3', ['DATABASE_URL'])), 'broken_chain');
-  // A parent that is gone stops the whole read: the fork's keys are not all there.
   await vault.owner.execute(sql`UPDATE environments SET archived_at = now() WHERE slug = 'prod' AND project_id = ${w.market.id}`);
   vault.tick(2000);
-  // The edit was made around the vault, so the row is none: the same answer.
   assert.equal(await got(ask('ada', 'market/staging', ['DATABASE_URL'])), 'broken_chain');
 });
 
 test('a personal config is its owner\'s alone, over the environment it is a config of', async () => {
   assert.deepEqual(await got(ask('ada', 'market/staging', ['DATABASE_URL', 'LINK'], { mine: true })), { DATABASE_URL: 'postgres://ada', LINK: 'billing-token' });
-  // Someone with none of their own reads the environment itself; and nobody else's, an Owner included.
   assert.deepEqual(await got(ask('cy', 'market/staging', ['DATABASE_URL'], { mine: true })), { DATABASE_URL: 'postgres://staging' });
   assert.equal(await got(ask('cy', 'market/staging-ada', ['DATABASE_URL'])), 'no_access');
   assert.deepEqual(await got(ask('ada', 'market/staging-ada', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://ada' });
@@ -285,7 +255,6 @@ test('one permission check per decision for 1, 100 or 1,000 aliases on one layer
   await write(vault, ...rows('secrets', ...aliases));
   const asked = ask('ada', 'market/prod', aliases.map((row) => row.key), { purpose: 'run' });
   const found = await read(vault, asked);
-  // Ada's sole grant covers the whole project. Each allows() consults this column once.
   const viewer = found.seen.role.find((row) => row.id === 'viewer')!;
   const checks = t.mock.fn(viewer.permissions.includes);
   viewer.permissions.includes = checks;
@@ -334,7 +303,6 @@ test('a scope uses its issued permissions or the historical builtin, even when i
   assert.deepEqual(await got(old), { DATABASE_URL: 'postgres://prod' });
   assert.equal(await got(issued), 'no_access');
   assert.deepEqual(await got({ ...issued, purpose: 'use' }), { DATABASE_URL: 'postgres://prod' });
-  // Without the principal's own instance role its fallback is the instance's member row.
   await vault.owner.execute(sql`DELETE FROM roles WHERE instance AND id = 'owner'`);
   assert.equal(await got(old), 'no_access');
   await amend(vault, 'roles', sql`instance AND id = 'member'`, { permissions: READS });
@@ -387,9 +355,7 @@ test('a reference is read where it lives and counted where its value is held; on
   const [entry, source, ...more] = await logged();
   assert.deepEqual(entry!.detail.keys, [{ key: 'LINK', secret: w.token.id, version: 1, through: w.link.id }]);
   assert.ok(entry!.objects.includes(`secret:${w.link.id}`) && entry!.objects.includes(`secret:${w.token.id}`));
-  // And in the source's log, by the source's own places and key, with nothing of the holder's place: one statement still.
   assert.deepEqual([source!.objects.filter((object) => !object.startsWith('credential:')), source!.detail.keys, source!.request, more], [[`project:${w.billing.id}`, `environment:${w.billed.id}`, `principal:${ada}`, `secret:${w.token.id}`], [{ key: 'API_TOKEN', secret: w.token.id, version: 1, through: w.link.id }], entry!.request, []]);
-  // Used through the credential proxy: the upstream is the holder's to know of, and its entry's alone.
   const upstream: Upstream = { credential: 'openai', host: 'api.openai.com', egress: true };
   assert.deepEqual(await got(ask('ada', 'market/prod', ['LINK'], { purpose: 'use', upstream })), { LINK: 'billing-token' });
   const [, , used, usedSource, ...after] = await logged();
@@ -406,19 +372,15 @@ test('a reference is read where it lives and counted where its value is held; on
 });
 
 test('what a database writer does to a value or a place is not honoured', async () => {
-  // An old version's row copied over the current one's.
   const columns = sql.raw(['ciphertext', 'iv', 'auth_tag', 'wrapped_dek'].map((column) => `${column} = old.${column}`).join(', '));
   await vault.owner.execute(sql`UPDATE secret_versions v SET ${columns} FROM secret_versions old WHERE v.secret_id = ${w.database.id} AND v.version = 2 AND old.secret_id = v.secret_id AND old.version = 1`);
-  // A sensitive value relabelled a secret, and a secret's version relabelled as 0.14's format.
   await vault.owner.execute(sql`UPDATE secret_versions SET sensitive = false WHERE secret_id = ${w.stripe.id}`);
   await vault.owner.execute(sql`UPDATE secret_versions SET envelope_version = 1 WHERE secret_id = ${w.flag.id}`);
-  // A secret marked plain, with a copy of the writer's own choosing, for whoever is handed plain values.
   await vault.owner.execute(sql`UPDATE secret_versions SET plaintext = 'x' WHERE secret_id = ${w.root.id}`);
   assert.deepEqual(await got(ask('ada', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'FLAG'])), { DATABASE_URL: 'refused: unreadable', STRIPE_KEY: 'refused: unreadable', FLAG: 'refused: unreadable' });
   assert.deepEqual(await got(ask('ci', 'market/vault', ['ROOT'])), { ROOT: 'refused: unreadable' });
   await untouched();
 
-  // Two projects' slugs swapped: market's values would be handed over as billing's.
   const rename = (from: string, to: string) => vault.owner.execute(sql`UPDATE projects SET slug = ${to} WHERE slug = ${from}`);
   await rename('market', 'swap');
   await rename('billing', 'market');
@@ -426,7 +388,6 @@ test('what a database writer does to a value or a place is not honoured', async 
   vault.tick(2000);
   assert.equal(await got(ask('ci', 'market/prod', ['API_TOKEN'])), 'no_access');
   assert.equal(await got(ask('ada', 'billing/prod', ['FLAG'])), 'no_access');
-  // A grant written around the vault gives nothing.
   await rename('market', 'swap');
   await rename('billing', 'market');
   await rename('swap', 'billing');
@@ -435,7 +396,6 @@ test('what a database writer does to a value or a place is not honoured', async 
 });
 
 test('a version is given only as the nature its secret\'s row says: one that disagrees is no value of it, a reference\'s source included', async () => {
-  // Rows under the vault's MAC that no change writes so: a secret said sensitive, a sensitive value said a secret, a reference's source said plain.
   for (const [of, nature] of [[w.database, 'sensitive'], [w.stripe, 'secret'], [w.token, 'plain']] as const) await amend(vault, 'secrets', sql`id = ${of.id}`, { nature });
   assert.deepEqual(await got(ask('ada', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'LINK', 'FLAG'])), { DATABASE_URL: 'refused: unreadable', STRIPE_KEY: 'refused: unreadable', LINK: 'refused: unreadable', FLAG: 'on' });
 });
@@ -443,7 +403,6 @@ test('a version is given only as the nature its secret\'s row says: one that dis
 test('a proxied use is logged once a minute for each upstream credential and host, which its entry names, with whether it went through the egress', async () => {
   const use = (upstream: Upstream) => got(ask('ci', 'market/prod', ['FLAG'], { purpose: 'use', upstream }));
   const stripe: Upstream = { credential: 'stripe', host: 'api.stripe.com', egress: true };
-  // The same credential and host through the egress and not, in either order (a forwarded request and a presign): one entry each.
   const direct: Upstream = { credential: 'stripe', host: 'api.stripe.com' };
   for (const upstream of [stripe, stripe, direct, direct, { credential: 'stripe', host: 'files.stripe.com' }, { credential: 'github' }, { credential: 'github' }]) assert.deepEqual(await use(upstream), { FLAG: 'on' });
   vault.tick(60_000);
@@ -477,10 +436,8 @@ test('a use serializes its keys once on a miss, a hit and an outage', async (t) 
 });
 
 test('within its memory a use reads nothing again, counted from the read; within a minute it logs nothing again, but for another purpose', async () => {
-  // A service's: a person's own reads are never remembered (the test below).
   const asked = ask('ci', 'market/prod', ['FLAG']);
   assert.deepEqual(await got(asked), { FLAG: 'on' });
-  // The credential's row deleted behind the vault: what was read still answers, for two seconds from the read.
   await vault.owner.execute(sql`DELETE FROM credentials WHERE label = 'ci'`);
   vault.tick(1999);
   assert.deepEqual(await got(asked), { FLAG: 'on' });
@@ -488,7 +445,6 @@ test('within its memory a use reads nothing again, counted from the read; within
   vault.tick(1);
   assert.equal(await got(asked), 'unauthenticated');
 
-  // A read that takes its time is no fresher for it: its memory is dated when it read.
   const slow = ask('ci-sensitive', 'market/prod', ['FLAG']);
   const found = await read(vault, slow);
   vault.tick(1500);
@@ -498,7 +454,6 @@ test('within its memory a use reads nothing again, counted from the read; within
   vault.tick(1);
   assert.equal(recall(vault, slow), undefined);
 
-  // A minute on, the same read is logged again; another purpose is another entry at once.
   assert.deepEqual(await got(slow), { FLAG: 'on' });
   assert.equal((await logged()).length, 2);
   vault.tick(60_000 - 500 - 1);
@@ -510,7 +465,6 @@ test('within its memory a use reads nothing again, counted from the read; within
   assert.deepEqual(await got({ ...slow, purpose: 'run' }), { FLAG: 'on' });
   assert.equal((await logged()).length, 4);
 
-  // With no memory, every use reads.
   Object.assign(vault, { memory: memoryOf(0) });
   assert.deepEqual(await got(slow), { FLAG: 'on' });
   await vault.owner.execute(sql`DELETE FROM credentials WHERE label = 'ci-sensitive'`);
@@ -531,7 +485,6 @@ test("a person's own read is never remembered, on any credential of theirs: they
   const account = identity(ada);
   await write(vault, ...rows('identities', account), ...rows('credentials', credential('ada-browser', ada, { kind: 'browser', identityId: account.id }), credential('ada-pat', ada, { kind: 'personal', scope: scopeOf(place) }),
     credential('ada-handle', ada, { kind: 'handle', scope: scopeOf(place), places: JSON.stringify([{ environmentId: w.prod.id, personal: false }]) })));
-  /** What the same ask, twice within the memory, costs the second time, in statements; and what it was given then. */
   const twice = async (asked: Ask) => {
     const first = await use(counted, asked);
     assert.ok(!('refused' in first), JSON.stringify(first));
@@ -545,20 +498,17 @@ test("a person's own read is never remembered, on any credential of theirs: they
     const answer = await use(vault, asked);
     return 'refused' in answer ? answer.refused : (answer.values.find((item) => item.key === 'DATABASE_URL') as { value: Buffer }).value.toString();
   };
-  // A person's session, browser or CLI, and their personal token: each reveal, run or compare reads anew.
   for (const [label, purpose] of [['ada-browser', 'reveal'], ['ada', 'run'], ['ada-pat', 'compare'], ['ada', 'expose']] as const) {
     vault.tick(60_000);
     assert.deepEqual((await twice(ask(label, 'market/prod', ['DATABASE_URL'], { purpose })))[0], 'read again', `${label} ${purpose}`);
     assert.equal(await value(ask(label, 'market/prod', ['DATABASE_URL'], { purpose })), `postgres://${tokenOf(label).toString('hex').slice(0, 8)}`, 'the value just written');
   }
-  // A peek of theirs too.
   vault.tick(60_000);
   const peeked = ask('ada', 'market/prod', null, { purpose: 'run' });
   await peek(counted, peeked);
   statements = 0;
   await peek(counted, peeked);
   assert.deepEqual([statements, recall(vault, peeked)], [1, undefined]);
-  // A service's, a handle's and a person's session through the credential proxy (`use`) are answered from the memory: 0 statements.
   for (const [label, purpose] of [['ci', 'run'], ['ada-handle', 'use'], ['ada', 'use']] as const) {
     vault.tick(60_000);
     assert.deepEqual((await twice(ask(label, 'market/prod', ['DATABASE_URL'], { purpose })))[0], 'from memory', `${label} ${purpose}`);
@@ -572,7 +522,6 @@ test("a person's proxied use answers only their next proxied use: their reveal o
     const proxied = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
     assert.equal(typeof (await got(proxied)), 'object');
     await rewrite(vault, w.database, `postgres://used-${outage}`);
-    // The same token, place and keys: the rows the use kept are not the person's to read back.
     assert.deepEqual(await got({ ...proxied, purpose: 'reveal' }), { DATABASE_URL: `postgres://used-${outage}` }, `reveal, outage ${outage}`);
     await got(proxied);
     const written = await rewrite(vault, w.database, `postgres://peeked-${outage}`);
@@ -589,12 +538,6 @@ test('a memory decides again as of now: a credential that expires within it stop
   assert.equal(await got(ask('brief', 'market/prod', ['FLAG'])), 'unauthenticated');
 });
 
-/**
- * The vault's database out of reach until `back()`: its statements fail as
- * `failure` says, a refused connection unless told, after `during` has run,
- * and `tried` counts them. With `writes`, only its transactions do: a use's
- * read still answers, and its one write does not.
- */
 function unreachable({ writes = false, failure = { code: 'ECONNREFUSED' }, during = () => {} }: { writes?: boolean; failure?: object; during?: () => void } = {}) {
   const state = { tried: 0, back: () => void Object.assign(vault, { db }) };
   const refuse = () => {
@@ -613,7 +556,6 @@ function unreachable({ writes = false, failure = { code: 'ECONNREFUSED' }, durin
   return state;
 }
 const REFUSED = { code: 'ECONNREFUSED' };
-/** The entries written for a proxied use, each one's `unlogged`. */
 const unlogged = async () => (await logged()).filter((entry) => entry.detail.purpose === 'use').map((entry) => entry.detail.unlogged);
 
 test('while the database cannot be reached, a proxied use is answered from the rows it was last answered from, for as long as the deployment says; nothing else is', async () => {
@@ -627,54 +569,38 @@ test('while the database cannot be reached, a proxied use is answered from the r
   assert.deepEqual([await got(proxied), await got(brief), await got(revealed)], [values, { FLAG: 'on' }, { DATABASE_URL: 'postgres://staging' }]);
   assert.deepEqual(await unlogged(), [undefined, undefined]);
 
-  // Within the memory nothing is asked of the database, there or not.
   const down = unreachable();
   vault.tick(1999);
   assert.deepEqual([await got(proxied), down.tried], [values, 0]);
-  // Rows a reveal read answer no proxied use, fresh as they are: it was never logged, nor counted, as one.
   await assert.rejects(use(vault, { ...revealed, purpose: 'use' }), REFUSED);
   assert.equal(down.tried, 1);
-  // Past it, the use is answered all the same, and the failure is remembered for the memory's length, whoever's use
-  // met it: this one asks nothing.
   vault.tick(1);
   assert.deepEqual([await got(proxied), down.tried], [values, 1]);
-  // Nothing else is answered: a reveal, though the same person's and of the same keys; a use handed back to someone
-  // else; a proxied use that was never answered before.
   await assert.rejects(use(vault, { ...proxied, purpose: 'reveal' }), REFUSED);
   await assert.rejects(use(vault, revealed), REFUSED);
   await assert.rejects(use(vault, ask('cy', 'market/prod', ['FLAG'], { purpose: 'use' })), REFUSED);
   assert.equal(down.tried, 4);
-  // The memory's length after the last failure, the database is asked again.
   vault.tick(2000);
   assert.deepEqual([await got(proxied), down.tried], [values, 5]);
 
-  // Decided again as of now: a credential that expires in the outage stops.
   vault.tick(95_999);
   assert.deepEqual(await got(brief), { FLAG: 'on' });
   vault.tick(1);
   assert.equal(await got(brief), 'unauthenticated');
-  // For as long as the deployment says, from when the rows were read, and no longer: then they are gone.
   assert.deepEqual(await got(proxied), values);
   vault.tick(199_999);
   assert.deepEqual(await got(proxied), values);
   vault.tick(1);
   await assert.rejects(use(vault, proxied), REFUSED);
   assert.equal(recall(vault, proxied), undefined);
-  // Nothing is left but when the expired credential was refused.
   assert.deepEqual([vault.memory.reads.size, vault.memory.retired.size], [0, 1]);
 
-  // The database back, Ada's next proxied use reads and is logged: its entry says her two that were due one and had
-  // none, and since when. The one after says nothing of them, nor does Bo's, who had none.
-  // Nor does a reveal on her credential: the count is of proxied uses.
   down.back();
   assert.deepEqual(await got({ ...revealed, purpose: 'use' }), { DATABASE_URL: 'postgres://staging' });
   assert.deepEqual(await got({ ...proxied, purpose: 'reveal' }), values);
   assert.equal((await logged()).at(-1)!.detail.unlogged, undefined);
-  // One more counted while that entry is being written, by a use that found no database: the count stays, and the next
-  // entry says them all, the two again.
   const { wake } = vault;
   const adas = (await rowsOf<{ id: string }>(vault.owner, sql`SELECT id FROM credentials WHERE label = 'ada'`))[0]!.id;
-  // The credential that expired in the outage has its count too, which nothing will say.
   assert.deepEqual([...vault.memory.unlogged].map(([id, { uses }]) => [id === adas, uses]), [[false, 1], [true, 2]]);
   Object.assign(vault, { wake: (hash: Buffer) => (vault.memory.unlogged.set(adas, { at: start + 100_000, uses: 3 }), wake(hash)) });
   assert.deepEqual(await got(proxied), values);
@@ -692,13 +618,10 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   Object.assign(vault, { memory: memoryOf(2, 300) });
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
-  // Revoked through somewhere that still reaches the database, while this vault does not: it answers on.
   let down = unreachable();
   await vault.owner.execute(sql`DELETE FROM credentials WHERE label = 'ada'`);
   vault.tick(2000);
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
-  // The database back, and not known to be: no use has asked it since the failure. The first read that answers,
-  // anyone's, ends the outage, and the revocation stands: through the next outage too.
   down.back();
   assert.deepEqual([await got(proxied), down.tried], [{ FLAG: 'on' }, 1]);
   const every = ask('cy', 'market/prod', null, { purpose: 'use' });
@@ -711,8 +634,6 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   assert.deepEqual(await got(every), all);
   down.back();
 
-  // The read answers and the write does not: a value written since was never logged as given, so the use fails as the
-  // database did. And what it read stands: the older rows answer nothing after, the database gone or not.
   await rewrite(vault, w.database, 'postgres://newer');
   vault.tick(60_000);
   down = unreachable({ writes: true });
@@ -727,8 +648,6 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   assert.deepEqual(await got(every), { ...all, DATABASE_URL: 'postgres://newer' });
   assert.deepEqual((await unlogged()).at(-1), undefined);
 
-  // A write due within the memory, where nothing is read, is answered from the rows it would have been written for,
-  // and counted: a longer memory, a minute into it.
   Object.assign(vault, { memory: memoryOf(120, 300) });
   const other = ask('cy', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(other), { FLAG: 'on' });
@@ -742,11 +661,8 @@ test('an outage hides a change only while it lasts; a read that answers stands, 
   assert.deepEqual(await got(other), { FLAG: 'on' });
   assert.deepEqual((await unlogged()).at(-1), { since: new Date(vault.now() - 120_000).toISOString(), uses: 1 });
 
-  // With no memory at all, a failure is still remembered for two seconds, and a read that answers still takes the
-  // place of the rows kept for an outage.
   Object.assign(vault, { memory: memoryOf(0, 300) });
   assert.deepEqual(await got(other), { FLAG: 'on' });
-  // Replacing an outage-only entry must still leave the second successful read available.
   assert.deepEqual(await got(other), { FLAG: 'on' });
   down = unreachable();
   assert.deepEqual([await got(other), await got(other), down.tried], [{ FLAG: 'on' }, { FLAG: 'on' }, 1]);
@@ -769,7 +685,6 @@ test('overlapping refreshes with only outage memory leave the newest successful 
   const proxied = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
   assert.deepEqual(await got(proxied), { DATABASE_URL: 'postgres://prod' });
 
-  // Pause each query after Postgres has answered, so both reads start before either replaces the outage entry.
   const execute = db.execute.bind(db);
   const pausedRead = async () => {
     let ready!: () => void;
@@ -787,7 +702,6 @@ test('overlapping refreshes with only outage memory leave the newest successful 
     return { resume, result };
   };
 
-  // Both completion orders, with reads that even share a timestamp.
   let current = 'postgres://prod';
   for (const newestFirst of [false, true]) {
     const next = `postgres://new-${newestFirst}`;
@@ -848,18 +762,15 @@ test('what answers an outage is looked for when the database fails: rows that ag
   Object.assign(vault, { memory: memoryOf(2, 300) });
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
-  // A connection that takes its time to fail: the rows were kept when the use began, and are not when it fails.
   vault.tick(299_990);
   let down = unreachable({ during: () => vault.tick(10) });
   await assert.rejects(use(vault, proxied), REFUSED);
   down.back();
-  // Rows gone while this use waited answer nothing.
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
   vault.tick(2000);
   down = unreachable({ during: () => vault.memory.reads.clear() });
   await assert.rejects(use(vault, proxied), REFUSED);
   down.back();
-  // Remembered as failed, within the memory: asked again, the rows now too old answer nothing, and the database is asked.
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
   vault.tick(299_999);
   down = unreachable();
@@ -869,8 +780,6 @@ test('what answers an outage is looked for when the database fails: rows that ag
   assert.equal(down.tried, 2);
   down.back();
 
-  // A use reads, the credential is revoked, another use reads and is refused, and the first is answered, from its
-  // rows, as it would be were it alone. Its rows are not put back over the refusal: no outage is answered from them.
   for (const seconds of [2, 0]) {
     Object.assign(vault, { memory: memoryOf(seconds, 300) });
     await write(vault, ...rows('credentials', credential(`late-${seconds}`, ada)));
@@ -890,8 +799,6 @@ test('what answers an outage is looked for when the database fails: rows that ag
     assert.equal(await got(late), 'unauthenticated');
   }
 
-  // The refusal itself is not remembered: what is given right after it, in the same millisecond, is used at once, and
-  // its rows are kept, for an outage too.
   const dees = ask('dee', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.equal(await got(dees), 'no_access');
   await write(vault, ...rows('grants', grant(dee, 'viewer', { project: w.market })));
@@ -902,7 +809,6 @@ test('what answers an outage is looked for when the database fails: rows that ag
 });
 
 test('an outage answers for its own length, whatever the memory\'s, and nothing the bulk cap has refused since', async () => {
-  // A memory longer than the outage's length: a write that comes due past it fails, fresh as the rows are.
   Object.assign(vault, { memory: memoryOf(600, 60) });
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
@@ -911,7 +817,6 @@ test('an outage answers for its own length, whatever the memory\'s, and nothing 
   await assert.rejects(use(vault, proxied), REFUSED);
   down.back();
 
-  // A use the cap refuses, on rows it was answered from before: they answer no outage after.
   Object.assign(vault, { memory: memoryOf(120, 300) });
   const other = ask('cy', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(other), { FLAG: 'on' });
@@ -924,7 +829,6 @@ test('an outage answers for its own length, whatever the memory\'s, and nothing 
 });
 
 test('with no outage length set, and for a failure that is no outage, a use fails with the database', async () => {
-  // The default: the memory's two seconds, then the failure. And no refusal's date is kept.
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.equal(await got(ask('dee', 'market/prod', ['FLAG'], { purpose: 'use' })), 'no_access');
   assert.equal(vault.memory.retired.size, 0);
@@ -936,7 +840,6 @@ test('with no outage length set, and for a failure that is no outage, a use fail
   await assert.rejects(use(vault, proxied), REFUSED);
   assert.equal(vault.memory.reads.size, 0);
   down.back();
-  // A write due within a longer memory fails too.
   Object.assign(vault, { memory: memoryOf(120) });
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
   vault.tick(60_000);
@@ -944,7 +847,6 @@ test('with no outage length set, and for a failure that is no outage, a use fail
   await assert.rejects(use(vault, proxied), REFUSED);
   down.back();
 
-  // With none set, a use whose write gave up is not remembered either, as ever: the next one reads again.
   Object.assign(vault, { memory: memoryOf(2) });
   vault.tick(60_000);
   down = unreachable({ writes: true, failure: { code: '55P03' } });
@@ -952,9 +854,6 @@ test('with no outage length set, and for a failure that is no outage, a use fail
   down.back();
   assert.equal(vault.memory.reads.size, 0);
 
-  // An outage length set. A statement Postgres refuses as written is a bug; one that gave up behind a lock, or ran
-  // past its bound, is the database busy, which whoever holds a credential can make it. Neither is an outage: the use
-  // fails, and the next one asks the database, where a revocation stands.
   Object.assign(vault, { memory: memoryOf(2, 300) });
   for (const code of ['42601', '55P03', '57014']) {
     assert.deepEqual(await got(proxied), { FLAG: 'on' });
@@ -972,8 +871,6 @@ test('with no outage length set, and for a failure that is no outage, a use fail
     down.back();
   }
 
-  // Nor is a key service out of reach, whatever its error says of the network: the database answered, and what it
-  // said stands.
   const sealed = ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use' });
   assert.deepEqual(await got(sealed), { DATABASE_URL: 'postgres://prod' });
   vault.tick(2000);
@@ -988,8 +885,6 @@ test('with no outage length set, and for a failure that is no outage, a use fail
 });
 
 test('a pool with no connection to give is the database busy, no outage: the use fails, and the next asks again; a connection that could not be made is one', async () => {
-  // Whoever holds a credential can fill the pool, and a credential revoked meanwhile must not be answered from older
-  // rows for it (D238). Hyperdrive's two ways of saying so, the second with no code, and Postgres's out of connections.
   Object.assign(vault, { memory: memoryOf(2, 300) });
   const proxied = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use' });
   assert.deepEqual(await got(proxied), { FLAG: 'on' });
@@ -1007,8 +902,6 @@ test('a pool with no connection to give is the database busy, no outage: the use
     assert.equal(down.tried, 2);
     down.back();
   }
-  // The same use, the database out of reach: answered from the rows it was last answered from. Local workerd's
-  // words for a connection it could not make, as Hyperdrive's.
   for (const message of ['connection attempt failed', 'Server connection attempt failed: destination_unavailable']) {
     vault.tick(2000);
     const down = unreachable({ failure: { message } });
@@ -1025,12 +918,10 @@ test('the bulk cap refuses the read that would pass it, writes nothing for it, a
   Object.assign(vault, { cap: { count: 3, windowMs: 60_000 } });
   assert.deepEqual(Object.keys(await got(ask('ci', 'market/prod', ['DATABASE_URL', 'FLAG'])) as object), ['DATABASE_URL', 'FLAG']);
   vault.tick(30_000);
-  // A key given before counts once, here asked for another purpose so that it is written again, with a third.
   assert.deepEqual(await got(ask('ci', 'market/prod', ['FLAG', 'LINK'], { purpose: 'run' })), { FLAG: 'on', LINK: 'billing-token' });
   const before = [await logged(), await exposed()];
   assert.equal(await got(ask('ci', 'market/vault', ['ROOT'])), 'bulk_limit');
   assert.deepEqual([await logged(), await exposed()], before);
-  // Another principal has its own count; and once the first two have left the window, there is room.
   assert.deepEqual(await got(ask('ada', 'market/prod', ['FLAG'])), { FLAG: 'on' });
   vault.tick(30_001);
   assert.deepEqual(await got(ask('ci', 'market/vault', ['ROOT'])), { ROOT: 'root-key' });
@@ -1050,7 +941,6 @@ test('a credential\'s last use moves on every five minutes, under no MAC, and ta
 });
 
 test("a use logged moves its credential's last use on in its write, a round trip less; one the cap refuses moves nothing; one with nothing to log, in a statement of its own", async () => {
-  // Each statement or transaction asked of the database, a round trip each.
   let statements = 0;
   const db = new Proxy(vault.db, {
     get(target, name, receiver) {
@@ -1067,29 +957,23 @@ test("a use logged moves its credential's last use on in its write, a round trip
   };
   const used = () => rowsOf<{ label: string; at: number }>(vault.owner, sql`SELECT label, (extract(epoch FROM last_used_at) * 1000)::float8 AS at FROM credentials WHERE last_used_at IS NOT NULL ORDER BY label`);
   const first = vault.now();
-  // Its read, then its write: the exposure, the entry and the last use.
   assert.deepEqual(await counting(ask('ci', 'market/prod', ['FLAG'])), [{ FLAG: 'on' }, 2]);
   assert.deepEqual([await used(), (await logged()).length], [[{ label: 'ci', at: first }], 1]);
-  // Past the cap, nothing is written: no entry, and no last use of the other credential of the same account.
   counted.cap = { count: 1, windowMs: 60_000 };
   assert.deepEqual(await counting(ask('ci-sensitive', 'market/prod', ['DATABASE_URL'])), ['bulk_limit', 2]);
   assert.deepEqual([await used(), (await logged()).length], [[{ label: 'ci', at: first }], 1]);
-  // Logged within the minute, its last use due all the same: the read, then the last use alone.
   vault.tick(3000);
   vault.memory.touched.clear();
   await vault.owner.execute(sql`UPDATE credentials SET last_used_at = NULL`);
   assert.deepEqual(await counting(ask('ci', 'market/prod', ['FLAG'])), [{ FLAG: 'on' }, 2]);
   assert.deepEqual([await used(), (await logged()).length], [[{ label: 'ci', at: first + 3000 }], 1]);
-  // Neither due: the read alone.
   vault.tick(3000);
   assert.deepEqual(await counting(ask('ci', 'market/prod', ['FLAG'])), [{ FLAG: 'on' }, 1]);
-  // Once the cap has room, the other credential's use moves its last use on, which the refusal did not.
   counted.cap = { count: 1000, windowMs: 60_000 };
   assert.deepEqual(await counting(ask('ci-sensitive', 'market/prod', ['DATABASE_URL'])), [{ DATABASE_URL: 'postgres://prod' }, 2]);
   assert.deepEqual((await used()).map((row) => row.label), ['ci', 'ci-sensitive']);
 });
 
-/** Whatever was remembered is forgotten, and nothing the setup wrote is counted. */
 async function settled(): Promise<void> {
   vault.memory = memoryOf(2);
   await vault.owner.execute(sql`DELETE FROM log_pending`);
@@ -1104,24 +988,19 @@ test('what a trust binding issued reaches what its binding does, while the bindi
   await write(vault, ...rows('principals', principal('token:other')), ...rows('bindings', github, moved, others, sessions), ...rows('credentials', run('run', github), run('moved', moved), run('others', others), run('sessions', sessions)));
   await settled();
 
-  // Its binding's scope, not its own row's, which holds none: market, and nothing of billing, which ci holds too.
   assert.deepEqual(await got(ask('run', 'market/prod', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://prod' });
   assert.equal(await got(ask('run', 'billing/prod', ['API_TOKEN'])), 'no_access');
-  // A binding of another generation, of another service, and one that makes sessions, issue no token.
   for (const label of ['moved', 'others', 'sessions']) assert.equal(await got(ask(label, 'market/prod', ['DATABASE_URL'])), 'unauthenticated', label);
-  // Unbound: what it issued goes with it, once the vault reads again.
   await amend(vault, 'bindings', sql`id = ${github.id}`, { revokedAt: new Date(vault.now()), revokedBy: cy });
   assert.deepEqual(await got(ask('run', 'market/prod', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://prod' });
   vault.tick(2000);
   assert.equal(await got(ask('run', 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
-  // An instance whose services are key-bound sessions or nothing takes no service token at all.
   vault.workloads = { noReads: false, useOnly: true };
   assert.equal(await got(ask('ci', 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
   vault.workloads = null;
   assert.deepEqual(await got(ask('ci', 'market/prod', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://prod' });
 });
 
-/** api, a workload bound with a policy: it uses market, and is handed prod's DATABASE_URL alone. `pod` is a session of it. */
 async function workload(policy: object = {}, more: Parameters<typeof session>[2] = {}) {
   const api = 'token:api';
   const bound = binding(api, { profile: 'kubernetes', scope: scopeOf({ projectId: w.market.id, environmentId: null, role: 'viewer' }, { projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }), policy: JSON.stringify({ reads: { [w.prod.id]: { keys: [w.database.id] } }, ...policy }) });
@@ -1132,24 +1011,20 @@ async function workload(policy: object = {}, more: Parameters<typeof session>[2]
 }
 const keyed = { proof: 'pod' };
 
-/** A role that uses and reads nothing, at a protected place too: a Contributor's. */
 const USES = () => role(false, 'contributor', ['secret.use'], ['secret.use']);
 
 test("for their own app (`expose`), whoever only uses a place is handed its plain values alone: every other is use_only, unopened and unlogged; every other purpose refuses them the place, as before", async () => {
   const region = await value(vault, secret(w.guarded, 'REGION'), 'eu-west-3', { plain: true });
   await write(vault, ...rows('secrets', region));
   await vault.owner.execute(sql`DELETE FROM log_pending`);
-  // Ada views market, and only uses its protected vault.
   assert.deepEqual(await got(ask('ada', 'market/vault', ['ROOT', 'REGION'], { purpose: 'expose' })), { ROOT: 'refused: use_only', REGION: 'eu-west-3' });
   const entries = await logged();
   assert.deepEqual(entries.map((entry) => [entry.detail.purpose, entry.detail.keys]), [['expose', [{ key: 'REGION', secret: region.id, version: 1 }]]]);
   assert.equal(entries[0]!.objects.includes(`secret:${w.root.id}`), false);
   assert.deepEqual(await exposed(), [{ principal: ada, secret_id: region.id }]);
-  // A use uses both. A reveal, a run, a dry run's compare and a run's peek are refused the place, as before.
   assert.deepEqual(await got(ask('ada', 'market/vault', ['ROOT', 'REGION'], { purpose: 'use', upstream: { credential: 'root' } })), { ROOT: 'root-key', REGION: 'eu-west-3' });
   for (const purpose of ['reveal', 'run', 'compare'] as const) assert.equal(await got(ask('ada', 'market/vault', ['REGION'], { purpose })), 'no_access', purpose);
   assert.deepEqual(await peek(vault, ask('ada', 'market/vault', ['REGION'], { purpose: 'run' })), { refused: 'no_access' });
-  // Who holds nothing there is refused it, for their app too.
   assert.equal(await got(ask('dee', 'market/vault', ['REGION'], { purpose: 'expose' })), 'no_access');
 });
 
@@ -1157,13 +1032,10 @@ test("for their own app, a key is read where it lives: a parent's plain value go
   const eve = user('eve');
   const region = await value(vault, secret(w.prod, 'REGION'), 'eu-west-3', { plain: true });
   const toProd = secret(w.staging, 'TO_PROD', { sourceId: w.database.id });
-  // Eve reads staging and billing's prod, and only uses market's prod, which staging inherits from.
   await write(vault, ...rows('roles', USES()), ...rows('principals', principal(eve)), ...rows('grants', grant(eve, 'viewer', { environment: w.staging }), grant(eve, 'contributor', { environment: w.prod }), grant(eve, 'viewer', { environment: w.billed })), ...rows('secrets', region, toProd), ...rows('credentials', credential('eve', eve)));
   const expose = { purpose: 'expose' } as const;
   assert.deepEqual(await got(ask('eve', 'market/staging', ['DATABASE_URL', 'REGION', 'STRIPE_KEY', 'LINK', 'TO_PROD'], expose)), { DATABASE_URL: 'postgres://staging', REGION: 'eu-west-3', STRIPE_KEY: 'refused: use_only', LINK: 'refused: use_only', TO_PROD: 'postgres://prod' });
-  // Bo holds nothing in prod: its keys are not his, plain or not.
   assert.deepEqual(await got(ask('bo', 'market/staging', ['REGION', 'LINK'], expose)), { REGION: 'refused: parent_unreadable', LINK: 'refused: parent_unreadable' });
-  // In prod itself, a reference to billing's value, which she reads, is use_only all the same.
   assert.deepEqual(await got(ask('eve', 'market/prod', ['LINK', 'REGION', 'DATABASE_URL'], expose)), { LINK: 'refused: use_only', REGION: 'eu-west-3', DATABASE_URL: 'refused: use_only' });
 });
 
@@ -1173,26 +1045,20 @@ test("a workload whose role only uses a place is handed its plain values for its
   await write(vault, ...rows('roles', USES()), ...rows('principals', principal(runner)), ...rows('grants', grant(runner, 'contributor', { project: w.market })), ...rows('policy', instance()), ...rows('bindings', bound), ...rows('credentials', session('runner', bound)));
   await settled();
   assert.deepEqual(await got(ask('runner', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'FLAG'], { proof: 'runner', purpose: 'expose' })), { DATABASE_URL: 'refused: use_only', STRIPE_KEY: 'refused: use_only', FLAG: 'on' });
-  // Its reveal is refused the place, as before.
   assert.equal(await got(ask('runner', 'market/prod', ['FLAG'], { proof: 'runner' })), 'no_access');
 });
 
 test('a workload\'s session is its key\'s: it uses what its service does, and is handed what its binding lists', async () => {
   const { api, bound, pod } = await workload();
-  // The token alone, or with another key, is nobody's.
   for (const proof of [null, 'another']) assert.equal(await got(ask('pod', 'market/prod', ['DATABASE_URL'], { proof })), 'unauthenticated');
   await untouched();
   const result = await use(vault, ask('pod', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'FLAG'], keyed));
   assert.ok('values' in result);
-  // Listed, handed; not listed, used only; plain, no secret.
   assert.deepEqual(given(result.values), { DATABASE_URL: 'postgres://prod', STRIPE_KEY: 'refused: use_only', FLAG: 'on' });
-  // What only the app can hold the request to comes back with it.
   assert.deepEqual([result.principal, result.credential, result.workload], [api, pod.id, { binding: bound.id, profile: 'kubernetes', policy: JSON.parse(bound.policy!), constraints: null }]);
   assert.deepEqual(await got(ask('pod', 'market/prod', ['STRIPE_KEY'], { ...keyed, purpose: 'use', upstream: { credential: 'stripe' } })), { STRIPE_KEY: 'sk_live' });
   assert.equal((await logged()).at(-1)!.detail.credential, 'stripe');
-  // Listed where the value is held, never where a request names it: staging inherits prod's, and its own is not listed.
   assert.deepEqual(await got(ask('pod', 'market/staging', ['DATABASE_URL', 'STRIPE_KEY'], keyed)), { DATABASE_URL: 'refused: use_only', STRIPE_KEY: 'refused: use_only' });
-  // A deployment that takes no workloads takes none; and a session's hard end is its own, whatever its expiry says.
   vault.workloads = null;
   assert.equal(await got(ask('pod', 'market/prod', ['FLAG'], keyed)), 'unauthenticated');
   vault.workloads = { noReads: false, useOnly: false };
@@ -1205,7 +1071,6 @@ test('a workload\'s session is its key\'s: it uses what its service does, and is
 test('a binding that lists "*" where a reference lives is not handed its source\'s value: a reference is listed where its value is held', async () => {
   const { bound } = await workload({ reads: { [w.prod.id]: { keys: '*' } } });
   assert.deepEqual(await got(ask('pod', 'market/prod', ['LINK', 'DATABASE_URL', 'FLAG'], keyed)), { LINK: 'refused: use_only', DATABASE_URL: 'postgres://prod', FLAG: 'on' });
-  // Listing the source where billing holds it, a session of the same service, which reads billing's prod, is handed it through the reference.
   await write(vault, ...rows('grants', grant(bound.principal, 'viewer', { environment: w.billed })));
   const scope = JSON.stringify([...JSON.parse(bound.scope!), { projectId: w.billing.id, environmentId: w.billed.id, role: 'viewer' }]);
   const listing = binding(bound.principal, { profile: 'kubernetes', scope, policy: JSON.stringify({ reads: { [w.prod.id]: { keys: '*' }, [w.billed.id]: { keys: [w.token.id] } } }) });
@@ -1217,7 +1082,6 @@ test('a session that stands and is stopped is told why, writes nothing, and serv
   const { api, bound, pod } = await workload({ approve: true, sources: ['10.0.0.0/8'] });
   const inside = { ...keyed, ip: '10.1.2.3' };
   const asks = (more: Partial<Ask> = inside) => got(ask('pod', 'market/prod', ['FLAG'], more));
-  /** Each freeze is a field of the row it stops: set, the session is frozen; lifted, it serves. */
   const frozen = async (table: 'policy' | 'principals' | 'bindings' | 'credentials', where: ReturnType<typeof sql>, field: 'frozenAt' | 'workloadsFrozenAt') => {
     await amend(vault, table, where, { [field]: new Date(vault.now()) } as never);
     vault.tick(2000);
@@ -1230,7 +1094,6 @@ test('a session that stands and is stopped is told why, writes nothing, and serv
   assert.equal(await asks(), 'pending');
   await amend(vault, 'credentials', sql`id = ${pod.id}`, { approvedAt: new Date(vault.now()), approvedBy: cy });
   vault.tick(2000);
-  // Outside the binding's sources, or from nowhere the app can tell.
   for (const ip of ['192.0.2.7', null]) assert.equal(await asks({ ...keyed, ip }), 'source');
   vault.workloads = { noReads: true, useOnly: false };
   assert.equal(await asks(), 'no_reads');
@@ -1243,7 +1106,6 @@ test('a session that stands and is stopped is told why, writes nothing, and serv
   await frozen('principals', sql`id = ${api}`, 'frozenAt');
   await frozen('bindings', sql`id = ${bound.id}`, 'frozenAt');
   await frozen('credentials', sql`id = ${pod.id}`, 'frozenAt');
-  // An instance whose policy row is gone cannot say it is not frozen.
   await vault.owner.execute(sql`DELETE FROM policy`);
   vault.tick(2000);
   assert.equal(await asks(), 'frozen');
@@ -1252,7 +1114,6 @@ test('a session that stands and is stopped is told why, writes nothing, and serv
 test('a narrowed session uses values within its limits, is handed none, and stands while every session above it does', async () => {
   const { bound, pod } = await workload();
   const narrowed = (label: string, above: string[], constraints: object | null = null) => session(label, bound, { ancestors: JSON.stringify(above), constraints: constraints && JSON.stringify(constraints) });
-  // `narrow` stores a child's limits within its parent's: `tool`, made from `agent`, holds the same.
   const limits = { places: ['market/prod'], credentials: ['stripe'] };
   const agent = narrowed('agent', [pod.id], limits);
   const stray = credential('stray', ci, { kind: 'workload', jkt: 'stray', notAfter: new Date(Date.UTC(2027, 0, 1)) });
@@ -1261,22 +1122,17 @@ test('a narrowed session uses values within its limits, is handed none, and stan
   const uses = (label: string, place: string, credential: string | null, purpose = 'use') => got(ask(label, place, ['STRIPE_KEY'], { proof: label, purpose, upstream: credential === null ? null : { credential } }));
 
   assert.deepEqual(await uses('agent', 'market/prod', 'stripe'), { STRIPE_KEY: 'sk_live' });
-  // Handed nothing, a plain value included; and nothing past the places and credentials it was narrowed to.
   assert.equal(await got(ask('agent', 'market/prod', ['FLAG'], { proof: 'agent', upstream: { credential: 'stripe' } })), 'narrowed');
   for (const [place, credential] of [['market/staging', 'stripe'], ['market/prod', 'openai'], ['market/prod', null]] as const) assert.equal(await uses('agent', place, credential), 'narrowed', `${place} ${credential}`);
-  // One narrowed with no limit uses what its service does; and limits bind whatever the row says of sessions above it.
   assert.deepEqual(await uses('free', 'market/staging', null), { STRIPE_KEY: 'sk_live' });
   assert.equal(await uses('limited', 'market/prod', 'openai'), 'narrowed');
-  // Above it, only its own service's sessions, four at most.
   for (const label of ['adopted', 'deep']) assert.equal(await uses(label, 'market/prod', null), 'unauthenticated', label);
-  // A session above it frozen stops it; one ended ends it.
   await amend(vault, 'credentials', sql`id = ${agent.id}`, { frozenAt: new Date(vault.now()) });
   vault.tick(2000);
   assert.equal(await uses('tool', 'market/prod', 'stripe'), 'frozen');
   await amend(vault, 'credentials', sql`id = ${pod.id}`, { revokedAt: new Date(vault.now()), revokedBy: cy });
   vault.tick(2000);
   for (const label of ['agent', 'tool']) assert.equal(await uses(label, 'market/prod', 'stripe'), 'unauthenticated', label);
-  // Sessions above it written around the vault are no row's: nobody, and no error.
   for (const junk of ['not json', '{}', '["not-an-id"]']) {
     await vault.owner.execute(sql`UPDATE credentials SET ancestors = ${junk} WHERE label = 'free'`);
     vault.tick(2000);
@@ -1287,7 +1143,6 @@ test('a narrowed session uses values within its limits, is handed none, and stan
 test('a handle reaches what its scope does; an upstream credential frozen in an environment is used by nobody there', async () => {
   await write(vault, ...rows('credentials', credential('handle', ada, { kind: 'handle', scope: scopeOf({ projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }) })));
   await settled();
-  // `coffre run` reads its plan through the handle: what its person reads where it was made, and nothing elsewhere.
   assert.deepEqual(await got(ask('handle', 'market/prod', ['DATABASE_URL'], { purpose: 'expose' })), { DATABASE_URL: 'postgres://prod' });
   assert.equal(await got(ask('handle', 'market/staging', ['DATABASE_URL'], { purpose: 'expose' })), 'no_access');
   assert.deepEqual(await got(ask('handle', 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } })), { DATABASE_URL: 'postgres://prod' });
@@ -1295,10 +1150,8 @@ test('a handle reaches what its scope does; an upstream credential frozen in an 
   await amend(vault, 'environments', sql`id = ${w.prod.id}`, { frozenCredentials: ['stripe'] });
   await settled();
   for (const label of ['handle', 'ada', 'cy']) assert.equal(await got(ask(label, 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } })), 'frozen', label);
-  // Another credential there, and the same one elsewhere, are not.
   assert.deepEqual(await got(ask('ada', 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'openai' } })), { DATABASE_URL: 'postgres://prod' });
   assert.deepEqual(await got(ask('ada', 'market/staging', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } })), { DATABASE_URL: 'postgres://staging' });
-  // Nobody is told a credential is frozen in a place they hold nothing in.
   assert.equal(await got(ask('dee', 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } })), 'no_access');
 });
 
@@ -1327,18 +1180,15 @@ test('a handle stands while the session or personal token it was made on does, a
   const uses = (label: string) => got(ask(label, 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } }));
   for (const label of ['on-cli', 'on-browser', 'on-personal', 'on-none']) assert.deepEqual(await uses(label), { DATABASE_URL: 'postgres://prod' }, label);
   for (const label of ['on-unlinked', 'on-revoked', 'on-frozen', 'on-expired', 'on-others', 'on-handle', 'on-nothing', 'on-two', 'on-junk']) assert.equal(await uses(label), 'unauthenticated', label);
-  // A refused use writes nothing: no last use moved on, on the handle or its maker.
   const moved = await rowsOf<{ label: string }>(vault.owner, sql`SELECT label FROM credentials WHERE last_used_at IS NOT NULL ORDER BY label`);
   assert.deepEqual(moved.map((row) => row.label), ['on-browser', 'on-cli', 'on-none', 'on-personal']);
 
-  // It says it ends when its personal token does, and is refused from then.
   const answered = await use(vault, ask('on-personal', 'market/prod', ['DATABASE_URL'], { purpose: 'use', upstream: { credential: 'stripe' } }));
   assert.ok(!('refused' in answered));
   assert.equal(answered.expiresAt, makers.personal.expiresAt.toISOString());
   vault.tick(60_000);
   assert.equal(await uses('on-personal'), 'unauthenticated');
   assert.deepEqual(await uses('on-cli'), { DATABASE_URL: 'postgres://prod' });
-  // The session revoked, or its account unlinked, ends the handle made on it.
   await amend(vault, 'credentials', sql`id = ${makers.cli.id}`, { revokedAt: new Date(vault.now()), revokedBy: ada });
   await amend(vault, 'identities', sql`id = ${account.id}`, { revokedAt: new Date(vault.now()), revokedBy: ada });
   vault.tick(2000);
@@ -1346,8 +1196,6 @@ test('a handle stands while the session or personal token it was made on does, a
 });
 
 test("a peek says what `coffre run` generates by: each key's version id, its recipe, whether it is the caller's own, and whether the read found their personal config", async () => {
-  // Made by a recipe, as `coffre run` writes one (the helper writes a typed value); and staging's reference to a value a
-  // recipe made in billing, whose recipe is its source's, no value of its own that a write could replace.
   const sealed = { ...value(vault, secret(w.adas, 'SEAL_KEY'), 'own-seal'), recipe: 'bytes:32:hex' };
   const source = { ...value(vault, secret(w.billed, 'MADE'), 'made-in-billing'), recipe: 'bytes:16:hex' };
   await write(vault, ...rows('secrets', sealed, source, secret(w.staging, 'REF', { sourceId: source.id })));
@@ -1358,7 +1206,6 @@ test("a peek says what `coffre run` generates by: each key's version id, its rec
     return { personal: peeked.personal, items: Object.fromEntries(peeked.items.map((item) => ['refused' in item ? item.key : item.key, 'refused' in item ? item.refused : { versionId: item.versionId, recipe: item.recipe, own: item.own }])) };
   };
   const at = (row: { id: string }, version: number) => versionIds.get(`${row.id} ${version}`)!;
-  // Ada's personal config of staging: her own two keys, then what staging and prod pass down; LINK's own row has no recipe.
   assert.deepEqual(await items(ask('ada', 'market/staging', null, { purpose: 'use', mine: true })), {
     personal: true,
     items: {
@@ -1370,12 +1217,10 @@ test("a peek says what `coffre run` generates by: each key's version id, its rec
       STRIPE_KEY: { versionId: at(w.stripe, 1), recipe: null, own: false },
     },
   });
-  // Staging itself, and `@me` of an environment its caller has no config of, is no personal config, and holds nothing of anyone's own.
   for (const asked of [ask('ada', 'market/staging', null, { purpose: 'use' }), ask('ada', 'market/prod', null, { purpose: 'use', mine: true })]) {
     const { personal, items: said } = await items(asked);
     assert.deepEqual([personal, Object.values(said).some((item) => typeof item === 'object' && item.own)], [false, false]);
   }
-  // A key refused is its name and why, and nothing else: a parent Bo does not read tells him neither its version nor its recipe.
   const bos = await peek(vault, ask('bo', 'market/staging', ['DATABASE_URL', 'LINK'], { purpose: 'use' }));
   assert.ok(!('refused' in bos));
   assert.deepEqual(bos.items.find((item) => item.key === 'LINK'), { key: 'LINK', refused: 'parent_unreadable' });
@@ -1391,7 +1236,6 @@ test('a fresh ask reads its rows now, never from the memory, and is remembered a
     },
   });
   const counted = { ...vault, db };
-  // A service's: a person's are never remembered.
   const asked = ask('ci', 'market/prod', ['DATABASE_URL'], { purpose: 'run' });
   const fresh = { ...asked, fresh: true };
   const version = async (each: Ask, how: typeof peek | typeof use) => {
@@ -1403,14 +1247,12 @@ test('a fresh ask reads its rows now, never from the memory, and is remembered a
     vault.memory.reads.clear();
     vault.tick(60_000);
     const before = await version(asked, how);
-    // A change the memory has not seen: a new version of the key.
     await rewrite(vault, w.database, `postgres://${how.name}`);
     statements = 0;
     assert.equal(await version(asked, how), before, 'from the memory');
     const read = statements;
     assert.equal(await version(fresh, how), before + 1, 'read now');
     assert.ok(statements > read, 'a statement of its own');
-    // Remembered: the next ask, fresh or not, is the new version.
     assert.equal(await version(asked, how), before + 1);
   }
 });
@@ -1426,7 +1268,6 @@ test('a peek is what a use would give, key by key, and writes nothing: no entry,
   });
   const counted = { ...vault, db };
   const run = { purpose: 'run' };
-  // A whole environment, a fork, a personal config, the sensitive one on an Owner's token, a place Bo holds nothing in, and keys named.
   const asks = [ask('ada', 'market/prod', null, run), ask('ada', 'market/staging', null, run), ask('ada', 'market/staging', null, { ...run, mine: true }), ask('ci-sensitive', 'market/prod', null, run), ask('bo', 'market/prod', null, run), ask('ada', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'LINK', 'NOPE'])];
   const peeked: Awaited<ReturnType<typeof peek>>[] = [];
   for (const asked of asks) {
@@ -1434,8 +1275,6 @@ test('a peek is what a use would give, key by key, and writes nothing: no entry,
     const first = await peek(counted, asked);
     const cold = statements;
     const again = await peek(counted, asked);
-    // Remembered as a use's rows are, and forgotten on a refusal: a reveal within the memory reads nothing again. A
-    // service's: a person's own are never remembered.
     const kept = !('refused' in first) && asked === asks[3];
     assert.deepEqual([cold, statements - cold, again, recall(vault, asked) !== undefined], [1, kept ? 0 : 1, first, kept], JSON.stringify(asked.keys));
     peeked.push(first);
@@ -1443,17 +1282,14 @@ test('a peek is what a use would give, key by key, and writes nothing: no entry,
   await untouched();
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT label FROM credentials WHERE last_used_at IS NOT NULL`), []);
 
-  // What a use of the same gives, the same key by key: the secret that holds the value, its version, or the same refusal.
   for (const [i, asked] of asks.entries()) {
     const used = await use(vault, asked);
     const seen = 'refused' in used ? used : { principal: used.principal, credential: used.credential, items: used.values.map((item) => ('refused' in item ? item : { key: item.key, secret: item.secret, version: item.version, nature: item.nature })) };
-    // What only a peek says, for `coffre run`'s generating (the test below), set aside.
     const said = peeked[i]!;
     const shown = 'refused' in said ? said : { principal: said.principal, credential: said.credential, items: said.items.map((item) => ('refused' in item ? item : { key: item.key, secret: item.secret, version: item.version, nature: item.nature })) };
     assert.deepEqual(shown, seen, JSON.stringify(asked.keys));
   }
   assert.equal((peeked[3] as { items: { key: string }[] }).items.some((item) => item.key === 'STRIPE_KEY' && !('refused' in item)), true);
-  // Refused as of now from what it remembers, it forgets it, as a use does: a credential that expires within the memory.
   await write(vault, ...rows('credentials', credential('brief', ci, { scope: JSON.stringify([{ projectId: w.market.id, environmentId: null, role: 'viewer' }]), expiresAt: new Date(vault.now() + 1000) })));
   const brief = ask('brief', 'market/prod', null, run);
   assert.ok('items' in (await peek(vault, brief)) && recall(vault, brief) !== undefined);
@@ -1464,7 +1300,6 @@ test('a peek is what a use would give, key by key, and writes nothing: no entry,
 test("a use says when its credential stops standing for age: the earliest of its row's end, a session's hard end and the sessions above it's, from memory and through an outage too", async () => {
   const start = vault.now();
   const later = (ms: number) => new Date(start + ms);
-  // A handle's end is its row's; a session's hard end comes before its expiry; a narrowed session's ends with the one above it.
   await write(vault, ...rows('credentials', credential('brief', ada, { kind: 'handle', scope: scopeOf({ projectId: w.market.id, environmentId: null, role: 'viewer' }), expiresAt: later(10_000) })));
   const { bound, pod } = await workload({}, { expiresAt: later(30_000), notAfter: later(20_000) });
   await write(vault, ...rows('credentials', session('agent', bound, { ancestors: JSON.stringify([pod.id]), expiresAt: later(40_000), notAfter: later(50_000) })));
@@ -1477,14 +1312,12 @@ test("a use says when its credential stops standing for age: the earliest of its
   const all = () => Promise.all(cases.map(({ asked }) => ends(asked)));
   const read = await all();
   assert.deepEqual(read, cases.map(({ ms }) => later(ms).toISOString()));
-  // The same from the vault's memory, and from the rows an outage is answered from.
   assert.deepEqual(await all(), read);
   const down = unreachable();
   vault.tick(2000);
   assert.deepEqual(await all(), read);
   assert.ok(down.tried > 0);
   down.back();
-  // What it says is when the vault refuses: a millisecond before, the use answers; at it, it is refused.
   for (const { label, asked, ms } of cases) {
     vault.tick(start + ms - 1 - vault.now());
     assert.equal(await ends(asked), later(ms).toISOString(), label);

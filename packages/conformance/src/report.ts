@@ -1,11 +1,8 @@
-// Checks, and what became of each: one line apiece, and the run goes on
-// past a failure, so one report shows everything that is wrong.
 import { inspect } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { CoffreError } from '@coffre/client';
 
-/** A check that failed: what went wrong, and what was seen instead. */
 export class Failure extends Error {
   readonly detail: unknown;
 
@@ -15,17 +12,12 @@ export class Failure extends Error {
   }
 }
 
-/** A check that cannot run against this deployment, and why. */
 export class Skip extends Error {}
 
 export function expect(condition: unknown, message: string, detail?: unknown): asserts condition {
   if (!condition) throw new Failure(message, detail);
 }
 
-/**
- * The status coffre turned a call away with. A call that went through
- * fails the check: `what` says what it should not have done.
- */
 export async function refused(what: string, call: Promise<unknown>): Promise<CoffreError> {
   const outcome = await call.then(
     (value) => ({ value }),
@@ -37,14 +29,6 @@ export async function refused(what: string, call: Promise<unknown>): Promise<Cof
   return outcome.error;
 }
 
-/**
- * How long a check waits for an entry on the audit page, which lists only
- * what the signer has published (`log`, not `log_pending`). Told of an entry,
- * the signer signs it within a second; if that word was lost, its minute's
- * run takes it (`TICK_MS` and `CHECK_MS` in packages/vault/src/signer-host.ts).
- * So the minute, and half a minute more for a loaded host. An entry still
- * absent then is a defect, not a timing.
- */
 export const PUBLISHED_SECONDS = 60 + 30;
 
 export async function until(what: string, probe: () => Promise<boolean>, seconds: number, alive = () => true): Promise<void> {
@@ -63,7 +47,6 @@ export class Report {
   readonly #width: number;
   readonly #unserved: Readonly<Record<string, string>>;
 
-  /** `unserved`: checks skipped by name, each with why (../unserved.ts). */
   constructor(width = 19, unserved: Readonly<Record<string, string>> = {}) {
     this.#width = width;
     this.#unserved = unserved;
@@ -73,11 +56,6 @@ export class Report {
     return this.#results.filter((result) => result.status === 'FAIL').map((result) => result.name);
   }
 
-  /**
-   * Run one check, and print what came of it. `needs` holds what earlier
-   * checks produced: if any is missing, this one is skipped rather than run
-   * against a deployment that is not in the state it expects.
-   */
   async check<N extends Record<string, unknown>, T = undefined>(
     name: string,
     needs: N,

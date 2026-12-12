@@ -1,8 +1,3 @@
-// A workload's use frozen and the freeze lifted (src/ops/freezes.ts,
-// `workload.freeze`, `workload.unfreeze`): who may, for the instance, a service
-// account, a binding and a session; what a workload's next request is told;
-// that lifting restores it with no new sign-in; and a row written behind the
-// vault, told only to whoever may.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -41,20 +36,16 @@ beforeEach(async () => {
   bound = binding(ci!, { profile: 'kubernetes', scope: '[]', policy: '{}' });
   revoked = binding(ci!, { profile: 'kubernetes', scope: '[]', policy: '{}', revokedAt: new Date(0), revokedBy: dv });
   const prodBound = binding(prodOnly!, { profile: 'kubernetes', scope: '[]', policy: '{}' });
-  // Back was removed and let back in, in generation 1: its binding from before binds nothing.
   stale = binding('token:back', { profile: 'kubernetes', scope: '[]', policy: '{}' });
   pod = session('pod', bound);
   ppod = session('ppod', prodBound);
-  // Two of CI's sessions over: one past its expiry, one past its hard end.
   ended = session('ended', bound, { expiresAt: new Date(Date.UTC(2026, 10, 13, 11)) });
   cut = session('cut', bound, { notAfter: new Date(Date.UTC(2026, 10, 13, 11)) });
   await write(world, ...rows('projects', market), ...rows('environments', dev, prod),
     ...rows('roles', role(true, 'owner', ['grant.manage']), role(true, 'admin', ['grant.manage']), role(true, 'member', []),
       role(false, 'viewer', ['secret.read']), role(false, 'developer', ['secret.read', 'secret.use', 'secret.write'], ['secret.use'])),
-    // Ada owns the instance, Cy owns market alone, Fay runs the instance as its Admin; Dv is a Developer of market/dev; Bo holds nothing.
     ...rows('principals', principal(ada, { role: 'owner' }), principal(cy, { role: 'owner', scope: JSON.stringify({ projects: { only: [market.id] }, environments: 'all' }) }),
       principal(fay, { role: 'admin' }), principal(dv), principal(bo),
-      // Dv set CI up, which holds developer on market/dev; the other reads market/prod.
       principal(ci!, { statusChangedBy: dv }), principal(prodOnly!, { statusChangedBy: fay }),
       principal('token:gone', { status: 'removed', generation: 1 }), principal('token:back', { generation: 1 })),
     ...rows('policy', instance()),
@@ -69,7 +60,6 @@ const shown = (label: string): Presented => ({ token: tokenOf(label).toString('h
 const freezing = (label: string, target: string, reason = 'leaked in a build log') => ({ ...shown(label), op: 'workload.freeze', target, reason }) as never;
 const freeze = (label: string, target: string, reason?: string) => vault.change<'workload.freeze'>(freezing(label, target, reason));
 const unfreeze = (label: string, target: string) => vault.change<'workload.unfreeze'>({ ...shown(label), op: 'workload.unfreeze', target } as never);
-/** What a workload's session is told when it asks anything: `frozen` while a freeze stops it, else what any change is told by a workload. */
 const told = async (label: string) => {
   const answer = await vault.change({ ...shown(label), proof: label, op: 'member.put', principal: user('new'), role: 'member', scope: null } as never);
   return 'refused' in answer ? answer.refused : 'answered';
@@ -81,7 +71,6 @@ const written = async () => {
   const [found] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, found!)!;
 };
-/** Nothing written by `run`: no change's entry, no freeze moved. */
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await frozenRows()];
   await run();
@@ -95,7 +84,6 @@ test('an Owner of the whole instance freezes every workload, and lifting it rest
   assert.deepEqual([await told('pod'), await told('ppod')], ['frozen', 'frozen']);
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['workload.freeze', ada, { target: 'instance', reason: 'leaked in a build log' }]);
-  // Frozen already, it keeps its time.
   world.tick(5000);
   assert.deepEqual(await freeze('ada-cli', 'instance', 'again'), { answer: { target: 'instance', frozenAt: since } });
   assert.deepEqual((await written()).detail, { target: 'instance', reason: 'again', unchanged: true });
@@ -112,7 +100,6 @@ test('an Owner of the whole instance freezes every workload, and lifting it rest
   assert.deepEqual(await unfreeze('ada-cli', 'instance'), { answer: { target: 'instance', frozenAt: null } }, 'lifted already, nothing moves');
   assert.equal((await written()).detail.unchanged, true);
 
-  // The policy row gone: every workload is frozen, and the row a lift would write is not there to write.
   await world.owner.execute(sql`DELETE FROM policy`);
   assert.equal(await told('pod'), 'frozen');
   await nothingWritten(async () => assert.deepEqual(await unfreeze('ada-cli', 'instance'), { refused: 'tampered' }));
@@ -157,15 +144,12 @@ test('whoever manages a service account freezes it, one of its bindings or one o
     assert.deepEqual(await freeze('fay-cli', `session:${(await rowsOf<{ id: string }>(world.owner, sql`SELECT id::text FROM credentials WHERE principal = ${ci} AND kind = 'service'`))[0]!.id}`), { refused: 'no_access' }, 'nor a service account\'s token');
     assert.deepEqual(await vault.change<'workload.freeze'>({ ...(freezing('pod', ci!) as object), proof: 'pod' } as never), { refused: 'workload_cannot_issue' }, 'a workload freezes nothing');
   });
-  // An Owner of market manages access there, and so every service account that holds nothing elsewhere.
   assert.deepEqual(await freeze('cy-cli', ci!), { answer: { target: ci, frozenAt: since } });
-  // Whoever runs the instance manages every service account.
   assert.deepEqual(await freeze('fay-cli', prodOnly!), { answer: { target: prodOnly, frozenAt: since } });
   assert.equal(await told('ppod'), 'frozen');
 });
 
 test('a row of what a freeze weighs, written behind the vault, refuses it, tampered, told only to whoever may', async () => {
-  // CI's grant edited: it may hold more than it says, which would let Dv manage it.
   await world.owner.execute(sql`UPDATE grants SET role = 'viewer' WHERE principal = ${ci}`);
   await nothingWritten(async () => {
     assert.deepEqual(await freeze('dv-cli', ci!), { refused: 'tampered' });
@@ -173,13 +157,11 @@ test('a row of what a freeze weighs, written behind the vault, refuses it, tampe
     assert.deepEqual(await freeze('bo-cli', ci!), { refused: 'no_access' });
   });
   await world.owner.execute(sql`UPDATE grants SET role = 'developer' WHERE principal = ${ci}`);
-  // The binding itself edited: it is no binding Dv may be told of; whoever runs the instance is.
   await world.owner.execute(sql`UPDATE bindings SET label = 'edited' WHERE id = ${bound.id}`);
   await nothingWritten(async () => {
     assert.deepEqual(await freeze('dv-cli', `binding:${bound.id}`), { refused: 'no_access' });
     assert.deepEqual(await freeze('fay-cli', `binding:${bound.id}`), { refused: 'tampered' });
   });
-  // The policy row edited: the instance's freeze is not the vault's to say.
   await world.owner.execute(sql`UPDATE policy SET changed_by = 'x'`);
   await nothingWritten(async () => assert.deepEqual(await freeze('ada-cli', 'instance'), { refused: 'tampered' }));
 });

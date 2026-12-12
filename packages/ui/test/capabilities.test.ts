@@ -23,7 +23,6 @@ type Persona = {
   environmentPermissions: Permission[];
   expected: {
     users: boolean;
-    /** The Service accounts page: admins', and whoever sets one up, as `/me` says. */
     services: boolean;
     audit: boolean;
     newProject: boolean;
@@ -52,7 +51,6 @@ const PERSONAS: Record<string, Persona> = {
     environmentPermissions: [],
     expected: { users: true, services: true, audit: true, newProject: true, revealSecret: false },
   },
-  // Scoped to market, it lists people to grant them market, and makes no project: the new one is not market.
   'scoped admin': {
     instanceRole: 'admin',
     scope: { projects: { only: ['market'] }, environments: 'all' },
@@ -60,7 +58,6 @@ const PERSONAS: Record<string, Persona> = {
     environmentPermissions: [],
     expected: { users: true, services: true, audit: true, newProject: false, revealSecret: false },
   },
-  // Scoped to all but billing, a new project is in its scope.
   'admin of all but billing': {
     instanceRole: 'admin',
     scope: { projects: { except: ['billing'] }, environments: 'all' },
@@ -71,8 +68,6 @@ const PERSONAS: Record<string, Persona> = {
   auditor: {
     instanceRole: 'member',
     projectPermissions: [],
-    // Audit roles may be scoped to one environment, so /api/me projects that
-    // authority into canReadAudit even when no project-level permission exists.
     environmentPermissions: ['audit.read'],
     expected: { users: false, services: true, audit: true, newProject: false, revealSecret: false },
   },
@@ -108,7 +103,6 @@ for (const [name, persona] of Object.entries(PERSONAS)) {
         persona.instanceRole === 'owner' ||
         persona.projectPermissions.includes('audit.read') ||
         persona.environmentPermissions.includes('audit.read'),
-      // The server's to say (`setsUpServices`): anyone who holds something, as the setting is everywhere.
       setsUpServices: persona.expected.services,
       serviceSetup: { projects: 'all', environments: 'all' },
       environments:
@@ -154,7 +148,6 @@ for (const [name, persona] of Object.entries(PERSONAS)) {
         createElement(
           SecretReadOnly,
           { canReveal: canRevealSecrets(persona.environmentPermissions) },
-          // Copy on a hidden secret takes the same permission as Reveal.
           createElement('button', null, 'Copy secret'),
           createElement('button', null, 'Reveal secret'),
         ),

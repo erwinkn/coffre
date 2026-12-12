@@ -1,8 +1,3 @@
-// Start's own handler, as a deployment's server entry runs it, with the
-// middleware coffre init's src/start.ts gives it: what Start does after the middleware has answered (resolving
-// a redirect, serialising it for a server function) still works on what
-// the middleware hands back. Start's entries, which its Vite plugin
-// provides in a build, are the fixtures in fixtures/start/.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -22,14 +17,11 @@ registerHooks({
   resolve: (specifier, context, next) =>
     specifier in entries ? { url: new URL(entries[specifier]!, import.meta.url).href, shortCircuit: true } : next(specifier, context),
 });
-// As Vite's dev server sets them: no prebuilt manifest to warm up, and where server functions are.
 process.env.TSS_DEV_SERVER = 'true';
 process.env.TSS_SERVER_FN_BASE = '/_serverFn/';
 const { createStartHandler, defaultStreamHandler } = await import('@tanstack/react-start/server');
 const { createCoffre, postgres } = await import('../src/cloudflare.ts');
 
-// No request here reaches the vault, nor the database, which is not there: an
-// unreachable one lets the migration check through, as in an outage.
 const vault = new Proxy({} as Vault, {
   get: (_, name) => () => Promise.reject(new Error(`the vault was asked ${String(name)}`)),
 });
@@ -67,7 +59,6 @@ test("a server function called from another site is refused by Start's CSRF chec
   const refused = await fetchApp(new Request('https://coffre.test/_serverFn/redirects', { headers: { 'x-tsr-serverFn': 'true', ...crossSite } }));
   assert.equal(refused.status, 403);
   assert.match(refused.headers.get('content-security-policy') ?? '', /'nonce-/);
-  // A server route, as /api and /auth are: CSRF there is coffre's own to judge, by route.
   const route = await fetchApp(new Request('https://coffre.test/hooks/deployed', { method: 'POST', headers: crossSite }));
   assert.equal(route.status, 307);
 });

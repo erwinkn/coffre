@@ -1,8 +1,3 @@
-// What `coffre backup`, `coffre restore` and `coffre verify backup` say to
-// --help: apart from the commands, which load the database driver, so that
-// help loads nothing. What each checks is docs/restore.md, "What a
-// backup holds, and what the checks prove".
-
 export const BACKUP_USAGE = `usage: coffre backup [<file>]
 
 Dumps the database with pg_dump, as a backup login, a member of
@@ -59,7 +54,6 @@ ${CHECKS_HELP}
 
 Exits 1 when a check fails.`;
 
-/** What `coffre verify log`, 0.14's walk of the whole audit log, says in 0.16.0. */
 export const LOG_GONE =
   'coffre verify log is not in 0.16.0: the vault signs the audit log, checks its end every minute and re-checks its older entries a few blocks a minute, and the audit page proves each entry it shows against what was signed, marking any past it as not proven';
 

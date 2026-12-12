@@ -13,21 +13,11 @@ import {
 type GitHubUser = { id: number; login: string; name: string | null };
 type GitHubEmail = { email: string; primary: boolean; verified: boolean };
 
-/**
- * GitHub's OAuth web flow, which is OAuth 2.0 without OpenID Connect: no ID
- * token, so the profile comes from the REST API with the access token the
- * code is exchanged for. That token is used for these two or three calls and
- * then dropped; coffre never stores it.
- *
- * Works with an OAuth App or a GitHub App's user authorization, on github.com
- * or GitHub Enterprise Server.
- */
 export class GitHubSigninProvider implements SigninProvider {
   readonly id: string;
   readonly issuer: string;
   readonly label: string;
   readonly brand: SigninBrand;
-  /** What it was made from, as checked. */
   readonly config: GitHubProviderConfig;
   readonly #fetch: typeof fetch;
 
@@ -51,8 +41,6 @@ export class GitHubSigninProvider implements SigninProvider {
     const params = url.searchParams;
     params.set('client_id', this.config.clientId);
     params.set('redirect_uri', redirectUri);
-    // `read:org` lets the membership check see private memberships; without
-    // it, GitHub only reports members who made theirs public.
     params.set('scope', this.config.organization ? 'read:user user:email read:org' : 'read:user user:email');
     params.set('state', pending.state);
     params.set('code_challenge', await oauth.calculatePKCECodeChallenge(pending.codeVerifier));
@@ -126,7 +114,6 @@ export class GitHubSigninProvider implements SigninProvider {
         code_verifier: codeVerifier,
       }),
     });
-    // GitHub reports a bad code with a 200 and an `error` field.
     const body = (await readJson(response)) as { access_token?: unknown; error?: unknown } | null;
     if (!response.ok || body === null) {
       throw new SigninError('invalid_response', `${label} answered the code exchange with ${response.status}`);
@@ -140,13 +127,6 @@ export class GitHubSigninProvider implements SigninProvider {
     return body.access_token;
   }
 
-  /**
-   * Whether the person is an active member: `outside` when GitHub says they
-   * are not (404), `unseen` when it will not say (403), which a GitHub App's
-   * user token gets without the Members permission or an installation on
-   * the organization, and an OAuth app's where the organization restricts
-   * it. Either way, no sign-in.
-   */
   async #membership(token: string, organization: string): Promise<'member' | 'outside' | 'unseen'> {
     const response = await this.#send(
       `${this.config.apiUrl}/user/memberships/orgs/${encodeURIComponent(organization)}`,
@@ -171,9 +151,6 @@ export class GitHubSigninProvider implements SigninProvider {
     return (await readJson(response)) as T | null;
   }
 
-  // A redirect is never followed: callers treat any answer other than a 2xx,
-  // a 3xx included, as one coffre cannot trust. Workers only offer 'follow'
-  // and 'manual'; 'error' throws there before any request is made.
   async #send(url: string, init: RequestInit): Promise<Response> {
     try {
       return await this.#fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(10_000) });

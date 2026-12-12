@@ -71,7 +71,6 @@ test('mint fixes the scope at the minter’s holdings and reserves sensitive rea
     assert.deepEqual(called.holds.credentialScope, code.scope);
     assert.deepEqual(answer(await vault.change(promote(code.id, by, proof))).promoted, code.id);
   }
-  // This other binding explicitly trusts app as its CI minter. Its enrollment credential still cannot delegate.
   const downstream = binding('token:other', { profile: 'enrollment', issuer: 'urn:coffre:enrollment', policy: JSON.stringify({ replicas: 1, mintedBy: app }), scope });
   await write(world, ...rows('bindings', downstream));
   const other = { member: downstream.principal, binding: downstream.id };
@@ -275,7 +274,6 @@ test('enrollment intersects project-wide permissions and per-key reads with the 
   answer(await vault.change(signin('owner-code', 'owner-root')));
   assert.deepEqual(await reads('owner-root'), { SHARED: 'shared', HIDDEN: 'hidden', GUARDED: 'guarded' });
 
-  // Of the CI list [SHARED, GUARDED] and the binding list [HIDDEN, SHARED], only SHARED survives.
   await amend(world, 'bindings', sql`id = ${bindingRow.id}`, { policy: JSON.stringify({ replicas: 1, mintedBy: deploy, reads: { [prod.id]: { keys: [hidden.id, shared.id] } } }) });
   answer(await vault.change(mint('intersection', 'listed-ci', 'listed-ci')));
   answer(await vault.change(signin('intersection', 'intersection-root')));
@@ -432,7 +430,6 @@ test('a lift uses its kept prepare-time cutoff and an overdue lift cannot commit
   await wait(Math.max(0, old.finishBy - Date.now() - 600));
   await world.owner.transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM bindings WHERE id = ${bindingRow.id} FOR UPDATE`);
-    // It may enter the write before its deadline, but cannot outwait the deadline on this row.
     assert.equal(await written(world, old), 'moved');
   });
   assert.equal(await written(world, old), 'moved');

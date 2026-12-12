@@ -4,164 +4,52 @@ import { derivedSigningKey, KekRegistry, LocalKekProvider, type KekProvider } fr
 import type { Workloads } from './caller.ts';
 import type { SignerAlert } from './signer-host.ts';
 
-/** At most `count` distinct data keys unwrapped per principal in any `windowMs`. */
 export type BulkLimit = { count: number; windowMs: number };
 
-/**
- * 1000 different keys in 15 minutes, which no person or deploy pipeline
- * reads, while a script pulling every secret it can reach stops within a
- * few seconds. A key read again counts once: a 50-key `coffre run` is 50
- * however often it runs.
- */
 export const DEFAULT_BULK_LIMIT: BulkLimit = { count: 1000, windowMs: 15 * 60_000 };
 
-/**
- * The longest bulk limit window: a day. The releases a window counts are
- * kept a day and an hour (migration 0021's `prune_vault_releases`), so
- * every window up to it, and one widened since, counts exactly.
- */
 export const MAX_BULK_WINDOW_MINUTES = 24 * 60;
 
-/** How long an instance remembers a use's rows unless told (`memorySeconds`): what a revocation waits at most. */
 export const DEFAULT_MEMORY_SECONDS = 2;
-/** The longest it remembers them: up to a thousand reads, each with the values it opened, sit in an isolate for as long. */
 export const MAX_MEMORY_SECONDS = 600;
-/** The longest a proxied use is answered while the database cannot be reached (`outageSeconds`), and the values opened for one sit in an isolate: an hour, 0.14's longest `cacheSeconds`. */
 export const MAX_OUTAGE_SECONDS = 3600;
 
-/** The vault as it runs: keys decoded, emails checked. */
 export type ResolvedVaultConfig = {
   passkeys: PasskeyPolicy;
   keks: KekRegistry;
-  /**
-   * Emails, lowercased: the Owners of the whole instance its deployment
-   * names, made one at each start and at sign-in (`#declare` in vault.ts),
-   * and never demoted or removed while named.
-   */
   owners: readonly string[];
-  /**
-   * The seeds of the vault's own keys, which MAC its log entries and seal its
-   * rows: the first signs; every one verifies, so a rotation leaves earlier
-   * records verifying.
-   */
   signingKeys: readonly Uint8Array[];
   bulkLimit: BulkLimit;
   memorySeconds: number;
   outageSeconds: number;
   workloads: Workloads;
-  /** How long the signer keeps a use, in days; null keeps every one. */
   keepUsesDays: number | null;
 };
 
-/**
- * A key-encryption key: 32 random bytes, base64, and the id envelopes record
- * it under; or one a key service holds, such as `awsKms({ keyArn, … })`.
- */
 export type Kek = { id: string; key: string } | KekProvider;
 
-/**
- * What a deployment writes: every key coffre has, and who owns the
- * instance whatever its database says. The app holds none of it.
- *
- *   {
- *     kek: awsKms({ keyArn: env.KMS_KEY_ARN, credentials: { … } }),
- *     previousKeks: [{ id: 'vault-2025-01-10-k7q2xm', key: env.OLD_VAULT_KEY }],
- *     owners: ['admin@acme.example'],
- *     signingKey: env.SIGNING_KEY, // required with a key service; derived from a local KEK otherwise
- *     workloads: null, // or what the app's signin({ workloads }) says: { useOnly: true }
- *   }
- */
 export type VaultConfig = {
   passkeys?: PasskeyPolicy;
-  /** Wraps every new data key. */
   kek: Kek;
-  /**
-   * Older KEKs, still unwrapping what they wrapped until a rewrap moves it
-   * on, and verifying what is signed under them, before the rotation or after.
-   */
   previousKeks?: readonly Kek[];
-  /**
-   * 32 random bytes, base64: the seed of the vault's own keys, which MAC its
-   * log entries, seal member rows and sign checkpoints. Leave it out with a
-   * local KEK, and the vault derives it from the KEK. Required when a key
-   * service holds the KEK, as AWS KMS does: the vault never sees that key.
-   */
   signingKey?: string;
-  /**
-   * At most `count` distinct data keys unwrapped per principal in any `windowMinutes`; 1000 in 15 unless set. The
-   * window is a day at most: the releases it counts are kept a day and an hour (`prune_vault_releases`).
-   */
   bulkLimit?: { count: number; windowMinutes: number };
-  /**
-   * How long an instance remembers the rows a use read, and the values it
-   * opened from them, in seconds: 2 unless set, 0 for never, ten minutes
-   * at most. A revocation takes effect within it.
-   */
   memorySeconds?: number;
-  /**
-   * How long a proxied use is still answered while the database cannot be
-   * reached, in seconds, from the rows the vault last answered it from:
-   * never unless set, an hour at most. Only then: while the database
-   * answers, `memorySeconds` alone says how long a revocation waits. In an
-   * outage, a revocation made since those rows were read, or through an
-   * instance that still reaches the database, is not seen for as long.
-   * The values opened for a proxied use stay in memory that long too. 0.14's
-   * `cacheSeconds`, for outages alone.
-   */
   outageSeconds?: number;
-  /**
-   * What the app's `signin({ workloads })` says of CI runs and apps
-   * signing in as services, which the vault decides on: `{}` takes their
-   * sessions; `noReads`, no binding lists values its sessions are handed
-   * back; `useOnly`, a service account is a key-bound session or nothing.
-   * `null` takes no workload's session. Required, so that a deployment
-   * upgraded from 0.14, whose vault said nothing of workloads, fails to
-   * build rather than refuse every one of them.
-   */
   workloads: { noReads?: boolean; useOnly?: boolean } | null;
-  /**
-   * How long the log keeps a use, in days: 90 unless set, and `null` keeps
-   * every one. Changes are
-   * kept for good.
-   */
   log?: { keepUsesDays?: number | null };
-  /**
-   * Where the signer's alerts go: what it found in the database that the
-   * vault did not write, or that it has stopped checking. `text` is ready to post:
-   *
-   *   alert: ({ text }) => fetch(env.SLACK_WEBHOOK, { method: 'POST', body: JSON.stringify({ text }) }).then(() => undefined)
-   *
-   * One that throws is called again with the same findings after the next
-   * run. Without it, alerts go to the vault's own log.
-   */
   alert?: (alert: SignerAlert) => void | Promise<void>;
-  /**
-   * @deprecated Gone in 0.10, and refused: each key says who sees it now. Mark
-   * those no person may read sensitive (`coffre mark <env> sensitive`), and
-   * give people read through their roles where they should see values.
-   */
   people?: 'gone in 0.10: mark keys sensitive (coffre mark <env> sensitive), and let roles say who reads the rest';
 } & Owners;
 
-/**
- * At least one email, each an Owner of the whole instance: made one when
- * the vault starts, and when they sign in, whatever their row says, and
- * refused to anyone who would demote or remove them, themselves included.
- * The way into a fresh instance, and back into one whose Owners are all
- * locked out: add an email, deploy, sign in. Taking an email off makes
- * them an Owner like any other, whom an Owner may demote. `rootAdmins`, as
- * 0.5 named it, and `bootstrapOwners` are read until 0.7.
- */
 type Owners =
   | { owners: readonly string[]; bootstrapOwners?: never; rootAdmins?: never }
   | {
-      /** @deprecated `owners`, read until 0.7. */
       bootstrapOwners: readonly string[];
       owners?: never;
       rootAdmins?: never;
     }
   | {
-      /** @deprecated 0.5's name for `owners`, read until 0.7: a root admin is an Owner now. */
       rootAdmins: readonly string[];
       owners?: never;
       bootstrapOwners?: never;
@@ -175,12 +63,10 @@ export function key32(value: string, what: string): Buffer {
 
 const KEK_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const KEK_PROVIDER = /^[a-z0-9][a-z0-9-]{0,31}$/;
-/** Every row records it, and `provider:keyId` finds the KEK again: visible ASCII, bounded. */
 const KEK_NAME = /^[\x21-\x7e]{1,255}$/;
 
 export { derivedSigningKey };
 
-/** A KEK as the registry takes it, and the signing key it stands for when it is one the vault holds. */
 export function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | null } {
   if (!('wrap' in entry)) {
     const { id, key } = entry;
@@ -189,7 +75,6 @@ export function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | n
     try {
       return { provider: new LocalKekProvider(raw, id), signingKey: derivedSigningKey(raw) };
     } finally {
-      // Each made its own copy: the provider's KeyObject, the signing key derived.
       raw.fill(0);
     }
   }
@@ -206,7 +91,6 @@ export function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | n
   return { provider: entry, signingKey: null };
 }
 
-/** Check a deployment's vault configuration, failing on the first problem. */
 export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
   if ('people' in config && config.people !== undefined) {
     throw new Error(
@@ -234,15 +118,6 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
   };
 }
 
-/**
- * The key the vault signs with, then every other it verifies with. It signs
- * with `signingKey` when it is given one, and otherwise with the key the
- * primary KEK stands for. It verifies with the keys every local KEK stands
- * for too, the previous ones included: a KEK rotation changes the derived
- * signing key, and what the old one signed before the rotation must still
- * verify, for as long as the old KEK stays configured. So does anything it
- * signs after: there is no cutoff until rotation is built (docs/keys.md).
- */
 export function signingKeys(given: string | undefined, keks: { provider: KekProvider; signingKey: Buffer | null }[]): Buffer[] {
   const derived = keks.flatMap((entry) => (entry.signingKey === null ? [] : [entry.signingKey]));
   let signing: Buffer;
@@ -257,7 +132,6 @@ export function signingKeys(given: string | undefined, keks: { provider: KekProv
   }
   return [signing, ...derived].filter((key, i, all) => all.findIndex((other) => other.equals(key)) === i);
 }
-
 
 function checkKeepUsesDays(days: number | null | undefined): number | null {
   if (days === undefined) return 90;
@@ -309,11 +183,6 @@ function isHumanEmail(value: string): boolean {
   );
 }
 
-/**
- * The Owners the deployment names, lowercased the way they are compared.
- * At least one, in every mode: they are the only way into a fresh
- * instance, and back into one whose Owners are locked out.
- */
 export function checkOwners(emails: readonly string[]): string[] {
   const owners = [...new Set(emails.map((entry) => entry.trim()).filter((entry) => entry.length > 0))];
   if (owners.length === 0) {

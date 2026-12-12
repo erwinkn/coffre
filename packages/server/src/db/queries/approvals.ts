@@ -2,24 +2,12 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
-/**
- * The changes MCP clients ask for, waiting for their person
- * (`mcp_approvals`), as the
- * app reads them: the vault writes them (`mcp.ask`, `mcp.decide`, and the
- * change an Approve makes). The rows carry no MAC: one changes nothing by
- * itself, and the vault reads it again on every decision.
- */
-
-/** An approval's row, with the database's clock as it was read. */
 export type ApprovalRow = {
   id: string;
   connectionId: string;
   tool: string;
-  /** JSON: the tool's arguments, as checked when it was called. */
   arguments: string;
-  /** SHA-256 of the tool and its arguments, canonical (`callDigest`), lowercase hex. */
   digest: string;
-  /** pending, approved or denied; 0.14 also wrote cancelled and failed. */
   status: 'pending' | 'approved' | 'denied' | 'cancelled' | 'failed';
   createdAt: Date;
   expiresAt: Date;
@@ -27,14 +15,8 @@ export type ApprovalRow = {
   now: Date;
 };
 
-/** The connection an approval came on, as its row says: its person, its name, its client, and whether it stands. */
 export type ApprovalConnection = { principal: string; label: string | null; client: string; live: boolean };
 
-/**
- * An approval as the page and its client read it: the row, its connection,
- * and when its person approved the same call of the same connection last,
- * within `since` seconds before it was asked (`approvedBefore`).
- */
 export type FoundApproval = ApprovalRow & { connection: ApprovalConnection | null; approvedBefore: Date | null };
 
 const COLUMNS = sql`a.id::text AS id, a.connection_id::text AS "connectionId", a.tool, a.arguments, encode(a.digest, 'hex') AS digest, a.status,
@@ -42,12 +24,6 @@ const COLUMNS = sql`a.id::text AS id, a.connection_id::text AS "connectionId", a
 
 const dateOrNull = (value: Date | string | null) => (value === null ? null : new Date(value));
 
-/**
- * An approval by its id, with its connection's row as it stands (no MAC is
- * checked here: the vault reads it again on every decision), and the last
- * time the same call of the same connection was approved, `since` seconds
- * before this one was asked. One statement, by the two indexes.
- */
 export async function findApproval(db: Queryable, id: string, since: number): Promise<FoundApproval | null> {
   const [row] = await rowsOf<FoundApproval>(db, sql`
     SELECT ${COLUMNS},
@@ -61,7 +37,6 @@ export async function findApproval(db: Queryable, id: string, since: number): Pr
   return { ...row, createdAt: new Date(row.createdAt), expiresAt: new Date(row.expiresAt), decidedAt: dateOrNull(row.decidedAt), approvedBefore: dateOrNull(row.approvedBefore), now: new Date(row.now) };
 }
 
-/** The approval a connection's same call waits on, if one does: the one a call that names none joins. One statement, by the index. */
 export async function pendingAsk(db: Queryable, connectionId: string, digest: string): Promise<{ id: string; expiresAt: Date } | null> {
   const [row] = await rowsOf<{ id: string; expiresAt: Date | string }>(db, sql`
     SELECT id::text AS id, expires_at AS "expiresAt" FROM mcp_approvals

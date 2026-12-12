@@ -4,24 +4,8 @@ import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from 'j
 
 import { readParams, sendJson, type Route } from './http.ts';
 
-/**
- * A CI platform's ID tokens, as GitHub Actions signs them for a run: an
- * issuer of its own under `/workloads`, with its discovery document and its
- * keys, one RS256 and one ES256, and tokens minted for whatever run a check
- * describes. What coffre's trust bindings and exchange are checked against,
- * through their real code paths: discovery, a key set fetched over HTTP, a
- * signature verified.
- *
- * `GET /workloads/actions` answers as a GitHub runner does a job with
- * `permissions: id-token: write`, to the bearer of `requestToken`. Locally,
- * `POST /workloads/token` mints one, for trying the CLI by hand:
- *
- *   curl -s -X POST http://127.0.0.1:8081/workloads/token -d aud=http://127.0.0.1:3000 | jq -r .token |
- *     coffre login http://127.0.0.1:3000 --service <name> --id-token
- */
 export class WorkloadIssuer {
   readonly #origin: () => string;
-  /** A job's ACTIONS_ID_TOKEN_REQUEST_TOKEN: the bearer `GET /workloads/actions` wants. */
   readonly requestToken = randomBytes(16).toString('hex');
   #keys: { alg: 'RS256' | 'ES256'; kid: string; privateKey: CryptoKey; jwk: JWK }[] = [];
 
@@ -29,7 +13,6 @@ export class WorkloadIssuer {
     this.#origin = origin;
   }
 
-  /** Where the tokens say they come from: `http://127.0.0.1:<port>/workloads`. */
   get issuer(): string {
     return `${this.#origin()}/workloads`;
   }
@@ -38,7 +21,6 @@ export class WorkloadIssuer {
     return `${this.issuer}/jwks`;
   }
 
-  /** A job's ACTIONS_ID_TOKEN_REQUEST_URL, which already has a query, as GitHub's does. */
   get requestUrl(): string {
     return `${this.issuer}/actions?api-version=2.0`;
   }
@@ -53,11 +35,6 @@ export class WorkloadIssuer {
     );
   }
 
-  /**
-   * A run's ID token: GitHub's claims for a push of `deploy.yml` to `main`
-   * of `acme/api`, for `audience`, valid five minutes, unless `claims` says
-   * otherwise.
-   */
   async mint(audience: string, claims: Record<string, unknown> = {}, alg: 'RS256' | 'ES256' = 'RS256'): Promise<string> {
     const key = this.#keys.find((candidate) => candidate.alg === alg);
     if (key === undefined) throw new Error('the workload issuer is not started');
@@ -106,7 +83,6 @@ export class WorkloadIssuer {
   }
 }
 
-/** A run of `deploy.yml`, pushed to `main` of `acme/api`, as GitHub's token says it. */
 export const GITHUB_RUN = {
   sub: 'repo:acme/api:ref:refs/heads/main',
   repository: 'acme/api',

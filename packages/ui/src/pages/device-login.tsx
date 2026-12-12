@@ -10,13 +10,6 @@ import type { deviceLogin } from '../options';
 
 const Route = pageRoute<typeof deviceLogin>();
 
-/**
- * Where `coffre login` sends you: approve a terminal's sign-in with the
- * session this browser already has. The terminal shows a code; this page
- * shows the same code and where the request came from, and nothing happens
- * until you press Approve.
- */
-
 export function DevicePage() {
   const loaded = Route.useLoaderData();
   const [decided, setDecided] = useState<'approved' | 'denied' | null>(null);

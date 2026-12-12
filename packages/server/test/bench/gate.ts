@@ -1,11 +1,3 @@
-// What a workload's gate costs, in CPU, on Workers and in memory. In
-// workerd, as on Cloudflare: a Worker request that asks the gate of its
-// workload (test/workers/gates-worker.ts) against one that asks nothing,
-// the floor, the difference being the gate's `fetch` from the Worker's side
-// and the object's own work, each request a new proof and two counts. Then
-// `GateState.admit` alone, in this process. Not part of the suite:
-//
-//   node --conditions=coffre:source packages/server/test/bench/gate.ts [--requests 2000]
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +11,6 @@ import { GateState } from '../../src/gate.ts';
 const { values } = parseArgs({ options: { requests: { type: 'string', default: '2000' } } });
 const requests = Number(values.requests);
 
-/** Every workerd this process started, and the CPU its threads have had, in milliseconds. */
 function workerdCpu(): number {
   const parents = new Map<number, number>();
   const names = new Map<number, string>();

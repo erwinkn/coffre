@@ -1,12 +1,5 @@
 import { useEffect, useState, type ComponentProps, type InputHTMLAttributes } from 'react';
 
-/**
- * A text field whose contents are masked until asked, for secret values.
- *
- * Where the browser supports it, the mask is CSS on a text input rather than
- * `type="password"`: password fields invite password managers to offer to
- * save or fill them, and a secret being typed into coffre is neither.
- */
 export function MaskedInput({
   masked,
   className = '',
@@ -35,11 +28,6 @@ function useCssMask(): boolean {
   return cssMask;
 }
 
-/**
- * MaskedInput for a value with line breaks, which a text input would drop.
- * Without the CSS mask there is no password textarea, so masked text is
- * drawn transparent instead.
- */
 export function MaskedTextarea({
   masked,
   className = '',

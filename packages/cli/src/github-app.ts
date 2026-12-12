@@ -1,13 +1,3 @@
-// GitHub sign-in, for `coffre setup` on Workers: a GitHub App made from a
-// manifest. Setup serves a page that posts the manifest to GitHub; GitHub
-// shows its own page to create the app, then sends the browser back here
-// with a code, which setup turns into the app's client ID and secret. The
-// app's private key and webhook secret come with them, and are dropped:
-// sign-in needs neither.
-//
-// On a machine the browser is not on, the page is a data: address to paste
-// into the browser instead, and GitHub's way back, the address the browser
-// then fails to load, is pasted here. Both land in the same handler.
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -18,48 +8,30 @@ import { localCallback, openBrowser } from './browser.ts';
 import type { Link } from './cloudflare.ts';
 import type { Step } from './steps.ts';
 
-/** GitHub's addresses: github.com's, or a GitHub Enterprise Server's. */
 export type GitHub = { web: string; api: string };
 
 export const GITHUB: GitHub = { web: 'https://github.com', api: 'https://api.github.com' };
 
-/** An app as made: `url` its public page, `settings` its settings page, where its logo goes. */
 export type GitHubApp = { clientId: string; clientSecret: string; slug: string; url: string; settings: string };
 
-/**
- * coffre's mark as an app's logo, as GitHub takes one: a square PNG, 512px,
- * on its black tile, which reads in GitHub's light and dark themes alike.
- * Neither the manifest nor GitHub's API sets a logo: it is uploaded on the
- * app's settings page, by hand.
- */
 const LOGO = fileURLToPath(new URL('../assets/github-app-logo.png', import.meta.url));
 
-/** Where the logo is, for someone in a deployment's directory: its own CLI's copy when it has one, else this CLI's. */
 export function logoPath(dir: string): string {
   const pinned = join('node_modules', '@coffre', 'cli', 'assets', 'github-app-logo.png');
   return existsSync(join(dir, pinned)) ? pinned : LOGO;
 }
 
-/** An app's settings page: under its owner's, a person's or an organization's. */
 export function appSettings(github: GitHub, slug: string, owner?: { login?: string; type?: string }): string {
   const under = owner?.type === 'Organization' && owner.login !== undefined ? `organizations/${owner.login}/` : '';
   return `${github.web}/${under}settings/apps/${slug}`;
 }
 
-/** GitHub's limit on an app's name. */
 const NAME_LIMIT = 34;
 
-/** `coffre-` and the address, its dots as dashes, as long as GitHub allows: unique, as GitHub needs, and editable on its page. */
 export function appName(address: string): string {
   return `coffre-${address.replace(/\./g, '-')}`.slice(0, NAME_LIMIT).replace(/-+$/, '');
 }
 
-/**
- * The app coffre's sign-in needs: private, its callback coffre's, the one
- * permission to read a person's email addresses, and no webhook. A
- * manifest names that permission `emails`, as GitHub's form does, not
- * `email_addresses`, as its API does: GitHub refuses the latter here.
- */
 export function appManifest(publicUrl: string, redirect: string) {
   return {
     name: appName(new URL(publicUrl).host),
@@ -74,14 +46,12 @@ export function appManifest(publicUrl: string, redirect: string) {
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
-/** A page of a few words, in the browser's own type. */
 function page(title: string, body: string): string {
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:20vh auto;padding:0 1.5rem;color:#1f2328}h1{font-size:1.25rem;font-weight:600}p{color:#59636e}button{font:inherit;padding:.4rem 1rem}</style>
 ${body}`;
 }
 
-/** The page that posts the manifest to GitHub, at once. */
 export function manifestPage(github: GitHub, manifest: object, state: string): string {
   const action = `${github.web}/settings/apps/new?state=${encodeURIComponent(state)}`;
   return page(
@@ -92,11 +62,6 @@ export function manifestPage(github: GitHub, manifest: object, state: string): s
   );
 }
 
-/**
- * The same form as an address, for a browser on another machine: as short
- * as it can be, and readable, so that it plainly goes to GitHub and nowhere
- * else. A browser takes it typed or pasted, never from a link.
- */
 export function manifestAddress(github: GitHub, manifest: object, state: string): string {
   const action = `${github.web}/settings/apps/new?state=${encodeURIComponent(state)}`;
   const value = JSON.stringify(manifest).replace(/&/g, '&amp;').replace(/'/g, '&#39;');
@@ -104,7 +69,6 @@ export function manifestAddress(github: GitHub, manifest: object, state: string)
   return `data:text/html,${html.replace(/[%#\s]/g, (c) => encodeURIComponent(c))}`;
 }
 
-/** GitHub's code for the app it made, as the app's client ID and secret. The code lasts an hour, and works once. */
 export async function convert(github: GitHub, code: string): Promise<GitHubApp> {
   const response = await fetch(`${github.api}/app-manifests/${encodeURIComponent(code)}/conversions`, {
     method: 'POST',
@@ -132,17 +96,11 @@ function listen(server: Server): Promise<number> {
   });
 }
 
-/**
- * coffre's GitHub App, made in the browser: on this machine, through
- * setup's page and its callback; on another, through the data: address,
- * and the callback's address pasted back. Whichever comes first.
- */
 export async function createGitHubApp(step: Step, say: { aside: (text: string) => void; link: Link }, github: GitHub, publicUrl: string): Promise<GitHubApp> {
   const state = randomBytes(16).toString('base64url');
   const done = new AbortController();
   let app: GitHubApp | null = null;
   let manifest: object = {};
-  /** The way back from GitHub, by either road: the app, or why not. */
   const take = async (url: URL): Promise<string | null> => {
     if (app !== null) return null;
     if (url.searchParams.get('state') !== state) return 'that address is from another run of setup: create the app from this one';
@@ -169,7 +127,6 @@ export async function createGitHubApp(step: Step, say: { aside: (text: string) =
   try {
     const here = `http://127.0.0.1:${port}/`;
     manifest = appManifest(publicUrl, `${here}created`);
-    // GitHub's page shows the name alone: what the app may do is said here, first.
     say.aside("coffre's GitHub App may read the email addresses of whoever signs in with it, and nothing else.");
     say.link("If no browser opened, create it at", here);
     say.link('From a browser on another machine, open this address instead:', manifestAddress(github, manifest, state));

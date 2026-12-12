@@ -1,4 +1,3 @@
-// Called by test-schema-owner.sh against its local TLS server.
 import assert from 'node:assert/strict';
 import { sql } from 'drizzle-orm';
 

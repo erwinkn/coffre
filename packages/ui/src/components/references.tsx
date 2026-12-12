@@ -11,12 +11,6 @@ import { ArrowRight } from './icons';
 import { Card } from './page';
 import { ConfirmDialog, ErrorLine, Modal, Notice, Timestamp } from './ui';
 
-/**
- * References: a secret read live through another.
- * The vault makes and checks each one; these only show them.
- */
-
-/** Why a reference does not read, in a few words; null while it does. */
 export function referenceProblem(state: ReferenceView['state']): string | null {
   switch (state) {
     case 'live':
@@ -34,7 +28,6 @@ export function referenceProblem(state: ReferenceView['state']): string | null {
   }
 }
 
-/** Who made a reference and how long ago, after `lead`: nothing where its row says no one. */
 function MadeBy({ reference, lead }: { reference: { createdBy: string | null; createdAt: string | null }; lead: string }) {
   if (reference.createdBy === null || reference.createdAt === null) return null;
   return (
@@ -45,7 +38,6 @@ function MadeBy({ reference, lead }: { reference: { createdBy: string | null; cr
   );
 }
 
-/** A secret's path as a link to it, when you can open it there. */
 function SecretPath({ path, open }: { path: string; open: boolean }) {
   const [project, environment, key] = path.split('/') as [string, string, string];
   if (!open) {
@@ -62,11 +54,6 @@ function SecretPath({ path, open }: { path: string; open: boolean }) {
   );
 }
 
-/**
- * What a key that is a reference shows where its value would be: what it
- * reads, and, when it does not read, why. Reading it is a reveal like any
- * other, logged as a read of the source.
- */
 export function ReferenceValue({ reference }: { reference: NonNullable<SecretKey['reference']> }) {
   const problem = referenceProblem(reference.state);
   return (
@@ -82,11 +69,6 @@ export function ReferenceValue({ reference }: { reference: NonNullable<SecretKey
   );
 }
 
-/**
- * The references that read a secret from elsewhere, under its row: where
- * each is held, who made it, who reads through it, and Break for those who
- * may.
- */
 export function LentReferences({ references, onBreak }: { references: ListedReference[]; onBreak: (reference: ListedReference) => void }) {
   return (
     <ul className="lent-references" aria-label="Read through references">
@@ -113,11 +95,6 @@ export function LentReferences({ references, onBreak }: { references: ListedRefe
   );
 }
 
-/**
- * Make a key a reference to a secret you read, by path: whoever reads its
- * environment reads that secret through it, as it changes. Paths you can
- * read are offered as you type.
- */
 export function MakeReference({
   open,
   onOpenChange,
@@ -127,9 +104,7 @@ export function MakeReference({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** `billing/prod/DATABASE_URL`. */
   holder: string;
-  /** `market/prod`, each environment you read. */
   environments: readonly string[];
   onMake: (source: string) => void;
 }) {
@@ -196,12 +171,6 @@ export function MakeReference({
   );
 }
 
-/**
- * A project's secrets that others read through references held elsewhere,
- * and who: on its access tab, beside the grants, since "who can read this"
- * includes them. Those who may break one, its source's access managers or
- * whoever writes where it is held, do it here.
- */
 export function ReferencesInto({ project }: { project: string }) {
   const coffre = useCoffre();
   const { data } = useQuery(queries.references(coffre, project));
@@ -276,22 +245,11 @@ export function ReferencesInto({ project }: { project: string }) {
   );
 }
 
-/**
- * The references that archiving `path` would stop, a project, an
- * environment or a key: those reading a secret in it, held outside it in a
- * place not archived itself (D58). Archiving is refused while any read
- * (D41); the server decides, and this shows the dialog what it will say.
- */
 export function archiveBlockers(path: string, references: readonly ListedReference[]): ListedReference[] {
   const within = (secret: string) => secret === path || secret.startsWith(`${path}/`);
   return references.filter((reference) => reference.state === 'live' && !reference.holderArchived && within(reference.source) && !within(reference.holder));
 }
 
-/**
- * What an archive dialog shows while references read what it would
- * archive: each, and Break for those who may break it. Archive waits until
- * none is left.
- */
 export function ArchiveBlocked({ references }: { references: readonly ListedReference[] }) {
   const coffre = useCoffre();
   const { run, error, pending } = useAction();

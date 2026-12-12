@@ -7,7 +7,6 @@ export function pkce(): { verifier: string; challenge: string } {
   return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
 }
 
-/** Follow nothing: the tests look at every redirect themselves. */
 export async function get(url: string | URL, init: RequestInit = {}): Promise<Response> {
   return fetch(url, { redirect: 'manual', ...init });
 }

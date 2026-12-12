@@ -11,13 +11,6 @@ import type { login } from '../options';
 
 const Route = pageRoute<typeof login>();
 
-/**
- * The front door, as `GET /api/auth` describes it.
- *
- * With coffre's own sign-in, one button per provider. Behind Cloudflare
- * Access, Access authenticates people before any request arrives, so this
- * page only explains why it is showing at all.
- */
 export function LoginPage() {
   const { signin, access } = useShell().auth;
   if (signin !== null) return <ProviderLoginPage {...signin} />;
@@ -65,7 +58,6 @@ function ProviderLoginPage({
 }) {
   const search = Route.useSearch();
   const { next } = search;
-  // Shown once: a reload is a clean retry.
   const { error } = useOneTime(search, ['error']);
   const message = signinErrorMessage(error);
   const [leaving, setLeaving] = useState<string | null>(null);
@@ -97,7 +89,6 @@ function ProviderLoginPage({
         <ul className="providers">
           {providers.map((provider) => (
             <li key={provider.id}>
-              {/* A plain link: the provider's page is a full navigation away. */}
               <a
                 className="btn provider"
                 href={`/auth/signin/${encodeURIComponent(provider.id)}${query}`}

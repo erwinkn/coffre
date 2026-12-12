@@ -7,21 +7,6 @@ import { memberRef, statusOf, uiResult } from './coffre.ts';
 import { isActiveAccessibleEnvironment } from './project-environments.ts';
 import type { DirectoryPrincipal, GrantRow, Me, ProjectSummary } from '../shared/models';
 
-/**
- * Every read the pages make, cached by TanStack Query: one cache per request
- * on the server, whose reads the page carries to the browser's, and one in the
- * browser for the whole visit.
- *
- * How fresh a page is. A read is reused for `FRESH_MS`, refetched when the
- * window regains focus, and refetched at once by any change made here, which
- * names what it touches (`affects`), so your own changes always show.
- * Someone else's change shows within that window. Nothing is decided on a
- * cached read: the server authorizes every call, so a stale screen can offer
- * an action the server then refuses, never grant one. The audit log is the
- * exception, read fresh on every visit: its whole point is to be current.
- * The chain's verification is read once a visit like the rest, and again
- * after any change made here.
- */
 export const FRESH_MS = 10_000;
 
 export function createQueryClient(): QueryClient {
@@ -30,8 +15,6 @@ export function createQueryClient(): QueryClient {
       queries: {
         staleTime: FRESH_MS,
         refetchOnWindowFocus: true,
-        // A read either answers or says why it cannot (`uiResult`), so a
-        // throw is a fault, and asking again would only repeat it.
         retry: false,
       },
     },
@@ -40,10 +23,6 @@ export function createQueryClient(): QueryClient {
 
 type Place = { project: string; environment: string };
 
-/**
- * The keys, which `affects` names too. A project's keys start with it, so
- * one invalidation covers everything read under it.
- */
 export const keys = {
   me: ['me'],
   auth: ['auth'],
@@ -70,7 +49,6 @@ export const keys = {
   roles: ['roles'],
 } satisfies Record<string, QueryKey | ((...args: never[]) => QueryKey)>;
 
-/** Members' grants, as rows, and a row for each one whose instance role reaches the place listed. */
 function grantRows(members: Member[]): GrantRow[] {
   return members.flatMap((member): GrantRow[] => [
     ...(member.reachesByRole
@@ -121,7 +99,6 @@ function listDirectory(client: CoffreClient) {
 
 const readProjects = (client: CoffreClient) => uiResult(() => client.projects.list());
 
-/** The projects you can see, or why they could not be listed. */
 export type ProjectsResult = Awaited<ReturnType<typeof readProjects>>;
 
 export type AuditSearch = { decision?: 'deny'; actorId?: string; detail?: '1' };
@@ -129,7 +106,6 @@ export type AuditSearch = { decision?: 'deny'; actorId?: string; detail?: '1' };
 export const AUDIT_PAGE_SIZE = 200;
 
 export const queries = {
-  /** Who is looking; null when nobody is signed in. */
   me: (client: CoffreClient) =>
     queryOptions({
       queryKey: keys.me,
@@ -143,18 +119,11 @@ export const queries = {
       },
     }),
 
-  /** How this instance signs people in. */
   auth: (client: CoffreClient) => queryOptions({ queryKey: keys.auth, queryFn: (): Promise<AuthInfo> => client.auth() }),
 
-  /** The projects you can see, each with its distinct secret count. */
   projects: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.projects, queryFn: () => readProjects(client) }),
 
-  /**
-   * The repositories the deployment's GitHub App is installed on, for the
-   * Trust dialog's picker; `{ app: null }` without one. Each listing asks
-   * GitHub, so it is kept a minute, and not asked again on focus.
-   */
   githubRepositories: (client: CoffreClient) =>
     queryOptions({
       queryKey: keys.githubRepositories,
@@ -163,12 +132,6 @@ export const queries = {
       refetchOnWindowFocus: false,
     }),
 
-  /**
-   * What a service's token would reach, as the server would issue it now,
-   * and the sensitive values it would not read (`withheld`); issues
-   * nothing. A scope the server refuses plans nothing: issuing says why.
-   * Any other failure is one, asked once.
-   */
   tokenPlan: (client: CoffreClient, member: string, scope: Record<string, string>) =>
     queryOptions({
       queryKey: keys.tokenPlan(member, scope),
@@ -182,7 +145,6 @@ export const queries = {
       retry: false,
     }),
 
-  /** Who holds what in a project, for those who manage its access. */
   grants: (client: CoffreClient, project: string) =>
     queryOptions({
       queryKey: keys.grants(project),
@@ -195,33 +157,24 @@ export const queries = {
       queryFn: () => uiResult(() => client.secrets.list(`${place.project}/${place.environment}`)),
     }),
 
-  /** What an environment lacks of its siblings' keys, read or not, and what its team dismissed. */
   missing: (client: CoffreClient, place: Place) =>
     queryOptions({
       queryKey: keys.missing(place),
       queryFn: () => uiResult(() => client.environments.missing(`${place.project}/${place.environment}`)),
     }),
 
-  /** A project's personal configs, for whoever manages its environments: whose, of what, and their key names. */
   personal: (client: CoffreClient, project: string) =>
     queryOptions({
       queryKey: keys.personal(project),
       queryFn: () => uiResult(() => client.environments.personal(project)),
     }),
 
-  /** The live references into and out of a place, and who reads through them, for whoever manages its access. */
   references: (client: CoffreClient, path: string) =>
     queryOptions({
       queryKey: keys.references(path),
       queryFn: () => uiResult(() => client.references.list(path)),
     }),
 
-  /**
-   * Everyone in the directory, and who was removed. The API shows grant
-   * managers the members of their projects; the directory pages are admins'
-   * and owners', and asking for anyone else would only log a refusal, so
-   * nobody else is asked.
-   */
   directory: (client: CoffreClient, owner: boolean) =>
     queryOptions({
       queryKey: [...keys.directory, { owner }],
@@ -235,18 +188,12 @@ export const queries = {
             }),
     }),
 
-  /**
-   * One member's instance role and scope, and the grants you manage, in one
-   * read: their page's Access tab. Null for whoever may list nobody, which
-   * asking would only log as a refusal.
-   */
   memberAccess: (client: CoffreClient, member: string, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.memberAccess(member), { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.members.access(member)) : Promise.resolve(null)),
     }),
 
-  /** What one member can reach and has seen; null for anyone but owners, who alone may ask. */
   report: (client: CoffreClient, member: string, owner: boolean) =>
     queryOptions({
       queryKey: [...keys.report(member), { owner }],
@@ -256,7 +203,6 @@ export const queries = {
               try {
                 return { report: await client.members.get(member) };
               } catch (error) {
-                // No such member is an answer, not a failure.
                 if (statusOf(error) === 404) return { report: null };
                 throw error;
               }
@@ -264,78 +210,52 @@ export const queries = {
           : Promise.resolve(null),
     }),
 
-  /**
-   * A token's credentials; null where they cannot be listed. Only owners
-   * issue and see them, and only coffre's own sign-in issues any.
-   */
   credentials: (client: CoffreClient, member: string, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.credentials(member), { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.tokens.list(member)) : Promise.resolve(null)),
     }),
 
-  /**
-   * A token's trust bindings: the CI runs that may sign in as it. Null for
-   * anyone but an owner, and where the deployment trusts no workloads
-   * (`features.workloads`), so there is nothing to ask.
-   */
   bindings: (client: CoffreClient, member: string, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.bindings(member), { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.bindings.list(member)) : Promise.resolve(null)),
     }),
 
-  /** The accounts you sign in with, under coffre's own sign-in. */
   identities: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.identities, queryFn: () => uiResult(() => client.identities.list()) }),
 
-  /** Where you are signed in, under coffre's own sign-in. */
   sessions: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.sessions, queryFn: () => uiResult(() => client.sessions.list()) }),
 
-  /** Your passkeys, and who last reset them; null where the instance keeps none for you (`/me`'s `passkeys`). */
   passkeys: (client: CoffreClient, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.passkeys, { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.passkeys.list()) : Promise.resolve(null)),
     }),
 
-  /** The MCP clients I connected, where the deployment serves MCP (`features.mcp`). */
   apps: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.apps, queryFn: () => uiResult(() => client.apps.list()) }),
 
-  /**
-   * What the keys an operator keeps are checked against: the vault's keys
-   * by ID and its signing keys' checks, no secret. Null for anyone but
-   * those who run the instance, who alone may ask.
-   */
   auditKeys: (client: CoffreClient, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.auditKeys, { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.audit.keys()) : Promise.resolve(null)),
     }),
 
-  /** The instance's settings: null for anyone but those who run it, who alone may ask. */
   settings: (client: CoffreClient, allowed: boolean) =>
     queryOptions({
       queryKey: [...keys.settings, { allowed }],
       queryFn: () => (allowed ? uiResult(() => client.settings.get()) : Promise.resolve(null)),
     }),
 
-  /**
-   * The instance's roles and instance roles, as an Owner edited and made
-   * them, and whether the caller edits them. Any
-   * member reads them: they are what every grant picker offers.
-   */
   roles: (client: CoffreClient) =>
     queryOptions({ queryKey: keys.roles, queryFn: () => uiResult(() => client.roles.list()) }),
 
-  /** A page of the log, as filtered, its entries proven against the head it names: always read fresh. */
   auditEntries: (client: CoffreClient, search: AuditSearch) =>
     queryOptions({
       queryKey: [...keys.audit, 'entries', search],
       staleTime: 0,
-      // Detail is left out by the server unless asked for, and counted.
       queryFn: () =>
         uiResult(() =>
           client.audit.list({
@@ -347,7 +267,6 @@ export const queries = {
         ),
     }),
 
-  /** What deleting `market` or `market/prod` would take, asked afresh each time it is shown. */
   deletion: (client: CoffreClient, path: string) =>
     queryOptions({
       queryKey: ['deletion', path],
@@ -363,12 +282,6 @@ export const queries = {
     }),
 };
 
-/**
- * Who is looking, how this instance signs people in, and the projects they
- * can see: what the shell needs on every screen. For someone signed out or
- * not yet a member the project list is refused, and they get the sign-in or
- * closed-door page.
- */
 export function shellOf(
   auth: AuthInfo,
   me: Me | null,
@@ -380,56 +293,30 @@ export function shellOf(
     auth,
     principal: me === null ? null : me.principal,
     instanceRole: member?.instanceRole ?? null,
-    /** Where their instance role applies, projects by slug. */
     scope: member?.scope ?? EVERYWHERE,
     projects: listed,
     capabilities: deriveUiCapabilities(member, listed),
     registrationRequired: me !== null && !me.registered,
-    /** A member the vault refuses: their record failed its integrity check. */
     accessTampered: me?.tampered === true,
-    /** What the deployment's configuration turns on: MCP clients, as their endpoint's URL, and CI runs signing in by their ID tokens. */
     features: member?.features ?? { mcp: null, workloads: false },
-    /** Every environment you hold something in, and what: what you may give a service account there (`givable`). */
     environments: member?.environments ?? [],
-    /** Where you set up service accounts yourself, the instance's setting, projects by slug. */
     serviceSetup: member?.serviceSetup ?? null,
-    /**
-     * Passkeys, under coffre's own sign-in: the instance's policy, whether you
-     * have one, and when this session last touched one. Null behind
-     * Cloudflare Access, and from a vault that keeps none.
-     */
     passkeys: auth.signin !== null && me?.principal.type === 'user' ? (member?.passkeys ?? null) : null,
   };
 }
 
 export type Shell = ReturnType<typeof shellOf>;
 
-/**
- * How a loader reads. `fresh`, a page's own reads: the cached answer within
- * `FRESH_MS`, else the network's, waited for. `cached`, a tab's: its page's
- * layout has read the same, so it takes the cached answer at once, however
- * old, and refetches behind it, and switching tabs never waits on the
- * network. A read the cache lacks is waited for either way.
- */
 export type Freshness = 'fresh' | 'cached';
 
 function read<T, TKey extends QueryKey>(queryClient: QueryClient, options: FetchQueryOptions<T, Error, T, TKey>, freshness: Freshness): Promise<T> {
   return freshness === 'fresh' ? queryClient.fetchQuery(options) : queryClient.ensureQueryData({ ...options, revalidateIfStale: true });
 }
 
-/**
- * Whether a tab may open: from the cache, and where the cache says no, from
- * the network, which a no needs before the tab sends anyone away. A stale
- * no could be an account since added back, or a role since given.
- */
 export async function tabOpens(opens: (freshness: Freshness) => Promise<boolean>): Promise<boolean> {
   return (await opens('cached')) || opens('fresh');
 }
 
-/**
- * The shell, as every loader reads it: from the cache while fresh, so a
- * child route never asks again for what the root has.
- */
 export async function loadShell(queryClient: QueryClient, client: CoffreClient, freshness: Freshness = 'fresh'): Promise<Shell> {
   const [auth, me, projects] = await Promise.all([
     read(queryClient, queries.auth(client), freshness),
@@ -439,10 +326,6 @@ export async function loadShell(queryClient: QueryClient, client: CoffreClient, 
   return shellOf(auth, me, projects);
 }
 
-/**
- * One project and, when you manage its access, its grants. A project that is
- * not there for you fails with no message: the page words that itself.
- */
 export function projectOf(projects: ProjectsResult, slug: string) {
   if (!projects.ok) return projects;
   const project = projects.projects.find((entry) => entry.slug === slug);
@@ -450,19 +333,11 @@ export function projectOf(projects: ProjectsResult, slug: string) {
   return { ok: true as const, project, managesAccess: project.permissions.includes('grant.manage') };
 }
 
-/** What a project page reads: the project list, and its grants when you manage them. */
 export async function loadProject(queryClient: QueryClient, client: CoffreClient, slug: string) {
   const found = projectOf(await queryClient.fetchQuery(queries.projects(client)), slug);
   if (found.ok && found.managesAccess) await queryClient.fetchQuery(queries.grants(client, slug));
 }
 
-/**
- * What an environment's page reads: its secrets and, for whoever reads them,
- * the references that read them from elsewhere and the keys it lacks,
- * rendered with them. Where the project tree the shell holds says you read
- * it, all three are asked at once, one round trip; elsewhere the others wait
- * for the secrets, so a refused visit is one refusal in the log, not three.
- */
 export async function loadEnvironment(queryClient: QueryClient, client: CoffreClient, place: Place) {
   const others = () =>
     Promise.all([
@@ -470,7 +345,6 @@ export async function loadEnvironment(queryClient: QueryClient, client: CoffreCl
       queryClient.fetchQuery(queries.missing(client, place)),
     ]);
   const found = projectOf(await queryClient.ensureQueryData(queries.projects(client)), place.project);
-  // Neither in an archived project nor archived itself: the API serves neither.
   const here = found.ok && found.project.archivedAt === null
     ? found.project.environments.find((environment) => environment.slug === place.environment)
     : undefined;
@@ -483,21 +357,15 @@ export async function loadEnvironment(queryClient: QueryClient, client: CoffreCl
   return secrets;
 }
 
-/**
- * What the audit page reads: a page of the log, each entry with its proof
- * against the head the vault signed, which the same answer carries.
- */
 export async function loadAudit(queryClient: QueryClient, client: CoffreClient, search: AuditSearch) {
   return queryClient.fetchQuery(queries.auditEntries(client, search));
 }
 
-/** The directory pages' read: the directory, for owners. */
 export async function loadDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   return queryClient.fetchQuery(queries.directory(client, shell.capabilities.canManageGrants));
 }
 
-/** The instance's settings: the directory's counts, where people set up service accounts, and what its keys are checked against. */
 export async function loadSettings(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   await Promise.all([
@@ -508,27 +376,14 @@ export async function loadSettings(queryClient: QueryClient, client: CoffreClien
   ]);
 }
 
-/** Whether the Service accounts page lists anyone: to admins and owners, and to whoever sets one up, those they manage. */
 export function listsServices(shell: Shell): boolean {
   return shell.capabilities.canManageGrants || shell.capabilities.setsUpServices;
 }
 
-/**
- * How the caller may have a service account sign in, from its list entry
- * or its access: bearer tokens under coffre's own sign-in, trusted
- * workloads where the deployment trusts them, each only for an account they
- * manage.
- */
 export function waysFor(shell: Shell, managed: boolean): { tokens: boolean; workloads: boolean } {
   return { tokens: managed && shell.auth.signin !== null, workloads: managed && shell.features.workloads };
 }
 
-/**
- * The service accounts page: the directory, and each account's bindings and
- * tokens, read here as its own page reads them, so the list shows how each
- * signs in from the first paint and the browser asks for nothing that may be
- * refused (a deployment that trusts no workloads answers bindings with one).
- */
 export async function loadServiceDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   const directory = await queryClient.fetchQuery(queries.directory(client, listsServices(shell)));
@@ -548,7 +403,6 @@ export async function loadServiceDirectory(queryClient: QueryClient, client: Cof
   return directory;
 }
 
-/** Who a user or service account is to the instance, its pages' header: null to anyone who does not run it. */
 export async function loadMember(queryClient: QueryClient, client: CoffreClient, member: string, freshness: Freshness = 'fresh') {
   const shell = await loadShell(queryClient, client, freshness);
   return read(queryClient, queries.report(client, member, shell.capabilities.runsInstance), freshness);
@@ -556,21 +410,11 @@ export async function loadMember(queryClient: QueryClient, client: CoffreClient,
 
 export type MemberReport = Awaited<ReturnType<typeof loadMember>>;
 
-/**
- * What a user's or service account's Access tab reads: their role, scope
- * and the grants you manage, in one request, which the server answers in
- * one query, however many projects they hold grants in.
- */
 export async function loadAccess(queryClient: QueryClient, client: CoffreClient, member: string, freshness: Freshness = 'fresh') {
   const shell = await loadShell(queryClient, client, freshness);
   return read(queryClient, queries.memberAccess(client, member, listsAccess(shell)), freshness);
 }
 
-/**
- * A user's or service account's page: what every tab but Activity shows,
- * read once by its layout, so its tabs open at once. Who they are, what they
- * hold and, for a service account, how it signs in.
- */
 export async function loadPrincipal(queryClient: QueryClient, client: CoffreClient, principalType: 'user' | 'service', principalId: string) {
   const member = memberRef(principalType, principalId);
   await Promise.all([
@@ -579,11 +423,6 @@ export async function loadPrincipal(queryClient: QueryClient, client: CoffreClie
   ]);
 }
 
-/**
- * A service account's Sign-in tab: its bearer tokens and trust bindings, as
- * far as its page shows them (`signInWays`), which it returns: null where it
- * shows neither.
- */
 export async function loadSignIn(queryClient: QueryClient, client: CoffreClient, member: string, freshness: Freshness = 'fresh') {
   const [shell, access] = await Promise.all([
     loadShell(queryClient, client, freshness),
@@ -599,39 +438,20 @@ export async function loadSignIn(queryClient: QueryClient, client: CoffreClient,
   return ways;
 }
 
-/**
- * Whether the caller may ask what someone holds: admins and owners,
- * whoever manages a project's access, and whoever sets up service accounts,
- * of those they manage.
- */
 export function listsAccess(shell: Shell): boolean {
   return shell.capabilities.canManageGrants || shell.capabilities.setsUpServices || managedProjects(shell.projects).length > 0;
 }
 
 export type MemberAccessResult = Awaited<ReturnType<typeof loadAccess>>;
 
-/**
- * How a service account's page lets it sign in: bearer tokens under
- * coffre's own sign-in, trusted workloads where the deployment trusts them.
- * Null where it shows neither: to anyone who does not manage it (its access
- * says, `managed`), and for an account that is not active, which can be
- * issued nothing.
- */
 export function signInWays(shell: Shell, access: MemberAccessResult): { tokens: boolean; workloads: boolean } | null {
   const managed = access?.ok === true && access.managed && access.status === 'active';
   const ways = waysFor(shell, managed);
   return ways.tokens || ways.workloads ? ways : null;
 }
 
-/**
- * Whether a user has a Connected apps tab: for an owner, where the
- * deployment serves MCP, and while the user is registered and not removed,
- * since removal disconnects every app. The tab, and the route under it,
- * both ask.
- */
 export function hasAppsTab(shell: Shell, report: MemberReport): boolean {
   const found = report?.ok === true ? report.report : null;
-  // A report that does not list their apps (0.16's, so far) has nothing for the tab to show.
   return Boolean(shell.features.mcp) && shell.capabilities.runsInstance && found !== null && found.status !== 'removed' && found.apps !== null;
 }
 
@@ -639,22 +459,9 @@ export function managedProjects(projects: ProjectSummary[]): ProjectSummary[] {
   return projects.filter((project) => project.permissions.includes('grant.manage'));
 }
 
-/**
- * What each change touches, which `useAction` refetches when it lands. Every
- * change also lands in the audit log, which is always read fresh.
- */
 export const affects = {
-  /**
-   * A project or environment made, renamed or archived: the tree, where you
-   * hold access, and the personal configs listed of it, which go with it.
-   */
   places: (): QueryKey[] => [keys.projects, keys.me, ['personal']],
-  /** Secrets written, renamed, restored or archived: the environment, the counts, and the personal configs' key names. */
   secrets: (place: Place): QueryKey[] => [keys.secrets(place), keys.projects, ['references'], ['missing'], ['personal']],
-  /**
-   * Someone's access in a project changed: its grants, their report, and, as
-   * it may be your own, what you can see.
-   */
   access: (project: string, member: string): QueryKey[] => [
     keys.grants(project),
     keys.memberAccess(member),
@@ -662,11 +469,6 @@ export const affects = {
     keys.projects,
     keys.me,
   ],
-  /**
-   * Someone let in: the directory, and whatever was read of them before
-   * they were there, which said there was no such member: a new service
-   * account's row asks how it signs in as soon as it shows.
-   */
   admission: (member: string): QueryKey[] => [
     keys.directory,
     keys.report(member),
@@ -674,42 +476,18 @@ export const affects = {
     keys.credentials(member),
     keys.bindings(member),
   ],
-  /**
-   * An instance role changed: the directory, their report, and, as it may be
-   * your own, what you can see and do.
-   */
   role: (member: string): QueryKey[] => [keys.directory, keys.report(member), keys.memberAccess(member), keys.me, keys.projects],
-  /** Someone removed: the directory, their report, and every grant, which removal ends, those on every project too. */
   removal: (member: string): QueryKey[] => [keys.directory, keys.report(member), keys.memberAccess(member), ['grants'], keys.projects],
-  /**
-   * Where people set up service accounts changed: the setting, and what you
-   * may do, which the directory and `/me` say.
-   */
   settings: (): QueryKey[] => [keys.settings, keys.me, keys.directory],
-  /**
-   * A role edited, made, reset or deleted, or an environment protected:
-   * what everyone holds may change, so the roles, what you hold, and every
-   * grant and environment read with what it holds.
-   */
   roles: (): QueryKey[] => [keys.roles, keys.me, keys.projects, ['grants'], ['member-access'], ['secrets']],
   credentials: (member: string): QueryKey[] => [keys.credentials(member)],
   bindings: (member: string): QueryKey[] => [keys.bindings(member)],
-  /** Unlinking an account also ends the sessions it signed in. */
   identities: (): QueryKey[] => [keys.identities, keys.sessions],
   sessions: (): QueryKey[] => [keys.sessions],
-  /**
-   * A passkey added, renamed or removed: the list, and what `/me` says of
-   * them. Removing one signs out your other browsers, so the sessions too.
-   */
   passkeys: (): QueryKey[] => [keys.passkeys, keys.me, keys.sessions],
   apps: (): QueryKey[] => [keys.apps],
 };
 
-/**
- * Refetch what a change touched: at once where it is on screen, on next use
- * elsewhere. Every change lands in the audit log, so the log and its
- * verification are always among them.
- */
 export async function refresh(queryClient: QueryClient, touched: QueryKey[]): Promise<void> {
   await Promise.all([...touched, keys.audit].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
 }

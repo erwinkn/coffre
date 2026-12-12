@@ -1,6 +1,3 @@
-// A CI run trades its platform's ID token for a five-minute token of its
-// service (src/ops/workloads.ts): a change nobody asks, held to the service's own rows. Through the
-// contract as the app calls it, with the signer reading what it wrote.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -34,13 +31,11 @@ const from = { request: 'req-1', ip: '192.0.2.7' };
 
 const seconds = (offset: number) => Math.floor(world.now() / 1000) + offset;
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-/** A run's ID token: the app verified its signature, so its bytes are any. Each one different, by its `jti`. */
 let drawn = 0;
 const idToken = (claims: Record<string, unknown> = {}, header: Record<string, unknown> = { alg: 'RS256', kid: 'k1' }) => {
   drawn += 1;
   return `${b64(header)}.${b64({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: ORIGIN, iat: seconds(-10), exp: seconds(290), jti: `run-${drawn}`, run_id: '7001', sha: 'abc123', ...MAIN, ...claims })}.c2ln`;
 };
-/** An ES256 token signed by `key`, whose JWK says `kid`. */
 const signed = (key: KeyObject, kid: string, claims: Record<string, unknown> = {}) => {
   drawn += 1;
   const input = `${b64({ alg: 'ES256', kid })}.${b64({ iss: KUBE, sub: 'system:serviceaccount:ci:runner', aud: ORIGIN, iat: seconds(-10), exp: seconds(290), jti: `pod-${drawn}`, ...claims })}`;
@@ -57,7 +52,6 @@ const refusal = async (input: Asked<'token.exchange'>, through = vault) => {
   return 'refused' in done ? done.refused : 'made';
 };
 const shown = (label: string): Presented => ({ token: tokenOf(label).toString('hex'), proof: null, ...from });
-/** Who a token is, and what it reaches, as the vault answers any request that shows it. */
 const who = async (label: string) => {
   world.memory.callers.clear();
   const answer = await vault.caller(shown(label));
@@ -67,12 +61,10 @@ const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Bu
 const issued = () => rowsOf<{ principal: string; kind: string; created_by: string; scope: string | null; run: string | null; label: string | null; expires_at: Date; generation: number }>(
   world.owner, sql`SELECT principal, kind, created_by, scope, run, label, expires_at, generation FROM ${credentials} ORDER BY created_at, id`);
 const spentCount = async () => Number((await rowsOf<{ n: string }>(world.owner, sql`SELECT count(*) AS n FROM spent_id_tokens`))[0]!.n);
-/** When each binding was last used, by id. */
 const lastUsed = async () => Object.fromEntries((await rowsOf<{ id: string; last_used_at: Date | string | null }>(world.owner, sql`SELECT id, last_used_at FROM bindings`)).map((row) => [row.id, row.last_used_at === null ? null : new Date(row.last_used_at).getTime()]));
 const zero = (table: string, where: string) => world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = decode(repeat('00', 36), 'hex') WHERE ${sql.raw(where)}`);
 
 let signer: Signer;
-/** Everything the vault told the signer of, signed, and the rows held to its mirror: what it found. */
 async function checked() {
   for (const hash of world.woken.splice(0)) await signer.wake(hash);
   await signer.run(true);
@@ -82,12 +74,10 @@ async function checked() {
 const market = project('market');
 const prod = environment(market, 'prod');
 const VIEWER = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]);
-/** `main`, made in March; `any`, made in May, for every branch; `other`, of another repository. */
 let main: ReturnType<typeof binding>;
 let any: ReturnType<typeof binding>;
 let other: ReturnType<typeof binding>;
 
-/** `deploy`, a service that holds `developer` on market and has three GitHub bindings, each reaching less. */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -115,28 +105,22 @@ test("a CI run's token is traded at the oldest binding whose claims it carries, 
   assert.ok(!('refused' in done), JSON.stringify(done));
   const expiresAt = new Date(world.now() + 5 * 60_000).toISOString();
   assert.deepEqual({ ...done.answer, credential: undefined }, { principal: DEPLOY, credential: undefined, expiresAt, binding: main.id });
-  // Its row: issued by March's binding, under its MAC, with the binding's scope on its own row and the run it was made for.
   const [row] = await issued();
   assert.deepEqual({ ...row, expires_at: new Date(row!.expires_at).toISOString(), run: JSON.parse(row!.run!) }, {
     principal: DEPLOY, kind: 'service', created_by: `binding:${main.id}`, scope: VIEWER, label: 'main', expires_at: expiresAt, generation: 0,
     run: { sub: 'repo:acme/api:ref:refs/heads/main', jti: `run-${drawn}`, event_name: 'push', ref: 'refs/heads/main', sha: 'abc123', repository_id: '41532', run_id: '7001' },
   });
-  // It stands as the service, within its binding's scope, though the service holds more.
   assert.deepEqual(await who('run-1'), { principal: DEPLOY, kind: 'service', scope: JSON.parse(VIEWER) });
-  // One entry, which ages out: the run's claims, and the proof by its hash, never the token.
   const [entry] = (await entries()).filter((one) => one.action === 'token.exchange');
   assert.equal(entry!.kept, false);
   assert.deepEqual([entry!.actor, entry!.credential, entry!.objects], [DEPLOY, done.answer.credential, [`principal:${DEPLOY}`, `credential:${done.answer.credential}`, `binding:${main.id}`]]);
   const signedPart = token.slice(0, token.lastIndexOf('.'));
   assert.deepEqual({ ...entry!.detail, run: undefined }, { kind: 'service', credential: done.answer.credential, binding: main.id, generation: 0, issuer: GITHUB, expiresAt, run: undefined, proof: createHash('sha256').update(signedPart).digest('hex') });
   assert.ok(!JSON.stringify(entry).includes(token.split('.')[1]!), 'no token in the entry');
-  // March's binding was used, at the entry's date; the others were not.
   assert.deepEqual(await lastUsed(), { [main.id]: entry!.at, [any.id]: null, [other.id]: null });
   assert.equal(await spentCount(), 1);
-  // Of another branch, May's binding, the only one that takes it, which reaches nothing.
   assert.equal(await refusal(exchange(idToken({ ref: 'refs/heads/feature', sub: 'repo:acme/api:ref:refs/heads/feature' }), 'run-2')), 'made');
   assert.deepEqual(await who('run-2'), { principal: DEPLOY, kind: 'service', scope: [] });
-  // Five minutes on, it is gone.
   world.tick(5 * 60_000);
   assert.equal(await who('run-1'), 'unauthenticated');
   assert.deepEqual(await checked(), []);
@@ -173,7 +157,6 @@ test('a binding revoked, or the service removed, between the read and the write:
   await amend(world, 'bindings', sql`${bindings.id} = ${main.id}`, { revokedAt: new Date(world.now()), revokedBy: 'user:root@acme.example' });
   assert.equal(await written(world, ready), 'moved');
   assert.deepEqual([(await issued()).length, await spentCount(), (await lastUsed())[main.id]], [0, 0, null], 'nor the proof spent, nor the binding used');
-  // Started over, May's binding answers it now, with the scope it was given.
   assert.equal(await refusal(exchange(token, 'run-1')), 'made');
   assert.deepEqual(await who('run-1'), { principal: DEPLOY, kind: 'service', scope: [] });
 
@@ -195,20 +178,16 @@ test("a token is refused for what it is: not this instance's, past its time, unr
     ['malformed', exchange('not.a.token', 'x')],
     ['malformed', exchange(idToken({}, { alg: 'RS256', kid: 'k1', crit: ['b64'], b64: false }), 'x')],
     ['no_match', exchange(idToken({ repository_id: '2' }), 'x')],
-    // Another issuer than the token's, or other keys than the bindings': no binding was verified under them.
     ['no_match', exchange(idToken({ iss: 'https://gitlab.com' }), 'x', { under: { issuer: 'https://gitlab.com', jwksUri: 'https://gitlab.com/oauth/discovery/keys' } })],
     ['no_match', exchange(idToken(), 'x', { under: { issuer: GITHUB, jwksUri: 'https://elsewhere.example/jwks' } })],
     ['no_match', exchange(idToken({ iss: 'https://gitlab.com' }), 'x')],
-    // No such service, one removed, or a person.
     ['no_match', exchange(idToken(), 'x', { service: 'token:nobody' })],
     ['no_match', exchange(idToken(), 'x', { service: 'token:gone' })],
     ['no_match', exchange(idToken(), 'x', { service: 'user:ada@acme.example' })],
   ];
   for (const [word, input] of cases) assert.equal(await refusal(input), word, `${word}: ${input.token.slice(0, 60)} ${input.service}`);
-  // Nothing written, nothing spent, nothing logged, no binding used.
   assert.deepEqual([(await issued()).length, await spentCount(), (await entries()).filter((entry) => entry.action === 'token.exchange').length], [0, 0, 0]);
   assert.deepEqual(Object.values(await lastUsed()), [null, null, null]);
-  // Within the clock's 30 seconds either way.
   assert.equal(await refusal(exchange(idToken({ iat: seconds(-300), exp: seconds(-29) }), 'y')), 'made');
 });
 
@@ -216,7 +195,6 @@ test('a binding with a policy makes sessions, not CI tokens; one of an older gen
   await amend(world, 'bindings', sql`${bindings.id} IN (${main.id}, ${any.id})`, { policy: '{}' });
   assert.equal(await refusal(exchange(idToken(), 'x')), 'no_match');
   await amend(world, 'bindings', sql`${bindings.id} IN (${main.id}, ${any.id})`, { policy: null });
-  // Removed and let back in: what it was bound to before reaches nothing.
   await amend(world, 'principals', sql`id = ${DEPLOY}`, { generation: 1 });
   assert.equal(await refusal(exchange(idToken(), 'x')), 'no_match');
   const next = binding(DEPLOY, { generation: 1, claims: canonicalClaims(MAIN), scope: '[]' });
@@ -236,7 +214,6 @@ test('a binding with a policy makes sessions, not CI tokens; one of an older gen
 });
 
 test("a binding of 0.4 with no scope, as the upgrade from 0.14 carries one its app never sealed, issues a credential that reaches nothing", async () => {
-  // 0.14 sealed it with its service's grants at its next use; 0.16 gives a binding nothing its service holds.
   await amend(world, 'bindings', sql`${bindings.id} = ${main.id}`, { scope: null });
   assert.equal(await refusal(exchange(idToken(), 'run-1')), 'made');
   const [row] = await issued();
@@ -250,7 +227,6 @@ test('more bindings on an issuer than a service may hold: none of them answers, 
   assert.equal(await refusal(exchange(idToken(), 'x')), 'no_match');
   await amend(world, 'bindings', sql`${bindings.id} = ${more[0]!.id}`, { revokedAt: new Date(world.now()), revokedBy: 'user:root@acme.example' });
   assert.equal(await refusal(exchange(idToken(), 'x')), 'made');
-  // Of an older generation, they count for nothing, however many: the read takes the service's generation alone.
   await write(world, ...rows('bindings', binding(DEPLOY, { claims: canonicalClaims({ repository_id: '99' }), scope: '[]', createdAt: new Date(Date.UTC(2026, 6, 1)) })));
   await amend(world, 'principals', sql`id = ${DEPLOY}`, { generation: 1 });
   await write(world, ...rows('bindings', binding(DEPLOY, { generation: 1, claims: canonicalClaims(MAIN), scope: '[]', createdAt: new Date(Date.UTC(2026, 9, 1)) })));
@@ -261,27 +237,22 @@ test('more bindings on an issuer than a service may hold: none of them answers, 
 test('a row written behind the vault is not a row that is absent: a binding or the service that is not the vault\'s refuses the exchange, tampered', async () => {
   const macs = new Map((await rowsOf<{ id: string; mac: Buffer }>(world.owner, sql`SELECT id, mac FROM bindings`)).map((row) => [row.id, row.mac]));
   const restore = (id: string) => world.owner.execute(sql`UPDATE bindings SET mac = ${macs.get(id)!} WHERE id = ${id}`);
-  // `other`, the oldest, takes no run of this repository: had it been read as absent, it could have been the one that matched.
   await zero('bindings', `id = '${other.id}'`);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'tampered');
   await restore(other.id);
-  // March's binding: May's would answer in its place, with another scope.
   await zero('bindings', `id = '${main.id}'`);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'tampered');
   await restore(main.id);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'made', 'put back, it is the vault\'s again');
-  // A binding written behind the vault to say it has a policy, which takes it out of the exchange's matches, is still read.
   await world.owner.execute(sql`UPDATE bindings SET policy = '{}' WHERE id = ${main.id}`);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'tampered');
   await world.owner.execute(sql`UPDATE bindings SET policy = NULL WHERE id = ${main.id}`);
-  // The service's row, and the instance's.
   const [{ mac }] = await rowsOf<{ mac: Buffer }>(world.owner, sql`SELECT mac FROM principals WHERE id = ${DEPLOY}`) as [{ mac: Buffer }];
   await zero('principals', `id = '${DEPLOY}'`);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'tampered');
   await world.owner.execute(sql`UPDATE principals SET mac = ${mac} WHERE id = ${DEPLOY}`);
   await zero('policy', 'only_row');
   assert.equal(await refusal(exchange(idToken(), 'x')), 'tampered');
-  // A database the vault has not adopted: no policy row.
   await world.owner.execute(sql`DELETE FROM policy`);
   assert.equal(await refusal(exchange(idToken(), 'x')), 'adopting');
   assert.deepEqual([(await issued()).length, await spentCount()], [1, 1]);
@@ -296,25 +267,19 @@ test('keys a binding carries: the vault verifies the signature itself, under the
   const under = { issuer: KUBE, jwksUri: kube.jwksUri };
   assert.equal(await refusal(exchange(signed(known.privateKey, 'k1'), 'k-1', { under })), 'made');
   assert.deepEqual(await who('k-1'), { principal: DEPLOY, kind: 'service', scope: JSON.parse(VIEWER) });
-  // A key the binding's keys lack: the word that raises the app's alert.
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k2'), 'k-2', { under })), 'unknown_signer');
-  // A signature that does not verify under the key it names: malformed, which raises nothing.
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k1'), 'k-2', { under })), 'malformed');
   const forged = signed(known.privateKey, 'k1', { sub: 'system:serviceaccount:ci:other' });
   const [head, , signature] = signed(known.privateKey, 'k1').split('.');
   assert.equal(await refusal(exchange(`${head}.${forged.split('.')[1]}.${signature}`, 'k-2', { under })), 'malformed');
-  // Keys an hour's lifetime at most, with no issuer to ask whether a token still stands.
   assert.equal(await refusal(exchange(signed(known.privateKey, 'k1', { exp: seconds(3700) }), 'k-2', { under })), 'too_long');
-  // The app's word that it verified a token under fetched keys takes no binding that carries its own; nor carried keys a binding of fetched ones.
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k2'), 'k-2', { under: { issuer: KUBE, jwksUri: `${KUBE}/openid/v1/jwks` } })), 'no_match');
   assert.equal(await refusal(exchange(idToken(), 'k-2', { under: { issuer: GITHUB, jwksUri: carriedUri(jwks) } })), 'no_match');
-  // Two bindings under one address with different keys, which no maker writes: a row that carries other keys refuses the token, whichever matches.
   const twin = pair();
   const odd = jwksOf({ key: twin.publicKey, kid: 'k1' });
   await write(world, ...rows('bindings', binding(DEPLOY, { profile: 'custom', issuer: KUBE, jwksUri: kube.jwksUri, jwks: odd, claims: canonicalClaims({ sub: 'system:serviceaccount:ci:other' }), scope: '[]' })));
   assert.equal(await refusal(exchange(signed(known.privateKey, 'k1'), 'k-2', { under })), 'malformed');
   assert.equal(await refusal(exchange(signed(twin.privateKey, 'k1', { sub: 'system:serviceaccount:ci:other' }), 'k-2', { under })), 'malformed');
-  // Keys no binding carries.
   const moved = pair();
   const jwks2 = jwksOf({ key: moved.publicKey, kid: 'k3' });
   assert.equal(await refusal(exchange(signed(moved.privateKey, 'k3'), 'k-3', { under: { issuer: KUBE, jwksUri: carriedUri(jwks2) } })), 'no_match');
@@ -335,13 +300,10 @@ test('what the contract takes is checked before anything is read: a fault, never
   for (const more of wrong) assert.throws(() => OPERATIONS['token.exchange']({ ...ok, ...more } as never, deciding), TypeError, JSON.stringify(more).slice(0, 80));
 });
 
-// A workload trades a proof for a session bound to its key (`workload.signin`), and renews it (`workload.renew`).
-
 const KEY = 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs';
 const OTHER_KEY = 'oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U';
 const POD = { iss: KUBE, sub: 'system:serviceaccount:ci:runner' };
 const KUBE_FETCHED = { issuer: KUBE, jwksUri: `${KUBE}/openid/v1/jwks` };
-/** A pod's ID token: the app verified its signature, so its bytes are any. */
 const podToken = (claims: Record<string, unknown> = {}) => idToken({ ...POD, ...claims });
 const AWS_ANSWER = { account: '123456789012', arn: 'arn:aws:sts::123456789012:assumed-role/deployer/i-0abc', userId: 'AROAEXAMPLEROLEID01:i-0abc' };
 
@@ -353,7 +315,6 @@ const outcome = async (input: Asked<'workload.signin'> | Asked<'workload.renew'>
   const done = await through.change(input);
   return 'refused' in done ? done.refused : 'made';
 };
-/** Who a session is, with its key's proof or another's. */
 const session = async (label: string, proof: string | null = KEY) => {
   world.memory.callers.clear();
   const answer = await vault.caller({ ...shown(label), proof });
@@ -363,7 +324,6 @@ const sessions = () => rowsOf<{ id: string; kind: string; created_by: string; sc
   world.owner, sql`SELECT id, kind, created_by, scope, places, jkt, expires_at, not_after, label FROM ${credentials} WHERE kind = 'workload' ORDER BY created_at, id`);
 const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
 
-/** `pods`, made in March, and `any pod`, made in May, take a pod's token for a session; `aws` takes STS's answer. Market has prod, staging, an archived environment and Ada's personal config. */
 async function workloadWorld() {
   const staging = environment(market, 'staging');
   const old = environment(market, 'old', { archivedAt: new Date(Date.UTC(2026, 0, 1)) });
@@ -381,7 +341,6 @@ test("a workload's ID token is traded at the oldest binding with a policy that t
   const token = podToken();
   const done = await vault.change(signin(oidc(token), 's-1'));
   assert.ok(!('refused' in done), JSON.stringify(done));
-  // A token that does not name the key ends the session at its own `exp`, sooner than an hour.
   const notAfter = new Date(seconds(290) * 1000).toISOString();
   assert.deepEqual({ ...done.answer, credential: undefined }, { principal: DEPLOY, credential: undefined, expiresAt: notAfter, notAfter, places: [prod.id, staging.id], binding: pods.id });
   const [row] = await sessions();
@@ -389,11 +348,9 @@ test("a workload's ID token is traded at the oldest binding with a policy that t
     id: undefined, kind: 'workload', created_by: `binding:${pods.id}`, scope: VIEWER, jkt: KEY, label: 'pods', expires_at: notAfter, not_after: notAfter,
     places: [{ environmentId: prod.id, personal: false }, { environmentId: staging.id, personal: false }],
   });
-  // It stands with its key's proof alone, as the service, within its binding's scope.
   assert.deepEqual(await session('s-1'), { principal: DEPLOY, kind: 'workload', scope: JSON.parse(VIEWER) });
   assert.equal(await session('s-1', null), 'unauthenticated');
   assert.equal(await session('s-1', OTHER_KEY), 'unauthenticated');
-  // One entry, which ages out, as 0.14's `token.exchange` of kind `workload`; the binding used at its date.
   const [entry] = (await entries()).filter((one) => one.action === 'token.exchange');
   assert.equal(entry!.kept, false);
   const signedPart = token.slice(0, token.lastIndexOf('.'));
@@ -404,24 +361,19 @@ test("a workload's ID token is traded at the oldest binding with a policy that t
   assert.deepEqual([entry!.actor, entry!.objects], [DEPLOY, [`principal:${DEPLOY}`, `credential:${done.answer.credential}`, `binding:${pods.id}`]]);
   assert.equal((await lastUsed())[pods.id], entry!.at);
   assert.equal((await lastUsed())[anyPod.id], null);
-  // The token is spent: again, for another session, replayed, and nothing written.
   assert.equal(await spentCount(), 1);
   world.tick(1000);
   assert.equal(await outcome(signin(oidc(token), 's-2')), 'replayed');
   assert.deepEqual([(await sessions()).length, await spentCount()], [1, 1]);
-  // Another pod: May's binding, which reaches nothing and lists no place.
   const other = await vault.change(signin(oidc(podToken({ sub: 'system:serviceaccount:ci:other' })), 's-3'));
   assert.ok(!('refused' in other));
   assert.deepEqual([other.answer.binding, other.answer.places], [anyPod.id, []]);
   assert.deepEqual(await session('s-3'), { principal: DEPLOY, kind: 'workload', scope: [] });
-  // A CI run's exchange takes no binding with a policy, and a session no binding without one.
   assert.equal(await refusal(exchange(podToken(), 'r-1', { under: KUBE_FETCHED })), 'no_match');
   await amend(world, 'bindings', sql`${bindings.id} IN (${pods.id}, ${anyPod.id})`, { policy: null });
   assert.equal(await outcome(signin(oidc(podToken()), 's-4')), 'no_match');
   await amend(world, 'bindings', sql`${bindings.id} IN (${pods.id}, ${anyPod.id})`, { policy: '{}' });
-  // A token past its `exp` within the clock's tolerance reads, but its session would end before it began.
   assert.equal(await outcome(signin(oidc(podToken({ exp: seconds(-10) })), 's-5')), 'expired');
-  // Market archived: the session reaches no place it lists.
   await amend(world, 'projects', sql`id = ${market.id}`, { archivedAt: new Date(world.now()) });
   const archived = await vault.change(signin(oidc(podToken()), 's-6'));
   assert.ok(!('refused' in archived));
@@ -430,19 +382,16 @@ test("a workload's ID token is traded at the oldest binding with a policy that t
 });
 
 test("a token that names the session's key is not spent, and the binding's hours end the session; one for another key is refused audience", async () => {
-  // GitHub's tokens name the key: their audience is this instance's URL with its thumbprint.
   const keyed = binding(DEPLOY, { claims: canonicalClaims(MAIN), scope: VIEWER, policy: '{"keyAudience":true,"sessionHours":3}', label: 'keyed', createdAt: new Date(Date.UTC(2026, 0, 1)) });
   await write(world, ...rows('bindings', keyed));
   const token = idToken({ aud: `${ORIGIN}#jkt=${KEY}` });
   const first = await vault.change(signin(oidc(token, FETCHED), 'g-1'));
   assert.ok(!('refused' in first), JSON.stringify(first));
   assert.deepEqual([first.answer.binding, first.answer.expiresAt, first.answer.notAfter], [keyed.id, new Date(world.now() + 3_600_000).toISOString(), new Date(world.now() + 3 * 3_600_000).toISOString()]);
-  // The same token again makes another session of the same key: it works for no other.
   assert.equal(await outcome(signin(oidc(token, FETCHED), 'g-2')), 'made');
   assert.equal(await spentCount(), 0);
   assert.equal(await outcome(signin(oidc(token, FETCHED), 'g-3', { key: OTHER_KEY })), 'audience');
   assert.equal(await outcome(signin(oidc(idToken({ aud: ORIGIN }), FETCHED), 'g-3')), 'audience');
-  // `?jkt=`, for a platform that refuses a `#` in an audience.
   assert.equal(await outcome(signin(oidc(idToken({ aud: `${ORIGIN}?jkt=${KEY}` }), FETCHED), 'g-4')), 'made');
   assert.deepEqual(await checked(), []);
 });
@@ -467,7 +416,6 @@ test("STS's answer is taken at the oldest aws binding of its role: nothing is sp
     ['malformed', { ...AWS_ANSWER, userId: 'AROAEXAMPLEROLEID01:i-0def' }],
   ];
   for (const [word, answer] of cases) assert.equal(await outcome(signin({ aws: answer }, 'a-3')), word, JSON.stringify(answer));
-  // An ID token takes no aws binding, nor STS's answer any other.
   await amend(world, 'bindings', sql`${bindings.id} = ${aws.id}`, { revokedAt: new Date(world.now()), revokedBy: 'user:root@acme.example' });
   assert.equal(await outcome(signin({ aws: AWS_ANSWER }, 'a-3')), 'no_match');
   assert.deepEqual(await checked(), []);
@@ -484,7 +432,6 @@ test("a binding's policy refuses the session: outside its sources, or listing re
   const strict = openLocalVault(world.db, { ...world, workloads: { noReads: true, useOnly: false } }, { wake: world.wake, now: world.now });
   assert.equal(await outcome(signin(oidc(podToken()), 'p-2'), strict), 'no_match');
   assert.equal(await outcome(signin(oidc(podToken()), 'p-2')), 'made');
-  // A deployment that takes no workloads makes no session; one that takes key-bound sessions alone makes them.
   const none = openLocalVault(world.db, { ...world, workloads: null }, { wake: world.wake, now: world.now });
   assert.equal(await outcome(signin(oidc(podToken()), 'p-3'), none), 'no_match');
   const useOnly = openLocalVault(world.db, { ...world, workloads: { noReads: false, useOnly: true } }, { wake: world.wake, now: world.now });
@@ -496,7 +443,6 @@ test("a binding's policy refuses the session: outside its sources, or listing re
     await amend(world, table, where, table === 'policy' ? { workloadsFrozenAt: null } : { frozenAt: null });
   }
   assert.equal(await outcome(signin(oidc(podToken()), 'p-4')), 'made');
-  // Refusals write nothing, spend nothing, and are not logged.
   assert.deepEqual([(await sessions()).length, await spentCount(), (await entries()).filter((one) => one.action === 'token.exchange').length], [4, 4, 4]);
   assert.deepEqual(await checked(), []);
 });
@@ -509,12 +455,10 @@ test("a row written behind the vault refuses the sign-in, tampered: a binding, t
     assert.equal(await outcome(signin(oidc(podToken()), 't-1')), 'tampered', table);
     await world.owner.execute(sql`UPDATE ${sql.identifier(table)} SET mac = ${mac} WHERE ${sql.raw(where)}`);
   }
-  // A place of a project no binding's scope names decides nothing, and is not read.
   await zero('environments', `project_id <> '${market.id}'`);
   assert.equal(await outcome(signin(oidc(podToken()), 't-1')), 'made');
   await world.owner.execute(sql`DELETE FROM policy`);
   assert.equal(await outcome(signin(oidc(podToken()), 't-2')), 'adopting');
-  // The signer finds the place left zeroed, and the instance's row gone.
   assert.deepEqual(await checked(), ['row', 'row']);
 });
 
@@ -584,17 +528,14 @@ test("a session renews itself with its key's proof: an hour on, never past its h
   const [entry] = (await entries()).filter((one) => one.action === 'workload.renew');
   assert.equal(entry!.kept, false);
   assert.deepEqual(entry!.detail, { credential: made.answer.credential, binding: aws.id, expiresAt: done.answer.expiresAt, notAfter });
-  // Without its key, or with another, it is no one.
   assert.equal(await outcome(renew('r-1', null)), 'unauthenticated');
   assert.equal(await outcome(renew('r-1', OTHER_KEY)), 'unauthenticated');
-  // Frozen, it renews, so that lifting the freeze restores it; outside its binding's sources, it is told so.
   await amend(world, 'bindings', sql`${bindings.id} = ${aws.id}`, { frozenAt: new Date(world.now()) });
   assert.equal(await outcome(renew('r-1')), 'made');
   assert.equal(await session('r-1'), 'frozen');
   await amend(world, 'bindings', sql`${bindings.id} = ${aws.id}`, { frozenAt: null, policy: '{"sessionHours":2,"sources":["10.0.0.0/8"]}' });
   assert.equal(await outcome(renew('r-1')), 'source');
   await amend(world, 'bindings', sql`${bindings.id} = ${aws.id}`, { policy: '{"sessionHours":2}' });
-  // Near its hard end, it moves to it and no further; at it, nothing moves.
   world.tick(50 * 60_000);
   const last = await vault.change(renew('r-1'));
   assert.ok(!('refused' in last));
@@ -603,7 +544,6 @@ test("a session renews itself with its key's proof: an hour on, never past its h
   assert.ok(!('refused' in again));
   assert.equal(again.answer.expiresAt, notAfter);
   assert.equal((await entries()).filter((one) => one.action === 'workload.renew').at(-1)!.detail.unchanged, true);
-  // Within five seconds of its end, a renewal comes too late; past it, the session is no one.
   world.tick(new Date(notAfter).getTime() - world.now() - 4_000);
   assert.equal(await outcome(renew('r-1')), 'expired');
   world.tick(4_000);
@@ -619,15 +559,12 @@ test('a renewal holds until five seconds before its session ends: a write that s
   const deciding = world;
   const untouched = await sessions();
   let logged = (await entries()).length;
-  // Decided with the margin and 40 ms left, written 80 ms later by the database's clock: nothing is written, no entry.
   world.tick(expiresAt - world.now() - WRITE_MS - 40);
   const late = await prepare(world, OPERATIONS['workload.renew'](renew('l-1'), deciding));
   assert.ok(!('refused' in late));
   await wait(80);
   assert.equal(await written(world, late), 'moved');
   assert.deepEqual([await sessions(), (await entries()).length], [untouched, logged]);
-  // The review's case, end to end: decided with 6 s left, its write waits behind the change lock past the second it held
-  // for, while the vault's clock moves on. Decided again 3 s on, it is too late to renew; 7 s on, the session is no one.
   for (const [moves, answer, said] of [[3_000, 'expired', [{ refused: 'expired' }]], [7_000, 'unauthenticated', []]] as const) {
     world.tick(expiresAt - world.now() - 6_000);
     const asked = await world.owner.transaction(async (holder) => {
@@ -638,7 +575,6 @@ test('a renewal holds until five seconds before its session ends: a write that s
       return { asked };
     });
     assert.equal(await asked.asked, answer);
-    // The session is as it was, and what it logged is the refusal alone: no one's, none.
     assert.deepEqual([await sessions(), (await entries()).slice(logged).map((entry) => entry.detail)], [untouched, said]);
     logged += said.length;
   }

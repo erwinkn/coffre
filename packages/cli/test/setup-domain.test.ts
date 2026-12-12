@@ -1,11 +1,3 @@
-// `coffre setup` on Workers for an address whose DNS is not on the
-// Cloudflare account, end to end, in a terminal, against a disposable
-// cluster and stand-ins for Cloudflare's API, GitHub, wrangler and a
-// browser. With domains on the account: served through the one chosen,
-// the records shown, the wait stopped with Ctrl-C, then a run after the
-// DNS change that picks up there. With none: the domain added and its
-// nameservers shown, or the workers.dev address. Every deploy is also the
-// real wrangler's, in a dry run, on the same files.
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +16,6 @@ import { answering, inTerminal, ptySkip, screens, type Session, typingUrl, visib
 
 const skip = needsCluster.skip || ptySkip;
 const TOKEN = `cf-oauth-${'t'.repeat(40)}`;
-/** A token made on the dashboard, which may do what wrangler's login may not. */
 const API_TOKEN = `cf-dashboard-${'d'.repeat(40)}`;
 const ADDRESS = 'secrets.example.org';
 const DOWN = '\x1b[B';
@@ -34,7 +25,6 @@ let cloudflare: Awaited<ReturnType<typeof fakeCloudflare>>;
 let github: Awaited<ReturnType<typeof fakeGitHub>>;
 let live: ReturnType<typeof createServer>;
 let env: NodeJS.ProcessEnv;
-/** The database owner's URL setup is given, typed at its prompt. */
 let url: string;
 
 before(async () => {
@@ -42,7 +32,6 @@ before(async () => {
   await emptyCluster();
   dir = mkdtempSync(join(tmpdir(), 'coffre-domain-'));
   cloudflare = await fakeCloudflare(TOKEN);
-  // Two domains, each with Cloudflare for SaaS on, neither the address's.
   cloudflare.state.zones['acc-acme'] = [
     { id: 'zone-1', name: 'acme.test', status: 'active' },
     { id: 'zone-2', name: 'acme.dev', status: 'active' },
@@ -53,7 +42,6 @@ before(async () => {
   live = createServer((request, response) => response.writeHead(request.url === '/livez' ? 200 : 404).end('{"ok":true}'));
   await new Promise<void>((resolve) => live.listen(0, '127.0.0.1', resolve));
   const at = `http://127.0.0.1:${(live.address() as { port: number }).port}`;
-  // coffre's addresses, which no resolver knows, reach it through a fetch that knows.
   writeFileSync(
     join(dir, 'network.mjs'),
     `const real = globalThis.fetch;
@@ -70,7 +58,6 @@ globalThis.fetch = (input, init) => {
     CLOUDFLARE_API_BASE_URL: cloudflare.url,
     NODE_OPTIONS: `--import=${join(dir, 'network.mjs')}`,
   };
-  // Signed in already: wrangler gives its login's token.
   deployment('first');
   writeFileSync(join(dir, 'wrangler', 'token'), TOKEN);
 });
@@ -84,7 +71,6 @@ after(async () => {
   await emptyCluster();
 });
 
-/** A copy of the template, its GitHub the fake one, its wrangler and Vite fakes. */
 function deployment(name: string): string {
   const where = join(dir, name);
   cpSync(templateDir('workers'), where, { recursive: true, filter: (path) => !path.includes('node_modules') });
@@ -101,7 +87,6 @@ function setup(where: string, play: (terminal: Session) => Promise<void>, databa
   return inTerminal(['setup'], env, typingUrl(databaseUrl, play), { columns: 160, rows: 48 }, join(dir, where));
 }
 
-/** Each wrangler deploy since the last read: the token in its environment, if setup gave it one. */
 function deploys(): { config: string; apiToken: string | null }[] {
   const path = join(dir, 'wrangler', 'calls.jsonl');
   let lines: string[] = [];
@@ -120,7 +105,6 @@ function deploys(): { config: string; apiToken: string | null }[] {
 const mainText = (output: string) => visible(screens(output).main).replace(/\r\n/g, '\n');
 const app = (where: string) => parse(readFileSync(join(dir, where, 'app', 'wrangler.jsonc'), 'utf8')) as Record<string, unknown> & { vars: Record<string, string> };
 
-/** Yes to Cloudflare, on the account chosen, `down` the list, or the one the deployment records (null), at `address`. */
 async function start(terminal: Session, address: string, down: number | null = 0): Promise<void> {
   await terminal.waitFor('Set Cloudflare up too?');
   terminal.send('\r');
@@ -132,7 +116,6 @@ async function start(terminal: Session, address: string, down: number | null = 0
   terminal.send(`\x15${address}\r`);
 }
 
-/** GitHub's app made in the browser, then the keys saved, and the backup login's URL when the server had no backup login yet. */
 async function githubAndKeys(terminal: Session, pages: number, saved = 'all four values'): Promise<void> {
   await terminal.waitFor("GitHub: create coffre's app");
   const page = await opened('http://127.0.0.1:', pages);
@@ -161,13 +144,11 @@ async function opened(prefix: string, seen: number): Promise<string> {
 }
 
 test("DNS elsewhere, two domains on the account, wrangler's login refused: setup asks for a token, asks which domain, serves the address through it, shows the records, and waits; Ctrl-C there", { skip }, async () => {
-  // wrangler's login, as Cloudflare may answer it: no custom hostnames, no DNS records.
   cloudflare.state.denied.add('ssl').add('dns');
   const { output, code } = await setup('first', async (terminal) => {
     await start(terminal, ADDRESS);
     await terminal.waitFor('First Owner');
     terminal.send('\r');
-    // Not a token, then one Cloudflare refuses, then the one made on the dashboard.
     await terminal.waitFor('Paste a Cloudflare API token, hidden as you paste it');
     terminal.send('short\r');
     await terminal.waitFor('that is not a Cloudflare API token');
@@ -178,7 +159,6 @@ test("DNS elsewhere, two domains on the account, wrangler's login refused: setup
     await terminal.waitFor(`Which of your domains serves ${ADDRESS}?`);
     terminal.send(`${DOWN}\r`);
     await githubAndKeys(terminal, 0);
-    // Deployed, both Workers, each with the real wrangler's dry run: slow on a loaded host.
     await terminal.waitFor('Wait for the DNS records', 60_000);
     terminal.send('\x03');
   });
@@ -190,14 +170,12 @@ test("DNS elsewhere, two domains on the account, wrangler's login refused: setup
     /Cloudflare refused this login the custom hostnames of\s+acme\.test\s+and\s+acme\.dev:\s+wrangler's\s+login\s+may\s+not\s+manage\s+them,\s+and\s+has\s+no\s+scope\s+for\s+DNS\s+records/,
   );
   assert.ok(!output.includes(API_TOKEN), 'the token, never shown');
-  // Both Workers deployed under the token given; never wrangler's login.
   assert.deepEqual(deploys(), [
     { config: 'vault/wrangler.jsonc', apiToken: API_TOKEN },
     { config: 'app/dist/server/wrangler.json', apiToken: API_TOKEN },
   ]);
   assert.match(text, /✓ secrets\.example\.org is a custom hostname of acme\.dev\n\s+fallback origin {2}coffre-fallback\.acme\.dev, made\n\s+custom hostname {2}secrets\.example\.org, made/);
   const hostname = cloudflare.state.hostnames.get('zone-2')![0]!;
-  // Shown whole once made, the certificate's records with the rest; then again at the wait.
   const all = [
     `CNAME  ${ADDRESS}                      →  coffre-fallback.acme.dev`,
     `TXT    _cf-custom-hostname.${ADDRESS}  "${hostname.ownership_verification.value}"`,
@@ -208,7 +186,6 @@ test("DNS elsewhere, two domains on the account, wrangler's login refused: setup
   assert.match(text, /You can stop it with Ctrl-C, and run setup again once the records are in: it picks up here/);
   assert.equal(cloudflare.state.fallback.get('zone-2')!.origin, 'coffre-fallback.acme.dev');
   assert.equal(cloudflare.state.hostnames.get('zone-1')?.length ?? 0, 0, 'nothing on the other domain');
-  // The app's route on the zone, by its id; no custom domain, no workers.dev.
   const config = app('first');
   assert.deepEqual([config.vars.PUBLIC_URL, config.workers_dev, config.routes], [`https://${ADDRESS}`, false, [{ pattern: `${ADDRESS}/*`, zone_id: 'zone-2' }]]);
   assert.match(text, /app\s+the account, Hyperdrive, GitHub's client ID, the address and its route through acme\.dev/);
@@ -216,7 +193,6 @@ test("DNS elsewhere, two domains on the account, wrangler's login refused: setup
 });
 
 test("the run after the DNS change: no token asked, as wrangler's login is enough now; nothing asked about the domain, the custom hostname kept, done once Cloudflare has seen the records", { skip }, async () => {
-  // The fallback origin is there: nothing left needs DNS, which wrangler's login still may not.
   cloudflare.state.denied.delete('ssl');
   for (const name of [ADDRESS, `_cf-custom-hostname.${ADDRESS}`, `_acme-challenge.${ADDRESS}`]) cloudflare.state.published.add(name);
   const { output, code } = await setup('first', async (terminal) => {
@@ -237,14 +213,7 @@ test("the run after the DNS change: no token asked, as wrangler's login is enoug
   assert.equal(cloudflare.state.hostnames.get('zone-2')!.length, 1);
 });
 
-/**
- * Setup on `databaseUrl` for a new deployment at `address`, on the account
- * `down` the list, every question answered as it comes, until it refuses
- * with `refusal`: what it showed, its exit, and what it wrote to Cloudflare.
- * `meanwhile` changes the database while setup waits on its first question.
- */
 async function refused(where: string, databaseUrl: string, address: string, down: number, refusal: string, meanwhile?: () => Promise<unknown>) {
-  // Nothing denied: as setup once did, it would make the custom hostname, or add the domain, then refuse.
   cloudflare.state.denied.clear();
   deployment(where);
   const before = cloudflare.state.requests.length;
@@ -274,11 +243,9 @@ async function refused(where: string, databaseUrl: string, address: string, down
   return { text: mainText(output), code, requests, writes: requests.filter(({ method }) => method !== 'GET').map(({ method, path }) => `${method} ${path}`) };
 }
 
-/** What the cluster keeps for each of coffre's logins' passwords. */
 const verifiers = (cluster = CLUSTER) =>
   asSuperuser('postgres', async (client) => [...await client.unsafe("SELECT rolname, rolpassword FROM pg_authid WHERE rolname LIKE 'coffre_%' ORDER BY rolname")], cluster);
 
-/** A database on the cluster that holds data: 0.14's log has an entry, unmigrated, as far as setup can tell. */
 async function inUse(name: string): Promise<string> {
   await asSuperuser('postgres', (client) => client.unsafe(`CREATE DATABASE ${name}`));
   await asSuperuser(name, (client) => client.unsafe('CREATE TABLE audit_log (seq bigint); INSERT INTO audit_log VALUES (0)'));
@@ -327,11 +294,9 @@ test("DNS elsewhere, on the server of another deployment, whose login this one w
   assert.deepEqual(await verifiers(), held, "the first deployment's logins keep their passwords");
 });
 
-// On a server of their own: the first deployment's logins are on the cluster's.
 const otherSkip = skip || (OTHER_CLUSTER === undefined && 'needs the other cluster');
 
 test('a database that comes to hold data while setup asks its questions: setup refuses before it makes a key for it', { skip: otherSkip }, async () => {
-  // Set up before, without Cloudflare: its logins made, migrated, holding no data yet.
   await asSuperuser('postgres', async (client) => {
     await client.unsafe('CREATE DATABASE setup_domain_late_used');
     await client.unsafe("CREATE ROLE coffre_runtime LOGIN PASSWORD 'late-app'");
@@ -341,7 +306,6 @@ test('a database that comes to hold data while setup asks its questions: setup r
   const held = await verifiers(OTHER_CLUSTER);
   try {
     const { text, code, writes } = await refused('late-used', `${OTHER_CLUSTER}/setup_domain_late_used`, 'late-used.acme.test', 0, 'already holds data', () =>
-      // Its first entry, written while setup waits.
       asSuperuser('setup_domain_late_used', (client) =>
         client.unsafe(`INSERT INTO log_pending (kept, body, mac) VALUES (true, '{"action":"key.check"}', decode(repeat('00', 36), 'hex'))`),
       OTHER_CLUSTER),
@@ -358,7 +322,6 @@ test('a database that comes to hold data while setup asks its questions: setup r
 
 test("another deployment's logins made on this server while setup asks its questions: setup refuses before it gives them new passwords", { skip: otherSkip }, async () => {
   const other = new URL(OTHER_CLUSTER!);
-  // That deployment's Hyperdrive config, on this server, its logins not made yet when setup reads them.
   cloudflare.state.configs.get('acc-acme')!.push({
     id: 'hd-elsewhere',
     name: 'elsewhere',
@@ -425,7 +388,6 @@ test("no domain on the account: setup explains both ways; adding the domain, ref
   assert.deepEqual(cloudflare.state.zones['acc-home']!.map(({ name, status }) => [name, status]), [['example.org', 'pending']]);
   cloudflare.state.denied.delete('zone');
 
-  // Run again before the nameservers moved: the same, and nothing asked.
   run = await setup('home', (terminal) => start(terminal, ADDRESS, 1));
   text = mainText(run.output);
   assert.equal(run.code, 0, text);
@@ -443,7 +405,6 @@ test("no domain on the account: the Worker's workers.dev address, for now; deplo
     await terminal.waitFor('How should coffre be reached?');
     terminal.send(`${DOWN}\r`);
   };
-  // No workers.dev subdomain on the account yet: where to choose one.
   delete cloudflare.state.subdomains['acc-home'];
   let run = await setup('dev', choose, second);
   assert.equal(run.code, 1, mainText(run.output));
@@ -457,7 +418,6 @@ test("no domain on the account: the Worker's workers.dev address, for now; deplo
       await choose(terminal);
       await terminal.waitFor('First Owner');
       terminal.send('\r');
-      // The server's backup login is the first deployment's, kept: only the keys.
       await githubAndKeys(terminal, pages, 'all three values');
       await terminal.waitFor('coffre is at', 60_000);
     },
@@ -471,18 +431,12 @@ test("no domain on the account: the Worker's workers.dev address, for now; deplo
   assert.deepEqual(github.state.manifests.at(-1)!.callback_urls, ['https://coffre.home.workers.dev/auth/callback/github']);
 });
 
-/**
- * Setup on a database too small for both Hyperdrive configs, `answers` given
- * to whatever Cloudflare questions it asks first: what it showed, its exit,
- * and what it asked of Cloudflare.
- */
 async function tooSmall(where: string, answers: Record<string, string>) {
   await emptyCluster(SMALL_CLUSTER);
   await asSuperuser('postgres', (client) => client.unsafe('CREATE DATABASE setup_domain_small'), SMALL_CLUSTER);
   deployment(where);
   const before = cloudflare.state.requests.length;
   try {
-    // Until the refusal; or, as setup once did, a domain added and its nameservers shown, or the run over.
     const { output, code } = await setup(where, (terminal) => answering(terminal, answers, ['raise max_connections', 'set its nameservers to']), `${SMALL_CLUSTER}/setup_domain_small`);
     return { text: mainText(output), code, requests: cloudflare.state.requests.slice(before) };
   } finally {

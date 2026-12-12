@@ -4,62 +4,19 @@ import type { CallerIdentity } from '@coffre/core/identity';
 
 import { capped, FETCH_DEADLINE_MS, FetchRefused, USER_AGENT } from './transport.ts';
 
-/**
- * The `aws` proof: a
- * `GetCallerIdentity` the workload signs with its role's own credentials,
- * and sends coffre unsent, as URL, headers and body. Coffre sends it to
- * STS, which says whose credentials signed it:
- *
- *   { "url": "https://sts.eu-west-3.amazonaws.com/",
- *     "headers": { "authorization": "AWS4-HMAC-SHA256 Credential=ASIA…/20261024/eu-west-3/sts/aws4_request,
- *                    SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-coffre-audience;x-coffre-key, Signature=…",
- *                  "content-type": "application/x-www-form-urlencoded; charset=utf-8", "x-amz-date": "20261024T013000Z",
- *                  "x-amz-security-token": "…", "x-coffre-audience": "https://secrets.acme.example", "x-coffre-key": "NzbL…" },
- *     "body": "Action=GetCallerIdentity&Version=2011-06-15" }
- *
- * The request names this instance and the session's key under its
- * signature, so it works for that key here and nowhere else: it is never
- * spent, and the same one again makes another session for the same key.
- * Coffre forwards it only to STS's commercial hosts, exactly as signed,
- * so it offers no request of coffre's to anyone else.
- */
-
-/**
- * A proof refused before STS is asked, or by STS: why, in the words a
- * workload's sign-in answers (`exchange.ts`), and what to fix.
- */
 export type AwsRefusal = { refused: 'malformed' | 'signature' | 'audience' | 'too_old'; message: string };
 const refusal = (refused: AwsRefusal['refused'], message: string): AwsRefusal => ({ refused, message });
 
-/** What the workload sends, the one key of `{ "proof": { "aws": … } }`. */
 export type AwsProofInput = { url: string; headers: Record<string, string>; body: string };
 
-/** The one request STS answers this proof by. */
 export const GET_CALLER_IDENTITY = 'Action=GetCallerIdentity&Version=2011-06-15';
-/** `x-amz-date`'s distance from now, either way; STS itself refuses past 15 minutes. */
 export const MAX_SKEW_MS = 5 * 60 * 1000;
-/** The longest header value forwarded; a role's session token is a few kilobytes at most. */
 const MAX_HEADER_BYTES = 8 * 1024;
 
-/**
- * STS's global host, or a regional one of the commercial partition:
- * `us-east-1`, `eu-west-3`, `ap-southeast-2`. Never GovCloud's (`-gov-`),
- * China's (a `.com.cn` host) or a FIPS endpoint (`sts-fips.`).
- */
 const STS_URL = /^https:\/\/sts(?:\.([a-z]{2}(?:-[a-z]+)+-\d))?\.amazonaws\.com\/$/;
 
-/**
- * The headers coffre forwards, each signed. `host` and `content-length` are
- * the URL's and the body's, which the fetch sets, as an SDK may sign them;
- * `x-amz-content-sha256`, which an SDK may sign, must be the body's digest.
- * So the proof is made with a bare SigV4 signer: an STS client's middleware
- * adds and signs headers of its own (`amz-sdk-invocation-id`,
- * `x-amz-user-agent`), which are refused.
- */
 const FORWARDED = ['authorization', 'content-length', 'content-type', 'host', 'x-amz-content-sha256', 'x-amz-date', 'x-amz-security-token', 'x-coffre-audience', 'x-coffre-key'] as const;
-/** Those its signature must cover, whatever else it does: without `content-type`, the fetch would send its own, and STS would not read the form. */
 const MUST_SIGN = ['content-type', 'host', 'x-amz-date', 'x-coffre-audience', 'x-coffre-key'] as const;
-/** A header value as SigV4 signs it and a fetch sends it: printable ASCII. */
 const HEADER_VALUE = /^[\x20-\x7e]+$/;
 
 const AUTHORIZATION = /^AWS4-HMAC-SHA256 Credential=([A-Z0-9]{16,128})\/(\d{8})\/([a-z0-9-]{1,32})\/sts\/aws4_request, ?SignedHeaders=([a-z0-9;-]{1,512}), ?Signature=[0-9a-f]{64}$/;
@@ -67,15 +24,8 @@ const AMZ_DATE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
 const FORM = /^application\/x-www-form-urlencoded(?:; ?charset=utf-8)?$/i;
 const BODY_DIGEST = createHash('sha256').update(GET_CALLER_IDENTITY).digest('hex');
 
-/** The request as coffre will send it: checked, its headers lower-cased, `host` left to the fetch. */
 export type CheckedAwsRequest = { url: string; region: string; headers: Record<string, string>; body: string };
 
-/**
- * Check a proof against everything coffre can see without asking STS, in
- * order: its shape, the URL and body, the headers and what the signature
- * covers, the audience and key, then the time. Returns the request to
- * forward, or why not.
- */
 export function checkAwsRequest(input: unknown, expected: { publicUrl: string; jkt: string; now: number }): CheckedAwsRequest | AwsRefusal {
   const malformed = (why: string) => refusal('malformed', `the aws proof ${why}`);
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return malformed('is { url, headers, body }');
@@ -119,7 +69,6 @@ export function checkAwsRequest(input: unknown, expected: { publicUrl: string; j
   for (const name of Object.keys(headers)) {
     if (name !== 'authorization' && !signed.includes(name)) return malformed(`sends ${name} unsigned: coffre forwards only what is signed`);
   }
-  // The URL's host is what was signed, as the fetch sends it.
   const sentHost = url.slice('https://'.length, -1);
   if (headers.host !== undefined && headers.host !== sentHost) return malformed(`says host ${headers.host}, and is sent to ${sentHost}`);
   delete headers.host;
@@ -144,10 +93,8 @@ export function checkAwsRequest(input: unknown, expected: { publicUrl: string; j
   return { url, region, headers, body };
 }
 
-/** How coffre asks STS: one POST, the response's status and at most `MAX_BODY_BYTES` of its body. */
 export type StsTransport = (request: CheckedAwsRequest) => Promise<{ status: number; body: string }>;
 
-/** A request to STS that could not be made or read: STS is unavailable, as an issuer can be. */
 export class StsUnavailable extends Error {
   constructor(why: string, options?: { cause?: unknown }) {
     super(`STS ${why}`, options);
@@ -155,11 +102,6 @@ export class StsUnavailable extends Error {
   }
 }
 
-/**
- * The standard `fetch`, as JWKS fetches use it: no redirects, one deadline
- * from DNS to the last byte, and a capped body. The host is one of STS's,
- * fixed by `checkAwsRequest`, so the fetch reaches nothing else.
- */
 export function stsFetch(fetchImpl: typeof fetch = (input, init) => fetch(input, init)): StsTransport {
   return async (request) => {
     let response: Response;
@@ -184,7 +126,6 @@ export function stsFetch(fetchImpl: typeof fetch = (input, init) => fetch(input,
   };
 }
 
-/** What one element holds, opened and closed exactly once; with `text`, only if that is text with no markup or entity in it. */
 function element(xml: string, name: string, { text }: { text: boolean } = { text: true }): string | null {
   const [open, close] = [`<${name}>`, `</${name}>`];
   const start = xml.indexOf(open);
@@ -194,15 +135,8 @@ function element(xml: string, name: string, { text }: { text: boolean } = { text
   return text && /[<&]/.test(inner) ? null : inner;
 }
 
-/** What STS answers, as a 400 or a 429, when it is asked too often: STS unavailable for now, not the proof refused. */
 const THROTTLED = new Set(['Throttling', 'ThrottlingException', 'RequestLimitExceeded', 'TooManyRequestsException']);
 
-/**
- * STS's answer, read: the caller's identity from a 200, or why STS refused
- * it. A 4xx is STS saying the signature, the key or the token is wrong,
- * named by its error code, unless it is throttling; anything else is STS
- * unavailable, which the caller tries again.
- */
 export function readStsAnswer(answer: { status: number; body: string }): CallerIdentity | AwsRefusal {
   if (answer.status === 200) {
     const result = element(answer.body, 'GetCallerIdentityResult', { text: false });

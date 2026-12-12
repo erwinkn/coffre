@@ -12,7 +12,6 @@ const ARN = 'arn:aws:kms:eu-west-3:123456789012:key/1234abcd-12ab-34cd-56ef-1234
 const CREDENTIALS = { accessKeyId: 'AKIAEXAMPLE123', secretAccessKey: 'abc/def+ghi' };
 
 test('requests are signed as AWS signs them', () => {
-  // AWS's own worked example: IAM ListUsers, in "Create a signed AWS API request".
   const listUsers = signV4({
     method: 'GET',
     url: new URL('https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08'),
@@ -29,8 +28,6 @@ test('requests are signed as AWS signs them', () => {
       'SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7',
   );
 
-  // A KMS call with a session token, as @smithy/signature-v4 5.7.3 (the AWS
-  // SDK's signer, with applyChecksum off) signs the same request.
   const encrypt = signV4({
     method: 'POST',
     url: new URL('https://kms.eu-west-3.amazonaws.com/'),
@@ -50,18 +47,11 @@ test('requests are signed as AWS signs them', () => {
   );
 });
 
-// --- a KMS of our own --------------------------------------------------------
-
 type Call = { target: string; context: unknown; authorization: string; token: string | null };
 type Canned = Response | Error;
 
 const kmsError = (type: string, status = 400) => Response.json({ __type: type, message: `${type} (fake)` }, { status });
 
-/**
- * KMS's Encrypt and Decrypt as the API documents them: a ciphertext opens
- * only under the key and the exact context it was made with. `canned` answers
- * first, in order, for the failures.
- */
 function fakeKms(canned: Canned[] = []) {
   const blobs = new Map<string, { plaintext: string; keyId: string; context: string }>();
   const calls: Call[] = [];
@@ -143,7 +133,6 @@ test('a data key goes to KMS with the secret as its context, and comes back only
   assert.deepEqual([wrapped.kekProvider, wrapped.kekId, wrapped.kekVersion], ['aws-kms', ARN, '1']);
   assert.deepEqual(await kek.unwrap(wrapped, ctx), dek);
 
-  // What CloudTrail shows for each call: the secret, by its ids.
   const logged = { 'coffre:project': ctx.projectId, 'coffre:environment': ctx.environmentId, 'coffre:secret': ctx.secretId };
   assert.deepEqual(
     fake.calls.map(({ target, context }) => [target, context]),
@@ -154,8 +143,6 @@ test('a data key goes to KMS with the secret as its context, and comes back only
   );
   assert.match(fake.calls[0]!.authorization, /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE123\/\d{8}\/eu-west-3\/kms\/aws4_request, /);
 
-  // Presented as another secret, or as another key's, it does not open; and
-  // that is a verdict on the claim, not an outage.
   for (const [claim, as] of [
     [wrapped, { ...ctx, secretId: randomUUID() }],
     [{ ...wrapped, kekId: `${ARN}0` }, ctx],
@@ -186,7 +173,6 @@ test('KMS throttling, failing or out of reach is retried, then an outage', async
     return true;
   });
 
-  // KMS refusing coffre itself is no verdict on the key, and no use retrying: refused, which the vault fails as an outage.
   for (const type of ['AccessDeniedException', 'DisabledException', 'UnrecognizedClientException']) {
     const denied = fakeKms([kmsError(type)]);
     await assert.rejects(kms(denied).wrap(dek, ctx), (error: unknown) => {
@@ -197,7 +183,6 @@ test('KMS throttling, failing or out of reach is retried, then an outage', async
     });
     assert.equal(denied.calls.length, 1);
   }
-  // Throttled past its retries, KMS is out of reach, not refusing.
   const throttled = fakeKms([1, 2, 3].map(() => kmsError('ThrottlingException')));
   await assert.rejects(kms(throttled).wrap(dek, ctx), (error: unknown) => error instanceof KekUnavailableError && error.name === 'KekUnavailableError');
 });
@@ -232,7 +217,6 @@ test('every call of one operation shares its deadline, so the deadline cancels t
   const operation = { deadline: Date.now() + 50, signal: new AbortController().signal };
   const first = operationSignal(operation);
   await new Promise((resolve) => setTimeout(resolve, 5));
-  // A call made later gets the same signal, not a timer of its own that fires a moment after the first's.
   assert.equal(operationSignal(operation), first);
 });
 
@@ -240,15 +224,11 @@ test('no key queued behind a batch at the deadline is ever sent', async () => {
   let sent = 0;
   const kek = awsKms({ keyArn: ARN, credentials: CREDENTIALS, fetch: async (_input, init) => {
     sent++;
-    // KMS never answers in time: each call waits for the deadline to cancel it.
     await new Promise((resolve) => init?.signal?.addEventListener('abort', resolve, { once: true }));
     throw new Error('aborted');
   } });
-  // Only the deadline cancels: nobody aborts the operation's own signal.
   const operation = { deadline: Date.now() + 50, signal: new AbortController().signal };
   const calls = Array.from({ length: 9 }, () => kek.wrap(randomBytes(32), context(), operation));
-  // The deadline's timer is AbortSignal.timeout's, which does not keep Node running: this one does,
-  // or a loaded runner can find nothing left to wait for and cancel the file.
   const alive = setInterval(() => {}, 1000);
   const outcomes = await Promise.allSettled(calls).finally(() => clearInterval(alive));
   assert.ok(outcomes.every((outcome) => outcome.status === 'rejected' && outcome.reason instanceof KekUnavailableError));

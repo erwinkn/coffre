@@ -27,7 +27,6 @@ import type { projectEnvironments } from '../options';
 
 const Route = pageRoute<typeof projectEnvironments>();
 
-/** A project's first tab: its environments, each opening its secrets. */
 export function ProjectEnvironmentsPage() {
   const { project, managesAccess } = useProject(Route.useParams().project);
   const canManage = project.permissions.includes('environment.manage');
@@ -38,7 +37,6 @@ export function ProjectEnvironmentsPage() {
   );
 }
 
-/** The environments of a project whose access you manage, each with who can open it. */
 function ManagedEnvironments({ project, canManage }: { project: ProjectSummary; canManage: boolean }) {
   const { data: result } = useSuspenseQuery(queries.grants(useCoffre(), project.slug));
   return <EnvironmentsPanel project={project} canManage={canManage} grants={result.ok ? result.grants : []} />;
@@ -51,13 +49,10 @@ function EnvironmentsPanel({
 }: {
   project: ProjectSummary;
   canManage: boolean;
-  /** The project's grants, when you manage its access: who can open each environment. */
   grants: GrantRow[];
 }) {
   const detailed = project.environments.filter(hasEnvironmentDetails);
   const archived = detailed.filter((environment) => environment.details.archivedAt !== null);
-  // Environments you may know by name only sit with the active ones: no grant
-  // you hold covers their contents, so they are muted and do not open.
   const current = project.environments.filter(
     (environment) => environment.details === null || environment.details.archivedAt === null,
   );
@@ -107,7 +102,6 @@ function EnvironmentsPanel({
         <div className="table-actions">
           <NewEnvironment
             project={project.slug}
-            // Your personal config is nobody's source: its values are yours alone.
             sources={current.filter((environment) => isActiveAccessibleEnvironment(environment) && !environment.personal).map((environment) => environment.slug)}
             guarded={current.filter((environment) => environment.protected).map((environment) => environment.slug)}
           />
@@ -139,11 +133,6 @@ function EnvironmentsPanel({
   );
 }
 
-/**
- * One environment. The whole card opens it when you can; its menu sits above
- * that link.
- */
-/** Who can open an environment: a grant on it, or on the whole project. */
 function holdersOf(grants: GrantRow[], environment: string) {
   const seen = new Set<string>();
   return grants.filter((grant) => {
@@ -156,7 +145,6 @@ function holdersOf(grants: GrantRow[], environment: string) {
   });
 }
 
-/** The newest change among an environment's secrets, read when its card shows. */
 function useLastChange(project: string, environment: string, enabled: boolean) {
   const { data } = useQuery({ ...queries.secrets(useCoffre(), { project, environment }), enabled });
   if (data === undefined || !data.ok) return null;
@@ -190,7 +178,6 @@ function EnvironmentCard({
   const coffre = useCoffre();
   const rename = useChange(renameEnvironment(coffre, project));
   const archive = useChange(archiveEnvironment(coffre, project));
-  // What archiving it would stop, asked once the dialog opens (D41); Archive waits for the answer.
   const place = `${project}/${environment.slug}`;
   const archiving = confirming && environment.details?.archivedAt == null;
   const { data: lent } = useQuery({ ...queries.references(coffre, place), enabled: archiving });
@@ -204,13 +191,10 @@ function EnvironmentCard({
   const secretCount = details?.secretCount ?? null;
   const opens = details !== null && !isArchived && environment.accessible && !pending;
   const manageable = isAdmin && details !== null;
-  // Deleting is for those who run the instance, and only once the environment is archived.
   const deletable = manageable && isArchived && capabilities.runsInstance;
   const slugError = slug === '' ? null : environmentSlugProblem(slug);
   const lastChange = useLastChange(project, environment.slug, opens);
-  // A personal config is its owner's alone: no grant reaches it, so none is shown on its card.
   const holders = environment.personal === true ? [] : holdersOf(grants, environment.slug);
-  // Scopes match environments by slug: a new one is said to move them before the rename is saved.
   const reslugged = slug !== environment.slug && slug !== '' && slugError === null;
 
   return (
@@ -231,7 +215,6 @@ function EnvironmentCard({
             <span className="env-card-name">{environment.slug}</span>
           )}
           <Protection project={project} environment={environment} />
-          {/* A fork: its keys are its parent's, but for those it sets or removes. An instance before 0.7 says nothing. */}
           {environment.personal === true
             ? <span className="tag tag-blue">yours alone</span>
             : environment.parent != null && <span className="tag tag-outline">inherits {environment.parent}</span>}
@@ -284,7 +267,6 @@ function EnvironmentCard({
 
       {pending && <RowPending status={state} />}
 
-      {/* Your personal config is deleted from its own page; it is no environment of the team's to rename or archive. */}
       {manageable && !pending && environment.personal !== true && (
         <Menu.Root>
           <Menu.Trigger
@@ -340,7 +322,6 @@ function EnvironmentCard({
               className="form"
               onSubmit={(event) => {
                 event.preventDefault();
-                // Shown on the card at once; the card says if the server refuses.
                 rename({ from: environment.slug, slug });
                 setRenaming(false);
               }}
@@ -443,12 +424,6 @@ function EnvironmentCard({
   );
 }
 
-/**
- * The project's personal configs, `dev@me`, for
- * whoever manages its environments: that they exist, whose, of what, and
- * their key names, never a value, which only their owners read. Delete is
- * how offboarding cleans one up: its values are erased.
- */
 function PersonalConfigs({ project }: { project: string }) {
   const coffre = useCoffre();
   const { data } = useQuery(queries.personal(coffre, project));
@@ -486,7 +461,6 @@ function PersonalConfigs({ project }: { project: string }) {
         onConfirm={() => {
           const doomed = deleting!;
           void run(() => coffre.environments.delete(`${project}/${doomed.slug}`), {
-            // The list, and the owner's own `dev@me` when it is theirs: its card and its keys go.
             affects: [...affects.places(), ...affects.secrets({ project, environment: `${doomed.of}@me` })],
             onSuccess: () => toast.success(`Deleted ${doomed.owner.replace(/^user:/, '')}'s ${doomed.of}`),
           });
@@ -496,12 +470,6 @@ function PersonalConfigs({ project }: { project: string }) {
   );
 }
 
-/**
- * A new environment, empty, or forked from one you can read: inheriting
- * its keys live, or each of them copied, value and
- * folder, without history, or a reference to it. Copying is a read, and
- * logged as one; inheriting reads nothing until the fork is read.
- */
 function NewEnvironment({
   project,
   sources,
@@ -509,16 +477,13 @@ function NewEnvironment({
 }: {
   project: string;
   sources: string[];
-  /** The protected ones: a fork of one is protected too. */
   guarded: string[];
 }) {
   const [open, setOpen] = useState(false);
   const [slug, setSlug] = useState('');
-  // '' for empty, 'inherit:prod' for a fork that inherits, 'copy:prod' for a copy, 'ref:prod' for references to prod.
   const [start, setStart] = useState('');
   const [how, from] = start === '' ? ['', ''] : (start.split(':') as ['inherit' | 'copy' | 'ref', string]);
   const coffre = useCoffre();
-  // A fork as references copies the keys whose source you read only through their parent: said before you confirm.
   const { data: parent } = useQuery({ ...queries.secrets(coffre, { project, environment: from }), enabled: how === 'ref' });
   const copied = how === 'ref' && parent?.ok === true
     ? parent.keys.filter((key) => !key.archived && key.reference !== null && !key.reference.canOpenSource).map((key) => key.key)
@@ -550,7 +515,6 @@ function NewEnvironment({
           className="form"
           onSubmit={(event) => {
             event.preventDefault();
-            // Listed at once, as saving; the list says if the server refuses.
             create({ slug, ...(from === '' ? {} : { from }), ...(how === 'ref' ? { references: true } : {}), ...(how === 'inherit' ? { inherit: true } : {}) });
             setSlug('');
             setStart('');

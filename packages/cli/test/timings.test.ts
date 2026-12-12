@@ -23,7 +23,6 @@ test("a request that fails is said with how long it waited and the network's cod
     throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' }) });
   }, say, 'https://secrets.acme.example');
   await assert.rejects(refused('https://pipelines.actions.githubusercontent.com/abc?audience=x'), /fetch failed/);
-  // An invalid header's error quotes it: a credential with a stray newline would be in the log.
   const invalid = timed(async () => {
     throw new TypeError('Headers.append: "Bearer coffre_svc_fake\n" is an invalid header value.');
   }, say);

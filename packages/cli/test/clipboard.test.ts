@@ -12,7 +12,6 @@ test('the clipboard tool by platform and display, and none where there is no dis
 });
 
 test('a tool that exits without reading what it is given is no crash: its exit code decides', async () => {
-  // As wl-copy --clear does. A megabyte fills the pipe, so the write fails every time.
   const board = new Clipboard(() => {}, () => {}, { copy: ['true'], clear: ['true'], paste: ['true'] });
   assert.equal(await board.copy('x'.repeat(1 << 20)), 'system');
   await board.settle();

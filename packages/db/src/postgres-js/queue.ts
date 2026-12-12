@@ -1,4 +1,3 @@
-/** A queue that takes from either end, and lets go of what it took. */
 export class Queue<T> {
   #xs: (T | undefined)[] = [];
   #index = 0;
@@ -19,8 +18,6 @@ export class Queue<T> {
     return x;
   }
 
-  // Coffre: the newest, for the pool to take the connection idle the shortest, as pg-pool does: the others stay
-  // idle, and close once idle_timeout passes, and the backends used stay few and warm.
   pop(): T | undefined {
     if (this.#xs.length === this.#index) return undefined;
     const out = this.#xs.pop();

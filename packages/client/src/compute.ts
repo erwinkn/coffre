@@ -10,12 +10,10 @@ type Action = 'signed' | 'verified' | 'encrypted' | 'decrypted' | 'rewrapped' | 
 type Compute = (asked: Body, what: Action) => Promise<{ body: Body; invalid: Invalid }>;
 type ComputeMethods = Omit<ProxiedCredential, 'url' | 'fetch' | 'presign' | 'sign'>;
 
-// A failed workload request has its own refusal message, even for JWKS.
 export function computeFailure(what: Action) {
   return what === 'answered jwks for' ? 'coffre answered no jwks' : `coffre ${what} nothing`;
 }
 
-// Each adapter also signs raw uploads and checks for a missing signature in its own way.
 export function signRequest(credential: string, bytes: Uint8Array, { purpose, format }: SignOptions) {
   return { sign: { credential, message: base64url(bytes), purpose, format } };
 }
@@ -77,7 +75,6 @@ function batchEntry(item: unknown): Body {
   return typeof item === 'object' && item !== null ? item as Body : {};
 }
 
-/** JSON omits undefined fields. Scalar decrypt puts version last, rewrap and batch items put it before AAD. */
 export function computeMethods(credential: string, compute: Compute): ComputeMethods {
   async function verify(message: string | Uint8Array, signature: string, options: VerifyOptions & { details?: boolean } = {}) {
     const { body, invalid } = await compute({

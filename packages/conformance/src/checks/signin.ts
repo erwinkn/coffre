@@ -1,6 +1,3 @@
-// A sign-in row written by the database's owner mints nothing: a chosen
-// token, an account binding, an approval or an edited generation is refused
-// where it is used, and the signer names the row in its alert.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { Browser } from '../browser.ts';
@@ -14,7 +11,6 @@ import { alerted, insertRow, query, restoreRow } from './storage.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest();
 
-/** Knowing the database password and a chosen token must not mint a credential. */
 export async function forgedCredential(deployment: Deployment, people: People): Promise<string> {
   const person = await member(deployment, people, 'forged-credential');
   const token = `coffre_cli_${randomBytes(32).toString('base64url')}`;
@@ -35,7 +31,6 @@ export async function forgedCredential(deployment: Deployment, people: People): 
   return 'a chosen token in an owner-inserted credential cannot authenticate, and is reported';
 }
 
-/** An account binding inserted by the owner must not sign someone in as a member. */
 export async function forgedIdentity(deployment: Deployment, people: People): Promise<string> {
   const person = await member(deployment, people, 'forged-identity');
   const email = 'identity-forger@conformance.example';
@@ -46,7 +41,6 @@ export async function forgedIdentity(deployment: Deployment, people: People): Pr
     const forged = { ...row, id: randomUUID(), subject: String(defaultGitHubAccount(email).id) };
     await insertRow(sql, 'identities', forged);
     try {
-      // The callback can answer a sanitized server error for a row it cannot authenticate.
       await signIn(deployment, browser, email).catch(() => {});
       expect((await browser.fetch('/api/me')).status === 401, 'an owner-forged identity minted a session');
       await alerted(deployment, 'identities', forged.id);
@@ -69,12 +63,6 @@ export function pollDevice(deployment: Deployment, code: string): Promise<Respon
   return fetch(`${deployment.origin}/api/auth/device/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_code: code }) });
 }
 
-/**
- * An authentic pending row, changed to approved around the vault, grants
- * nothing: its MAC is the pending row's. Edited under the MAC it had, it is
- * refused, not named in the signer's alert, whose minute's check compares
- * MACs.
- */
 export async function forgedApproval(deployment: Deployment, people: People): Promise<string> {
   const person = await member(deployment, people, 'forged-approval');
   const device = await startDevice(deployment);
@@ -98,11 +86,6 @@ export async function forgedApproval(deployment: Deployment, people: People): Pr
   return 'an owner-edited device approval grants nothing; a genuine approval works';
 }
 
-/**
- * Changing an old credential's generation cannot bring its chosen token
- * back: its MAC covers the generation it was issued under. Like any row
- * edited under the MAC it had, it is refused, not alerted on (as above).
- */
 export async function editedGeneration(deployment: Deployment, people: People): Promise<string> {
   const principal = 'token:generation-mac';
   const { admin } = people;

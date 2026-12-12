@@ -1,15 +1,3 @@
-// Holds the vault's change to its model: replays runs of formal/quint/change.qnt,
-// as Quint's simulator writes them, against src/change.ts on Postgres. Each
-// step names the action the model took and what it picked; after each one,
-// the rows in the database must be the model's.
-//
-//   quint run change.qnt --main sound --mbt --n-traces 500 --max-samples 500 --max-steps 40 --out-itf 't{seq}.itf.json'
-//   node --conditions=coffre:source test/replay-change.ts t*.itf.json
-//
-// A use is the model's two steps too, src/use.ts on the same database: at
-// `useStart` the vault's memory must hold the read exactly when the model's
-// does, and at `useAnswer` the answer must be the model's. The model's clock
-// is the vault's, a second a tick, and its TTL the memory's two seconds.
 import assert from 'node:assert/strict';
 
 import { rowsOf } from '@coffre/db/dialect';
@@ -35,7 +23,6 @@ const at = new Date(Date.UTC(2026, 10, 13));
 const after: Record<Op, Role> = { Promote: 'Owner', Demote: 'Member', Remove: 'Out' };
 const roleOf = (row: Pick<Row<typeof principals>, 'status' | 'role'>): Role => (row.status === 'removed' ? 'Out' : row.role === 'owner' ? 'Owner' : 'Member');
 
-/** The model's `may`, over rows: an Owner promotes, demotes or removes, and never the last Owner. A removal moves the generation on. */
 function act(p: string, op: Op, t: string) {
   const read = {
     caller: part(principals, eq(principals.id, id(p))),
@@ -66,7 +53,6 @@ try {
       id: id(person), passkeys: null, passkeysResetAt: null, status: 'active', role: 'owner', scope: null, generation: 0, createdAt: at, createdBy: id(person), statusChangedAt: at, statusChangedBy: id(person), frozenAt: null,
     }));
     await change(vault, { read: { none: part(principals, sql`false`) }, decide: () => ({ writes: admitted.map((row) => put(principals, row)), entry: { kept: true, action: 'test.admit', actor: null, credential: null, request: null, ip: null, objects: [], detail: {} }, answer: null }) });
-    // What a use reads: one key of one environment, which every member views, whatever their role on the instance.
     const market = project('market');
     const prod = environment(market, 'prod');
     await write(
@@ -76,7 +62,6 @@ try {
       ...rows('grants', ...people.map((person) => grant(id(person), 'viewer', { project: market }))),
     );
     Object.assign(vault, { memory: memoryOf(2) });
-    // Each person's newest credential, and the generation it was issued in: someone let back in signs in again.
     const session = new Map<string, { label: string; generation: number }>();
     const asking = (person: string) => ask(session.get(person)?.label ?? 'none', 'market/prod', ['FLAG']);
     const reading = new Map<string, Read>();
@@ -88,7 +73,6 @@ try {
         const prepared = await prepare(vault, act(p!, op!, t!));
         if ('refused' in prepared) refusals += 1;
         else decided.set(p!, prepared);
-        // The model's refusal leaves its change undecided.
         assert.equal(!('refused' in prepared), state.chg[p!]!.decided, where);
       } else if (state.actionTaken === 'write') {
         if (!(await commit(vault, decided.get(p!)!))) lost += 1;
@@ -96,13 +80,11 @@ try {
       } else if (state.actionTaken === 'tick') {
         vault.tick(1000);
       } else if (state.actionTaken === 'useStart') {
-        // The model answers from its memory at once, and otherwise reads.
         const hit = !state.use[p!]!.reading;
         const before = states[i - 1]!;
         if (!hit && before.role[p!] !== 'Out' && session.get(p!)?.generation !== before.gen[p!]) {
           session.set(p!, { label: `${p}-${before.gen[p!]}`, generation: before.gen[p!]! });
           await write(vault, ...rows('credentials', credential(session.get(p!)!.label, id(p!), { generation: before.gen[p!]! })));
-          // And is granted again: a grant counts only in its member's generation.
           await amend(vault, 'grants', sql`principal = ${id(p!)}`, { generation: before.gen[p!]! });
         }
         const kept = recall(vault, asking(p!));

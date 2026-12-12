@@ -1,9 +1,5 @@
-// A TCP socket as Workers give one, from `cloudflare:sockets`'s connect()
-// or a VPC Network binding's, as a tunnel's `Socket` (plugins.ts). Web
-// streams only: Node loads it too, where tests hand it such a socket.
 import type { Pipe, Socket } from './plugins.ts';
 
-/** A Workers TCP socket, as far as a tunnel needs it. */
 export type WorkersSocket = {
   readable: ReadableStream<Uint8Array>;
   writable: WritableStream<Uint8Array>;
@@ -23,14 +19,6 @@ const pipeOf = (socket: WorkersSocket): Pipe => ({
   ),
 });
 
-/**
- * The socket a dial gives, once open, as a tunnel's: `dialled` as the
- * platform hands it, at once (`cloudflare:sockets`) or later (a binding's
- * `connect()`). If `signal` ends the session first, whatever comes is
- * closed and refused, the TLS that `startTls` begins included. `startTls`
- * takes no name: workerd checks the certificate against the host
- * dialled, and refuses one of the caller's (`expectedServerHostname`).
- */
 export async function workersSocket(dialled: WorkersSocket | Promise<WorkersSocket>, signal?: AbortSignal): Promise<Socket> {
   const socket = await opened(dialled, signal);
   return {
@@ -39,7 +27,6 @@ export async function workersSocket(dialled: WorkersSocket | Promise<WorkersSock
   };
 }
 
-/** `dialled`, open; closed as soon as it comes if `signal` has ended the session, which then waits for it no longer. */
 function opened(dialled: WorkersSocket | Promise<WorkersSocket>, signal?: AbortSignal): Promise<WorkersSocket> {
   const coming = Promise.resolve(dialled);
   const open = coming.then(async (socket) => {

@@ -6,28 +6,17 @@ import * as gs from '@hegeldev/hegel/generators';
 import { DURABLE_WINDOW_MS, EPOCH_MS, GateState, SKEW_MS, type Count as Stored } from '../src/gate.ts';
 import { propertySettings } from '../../../scripts/property-settings.ts';
 
-// The workload gate, against
-// a reference written from the design rather than from the code: random
-// sequences of requests, clock steps both ways, restarts, and, for a
-// Durable Object's gate, writes of its counts and evictions; every answer
-// must be the reference's. The reference keeps every proof ever taken,
-// across restarts, so a gate that took one twice disagrees with it.
-
 const T0 = 1_792_805_400_000;
-/** Small, so that sequences reach it. */
 const CEILING = 4;
 const WINDOWS = [1000, 60_000, DURABLE_WINDOW_MS] as const;
 
 type Count = { key: 'stripe' | 'openai'; windowMs: number; most: number };
 type Operation =
-  /** A clock's step, back too. */
   | { kind: 'wait'; ms: number }
   | { kind: 'restart' }
-  /** A Durable Object's alarm writes its counts; then it is evicted and made again, reading them back. */
   | { kind: 'flush' }
   | { kind: 'evict' }
   | { kind: 'nonce' }
-  /** `nonce`: which nonce seen so far the proof carries, counting back from the newest; past them all, one no gate gave. */
   | { kind: 'admit'; jti: number | null; nonce: number; counts: Count[] };
 
 const count = gs.record({ key: gs.sampledFrom(['stripe', 'openai'] as const), windowMs: gs.sampledFrom(WINDOWS), most: gs.integers({ minValue: 0, maxValue: 3 }) });
@@ -37,7 +26,6 @@ const admit = gs.record({
   nonce: gs.oneOf(gs.just(0), gs.integers({ minValue: 0, maxValue: 3 })),
   counts: gs.arrays(count, { maxSize: 3 }),
 });
-// Requests most often, so that sequences replay proofs and fill windows; time mostly in small steps, now and then back.
 const operation = gs.oneOf<Operation>(
   admit,
   admit,
@@ -57,28 +45,21 @@ const operation = gs.oneOf<Operation>(
 );
 
 type Answer = { ok: true } | { ok: false; reason: string; key?: string; retryAfterMs?: number; first?: boolean } | 'throws';
-/** What a count holds: one window, the requests it took, and whether it refused one. */
 type Held = { start: number; taken: number; refused: boolean };
 
 const windowOf = (id: string) => Number(id.split('/')[1]);
 const startOf = (time: number, windowMs: number) => Math.floor(time / windowMs) * windowMs;
 
-/** The reference: what the design says each answer is. */
 class Reference {
-  /** The clock the gate is given, which may go back; and the latest it was given in this life, which its epochs run on. */
   clock = T0;
   latest = T0;
   life = 0;
   started = T0;
-  /** Each nonce a gate gave, with the life and epoch it named. */
   readonly nonces: { nonce: string; life: number; epoch: number }[] = [];
-  /** Every proof taken, with the life and epoch of its nonce. */
   readonly taken: { life: number; epoch: number; jti: number; nonce: string }[] = [];
   second = -1;
   inSecond = 0;
-  /** Each count's window, by `<key>/<windowMs>`. */
   held = new Map<string, Held>();
-  /** A Durable Object's counts of an hour or more, as its alarm last wrote them. */
   written = new Map<string, Held>();
   readonly durable: boolean;
 
@@ -90,7 +71,6 @@ class Reference {
     this.clock += ms;
   }
 
-  /** The gate is given the clock: its epochs run on the latest time; a step back past `SKEW_MS` is a new epoch, its counts untouched. */
   called() {
     if (this.clock < this.latest - SKEW_MS) this.newEpochs();
     else this.latest = Math.max(this.latest, this.clock);
@@ -106,7 +86,6 @@ class Reference {
     return Math.floor((this.latest - this.started) / EPOCH_MS);
   }
 
-  /** The gate's current nonce, as it said it: the same for one epoch of one life, and never one it gave before. */
   current(nonce: string) {
     const known = this.nonces.find((seen) => seen.life === this.life && seen.epoch === this.epoch());
     if (known !== undefined) {
@@ -117,7 +96,6 @@ class Reference {
     this.nonces.push({ nonce, life: this.life, epoch: this.epoch() });
   }
 
-  /** A new gate, in memory: a new epoch, no count, the ceiling's second unknown. */
   restart() {
     this.newEpochs();
     this.second = -1;
@@ -129,13 +107,11 @@ class Reference {
     for (const [id, held] of this.held) if (windowOf(id) >= DURABLE_WINDOW_MS) this.written.set(id, { ...held });
   }
 
-  /** A new gate, made from what was written. */
   evict() {
     this.restart();
     for (const [id, held] of this.written) this.held.set(id, { ...held });
   }
 
-  /** A count's window at the clock: the one it holds if that is the clock's, or ahead of it by a skew; else a new one. */
   windowFor(id: string): Held {
     const start = startOf(this.clock, windowOf(id));
     const held = this.held.get(id);
@@ -145,7 +121,6 @@ class Reference {
     return fresh;
   }
 
-  /** The answer the design gives, its nonce left to `current`. */
   admit(jti: number | null, nonce: string, counts: Count[]): Answer {
     const ids = counts.map((count) => `${count.key}/${count.windowMs}`);
     if (new Set(ids).size !== ids.length) return 'throws';
@@ -161,7 +136,6 @@ class Reference {
       const named = this.nonces.find((seen) => seen.nonce === nonce);
       const live = (epoch: number) => this.epoch() - epoch <= 1;
       if (named === undefined || named.life !== this.life || !live(named.epoch)) return { ok: false, reason: 'use_dpop_nonce' };
-      // A jti is spent for as long as the gate remembers it, under either live nonce.
       if (this.taken.some((proof) => proof.life === this.life && proof.jti === jti && live(proof.epoch))) return { ok: false, reason: 'replayed' };
       assert.ok(!this.taken.some((proof) => proof.nonce === nonce && proof.jti === jti), 'a proof was taken twice');
       this.taken.push({ life: this.life, epoch: named.epoch, jti, nonce });
@@ -190,7 +164,6 @@ test(`the gate answers as the reference over any requests, clock steps, restarts
   const reference = new Reference(durable);
   const make = () => new GateState(reference.clock, { ceiling: CEILING, durable });
   let gate = make();
-  /** The object's storage: what its alarm wrote. */
   const storage = new Map<string, Stored>();
   for (const op of operations) {
     switch (op.kind) {

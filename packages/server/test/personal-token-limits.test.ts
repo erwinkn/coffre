@@ -1,8 +1,3 @@
-// A personal token's limits over HTTP on the 0.16 contract: it makes nothing that outlives it, no
-// service's token and no trust binding, whoever its person is; it signs
-// itself out, and the log names it by its label; and a handle made on it
-// takes its person as they are now. Cases from 0.14.7's personal-tokens
-// and secret-use tests, against the real vault.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -32,14 +27,6 @@ const [ci, ops] = ['token:ci', 'token:ops'];
 const ids: Record<string, string> = {};
 let sign: () => Promise<void>;
 
-/**
- * market: dev. Root owns the instance, whose setting lets anyone set
- * service accounts up; Ada is a Developer of market/dev. ci, a service,
- * is a Developer of market/dev, which both manage. Each has a CLI session
- * (`<name>-cli`) and a personal token (`<name>-pat`): Root's a Maintainer
- * of all of market, Ada's a Developer of market/dev, labelled `agent`. ops,
- * another service, manages access to market, with a token, `ops-token`.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -73,7 +60,6 @@ const call = async (bearer: string, method: string, path: string, body?: unknown
   return [got.status, (await got.json()) as Body];
 };
 const refused = ([status, body]: [number, Body]) => [status, body.error, body.reason];
-/** What the vault holds of ci: its live tokens and bindings. */
 const held = async () => [
   (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM credentials WHERE principal = ${ci}`))[0]!.n,
   (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM bindings`))[0]!.n,
@@ -88,7 +74,6 @@ test("a personal token makes no service's token and no trust binding, nor previe
     }
   }
   assert.deepEqual(await held(), [0, 0]);
-  // Their sessions make both: the refusal is the token's, not its person's.
   for (const session of ['root-cli', 'ada-cli']) {
     assert.equal((await call(session, 'POST', `/members/${ci}/tokens`, { label: null, expiresInDays: 1 }))[0], 200, session);
     assert.equal((await call(session, 'POST', `/members/${ci}/bindings`, BINDING))[0], 200, session);
@@ -96,8 +81,6 @@ test("a personal token makes no service's token and no trust binding, nor previe
   assert.deepEqual(await held(), [2, 2]);
 });
 
-// 0.14.7 gave a non-person no service setting (`serviceSettingFor`): a service's token holding `grant.manage` would make
-// another's tokens, or a new one of its own past its revocation.
 test("a service's token manages no service, though its service manages access where ci holds its grant: it makes ci no token and no binding", async () => {
   for (const query of ['', '?dryRun=1']) {
     assert.deepEqual(refused(await call('ops-token', 'POST', `/members/${ci}/tokens${query}`, { label: null, expiresInDays: 1 })), [403, 'vault_refused', 'no_access'], `token${query}`);
@@ -111,7 +94,6 @@ test("a personal token signs itself out, as `coffre logout` does: it is dead aft
   assert.equal(out.status, 200, await out.clone().text());
   assert.equal((await call('ada-pat', 'GET', '/me'))[0], 401);
   assert.equal((await call('ada-cli', 'GET', '/me'))[0], 200, 'her session stands');
-  // A sign-out is a sign-in's kind of entry: the page shows it with `?detail=1`.
   await sign();
   const [status, page] = await call('root-cli', 'GET', '/audit?detail=1');
   assert.equal(status, 200, JSON.stringify(page));
@@ -122,12 +104,10 @@ test("a personal token signs itself out, as `coffre logout` does: it is dead aft
 
 test("a handle made on a personal token takes its person as they are now: narrowed from Developer to Contributor since, the handle still reaches the place, as a contributor", async () => {
   assert.equal((await call('root-cli', 'PATCH', `/access/${ada}`, { 'market/dev': 'contributor' }))[0], 200);
-  // The token reads no more: its person does not.
   assert.deepEqual(refused(await call('ada-pat', 'POST', '/reveals', { path: 'market/dev' })), [403, 'vault_refused', 'no_access']);
   const [status, handle] = await call('ada-pat', 'POST', '/handles', { label: 'coffre run market/dev', paths: ['market/dev'] });
   assert.equal(status, 200, JSON.stringify(handle));
   assert.deepEqual(handle.scope, { 'market/dev': 'contributor' });
-  // Taken away, it makes none.
   assert.equal((await call('root-cli', 'PATCH', `/access/${ada}`, { 'market/dev': null }))[0], 200);
   assert.deepEqual(refused(await call('ada-pat', 'POST', '/handles', { label: 'coffre run market/dev', paths: ['market/dev'] })), [403, 'vault_refused', 'no_access']);
 });

@@ -19,7 +19,6 @@ const COMMANDS = [...new Set(ENTRIES.map(({ command }) => command))];
 
 type Run = { code: number | null; stdout: string; stderr: string };
 
-/** `coffre <args>`, signed in nowhere unless `home` says otherwise, with none of this process's COFFRE_ variables. */
 async function coffre(args: string[], home?: string): Promise<Run> {
   const own = home ?? mkdtempSync(join(tmpdir(), 'coffre-parity-'));
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('COFFRE_')));
@@ -35,7 +34,6 @@ async function coffre(args: string[], home?: string): Promise<Run> {
   }
 }
 
-/** Each of `items`, a few at a time. */
 async function each<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
@@ -63,7 +61,6 @@ test('every route of the API is a command of the CLI, or a browser\'s, or never 
     assert.ok(reach.commands.length > 0, `${route} names a command`);
     for (const command of reach.commands) assert.ok((COMMANDS as string[]).includes(command), `${route}: \`coffre ${command}\` is no command of coffre help`);
   }
-  // What only a browser does, as coffre help does not offer it.
   const browser = Object.entries(PARITY).filter(([, reach]) => 'browser' in reach).map(([route]) => route);
   assert.deepEqual(browser, ['GET /workloads/repositories', 'GET /proxy', 'PUT /proxy/:name', 'DELETE /proxy/:name',
     'GET /passkeys', 'POST /auth/challenge', 'POST /auth/confirm', 'POST /passkeys', 'PATCH /passkeys/:id', 'DELETE /passkeys/:id', 'DELETE /members/:member/passkeys',
@@ -89,7 +86,6 @@ test('every command says how it is used, with --help, -h or help <command>, exit
     assert.equal(run.code, 0, `coffre ${args.join(' ')}: ${run.stderr}`);
     assert.ok(run.stdout.includes(`coffre ${command}`), `coffre ${args.join(' ')} shows its usage:\n${run.stdout}`);
   });
-  // `coffre trust` alone says how, as coffre help says it does.
   const trust = await coffre(['trust']);
   assert.equal(trust.code, 0, trust.stderr);
   assert.match(trust.stdout, /^usage: coffre trust <service>/);

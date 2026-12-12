@@ -30,7 +30,6 @@ test('the resolver refuses a name with any answer that is not public, at connect
     );
   await assert.rejects(lookup('localhost'), /localhost resolves to an address that is not public/);
   await assert.rejects(lookup('127.0.0.1'), (error: NodeJS.ErrnoException) => error.code === 'ENOTPUBLIC');
-  // Through a real request: TLS never starts, since the connection is refused first.
   await assert.rejects(
     nodeTransport().json(new URL('https://localhost:1/.well-known/openid-configuration')),
     (error: Error) => error instanceof FetchRefused && /resolves to an address that is not public/.test(String((error.cause as Error).message)),
@@ -39,7 +38,6 @@ test('the resolver refuses a name with any answer that is not public, at connect
 
 let server: Server;
 let origin: string;
-/** What the next request answers, by path. */
 const answers = new Map<string, (res: import('node:http').ServerResponse) => void>();
 
 before(async () => {
@@ -64,9 +62,7 @@ for (const [name, transport] of [
     answers.set('/broken', json('{"keys":'));
     answers.set('/huge', json(JSON.stringify({ pad: 'x'.repeat(MAX_BODY_BYTES) })));
     answers.set('/gone', (res) => res.writeHead(500).end());
-    // Past 5xx is no status HTTP defines: an answer all the same, which ends a stand-in (review r4 of #565).
     answers.set('/odd', (res) => res.writeHead(600).end());
-    // A 200 that says HTML, then breaks off: the answer was given before the body broke (review r2 of #565).
     answers.set('/html-reset', (res) => {
       res.writeHead(200, { 'content-type': 'text/html' });
       res.write('<html>'.padEnd(64 * 1024, ' '));
@@ -78,7 +74,6 @@ for (const [name, transport] of [
     const said: (string | null)[] = [];
     assert.deepEqual(await transport.json(new URL(`${origin}/ok`), (value) => said.push(value)), { keys: [] });
     assert.deepEqual(await transport.json(new URL(`${origin}/jwk-set`)), { keys: [] });
-    // How long the issuer says its answer may be kept, for its keys' stand-in (`workloads/keys.ts`).
     assert.deepEqual(await transport.json(new URL(`${origin}/cached`), (value) => said.push(value)), { keys: [] });
     assert.deepEqual(said, [null, 'public, max-age=3600, must-revalidate']);
     for (const [path, why] of [
@@ -92,7 +87,6 @@ for (const [name, transport] of [
     ] as const) {
       await assert.rejects(transport.json(new URL(`${origin}${path}`)), (error: Error) => error instanceof FetchRefused && why.test(error.message) && error.transient === (path === '/gone'), path);
     }
-    // A host that is not there: a moment later it may be.
     const closed = createServer();
     await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
     const port = (closed.address() as AddressInfo).port;
@@ -101,7 +95,6 @@ for (const [name, transport] of [
   });
 
   test(`${name} closes a refused answer at its status, never reading its body`, async () => {
-    // An issuer, or a CDN before it, that answers 503 and goes on sending: 2 MiB, 16 KiB at a time.
     let written = 0;
     let closed!: () => void;
     const gone = new Promise<void>((resolve) => (closed = resolve));
@@ -127,7 +120,6 @@ for (const [name, transport] of [
 
 test('a fetch the deadline ended says so, and is transient, as is any status that says the host cannot answer now; an address refused is not', () => {
   const url = new URL('https://token.actions.githubusercontent.com/.well-known/jwks');
-  // fetch's abort, then Node's `http`, whose `AbortError` carries the deadline's.
   for (const deadline of [new DOMException('The operation was aborted due to timeout', 'TimeoutError'), Object.assign(new Error('The operation was aborted'), { name: 'AbortError', cause: new DOMException('timeout', 'TimeoutError') })]) {
     const refused = FetchRefused.unreached(url, deadline);
     assert.deepEqual([refused.message, refused.transient], [`${url.href}: timed out after 5 s`, true]);
@@ -171,9 +163,7 @@ test('discovery takes the keys\' URL from a document that names the issuer exact
     return discoverKeys(transport, name, { allowLoopback: false });
   };
   assert.equal(await at({ issuer, jwks_uri: `${issuer}/keys` }), `${issuer}/keys`);
-  // An issuer with a trailing slash keeps it, and discovery is still under it.
   assert.equal(await at({ issuer: `${issuer}/`, jwks_uri: `${issuer}/keys` }, `${issuer}/`), `${issuer}/keys`);
-  // Keys elsewhere are fine, as Google's are: the discovery document is the issuer's word.
   assert.equal(await at({ issuer, jwks_uri: 'https://keys.acme-cdn.example/v3/certs' }), 'https://keys.acme-cdn.example/v3/certs');
   for (const [document, why] of [
     [{ issuer: 'https://evil.example', jwks_uri: `${issuer}/keys` }, /names "https:\/\/evil.example", not "https:\/\/idp.acme.example"/],

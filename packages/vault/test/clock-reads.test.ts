@@ -1,10 +1,3 @@
-// The vault's reads of who is asking, as Hyperdrive gets them: each selects
-// the database's clock, `clock_timestamp()`, and Hyperdrive caches no
-// statement that does. Its caching is off in every deployment (`coffre
-// setup` makes both configs with `--caching-disabled`); this holds if one
-// forgets. A credential revoked, a grant ended or a member removed is then
-// never read as it was. 0.14.7's `db/hyperdrive-cache.test.ts` held the
-// app's credential lookup to it; on 0.16 that lookup is the vault's.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -39,11 +32,6 @@ beforeEach(async () => {
   );
 });
 
-/**
- * What `run` sent through a proxy like Hyperdrive, one array a round trip,
- * with the vault's memory off so every call reads: the statements alone,
- * without the transaction's own (`begin`, its bounds, `commit`).
- */
 async function sentBy(run: (through: typeof vault) => Promise<unknown>): Promise<string[][]> {
   const sent: string[][] = [];
   const proxy = await postgresProxy(VAULT_URL, { onSync: (statements) => sent.push(statements.map((text) => text.trim())) });
@@ -83,7 +71,6 @@ test("a change's read selects the database's clock, as its write is held to it",
     });
     assert.ok(!('refused' in result), JSON.stringify(result));
   });
-  // Its read, then its write.
   assert.equal(sent.length, 2, JSON.stringify(sent));
   assert.equal(sent[0]!.length, 1, JSON.stringify(sent));
   assert.match(sent[0]![0]!, /^select\b/i);

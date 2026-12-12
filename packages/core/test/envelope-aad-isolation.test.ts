@@ -7,18 +7,6 @@ import type { SecretContext } from '../src/context.ts';
 import { KekRegistry } from '../src/kek/registry.ts';
 import type { KekProvider, WrappedDek } from '../src/kek/types.ts';
 
-/**
- * A KEK provider that deliberately ignores the secret context when wrapping.
- *
- * The cross-environment test in envelope.test.ts passes at the *wrap* layer:
- * LocalKekProvider binds its AAD to the context, so a relocated row fails to
- * unwrap before the envelope's own AAD is ever checked. That leaves the
- * envelope-level binding untested -- someone could delete `cipher.setAAD(aad)`
- * from seal/open and every other test would still pass.
- *
- * This provider strips the wrap-layer protection so the envelope layer has to
- * stand on its own. Both layers are meant to be independently sufficient.
- */
 class ContextBlindKekProvider implements KekProvider {
   readonly provider = 'context-blind-test-only';
   readonly keyId = 'blind-1';
@@ -58,8 +46,6 @@ test('the envelope AAD alone blocks cross-environment relocation', async () => {
 
   const envelope = await seal(Buffer.from('dev-only-value', 'utf8'), dev, keks);
 
-  // Sanity check: with a context-blind KEK the DEK unwraps fine under either
-  // context, so this test really is exercising the envelope layer.
   assert.deepEqual(await open(envelope, dev, keks), Buffer.from('dev-only-value', 'utf8'));
 
   await assert.rejects(

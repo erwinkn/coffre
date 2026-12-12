@@ -1,9 +1,3 @@
-// A CI run's exchange, POST /api/auth/oidc, on the 0.16 contract: admission, one statement
-// to learn which keys to verify under, the signature verified under them,
-// then one `token.exchange`, which decides. What the vault decides is its
-// own suite's (packages/vault/test/workloads.test.ts); here, the app's part,
-// what each refusal tells the run, and what a refusal costs; an answer's
-// cost, request-cost.test.ts holds.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { after, beforeEach, mock, test } from 'node:test';
@@ -25,7 +19,6 @@ const KEYS = `${GITHUB}/.well-known/jwks`;
 const KUBE = 'https://kubernetes.acme.example';
 const MAIN = { repository_owner_id: '9919', repository_id: '41532', ref: 'refs/heads/main', event_name: 'push' };
 
-/** What the issuers publish, by URL; every URL the app fetched, in order. */
 const published = new Map<string, unknown>();
 const fetched: string[] = [];
 const transport: WorkloadTransport = {
@@ -36,7 +29,6 @@ const transport: WorkloadTransport = {
   },
 };
 
-/** The admission limits, which a test turns to refusing, or failing. */
 let admitting: 'yes' | 'no' | 'broken' = 'yes';
 const limiter: RateLimiter = {
   async limit() {
@@ -45,13 +37,11 @@ const limiter: RateLimiter = {
   },
 };
 const alerts: WorkloadAlert[] = [];
-/** The deployment's alert: kept, and never answered, as one whose hook hangs. */
 const alerted = (alert: WorkloadAlert) => {
   alerts.push(alert);
   return new Promise<void>(() => {});
 };
 const providers = [github({ clientId: 'gh-id', clientSecret: 'gh-secret' })];
-/** The services' gates, which a second app, another isolate, shares. */
 const gates = processGates();
 const configured = () => signin({ providers, workloads: { limits: { perSource: limiter, total: processLimits().total }, alert: alerted } });
 const app = await openApp({ auth: configured(), transport, workloads: {}, gates });
@@ -67,7 +57,6 @@ const KUBE_JWKS = JSON.stringify({ keys: [jwk(kube1.publicKey, 'kube-1')] });
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const now = () => Math.floor(Date.now() / 1000);
 let drawn = 0;
-/** A run's ID token, ES256, signed by `key` under `kid`: GitHub's by default, for main. */
 function idToken(claims: Record<string, unknown> = {}, { key = github1.privateKey, kid = 'gh-1' }: { key?: KeyObject; kid?: string } = {}): string {
   drawn += 1;
   const input = `${b64({ alg: 'ES256', kid, typ: 'JWT' })}.${b64({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: PUBLIC_URL, iat: now() - 10, exp: now() + 290, jti: `run-${drawn}`, ...MAIN, ...claims })}`;
@@ -79,7 +68,6 @@ const prod = environment(market, 'prod');
 const VIEWER = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]);
 let main: ReturnType<typeof binding>;
 
-/** `deploy` holds Developer on market; its binding for main reaches market as a Viewer. GitHub publishes one key. */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -110,14 +98,12 @@ const exchange = async (token: string, service = DEPLOY, through = app): Promise
   const got = await through.request('/api/auth/oidc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ service, token }) });
   return { status: got.status, body: (await got.json()) as Answer['body'], retryAfter: got.headers.get('retry-after') };
 };
-/** What a request cost: the vault's calls and the app's statements. */
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {
   const [calls, statements] = [app.calls.length, app.statements];
   const result = await run();
   return [result, app.calls.slice(calls), app.statements - statements];
 }
 const refused = (answer: Answer) => [answer.status, answer.body.error, answer.body.reason];
-/** Whether each of `works` has settled, as of now. */
 const settledOf = (works: Promise<unknown>[]) => Promise.all(works.map((work) => Promise.race([work.then(() => true, () => true), new Promise<boolean>((resolve) => setImmediate(resolve, false))])));
 
 test("a run's token buys a five-minute token of its service, the issuer's keys fetched once; it reads as the service", async () => {
@@ -131,15 +117,12 @@ test("a run's token buys a five-minute token of its service, the issuer's keys f
   assert.equal(me.status, 200);
   const seen = (await me.json()) as { principal: { type: string; id: string }; features: { workloads: boolean } };
   assert.equal(seen.principal.id, 'deploy');
-  // This deployment's sign-in trusts workloads, and says so.
   assert.equal(seen.features.workloads, true);
-  // The keys are kept: the next run fetches nothing.
   assert.equal((await exchange(idToken())).status, 200);
   assert.deepEqual(fetched, [KEYS]);
 });
 
 test("the audit page leads each entry a run's credential wrote to its run, through the exchange, after the credential's row is gone", async () => {
-  // An auditor who writes, too: their write is no run's.
   const AUD = 'user:aud@acme.example';
   await write(world, ...rows('roles', role(true, 'auditor', ['secret.write', 'audit.read'])), ...rows('principals', principal(AUD, { role: 'auditor' })), ...rows('credentials', credential('aud-cli', AUD)));
   const call = (bearer: string, path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' } });
@@ -149,7 +132,6 @@ test("the audit page leads each entry a run's credential wrote to its run, throu
   assert.equal(run.status, 200, JSON.stringify(run.body));
   assert.equal((await call(run.body.token!, '/api/reveals', { method: 'POST', body: JSON.stringify({ path: 'market/prod/API_KEY' }) })).status, 200);
   await (await signerOf(world)).sign();
-  // Whoever owns the database deletes the credential's row: the log alone leads from the read to the run.
   await world.owner.delete(credentials).where(eq(credentials.principal, DEPLOY));
 
   type Entry = { seq: number; action: string; actorId: string; run: { exchangeSeq: number; claims: Record<string, unknown> } | null };
@@ -175,12 +157,10 @@ test("a revocation is its caller's: the entry leads to the run that revoked, nev
     assert.equal(run.status, 200, JSON.stringify(run.body));
     tokens.set(runId, run.body.token!);
   }
-  // Each run's credential, as its exchange names it, once signed into the log.
   await sign();
   const exchanges = (await world.owner.select({ body: log.body }).from(log)).map((row) => JSON.parse(row.body) as { action: string; credential: string; detail: { run: { run_id: string } } }).filter((body) => body.action === 'token.exchange');
   const credentialOf = (runId: string) => exchanges.find((body) => body.detail.run.run_id === runId)!.credential;
   const revoke = async (bearer: string, id: string) => (await call(bearer, `/api/sessions/${id}`, { method: 'DELETE' })).status;
-  // Run A ends one that is no one's, then run B's, its own service's; the Owner ends run C's.
   assert.equal(await revoke(tokens.get('7001')!, '22222222-2222-4222-8222-222222222222'), 404);
   assert.equal(await revoke(tokens.get('7001')!, credentialOf('7002')), 200);
   assert.equal(await revoke('cy-cli', credentialOf('7003')), 200);
@@ -195,7 +175,6 @@ test("a revocation is its caller's: the entry leads to the run that revoked, nev
 
 test("an exchange the tree does not prove says no entry's run: a writer who forges one, and points a credential's index at it, is not believed", async () => {
   const AUD = 'user:aud@acme.example';
-  // A service token of the same service, which no run ever bought.
   const plain = credential('deploy-cli', DEPLOY, { scope: VIEWER });
   await write(world, ...rows('roles', role(true, 'auditor', ['secret.write', 'audit.read'])), ...rows('principals', principal(AUD, { role: 'auditor' })), ...rows('credentials', credential('aud-cli', AUD), plain));
   const call = (bearer: string, path: string, init: RequestInit = {}) => app.request(path, { ...init, headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' } });
@@ -211,7 +190,6 @@ test("an exchange the tree does not prove says no entry's run: a writer who forg
   const page = async () => ((await (await call('aud-cli', '/api/audit?detail=1')).json()) as { entries: Entry[] }).entries.filter((entry) => entry.action !== 'test.write');
   const [, , exchanged, written] = (await page()) as [Entry, Entry, Entry, Entry];
   assert.deepEqual([exchanged.action, written.action], ['token.exchange', 'secret.write']);
-  // The writer turns the auditor's entry, signed and below both reads, into an exchange that bought `deploy-cli`, by a run of its choosing.
   const [real] = await world.owner.select({ body: log.body }).from(log).where(eq(log.seq, BigInt(exchanged.seq)));
   const forged = JSON.parse(real!.body) as { credential: string; detail: { run: Record<string, unknown> } };
   forged.credential = plain.id;
@@ -223,7 +201,6 @@ test("an exchange the tree does not prove says no entry's run: a writer who forg
   assert.deepEqual([plainRead, runRead].map((entry) => `${entry.actorId} ${entry.action} ${entry.proof}`), ['deploy secret.read proven', 'deploy secret.read proven']);
   assert.equal(rewritten.proof, 'failed');
   assert.equal(plainRead.run, null);
-  // The run's own read still leads to its exchange, which the tree proves.
   assert.deepEqual(runRead.run, exchangedAgain.run);
   assert.equal(runRead.run?.claims.ref, MAIN.ref);
 });
@@ -235,7 +212,6 @@ test("a run's exchange far below its read, in tiles of its own, is proven in the
   assert.equal((await call('aud-cli', '/api/secrets/market/prod', { method: 'PATCH', body: JSON.stringify({ API_KEY: 'v1' }) })).status, 200);
   const run = await exchange(idToken());
   assert.equal(run.status, 200, JSON.stringify(run.body));
-  // 300 reads of the auditor's, each a leaf of the aging tree as the exchange is: the run's read lands in another tile than its exchange.
   for (let i = 0; i < 300; i += 1) {
     for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged]) kept.clear();
     assert.equal((await call('aud-cli', '/api/reveals', { method: 'POST', body: JSON.stringify({ path: 'market/prod/API_KEY' }) })).status, 200);
@@ -280,7 +256,6 @@ test("the app's own checks of a fetched set's signature and audience refuse befo
 });
 
 test("which keys the vault verifies under, the app reads as the vault does, by the binding's address: a `jwks` its row carries beside a fetched address does not spare the app's check", async () => {
-  // A row whose columns disagree, newer than `main`: were the app to read `jwks`, it would leave a forged token to a vault that trusts the app's check for an address it fetches.
   await write(world, ...rows('bindings', binding(DEPLOY, { claims: canonicalClaims(MAIN), scope: VIEWER, jwks: KUBE_JWKS, createdAt: new Date() })));
   const [forged, calls] = await cost(() => exchange(idToken({}, { key: pair().privateKey })));
   assert.deepEqual([refused(forged), calls, fetched], [[401, 'unauthenticated', 'signature'], [], [KEYS]]);
@@ -340,7 +315,6 @@ test("an issuer whose keys cannot be fetched is the app's 503, with when to come
   published.clear();
   fetched.length = 0;
   const [answer, calls] = await cost(() => exchange(idToken()));
-  // Asked twice, then not again for ten seconds: no sooner, it says, which the CLI waits for (`unavailableWait`).
   assert.deepEqual([refused(answer), answer.retryAfter, calls, fetched], [[503, 'unavailable', 'issuer_unavailable'], '10', [], [KEYS, KEYS]]);
   assert.match(answer.body.message!, /^coffre could not fetch the signing keys of the issuer https:\/\/token\.actions\.githubusercontent\.com \(.*: answered 503\): its own request to the issuer failed, not the token or the job that sent it; try again in 10 s$/);
 });
@@ -354,7 +328,6 @@ test("a binding removed ends the credentials it issued once the vault's memory o
   assert.equal(await me(), 200);
   const removed = await app.request(`/api/members/${DEPLOY}/bindings/${main.id}`, { method: 'DELETE', headers: { authorization: 'Bearer root-cli' } });
   assert.equal(removed.status, 200, await removed.text());
-  // The vault remembers who a credential is for its memory's length, 2 seconds: then it reads the binding gone.
   world.memory.callers.clear();
   assert.equal(await me(), 401);
   assert.deepEqual(refused(await exchange(idToken())), [401, 'unauthenticated', 'no_match']);
@@ -375,18 +348,15 @@ test("a binding that carries its keys: the app fetches nothing, the vault verifi
   const waited = performance.now() - started;
   assert.deepEqual(refused(unknown), [401, 'unauthenticated', 'unknown_key']);
   assert.ok(waited >= 1_900 && waited < 4_000, `answered after ${Math.round(waited)} ms`);
-  // The hook, still unanswered, is work the platform keeps the request alive for: on Workers, the response's end would cancel it.
   assert.equal((await settledOf(app.tracked.slice(before))).filter((settled) => !settled).length, 1);
   assert.equal(alerts.length, 1);
   assert.match(alerts[0]!.text, /save its JWKS as keys\.json, then coffre trust service:deploy --issuer https:\/\/kubernetes\.acme\.example --replace-keys/);
   assert.equal(refusals(), 1);
   assert.deepEqual({ kind: alerts[0]!.kind, service: alerts[0]!.service, binding: alerts[0]!.binding }, { kind: 'unknown_key', service: DEPLOY, binding: carried.id });
   assert.match(alerts[0]!.text, /names key "rotated", not one uploaded for https:\/\/kubernetes\.acme\.example/);
-  // Within the hour, once: the next is refused the same, and says nothing more.
   assert.deepEqual(refused(await exchange(kube(stranger.privateKey, 'rotated'))), [401, 'unauthenticated', 'unknown_key']);
   assert.equal(alerts.length, 1);
   assert.equal(refusals(), 1);
-  // Nor does another isolate, which remembers nothing of it: the service's gate counted the hour's alert for the deployment.
   const other = await openApp({ auth: configured(), transport, workloads: {}, gates });
   try {
     assert.deepEqual(refused(await exchange(kube(stranger.privateKey, 'rotated'), DEPLOY, other)), [401, 'unauthenticated', 'unknown_key']);

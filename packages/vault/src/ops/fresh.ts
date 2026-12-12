@@ -64,7 +64,6 @@ const FRESH = {
   'workload.unfreeze': false,
 } as const satisfies Record<Change['op'], boolean | 'owner' | 'grant' | 'service' | 'enrolled'>;
 
-/** Apply freshness to an authorized decision, using the same rows the write rechecks. */
 export function withFreshness<A>(input: Change, operation: Operation<Parts, A, unknown>, policy: PasskeyPolicy): Operation<Parts, A, unknown> {
   if (FRESH[input.op] === false && operation.read.credential?.table !== credentials) return operation;
   return { ...operation, decide(seen, at, unsealed, checked, beside, clocks) {

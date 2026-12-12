@@ -1,22 +1,3 @@
-/**
- * Sign-in providers, and the sign-in they make up.
- *
- * coffre speaks two protocols: OpenID Connect, which covers Google, Microsoft,
- * Okta, Auth0, Keycloak, Authentik, Clerk, WorkOS and nearly everyone else,
- * and GitHub's own OAuth, because GitHub is the one provider people want that
- * does not speak OIDC. Everything named here is a preset of one of those two:
- * `google()` is OIDC with Google's issuer and a Workspace-domain check,
- * `microsoft()` is OIDC with a tenant's issuer. A provider that is not listed
- * needs no code, only `oidc()` and its issuer URL.
- *
- * A deployment writes them in its own code, where a misspelt option fails
- * the typecheck:
- *
- *   signin({ providers: [github({ clientId, clientSecret: env.GITHUB_SECRET, organization: 'acme' })] })
- *
- * Each returns a `SigninProvider`, and a provider that speaks neither can be
- * one of the deployment's own, in the same list.
- */
 import { GitHubApp, pkcs8Of, type GitHubAppOptions } from '../github-app.ts';
 import type { WorkloadAlert } from '../workloads.ts';
 import { GitHubSigninProvider } from './github.ts';
@@ -32,94 +13,42 @@ type ProviderBase = {
 };
 
 export type OidcProviderConfig = ProviderBase & {
-  /** Issuer identifier; discovery is fetched from `${issuer}/.well-known/openid-configuration`. */
   issuer: string;
   scopes: string[];
-  /** Extra authorization request parameters, such as Google's `hd` hint. */
   authorizationParams: Record<string, string>;
-  /**
-   * The Google Workspace domain the ID token's `hd` claim must equal. The
-   * `hd` request parameter only filters Google's account picker; the claim is
-   * what proves membership.
-   */
   hostedDomain: string | null;
 };
 
 export type GitHubProviderConfig = ProviderBase & {
-  /** https://github.com, or a GitHub Enterprise Server host. */
   webUrl: string;
-  /** https://api.github.com, or `${host}/api/v3` on Enterprise Server. */
   apiUrl: string;
-  /** When set, only active members of this organization may sign in. */
   organization: string | null;
 };
 
 export type SigninPage = {
-  /** Heading on the sign-in page, e.g. "Acme secrets". */
   title: string;
-  /** One line under it, e.g. "Use your acme.example Google account." */
   note: string | null;
 };
 
 export type SigninConfig = {
-  /** The origin people reach coffre at. Callback URLs are built from it, never from the Host header. */
   publicUrl: string;
   providers: SigninProvider[];
   page: SigninPage;
-  /** Absolute lifetime of a browser session. */
   browserSessionHours: number;
-  /** Absolute lifetime of a CLI session. */
   cliSessionDays: number;
-  /** CI runs signing in as services with their platform's ID token, when on (`workloads.ts`). */
   workloads: WorkloadsConfig | null;
-  /** MCP clients acting as the people who connect them, when on. */
   mcp: McpConfig | null;
 };
 
-/**
- * Workload identity: CI runs that sign in as a service with the ID token
- * their platform signs for them, through the trust bindings an owner sets
- * on the service. Off unless the deployment turns it on.
- */
 export type WorkloadsOptions = {
-  /**
-   * The two limits every exchange passes before coffre does any work for
-   * it: one per source address, and one for all sources together. On
-   * Workers, two rate-limiting bindings (`env.WORKLOADS_PER_SOURCE`,
-   * `env.WORKLOADS_TOTAL`), which Cloudflare counts per location; on Node,
-   * `processLimits()` from `@coffre/server/node`, which counts per process.
-   * Required: an exchange is never without them.
-   */
   limits: WorkloadLimits;
-  /**
-   * Lets a binding's issuer be plain HTTP on loopback, as the dev IdP's is:
-   * for local development and conformance. Refused unless the public URL is
-   * loopback too, so no instance anyone else can reach ever trusts one.
-   */
   allowLoopbackIssuersForDevelopment?: boolean;
-  /**
-   * The deployment's own GitHub App, `githubApp(…)`, installed on its
-   * organizations: where an owner trusts a workflow, the pages list the
-   * repositories it is installed on, private ones too, and a repository
-   * typed by name resolves through it (docs/github-app.md). The same value
-   * may sign people in, `github({ app })`. Left out, repositories are typed,
-   * and only public ones' IDs are looked up.
-   */
   github?: GitHubApp;
-  /**
-   * Leaves services nothing but key-bound sessions: no service token is issued or taken,
-   * and `/api/auth/oidc` answers 410. Its sessions still read their
-   * bindings' listed `reads`. Taken, and not yet enforced: that design's PR
-   * 1a does.
-   */
   useOnly?: boolean;
-  /** Stricter still: no binding may list `reads`, so services read plain values only. Taken, and not yet enforced (PR 1a). */
   noReads?: boolean;
-  /** The deployment's own delivery of a workload's alerts, called in the background after the response: a Slack webhook, a pager. */
   alert?: (alert: WorkloadAlert) => unknown;
 };
 
-/** Cloudflare's rate-limiting binding, as coffre calls it; `processLimits()` has the same shape. */
 export type RateLimiter = { limit(options: { key: string }): Promise<{ success: boolean }> };
 
 export type WorkloadLimits = { perSource: RateLimiter; total: RateLimiter };
@@ -133,25 +62,8 @@ export type WorkloadsConfig = {
   alert: ((alert: WorkloadAlert) => unknown) | null;
 };
 
-/**
- * MCP clients, Claude among them, acting as the people who connect them,
- * with coffre as their OAuth authorization server. Off
- * unless the deployment turns it on.
- */
 export type McpOptions = {
-  /**
-   * The limits every unauthenticated OAuth request passes before coffre does
-   * any work for it, one per source address and one for all together, and
-   * the one each connection's tool calls pass. On Workers, three
-   * rate-limiting bindings; on Node, `processLimits()` from
-   * `@coffre/server/node`. Required.
-   */
   limits: McpLimits;
-  /**
-   * Lets a client's metadata document be plain HTTP on loopback: for local
-   * development and conformance. Refused unless the public URL is loopback
-   * too.
-   */
   allowLoopbackClientsForDevelopment?: boolean;
 };
 
@@ -180,12 +92,6 @@ function credentials(id: string, options: Credentials): Credentials {
   return { clientId: options.clientId, clientSecret: options.clientSecret };
 }
 
-/**
- * Any OpenID Connect provider, by issuer URL.
- *
- * Okta, Auth0, Keycloak, Authentik, Zitadel, Clerk, WorkOS, Dex and the like
- * all live here; so does a broker, for providers that only speak SAML or LDAP.
- */
 export function oidc(options: OidcOptions): OidcSigninProvider {
   return new OidcSigninProvider(oidcConfig(options));
 }
@@ -212,7 +118,6 @@ function oidcConfig(options: OidcOptions): OidcProviderConfig {
   };
 }
 
-/** Google accounts; with `domain`, only that Google Workspace's accounts. */
 export function google(
   options: Credentials & { id?: string; label?: string; domain?: string },
 ): OidcSigninProvider {
@@ -224,8 +129,6 @@ export function google(
       issuer: 'https://accounts.google.com',
       clientId: options.clientId,
       clientSecret: options.clientSecret,
-      // `select_account` stops Google from silently reusing whichever of
-      // several signed-in accounts was used last.
       authorizationParams: domain
         ? { hd: domain, prompt: 'select_account' }
         : { prompt: 'select_account' },
@@ -237,17 +140,6 @@ export function google(
 
 const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Microsoft Entra ID, for one tenant.
- *
- * The tenant must be its GUID. Entra's multi-tenant endpoints (`common`,
- * `organizations`) publish an issuer template rather than an issuer, which
- * standard OIDC validation rejects, and "any work account in the world" is not
- * an audience a secrets manager wants anyway.
- *
- * Entra email claims do not prove address ownership. Sign in through another
- * provider and link the Microsoft account first; later sign-ins use its subject.
- */
 export function microsoft(
   options: Credentials & { id?: string; label?: string; tenant: string },
 ): OidcSigninProvider {
@@ -270,15 +162,6 @@ export function microsoft(
   });
 }
 
-/**
- * GitHub accounts; with `organization`, only that organization's members.
- * Through an OAuth app, or a GitHub App's OAuth client, by its credentials;
- * or the deployment's GitHub App, `github({ app })`, the same value its
- * `workloads.github` lists repositories with:
- *
- *   const app = githubApp({ appId, privateKey, clientId, clientSecret });
- *   signin({ providers: [github({ app, organization: 'acme' })], workloads: { limits, github: app } })
- */
 export function github(
   options: { id?: string; label?: string; organization?: string } & (
     | (Credentials & { webUrl?: string; apiUrl?: string })
@@ -305,12 +188,6 @@ export function github(
   });
 }
 
-/**
- * The deployment's GitHub App, checked where it is written: its numeric ID
- * and private key, and its OAuth client when it signs people in too. One
- * value, passed to each side that uses it: `github({ app })` and
- * `workloads.github` (`../github-app.ts`).
- */
 export function githubApp(options: GitHubAppOptions): GitHubApp {
   const appId = String(options.appId ?? '').trim();
   if (!/^[1-9][0-9]{0,19}$/.test(appId)) throw new Error('githubApp(…).appId must be the app\'s numeric ID (its settings page, "App ID"), not its client ID');
@@ -331,7 +208,6 @@ function isLoopback(url: URL): boolean {
   return url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
 }
 
-/** HTTPS, except on loopback, where the dev IdP runs. */
 function checkedUrl(value: string, what: string): URL {
   let url: URL;
   try {
@@ -348,10 +224,6 @@ function checkedUrl(value: string, what: string): URL {
   return url;
 }
 
-/**
- * Issuers are compared byte for byte with the `iss` of every token, so the
- * configured value is kept as written, less a trailing slash nobody means.
- */
 function issuerUrl(value: string, what: string): string {
   checkedUrl(value, `${what} issuer`);
   return value.endsWith('/') ? value.slice(0, -1) : value;
@@ -370,7 +242,6 @@ export function publicOrigin(value: string): string {
   return url.origin;
 }
 
-/** Sign-in configuration, checked: at least one provider, each whole, ids unique, lifetimes sane. */
 export function defineSignin(options: {
   publicUrl: string;
   providers: SigninProvider[];
@@ -403,7 +274,6 @@ export function defineSignin(options: {
   };
 }
 
-/** MCP, checked: its three limits given, each one a limiter; loopback clients only on a loopback instance. */
 function mcpConfig(options: McpOptions, publicUrl: string): McpConfig {
   const limiter = (value: unknown) => typeof (value as RateLimiter | undefined)?.limit === 'function';
   if (!limiter(options.limits?.perSource) || !limiter(options.limits?.perConnection) || !limiter(options.limits?.total)) {
@@ -420,7 +290,6 @@ function mcpConfig(options: McpOptions, publicUrl: string): McpConfig {
   return { allowLoopback: loopback, limits: options.limits };
 }
 
-/** Workloads, checked: both limits given, each one a limiter; loopback issuers only on a loopback instance. */
 function workloadsConfig(options: WorkloadsOptions, publicUrl: string): WorkloadsConfig {
   const limiter = (value: unknown) => typeof (value as RateLimiter | undefined)?.limit === 'function';
   if (!limiter(options.limits?.perSource) || !limiter(options.limits?.total)) {
@@ -438,7 +307,6 @@ function workloadsConfig(options: WorkloadsOptions, publicUrl: string): Workload
   if (app !== undefined && !(app instanceof GitHubApp)) {
     throw new Error('workloads.github is the deployment\'s GitHub App: githubApp({ appId, privateKey })');
   }
-  // Its repositories' IDs are trusted under github.com's issuer, the one the lookup and the pages bind to.
   if (app !== undefined && app.apiUrl !== 'https://api.github.com' && !isLoopback(new URL(app.apiUrl))) {
     throw new Error('workloads.github is for github.com: GitHub Enterprise Server is not supported yet; sign in with its app, and leave workloads.github out');
   }
@@ -456,7 +324,6 @@ function workloadsConfig(options: WorkloadsOptions, publicUrl: string): Workload
   };
 }
 
-/** A deployment's own provider is checked like coffre's: it is only typed, not trusted. */
 function checkProvider(provider: SigninProvider): void {
   checkId(provider?.id);
   if (typeof provider.issuer !== 'string' || provider.issuer.trim() === '') {

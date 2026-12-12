@@ -21,11 +21,6 @@ const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 
 type Run = { status: number | null; stdout: string; stderr: string };
 
-/**
- * `coffre setup` as an operator runs it, in an empty directory with no home,
- * or in a Workers deployment's, as its two wrangler.jsonc files make it: the
- * URL piped in.
- */
 function setup(args: string[], how: { stdin?: string; workers?: boolean }): Run {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-setup-'));
   const files = how.workers === true ? ['app', 'vault'] : [];
@@ -47,7 +42,6 @@ function setup(args: string[], how: { stdin?: string; workers?: boolean }): Run 
   }
 }
 
-
 function json(run: Run) {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /--json prints .* to stdout/);
@@ -59,7 +53,6 @@ function json(run: Run) {
   };
 }
 
-/** Neither the connection string nor its password, anywhere the operator or a log would see. */
 function assertNoAdministrator(run: Run, url: string): void {
   const password = decodeURIComponent(new URL(url).password);
   for (const [stream, text] of [['stdout', run.stdout], ['stderr', run.stderr]] as const) {
@@ -67,8 +60,6 @@ function assertNoAdministrator(run: Run, url: string): void {
     assert.ok(!text.includes(password), `the administrator's password is on ${stream}`);
   }
 }
-
-// --- without a database ---------------------------------------------------------------
 
 test('a login on PlanetScale names its branch, as the administrator does; elsewhere it is the role', () => {
   assert.equal(loginFor('coffre_runtime', 'postgres.x7k2m9q4w1'), 'coffre_runtime.x7k2m9q4w1');
@@ -83,7 +74,6 @@ test('a SCRAM verifier is what Postgres stores, never the password: it checks RF
   assert.ok(!verifier.includes('pencil'));
   const [, iterations, salt, storedKey, serverKey] = /^SCRAM-SHA-256\$(\d+):([^$]+)\$([^:]+):(.+)$/.exec(verifier)!;
   assert.deepEqual([iterations, salt], ['4096', 'W22ZaJ0SNY7soEsUEjb6gQ==']);
-  // The RFC's exchange, as a server holding only the verifier checks it: the client's proof, and its own signature.
   const nonce = 'rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0';
   const authMessage = `n=user,r=rOprNGfwEbeRWgbNEkqO,r=${nonce},s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,c=biws,r=${nonce}`;
   const hmac = (key: string, text: string) => createHmac('sha256', Buffer.from(key, 'base64')).update(text).digest();
@@ -131,7 +121,6 @@ const made: SetupResult = {
   vault: { role: 'coffre_vault_runtime', login: 'coffre_vault_runtime', password: 'created', url: 'postgresql://coffre_vault_runtime:p2@db.example.com:5432/coffre?sslmode=verify-full' },
   backup: { role: 'coffre_backup_login', login: 'coffre_backup_login', password: 'created', url: 'postgresql://coffre_backup_login:p3@db.example.com:5432/coffre?sslmode=verify-full' },
   version: '0.1.3',
-  // PlanetScale's smallest cluster, by the count third parties give: 9 connections for each config.
   connections: { max: 25, reserved: 3 },
 };
 
@@ -187,14 +176,11 @@ test('where the values go: new Hyperdrive configs, or after a reset, the ones to
   const reset = { ...made, keys: null, app: { ...made.app, password: 'reset' as const }, vault: { ...made.vault, password: 'reset' as const }, backup: { ...made.backup, password: 'reset' as const } };
   assert.deepEqual(commands(reset), [hyperdriveCommand("update <the app's config id>", 9), hyperdriveCommand("update <the vault's config id>", 9)]);
   for (const command of commands(reset)) assert.match(command, / --origin-connection-limit=9 /);
-  // Setup can't see what each config allows now: the screen says the updates set it, why that matters, and when to keep one lower.
   const lines = (result: SetupResult) => setupScreen(result).guide[0]!.lines.filter((line): line is string => typeof line === 'string');
   const check = "Setup can't see the limit each config has now, and the update commands set it to 9. Below that, a call waiting on a lock stops the others on its Hyperdrive shard: leave --origin-connection-limit out only for a config you keep lower because its database serves more than coffre (pnpm exec wrangler hyperdrive get <id> shows its limit).";
-  // Said before the commands, so that one kept lower on purpose is not raised by copying them as they are.
   const guide = setupScreen(reset).guide[0]!.lines;
   assert.ok(guide.includes(check) && guide.indexOf(check) < guide.findIndex((line) => typeof line !== 'string'));
   assert.ok(!lines(made).some((line) => line.startsWith("Setup can't see")), 'new configs have no limit yet');
-  // A database too small for both configs: no command that would leave Cloudflare's default in place, but why not.
   const small = { ...made, connections: { max: 15, reserved: 3 } };
   assert.ok(!commands(small).some((command) => command.includes('hyperdrive')));
   assert.deepEqual(lines(small).slice(0, 1), [`No Hyperdrive config for each database URL: ${tooFewConnections(small.connections)}.`]);
@@ -203,21 +189,15 @@ test('where the values go: new Hyperdrive configs, or after a reset, the ones to
 });
 
 test("each Hyperdrive config's connection limit is an even share of the database's connections, so that a burst of requests waits in Hyperdrive rather than being refused", () => {
-  // PlanetScale's smallest cluster: max_connections 25, 3 kept for superusers.
-  // Left at Cloudflare's default, 60 each, both configs opened more than its
-  // 22, and a page's parallel reads failed with 53300 (T78).
   const small = { max: 25, reserved: 3 };
   assert.equal(hyperdriveLimit(small), 9);
   assert.equal(limitReason(small, 9), 'max_connections 25, 3 reserved, 3 kept for the administrator and migrations: 9 each');
-  // Postgres's default: no more than Free allows, which a query that holds a connection only while it runs never needs.
   const standard = { max: 100, reserved: 3 };
   assert.equal(hyperdriveLimit(standard), 20);
   assert.equal(limitReason(standard, 20), 'max_connections 100, 3 reserved, 3 kept for the administrator and migrations: 47 each, capped at 20');
-  // The fewest Hyperdrive takes is 5 per config: below it, setup refuses rather than write a smaller limit.
   assert.equal(hyperdriveLimit({ max: 16, reserved: 3 }), 5);
   assert.equal(hyperdriveLimit({ max: 15, reserved: 3 }), null);
   assert.match(tooFewConnections({ max: 15, reserved: 3 }), /max_connections is 15, 3 of them reserved.*at least 5 for each of coffre's two configs.*raise max_connections to 16 or more/);
-  // The guide on setup's screen says what the commands' limit is for, and how it came to it.
   assert.ok(setupScreen(made).guide[0]!.lines.includes(
     "Each command sets its config's connection limit to 9, so that both fit under the database's max_connections, with some left for migrations (max_connections 25, 3 reserved, 3 kept for the administrator and migrations: 9 each).",
   ));
@@ -253,19 +233,11 @@ test('a Hyperdrive command reads the URL without echo, and hands wrangler it wit
   }
 });
 
-/**
- * A Workers deployment as a fresh clone has it: its files and lockfile, no
- * node_modules. Its pnpm installs the fake wrangler, as pnpm would the real
- * one, and keeps its arguments; or, `refusing`, fails as pnpm does. Its
- * database is the disposable cluster's: setup reads what it lets in before
- * it asks about Cloudflare, and gets no further with it here.
- */
 function freshClone(refusing?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-clone-'));
   const deployment = join(dir, 'secrets');
   cpSync(templateDir('workers'), deployment, { recursive: true, filter: (path) => !path.includes('node_modules') });
   writeFileSync(join(deployment, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-  // What the install brings: the deployment's own wrangler, kept aside until then.
   const state = join(dir, 'wrangler');
   fakeWrangler(join(dir, 'packages'), state, `cf-oauth-${'t'.repeat(40)}`);
   const bin = join(dir, 'bin');
@@ -291,7 +263,6 @@ test("a fresh clone of a Workers deployment: setup installs it as its lockfile s
       typingUrl(clone.url, async (terminal) => {
         await terminal.waitFor('Set Cloudflare up too?');
         terminal.send('\r');
-        // wrangler's login, waiting for its address: the deployment's wrangler ran.
         await terminal.waitFor('paste that address here');
         terminal.send('\x03');
       }),
@@ -337,9 +308,6 @@ test('when its install fails, setup says why in a sentence, and runs nothing of 
   }
 });
 
-// --- against a disposable cluster -------------------------------------------------------
-
-/** coffre_backup_login's memberships in coffre_backup, one per grantor. */
 function membership(name: string) {
   return asSuperuser(name, async (client) =>
     [...await client.unsafe<{ admin: boolean; inherit: boolean; set: boolean }[]>(
@@ -349,7 +317,6 @@ function membership(name: string) {
   );
 }
 
-/** The log's entries, as `url`'s login sees them. */
 async function logEntries(url: string): Promise<string[]> {
   const client = postgresClient(url, { max: 1 });
   try {
@@ -401,7 +368,6 @@ for (const as of ['superuser', 'owner'] as const) {
     for (const verifier of stored.verifiers) assert.match(verifier, /^SCRAM-SHA-256\$4096:/);
     assert.ok(stored.migrations! > 0);
 
-    // Again, piped in, without --reset-passwords: nothing changes, and nothing is shown.
     const again = setup(['--json'], { stdin: `${url}\n` });
     assert.deepEqual(json(again), {
       app: {},
@@ -429,7 +395,6 @@ for (const as of ['superuser', 'owner'] as const) {
     assert.deepEqual(await membership(`setup_${as}`), [{ admin: false, inherit: true, set: false }], 'granted again, not twice');
     assert.ok(await connects(shown.app.DATABASE_URL!), 'the first passwords still work');
 
-    // With --reset-passwords: new ones, and the old stop working. The database is still unused, so new keys come with them.
     const reset = json(setup(['--reset-passwords', '--json'], { stdin: `${url}\n` }));
     assert.equal(reset.logins.coffre_runtime!.password, 'reset');
     assert.equal(reset.logins.coffre_backup_login!.password, 'reset');
@@ -443,7 +408,6 @@ for (const as of ['superuser', 'owner'] as const) {
 }
 
 test("a Workers deployment whose database can't hold both Hyperdrive configs: setup refuses before anything else, and every login keeps its password", { skip: SMALL_CLUSTER === undefined && 'needs the small cluster: scripts/test-setup.sh' }, async () => {
-  // 15 connections, 3 of them for superusers: 4 for each config, short of Hyperdrive's 5.
   await emptyCluster(SMALL_CLUSTER);
   await asSuperuser('postgres', (client) => client.unsafe('CREATE DATABASE setup_small'), SMALL_CLUSTER);
   const url = `${SMALL_CLUSTER}/setup_small`;
@@ -453,7 +417,6 @@ test("a Workers deployment whose database can't hold both Hyperdrive configs: se
         "SELECT rolname, rolpassword FROM pg_authid WHERE rolname IN ('coffre_runtime', 'coffre_vault_runtime') ORDER BY rolname",
       )], SMALL_CLUSTER);
   try {
-    // A fresh database: nothing made, nothing migrated, and the commands it would show never shown.
     const fresh = setup(['--json'], { stdin: `${url}\n`, workers: true });
     assert.equal(fresh.status, 1, fresh.stderr);
     assert.match(fresh.stderr, /✗ Check 127\.0\.0\.1\/setup_small has room for Hyperdrive\n\s+the database's max_connections is 15, 3 of them reserved; Hyperdrive takes at least 5 for each of coffre's two configs, .*raise max_connections to 16 or more/s);
@@ -461,14 +424,10 @@ test("a Workers deployment whose database can't hold both Hyperdrive configs: se
     assert.deepEqual(await verifiers(), []);
     assertNoAdministrator(fresh, url);
 
-    // Not a Workers deployment, which needs no Hyperdrive: set up as ever.
     const node = json(setup(['--json'], { stdin: `${url}\n` }));
     const before = await verifiers();
     assert.equal(before.length, 2);
 
-    // --reset-passwords in the Workers deployment: refused before the new
-    // passwords, which Hyperdrive would never have got, so the running app
-    // keeps logging in with the ones it has.
     const reset = setup(['--reset-passwords', '--json'], { stdin: `${url}\n`, workers: true });
     assert.equal(reset.status, 1, reset.stderr);
     assert.match(reset.stderr, /✗ Check .*raise max_connections to 16 or more/s);
@@ -485,21 +444,18 @@ test('a database that holds data gets new passwords but no keys: its keys are th
   const url = await database('setup_used', 'superuser');
   const first = json(setup(['--json'], { stdin: `${url}\n` }));
   const vault = postgresClient(first.vault.DATABASE_URL!, { max: 1 });
-  // An entry the signer numbered: a database in use, as 0.16 leaves it.
   await vault.unsafe(`INSERT INTO log (seq, kept, leaf, body) VALUES (0, true, 0, '{"action":"key.check"}')`);
   await vault.end();
   const after = json(setup(['--reset-passwords', '--json'], { stdin: `${url}\n` }));
   assert.deepEqual(Object.keys(after.app), ['DATABASE_URL']);
   assert.deepEqual(Object.keys(after.vault), ['DATABASE_URL']);
   assert.ok(await connects(after.vault.DATABASE_URL!));
-  // The backup login reads the vault's entry.
   assert.deepEqual(await logEntries(after.backup.DATABASE_URL!), ['{"action":"key.check"}']);
 });
 
 test('a deployment set up before setup made the backup login: a rerun makes it, or takes one made by hand, and grants it its group, the others kept', needsCluster, async () => {
   const url = await database('setup_later', 'owner');
   const first = json(setup(['--json'], { stdin: `${url}\n` }));
-  // As a deployment set up before has it: no backup login.
   await asSuperuser('setup_later', (client) => client.unsafe('DROP ROLE coffre_backup_login'));
   const made = setup(['--json'], { stdin: `${url}\n` });
   const shown = json(made);
@@ -511,7 +467,6 @@ test('a deployment set up before setup made the backup login: a rerun makes it, 
   assert.deepEqual(await logEntries(shown.backup.DATABASE_URL!), []);
   assert.deepEqual(await membership('setup_later'), [{ admin: false, inherit: true, set: false }]);
 
-  // Made by setup, then unable to log in, as a Cloudflare run stopped before it showed the password leaves it: given one, unasked, the others kept.
   await asSuperuser('setup_later', (client) => client.unsafe('ALTER ROLE coffre_backup_login NOLOGIN'));
   const locked = setup(['--json'], { stdin: `${url}\n` });
   const unlocked = json(locked);
@@ -520,7 +475,6 @@ test('a deployment set up before setup made the backup login: a rerun makes it, 
   assert.deepEqual(await logEntries(unlocked.backup.DATABASE_URL!), []);
   assert.equal(await connects(shown.backup.DATABASE_URL!), false, 'the password the run before set, replaced');
 
-  // Made by hand, as Terraform does, with no group: kept as it is, its password included, and granted the group.
   await asSuperuser('setup_later', async (client) => {
     await client.unsafe('DROP ROLE coffre_backup_login');
     await client.unsafe("CREATE ROLE coffre_backup_login LOGIN PASSWORD 'by-hand-p4ss'");
@@ -534,7 +488,6 @@ test('a deployment set up before setup made the backup login: a rerun makes it, 
   assert.deepEqual(await logEntries(login.href), []);
   assert.deepEqual(await membership('setup_later'), [{ admin: false, inherit: true, set: false }]);
 
-  // One another role made, unable to log in: on Postgres 16, the owner may not change it without its ADMIN. Said so, before the others change.
   await asSuperuser('setup_later', (client) => client.unsafe('ALTER ROLE coffre_backup_login NOLOGIN'));
   const refused = setup(['--reset-passwords', '--json'], { stdin: `${url}\n` });
   assert.equal(refused.status, 1);

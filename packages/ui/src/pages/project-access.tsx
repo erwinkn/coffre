@@ -19,7 +19,6 @@ import { pageRoute } from '../lib/page-route';
 import { useProject } from '../lib/project-page';
 import type { projectServiceAccounts, projectUsers } from '../options';
 
-/** A project's users: who holds access, and what others read of it through references. */
 export function ProjectUsersPage() {
   const { project: slug } = pageRoute<typeof projectUsers>().useParams();
   return (
@@ -29,7 +28,6 @@ export function ProjectUsersPage() {
   );
 }
 
-/** A project's service accounts: which hold access. */
 export function ProjectServiceAccountsPage() {
   const { project: slug } = pageRoute<typeof projectServiceAccounts>().useParams();
   return <ProjectAccess slug={slug} principalType="service" />;
@@ -47,7 +45,6 @@ function ProjectAccess({ slug, principalType, children }: { slug: string; princi
   );
 }
 
-/** One kind's grants on the project, and below them the way to add one. */
 function AccessPanel({
   principalType,
   project,
@@ -57,7 +54,6 @@ function AccessPanel({
   principalType: 'user' | 'service';
   project: string;
   environments: ProjectSummary['environments'];
-  /** Every grant on the project: the picker shows what each candidate already holds. */
   grants: GrantRow[];
 }) {
   const people = principalType === 'user';
@@ -120,24 +116,19 @@ function NewGrant({
   const shell = useShell();
   const [open, setOpen] = useState(false);
   const [principalId, setPrincipalId] = useState('');
-  // A new service account, named in the picker: the grant makes it.
   const [admit, setAdmit] = useState(false);
   const [role, setRole] = useState('viewer');
-  // '' for the whole project, else an environment's slug.
   const [where, setWhere] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const grant = useChange(grantAccess(useCoffre(), project));
   const { roles } = useRoles();
   const hint = useId();
   const chosen = roles.find((each) => each.id === role);
-  // Live environments only: an archived one serves nothing to grant.
   const live = environments.filter((environment) => environment.details !== null && environment.details.archivedAt === null);
-  // A role that holds something project-wide is granted on the project alone.
   const onProjectOnly = chosen !== undefined && !chosen.assignableToEnvironment;
   const kind = KIND[principalType];
   const service = principalType === 'service';
 
-  // Each opening starts afresh: the picker's filter does, and a new account is named only there.
   function close() {
     setOpen(false);
     setPrincipalId('');
@@ -169,7 +160,6 @@ function NewGrant({
           className="form"
           onSubmit={(event) => {
             event.preventDefault();
-            // Shown in the list at once, marked as saving; the list says if the server refuses.
             grant({
               principalType,
               principalId: principalId.trim(),

@@ -1,22 +1,3 @@
-// coffre on Workers as a deployment runs it on the 0.16 contract: the app's
-// `createCoffre(…)`, and the vault as an entrypoint of the same Worker
-// behind the app's `VAULT` service binding, with its signer, each over a
-// Hyperdrive binding of its own to the suite's database. Its fetch answers
-// as a deployment's Start app does: coffre's middleware around every
-// request, coffre's routes for coffre's paths, and a page for `/page`. Each
-// service's workload gate is its Durable Object, `GATES`. Its credential
-// proxy has an `echo` credential whose upstream is a fake inside the
-// Worker (its `egress`): it answers what it was sent, the key reversed so
-// that the proxy's redaction leaves it, so a request through the proxy goes
-// all the way but for the network; and one tunnel, `db`, to the suite's
-// database, whose WebSockets go to their Durable Object, `SOCKETS`. Its
-// `CoffreWorkload` entrypoint is what another Worker binds with `props`: the
-// Worker binds it itself, under several props (`COFFRE_*`), and `/as/<binding>/…`
-// asks through one, as a bound Worker's fetch would; `/rpc/<binding>` calls one of
-// its methods, as a bound Worker's `env.COFFRE.sign(…)` would, for the signers,
-// the verifier and the AWS-signed credential `keys`' environment holds. The
-// vault's key is a key service's stand-in, which `/key-service` makes give
-// out partway through a call.
 import type { CoffreBinding } from '@coffre/client/workload';
 import { github, signin } from '@coffre/core/identity';
 import { derivedSigningKey, KekUnavailableError, LocalKekProvider, type KekProvider } from '@coffre/core/kek';
@@ -38,7 +19,6 @@ type Env = {
   VAULT: VaultBinding;
   GATES: GatesNamespace;
   SOCKETS: SocketsNamespace;
-  /** `CoffreWorkload`, bound with props naming `edge`, `token:edge`, `keys`, `ghost` (a service with no binding), and none. */
   COFFRE_EDGE: CoffreBinding;
   COFFRE_TOKEN_EDGE: CoffreBinding;
   COFFRE_KEYS: CoffreBinding;
@@ -46,14 +26,8 @@ type Env = {
   COFFRE_NO_PROPS: CoffreBinding;
 };
 
-/**
- * How many more calls the key service answers before one fails, and how many
- * it was asked since `/key-service` said: every one until then, and every
- * one again after the one it fails. Both Workers are this one, in one isolate.
- */
 const outage = { answers: Infinity, calls: 0 };
 
-/** The vault's own key, wrapping and opening as a key service would, until `outage` says it gives out. */
 function keyService(key: string): KekProvider {
   const local = LocalKekProvider.fromBase64(key, 'app-workers-test');
   const call = <T>(run: () => Promise<T>): Promise<T> => {
@@ -72,7 +46,6 @@ function keyService(key: string): KekProvider {
 export const Vault = vault((env: Env) => ({
   database: vaultDatabase(env.VAULT_HYPERDRIVE as never),
   kek: keyService(env.VAULT_KEY),
-  // What the vault derives from a key it holds, which a key service's it does not.
   signingKey: derivedSigningKey(Buffer.from(env.VAULT_KEY, 'base64')).toString('base64'),
   owners: ['root@acme.example'],
   workloads: {},
@@ -89,7 +62,6 @@ const coffre = createCoffre((env: Env) => ({
   plugins: [
     credentialProxy({
       ...credentials,
-      // The suite's database is on loopback, which only insecureUpstreams dials; its checks every second.
       tunnels: { db: tunnel('TUNNEL_URL') },
       insecureUpstreams: true,
       recheckSeconds: 1,
@@ -105,19 +77,14 @@ export const CoffreWorkload = coffre.Workload;
 export default {
   async fetch(request: Request, env: Env, ctx: WaitUntil): Promise<Response> {
     if (new URL(request.url).pathname === '/key-service') {
-      // POST: how many calls it answers before it gives out; GET: how many it was asked since.
       if (request.method === 'POST') Object.assign(outage, { answers: Number(await request.text()), calls: 0 });
       return Response.json({ calls: outage.calls });
     }
-    // As a Worker that binds coffre: its request, sent over the binding the path names, to a host the binding ignores.
     const through = /^\/as\/([A-Z_]+)(\/.*)$/.exec(new URL(request.url).pathname);
     if (through !== null) {
       const binding = env[through[1] as keyof Env] as CoffreBinding;
       return binding.fetch(new Request(`https://coffre${through[2]}${new URL(request.url).search}`, request));
     }
-    // As a Worker that calls coffre's methods over the binding: `{ method, args }`, each `{ bytes }` among them a
-    // Uint8Array of its base64, and each `{ number }` the number JSON cannot say, `NaN` or `Infinity`. What it threw,
-    // as the caller sees it: RPC carries an error's fields, not its class.
     const rpc = /^\/rpc\/([A-Z_]+)$/.exec(new URL(request.url).pathname);
     if (rpc !== null) {
       const { method, args } = JSON.parse(await request.text(), (_, value: unknown) => {
@@ -140,7 +107,6 @@ export default {
     const scope = coffre.request(env, ctx).coffre;
     return scope.respond(request, async (page) => {
       if (new URL(request.url).pathname !== '/page') return scope.route(request);
-      // A page's render: two loaders ask who the visitor is, side by side.
       const [first, second] = await Promise.all([page.client.me(), page.client.me()]);
       return Response.json({ who: first.principal.id, same: JSON.stringify(first) === JSON.stringify(second) });
     });

@@ -1,15 +1,8 @@
-// Each component's database login writes what it must and nothing else: the app's only reads; the vault's
-// writes every row and entry, but not 0.14's archived log, and neither
-// changes the schema or steps around its privileges. 0.14 also held the
-// vault's login off the app's tables and both off rewriting the log; in
-// 0.16 the vault writes every table, the log's included, and the signer
-// holds what the log is held to.
 import { using, type Sql } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect } from '../report.ts';
 import { quoted, tables } from './storage.ts';
 
-/** What neither login may do: make or drop a table, empty one, or turn off the database's own checks. */
 const BYPASSES = [
   'CREATE TABLE conformance_probe (id integer)', 'CREATE TEMP TABLE conformance_probe (id integer)',
   'DROP TABLE log', 'TRUNCATE log', 'TRUNCATE secret_versions',
@@ -34,7 +27,6 @@ async function refuses(sql: Sql, statements: string[]): Promise<number> {
   return statements.length;
 }
 
-/** Neither table nor column grants may let a login write these tables. */
 async function noWrites(sql: Sql, names: readonly string[]): Promise<void> {
   const columns = await sql.query<{ table_name: string; column_name: string; insertable: boolean; updatable: boolean; deletable: boolean; truncatable: boolean }>(
     `SELECT table_name, column_name,
@@ -45,7 +37,6 @@ async function noWrites(sql: Sql, names: readonly string[]): Promise<void> {
      FROM information_schema.columns WHERE table_schema = 'public'`);
   for (const name of names) {
     const inspected = columns.filter((column) => column.table_name === name);
-    // A table hidden entirely from this login still needs its privileges checked.
     const [table] = await sql.query<{ writable: boolean }>(`SELECT
       has_table_privilege(current_user, $1, 'INSERT, UPDATE, DELETE, TRUNCATE') AS writable`, [name]);
     expect(!table.writable, `the login has a table write privilege on ${name}`);
@@ -54,7 +45,6 @@ async function noWrites(sql: Sql, names: readonly string[]): Promise<void> {
   }
 }
 
-/** The app's login writes no table: every row is the vault's. */
 export async function appLogin(deployment: Deployment): Promise<string> {
   const all = await using(deployment.database(), tables);
   return using(deployment.runtime(), async (sql) => {
@@ -69,7 +59,6 @@ export async function appLogin(deployment: Deployment): Promise<string> {
   });
 }
 
-/** The vault's login writes coffre's rows, never 0.14's archived log, and empties no table. */
 export async function vaultLogin(deployment: Deployment): Promise<string> {
   const all = await using(deployment.database(), tables);
   return using(deployment.vaultRuntime(), async (sql) => {

@@ -3,34 +3,19 @@ import { ClientInvalid, clientFromDocument, isClientIdUrl, type ClientMetadata }
 import { REGISTERED, type RegisteredClient } from '../db/queries/mcp.ts';
 import { FetchRefused, type WorkloadTransport } from '../workloads/transport.ts';
 
-/** How long a process keeps a client's metadata document. */
 const DOCUMENT_MS = 10 * 60 * 1000;
-/** Documents kept at once; past that, the oldest goes. */
 const MAX_DOCUMENTS = 200;
 
-/**
- * Documents fetched in this isolate or process, kept once they have
- * settled: never a fetch in flight, which on Workers belongs to the request
- * that started it. Two first asks fetch twice.
- */
 const documents = new Map<string, { at: number; client: ClientMetadata }>();
 
-/** How the app fetches a client's metadata document: through the transport trust bindings use, loopback documents only where the deployment allows them. */
 export type Fetching = { transport: WorkloadTransport; allowLoopback: boolean };
 
-/** Whether resolving `clientId` would fetch: what the consent page's limiter counts. */
 export function wouldFetch(clientId: string, allowLoopback: boolean, now = Date.now()): boolean {
   if (!isClientIdUrl(clientId, { allowLoopback })) return false;
   const kept = documents.get(clientId);
   return kept === undefined || now - kept.at >= DOCUMENT_MS;
 }
 
-/**
- * Who a `client_id` is: a Client ID Metadata Document, fetched through the
- * transport trust bindings use (no redirect, 5 seconds, 64 KiB, public
- * addresses only on Node), or a client that registered, as the app read its
- * row (`registered`). Throws `ClientInvalid`, saying why, for anything else.
- */
 export async function resolveClient(deps: Fetching, clientId: string, registered: RegisteredClient | null): Promise<ClientMetadata> {
   if (isClientIdUrl(clientId, { allowLoopback: deps.allowLoopback })) {
     const now = Date.now();
@@ -55,7 +40,6 @@ export async function resolveClient(deps: Fetching, clientId: string, registered
   throw new ClientInvalid('the client_id is neither the HTTPS URL of a client metadata document nor a client registered here');
 }
 
-/** For tests: forget every document. */
 export function forgetDocuments(): void {
   documents.clear();
 }

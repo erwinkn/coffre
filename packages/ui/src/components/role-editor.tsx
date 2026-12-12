@@ -26,15 +26,8 @@ import { Card } from './page';
 import { Check, Lock, Pencil, Plus, RotateBack, Trash } from './icons';
 import { ConfirmDialog, ErrorLine, Modal, Notice, Spinner } from './ui';
 
-// Settings › Roles: what each role holds, in two
-// columns, an environment's and a protected one's, which a person holds
-// there; a service account holds the first everywhere. Any member reads
-// them; an Owner of the whole instance edits them, each change weighed
-// first (`?dryRun=1`) and said in words before it is confirmed.
-
 type Kind = 'role' | 'instance-role';
 
-/** The instance's roles and instance roles, each a card of rows that open its editor. */
 export function RolesSettings() {
   const { data } = useSuspenseQuery(queries.roles(useCoffre()));
   if (!data.ok) {
@@ -55,7 +48,6 @@ export function RolesSettings() {
 }
 
 function RoleList({ kind, roles, editable }: { kind: Kind; roles: RoleView[]; editable: boolean }) {
-  // The role open in the editor, by id, or one being made: never a role's id, which `new` may be.
   const [open, setOpen] = useState<{ role: string } | { making: true } | null>(null);
   const project = kind === 'role';
   const opened = open === null || 'making' in open ? null : roles.find((role) => role.id === open.role);
@@ -120,7 +112,6 @@ function RoleList({ kind, roles, editable }: { kind: Kind; roles: RoleView[]; ed
       </ul>
       {open !== null && opened !== undefined && (
         <RoleEditor
-          // Each opening starts from the role as it is.
           key={'making' in open ? '' : `role:${open.role}`}
           kind={kind}
           role={opened}
@@ -133,13 +124,11 @@ function RoleList({ kind, roles, editable }: { kind: Kind; roles: RoleView[]; ed
   );
 }
 
-/** "3 grants", "1 person": who a role reaches now. */
 function held(kind: Kind, count: number): string {
   if (kind === 'instance-role') return count === 0 ? 'Nobody' : count === 1 ? '1 person' : `${count} people`;
   return count === 0 ? 'No grants' : count === 1 ? '1 grant' : `${count} grants`;
 }
 
-/** Where a role comes from, and whether it is as it shipped. */
 function RoleBadges({ role }: { role: RoleView }) {
   return (
     <>
@@ -157,20 +146,8 @@ function RoleBadges({ role }: { role: RoleView }) {
 
 type Draft = RoleDefinition & Columns & { id: string };
 
-/**
- * A change asked for, weighed, waiting for its confirmation: the role and
- * definition weighed, which the confirmation makes, whatever the grid says
- * by then; `again` once the policy it was first weighed from changed.
- */
 type Pending = { action: 'save' | 'reset' | 'delete'; id: string; definition: RoleDefinition & Columns; impact: RoleImpact; again?: boolean };
 
-/**
- * One role's editor, or a new one's: its name, description and grid, and
- * Save, Reset to default for a built-in one edited, Delete for one an Owner
- * made. Each asks the server what it would do first and says it, then does
- * it once confirmed. Read-only to anyone who does not edit roles, and for
- * Owner and Member, which hold everything and nothing, always.
- */
 function RoleEditor({
   kind,
   role,
@@ -179,7 +156,6 @@ function RoleEditor({
   onClose,
 }: {
   kind: Kind;
-  /** Null for a new role. */
   role: RoleView | null;
   roles: RoleView[];
   editable: boolean;
@@ -192,9 +168,7 @@ function RoleEditor({
       ? { id: '', name: '', description: '', permissions: [], protected: [] }
       : { id: role.id, name: role.name, description: role.description, ...ordered(role) },
   );
-  // A new role's id follows its name until it is typed itself.
   const [idTyped, setIdTyped] = useState(false);
-  // The change weighed, kept after its confirmation closes, so that its words stay while it fades.
   const [pending, setPending] = useState<Pending | null>(null);
   const [asking, setAsking] = useState(false);
   const weigh = useAction();
@@ -207,7 +181,6 @@ function RoleEditor({
   const definitionError = draft.name.trim() === '' ? 'A role needs a name.' : definitionProblem(draft);
   const changed = role === null || !sameDefinition(draft, role);
   const definition = { name: draft.name.trim(), description: draft.description, permissions: draft.permissions, protected: draft.protected };
-  // What the grid says now, for a weighing that answers after an edit made while it ran.
   const latest = useRef({ id: draft.id, definition });
   latest.current = { id: draft.id, definition };
   const busy = weigh.pending || apply.pending;
@@ -218,12 +191,6 @@ function RoleEditor({
     setDraft((current) => ({ ...current, ...(source === undefined ? { permissions: [], protected: [] } : ordered(source)) }));
   };
 
-  /**
-   * Ask what an action would do; the confirmation shows it, for what was
-   * weighed. One the grid changed under while it was weighed is weighed
-   * again, as the grid is now. Busy until it has its answer, the weighing
-   * again included.
-   */
   function ask(action: Pending['action'], again = false): Promise<void> {
     const asked = latest.current;
     return weigh.run(
@@ -239,7 +206,6 @@ function RoleEditor({
     );
   }
 
-  /** Do what was confirmed, as it was weighed: the policy changed since, it is weighed again, and asked again. */
   function confirm({ action, id, definition: weighed, impact }: Pending) {
     const name = action === 'save' ? weighed.name : label;
     const confirmed = { instance, revision: impact.revision };
@@ -254,7 +220,6 @@ function RoleEditor({
         }
       },
       {
-        // Saved or overtaken, the roles are read again: grants and edits as they are now.
         affects: affects.roles(),
         onSuccess: (saved) => {
           if (!saved) return ask(action, true);
@@ -428,7 +393,6 @@ function RoleEditor({
         </div>
       </form>
 
-      {/* Inside the editor, so that it is a dialog nested in it: Escape closes it alone. */}
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}
@@ -451,7 +415,6 @@ function RoleEditor({
   );
 }
 
-/** What a change does, before its lines: whether it reaches anyone now, and, weighed again, why. */
 function impactLead(pending: Pending): string {
   const lead = impactNow(pending);
   return pending.again === true ? `The roles or protected environments changed since you asked: this is what it does now. ${lead}` : lead;
@@ -467,7 +430,6 @@ function impactNow({ action, impact }: Pending): string {
   return `It applies at once to everyone the role reaches, people and service accounts; tokens issued before keep at most what they held. ${logged}`;
 }
 
-/** A change's impact, line by line, with whom each reaches. */
 function ImpactList({ impact }: { impact: RoleImpact }) {
   return (
     <ul className="impact-list">
@@ -487,12 +449,6 @@ function ImpactList({ impact }: { impact: RoleImpact }) {
   );
 }
 
-/**
- * The grid: a row per permission, a column for environments and one for
- * protected ones, real checkboxes each named in full for a screen reader
- * ("Developer: Read values in protected environments"). Project-wide
- * permissions have the first column alone, under a heading of their own.
- */
 function RoleGrid({
   name,
   columns,
@@ -549,7 +505,6 @@ function RoleGrid({
         <thead>
           <tr>
             <th scope="col">Permission</th>
-            {/* A phone's narrow columns take the short words; a screen reader always reads the long ones. */}
             <th scope="col">
               <span className="role-grid-long">Environments</span>
               <span className="role-grid-short" aria-hidden>

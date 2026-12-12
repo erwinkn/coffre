@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// coffre-server migrate [database-url]
-//
-// Brings a database up to date with this version of coffre. The URL is the
-// argument, or DATABASE_URL: a direct Postgres URL for a Workers deployment
-// (not Hyperdrive's), or whatever `serve` is given on Node.
 
 import { migrateDatabase } from '@coffre/db/migrate';
 

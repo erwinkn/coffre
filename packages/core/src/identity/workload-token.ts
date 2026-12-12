@@ -4,38 +4,20 @@ import { createLocalJWKSet, errors, importJWK, jwtVerify, type JSONWebKeySet, ty
 
 export type { JSONWebKeySet };
 
-/**
- * An ID token a CI platform signed for a run, as the exchange checks it. The checks run in this order; each
- * refusal says which, as a reason a CI user can act on.
- */
-
-/** A compact JWS is three base64url parts; the whole token at most this long. */
 export const MAX_TOKEN_BYTES = 8 * 1024;
-/** Each side of every time check. */
 export const CLOCK_TOLERANCE_SECONDS = 30;
-/** The oldest token accepted, by its `iat`: tokens handed to a job at its start fit, day-old ones do not. */
 export const MAX_TOKEN_AGE_SECONDS = 3600;
-/** RS256 and ES256 (P-256), as for Access assertions: never `none`, never HS*. */
 export const WORKLOAD_ALGORITHMS = ['RS256', 'ES256'] as const;
 
 export type WorkloadRefusal =
-  /** An enrollment code has reached capacity or a deployment has promoted its replacement. */
   | 'full' | 'superseded'
-  /** Not a compact JWS, or claims that are not the right types. */
   | 'malformed'
-  /** The signature does not verify under the issuer's keys. */
   | 'signature'
-  /** Signed by a key the issuer's set does not hold, now. */
   | 'unknown_key'
-  /** Past its `exp`. */
   | 'expired'
-  /** Its `iat` is more than an hour ago (or its binding's `tokenMinutes`, where its tokens repeat), or not yet. */
   | 'too_old'
-  /** It lives longer than an hour, `exp` − `iat`, where its binding carries its keys. */
   | 'too_long'
-  /** Its `nbf` is still to come. */
   | 'not_yet_valid'
-  /** Its audience is not this instance alone. */
   | 'audience';
 
 export class WorkloadTokenRefused extends Error {
@@ -47,22 +29,14 @@ export class WorkloadTokenRefused extends Error {
   }
 }
 
-/** What a token says before anything about it is trusted: enough to find the binding it would match. */
 export type DecodedToken = {
   header: Record<string, unknown>;
   claims: Record<string, unknown> & { iss: string; sub: string; exp: number; iat: number };
-  /**
-   * SHA-256 of `header.payload`, exactly as received: what the signature
-   * covers, and so the one spelling of the token. Hashing the whole token
-   * would not do: an ES256 signature (r, s) has a twin, (r, n − s), that
-   * verifies the same claims, so the whole token has two spellings.
-   */
   signingInputHash: Buffer;
 };
 
 const PART = /^[A-Za-z0-9_-]+$/;
 
-/** A token's parts and claims, checked for shape and types only. Throws `WorkloadTokenRefused('malformed')`. */
 export function decodeWorkloadToken(token: string): DecodedToken {
   const malformed = (why: string) => new WorkloadTokenRefused('malformed', `the token ${why}`);
   if (typeof token !== 'string' || token.length === 0) throw malformed('is empty');
@@ -80,11 +54,9 @@ export function decodeWorkloadToken(token: string): DecodedToken {
     return value as Record<string, unknown>;
   };
   const [header, claims] = [json(parts[0]!), json(parts[1]!)];
-  // An extension the signer requires to be understood, `b64: false`'s unencoded payload above all, is one this reader does not: it reads `alg` and `kid` alone.
   if (header.crit !== undefined) throw malformed('names a critical header extension');
   for (const name of ['iss', 'sub'] as const) {
     if (typeof claims[name] !== 'string' || claims[name] === '') throw malformed(`has no ${name}, as a nonempty string`);
-    // A database stores no NUL, and UTF-8 no lone surrogate: a claim with one could match nothing, and is no text.
     if (/[\0\p{Cs}]/u.test(claims[name])) throw malformed(`has an ${name} with a NUL or a lone surrogate`);
   }
   for (const name of ['exp', 'iat'] as const) {
@@ -98,17 +70,6 @@ export function decodeWorkloadToken(token: string): DecodedToken {
   };
 }
 
-/**
- * Verify a token under an issuer's keys: the signature by jose, with the
- * algorithms fixed and nothing taken from the header but `alg` and `kid`;
- * the issuer exactly; `exp`, `nbf` and `iat` within the tolerance, `iat` at
- * most an hour old; and the audience, this instance's public URL alone.
- * With `maxLifetime`, in seconds, a token whose `exp` is further than that
- * from its `iat` is refused too. With `maxAge`, in seconds, its `iat` may
- * be that old (`loosestAge`, for a binding whose tokens repeat); with
- * `maxAge: null`, any age, and its own `exp` alone ends it: a token its
- * platform hands out again for hours, a managed identity's. Returns the verified claims.
- */
 export async function verifyWorkloadToken(
   token: string,
   keys: JSONWebKeySet,
@@ -117,7 +78,6 @@ export async function verifyWorkloadToken(
   const options = {
     algorithms: [...WORKLOAD_ALGORITHMS],
     issuer: expected.issuer,
-    // For exp and nbf; iat's bounds are issuedRefusal's, since jose would stretch the hour by the tolerance too.
     clockTolerance: CLOCK_TOLERANCE_SECONDS,
     requiredClaims: ['iss', 'sub', 'exp', 'iat'],
     currentDate: expected.now,
@@ -141,12 +101,6 @@ export async function verifyWorkloadToken(
   return payload as JWTPayload & DecodedToken['claims'];
 }
 
-/**
- * Why a token issued at `iat` may not be exchanged at `now`, both in
- * seconds, or null: issued `maxAge` seconds ago at most, an hour unless
- * said, exactly, and no further ahead than the clock tolerance.
- * Verification and the exchange's commit both ask it.
- */
 export function issuedRefusal(iat: number, now: number, maxAge = MAX_TOKEN_AGE_SECONDS): WorkloadTokenRefused | null {
   if (now - iat > maxAge) {
     return new WorkloadTokenRefused('too_old', `the token was issued more than ${maxAge / 60} minutes ago`);
@@ -155,11 +109,6 @@ export function issuedRefusal(iat: number, now: number, maxAge = MAX_TOKEN_AGE_S
   return null;
 }
 
-/**
- * A token that names no key, or one several keys share, verified by
- * whichever of them signed it: a set may hold several, as while its issuer
- * rotates. At most `MAX_KEYS` tries, each a signature check alone.
- */
 async function anyKey(token: string, matching: errors.JWKSMultipleMatchingKeys, options: Parameters<typeof jwtVerify>[2]): Promise<JWTPayload> {
   for await (const key of matching) {
     try {
@@ -194,20 +143,12 @@ function refusalOf(error: unknown): WorkloadTokenRefused {
   return new WorkloadTokenRefused('signature', 'the token does not verify');
 }
 
-/** At most this many keys in a set, fetched or uploaded. */
 export const MAX_KEYS = 32;
 
-/** One key of an uploaded set, as an owner sees it: its `kid`, its algorithm, and its RFC 7638 thumbprint. */
 export type KeySummary = { kid: string | null; alg: (typeof WORKLOAD_ALGORITHMS)[number]; thumbprint: string };
 
-/**
- * A key set uploaded with a binding, as the binding keeps it: its public
- * keys alone, as canonical JSON, and that JSON's SHA-256, in hex, which
- * stands in the binding where a URL would and so is under its MAC.
- */
 export type UploadedKeys = { jwks: string; digest: string; keys: KeySummary[] };
 
-/** A key set that cannot be uploaded, said so an owner can fix it. */
 export class KeysInvalid extends Error {
   constructor(message: string) {
     super(message);
@@ -215,21 +156,8 @@ export class KeysInvalid extends Error {
   }
 }
 
-/** Members that only a private or a symmetric key has. */
 const PRIVATE_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
 
-/**
- * An issuer's public keys, as uploaded for a binding: a JWKS, `{ "keys": [
- * … ] }`, of RSA keys of 2048 bits or more, for RS256, and P-256 keys, for
- * ES256, each kept with only the members that verify (`kty`, `kid`, `use`,
- * `alg` and the key), in the order of their thumbprints, so that one set
- * however listed has one digest. An RSA key's parameters are checked
- * before jose sees them, since it takes some that verify anything: an
- * exponent of 1 makes every signature its message. Keys for encryption are
- * left out, as from a fetched set; a private or a symmetric key refuses the
- * whole set, since coffre keeps no secret of an issuer's. Throws
- * `KeysInvalid`.
- */
 export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
   const listed = (value as { keys?: unknown } | null)?.keys;
   if (typeof value !== 'object' || value === null || !Array.isArray(listed)) throw new KeysInvalid('the keys are a JWKS: { "keys": [ … ] }');
@@ -252,10 +180,8 @@ export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
       alg = 'RS256';
       const [n, e] = [integer(jwk.n), integer(jwk.e)];
       if (n === null || e === null) throw new KeysInvalid(`${named} is an RSA key without n and e, each a base64url integer in its fewest bytes`);
-      // The modulus's bits counted from its highest set bit, as jose counts them when it verifies.
       if (n.toString(2).length < 2048) throw new KeysInvalid(`${named} is an RSA key under 2048 bits`);
       if (n % 2n === 0n) throw new KeysInvalid(`${named} is not a valid RSA key`);
-      // As NIST SP 800-56B has it: odd, above 2^16, below 2^256.
       if (e % 2n === 0n || e <= 65536n || e >= 2n ** 256n) throw new KeysInvalid(`${named}'s exponent is not one an RSA key signs with: odd, from 65537`);
       key = { kty: 'RSA', ...kidAndUse(jwk), alg, n: jwk.n as string, e: jwk.e as string };
     } else if (jwk.kty === 'EC' && jwk.crv === 'P-256' && (jwk.alg === undefined || jwk.alg === 'ES256')) {
@@ -273,13 +199,11 @@ export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
     keys.push(key);
   }
   if (keys.length === 0) throw new KeysInvalid('the key set holds no key that signs');
-  // By thumbprint, then whole: two kids may name the same key.
   const sorted = keys.map((key) => [`${thumbprint(key)} ${JSON.stringify(key)}`, key] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const jwks = JSON.stringify({ keys: sorted.map(([, key]) => key) });
   return { jwks, digest: createHash('sha256').update(jwks, 'utf8').digest('hex'), keys: keySummaries(jwks) };
 }
 
-/** The keys of a set `uploadedKeys` kept, as an owner sees them. */
 export function keySummaries(jwks: string): KeySummary[] {
   return (JSON.parse(jwks) as JSONWebKeySet).keys.map((key) => ({
     kid: key.kid ?? null,
@@ -288,7 +212,6 @@ export function keySummaries(jwks: string): KeySummary[] {
   }));
 }
 
-/** A key's RFC 7638 thumbprint: the SHA-256 of its required members alone, in lexicographic order. */
 function thumbprint(key: JWK): string {
   const required = key.kty === 'RSA' ? { e: key.e, kty: key.kty, n: key.n } : { crv: key.crv, kty: key.kty, x: key.x, y: key.y };
   return createHash('sha256').update(JSON.stringify(required), 'utf8').digest('base64url');
@@ -296,14 +219,12 @@ function thumbprint(key: JWK): string {
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 
-/** A P-256 coordinate as JWK writes one: 32 bytes, in base64url exactly, so that one key has one spelling. */
 function coordinate(value: unknown): value is string {
   if (typeof value !== 'string' || !BASE64URL.test(value)) return false;
   const bytes = Buffer.from(value, 'base64url');
   return bytes.length === 32 && bytes.toString('base64url') === value;
 }
 
-/** An unsigned integer as JWK writes one, base64url in its fewest bytes; null for anything else. */
 function integer(value: unknown): bigint | null {
   if (typeof value !== 'string' || !BASE64URL.test(value)) return null;
   const bytes = Buffer.from(value, 'base64url');

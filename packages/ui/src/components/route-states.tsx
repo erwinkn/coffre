@@ -2,7 +2,6 @@ import { Link, useRouter, type ErrorComponentProps } from '@tanstack/react-route
 import { ClosedDoor } from './page';
 import { AlertTriangle, Search } from './icons';
 
-/** A path that matches no page. */
 export function NotFound() {
   return (
     <ClosedDoor
@@ -21,12 +20,6 @@ export function NotFound() {
   );
 }
 
-/**
- * A loader or render failure the page itself did not anticipate.
- *
- * Deliberately says nothing about the error's contents: they can include
- * server detail that has no business on screen. Retrying re-runs the loaders.
- */
 export function RouteError({ reset }: ErrorComponentProps) {
   const router = useRouter();
   return (

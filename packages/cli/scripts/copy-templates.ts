@@ -1,6 +1,3 @@
-// Copy examples/workers and examples/node into dist/templates, for
-// `coffre init` once published. Each `.gitignore` becomes `gitignore`,
-// since npm leaves any file called `.gitignore` out of a package.
 import { cpSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

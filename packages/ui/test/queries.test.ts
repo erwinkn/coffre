@@ -44,7 +44,6 @@ const me = {
   environments: [],
 };
 
-/** A client that answers every read and counts the calls, by route. */
 function fakeClient() {
   const calls: string[] = [];
   const answer = <T>(route: string, value: T) => async () => {
@@ -66,7 +65,6 @@ function fakeClient() {
   return { client, calls };
 }
 
-/** Each loader a navigation runs, as the router runs them: the root's, then the page's. */
 const navigate = {
   projects: (queryClient: QueryClient, client: CoffreClient) =>
     Promise.all([loadShell(queryClient, client), queryClient.fetchQuery(queries.projects(client))]),
@@ -76,7 +74,6 @@ const navigate = {
     Promise.all([loadShell(queryClient, client), loadDirectory(queryClient, client)]),
 };
 
-/** A query a mounted component is reading, which an invalidation refetches at once. */
 function onScreen(queryClient: QueryClient, options: Parameters<QueryClient['fetchQuery']>[0]) {
   const observer = new QueryObserver(queryClient, options as never);
   const stop = observer.subscribe(() => {});
@@ -118,7 +115,6 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
   t.mock.timers.enable({ apis: ['Date'] });
   const calls: string[] = [];
   let offline = false;
-  // Every read answers at once, until the network stops answering at all.
   const answer = <T>(route: string, value: T) => () => {
     calls.push(route);
     return offline ? new Promise<T>(() => {}) : Promise.resolve(value);
@@ -142,7 +138,6 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
   ]);
   assert.equal(shell.capabilities.canReadAudit, true);
   assert.deepEqual(held, { ok: true, ...access });
-  // Asked again all the same, behind the page.
   assert.deepEqual(calls.sort(), ['GET /auth', 'GET /me', 'GET /members/token:ci-deploy/access', 'GET /projects']);
 });
 
@@ -161,7 +156,6 @@ test('a tab sends nobody away on a stale no: a service account added back opens 
   const shows = async (freshness: 'fresh' | 'cached') => (await loadSignIn(queryClient, client, 'token:ci-deploy', freshness)) !== null;
   assert.equal(await tabOpens(shows), false, 'removed: nothing to issue');
 
-  // Added back here: the change marks what was read of it stale, and the cache still says removed.
   status = 'active';
   await refresh(queryClient, affects.admission('token:ci-deploy'));
   assert.equal(await tabOpens(shows), true);
@@ -237,11 +231,9 @@ test('a change refetches what is off screen on its next use, not before', async 
   await navigate.users(queryClient, client);
   calls.length = 0;
 
-  // Removing someone from another page: the directory is not on screen.
   await refresh(queryClient, affects.removal('user:dev@acme.example'));
   assert.deepEqual(calls, []);
 
-  // The projects too: they list the grants on every project, which removal ends.
   await navigate.users(queryClient, client);
   assert.deepEqual(calls, ['GET /projects', 'GET /members']);
   assert.ok(queryClient.getQueryState([...keys.directory, { owner: true }])?.isInvalidated === false);
@@ -254,7 +246,6 @@ test('nobody but an owner is asked for the directory', async () => {
   assert.equal(answer.ok, false);
   assert.deepEqual(calls, []);
 });
-
 
 test('the directory keeps which Owners the deployment names, for the tag and the lock', async () => {
   const client = {
@@ -272,10 +263,6 @@ test('the directory keeps which Owners the deployment names, for the tag and the
   assert.equal(result.principals[0]?.declared, true);
 });
 
-/**
- * The environment page's reads, each held until the test answers it: the
- * order they are asked in, and how many are asked before the secrets answer.
- */
 function environmentClient({ accessible, secrets, archivedAt = null }: { accessible: boolean; secrets: () => Promise<unknown>; archivedAt?: string | null }) {
   const calls: string[] = [];
   const asked = (route: string, value: () => Promise<unknown>) => () => {

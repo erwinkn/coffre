@@ -120,7 +120,6 @@ test('stored routes confirm their revision on forward and compute, and the table
   const outOfBand = async (name: string, definition: string | null, routes: string) => {
     const saved = await app.vault.change({ token: hash('owner'), proof: null, ip: null, request: crypto.randomUUID(), op: 'proxy.save', name, definition, routes });
     assert.ok(!('refused' in saved));
-    // Expire the vault's remembered use while the app still has its settled snapshot.
     app.world.memory.reads.clear();
   };
   const saved = await cli.save('forward', { definition: forwarded, digest: empty });

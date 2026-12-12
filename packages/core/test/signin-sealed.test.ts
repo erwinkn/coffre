@@ -57,9 +57,6 @@ test('another key, a tampered byte or a malformed string opens to null', () => {
 });
 
 test('a sealed value spelled another way does not open', () => {
-  // Node's base64url decoder skips characters outside the alphabet and
-  // padding, and ignores the last character's unused bits: each of these
-  // decodes to the sealed bytes, but none is the string seal wrote.
   const sealed = seal(KEY, VALUE, 600);
   const body = sealed.slice(3);
   const last = body.at(-1)!;

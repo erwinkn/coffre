@@ -37,8 +37,6 @@ test('ESLint keeps drizzle queries in the server\'s database layer and the vault
     assert.equal((await lintImport(source, filePath))[0]?.ruleId, 'no-restricted-imports', filePath);
   }
   assert.deepEqual(await lintImport(source, 'packages/server/src/db/example.ts'), []);
-  // In 0.16 an operation names its rows with Drizzle's conditions (`Operation`, in the vault's src/change.ts):
-  // Drizzle is the vault's throughout, as eslint.config.mjs says.
   for (const filePath of ['packages/vault/src/change.ts', 'packages/vault/src/ops/example.ts']) {
     assert.deepEqual(await lintImport(source, filePath), [], filePath);
   }
@@ -64,7 +62,6 @@ test('ESLint has a package import another by name, never by path', async () => {
   assert.deepEqual(await lintImport("import { vault } from '@coffre/vault';", 'packages/server/src/example.ts'), []);
   assert.deepEqual(await lintImport("import { plan } from '../lib/plan.ts';", 'packages/server/src/api/example.ts'), []);
 
-  // Tests may use the dev tooling beside the packages; what ships may not.
   const seed = "import { LOCAL_SEED_DIRECTORY } from '../../../dev/seed-config.mjs';";
   assert.deepEqual(await lintImport(seed, 'packages/server/test/example.test.ts'), []);
   assert.equal((await lintImport(seed, 'packages/server/src/example.ts'))[0]?.ruleId, 'coffre/package-imports');

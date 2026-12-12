@@ -1,7 +1,3 @@
-// The change tools past a value's: each asks for an approval, and its person's Approve on
-// coffre's page runs the API's own route, once, on their browser session with the
-// connection named. A token's or a binding's approval is bound to what the vault
-// weighs it would reach: changed since the page opened, Approve is refused.
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 
@@ -22,12 +18,6 @@ approvalWait.ms = 50;
 let market: ReturnType<typeof project>;
 let prod: ReturnType<typeof environment>;
 
-/**
- * market/prod holds API_KEY and OLD_KEY. Root owns the instance, and admin administers it; dev leads
- * market, so manages ci, a service account that views market/prod and holds
- * a token, `ci-token`; other views market/prod. Each person has a browser
- * session, `<name>-web`.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -60,14 +50,12 @@ type Line = { label: string; value: string; warn?: true };
 type View = { digest: string; basis: string | null; status: string; summary: string; details: Line[] };
 type Decided = { status: string; outcome: { text: string; result?: Record<string, unknown> }; shown: Line[]; message?: string };
 
-/** What a call asked: its approval's id, or the tool's error, as the client reads it. */
 async function asked(token: string, tool: string, args: Record<string, unknown>): Promise<string> {
   const { body } = await callRaw(token, tool, args);
   assert.equal(body.result?.isError, undefined, JSON.stringify(body));
   return (body.result!.structuredContent!.approval as { id: string }).id;
 }
 
-/** The tool's error, as the client reads it: nothing asked. */
 async function refused(token: string, tool: string, args: Record<string, unknown>): Promise<string> {
   const { body } = await callRaw(token, tool, args);
   assert.equal(body.result?.isError, true, JSON.stringify(body));
@@ -80,7 +68,6 @@ async function view(id: string, session: string): Promise<View> {
   return ((await response.json()) as { approval: View }).approval;
 }
 
-/** The person's Approve, with the digest and basis the page showed (`shown`, or the page as it reads now). */
 async function approve(id: string, session: string, shown?: View): Promise<{ status: number; body: Decided }> {
   const page = shown ?? (await view(id, session));
   const response = await app.request(`/api/approvals/${id}`, {
@@ -91,7 +78,6 @@ async function approve(id: string, session: string, shown?: View): Promise<{ sta
   return { status: response.status, body: (await response.json()) as Decided };
 }
 
-/** The API as a person on coffre's page. */
 async function api<T>(session: string, method: string, path: string, body?: unknown): Promise<T> {
   const response = await app.request(`/api${path}`, { method, headers: { ...fromPage(session), 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   assert.ok(response.status < 300, `${method} ${path}: ${response.status} ${await response.clone().text()}`);
@@ -124,7 +110,6 @@ test('generate_secret_value sets a value nobody saw, its recipe kept so that Reg
   assert.deepEqual(Object.keys(randomOf('alphanumeric')).sort(), ['generated', 'value']);
   assert.equal(randomOf('alphanumeric').generated!.recipe, 'bytes:32:base62');
   assert.equal(randomOf('base64url').value.length, 43);
-  // No number of bytes is 17 base64url characters, nor 17 hex ones: drawn whole, cut to length, and no recipe.
   for (const alphabet of ['base64url', 'hex'] as const) {
     const drawn = randomOf(alphabet, 17);
     assert.deepEqual([drawn.value.length, drawn.generated], [17, undefined]);
@@ -195,15 +180,12 @@ test("what only an Owner of the instance may do of an instance role is refused a
   ] as const) {
     assert.match(await refused(token, tool, args), /only an owner of the whole instance/, JSON.stringify(args));
   }
-  // A scope with no role, or on a plain member, is refused as the route refuses it, not asked and then dropped.
   const scoped = { projects: { only: ['market'] } };
   assert.match(await refused(token, 'admit_member', { member: other, scope: scoped }), /a scope goes with a role/);
   assert.match(await refused(token, 'admit_member', { member: other, role: 'member', scope: scoped }), /it takes no scope/);
   assert.equal(await approvals(), 0, 'nothing asked');
-  // What an admin may do is asked: another's role that is no Owner's, a member admitted with none.
   await asked(token, 'admit_member', { member: other, role: 'admin' });
   await asked(token, 'admit_member', { member: 'user:new@acme.example' });
-  // And an Owner asks for an Owner.
   await asked(await connect('root-web', ALL), 'admit_member', { member: 'user:new@acme.example', role: 'owner' });
   assert.equal(await approvals(), 3);
 });
@@ -227,7 +209,6 @@ test("set_access gives what the page showed it replaces: a grant changed since t
   const id = await asked(token, 'set_access', { member: other, changes: { market: 'viewer' } });
   const page = await view(id, 'dev-web');
   assert.deepEqual(page.details.find((line) => line.label === 'market'), { label: 'market', value: 'nothing → viewer' });
-  // Another manager gives them more meanwhile: what the person read is no longer what it replaces.
   await api('root-web', 'PATCH', `/access/${other}`, { market: 'lead' });
   const stale = await approve(id, 'dev-web', page);
   assert.deepEqual([stale.status, stale.body.message], [409, 'this changed since you opened it: open the approval again']);
@@ -276,21 +257,15 @@ test('a person named in another case is the one the vault holds: the page shows 
 });
 
 test("admit_member admits a service account with its first grants, and a person; one who does not run the instance sets one up where the instance's setting lets them (0.14.7)", async () => {
-  // other views market/prod: where the setting takes market in, they set one up there, and Approve has the vault decide it.
   const others = await connect('other-web', ALL);
   assert.equal((await approve(await asked(others, 'admit_member', { member: 'service:built', access: { 'market/prod': 'viewer' } }), 'other-web')).body.status, 'approved');
-  // Asked as `member`, a service account's one role, it is set up as with none: who does not run the instance names no role.
   assert.equal((await approve(await asked(others, 'admit_member', { member: 'service:plain', role: 'member' }), 'other-web')).body.status, 'approved');
-  // Any other role is none a service account holds: refused before anyone is asked, whoever asks, the instance's runner too.
   for (const who of [others, await connect('root-web', ALL)]) assert.match(await refused(who, 'admit_member', { member: 'service:boss', role: 'admin' }), /a service account holds no instance role/);
-  // One asked before that refusal, still pending, is refused on Approve by the vault: nothing set up, nothing said done.
   const stale = await asked(others, 'admit_member', { member: 'service:boss', role: 'member' });
   const was = { member: 'service:boss', role: 'admin' };
   await world.owner.execute(sql`UPDATE mcp_approvals SET arguments = ${JSON.stringify(was)}, digest = decode(${callDigest('admit_member', was)}, 'hex') WHERE id = ${stale}`);
   const old = await approve(stale, 'other-web');
   assert.notEqual(old.body.status, 'approved', JSON.stringify(old.body));
-  // Once the setting leaves market out, they set up none: refused before anyone is asked. dev, who manages access in
-  // market, still would, as the vault lets him.
   await api('root-web', 'PUT', '/settings', { serviceAccounts: { projects: { only: [] } } });
   assert.match(await refused(others, 'admit_member', { member: 'service:deploy', access: { 'market/prod': 'viewer' } }), /you set up no service account/);
   assert.match(await refused(await connect('dev-web', ALL), 'admit_member', { member: 'user:new@acme.example' }), /only an admin or owner of the whole instance/);
@@ -332,7 +307,6 @@ test("issue_service_token binds its approval to what the vault weighs it would r
   const tokens = async () => (await api<{ tokens: { label: string | null; scope: Record<string, string> | null }[] }>('dev-web', 'GET', `/members/${ci}/tokens`)).tokens;
   assert.equal((await tokens()).length, 1);
 
-  // The planted change: ci is given all of market, so a token of all it holds would reach more than the page said.
   await api('root-web', 'PATCH', `/access/${ci}`, { market: 'viewer' });
   const stale = await approve(id, 'dev-web', page);
   assert.deepEqual([stale.status, stale.body.message], [409, 'this changed since you opened it: open the approval again']);
@@ -370,7 +344,6 @@ for (const [tool, args, op, made] of [
 
 test('revoke_service_token ends the token the page names; who does not manage the account is refused before anyone is asked', async () => {
   const [held] = (await api<{ tokens: { id: string }[] }>('dev-web', 'GET', `/members/${ci}/tokens`)).tokens;
-  // ci given all of market, which other does not hold: other, who views market/prod alone, no longer manages it.
   await api('root-web', 'PATCH', `/access/${ci}`, { market: 'viewer' });
   for (const tool of ['revoke_service_token', 'untrust_workload']) {
     assert.match(await refused(await connect('other-web', ALL), tool, { service: 'ci', id: held!.id }), /^you do not manage service:ci/);
@@ -399,7 +372,6 @@ test('trust_workload binds CI runs with the scope the page showed, its unfamilia
   assert.deepEqual(await bindings(), []);
 });
 
-/** A binding of ci's on KUBE under keys that are no longer where its discovery says, as `old-runner`. */
 const moved = () => binding(ci, {
   profile: 'custom', issuer: KUBE, jwksUri: `${KUBE}/old/jwks`, label: 'old-runner',
   claims: canonicalClaims({ sub: 'system:serviceaccount:ci:old' }), scope: JSON.stringify([{ projectId: market.id, environmentId: prod.id, role: 'viewer' }]),

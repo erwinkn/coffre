@@ -19,7 +19,6 @@ import type { projectSettings } from '../options';
 
 const Route = pageRoute<typeof projectSettings>();
 
-/** A project's settings: its slug and folder, and archiving or deleting it. */
 export function ProjectSettingsPage() {
   const { project } = useProject(Route.useParams().project);
   return (
@@ -30,13 +29,6 @@ export function ProjectSettingsPage() {
   );
 }
 
-/**
- * The project's slug and folder, as a form on the page.
- *
- * Renaming changes paths other people and scripts use, so it is laid out in
- * plain sight with what it does and does not affect, rather than tucked
- * behind a menu.
- */
 function GeneralSettings({ project }: { project: ProjectSummary }) {
   const router = useRouter();
   const [slug, setSlug] = useState(project.slug);
@@ -48,14 +40,11 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
   const nextFolder = folder === '' ? null : folder;
   const dirty = slug !== project.slug || nextFolder !== project.folder;
 
-  // Follow a rename made elsewhere (another tab, another person) rather than
-  // keep offering the old values back.
   useEffect(() => {
     setSlug(project.slug);
     setFolder(project.folder ?? '');
   }, [project.slug, project.folder]);
 
-  // Two fields and their Save need no card: the tab already says what they are.
   return (
     <section className="plain-form" aria-label="General">
       <form
@@ -64,14 +53,12 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
           run(
             () => coffre.projects.update(project.slug, {
               slug,
-              // Only when it moves: a move is logged, as `project.move`.
               ...(nextFolder === project.folder ? {} : { folder: nextFolder }),
             }),
             {
               affects: affects.places(),
               onSuccess: async () => {
                 toast.success(slug === project.slug ? 'Project moved' : 'Project saved');
-                // The slug is part of the URL, so a rename has to navigate.
                 if (slug !== project.slug) {
                   await router.navigate({ to: '/projects/$project/settings', params: { project: slug } });
                 }
@@ -137,12 +124,10 @@ function DangerZone({ project }: { project: ProjectSummary }) {
   const { capabilities } = useShell();
   const { pending, error, run } = useAction();
   const isArchived = project.archivedAt !== null;
-  // What archiving it would stop, asked once the dialog opens (D41); Archive waits for the answer.
   const archiving = confirming && !isArchived;
   const { data: lent } = useQuery({ ...queries.references(coffre, project.slug), enabled: archiving });
   const blockers = archiving && lent?.ok === true ? archiveBlockers(project.slug, lent.references) : [];
   const asking = archiving && lent === undefined;
-  // Deleting is for those who run the instance, and only once the project is archived.
   const canDelete = isArchived && capabilities.runsInstance;
 
   return (
@@ -150,7 +135,6 @@ function DangerZone({ project }: { project: ProjectSummary }) {
       <div className="card-row">
         <div>
           <p className="card-row-title">{isArchived ? 'Restore project' : 'Archive project'}</p>
-          {/* Restoring needs no warning: the button says what it does. */}
           {!isArchived && (
             <p className="card-row-desc">Stops every read until restored; nothing is deleted.</p>
           )}

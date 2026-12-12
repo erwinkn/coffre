@@ -1,6 +1,3 @@
-// A raw sign in workerd, as on Cloudflare (`credential-proxy-sign-workers.test.ts`): the credential proxy's own route,
-// with an `hmac()` signer whose `maxBytes` is the ceiling, 12 MiB, and a stand-in for coffre's side that opens
-// the secret the suite gives it (`SUMSUB_SECRET_KEY`) for any handle. The body is read as the platform gives it.
 import type { PluginContext, UseAsked } from '../../src/plugins.ts';
 import { aesGcm, credentialProxy, hmac, privateKey } from '../../src/plugins/credential-proxy.ts';
 
@@ -23,7 +20,6 @@ const proxy = credentialProxy({
 const contextOf = (env: Env) =>
   ({
     publicUrl: 'https://secrets.acme.example',
-    // A handle's request is no workload's.
     workload: async () => null,
     use: async (_caller: unknown, asked: UseAsked) => {
       const expiresAt = new Date(Date.now() + 3_600_000).toISOString();

@@ -1,7 +1,3 @@
-// A person's grants set, changed, given an end or taken away (src/ops/access.ts,
-// `access.grant`), through the contract as the app calls it: who may, at which
-// places, what is written in which generation, what its entry names, what a use
-// by the member does right after, and a grant beside a removal.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -39,14 +35,12 @@ beforeEach(async () => {
   dev = environment(market, 'dev');
   const billingProd = environment(billing, 'prod');
   const scoped = (scope: object) => JSON.stringify(scope);
-  // Old was removed once and is back, in generation 1, with a grant from generation 0 put back; Eve's grant on billing has lapsed.
   stale = grant(old, 'developer', { project: market });
   lapsed = grant(eve, 'viewer', { project: billing }, { expiresAt: new Date(world.now() - 1000) });
   await write(world, ...rows('projects', market, billing), ...rows('environments', prod, dev, billingProd, environment(market, 'ada-dev', { parentId: dev.id, owner: ada })),
     ...rows('secrets', value(world, secret(prod, 'DATABASE_URL'), 'postgres://market')),
     ...rows('roles', role(true, 'owner', ['grant.manage']), role(true, 'admin', ['grant.manage']), role(true, 'member', []),
       role(false, 'viewer', ['secret.read']), role(false, 'developer', ['secret.read', 'secret.use', 'secret.write']), role(false, 'admin', ['grant.manage', 'project.manage'])),
-    // Ada owns the instance and Fay runs it as its Admin; Sam is an Admin of market alone, Dv of every project's dev alone.
     ...rows('principals', principal(ada, { role: 'owner' }), principal(fay, { role: 'admin' }), principal(sam, { role: 'admin', scope: scoped({ projects: { only: [market.id] }, environments: 'all' }) }),
       principal(dv, { role: 'admin', scope: scoped({ projects: 'all', environments: { only: ['dev'] } }) }), principal(bo), principal(eve), principal(ex, { status: 'removed', generation: 1 }),
       principal(old, { generation: 1 }), principal(api)),
@@ -63,7 +57,6 @@ const change = (label: string, who: string, places: Place[]): Presented & Extrac
   ({ ...shown(label), op: 'access.grant', principal: who, changes: places.map((place) => ({ environment: null, expiresAt: null, ...place })) }) as never;
 const set = (label: string, who: string, ...places: Place[]) => vault.change<'access.grant'>(change(label, who, places));
 
-/** What a use of market/prod's `DATABASE_URL` by `label` is answered: the value, or why not. */
 const uses = async (label: string) => {
   const answer = await vault.use({ ...shown(label), project: 'market', environment: 'prod', mine: false, keys: ['DATABASE_URL'], purpose: 'reveal', upstream: null });
   return 'refused' in answer ? answer.refused : answer.values.map((item) => ('refused' in item ? item.refused : item.value))[0];
@@ -81,7 +74,6 @@ const written = async () => {
 };
 const named = (entry: Awaited<ReturnType<typeof written>>) =>
   entry.rows.map(({ row: name, was, now }) => `${(JSON.parse(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
-/** Nothing written by `run`: no change's entry, no grant moved. Its refusal may be logged. */
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await allGrants()];
   await run();
@@ -97,7 +89,6 @@ test('whoever manages access gives a person a role, changes it and takes it away
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['access.grant', fay, { member: eve, changes: [{ environment: prod.id, role: 'viewer', expiresAt: end, was: null }] }]);
   assert.ok(entry.objects.includes(`principal:${eve}`) && entry.objects.includes(`environment:${prod.id}`), entry.objects.join());
-  // Who asked and what lets them, the member's row, the place, the role given and the grant made: no other member's grants.
   assert.deepEqual(named(entry), ['credentials read', 'environments read', 'grants made', 'principals read', 'principals read', 'projects read', 'roles read', 'roles read']);
   assert.equal(world.woken.length, 1);
   world.tick(2000);
@@ -108,11 +99,9 @@ test('whoever manages access gives a person a role, changes it and takes it away
   assert.deepEqual([updated!.id, updated!.role, updated!.expires_at], [made!.id, 'developer', null], 'the same row, its end gone');
   assert.deepEqual((await written()).detail, { member: eve, changes: [{ environment: prod.id, role: 'developer', expiresAt: null, was: 'viewer' }] });
 
-  // An end given is a change of its own.
   const later = new Date(world.now() + 2 * 86_400_000).toISOString();
   assert.deepEqual(await set('fay-cli', eve, { project: 'market', environment: 'prod', role: 'developer', expiresAt: later }), { answer: { changes: ['updated'] } });
   assert.deepEqual(await set('fay-cli', eve, { project: 'market', environment: 'prod', role: 'developer' }), { answer: { changes: ['updated'] } });
-  // Asked as it is, it changes nothing, and is logged all the same.
   const before = await allGrants();
   assert.deepEqual(await set('fay-cli', eve, { project: 'market', environment: 'prod', role: 'developer' }), { answer: { changes: ['unchanged'] } });
   assert.equal(await allGrants(), before);
@@ -138,7 +127,6 @@ test('several places in one change, all of them or none', async () => {
     { answer: { changes: ['created', 'created', 'created'] } });
   assert.deepEqual((await held(eve)).map((row) => [row.role, row.project_id ?? row.environment_id]).sort(), [['developer', market.id], ['viewer', billing.id], ['viewer', dev.id]].sort());
   assert.equal((await held(eve)).find((row) => row.project_id === billing.id)!.id, lapsed.id, 'the lapsed grant on billing, replaced in place');
-  // Given and taken in one change: logged as a grant.
   assert.deepEqual(await set('fay-cli', eve, { project: 'market', role: null }, { project: 'market', environment: 'prod', role: 'viewer' }), { answer: { changes: ['revoked', 'created'] } });
   assert.equal((await written()).action, 'access.grant');
 });
@@ -158,13 +146,11 @@ test('only who manages access at each place changes grants there, and nobody giv
   assert.deepEqual(await set('dv-cli', eve, { project: 'market', environment: 'dev', role: 'viewer' }), { answer: { changes: ['created'] } });
   assert.deepEqual(await set('ada-cli', eve, { project: 'market', role: 'admin' }), { answer: { changes: ['updated'] } }, 'a project Admin, who manages access there');
   assert.deepEqual(await set('eve-cli', bo, { project: 'market', environment: 'prod', role: 'viewer' }), { answer: { changes: ['created'] } }, 'by their grant on market');
-  // A role is given up by whoever manages access there, themselves included.
   assert.deepEqual(await set('eve-cli', eve, { project: 'market', role: null }), { answer: { changes: ['revoked'] } });
   assert.deepEqual(await set('eve-cli', bo, { project: 'market', role: 'viewer' }), { refused: 'no_access' }, 'and with it the access they managed');
 });
 
 test('what the caller held once, or holds by a role whose row is gone, manages nothing', async () => {
-  // Eve held Admin on billing until a second ago; Old held it on market in generation 0, before the removal they came back from.
   await world.owner.execute(sql`DELETE FROM grants WHERE id IN (${lapsed.id}, ${stale.id})`);
   await write(world, ...rows('grants', grant(eve, 'admin', { project: billing }, { expiresAt: new Date(world.now() - 1000) }), grant(old, 'admin', { project: market })));
   await nothingWritten(async () => {
@@ -173,14 +159,11 @@ test('what the caller held once, or holds by a role whose row is gone, manages n
   });
   assert.deepEqual(await set('ada-cli', eve, { project: 'market', role: 'admin' }), { answer: { changes: ['created'] } });
   assert.deepEqual(await set('eve-cli', bo, { project: 'market', role: 'viewer' }), { answer: { changes: ['updated'] } });
-  // The role that gave Eve grant.manage, gone: she holds a name, and no permission.
   await world.owner.execute(sql`DELETE FROM roles WHERE NOT instance AND id = 'admin'`);
   await nothingWritten(async () => assert.deepEqual(await set('eve-cli', bo, { project: 'market', role: 'developer' }), { refused: 'no_access' }));
 });
 
 test('a grant on an environment gives nothing while its role holds what only a project takes, and gives again once the role is narrowed back', async () => {
-  // Eve reads and writes market/prod by a role an Owner made. A writer hides her grant, an Owner widens the role with
-  // grant.manage, which no grant on an environment may hold, and the writer puts the grant back.
   await write(world, ...rows('roles', role(false, 'editor', ['secret.read', 'secret.use', 'secret.write'])), ...rows('grants', grant(eve, 'editor', { environment: prod })));
   const url = (await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM secrets WHERE environment_id = ${prod.id} AND key = 'DATABASE_URL'`))[0]!.id;
   const writes = (label: string) => vault.change({ ...shown(label), op: 'secret.write', project: 'market', environment: 'prod', keys: [{ key: 'DATABASE_URL', value: `by ${label}` }] } as never);
@@ -190,12 +173,10 @@ test('a grant on an environment gives nothing while its role holds what only a p
   const editor = sql`NOT instance AND id = 'editor'`;
   await amend(world, 'roles', editor, { permissions: ['secret.read', 'secret.use', 'secret.write', 'grant.manage'] });
   world.tick(2000);
-  // The grant manages nobody's access at prod, where it would have given grant.manage, and reads and writes nothing either.
   await nothingWritten(async () => assert.deepEqual(await set('eve-cli', bo, { project: 'market', environment: 'prod', role: 'viewer' }), { refused: 'no_access' }));
   assert.equal(await uses('eve-cli'), 'no_access');
   assert.deepEqual(await writes('eve-cli'), { refused: 'no_access' });
 
-  // Narrowed back, it gives what it did.
   await amend(world, 'roles', editor, { permissions: ['secret.read', 'secret.use', 'secret.write'] });
   world.tick(2000);
   assert.equal(await uses('eve-cli'), 'by eve-cli');
@@ -211,13 +192,11 @@ test('a grant asked of a place it cannot be: no role by that id, a project\'s on
       'an end gone on a role taken away refuses the role given beside it');
     assert.deepEqual(await set('fay-cli', eve, { project: 'market', environment: 'ada-dev', role: 'viewer' }), { refused: 'no_access' }, 'Ada\'s personal config');
     assert.deepEqual(await set('fay-cli', eve, { project: 'billing', environment: 'dev', role: 'viewer' }), { refused: 'no_access' }, 'dev is market\'s');
-    // What 0.14 told whoever manages access there of the member.
     assert.deepEqual(await set('fay-cli', ex, { project: 'market', role: 'viewer' }), { refused: 'removed' });
     assert.deepEqual(await set('fay-cli', user('new'), { project: 'market', role: 'viewer' }), { refused: 'not_a_member' });
     assert.deepEqual(await set('bo-cli', user('new'), { project: 'market', role: 'viewer' }), { refused: 'no_access' }, 'and to nobody else');
   });
   assert.deepEqual(await set('fay-cli', eve, { project: 'market', role: 'admin' }), { answer: { changes: ['created'] } });
-  // A role whose row is gone is no role: it is given by nobody.
   await world.owner.execute(sql`DELETE FROM roles WHERE NOT instance AND id = 'viewer'`);
   await nothingWritten(async () => assert.deepEqual(await set('fay-cli', bo, { project: 'market', environment: 'dev', role: 'viewer' }), { refused: 'invalid' }));
 });
@@ -231,7 +210,6 @@ test('a grant left from before a removal is replaced in place, in the member\'s 
   world.tick(2000);
   assert.equal(await uses('old-cli'), 'postgres://market');
 
-  // A row of an earlier generation taken away: nothing was held, and the row goes.
   await world.owner.execute(sql`DELETE FROM grants WHERE id = ${stale.id}`);
   await write(world, ...rows('grants', grant(old, 'developer', { project: market })));
   assert.deepEqual(await set('fay-cli', old, { project: 'market', role: null }), { answer: { changes: ['unchanged'] } });
@@ -257,20 +235,17 @@ test('a change of grants shaped otherwise than the contract says is a fault, bef
     Array.from({ length: 1001 }, (_, i) => ({ project: `p${i}`, role: 'viewer' })),
   ];
   for (const places of bad) {
-    // Each place whole but for what it is wrong in.
     const whole = (places as object[]).map((place) => ({ environment: null, expiresAt: null, ...place }));
     assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: whole as never }, world), TypeError, JSON.stringify(places).slice(0, 80));
   }
   assert.throws(() => OPERATIONS['access.grant'](change('fay-cli', 'user:Eve@acme.example', [{ project: 'market', role: 'viewer' }]), world), TypeError);
   assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: 'market' as never }, world), TypeError);
   assert.throws(() => OPERATIONS['access.grant']({ ...change('fay-cli', eve, []), changes: [{ project: 'market', role: 'viewer' }] as never }, world), TypeError, 'a place says its environment, or null');
-  // The same places, well formed, are not.
   assert.doesNotThrow(() => OPERATIONS['access.grant'](change('fay-cli', eve, Array.from({ length: 1000 }, (_, i) => ({ project: `p${i}`, environment: 'dev', role: 'viewer', expiresAt: '2028-02-29T00:00:00Z' }))), world));
   assert.equal(world.woken.length, 0);
 });
 
 test('a workload\'s session changes no one\'s grants, even where its scope holds `grant.manage`; its service account\'s own token does', async () => {
-  // The service account manages access on market, and its binding's sessions hold that role.
   const scope = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'admin', permissions: { normal: ['grant.manage', 'project.manage'], protected: ['grant.manage', 'project.manage'] } }]);
   const bound = binding(api, { profile: 'kubernetes', scope, policy: '{}' });
   await write(world, ...rows('grants', grant(api, 'admin', { project: market })), ...rows('bindings', bound), ...rows('credentials', session('pod', bound), credential('api-token', api, { scope })));
@@ -302,7 +277,6 @@ test('a grant beside the member\'s removal: the one that commits second starts o
   assert.deepEqual(await set('fay-cli', bo, { project: 'market', environment: 'prod', role: 'viewer' }), { refused: 'removed' });
   assert.deepEqual(await held(bo), []);
 
-  // Two grants to one place side by side: the second reads the first's row and starts over.
   const twice = () => OPERATIONS['access.grant'](change('fay-cli', eve, [{ project: 'market', role: 'viewer' }]), deciding);
   const [first, second] = await Promise.all([prepare(world, twice()), prepare(world, twice())]);
   assert.ok(!('refused' in first!) && !('refused' in second!), 'each decided alone');

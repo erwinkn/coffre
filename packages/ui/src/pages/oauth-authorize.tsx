@@ -13,15 +13,6 @@ const Route = pageRoute<typeof oauthAuthorize>();
 
 type Ready = Extract<AuthorizationView, { status: 'ready' }>;
 
-/**
- * Where an MCP client, such as Claude, sends you to connect: who it is,
- * where coffre's answer goes, and what it may do as you, of every scope,
- * whatever it asked for: what it asked for starts ticked. Nothing is granted
- * until you press Approve, and every connection asks again: there is no
- * silent re-consent. Either answer goes back to the app by `location`,
- * never a form post, which the page's `form-action 'self'` would stop.
- */
-
 export function OauthAuthorizePage() {
   const loaded = Route.useLoaderData();
   const [leaving, setLeaving] = useState(false);
@@ -71,7 +62,6 @@ export function OauthAuthorizePage() {
   );
 }
 
-/** A client or redirect that fails its checks: said here, and never redirected to, which would be an open redirect. */
 function CannotConnect({ message }: { message: string }) {
   return (
     <ClosedDoor icon={<SlashCircle size={18} />} label="Connect an app" title="This app can't connect">
@@ -98,7 +88,6 @@ function Approve({
   const [error, setError] = useState<string | null>(null);
   const { client } = view;
   const unverified = client.registration === 'dcr';
-  // A step-up: the connections this one grants all of and more end once the app has its new one.
   const granted = MCP_SCOPES.filter((scope) => chosen.has(scope));
   const replaced = view.connections.filter((held) => supersedes(granted, held)).length;
   const kept = view.connections.length - replaced;
@@ -133,7 +122,6 @@ function Approve({
 
       <div className="consent-client">
         <LinkIcon size={16} />
-        {/* The website first, which a name cannot fake; a registration has none, and says so. */}
         <span className="cell-stack">
           {client.host !== null ? (
             <span className="consent-host mono">{client.host}</span>

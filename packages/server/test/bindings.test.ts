@@ -1,10 +1,3 @@
-// A service account's trust bindings over HTTP on the 0.16 contract: the list, and making,
-// re-keying and removing one, each one `change`, a making weighed first. The
-// app asks an issuer where its keys are, and words a binding's mistakes,
-// before the vault is asked to change anything. What each costs,
-// request-cost.test.ts holds.
-// Who may bind, and what a binding reaches, is the vault's
-// (packages/vault/test/bindings.test.ts); here, what the app does around it.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -23,10 +16,8 @@ import { openApp } from './app-fixture.ts';
 const KUBE = 'https://kubernetes.acme.example';
 const KEYS = `${KUBE}/openid/v1/jwks`;
 const POD = { sub: 'system:serviceaccount:ci:runner' };
-/** A key set a binding carries, uploaded with it. */
 const CARRIED_KEYS = { keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'ES256', use: 'sig' }] };
 
-/** What the issuers publish, by URL; every URL the app fetched, in order. */
 const published = new Map<string, unknown>();
 const fetched: string[] = [];
 const transport: WorkloadTransport = {
@@ -46,13 +37,6 @@ const [root, ada, bo] = [user('root'), user('ada'), user('bo')];
 const ci = 'token:ci';
 const ids: Record<string, string> = {};
 
-/**
- * Root owns the instance. market has dev and a protected prod. Ada owns
- * market by a grant; Bo is a Developer of market/dev. The service `ci`
- * holds Developer on market/dev and Viewer on market/prod; dev holds
- * DATABASE_URL. `ci-cli` is the service's own token; `root-token` Root's
- * personal token, scoped to market.
- */
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
@@ -77,7 +61,6 @@ beforeEach(async () => {
     ...rows('credentials', credential('root-cli', root), credential('ada-cli', ada), credential('bo-cli', bo), credential('ci-cli', ci),
       credential('root-token', root, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'owner' }]) })),
   );
-  // The schema's check, made once: no request below pays it.
   await app.request('/livez');
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
@@ -88,7 +71,6 @@ const call = async (label: string, method: string, path: string, body?: unknown)
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
 };
-/** What a request cost: the vault's calls and the app's statements. */
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {
   const [calls, statements] = [app.calls.length, app.statements];
   const result = await run();
@@ -97,7 +79,6 @@ async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {
 const refused = ([status, body]: [number, Body]) => [status, body.error, body.reason];
 const bind = (label: string, body: Record<string, unknown>, query = '') => cost(() => call(label, 'POST', `/members/${ci}/bindings${query}`, { profile: 'custom', issuer: KUBE, claims: POD, ...body }));
 const list = (label: string, member = ci) => cost(() => call(label, 'GET', `/members/${member}/bindings`));
-/** The vault's entries not yet signed into the log, past the seed's own. */
 const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { action: string; detail: Record<string, unknown> }).filter((entry) => entry.action !== 'test.write');
 
 type View = { id: string; profile: string; issuer: string; jwksUri: string; keys: unknown; claims: unknown; scope: unknown; policy: unknown; label: string | null; createdAt: string; createdBy: string; lastUsedAt: string | null };
@@ -108,7 +89,6 @@ test('a manager makes a binding: weighed as one, its issuer asked where its keys
   const { binding: made, replaced } = body as { binding: { id: string; scope: unknown }; replaced: string[] };
   assert.deepEqual({ scope: made.scope, replaced }, { scope: { 'market/dev': 'developer' }, replaced: [] });
   assert.deepEqual(calls, ['caller', 'change']);
-  // The discovery document, once, and never the keys: those are fetched by an exchange.
   assert.deepEqual(fetched, [`${KUBE}/.well-known/openid-configuration`]);
 
   const [[listed, shown]] = await list('ada-cli');
@@ -127,7 +107,6 @@ test('the list is the service\'s own, and its managers\': anyone else is told no
     const [[status, body]] = await list(label);
     assert.deepEqual([status, (body as { bindings: View[] }).bindings.length], [200, 1], label);
   }
-  // Bo holds less than the service, and a scoped token of whoever runs the instance manages nothing.
   for (const label of ['bo-cli', 'root-token']) {
     const [answer, calls, statements] = await list(label);
     assert.deepEqual([refused(answer), calls, statements], [[403, 'vault_refused', 'no_access'], ['caller'], 1], label);
@@ -166,7 +145,6 @@ test('a binding is checked before anything is asked: its profile\'s rules, its k
     ['a claim its profile does not take', { profile: 'github', issuer: null, claims: { nope: 'x' } }],
     ['keys that are no JWKS', { jwks: { keys: [{ kty: 'oct', k: 'c2VjcmV0' }] } }],
     ['a policy its profile refuses', { policy: { sessionHours: 1_000 } }],
-    // The contract's shape, which the vault takes as a fault, never a refusal: told here first.
     ['a label with a control character', { label: 'pods\nci' }],
     ['a scope that names no place', { scope: { Market: 'viewer' } }],
     ['an empty scope', { scope: {} }],
@@ -179,7 +157,6 @@ test('a binding is checked before anything is asked: its profile\'s rules, its k
     assert.deepEqual([status, answer.error, calls, statements], [400, 'bad_request', [], 0], what);
     assert.ok(typeof answer.message === 'string' && answer.message.length > 0, what);
   }
-  // An issuer's discovery, asked once the caller is weighed: a document there is none of, and one whose keys' address is longer than a binding keeps.
   const [[status, answer], calls, statements] = await bind('ada-cli', { issuer: 'https://elsewhere.acme.example' });
   assert.deepEqual([status, calls, statements], [400, ['caller'], 1]);
   assert.match(String(answer.message), /coffre could not use https:\/\/elsewhere\.acme\.example/);
@@ -188,7 +165,6 @@ test('a binding is checked before anything is asked: its profile\'s rules, its k
   const [long] = await bind('ada-cli', { issuer: LONG });
   assert.deepEqual(refused(long), [400, 'bad_request', undefined]);
   assert.match(String(long[1].message), /longer than the 2,048 characters a binding keeps/);
-  // The input's own shape, and a member that is no service.
   assert.equal((await bind('ada-cli', { claims: 'x' }))[0][0], 400);
   assert.deepEqual(refused(await call('ada-cli', 'POST', `/members/${ada}/bindings`, { profile: 'custom', issuer: KUBE, claims: POD })), [400, 'bad_request', undefined]);
 });
@@ -226,7 +202,6 @@ test("a preview (`?dryRun=1`) is the binding weighed and not made, as it would b
   assert.deepEqual(((await list('ada-cli'))[0][1] as { bindings: unknown[] }).bindings, [], 'nothing made');
   assert.deepEqual(await pending(), [], 'nothing logged');
 
-  // Whoever does not manage the service makes coffre ask no issuer anything, as a binding made does.
   fetched.length = 0;
   const [answer, refusedCalls, refusedStatements] = await bind('bo-cli', {}, '?dryRun=1');
   assert.deepEqual([refused(answer), refusedCalls, refusedStatements, fetched], [[403, 'vault_refused', 'no_access'], ['caller'], 1, []]);
@@ -244,18 +219,15 @@ test("a preview says what the binding replaces: those asked, and those on its is
   assert.equal(status, 200, JSON.stringify(body));
   const sorted = (list: { id: string; why: string }[]) => [...list].sort((a, b) => a.id.localeCompare(b.id));
   assert.deepEqual(sorted((body as { replaces: { id: string; why: string }[] }).replaces), sorted([{ id: moved.id, why: 'keys_moved' }, { id: named.id, why: 'asked' }]));
-  // And the binding made replaces just those.
   const [[made, answer]] = await bind('ada-cli', { scope: { 'market/dev': 'developer' }, replaces: [named.id] });
   assert.equal(made, 200, JSON.stringify(answer));
   assert.deepEqual([...(answer as { replaced: string[] }).replaced].sort(), [moved.id, named.id].sort());
 });
 
 test("a preview is the binding's own answer: the scope it inherits from what it replaces, as the binding made reaches", async () => {
-  // ci holds Developer on market/dev and Viewer on market/prod. A binding of its under the keys discovery finds reaches market/prod alone.
   const prodOnly = JSON.stringify([{ projectId: ids.market, environmentId: ids.prod, role: 'viewer' }]);
   const kept = binding(ci, { profile: 'custom', issuer: KUBE, jwksUri: KEYS, claims: JSON.stringify({ sub: 'system:serviceaccount:ci:kept' }), scope: prodOnly });
   await write(world, ...rows('bindings', kept));
-  // With no scope said, the preview reaches what the binding made reaches, and replaces what it replaces: nothing.
   const [[status, plan]] = await bind('ada-cli', {}, '?dryRun=1');
   assert.equal(status, 200, JSON.stringify(plan));
   const [[made, answer]] = await bind('ada-cli', {});
@@ -266,8 +238,6 @@ test("a preview is the binding's own answer: the scope it inherits from what it 
 });
 
 test("a preview refuses no binding for those only a stand-in for its keys would replace", async () => {
-  // Two bindings under the keys discovery finds at one environment, in roles no binding could inherit both of: a stand-in
-  // for the keys would replace both and be refused; the binding replaces neither, and its preview says so.
   const dev = (role: string) => JSON.stringify([{ projectId: ids.market, environmentId: ids.dev, role }]);
   await write(world, ...rows('bindings',
     binding(ci, { profile: 'custom', issuer: KUBE, jwksUri: KEYS, claims: JSON.stringify({ sub: 'system:serviceaccount:ci:a' }), scope: dev('viewer') }),
@@ -278,12 +248,10 @@ test("a preview refuses no binding for those only a stand-in for its keys would 
 });
 
 test("the vault's refusals, in words: who does not manage the service, a role the instance lacks, a service that is not there", async () => {
-  // Whoever does not manage the service makes coffre ask no issuer anything: a member with no grant on it, a scoped token, the service itself.
   for (const label of ['bo-cli', 'root-token', 'ci-cli']) {
     const [answer, calls, statements] = await bind(label, {});
     assert.deepEqual([refused(answer), calls, statements, fetched], [[403, 'vault_refused', 'no_access'], ['caller'], 1, []], label);
   }
-  // Keys it carries are asked of no one: the vault alone weighs who binds.
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const [carried, carriedCalls] = await bind('bo-cli', { jwks: { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'ES256', use: 'sig' }] } });
   assert.deepEqual([refused(carried), carriedCalls], [[403, 'vault_refused', 'no_access'], ['change']]);
@@ -306,13 +274,11 @@ test("an issuer's bindings re-keyed: each replaced by one the same but for its k
   const [[, listed]] = await list('ada-cli');
   const [only] = (listed as { bindings: View[] }).bindings;
   assert.deepEqual([only!.id, only!.jwksUri.startsWith('sha256:'), (only!.keys as { kid: string }[]).map((key) => key.kid)], [bindings[0]!.id, true, ['k2']]);
-  // The same keys again, and an issuer with no binding.
   assert.deepEqual(refused((await cost(() => call('ada-cli', 'POST', `/members/${ci}/bindings/keys`, { issuer: KUBE, jwks })))[0]), [409, 'conflict', 'same_keys']);
   assert.deepEqual(refused((await cost(() => call('ada-cli', 'POST', `/members/${ci}/bindings/keys`, { issuer: 'https://other.acme.example', jwks })))[0]), [404, 'not_found', 'unknown_binding']);
 });
 
 test("re-keying's preview (`?dryRun=1`) is the same change weighed, one call: the keys as checked, the bindings it replaces, and what it withholds; nothing made", async () => {
-  // Three bindings on the issuer: two made at once, the lower id first, then one a second later. Both environments hold a sensitive value.
   const scope = (...grants: [string, string][]) => JSON.stringify(grants.map(([environment, role]) => ({ projectId: ids.market, environmentId: ids[environment], role })));
   const later = new Date(Date.now() - 60_000);
   const of = (id: string, more: Parameters<typeof binding>[1]) => binding(ci, { id, profile: 'custom', issuer: KUBE, jwksUri: KEYS, claims: JSON.stringify(POD), createdAt: new Date(later.getTime() - 1_000), ...more });
@@ -326,23 +292,18 @@ test("re-keying's preview (`?dryRun=1`) is the same change weighed, one call: th
   const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = publicKey.export({ format: 'jwk' });
   const jwks = { keys: [{ ...jwk, kid: 'k2', alg: 'ES256', use: 'sig' }] };
-  // RFC 7638: the SHA-256 of the required members, in lexicographic order, in base64url.
   const thumbprint = createHash('sha256').update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest('base64url');
   const logged = (await pending()).length;
   const [[status, body], calls, statements] = await cost(() => call('ada-cli', 'POST', `/members/${ci}/bindings/keys?dryRun=1`, { issuer: KUBE, jwks }));
   assert.equal(status, 200, JSON.stringify(body));
-  // Where the keys it carries are: their digest, as the bindings made would name them.
   const { jwksUri, ...rest } = body as { jwksUri: string };
   assert.match(jwksUri, /^sha256:[0-9a-f]{64}$/);
-  // Those it replaces oldest first, then by id; what each new binding withholds, once each, sorted.
   assert.deepEqual(rest, { issuer: KUBE, keys: [{ kid: 'k2', alg: 'ES256', thumbprint }], replaces: [prodOnly.id, devOnly.id, both.id], withheld: ['market/dev', 'market/prod'] });
   assert.deepEqual([calls, statements], [['weigh'], 0]);
   const live = async () => ((await list('ada-cli'))[0][1] as { bindings: { id: string; jwksUri: string }[] }).bindings;
   assert.deepEqual([(await pending()).length, (await live()).map((row) => row.id).sort()], [logged, [prodOnly.id, devOnly.id, both.id].sort()], 'nothing made, nothing logged');
-  // Refused as re-keying is: by whoever does not manage the service, on an issuer with no binding, with keys they carry already.
   assert.deepEqual(refused((await cost(() => call('bo-cli', 'POST', `/members/${ci}/bindings/keys?dryRun=1`, { issuer: KUBE, jwks })))[0]), [403, 'vault_refused', 'no_access']);
   assert.deepEqual(refused((await cost(() => call('ada-cli', 'POST', `/members/${ci}/bindings/keys?dryRun=1`, { issuer: 'https://other.acme.example', jwks })))[0]), [404, 'not_found', 'unknown_binding']);
-  // Made, the bindings replace those the preview said, and name the keys where it said.
   const [made, answer] = await call('ada-cli', 'POST', `/members/${ci}/bindings/keys`, { issuer: KUBE, jwks });
   assert.deepEqual([made, (answer as { replaced: string[] }).replaced], [200, rest.replaces]);
   assert.deepEqual((await live()).map((row) => row.jwksUri), [jwksUri, jwksUri, jwksUri]);

@@ -17,7 +17,6 @@ export type FakeInstallation = {
   repositories: FakeRepository[];
 };
 
-/** acme's repositories, private ones among them, and a user's; one installation suspended. */
 export function fakeInstallations(): FakeInstallation[] {
   return [
     {
@@ -47,37 +46,17 @@ export function fakeInstallations(): FakeInstallation[] {
   ];
 }
 
-/**
- * The deployment's GitHub App, as GitHub's REST API answers it, under
- * `/github/api` beside the fake GitHub's sign-in: the app's JWT, checked
- * against its public key as GitHub does, buys installation tokens, which
- * list each installation's repositories. What `@coffre/core`'s `GitHubApp`
- * runs against, through its real code paths.
- *
- * Its private key is GitHub's download, PKCS #1: `privateKey`, for the
- * deployment's configuration, made at `start()` unless given.
- */
 export class FakeGitHubApp {
   readonly #origin: () => string;
   readonly appId = '1001';
   readonly name = 'Coffre (dev)';
   readonly slug = 'coffre-dev';
-  /** Its OAuth client, for signing people in: a GitHub App's client ID, and a local fixture for its secret. */
   readonly clientId = 'Iv23li-coffre-dev';
   readonly clientSecret = 'coffre-dev-app-secret';
-  /**
-   * What it may do, as its settings page grants it. Its user tokens carry
-   * these, not OAuth scopes: their email addresses with `emails`, and
-   * organization memberships with `members`, where it is installed.
-   */
   permissions: { metadata: 'read'; emails?: 'read'; members?: 'read' } = { metadata: 'read', emails: 'read', members: 'read' };
-  /** The installations, by account; a test edits them as it likes. */
   installations: FakeInstallation[] = fakeInstallations();
-  /** How long an installation token lives: an hour, as GitHub's. */
   tokenTtlMs = 60 * 60 * 1000;
-  /** Installation tokens issued so far. */
   tokensIssued = 0;
-  /** Every request answered 503 when set: GitHub down. */
   down = false;
   #privateKey: string | undefined;
   #publicKey: KeyObject | null = null;
@@ -88,13 +67,11 @@ export class FakeGitHubApp {
     this.#privateKey = privateKey;
   }
 
-  /** The app's private key, PKCS #1 PEM, as GitHub downloads it. */
   get privateKey(): string {
     if (this.#privateKey === undefined) throw new Error('the fake GitHub App is not started');
     return this.#privateKey;
   }
 
-  /** What a deployment's `githubApp(…)` names to reach this one, for repositories and sign-in alike. */
   get options(): { appId: string; privateKey: string; clientId: string; clientSecret: string; webUrl: string; apiUrl: string } {
     return {
       appId: this.appId,
@@ -106,7 +83,6 @@ export class FakeGitHubApp {
     };
   }
 
-  /** Whether it is installed on this account, and not suspended: where its user tokens reach. */
   installedOn(login: string): boolean {
     return this.installations.some((each) => each.account.login.toLowerCase() === login.toLowerCase() && !each.suspended);
   }
@@ -119,7 +95,6 @@ export class FakeGitHubApp {
     this.#publicKey = createPublicKey(this.#privateKey);
   }
 
-  /** Every token issued dies now: as when the app is reinstalled. */
   revokeTokens(): void {
     this.#tokens.clear();
   }
@@ -165,7 +140,6 @@ export class FakeGitHubApp {
     return [200, { id: Number(this.appId), slug: this.slug, name: this.name, client_id: this.clientId, html_url: `${this.#origin()}/github/apps/${this.slug}`, permissions: this.permissions }];
   }
 
-  /** https://docs.github.com/en/rest/apps/apps#list-installations-for-the-authenticated-app */
   #installations(url: URL): unknown[] {
     const perPage = Math.min(Number(url.searchParams.get('per_page') ?? 30), 100);
     return this.installations.slice(0, perPage).map((installation) => ({
@@ -177,7 +151,6 @@ export class FakeGitHubApp {
     }));
   }
 
-  /** https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app */
   #issue(id: number): Answer {
     const installation = this.installations.find((each) => each.id === id);
     if (installation === undefined) return notFound();
@@ -189,7 +162,6 @@ export class FakeGitHubApp {
     return [201, { token, expires_at: new Date(expiresAt).toISOString().replace(/\.\d{3}Z$/, 'Z'), permissions: this.permissions, repository_selection: 'selected' }];
   }
 
-  /** https://docs.github.com/en/rest/apps/apps#get-a-repository-installation-for-the-authenticated-app */
   #installationOf(name: string): Answer {
     const installation = this.installations.find((each) =>
       each.repositories.some((repository) => `${each.account.login}/${repository.name}`.toLowerCase() === name.toLowerCase()),
@@ -198,7 +170,6 @@ export class FakeGitHubApp {
     return [200, { id: installation.id, account: { login: installation.account.login, id: installation.account.id }, suspended_at: installation.suspended ? '2026-01-01T00:00:00Z' : null }];
   }
 
-  /** https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation */
   #page(installation: FakeInstallation, url: URL): unknown {
     const perPage = Math.min(Number(url.searchParams.get('per_page') ?? 30), 100);
     const page = Math.max(Number(url.searchParams.get('page') ?? 1), 1);
@@ -222,7 +193,6 @@ export class FakeGitHubApp {
     };
   }
 
-  /** As the app, by its JWT: RS256 under its key, issued by its ID, for ten minutes at most. */
   async #asApp(req: IncomingMessage, res: ServerResponse, answer: () => Answer): Promise<void> {
     if (this.down) return send(res, [503, { message: 'Service Unavailable' }]);
     const jwt = authorizationToken(req, ['bearer']);
@@ -236,7 +206,6 @@ export class FakeGitHubApp {
     send(res, answer());
   }
 
-  /** As an installation, by a token it issued that lives still. */
   async #asInstallation(req: IncomingMessage, res: ServerResponse, answer: (installation: FakeInstallation) => Answer): Promise<void> {
     if (this.down) return send(res, [503, { message: 'Service Unavailable' }]);
     const token = this.#tokens.get(authorizationToken(req, ['bearer', 'token']) ?? '');

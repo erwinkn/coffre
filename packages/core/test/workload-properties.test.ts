@@ -10,10 +10,6 @@ import { canonicalHtu, parseProof, thumbprint, verifyProof } from '../src/identi
 import { checkPolicy, policyText, POLICY_FIELDS, type WorkloadProfile } from '../src/identity/workloads.ts';
 import { propertySettings } from './properties.ts';
 
-// Properties of workload access: what a
-// proof signs, and the canonical forms both sides compute. Each is checked
-// against what it must be, not against how the code gets there.
-
 const ORIGIN = 'https://secrets.acme.example';
 const NOW = 1_792_805_400;
 const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
@@ -79,7 +75,6 @@ test(`a proof verifies for its request, its signature twin with the same jti, an
       changed.url = r.url.replace('/use/', '/use/x');
       break;
     case 'slash':
-      // The same htu, another path upstream.
       changed.url = r.url.replace('/use/', '/use//');
       break;
     case 'query': {
@@ -99,7 +94,6 @@ test(`a proof verifies for its request, its signature twin with the same jti, an
       changed.token = `${r.token.slice(0, -1)}${r.token.endsWith('A') ? 'B' : 'A'}`;
       break;
     case 'claim': {
-      // Any claim changed after signing, whichever: the signature covers each.
       const claims = { ...parsed.claims } as Record<string, unknown>;
       const name = tc.draw(gs.sampledFrom(Object.keys(claims)));
       claims[name] = typeof claims[name] === 'number' ? (claims[name] as number) + 1 : `${String(claims[name]).slice(0, -1)}${String(claims[name]).endsWith('A') ? 'B' : 'A'}`;
@@ -143,11 +137,6 @@ const pathPart = gs.oneOf(
   gs.sampledFrom(['/', '//', '/./', '/../', '\\']),
 );
 
-/**
- * The reference: a path as Cloudflare normalizes it by default, step by step
- * as its docs list them: unreserved escapes decoded and the rest upper case,
- * `\` made `/`, runs of `/` merged, then RFC 3986's dot-segment removal.
- */
 function cloudflarePath(raw: string): string {
   let path = raw.replace(/%([0-9a-fA-F]{2})/g, (_, code: string) => (UNRESERVED.has(parseInt(code, 16)) ? String.fromCharCode(parseInt(code, 16)) : `%${code.toUpperCase()}`));
   path = path.replaceAll('\\', '/').replace(/\/+/g, '/');
@@ -171,23 +160,19 @@ test(`canonicalHtu is idempotent, drops the query, and normalizes the path as Cl
   const once = canonicalHtu(input);
   assert.equal(canonicalHtu(once), once, input);
   assert.equal(once, `https://${host.toLowerCase().replace(':443', '')}${cloudflarePath(`/${path}`)}`, input);
-  // An escape left is an escape of what needs one, in upper case.
   for (const [, code] of once.matchAll(/%(..)/g)) {
     assert.match(code!, /^[0-9A-F]{2}$/);
     assert.ok(!UNRESERVED.has(parseInt(code!, 16)), `${code} escapes an unreserved character`);
   }
-  // A lone % anywhere in the path makes it no URL a proof signs: two paths would read as one.
   const at = tc.draw(gs.integers({ minValue: 0, maxValue: path.length }));
   const lone = `HTTPS://${host}/${path.slice(0, at)}%${tc.draw(gs.sampledFrom(['', 'g', '3', 'z1']))}/x`;
   assert.throws(() => canonicalHtu(lone), TypeError, lone);
 }, propertySettings(256)));
 
-/** Where the caller picks the token's audience (section 4.2), so it always names the key. */
 const KEY_NAMING_PROFILES: readonly WorkloadProfile[] = ['github', 'github-reusable', 'github-reusable-organization', 'gcp', 'fly', 'vercel'];
 const ENVIRONMENTS = ['6b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3', 'a0b1c2d3-e4f5-4061-8273-8495a6b7c8d9'];
 const KEYS = ['0f0e0d0c-0b0a-4908-8706-050403020100', 'ffeeddcc-bbaa-4998-8776-554433221100', '12345678-9abc-4def-8123-456789abcdef'];
 
-/** A valid policy for `profile`, as some caller might spell it: in any order, IDs in any case, lists repeated, defaults said or not. */
 function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, unknown> {
   const allowed = POLICY_FIELDS[profile];
   const policy: Record<string, unknown> = {};
@@ -197,7 +182,6 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, u
     if (field !== 'audience' && field !== 'replicas' && !tc.draw(gs.booleans())) continue;
     switch (field) {
       case 'audience': policy.audience = tc.draw(gs.sampledFrom(['api://coffre-acme', 'https://coffre.acme.example'])); break;
-      // Off is refused where the caller picks the audience; said on, or not at all, it is on there.
       case 'keyAudience': policy.keyAudience = KEY_NAMING_PROFILES.includes(profile) ? true : tc.draw(gs.booleans()); break;
       case 'reads': policy.reads = Object.fromEntries(some(ENVIRONMENTS).filter((id, i, all) => all.indexOf(id) === i).map((id) => [caseOf(id), {
         ...(tc.draw(gs.booleans()) ? { keys: tc.draw(gs.booleans()) ? '*' : some(KEYS).map(caseOf) } : {}),
@@ -216,12 +200,10 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, u
   return Object.fromEntries(Object.entries(policy).sort(() => (tc.draw(gs.booleans()) ? 1 : -1)));
 }
 
-/** What a policy means, from any spelling of it: the model `checkPolicy` must agree with. */
 function meaning(profile: WorkloadProfile, policy: Record<string, unknown>) {
   const reads = policy.reads === undefined ? {} : Object.fromEntries(Object.entries(policy.reads as Record<string, { keys?: string[] | '*' }>).map(([id, read]) => [id.toLowerCase(), {
     keys: read.keys === '*' ? '*' : [...new Set((read.keys ?? []).map((key) => key.toLowerCase()))].sort(),
   }]).filter(([, read]) => (read as { keys: unknown }).keys === '*' || ((read as { keys: string[] }).keys.length > 0))
-    // By environment, whatever order the policy names them in: a map's meaning has no order.
     .sort(([x], [y]) => ((x as string) < (y as string) ? -1 : (x as string) > (y as string) ? 1 : 0)));
   return {
     profile,
@@ -286,10 +268,6 @@ test(`a child's intersection allows nothing either side does not, seed ${setting
   }
 }, propertySettings(512)));
 
-/**
- * The reference: the path the proxy is about to send, by segments, matched
- * whole against each prefix, with nothing an upstream might read otherwise.
- */
 function reference(paths: readonly string[], url: string): boolean {
   const segments = new URL(url).pathname.split('/').slice(1);
   if (segments.some((part) => /%2e|%2f|%5c|%25|%3b|;/i.test(part))) return false;
@@ -299,7 +277,6 @@ function reference(paths: readonly string[], url: string): boolean {
   });
 }
 
-/** How an upstream that decodes escapes once, then resolves dot segments and drops `;` parameters (Tomcat), reads a path. */
 function upstreamReads(url: string): string {
   const decoded = new URL(url).pathname.split('/').map((part) => decodeURIComponent(part).split(';')[0]).join('/');
   return new URL(decoded, 'https://api.stripe.com').pathname;

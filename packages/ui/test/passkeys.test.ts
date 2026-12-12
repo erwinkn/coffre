@@ -10,7 +10,6 @@ import { aaguidOf, assertPasskey, base64url, bytesOf, createPasskey, PasskeyFail
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const refused = (reason: string) => json(403, { error: 'vault_refused', message: 'refused', reason });
 
-/** A client whose requests go through the step-up to `answer`, and what each request sent. */
 function stepped(prompt: StepUp, answer: (request: Request, nth: number) => Response) {
   const sent: string[] = [];
   const send = (async (request: Request) => {
@@ -108,7 +107,6 @@ test('before a change that leaves the page, the touch is asked only when the ses
   assert.equal(await none, true);
 });
 
-/** A browser whose `navigator.credentials` answers with `credential`, or throws `error`; what it was asked. */
 function fakeBrowser(answer: { credential?: unknown; error?: Error }) {
   const asked: { get?: CredentialRequestOptions; create?: CredentialCreationOptions } = {};
   const reply = async () => {
@@ -155,7 +153,6 @@ test('a touch asks for user verification and sends each field as base64url', asy
 
 test('a new passkey is named after its authenticator, from the AAGUID in its data', async (t) => {
   t.after(() => Reflect.deleteProperty(globalThis, 'window'));
-  // iCloud Keychain's AAGUID, at bytes 37 to 53.
   const data = new Uint8Array(55);
   data.set([0xdd, 0x4e, 0xc2, 0x89, 0xe0, 0x1d, 0x41, 0xc9, 0xbb, 0x89, 0x70, 0xfa, 0x84, 0x5d, 0x4b, 0xf2], 37);
   assert.equal(aaguidOf(data), 'dd4ec289-e01d-41c9-bb89-70fa845d4bf2');
@@ -171,7 +168,6 @@ test('a new passkey is named after its authenticator, from the AAGUID in its dat
   assert.equal(options.authenticatorSelection?.userVerification, 'required');
   assert.equal(options.attestation, 'none');
   assert.equal((await createPasskey({ ...CEREMONY, userName: 'ada@acme.example', name: '  Work laptop ' })).name, 'Work laptop');
-  // An authenticator the directory does not name: numbered.
   data.fill(0, 37, 53);
   assert.equal((await createPasskey({ ...CEREMONY, userName: 'ada@acme.example', index: 2 })).name, 'Passkey 2');
 });
@@ -189,7 +185,6 @@ test('a refused or unsupported ceremony says why, in words the page shows as the
     assert.ok(failure instanceof PasskeyFailure);
     assert.match(failureMessage(failure), said);
   }
-  // A browser without the accessors coffre reads the key by.
   fakeBrowser({ credential: { type: 'public-key', rawId: bytes(1), response: { clientDataJSON: bytes(1) } } });
   await assert.rejects(createPasskey({ ...CEREMONY, userName: 'ada@acme.example' }), /cannot add a passkey/);
   Object.defineProperty(globalThis, 'window', { value: { isSecureContext: false, PublicKeyCredential: function () {} }, configurable: true });

@@ -1,5 +1,3 @@
-// Local fixture for bench.ts --hot. Only disposable credentials cross the private IPC channel.
-// The caller holds the DPoP key and sends its thumbprint. The upstream lives in the fixture.
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 

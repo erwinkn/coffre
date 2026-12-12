@@ -4,45 +4,22 @@ import { sql } from 'drizzle-orm';
 
 import { PROJECT_ROLES, type RoleRow } from './policy.ts';
 
-/** A project with its environments, as a page lists them: no key, no value. `archivedAt` is ISO 8601. */
 export type PlaceRow = {
   id: string;
   slug: string;
   archived: boolean;
   archivedAt: string | null;
-  /** The folder it is listed in, or null for none. */
   folder: string | null;
-  /** `parent`: the environment it inherits from, a personal config's the one it is a config of. */
   environments: { id: string; slug: string; archived: boolean; archivedAt: string | null; protected: boolean; owner: string | null; parent: { id: string; slug: string; archived: boolean; protected: boolean } | null }[];
 };
 
-/** A time as the API says it: ISO 8601, whichever way the driver hands it back. */
 const iso = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
 
-/**
- * The projects `within` names, by id, or every project for null, each with
- * its environments: one statement. A deletion's tombstone is no place. The
- * rows are read as they are, their MACs unchecked: they say what a page
- * lists, and decide no use and no change.
- *
- *   granting  only the projects a grant naming this project role is on,
- *             lapsed or of a membership before a removal too
- *   most      at most one environment past this many, to see there are more
- *             (a project with none is one): the caller refuses past it
- */
 export async function places(db: Queryable, within: readonly string[] | null, only: { granting?: string; most?: number } = {}): Promise<PlaceRow[]> {
   const most = only.most === undefined ? sql`` : sql` LIMIT ${only.most + 1}`;
   return placesOf(await rowsOf<PlacesRow>(db, sql`${placesQuery(within, only.granting)} ORDER BY p.slug, e.slug${most}`));
 }
 
-/**
- * `places`, with what weighs whether the caller sets up a service account
- * (`setsUpServices`): where people set them up themselves, as the policy
- * row keeps it (JSON, projects by id; null when the instance has no policy
- * row), and, with `roles`, every project role's row, any of which may be
- * one they could give one, as the vault reads them for `member.put`. One
- * statement still: a page's every render asks it (`GET /me`).
- */
 export async function placesWithSetup(db: Queryable, within: readonly string[] | null, roles: boolean): Promise<{ places: PlaceRow[]; setting: string | null; roles: RoleRow[] }> {
   const [row] = await rowsOf<{ places: PlacesRow[] | null; setting: string | null; roles: RoleRow[] | null }>(
     db,
@@ -57,7 +34,6 @@ export async function placesWithSetup(db: Queryable, within: readonly string[] |
 
 type PlacesRow = { project_id: string; project: string; project_archived_at: Date | string | null; folder: string | null; id: string | null; slug: string; archived_at: Date | string | null; protected: boolean; owner: string | null; parent_id: string | null; parent_slug: string | null; parent_archived: boolean | null; parent_protected: boolean | null };
 
-/** The places' rows, one an environment (a project with none, one with its columns null), in no order. */
 function placesQuery(within: readonly string[] | null, granting?: string) {
   const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
   const granted = granting === undefined ? sql`true` : sql`p.id IN (SELECT COALESCE(g.project_id, ge.project_id) FROM grants g LEFT JOIN environments ge ON ge.id = g.environment_id WHERE g.role = ${granting})`;
@@ -71,7 +47,6 @@ function placesQuery(within: readonly string[] | null, granting?: string) {
       WHERE ${scoped} AND ${granted} AND strpos(p.slug, '~') = 0`;
 }
 
-/** The rows `placesQuery` reads, as projects with their environments, in their order. */
 function placesOf(rows: readonly PlacesRow[]): PlaceRow[] {
   const found = new Map<string, PlaceRow>();
   for (const row of rows) {
@@ -88,12 +63,6 @@ function placesOf(rows: readonly PlacesRow[]): PlaceRow[] {
   return [...found.values()];
 }
 
-/**
- * The environments `ids` names, by path as they are named now
- * (`market/prod`), in the order given; one deleted, or not found, is left
- * out. One statement on the primary keys. What a workload's sign-in answers
- * the places its session reaches with, which the vault names by id.
- */
 export async function environmentPaths(db: Queryable, ids: readonly string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   const rows = await rowsOf<{ id: string; path: string }>(db, sql`
@@ -105,18 +74,8 @@ export async function environmentPaths(db: Queryable, ids: readonly string[]): P
   return ids.flatMap((id) => named.get(id) ?? []);
 }
 
-/** Environments may inherit through three above them, and a personal config sits one below: as a use reads a chain (`@coffre/vault`'s use.ts). */
 const CHAIN = 4;
 
-/**
- * How many keys each of `environments` holds, as a read of it resolves
- * them: its own, and for a fork those it inherits, the nearest live row
- * deciding (an archived one, an override reset, is passed over, as a use
- * passes it), and none past a key the fork dismissed. With, for each of their projects, how many names those
- * of `environments` that are also in `counted` hold between them: the same
- * key in dev and prod is one. One statement, whatever the instance holds;
- * the rows it reads are the keys of those environments and their chains.
- */
 export async function keyCounts(db: Queryable, environments: readonly string[], counted: readonly string[]): Promise<{ environments: Map<string, number>; projects: Map<string, number> }> {
   const rows = await rowsOf<{ project_id: string; environment_id: string | null; keys: number; names: number }>(
     db,
@@ -150,14 +109,8 @@ export async function keyCounts(db: Queryable, environments: readonly string[], 
   return counts;
 }
 
-/** A personal config, as its project's maintainers list it: whose, of what, and its keys by name. */
 export type PersonalRow = { owner: string; of: string | null; slug: string; keys: string[]; archived: boolean; createdAt: string };
 
-/**
- * The project of `slug` among `within` (by id, or every one for null), and
- * its personal configs, archived ones too, each with its live keys' names:
- * one statement. Null when there is no such project among them.
- */
 export async function personalConfigs(db: Queryable, slug: string, within: readonly string[] | null): Promise<{ id: string; configs: PersonalRow[] } | null> {
   const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
   const rows = await rowsOf<{ project_id: string; slug: string | null; owner: string | null; of: string | null; archived: boolean | null; created_at: Date | string | null; keys: string[] | null }>(

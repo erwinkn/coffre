@@ -17,13 +17,6 @@ import {
   type WorkloadProfile,
 } from '@coffre/core/identity';
 
-/**
- * A token of each platform, shaped from its documentation (none of these
- * has an account to sign one live: section 12.1), and the binding that
- * names its workload: each verifies and matches, and each of its
- * profile's required claims, left out, refuses it.
- */
-
 const ORIGIN = 'https://secrets.acme.example';
 const SERVICE = 'token:web';
 const JKT = 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs';
@@ -46,18 +39,14 @@ type Platform = {
   issuer: string | null;
   claims: BindingClaims;
   policy?: Record<string, unknown>;
-  /** What the platform signs, but `iat`, `exp` and the audience. */
   token: Record<string, unknown>;
-  /** How long the platform's token lives, in seconds. */
   lifetime: number;
-  /** Another workload's value of each claim the binding names. */
   another: Record<string, string>;
 };
 
 const KUBERNETES_ISSUER = 'https://oidc.prod.acme.example';
 const SA_UID = '8f2d6a1e-5b3c-4e7f-9a0b-1c2d3e4f5a6b';
 const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platform> = {
-  // A projected service account token (kubernetes.io/docs, "Service account token volume projection").
   kubernetes: {
     profile: 'kubernetes',
     issuer: KUBERNETES_ISSUER,
@@ -76,7 +65,6 @@ const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platf
     lifetime: 600,
     another: { sub: 'system:serviceaccount:ingest:other', 'kubernetes.io.serviceaccount.uid': randomUUID() },
   },
-  // The metadata server's identity token, format=full (cloud.google.com, "Verifying the identity of instances").
   gcp: {
     profile: 'gcp',
     issuer: null,
@@ -92,7 +80,6 @@ const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platf
     lifetime: 3600,
     another: { sub: '104729384756102938476' },
   },
-  // A managed identity's access token for a registered resource, v1 (learn.microsoft.com, "Access token claims reference").
   azure: {
     profile: 'azure',
     issuer: `https://sts.windows.net/${TENANT}/`,
@@ -112,7 +99,6 @@ const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platf
     lifetime: 86_400,
     another: { oid: randomUUID() },
   },
-  // A machine's token from /.fly/api (fly.io/docs, "OpenID Connect").
   fly: {
     profile: 'fly',
     issuer: 'https://oidc.fly.io/acme',
@@ -135,7 +121,6 @@ const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platf
     lifetime: 600,
     another: { org_id: '29873299', app_id: '3671582' },
   },
-  // A function's token, exchanged for an audience of its choosing (vercel.com/docs, "OIDC reference"; @vercel/oidc's exchangeVercelOidcToken).
   vercel: {
     profile: 'vercel',
     issuer: 'https://oidc.vercel.com/acme',
@@ -155,7 +140,6 @@ const PLATFORMS: Record<'kubernetes' | 'gcp' | 'azure' | 'fly' | 'vercel', Platf
   },
 };
 
-/** The binding the platform's workload is bound by, made as binding creation makes it: checked, its policy, then the platform's own rules. */
 function bindingOf(platform: Platform) {
   const binding = checkBinding({ profile: platform.profile, issuer: platform.issuer, claims: platform.claims });
   const policy = checkPolicy(binding.profile, platform.policy ?? {}, { service: SERVICE });
@@ -163,7 +147,6 @@ function bindingOf(platform: Platform) {
   return { ...binding, policy };
 }
 
-/** Why the exchange refuses a token for a binding, or null: verified for the audience its SDK asks for, its claims matched, then its platform's rules. */
 async function refusal(platform: Platform, token: Record<string, unknown>, jkt = JKT): Promise<string | null> {
   const binding = bindingOf(platform);
   const [audience] = expectedAudiences(binding.profile, binding.policy, { publicUrl: ORIGIN, jkt });
@@ -186,7 +169,6 @@ function issued(platform: Platform, extra: Record<string, unknown> = {}): Record
   return { ...platform.token, aud: platform.profile === 'kubernetes' ? [aud] : aud, iat, nbf: iat, exp: iat + platform.lifetime, ...extra };
 }
 
-/** The token without a claim, at the top or nested where `claimAt` reads it. */
 function without(token: Record<string, unknown>, name: string): Record<string, unknown> {
   const copy = structuredClone(token);
   if (name in copy) {
@@ -208,10 +190,8 @@ for (const [name, platform] of Object.entries(PLATFORMS)) {
     assert.ok(required.length > 0);
     for (const claim of required) {
       const outcome = await refusal(platform, without(issued(platform), claim));
-      // Every such claim is matched; a token without `sub`, which every token carries, is malformed before.
       assert.ok(outcome !== null && (outcome.includes(claim) || (claim === 'sub' && outcome === 'malformed')), `${name} without ${claim}: ${outcome}`);
     }
-    // Another workload's value, for every claim but the tenant, which names the issuer too, is no match either.
     for (const [claim, value] of Object.entries(platform.another)) {
       const outcome = await refusal({ ...platform, claims: { ...platform.claims, [claim]: value } }, issued(platform));
       assert.ok(outcome?.startsWith('no_match'), `${name} bound to another ${claim}: ${outcome}`);
@@ -226,22 +206,17 @@ test('gcp, fly and vercel tokens name the key in their audience: one for the pub
     assert.equal(await refusal(platform, issued(platform, { aud: ORIGIN })), 'audience', `${platform.profile} for ${ORIGIN} alone`);
     assert.equal(await refusal(platform, issued(platform), OTHER_KEY), 'audience', `${platform.profile} naming another key`);
   }
-  // Vercel's audience is the function's to choose (`getVercelOidcToken({ audience })`): a binding names none.
   assert.throws(() => checkPolicy('vercel', { audience: 'https://vercel.com/acme' }, { service: SERVICE }), /not audience/);
-  // Azure's is the resource's, fixed, and its binding names it; Kubernetes' is the projected volume's, this instance's URL.
   assert.deepEqual(expectedAudiences('azure', { audience: 'api://coffre-acme' }, { publicUrl: ORIGIN, jkt: JKT }), ['api://coffre-acme']);
   assert.deepEqual(expectedAudiences('kubernetes', {}, { publicUrl: ORIGIN, jkt: JKT }), [ORIGIN]);
   assert.equal(await refusal(PLATFORMS.azure, issued(PLATFORMS.azure, { aud: ORIGIN })), 'audience');
 });
 
 test("a token is refused where its platform's own facts disagree with it", async () => {
-  // Entra issues v1 tokens under sts.windows.net and v2 under login.microsoftonline.com, never the other way.
   assert.match(String(await refusal(PLATFORMS.azure, issued(PLATFORMS.azure, { ver: '2.0' }))), /version "2.0".*issues 1.0/);
-  // A v2 token's audience is the API's client ID, always.
   const v2 = { ...PLATFORMS.azure, issuer: `https://login.microsoftonline.com/${TENANT}/v2.0`, policy: { audience: '6c3b1a2d-0e9f-4a8b-b7c6-d5e4f3a2b1c0' } };
   assert.equal(await refusal(v2, issued(v2, { iss: v2.issuer, ver: '2.0' })), null);
   assert.match(String(await refusal(v2, issued(v2, { iss: v2.issuer }))), /version "1.0"/);
-  // A cluster names the service account in sub and under kubernetes.io alike.
   const kubernetes = PLATFORMS.kubernetes;
   const moved = issued(kubernetes);
   (moved['kubernetes.io'] as Record<string, unknown>).namespace = 'other';
@@ -272,6 +247,5 @@ test("a binding is refused where it names a platform's IDs in another shape, or 
     assert.throws(() => bindingOf(platform), (error: unknown) => error instanceof BindingInvalid && message.test(error.message), `${platform.profile} ${JSON.stringify(platform.claims)} ${platform.issuer}`);
   }
   assert.doesNotThrow(() => bindingOf({ profile: 'aws', issuer: null, claims: { account: '671742253563', role_id: 'AROAZ3EXAMPLE7QXYZAB' }, token: {}, lifetime: 0, another: {} }));
-  // Vercel's global issuer, and a custom environment.
   assert.doesNotThrow(() => bindingOf({ ...PLATFORMS.vercel, issuer: 'https://oidc.vercel.com', claims: { ...PLATFORMS.vercel.claims, environment: 'staging' } }));
 });

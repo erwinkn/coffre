@@ -1,8 +1,3 @@
-// The terminal, for the CLI's screens of its own: `coffre setup` and `coffre
-// keys`. Hand-rolled ANSI rather than a dependency: colour as the web UI has
-// it, neutral with one accent, honouring NO_COLOR and plain off a terminal;
-// widths that ignore escape codes; the keyboard, from stdin, or from
-// /dev/tty when stdin is piped; and prompts that echo nothing secret.
 import { openSync } from 'node:fs';
 import { emitKeypressEvents } from 'node:readline';
 import tty from 'node:tty';
@@ -11,7 +6,6 @@ import type { Writable } from 'node:stream';
 export type Paint = (text: string) => string;
 
 export type Style = {
-  /** Whether the stream is a terminal: escape codes only then. */
   ansi: boolean;
   bold: Paint;
   dim: Paint;
@@ -20,16 +14,10 @@ export type Style = {
   red: Paint;
 };
 
-/** What a screen or a step list writes to: a stream, and its size when it is a terminal. */
 export type Output = Writable & { isTTY?: boolean; columns?: number; rows?: number };
 
 const plain: Paint = (text) => text;
 
-/**
- * The web UI's accent, green and red, at the depth the terminal takes:
- * 24-bit, 256 colours or the 16 named ones. NO_COLOR (and FORCE_COLOR) are
- * the stream's own `hasColors`; bold and dim stay, being no colour.
- */
 export function style(stream: Output): Style {
   if (stream.isTTY !== true) return { ansi: false, bold: plain, dim: plain, accent: plain, green: plain, red: plain };
   const terminal = stream as tty.WriteStream;
@@ -49,12 +37,10 @@ export function style(stream: Output): Style {
 
 const ESCAPE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
 
-/** Columns `text` takes on screen: its characters, less its escape codes. */
 export function width(text: string): number {
   return [...text.replace(ESCAPE, '')].length;
 }
 
-/** `text` cut to `columns` on screen, escape codes kept, an ellipsis where it was cut. */
 export function truncate(text: string, columns: number): string {
   if (width(text) <= columns) return text;
   let out = '';
@@ -76,7 +62,6 @@ export function truncate(text: string, columns: number): string {
   return out;
 }
 
-/** Plain `text` in lines of at most `columns`, broken at spaces, or anywhere in a word longer than a line. */
 export function wrap(text: string, columns: number): string[] {
   const lines: string[] = [];
   let line = '';
@@ -98,34 +83,25 @@ export function wrap(text: string, columns: number): string[] {
   return [...lines, line];
 }
 
-/** `text` wrapped to the stream's width, each line indented by `indent` spaces. */
 export function paragraph(out: Output, text: string, indent = 2): string {
   const pad = ' '.repeat(indent);
   return wrap(text, Math.max(20, (out.columns || 80) - indent - 1)).map((line) => `${pad}${line}`).join('\n');
 }
 
-/** "a, b or c". */
 export function listed(items: readonly string[], last: 'and' | 'or'): string {
   return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} ${last} ${items.at(-1)}`;
 }
 
-/** A labelled row: `label` in a column of `column`, `text` wrapped beside it with a hanging indent. */
 export function row(out: Output, s: Style, label: string, text: string, indent = 4, column = 10): string {
   const lines = wrap(text, Math.max(20, (out.columns || 80) - indent - column - 1));
   const pad = ' '.repeat(indent);
   return lines.map((line, i) => `${pad}${i === 0 ? s.dim(label.padEnd(column)) : ' '.repeat(column)}${line}`).join('\n');
 }
 
-/** A key, as node:readline names it. */
 export type Key = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
 
-/** Where keys come from: a terminal in raw mode. */
 export type Keyboard = NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?(raw: boolean): unknown; destroy?(): void };
 
-/**
- * The keyboard: stdin when it is a terminal, otherwise the terminal itself,
- * as `less` reads it when its input is piped. Null without one.
- */
 export function keyboard(): Keyboard | null {
   if (process.stdin.isTTY) return process.stdin;
   try {
@@ -135,25 +111,18 @@ export function keyboard(): Keyboard | null {
   }
 }
 
-/** Where a screen is drawn and read from: stdout, and the keyboard. Null unless both are a terminal. */
 export function openTerminal(): { keys: Keyboard; out: Output } | null {
   if (!process.stdout.isTTY) return null;
   const keys = keyboard();
   return keys === null ? null : { keys, out: process.stdout };
 }
 
-/** Release a keyboard `keyboard()` opened: stdin stays, /dev/tty closes. */
 export function release(keys: Keyboard): void {
   keys.setRawMode?.(false);
   keys.pause();
   if (keys !== process.stdin) keys.destroy?.();
 }
 
-/**
- * Every key pressed, in raw mode, until `until` returns true, or `signal`
- * aborts the reading. Raw mode is on when this returns: a prompt shown after
- * it gets every key, none echoed or edited by the terminal first.
- */
 export function readKeys(
   keys: Keyboard,
   until: (key: Key, sequence: string) => boolean | Promise<boolean>,
@@ -182,7 +151,6 @@ export function readKeys(
   });
 }
 
-/** What a typed key does to a line: its new text, or `submit`, or `cancel`. */
 export function edit(text: string, key: Key, sequence: string): string | 'submit' | 'cancel' {
   if (key.ctrl && key.name === 'c') return 'cancel';
   if (key.name === 'return' || key.name === 'enter') return 'submit';
@@ -192,12 +160,6 @@ export function edit(text: string, key: Key, sequence: string): string | 'submit
   return text;
 }
 
-/**
- * A question answered by typing, shown as typed, `initial` to start from;
- * `note`, dim under it while it is asked; `check` says why an answer will
- * not do, under it. Once given, the question becomes one line: what was
- * asked, and the answer. Ctrl-C cancels.
- */
 export async function textLine(
   keys: Keyboard,
   out: Output,
@@ -209,7 +171,6 @@ export async function textLine(
   const columns = Math.max(20, (out.columns || 80) - 1);
   let typed = options.initial ?? '';
   let error: string | null = null;
-  // The input, then its error and the note below it, the cursor back at the end of the input.
   const draw = () => {
     const below = [
       ...(error === null ? [] : [s.red(error)]),
@@ -242,7 +203,6 @@ export async function textLine(
   return typed.trim();
 }
 
-/** One of `options`, chosen with the arrows and Enter; then one line, as `textLine` leaves. Ctrl-C cancels. */
 export async function select(keys: Keyboard, out: Output, s: Style, question: string, options: readonly string[]): Promise<number> {
   const columns = Math.max(20, (out.columns || 80) - 1);
   let at = 0;
@@ -279,12 +239,6 @@ export class Cancelled extends Error {
   }
 }
 
-/**
- * A line typed without echo: a bullet for each character, so that a paste
- * shows it arrived. The question, its hint and the bullets go once it is
- * given. Ctrl-C cancels.
- */
-/** A line typed without echo; trimmed, unless `exact`, for a value whose outer spaces are its own. */
 export async function hiddenLine(keys: Keyboard, out: Output, s: Style, question: string, hint: string, exact = false): Promise<string> {
   const columns = Math.max(20, (out.columns || 80) - 1);
   let typed = '';
@@ -293,7 +247,6 @@ export async function hiddenLine(keys: Keyboard, out: Output, s: Style, question
     out.write(`\r\x1b[2K${truncate(`    ${s.accent('›')} ${'•'.repeat(typed.length)}`, columns - width(count))}${count}`);
   };
   let cancelled = false;
-  // The terminal out of its own line editing before the question shows: a paste the moment it does is never echoed.
   const typedIn = readKeys(keys, (key, sequence) => {
     const next = edit(typed, key, sequence);
     if (next === 'cancel') cancelled = true;
@@ -311,7 +264,6 @@ export async function hiddenLine(keys: Keyboard, out: Output, s: Style, question
   return exact ? typed : typed.trim();
 }
 
-/** One key: y for yes, anything else for no. Ctrl-C cancels. */
 export async function yes(keys: Keyboard): Promise<boolean> {
   let answer = false;
   let cancelled = false;

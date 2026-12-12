@@ -6,17 +6,9 @@ import { useRoles } from '../lib/use-roles';
 import { slugProblem } from '../lib/validation';
 import { X } from './icons';
 
-/**
- * A person's instance role, one dropdown, and under it, for every role but
- * Member, where it applies: projects and environments, each All, Only or
- * All except. Projects are picked from those there are; environments are
- * names, so any slug goes, the ones made later too. Owner is offered only
- * to an Owner of the whole instance, who alone makes one.
- */
 export function RoleField({ value, onChange }: { value: RoleVars; onChange: (value: RoleVars) => void }) {
   const { role, scope } = value;
   const owners = useShell().capabilities.ownsInstance;
-  // As the instance defines them: an Owner may have renamed or redescribed one.
   const { instanceRoles } = useRoles();
   const shown = (name: InstanceRole) => instanceRoles.find((each) => each.id === name);
   return (
@@ -44,11 +36,6 @@ export function RoleField({ value, onChange }: { value: RoleVars; onChange: (val
   );
 }
 
-/**
- * Where something applies: projects and environments, each All, Only or All
- * except. A role's scope, and the instance's setting of where people set
- * up service accounts, which has the same shape.
- */
 export function ScopeField({ scope, onChange, legend = 'Where' }: { scope: Scope; onChange: (scope: Scope) => void; legend?: string }) {
   const { projects } = useShell();
   const slugs = [...new Set(projects.flatMap((project) => project.environments.map((environment) => environment.slug)))].sort();
@@ -81,7 +68,6 @@ function filterOf(mode: Mode, names: string[]): Filter {
   return mode === 'all' ? 'all' : mode === 'only' ? { only: names } : { except: names };
 }
 
-/** One filter: All, Only or All except, and the names it lists. */
 function FilterRow({
   label,
   filter,
@@ -92,7 +78,6 @@ function FilterRow({
   label: string;
   filter: Filter;
   options: string[];
-  /** Whether a name need not be among `options`: an environment's slug, which may come later. */
   free?: boolean;
   onChange: (filter: Filter) => void;
 }) {
@@ -118,7 +103,6 @@ function FilterRow({
   );
 }
 
-/** Names as chips, and a field to add one: picked from the list, or, where any name goes, typed and entered. */
 function NamePicker({
   label,
   names,
@@ -162,7 +146,6 @@ function NamePicker({
         aria-label={`Add to ${label}`}
         aria-invalid={draft !== '' && free && slugProblem(draft.trim()) !== null}
         onChange={(event) => {
-          // A name picked from the list goes in at once; one typed, on Enter.
           if ((event.nativeEvent as InputEvent).inputType === 'insertReplacementText' || (!free && options.includes(event.target.value))) {
             add(event.target.value);
           } else {

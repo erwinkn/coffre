@@ -1,6 +1,3 @@
-// A call over a Cloudflare service binding: no token, the service its `props` name on the app's word,
-// held to that service's live `cloudflare` bindings and grants. It uses
-// values, purpose `use`, and is handed none.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -18,13 +15,6 @@ after(() => vault.close());
 const [EDGE, GHOST] = ['token:edge', 'token:ghost'];
 const READS = ['secret.read', 'secret.use'];
 
-/**
- * market: prod, staging and dev, each with its DATABASE_URL; billing: prod.
- * edge views market and billing, and has two `cloudflare` bindings, one
- * scoped to market/prod and one to market/staging, and a GitHub binding of
- * all of market, which no binding call stands on. ghost views market and
- * has no `cloudflare` binding.
- */
 async function world() {
   const [market, billing] = [project('market'), project('billing')];
   const [prod, staging, dev] = [environment(market, 'prod'), environment(market, 'staging'), environment(market, 'dev')];
@@ -58,7 +48,6 @@ beforeEach(async () => {
   vault.woken.length = 0;
 });
 
-/** A call over a service binding, as `service`, purpose `use`, for the credential `echo`. */
 const bound = (service: string, place: string, keys: readonly string[] | null, more: Partial<Ask> = {}): Ask =>
   ({ ...ask('unused', place, keys, { purpose: 'use', upstream: { credential: 'echo', host: 'api.echo.example' }, ip: null }), token: null, proof: null, bound: service, ...more });
 
@@ -74,7 +63,6 @@ test("a binding call uses a key where a cloudflare binding of its service reache
   const first = [w.onProd.id, w.onStaging.id].sort()[0];
   assert.deepEqual([result.principal, result.credential, result.workload?.profile, result.workload?.binding], [EDGE, `binding:${first}`, 'cloudflare', first]);
   assert.deepEqual(result.values.map((each) => ('refused' in each ? each.refused : each.value.toString())), ['postgres://prod', 'on']);
-  // An hour, which no row ends: what a presigned URL lasts no longer than.
   assert.ok(Math.abs(Date.parse(result.expiresAt) - vault.now() - 3_600_000) < 5000);
   const [entry, ...more] = await logged();
   assert.deepEqual(more, []);
@@ -82,7 +70,6 @@ test("a binding call uses a key where a cloudflare binding of its service reache
   for (const object of [`principal:${EDGE}`, `binding:${w.onProd.id}`, `binding:${w.onStaging.id}`]) assert.ok(entry!.objects.includes(object), object);
   assert.ok(!entry!.objects.some((object) => object.startsWith('credential:')));
   assert.equal((entry!.detail as { purpose: string }).purpose, 'use');
-  // Its bindings' scopes, all of them: staging too, through the other binding.
   assert.deepEqual(await got(bound(EDGE, 'market/staging', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://staging' });
 });
 
@@ -94,7 +81,6 @@ test("a service binding uses its service's current grants, even when its scope n
   await write(vault, ...rows('roles', role(false, 'edge-reader', ['secret.use'], [])));
   await amend(vault, 'environments', sql`id = ${w.prod.id}`, { protected: true });
   await amend(vault, 'grants', sql`principal = ${EDGE}`, { role: 'edge-reader', expiresAt: new Date(vault.now() + 1000) });
-  // The old scopes still name viewer. Only ghost has a grant of it.
   const { seen } = await read(vault, request);
   assert.deepEqual(seen.role.map((row) => row.id).sort(), ['edge-reader', 'member']);
   assert.deepEqual(await got({ ...request, fresh: true }), before);
@@ -103,13 +89,10 @@ test("a service binding uses its service's current grants, even when its scope n
 });
 
 test("nowhere a cloudflare binding does not reach, whatever the service's grants or its other bindings", async () => {
-  // dev: its grants reach it, and its GitHub binding's scope; no cloudflare binding's does.
   assert.equal(await got(bound(EDGE, 'market/dev', ['DATABASE_URL'])), 'no_access');
   assert.equal(await got(bound(EDGE, 'billing/prod', ['DATABASE_URL'])), 'no_access');
-  // A service with no cloudflare binding, one with no row, and a person's name: nobody.
   assert.equal(await got(bound(GHOST, 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
   assert.equal(await got(bound('token:nobody', 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
-  // A deployment that takes no workloads takes no binding call.
   Object.assign(vault, { workloads: null });
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
   assert.deepEqual(await logged(), []);
@@ -125,7 +108,6 @@ test('a binding revoked, frozen or edited behind the vault takes its scope with 
   await amend(vault, 'bindings', sql`id = ${w.onProd.id}`, { revokedAt: new Date(), revokedBy: 'user:root@acme.example' });
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'no_access');
   assert.deepEqual(await got(bound(EDGE, 'market/staging', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://staging' });
-  // The other binding's scope rewritten to reach prod, its MAC no longer the vault's: no binding, and so nobody.
   await vault.owner.execute(sql`UPDATE bindings SET scope = ${JSON.stringify([{ projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }])} WHERE id = ${w.onStaging.id}`);
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
   assert.equal(await got(bound(EDGE, 'market/staging', ['DATABASE_URL'])), 'unauthenticated');
@@ -144,7 +126,6 @@ test('a freeze stops a binding call: its binding, all of its service, or every w
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'frozen');
   await amend(vault, 'policy', sql`TRUE`, { workloadsFrozenAt: null });
   assert.deepEqual(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://prod' });
-  // An instance whose policy row is gone cannot say it is not frozen.
   await vault.owner.execute(sql`DELETE FROM policy`);
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'frozen');
 });

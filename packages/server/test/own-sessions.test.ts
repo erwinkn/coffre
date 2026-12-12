@@ -1,8 +1,3 @@
-// A person's own sessions and accounts, listed (`GET /sessions`,
-// `GET /identities`):
-// one `caller` and one statement each, the caller's own rows only, live as
-// the vault takes them, in 0.14.7's shapes. What each costs as the
-// instance grows, request-cost.test.ts holds.
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -10,7 +5,6 @@ import { credential, emptyDatabase, identity, instance, principal, rows, user, w
 
 import type { ApiContext } from '../src/api/context.ts';
 import type { ApiError } from '../src/api/errors.ts';
-// The router before its table: the table's modules import it back (mcp/tools.ts), so the table loads through it.
 import '../src/api/router.ts';
 import { routes } from '../src/api/routes.ts';
 import { IDENTITIES_LISTED, SESSIONS_LISTED } from '../src/db/queries/signin.ts';
@@ -24,18 +18,6 @@ const [bo, cy] = ['bo', 'cy'].map(user) as [string, string];
 const ci = 'token:ci';
 const day = (n: number) => new Date(Date.UTC(2026, 10, n));
 
-/**
- * Bo was removed and let back in: generation 1. He has a GitHub account
- * and an OIDC one (`acme`), linked now; one he unlinked; one of before
- * he was removed. His live sessions: a browser's through GitHub, used
- * last; two CLI sessions, `bo-cli` and `bo-cli2`. Not live: one revoked,
- * one expired, one frozen, a browser's through the unlinked account, a
- * browser's through none, a CLI session of before he was removed, a CLI
- * session a trust binding issued, and his personal token (made on his
- * GitHub session, it names the account) and handle, which are no
- * sessions. Cy
- * has an account and a session of hers.
- */
 let ids: Record<string, string> = {};
 beforeEach(async () => {
   await emptyDatabase(world.owner);
@@ -93,14 +75,12 @@ test("a person's live sessions, the one last used first, the request's own marke
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual([calls, statements], [['caller'], 1]);
   const sessions = body.sessions as Record<string, unknown>[];
-  // The request's own was used just now; those never used go by when they were made.
   assert.deepEqual(sessions.map((session) => session.id), [ids.cli2, ids.browser, ids.cli]);
   assert.equal(body.more, false);
   assert.deepEqual(sessions[1], {
     id: ids.browser, kind: 'browser', label: 'bo-browser', confirmedAt: null, hint: 'coffre_brw_…b001', provider: 'github',
     createdAt: day(5).toISOString(), expiresAt: '2027-01-01T00:00:00.000Z', lastUsedAt: day(9).toISOString(), lastUsedIp: '192.0.2.7', current: false,
   });
-  // A CLI session approved from a device login names no account; one opened through an account names its provider.
   assert.deepEqual(sessions.map((session) => [session.kind, session.provider, session.hint, session.current]), [['cli', 'acme', '', true], ['browser', 'github', 'coffre_brw_…b001', false], ['cli', null, 'coffre_cli_…c001', false]]);
   const [, again] = await call('bo-cli', '/sessions');
   assert.deepEqual((again.sessions as Record<string, unknown>[]).filter((session) => session.current).map((session) => session.id), [ids.cli]);
@@ -115,25 +95,21 @@ test("a person's linked accounts, the oldest first: one `caller` and one stateme
     { id: ids.acme, provider: 'acme', email: null, createdAt: day(3).toISOString(), lastSignInAt: null },
   ]);
   assert.equal(body.more, false);
-  // Cy's own, and nothing of Bo's.
   const [, hers] = await call('cy-cli', '/identities');
   assert.deepEqual((hers.identities as { id: string }[]).map((account) => account.id), [ids.cys]);
 });
 
 test('a person who signs in from a script lists their 200 sessions last used, and 50 oldest accounts, and is told there are more: still one statement', async () => {
-  // Bo's three live sessions were used on days 7 to 9, and his two accounts made on days 2 and 3: these come after both.
   const scripts = Array.from({ length: SESSIONS_LISTED }, (_, n) => credential(`bo-script-${n}`, bo, { generation: 1, createdAt: new Date(Date.UTC(2026, 9, 1, 0, n)) }));
   await write(
     world,
     ...rows('identities', ...Array.from({ length: IDENTITIES_LISTED }, (_, n) => identity(bo, { generation: 1, provider: 'acme', createdAt: new Date(Date.UTC(2026, 10, 4, 0, n)) }))),
     ...rows('credentials', ...scripts),
   );
-  // The statement reads one row past the cap, never all of them.
   const read = app.sent.rows;
   const [[, sessions], , sessionStatements] = await cost(() => call('bo-cli', '/sessions'));
   const listed = sessions.sessions as { id: string; current: boolean }[];
   assert.deepEqual([listed.length, sessions.more, sessionStatements, app.sent.rows - read], [SESSIONS_LISTED, true, 1, SESSIONS_LISTED + 1]);
-  // The request's own, used just now, then the two used last, then the scripts' newest first: the three made first are past the cap.
   assert.deepEqual(listed.map((session) => session.id), [ids.cli, ids.browser, ids.cli2, ...scripts.slice(3).reverse().map((row) => row.id)]);
   assert.ok(listed[0]!.current);
   const readBefore = app.sent.rows;
@@ -159,7 +135,6 @@ test('only a person on a session of theirs lists them: a personal token and a se
       assert.deepEqual([status, body.error, calls, statements], [403, 'forbidden', ['caller'], 0], `${bearer} ${path}`);
     }
   }
-  // A credential that does not stand is no caller, nor a handle, which only the credential proxy takes.
   for (const bearer of ['bo-handle', 'bo-ended', 'bo-lapsed', 'bo-frozen', 'bo-unlinked', 'bo-orphan', 'bo-before', 'bo-issued']) assert.equal((await call(bearer, '/sessions'))[0], 401, bearer);
 });
 

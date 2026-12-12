@@ -1,4 +1,3 @@
-// node --conditions=coffre:source packages/server/scripts/proxy-openapi.ts [--check]
 import { readFileSync, writeFileSync } from 'node:fs';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { z } from 'zod';

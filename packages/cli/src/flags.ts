@@ -1,21 +1,8 @@
-/**
- * What the CLI is told, it is told on its command line, and it reads no
- * COFFRE_* variable. Flags configure; a secret is never one, but asked for
- * (`secret.ts`). The session flags come before the command, and say which
- * coffre to talk to, and as which service, for that one command:
- *
- *   coffre --url https://coffre.example.com --service api-deploy export app/prod
- *
- * The credential itself is the session `coffre login` saved: a person's,
- * or a CI run's, with a bearer token or an Access service token it asked
- * for, or an ID token traded for a credential.
- */
 import { parseArgs } from 'node:util';
 
 import type { SessionFlags } from './instance.ts';
 import { listed } from './tty.ts';
 
-/** The session flags, each overriding the saved session for one command, and `--verbose`, which says how each request went. */
 export const SESSION_OPTIONS = {
   url: { type: 'string' },
   service: { type: 'string' },
@@ -25,10 +12,8 @@ export const SESSION_OPTIONS = {
 
 type SessionName = keyof typeof SESSION_OPTIONS;
 
-/** The session flags as given. */
 export type SessionArgs = { url?: string; service?: string; 'auth-mode'?: string; verbose?: boolean };
 
-/** The session flags each command takes, when not all of them: none where it talks to no instance. */
 const TAKES: Record<string, readonly SessionName[]> = {
   init: [],
   keys: [],
@@ -40,30 +25,13 @@ const TAKES: Record<string, readonly SessionName[]> = {
   help: [],
   login: ['url', 'auth-mode', 'verbose'],
   logout: ['url', 'verbose'],
-  // Its checks send what an attacker would, which is theirs to say.
   verify: ['url', 'service', 'auth-mode'],
 };
 
-/**
- * A command's own flags that share a session flag's name: `coffre grant …
- * --service` names a service's grant, `coffre login <url> --service <name>`
- * the service a CI run signs in as, `coffre serve --service <name> --url
- * <url>` the workload its sidecar holds a session of, and where.
- */
 const OWN: Record<string, readonly string[]> = { access: ['service'], admit: ['service'], grant: ['service'], revoke: ['service'], offboard: ['service'], login: ['service'], serve: ['service', 'url'] };
 
-/**
- * The commands that refuse any flag but theirs themselves, and say more: that
- * an argument looks like a connection string, which the shell's history now
- * holds.
- */
 const SELF = new Set(['setup', 'migrate']);
 
-/**
- * `coffre [session flags] <command> [args…]`, split. Throws, saying what to
- * do, on a session flag that is malformed, misplaced after the command, or
- * given to a command it does nothing for.
- */
 export function commandLine(argv: readonly string[]): { session: SessionArgs; command: string | undefined; rest: string[] } {
   let at = 0;
   for (; at < argv.length; at++) {
@@ -91,11 +59,6 @@ export function commandLine(argv: readonly string[]): { session: SessionArgs; co
   return { session, command, rest };
 }
 
-/**
- * Whether a command talks to the instance a session names: those that take
- * every session flag. `login` and `logout` name theirs, and the others talk
- * to none.
- */
 export function talksToInstance(command: string): boolean {
   return TAKES[command] === undefined;
 }
@@ -104,11 +67,6 @@ function placeholder(name: string): string {
   return { url: ' <url>', service: ' <name>', 'auth-mode': ' signin|cloudflare', verbose: '' }[name] ?? ' …';
 }
 
-/**
- * The session flags, trimmed. An empty one is refused, never read as left
- * out: it is what an unset variable expands to, and left out would mean the
- * saved session, another instance or another person than the script meant.
- */
 export function readSession(args: SessionArgs): SessionFlags {
   for (const [name, value] of Object.entries(args)) {
     if (typeof value === 'string' && value.trim() === '') throw new Error(`--${name} is empty: an unset variable, perhaps`);

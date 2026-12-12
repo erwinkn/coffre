@@ -47,7 +47,6 @@ test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details
   assert.equal(sealed.alg, 'a256gcm');
   assert.deepEqual(sent.at(-1)!.body, { encrypt: { credential: 'auth', plaintext: 'cGxhaW4', aad: 'YQ', purpose: 'tok' } });
 
-  // decrypt automatically forwards sealed.version and supports details: true.
   const opened = await cred.decrypt(sealed, { aad: 'a', purpose: 'tok', details: true });
   assert.ok(opened !== null);
   assert.equal(Buffer.from(opened.plaintext).toString(), 'plain');
@@ -57,7 +56,6 @@ test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details
     decrypt: { credential: 'auth', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', aad: 'YQ', purpose: 'tok', version: 2 },
   });
 
-  // Backwards-compatible decrypt with positional aad returns Uint8Array.
   const plain = await cred.decrypt({ iv: sealed.iv, ciphertext: sealed.ciphertext, tag: sealed.tag }, 'a');
   assert.equal(Buffer.from(plain!).toString(), 'plain');
 
@@ -115,12 +113,10 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
     return Response.json({ error: 'unexpected' }, { status: 400 });
   });
 
-  // sign with format: 'p1363'.
   const p1363 = await cred.sign('msg', { format: 'p1363', details: true });
   assert.deepEqual(p1363, { signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' });
   assert.deepEqual(sent.at(-1)!.body, { sign: { credential: 'box', message: 'bXNn', format: 'p1363' } });
 
-  // encryptBatch.
   const enc = await cred.encryptBatch([{ plaintext: 'one', aad: 'a1' }, { plaintext: 'two', purpose: 'override' }], { purpose: 'shared' });
   assert.equal(enc.length, 2);
   assert.equal(enc[0]!.version, 1);
@@ -133,7 +129,6 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
     },
   });
 
-  // decryptBatch (plain and details: true).
   const decPlain = await cred.decryptBatch(enc, { purpose: 'shared' });
   assert.equal(Buffer.from(decPlain[0]!).toString(), 'one');
   assert.equal(decPlain[1], null);
@@ -141,7 +136,6 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
   assert.deepEqual(decDetails[0], { plaintext: new Uint8Array(Buffer.from('one')), version: 1, stale: true });
   assert.equal(decDetails[1], null);
 
-  // rewrap (success + null).
   const rew = await cred.rewrap(enc[0]!, { aad: 'a1', purpose: 'shared' });
   assert.ok(rew !== null);
   assert.equal(rew.version, 2);
@@ -159,7 +153,6 @@ test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-tri
   });
   assert.equal(await cred.rewrap(enc[0]!, { version: 99 }), null);
 
-  // rewrapBatch (mixed success + null).
   const rewBatch = await cred.rewrapBatch(enc, { purpose: 'shared' });
   assert.equal(rewBatch[0]?.version, 2);
   assert.equal(rewBatch[1], null);

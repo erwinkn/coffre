@@ -9,52 +9,32 @@ import type { PlaceRow } from './places.ts';
 import { ENVIRONMENT, environmentOf, PROJECT, projectOf, SECRET, secretOf, type EnvironmentRow, type ProjectRow, type SecretRow } from './secrets.ts';
 import { SCOPE_ID, type TokenRow } from './tokens.ts';
 
-/**
- * A member as the members' pages list them: their row, and the grants of
- * theirs the read took in. The rows are read as they are, their MACs
- * unchecked: they say what a page lists, and decide no use and no change.
- */
 export type MemberRow = {
-  /** `user:<email>` or `token:<name>`. */
   id: string;
   status: 'active' | 'removed';
   role: string;
-  /** As the row keeps it, JSON (`Scope`, projects by id); null is everywhere. */
   scope: string | null;
-  /** Whether their instance role holds anything where nothing is protected, as the instance's `roles` row defines it. */
   roleHolds: boolean;
-  /** Their instance role as the instance's `roles` row defines it: none, a role it no longer has. */
   roleDefinition: Definition | null;
-  /** The slug of each project the scope's text names, by id: the scope is parsed by the route, which reads only those it names. */
   scopeSlugs: Record<string, string>;
   statusChangedAt: string;
   passkeyCount: number;
   statusChangedBy: string;
   grants: GrantRow[];
-  /** A grant path resolved in the same snapshot as the grants, or null when no project matches. */
   queriedPlace: Place | null;
-  /** A removed member's keys to rotate, counted when the read asked (`removed`); null for anyone active. */
   toRotate: number | null;
-  /**
-   * When the read asked (`accounts`), an active service account's live
-   * grants, every one wherever it is, and the instance's setting: what
-   * `managesService` weighs. Null otherwise.
-   */
   account: ServiceGrantRow[] | null;
   setting: string | null;
 };
 
-/** A live grant, at its place, with its role as the instance defines it: no definition, a role it no longer has. */
 export type GrantRow = {
   project: { id: string; slug: string };
-  /** Null for a grant on the whole project. */
   environment: PlaceRow['environments'][number] | null;
   role: string;
   definition: Definition | null;
   expiresAt: string | null;
 };
 
-/** A role as its row defines it: what it holds, and what of that it holds in a protected environment. */
 export type Definition = { name: string; permissions: string[]; protected: string[] };
 
 type Raw = {
@@ -83,30 +63,6 @@ type Raw = {
 
 const iso = (value: Date | string): string => new Date(value).toISOString();
 
-/**
- * Members and their live grants, one statement. A live grant is of its
- * member's generation, not ended at `now`, on a place that is there (a
- * deletion's tombstone is none); an archived one is listed. Only an active
- * member's.
- *
- *   member     one member by principal, or anyone
- *   within     the projects whose grants are read, by id; null, every one
- *   project    only grants on this project, by id, and its environments
- *   listed     `all`, every member the rest lets through, with or without
- *              a grant read; `held`, those holding one, and, with `roles`,
- *              anyone whose instance role is not `member`
- *   removed    removed members too, with no grant, and how many keys each
- *              has to rotate (`seenBy`)
- *   scopes     the slugs of the projects each scope names, for whoever
- *              is shown scopes
- *   reaching   only those a role reaches: holding a live grant naming the
- *              project role, or holding the instance role
- *   most       at most one member past this many, and one grant past this
- *              many of each, to see there are more: the caller refuses past it
- *   accounts   each active service account's grants and the instance's
- *              setting, to weigh who manages it (`account`), and, listed
- *              `held`, those the `actor` admitted that hold none there
- */
 export async function members(
   db: Queryable,
   query: { path?: { project: string; environment?: string }; member?: string; within: readonly string[] | null; project?: string; listed: 'all' | 'held'; roles?: boolean; removed: boolean; scopes: boolean; reaching?: { instance: boolean; role: string }; most?: number; accounts?: { actor: string }; now: Date },
@@ -114,7 +70,6 @@ export async function members(
   const now = sql`${query.now.toISOString()}::timestamptz`;
   const reaching = query.reaching === undefined ? sql`true` : query.reaching.instance ? sql`m.role = ${query.reaching.role}`
     : sql`EXISTS (SELECT 1 FROM grants rg WHERE rg.principal = m.id AND rg.generation = m.generation AND rg.role = ${query.reaching.role} AND (rg.expires_at IS NULL OR rg.expires_at > ${now}))`;
-  // Unordered, so the database stops at the limit rather than sorting every grant first; `json_agg` orders what it took.
   const most = query.most === undefined ? sql`` : sql` LIMIT ${query.most + 1}`;
   const members = query.most === undefined ? sql`` : sql` LIMIT ${query.most + 1}`;
   const within = query.within === null ? sql`true` : sql`gp.id = ANY(${sql.param([...query.within])}::uuid[])`;
@@ -125,7 +80,6 @@ export async function members(
   const listed = query.listed === 'all' ? sql`true` : query.roles === true ? sql`(held.grants IS NOT NULL OR m.role <> 'member'${admitted})` : sql`(held.grants IS NOT NULL${admitted})`;
   const account = query.accounts === undefined ? sql`NULL` : sql`CASE WHEN m.id LIKE 'token:%' AND m.status = 'active' THEN ${liveGrants(query.now)} END`;
   const setting = query.accounts === undefined ? sql`NULL` : sql`(SELECT service_accounts FROM policy WHERE only_row)`;
-  // A grant names a shared environment. When it is gone, check the project.
   const path = query.path;
   const queried = path === undefined ? sql`NULL` : sql`(
     SELECT CASE WHEN e.id IS NULL THEN json_build_object('projectId', p.id)
@@ -204,7 +158,6 @@ export async function members(
   }));
 }
 
-/** The project of `slug`, with its environments, as `places` lists one: one statement; null when it is not there, a deletion's tombstone included. */
 export async function projectNamed(db: Queryable, slug: string): Promise<PlaceRow | null> {
   const rows = await rowsOf<{ project_id: string; project_archived_at: Date | string | null; folder: string | null; id: string | null; slug: string; archived_at: Date | string | null; protected: boolean; owner: string | null; parent_id: string | null; parent_slug: string | null; parent_archived: boolean | null; parent_protected: boolean | null }>(
     db,
@@ -239,44 +192,11 @@ export async function projectNamed(db: Queryable, slug: string): Promise<PlaceRo
   };
 }
 
-/** The slugs of projects by id, those still there: what a scope the vault answered with names. One statement. */
 export async function projectSlugs(db: Queryable, ids: readonly string[]): Promise<Record<string, string>> {
   const rows = await rowsOf<{ id: string; slug: string }>(db, sql`SELECT id, slug FROM projects WHERE id = ANY(${sql.param([...ids])}::uuid[]) AND strpos(slug, '~') = 0`);
   return Object.fromEntries(rows.map((row) => [row.id, row.slug]));
 }
 
-/**
- * The live keys some members read or wrote a value of, a row for each
- * member and key, from their own rows alone: their `exposures`, by its
- * key's prefix, and the versions they wrote, by
- * `secret_versions_created_by_idx`. `who` is SQL for the members: one id
- * (a parameter, or a column outside), or a statement listing them, which
- * this reads once for all of them, never a statement each.
- *
- * A key is to rotate (`rotate`) when they know its current value: they
- * last saw the key on or after the date its value was first written to it
- * (`first_written_at`, which a restore copies from its source), or they
- * wrote that value themselves: a version of theirs, not a restore
- * (`created_at = first_written_at`), first wrote it, so on the current
- * value's date. Example: Bo wrote `STRIPE_KEY` v1 on day 1, Ada v2 on day
- * 5, and v4 restores v1 on day 9: Bo knows v4, `wrote`. Had Bo only
- * restored Ada's value, he would not. `at` is the later of the two dates
- * that hold. A key whose value is no longer one they knew is counted as
- * rotated.
- *
- * Both dates are the vault's clock, and a version's date precedes its
- * commit, so a read of it is dated after it: a read's `seen_at`, a minute
- * behind at most, never crosses a value, since the first read of a new
- * version is always marked. Two machines' clocks a few milliseconds apart
- * are the one imprecision.
- *
- * A key archived, or in an environment or project archived or deleted, is
- * none: what reads it comes back with it, and is listed then. A read
- * through a reference records the key it reads, its source. A deleted
- * place's slug holds a `~`, tested with `NOT LIKE`, whose share Postgres
- * reads from the column's statistics: it takes `strpos(…) = 0` to keep one
- * row in 200, and walks every key from projects and environments.
- */
 export function seenBy(who: SQL): SQL {
   return sql`
     SELECT t.principal, sp.slug AS project, se.slug AS environment, s.key, s.current_version AS version,
@@ -296,64 +216,28 @@ export function seenBy(who: SQL): SQL {
     GROUP BY t.principal, s.id, sp.slug, se.slug, c.first_written_at`;
 }
 
-/** A key someone read or wrote a value of, as `seenBy` finds it. */
 export type SeenKey = { project: string; environment: string; key: string; version: number; wrote: boolean; rotate: boolean; at: string | null };
 
-/** One member's report, as its one statement reads it. */
 export type ReportRow = Omit<MemberRow, 'grants' | 'queriedPlace' | 'roleHolds' | 'roleDefinition' | 'toRotate' | 'account' | 'setting'> & {
-  /** What still lets them in, at their generation: live grants, sign-in accounts, and credentials by kind. */
   live: { grants: number; sessions: number; tokens: number; identities: number; apps: number };
   keys: SeenKey[];
-  /** Their personal configs: each one's project, the environment it is a config of, and its own slug. */
   personal: { project: string; of: string; slug: string }[];
-  /** The service tokens they issued that still work, by service account, oldest first: whoever made them, of an account still there. */
   issued: IssuedRow[];
-  /** A person's own live tokens, personal tokens and handles, newest first: what `live.tokens` counts. None for a service account. */
   tokens: TokenRow[];
-  /** A person's connected apps, newest first, as Connected apps lists them (`connectedApps`): what `live.apps` counts. */
   apps: ConnectedApp[];
-  /** The slug of each project and environment the two lists' scopes name, by id, those still there. */
   slugs: Record<string, string>;
-  /** The references they made that still stand, oldest first: each its holder's and source's rows, and both their places'. */
   made: MadeRow[];
-  /** How many of each list there are in all: each list stops at `LISTED`. */
   totals: { issued: number; tokens: number; made: number };
 };
 
-/** The most rows each of a report's lists holds: a member may hold any number of tokens, or have made any number of references. */
 export const LISTED = 200;
 
-/** A reference someone made, as their report reads it: its rows, for its view (`referenceView`). */
 export type MadeRow = { holder: SecretRow; source: SecretRow | undefined; projects: ProjectRow[]; environments: EnvironmentRow[] };
 
-/** A service token someone issued, its row as stored: `service` is its account, `token:ci`; `scope` its JSON, by place id. */
 export type IssuedRow = { id: string; service: string; label: string | null; hint: string | null; scope: string | null; expiresAt: string; lastUsedAt: string | null };
 
-/** A credential's row as the report's lists read it, its times as JSON writes them. */
 type ListedCredential = { id: string; kind: string; principal: string; label: string | null; hint: string | null; scope: string | null; created_at: string; created_by: string; expires_at: string; last_used_at: string | null; last_used_ip: string | null };
 
-/**
- * What one member holds and has seen: their row, what still lets them in,
- * the live keys they read or wrote (`seenBy`), their personal configs, the
- * service tokens they issued, a person's own tokens and connected apps, and
- * the references they made that still stand. One statement, driven from
- * their own rows; null for no such member. The tokens they issued are found
- * by account: `credentials_issued_by_idx` leads with the account, so one
- * probe for each service account still there, however many credentials the
- * instance keeps. Each of the three lists of tokens and references stops at
- * `LISTED`, and says how many there are in all: what it counts it reads, to
- * the last row, but builds no more than `LISTED` of. The connected apps are
- * Connected apps' list, 20 at most (`MAX_CONNECTIONS`).
- *
- * A reference stands while its row points at its source (`source_set_by`
- * says who pointed it): one broken, or written over, points nowhere and
- * lends nothing, and the log keeps it. One held in a key archived, or in an
- * environment or project archived or deleted, lends nothing either, until
- * it comes back, and is not listed. They are found among every reference
- * the instance holds, by `secrets_source_idx`, with no index of their own:
- * 3.6 ms for 20 of 20,000 at 200,000 keys, and 7.5 ms for 1,000 of
- * 21,000, 200 of them built (drive: `W419-plans/member-references-explain.txt`).
- */
 export async function reportOf(db: Queryable, principal: string, now: Date): Promise<ReportRow | null> {
   const at = now.toISOString();
   const [row] = await rowsOf<{

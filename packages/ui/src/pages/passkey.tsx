@@ -16,12 +16,6 @@ const Route = pageRoute<typeof passkeySignin>();
 
 type Pending = NonNullable<PendingPasskeyInfo['pending']>;
 
-/**
- * A sign-in's second step, where the instance asks for a passkey: the
- * provider has said who you are, and the server holds that, sealed in a
- * cookie, for five minutes. Touch your passkey (`assert`), or add your
- * first (`enroll`), and the session starts.
- */
 export function PasskeySigninPage() {
   const loaded = Route.useLoaderData();
   if (!loaded.ok) {
@@ -49,12 +43,10 @@ function StartAgain() {
   );
 }
 
-/** Where the sign-in resumes, as a path on this origin: the server's `next`, which it has checked, checked again before the browser leaves. */
 function sameOrigin(next: string): string {
   if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/projects';
   try {
     const url = new URL(next, window.location.origin);
-    // A path that resolves to `//host`, such as `/.//host`, leaves the origin once assigned.
     if (url.origin !== window.location.origin || url.pathname.startsWith('//')) return '/projects';
     return `${url.pathname}${url.search}${url.hash}`;
   } catch {
@@ -77,10 +69,8 @@ function PasskeyStep({ pending }: { pending: Pending }) {
       const { next } = enroll
         ? await client.passkeys.signin({ passkey: await createPasskey({ ...pending, name }) })
         : await client.passkeys.signin({ touch: await assertPasskey(pending) });
-      // A full load: the new session's pages, from the server, with nothing cached of the signed-out ones.
       window.location.assign(sameOrigin(next));
     } catch (failure) {
-      // The server keeps the sign-in for a passkey it could not verify, or when it could not answer, so those are retried here; anything else starts over.
       const kept = failure instanceof CoffreError ? failure.reason === 'touch_failed' || failure.status === 503 : true;
       setError({ message: statusOf(failure) === 400 ? 'This sign-in expired. Start again from the sign-in page.' : failureMessage(failure), final: !kept });
       setBusy(false);

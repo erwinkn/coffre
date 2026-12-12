@@ -1,9 +1,3 @@
-// The tools that issue and end a service account's ways in: its tokens, and the CI workloads it trusts. Each waits for its
-// person's approval (changes.ts). Issuing a token or trusting a workload
-// binds the approval to what it would reach, weighed by the vault when the
-// page opens (`?dryRun=1`): Approve weighs it again and is refused if it
-// changed, then makes it with that scope named, so that it reaches what the
-// person read or nothing.
 import { apiMember, shownMember } from '@coffre/client';
 import { credentialScopeInWords, MAX_SCOPE_PLACES } from '@coffre/core/access';
 import { BEARER_PROFILES, claimValues, defaultIssuer, EVENT_EXPOSURE, GITHUB_ISSUER, GITLAB_ISSUER, shownClaim, type BindingClaims, type WorkloadProfile } from '@coffre/core/identity';
@@ -20,11 +14,9 @@ import type { Tool } from './tools.ts';
 
 const service = z.string().min(1).max(200).describe('A service account: service:ci-deploy, or ci-deploy');
 
-/** A service account as the API names it, from `ci-deploy`, `service:ci-deploy` or `token:ci-deploy`. */
 const serviceMember = (name: string) => apiMember(name.includes(':') ? name : `service:${name}`);
 const shownService = (name: string) => shownMember(serviceMember(name));
 
-/** A token's or a binding's scope, by path and role. */
 type Scope = Record<string, string>;
 const credentialScope = z
   .record(z.string().max(200), roleId)
@@ -32,21 +24,10 @@ const credentialScope = z
   .optional()
   .describe('What it reaches, each project or environment by path and its role, as {"market/dev": "developer"}; at most what the account holds. Left out: all it holds now. Nothing the account is given later reaches it.');
 
-/**
- * What a token or a binding will reach, as the vault weighs it now, as the
- * page says it, and its basis: Approve weighs it again and is refused if it
- * differs from what the person read, as when the account was given another
- * grant since, and makes the change with it (`pinned`).
- */
 function reaching(scope: Scope): Replaced {
   return { state: { scope }, details: [{ label: 'Reaches', value: credentialScopeInWords(scope), note: 'Never more than the account holds, and nothing it is given later.' }] };
 }
 
-/**
- * The scope the page showed and Approve found again (`reaching`), which the
- * token or binding is made with, rather than left for the vault to decide
- * a moment after Approve compared it.
- */
 function pinned(replaced: Replaced | undefined): Scope {
   const scope = (replaced?.state as { scope?: Scope } | undefined)?.scope;
   if (scope === undefined) throw new Error('approved without what it reaches');
@@ -55,7 +36,6 @@ function pinned(replaced: Replaced | undefined): Scope {
 
 type TokenArgs = { service: string; label?: string | undefined; expiresInDays: number; scope?: Scope | undefined };
 
-/** What a token would reach: its dry run, one weigh. */
 async function tokenPlan(ctx: ApiContext, { service, label, expiresInDays, scope }: TokenArgs): Promise<Scope> {
   const plan = await runRoute('POST /members/:member/tokens', { member: serviceMember(service) }, { label: label ?? null, expiresInDays, ...(scope === undefined ? {} : { scope }) }, ctx, { dryRun: '1' });
   return plan.scope;
@@ -64,15 +44,8 @@ async function tokenPlan(ctx: ApiContext, { service, label, expiresInDays, scope
 type BindingArgs = { service: string; profile: string; issuer?: string | undefined; claims: BindingClaims; scope?: Scope | undefined; label?: string | undefined };
 const bindingInput = ({ profile, issuer, claims, label }: BindingArgs, scope: Scope | undefined) => ({ profile, issuer: issuer ?? null, claims, label: label ?? null, ...(scope === undefined ? {} : { scope }) });
 
-/** The bindings a new one ends, each by id and why: named, or one of its issuer's whose keys are elsewhere. */
 type Ending = { id: string; why: 'asked' | 'keys_moved' }[];
 
-/**
- * What a binding would reach and end: its dry run (its issuer asked where
- * its keys are, then one weigh), as the page says it. Each binding it ends
- * is listed by its label and claims, read from the service's list only
- * when there is one: a binding is never edited, so its id is its basis.
- */
 async function bindingPlan(ctx: ApiContext, args: BindingArgs): Promise<Replaced> {
   const member = serviceMember(args.service);
   const plan = (await runRoute('POST /members/:member/bindings', { member }, bindingInput(args, args.scope), ctx, { dryRun: '1' })) as BindingPlan;
@@ -91,29 +64,17 @@ async function bindingPlan(ctx: ApiContext, args: BindingArgs): Promise<Replaced
   return { details, state: { scope: plan.scope, replaces: plan.replaces } };
 }
 
-/** The bindings the page listed as ended, and Approve found again: the binding ends those, as asked, and refuses `stale` should it end another. */
 function ending(replaced: Replaced | undefined): string[] {
   const listed = (replaced?.state as { replaces?: Ending } | undefined)?.replaces;
   if (listed === undefined) throw new Error('approved without what it ends');
   return listed.map(({ id }) => id);
 }
 
-/** What the page says of an ID github.com or gitlab.com did not name. */
 const UNNAMED = 'private or unknown: check this ID yourself';
-/** What the page says of an ID on any other issuer, whose answers coffre has no reason to believe. */
 const UNCHECKED = "coffre can't check this host: check this ID yourself";
 
-/** The claims that hold GitHub's or GitLab's numeric IDs. */
 const ID_CLAIMS = new Set(['repository_id', 'repository_owner_id', 'project_id', 'namespace_id']);
 
-/**
- * What a binding's numeric IDs name, read back from github.com's or
- * gitlab.com's API through the workloads' transport: a repository, project
- * or owner by its path. Only those two answer: the app chose the issuer,
- * and a host it chose could name its IDs anything. Each ID claim gets a
- * note: what it names, that coffre could not tell, or that it does not ask
- * that host.
- */
 async function namesOf(transport: WorkloadTransport, profile: WorkloadProfile, issuer: string | null, claims: BindingClaims): Promise<Record<string, string>> {
   const notes: Record<string, string> = {};
   const own = defaultIssuer(profile);
@@ -162,7 +123,6 @@ async function namesOf(transport: WorkloadTransport, profile: WorkloadProfile, i
   return notes;
 }
 
-/** A binding's claims as the page's lines: each in full, what an ID names where coffre could tell, and what an event that runs unreviewed code exposes. */
 function claimLines(claims: BindingClaims, names: Record<string, string>): Detail[] {
   return Object.entries(claims).map(([claim, value]) => {
     const exposed = claim === 'event_name' ? claimValues(value).flatMap((event) => (EVENT_EXPOSURE[event] === undefined ? [] : [EVENT_EXPOSURE[event]])) : [];
@@ -187,10 +147,7 @@ const ISSUE_TOKEN = changeTool({
       const until = new Date(at.getTime() + expiresInDays * 86_400_000).toISOString().replace(/\.\d+Z$/, 'Z');
       return { result: { service: shownService(service), expiresAt: until }, text: `A token for ${shownService(service)} is issued, good until ${until}. coffre showed it to the person, once; it is not here.` };
     },
-    // As the connection, before anyone is asked: whoever manages the account. The vault weighs nothing on an MCP
-    // token's word, so what the token reaches is weighed on the page, as the person.
     check: (tool, { service }) => manages(tool, serviceMember(service)),
-    // What it will reach, as the vault weighs it: what it names, or all the account holds. Approve refuses it changed.
     replaces: async (ctx, args) => reaching(await tokenPlan(ctx, args)),
     preview: async (_ctx, { service, label, expiresInDays }, _viewing, replaced) => [
       { label: 'Service account', value: shownService(service), kind: 'mono' },
@@ -260,15 +217,10 @@ const TRUST = changeTool({
     summary: ({ service, profile }) => `let ${profile} CI runs sign in as ${shownService(service)}`,
     place: () => null,
     done: ({ service }) => ({ result: { service: shownService(service), trusted: true }, text: `CI runs that match are trusted as ${shownService(service)}: describe_member lists the binding.` }),
-    // As the connection, whoever manages the account; the binding is weighed, and its issuer asked where its keys are,
-    // on the page, as the person: the vault weighs nothing on an MCP token's word.
     check: (tool, { service }) => manages(tool, serviceMember(service)),
-    // What its runs will reach, and the bindings it ends, as the vault weighs it: Approve refuses either changed.
     replaces: async (ctx, args) => bindingPlan(ctx, args),
-    // The model picks the IDs: each is named back from GitHub or GitLab, where it can be, so the person reads what they trust.
     preview: async (_ctx, { service, profile, issuer, claims, label }, { transport }, replaced) => {
       const names = await namesOf(transport, profile, issuer ?? null, claims);
-      // An issuer the app named that is not GitHub's or GitLab's own: whoever runs it signs the tokens.
       const unfamiliar = issuer !== undefined && issuer !== GITHUB_ISSUER && issuer !== GITLAB_ISSUER;
       return [
         { label: 'Service account', value: shownService(service), kind: 'mono' },
@@ -280,7 +232,6 @@ const TRUST = changeTool({
         ...(label === undefined ? [] : [{ label: 'The app calls it', value: label }]),
       ];
     },
-    // With what it reaches and the bindings it ends, as the page listed them, and no other: one more it would end is `stale`.
     apply: async (ctx, args, { replaced }) => {
       await bind(ctx, serviceMember(args.service), newBinding.parse({ ...bindingInput(args, pinned(replaced)), replaces: ending(replaced) }), { dryRun: false, only: true });
       return {};
@@ -318,5 +269,4 @@ const UNTRUST = changeTool({
   },
 });
 
-/** A service account's ways in: its tokens, then the workloads it trusts. */
 export const SERVICE_TOOLS: readonly Tool[] = [ISSUE_TOKEN, REVOKE_TOKEN, TRUST, UNTRUST];

@@ -1,6 +1,3 @@
-// Stand-ins for what `coffre setup` reaches on Workers: Cloudflare's API,
-// GitHub, wrangler, a browser, and a terminal in memory. No test reaches
-// the real ones.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -24,7 +21,6 @@ function listen(server: Server): Promise<string> {
 }
 
 export type Origin = { scheme?: string; host: string; port: number; database: string; user: string; password: string };
-/** A Hyperdrive config; its connection limit Cloudflare's default on Paid when it is made without one. */
 export type FakeConfig = { id: string; name: string; origin: Origin; caching: { disabled: boolean }; origin_connection_limit: number };
 export type FakeZone = { id: string; name: string; status?: string; name_servers?: string[] };
 export type FakeHostname = {
@@ -35,7 +31,6 @@ export type FakeHostname = {
   ssl: { status: string; method: string; type: string; validation_records?: { txt_name: string; txt_value: string }[] };
 };
 
-/** Cloudflare's API, as setup and wrangler call it, under one token. */
 export async function fakeCloudflare(token: string) {
   const state = {
     accounts: [
@@ -44,32 +39,21 @@ export async function fakeCloudflare(token: string) {
     ],
     zones: { 'acc-acme': [{ id: 'zone-1', name: 'acme.test', status: 'active' }], 'acc-home': [] } as Record<string, FakeZone[]>,
     configs: new Map<string, FakeConfig[]>(),
-    /** The names of configs deleted on the dashboard once listed, while setup runs. */
     vanishing: new Set<string>(),
-    /** Each Worker deployed, `<account>/<name>`: the names of its secrets, and its bindings. */
     scripts: new Map<string, { secrets: Set<string>; bindings: unknown[] }>(),
     requests: [] as { method: string; path: string; body: string }[],
     email: 'ops@acme.test' as string | null,
-    /** Each account's workers.dev subdomain, when it has one. */
     subdomains: { 'acc-acme': 'acme' } as Record<string, string>,
-    /** The zones Cloudflare for SaaS is enabled on. */
     saas: new Set<string>(),
-    /** What the token may not do: custom hostnames (`ssl`), DNS records (`dns`), adding a domain (`zone`), as wrangler's login may not. */
     denied: new Set<'ssl' | 'dns' | 'zone'>(),
-    /** API tokens made on the dashboard, which may do all of it. */
     apiTokens: new Set<string>(),
-    /** What a zone with Cloudflare for SaaS on and no fallback origin answers: Cloudflare does not document it. */
     noFallback: '404' as '404' | 'empty' | '1551',
     fallback: new Map<string, { origin: string; status: string }>(),
     dns: new Map<string, { type: string; name: string; content: string; proxied: boolean }[]>(),
     hostnames: new Map<string, FakeHostname[]>(),
-    /** The records the custom hostnames' DNS provider has, by name: Cloudflare sees each a moment after it is there. */
     published: new Set<string>(),
-    /** Tokens that may make API tokens, as one with API Tokens Edit may; wrangler's login may not. */
     tokenMakers: new Set<string>(),
-    /** Tokens that may do only what they were given: `workers_scripts`, say, or `workers_routes:<zone>`. */
     scoped: new Map<string, Set<string>>(),
-    /** The API tokens made through the API, their values included, as only their maker sees them. */
     tokens: [] as { id: string; name: string; policies: { resources: Record<string, string>; permission_groups: { id: string }[] }[]; value: string }[],
   };
   const server = createServer(async (request, response) => {
@@ -78,7 +62,6 @@ export async function fakeCloudflare(token: string) {
     state.requests.push({ method: request.method ?? '', path: url.pathname + url.search, body: text });
     const send = (status: number, result: unknown, errors: { code: number; message: string }[] = [], info?: unknown) =>
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ success: status < 400, errors, messages: [], result, result_info: info }));
-    /** A list a page at a time, as Cloudflare gives one. */
     const page = (all: unknown[]) => {
       const size = Number(url.searchParams.get('per_page') ?? 20);
       const at = Number(url.searchParams.get('page') ?? 1);
@@ -99,7 +82,6 @@ export async function fakeCloudflare(token: string) {
         const { name, policies } = JSON.parse(text) as (typeof state.tokens)[number];
         const made = { id: `tok-${randomBytes(4).toString('hex')}`, name, policies, value: `cf-made-${randomBytes(20).toString('hex')}` };
         state.tokens.push(made);
-        // What it may do: its groups, on the account, and on the zone they name.
         const may = new Set<string>();
         for (const policy of policies) {
           const zone = Object.keys(policy.resources).map((resource) => /^com\.cloudflare\.api\.account\.zone\.(.+)$/.exec(resource)?.[1]).find((id) => id !== undefined);
@@ -120,7 +102,6 @@ export async function fakeCloudflare(token: string) {
         return send(200, { id });
       }
     }
-    // What a token for the deploys reads, to show it has each permission it needs; a scoped token reads nothing else.
     const reads: [RegExp, string][] = [
       [/^\/accounts\/[^/]+$/, 'account_settings'],
       [/^\/accounts\/[^/]+\/workers\/scripts$/, 'workers_scripts'],
@@ -170,7 +151,6 @@ export async function fakeCloudflare(token: string) {
       if (part === 'fallback_origin') {
         if (request.method === 'PUT') {
           const { origin } = JSON.parse(text) as { origin: string };
-          // As Cloudflare checks it: a proxied record of the zone's.
           if (!(state.dns.get(zone!) ?? []).some(({ name, proxied }) => name === origin && proxied)) {
             return send(400, null, [{ code: 1551, message: 'Origin should be a proxied A/AAAA/CNAME dns record' }]);
           }
@@ -181,11 +161,9 @@ export async function fakeCloudflare(token: string) {
         if (state.noFallback === 'empty') return send(200, null);
         return send(state.noFallback === '1551' ? 400 : 404, null, [{ code: 1551, message: 'No fallback origin' }]);
       }
-      // Cloudflare's view of a hostname: active once it sees its CNAME or its TXT record; its certificate, once it sees both of its TXT records.
       const seen = (hostname: FakeHostname): FakeHostname => {
         const has = (name: string) => state.published.has(name);
         if (hostname.status !== 'active' && (has(hostname.hostname) || has(hostname.ownership_verification.name))) hostname.status = 'active';
-        // Its certificate's records come a moment after the hostname: never in the answer to the POST.
         hostname.ssl.validation_records ??= ['a', 'b'].map((half) => ({ txt_name: `_acme-challenge.${hostname.hostname}`, txt_value: `${half}-${randomBytes(8).toString('hex')}` }));
         if (hostname.ssl.status === 'pending_validation' && has(`_acme-challenge.${hostname.hostname}`)) hostname.ssl.status = 'active';
         return hostname;
@@ -206,7 +184,6 @@ export async function fakeCloudflare(token: string) {
       if (part === undefined) return send(200, hostnames.filter(({ hostname }) => hostname === url.searchParams.get('hostname')).map(seen));
       const hostname = hostnames.find(({ id }) => id === part);
       if (hostname === undefined) return send(404, null, [{ code: 1436, message: 'The custom hostname was not found.' }]);
-      // Validation starts over: a moved hostname is pending again, its certificate too.
       if (request.method === 'PATCH') Object.assign(hostname, { status: hostname.status === 'moved' ? 'pending' : hostname.status, ssl: { ...hostname.ssl, status: 'pending_validation' } });
       return send(200, seen(hostname));
     }
@@ -241,7 +218,6 @@ export async function fakeCloudflare(token: string) {
         if (part === '/settings') return send(200, { bindings: script.bindings, compatibility_date: '2026-08-06' });
         return send(200, [...script.secrets].map((each) => ({ name: each, type: 'secret_text' })));
       }
-      // Only the fake wrangler's deploy: the Worker, its bindings, and the secrets it was given, which stay.
       if (part === undefined && request.method === 'PUT') {
         const deployed = JSON.parse(text) as { secrets: string[]; bindings: unknown[] };
         const secrets = script?.secrets ?? new Set<string>();
@@ -256,7 +232,6 @@ export async function fakeCloudflare(token: string) {
   return { url, state, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-/** Cloudflare's permission groups, as it lists them to a token that may make tokens: those the deploy needs, and some it does not. */
 const PERMISSION_GROUPS = [
   { id: 'pg-scripts-read', name: 'Workers Scripts Read', permission: 'workers_scripts_read' },
   { id: 'pg-scripts', name: 'Workers Scripts Write', permission: 'workers_scripts' },
@@ -268,23 +243,14 @@ const PERMISSION_GROUPS = [
   { id: 'pg-dns', name: 'DNS Write', permission: 'dns' },
 ];
 
-/**
- * GitHub, as its App manifest flow goes: the form posted, Create clicked at
- * once, the code converted, once. And a repository's Actions secrets, as
- * its API takes them: each sealed to the repository's public key, which the
- * stand-in opens with libsodium, as GitHub does.
- */
 export async function fakeGitHub() {
   await sodium.ready;
   const keys = sodium.crypto_box_keypair();
   const state = {
     manifests: [] as Record<string, unknown>[],
     codes: new Map<string, { client_id: string; client_secret: string; slug: string }>(),
-    /** The tokens that may set each repository's secrets, by token. */
     tokens: new Map<string, Set<string>>(),
-    /** Each repository's secrets, opened: what GitHub Actions would see. */
     secrets: new Map<string, Map<string, string>>(),
-    /** Every call to the secrets API: its method, path and token. */
     calls: [] as { method: string; path: string; token: string }[],
   };
   const server = createServer(async (request, response) => {
@@ -313,7 +279,6 @@ export async function fakeGitHub() {
     }
     if (request.method === 'POST' && url.pathname === '/settings/apps/new') {
       const manifest = JSON.parse(new URLSearchParams(await body(request)).get('manifest')!) as Record<string, unknown>;
-      // A manifest's permissions go by the form's names, as GitHub checks them: `emails`, not the API's `email_addresses`.
       const unknown = Object.keys((manifest.default_permissions ?? {}) as object).filter((name) => !['emails', 'members', 'metadata'].includes(name));
       if (unknown.length > 0) return response.writeHead(422).end('Default permission records resource is not included in the list');
       state.manifests.push(manifest);
@@ -341,41 +306,23 @@ export async function fakeGitHub() {
 
 const unescape = (text: string) => text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&amp;/g, '&');
 
-/** The manifest form in a page, as a browser reads it: where it posts, and what. */
 export function manifestForm(html: string): { action: string; manifest: string } {
   const action = /<form method="?post"? action="([^"]+)"/.exec(html)![1]!;
   const manifest = /name="?manifest"? value=(?:"([^"]*)"|'([^']*)')/.exec(html)!;
   return { action: unescape(action), manifest: unescape(manifest[1] ?? manifest[2]!) };
 }
 
-/** A browser on this machine: the page loaded, its form posted, GitHub followed back. Returns where GitHub sent it. */
 export async function submitManifest(html: string): Promise<string> {
   const { action, manifest } = manifestForm(html);
   const created = await fetch(action, { method: 'POST', body: new URLSearchParams({ manifest }), redirect: 'manual' });
   return created.headers.get('location')!;
 }
 
-/** The real wrangler, the version the Workers template pins, as the repository installed it for the example. */
 export function realWrangler(): string {
   const require = createRequire(join(templateDir('workers'), 'package.json'));
   return join(dirname(require.resolve('wrangler/package.json')), 'bin', 'wrangler.js');
 }
 
-/**
- * wrangler, in a deployment's node_modules/.bin, as setup runs it: each call
- * in `<state>/calls.jsonl`, with what came on its stdin. `login` listens
- * for its callback as wrangler does, and says where in `<state>/login`;
- * `deploy` tells the fake API the Worker exists, with its bindings and the
- * secrets it got, unless `<state>/fail-<name>` says to fail. With `real`,
- * the real wrangler first deploys the same files with the same stdin, in a
- * dry run, with a stub for the Worker's code (the Durable Object classes its
- * config binds, empty) and no assets: what it says is in `<state>/dry-<name>`,
- * and a refusal fails the deploy. Each call says its pid in `<state>/pid-<command>`. With `<state>/listen-late`,
- * `login` answers nothing for a while after printing its link, as the real
- * one, which prints it before it listens, may not: the file says how long,
- * in milliseconds (700 when empty). With `<state>/slow`, `deploy` takes a
- * minute.
- */
 export function fakeWrangler(dir: string, state: string, token: string, real?: string): void {
   mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true });
   mkdirSync(join(state, 'assets'), { recursive: true });
@@ -466,12 +413,6 @@ if (args[0] === 'auth' && apiToken !== null) {
   chmodSync(join(dir, 'node_modules', '.bin', 'wrangler'), 0o755);
 }
 
-/**
- * The deployment's Vite, as `vite build app` leaves a Workers app: its
- * wrangler.jsonc as Vite's plugin writes it for the build, JSON, with the
- * Worker it built as its entry and nothing to bundle. Says it ran in
- * `<dir>/vite-builds`.
- */
 export function fakeVite(dir: string): void {
   mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true });
   const jsonc = createRequire(import.meta.url).resolve('jsonc-parser');
@@ -492,19 +433,12 @@ writeFileSync('app/dist/server/wrangler.json', JSON.stringify({ ...config, main:
   chmodSync(join(dir, 'node_modules', '.bin', 'vite'), 0o755);
 }
 
-/** gh, signed in to one GitHub host with `token`: `gh auth token --hostname <host>` prints it; any other host has none. */
 export function fakeGh(dir: string, host: string, token: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'gh'), `#!/bin/sh\n[ "$1 $2 $3 $4" = "auth token --hostname ${host}" ] && echo '${token}' && exit 0\necho 'not logged in' >&2\nexit 1\n`);
   chmodSync(join(dir, 'gh'), 0o755);
 }
 
-/**
- * A browser opener that only notes what it was asked to open, a line each, in
- * `<dir>/opened`: put `dir` first on PATH. Tests poll that file while it runs,
- * so it never appends in place, which shows them an empty file or half a
- * line: the list so far and the new address go beside it, then are renamed.
- */
 export function fakeOpener(dir: string): void {
   mkdirSync(dir, { recursive: true });
   const opened = `'${dir}/opened'`;
@@ -514,12 +448,6 @@ export function fakeOpener(dir: string): void {
   }
 }
 
-/**
- * A test's end, failed or not, in the order that leaves nothing behind: a
- * Ctrl-C at its prompt, which cancels what waits there; its wranglers
- * stopped, which ends what waits on one; its task awaited, a while at most;
- * its steps ended. Only then may its directory go.
- */
 export async function settle(keys: PassThrough, task: Promise<unknown>, steps?: { end(): void }): Promise<void> {
   keys.write('\x03');
   stopWranglers();
@@ -529,12 +457,10 @@ export async function settle(keys: PassThrough, task: Promise<unknown>, steps?: 
 
 const terminals: PassThrough[] = [];
 
-/** Ctrl-C at every terminal in memory: whatever still waits at a prompt is cancelled, and lets go of what it holds. */
 export function cancelTerminals(): void {
   for (const keys of terminals.splice(0)) keys.write('\x03');
 }
 
-/** A terminal in memory: keys in, what is drawn out. */
 export function fakeTerminal(columns = 120) {
   const keys = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
   terminals.push(keys);
@@ -551,10 +477,6 @@ export function fakeTerminal(columns = 120) {
   return { keys, out, drawn: () => drawn };
 }
 
-/**
- * A home whose CLI is signed in to `origin`, as `coffre login <origin>
- * --token` leaves it: a service token, saved as the session there.
- */
 export function signedInWithToken(home: string, origin: string, token: string): void {
   mkdirSync(join(home, '.coffre'), { recursive: true, mode: 0o700 });
   const session = { mode: 'signin', kind: 'token', token, expiresAt: null, obtainedAt: new Date().toISOString() };

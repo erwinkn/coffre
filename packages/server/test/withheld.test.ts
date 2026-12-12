@@ -1,8 +1,3 @@
-// What a service's token or binding will not read, and says so (R32,
-// `withheld`), and the personal token `GET /me` names, over HTTP on the 0.16
-// contract: decided in the vault, beside the rows the change reads, at no
-// call or statement more (request-cost.test.ts). Cases from 0.14.7's
-// service-sensitive, credential-scopes and personal-tokens tests.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -29,16 +24,6 @@ after(() => app.close());
 const [root, ada, owen, bo] = ['root', 'ada', 'owen', 'bo'].map(user) as [string, string, string, string];
 const [ci, boCi] = ['token:ci', 'token:bo-ci'];
 
-/**
- * backend: dev, which holds API_URL and STRIPE, sensitive; staging, with
- * API_URL and OLD, sensitive and archived; dev-eu, a fork that inherits
- * from dev and holds nothing of its own. billing: dev, with BILLING_KEY,
- * sensitive, and LEAK, a reference to backend/dev's STRIPE; ops, with
- * BILLING_KEY alone. Ada is a Developer of backend, Owen its Owner; Bo
- * owns billing and is a Developer of backend. ci holds Viewer on each of
- * backend's three, which Ada and Owen manage; bo-ci Viewer on billing,
- * which Bo manages. `ada-pat` is Ada's personal token.
- */
 let patEnds: string;
 let patId: string;
 let billingId: string;
@@ -77,13 +62,11 @@ beforeEach(async () => {
 });
 
 type Body = Record<string, unknown>;
-/** A request's answer, and what it cost: the vault's calls and the app's statements. */
 async function call(bearer: string, method: string, path: string, body?: unknown): Promise<[number, Body, string[], number]> {
   const [calls, statements] = [app.calls.length, app.statements];
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${bearer}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body, app.calls.slice(calls), app.statements - statements];
 }
-/** A service's token, issued or previewed: its answer's scope and `withheld`. */
 async function token(bearer: string, member: string, scope?: Record<string, string>, query = ''): Promise<{ scope: unknown; withheld: unknown }> {
   const [status, body] = await call(bearer, 'POST', `/members/${member}/tokens${query}`, { label: null, expiresInDays: 30, ...(scope === undefined ? {} : { scope }) });
   assert.equal(status, 200, JSON.stringify(body));
@@ -95,22 +78,18 @@ test("a Developer's token names the place whose sensitive value it will not read
   assert.deepEqual(await token('ada-cli', ci, dev, '?dryRun=1'), { scope: dev, withheld: ['backend/dev'] });
   assert.deepEqual(await token('ada-cli', ci, dev), { scope: dev, withheld: ['backend/dev'] });
   for (const owner of ['owen-cli', 'root-cli']) assert.deepEqual(await token(owner, ci, dev), { scope: dev, withheld: [] }, owner);
-  // At what each cost before: a preview is one weigh, an issue one change, and neither a statement.
   const [, , previewed, previewStatements] = await call('ada-cli', 'POST', `/members/${ci}/tokens?dryRun=1`, { label: null, expiresInDays: 30, scope: dev });
   const [, , issued, issueStatements] = await call('ada-cli', 'POST', `/members/${ci}/tokens`, { label: null, expiresInDays: 30, scope: dev });
   assert.deepEqual([previewed, previewStatements, issued, issueStatements], [['weigh'], 0, ['change'], 0]);
 });
 
 test("a fork's inherited sensitive value counts where it is read; a place with none, or only an archived one, is not named", async () => {
-  // All ci holds: dev, staging and dev-eu, which holds no value of its own.
   const all = { 'backend/dev': 'viewer', 'backend/dev-eu': 'viewer', 'backend/staging': 'viewer' };
   assert.deepEqual(await token('ada-cli', ci), { scope: all, withheld: ['backend/dev', 'backend/dev-eu'] });
   assert.deepEqual(await token('owen-cli', ci), { scope: all, withheld: [] });
 });
 
 test("a cross-project reference to a sensitive secret uses the destination project's permissions for withheld across tokens, bindings, and key rotations", async () => {
-  // billing/dev holds LEAK -> backend/dev/STRIPE (sensitive) and BILLING_KEY (sensitive);
-  // billing/ref-only holds ONLY a cross-project reference to backend/dev/STRIPE (no local sensitive key).
   const billDev = user('bill-dev');
   const refOnly = environment({ id: billingId }, 'ref-only');
   await write(
@@ -121,15 +100,12 @@ test("a cross-project reference to a sensitive secret uses the destination proje
     ...rows('grants', grant(billDev, 'developer', { project: { id: billingId } })),
     ...rows('credentials', credential('bill-dev-cli', billDev)),
   );
-  // Owner of billing (and instance Owner root) get empty withheld for billing even though LEAK and ONLY_REF point to backend.
   assert.deepEqual(await token('bo-cli', boCi, { billing: 'viewer' }), { scope: { billing: 'viewer' }, withheld: [] });
   assert.deepEqual(await token('bo-cli', boCi, { 'billing/dev': 'viewer', 'billing/ref-only': 'viewer', 'billing/ops': 'viewer' }), { scope: { 'billing/dev': 'viewer', 'billing/ops': 'viewer', 'billing/ref-only': 'viewer' }, withheld: [] });
   assert.deepEqual(await token('root-cli', boCi), { scope: { billing: 'viewer' }, withheld: [] });
-  // Non-Owner of billing gets withheld naming billing and billing/ref-only (which has ONLY the cross-project sensitive ref).
   assert.deepEqual(await token('bill-dev-cli', boCi, { billing: 'viewer' }), { scope: { billing: 'viewer' }, withheld: ['billing'] });
   assert.deepEqual(await token('bill-dev-cli', boCi, { 'billing/ref-only': 'viewer' }), { scope: { 'billing/ref-only': 'viewer' }, withheld: ['billing/ref-only'] });
 
-  // Same for trust binding dry-run and key rotation dry-run.
   const jwksOf = (kid: string) => ({ keys: [{ ...generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'ES256' }] });
   const asked = { profile: 'custom', issuer: 'https://upload.acme.example', jwks: jwksOf('k1'), claims: { sub: 'system:serviceaccount:billing:runner' }, scope: { 'billing/ref-only': 'viewer' } };
   const [boPlanStatus, boPlan] = await call('bo-cli', 'POST', `/members/${boCi}/bindings?dryRun=1`, asked);

@@ -14,28 +14,15 @@ import { propertySettings } from './properties.ts';
 
 const settings = propertySettings(200);
 
-/** A lone surrogate replaced by U+FFFD, as UTF-8 encoding does (`String.prototype.toWellFormed`, past this lib's target). */
 const wellFormedText = (text: string) => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '�');
 
-/** A key name, read from its definition rather than any validator: an ASCII letter or `_`, then up to 127 letters, digits and `_`. */
 function isKeyName(text: string): boolean {
   const head = /[A-Za-z_]/;
   const tail = /[A-Za-z0-9_]/;
   return text.length >= 1 && text.length <= 128 && head.test(text[0]!) && [...text.slice(1)].every((character) => character.length === 1 && tail.test(character));
 }
 
-/**
- * Characters a line-based format trips on: what JavaScript's trim strips
- * (U+2028, U+2029, U+FEFF, NBSP, \v, \f, ideographic space), NEL, which it
- * does not, a zero-width space, and lone surrogates.
- */
 const ODD = ['\u2028', '\u2029', '\uFEFF', '\u0085', '\u00A0', '\v', '\f', '\t', ' ', '\u3000', '\u200B', '\uD800', '\uDFFF', '\uDBFF\uDFFF', '\r', '\n'];
-/**
- * Any value without NUL, lone surrogates included. A string function sees
- * them, so the dotenv round trip holds them too. What crosses bytes (a shell,
- * a file) cannot: a lone surrogate has no UTF-8 encoding and Node writes
- * U+FFFD for it, so those properties draw `wellFormed` values.
- */
 const anyValue = gs.oneOf(
   value,
   awkwardValue,
@@ -44,7 +31,6 @@ const anyValue = gs.oneOf(
 );
 const wellFormed = anyValue.map(wellFormedText);
 
-/** Entries with distinct keys, in a drawn order. */
 const entriesOf = (values: typeof anyValue, maxSize = 8) =>
   gs.arrays(gs.tuples(keyName, values), { maxSize }).map((drawn) => [...new Map(drawn).entries()]);
 
@@ -57,7 +43,6 @@ test(`formatDotenv's output parses back to exactly its entries, in order and one
   assert.deepEqual(parsed.entries, entries.map(([key, written], at) => ({ key, value: written, line: at + 1 })));
 }, settings));
 
-/** The POSIX shells on this machine, each `eval`ing the export as the README says: `eval "$(coffre export … --format shell)"`. */
 const SHELLS = [['sh'], ['dash'], ['bash'], ['bash', '--posix'], ['busybox', 'sh']].filter(([program, ...flags]) => {
   try {
     execFileSync(program!, [...flags, '-c', ':'], { stdio: 'ignore' });
@@ -69,7 +54,6 @@ const SHELLS = [['sh'], ['dash'], ['bash'], ['bash', '--posix'], ['busybox', 'sh
 const shellSettings = propertySettings(25, 20);
 
 test(`each POSIX shell's eval of formatShellExports sets exactly the values, byte for byte, and runs none of them, seed ${shellSettings.seed}`, (t) => {
-  // sh and bash are on every machine that runs this; dash and busybox where installed.
   for (const needed of ['sh', 'bash']) assert.ok(SHELLS.some(([program]) => program === needed), `no ${needed} to run the exports in`);
   t.diagnostic(`shells: ${SHELLS.map((shell) => shell.join(' ')).join(', ')}`);
   const directory = mkdtempSync(join(tmpdir(), 'coffre-shell-properties-'));
@@ -80,7 +64,6 @@ test(`each POSIX shell's eval of formatShellExports sets exactly the values, byt
   ]);
   const shellValue = gs.oneOf(wellFormed, injection, gs.tuples(wellFormed, injection, wellFormed).map((parts) => parts.join('')));
   hegel.test((tc) => {
-    // Prefixed and numbered: a value is what is under test, and a drawn `IFS`, `PATH` or bash's readonly `UID` would test the shell.
     const drawn = tc.draw(gs.arrays(gs.tuples(keyName, shellValue), { minSize: 1, maxSize: 12 }));
     const entries = drawn.map(([key, text], at) => [`V${at}_${key}`.slice(0, 128), text] as const);
     const script = `eval "$(printf '%s' "$1")"\nprintf '%s\\0' ${entries.map(([key]) => `"$${key}"`).join(' ')}\n`;
@@ -93,10 +76,8 @@ test(`each POSIX shell's eval of formatShellExports sets exactly the values, byt
   }, shellSettings);
 });
 
-/** What a line of a .env file is made of, a pasted secret's padding and quotes included. */
 const TOKENS = ['export ', 'KEY', 'key_2', '_', '9', ' ', '\t', '=', '==', '"', "'", '\\', '\\"', '\\n', '#', ' #', '$', '${A}', 'é', '\u00A0', '\uFEFF', '\u2028', '\u0085', '\v', 'export', '<<', '-'];
 const LINE_BREAKS = ['\n', '\r\n', '\r'];
-/** The reasons a problem may give: fixed text, so none can carry a line's. */
 const REASONS = new Set([
   'no "=" on this line',
   'key must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$',
@@ -110,7 +91,6 @@ const REASONS = new Set([
 ]);
 
 test(`every line of any input is an entry, a problem, blank or a comment, and a problem never carries the line's text, seed ${settings.seed}`, () => hegel.test((tc) => {
-  // A secret no token can spell, so its text in a problem can only have come from the line.
   const secret = tc.draw(gs.fromRegex('[QXZ][QXZ0-9]{7}', { fullmatch: true }));
   const line = gs.arrays(gs.oneOf(gs.sampledFrom(TOKENS), gs.just(secret), gs.text({ maxSize: 2 })), { maxSize: 8 }).map((parts) => parts.join(''));
   const lines = tc.draw(gs.arrays(line, { maxSize: 8 }));
@@ -118,7 +98,6 @@ test(`every line of any input is an entry, a problem, blank or a comment, and a 
   const input = lines.map((text, at) => text + (at < lines.length - 1 ? breaks[at] : '')).join('');
   tc.note(JSON.stringify(input));
   const { entries, problems } = parseDotenv(input);
-  // A line is what the file's line breaks separate, and a line break inside a token makes two lines.
   const all = input.split(/\r\n|\n|\r/);
   for (const [at, text] of all.entries()) {
     const number = at + 1;
@@ -131,7 +110,6 @@ test(`every line of any input is an entry, a problem, blank or a comment, and a 
     assert.deepEqual(Object.keys(problem).filter((field) => !['line', 'key', 'reason'].includes(field)), []);
     assert.ok(REASONS.has(problem.reason), problem.reason);
     if (problem.key === undefined) continue;
-    // A key is named only when it is the line's own, before its "=": key names are not secret (R6), values are.
     const text = all[problem.line - 1]!.trim().replace(/^export /, '').trimStart();
     assert.equal(problem.key, text.slice(0, text.indexOf('=')).trim());
     assert.ok(isKeyName(problem.key));
@@ -140,13 +118,6 @@ test(`every line of any input is an entry, a problem, blank or a comment, and a 
   assert.ok(!problems.some((problem) => problem.reason.includes(secret)));
 }, settings));
 
-/**
- * The same rule is written in four places, each a pattern of its own so that
- * what loads it need not load zod: the browser's form (`@coffre/ui`), the
- * credential proxy's configuration check (`@coffre/server`), and the CLI's
- * `--generate`. Not one of them is exported, so their source text is read
- * and compiled here, flags included.
- */
 function patternIn(path: string, name: string): RegExp {
   const source = readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
   const found = new RegExp(`^const ${name} = /(.+)/([a-z]*);$`, 'm').exec(source);

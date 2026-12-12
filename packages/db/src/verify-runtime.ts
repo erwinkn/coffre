@@ -60,10 +60,6 @@ try {
   );
   assert.equal(ownership[0]?.object_count, 0, 'runtime role owns database objects');
 
-  // In 0.16 the app's login only reads: coffre's tables, and which migrations ran.
-  // It must read each of coffre's tables and write none in the schema: another role's table there may stay
-  // unreadable to it (0022 leaves those alone), but never writable, whatever its kind: a write granted on a
-  // partitioned table's parent writes its partitions, and one on a view or a foreign table writes through it.
   const tables = Object.values(schema).filter((value) => is(value, Table)).map((table) => getTableName(table as Table));
   const privileges = await client.unsafe<{
     database_create: boolean;

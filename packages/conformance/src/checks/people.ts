@@ -1,5 +1,3 @@
-// Who the checks act as, and the project they act on. Each value set here
-// is a canary: random, and never to be seen again outside a reveal.
 import { randomBytes } from 'node:crypto';
 
 import type { CoffreClient } from '@coffre/client';
@@ -13,7 +11,6 @@ export const DEV = `${PROJECT}/dev`;
 export const PROD = `${PROJECT}/prod`;
 export const BULK = `${PROJECT}/bulk`;
 export const SERVICE = 'token:conformance-ci';
-/** Where the live checks' token reads, as an operator would set it up. */
 export const LIVE = `${PROJECT}/live`;
 export const LIVE_SERVICE = 'token:conformance-live';
 
@@ -21,30 +18,19 @@ export type Person = { email: string; member: string; browser: Browser; api: Cof
 
 export type People = {
   admin: Person;
-  /** A viewer on dev, and nothing else. */
   reader: Person;
-  /** A developer on dev, signed in in a browser and in the CLI; offboarded along the way. */
   leaver: Person & { cli: CoffreClient; cliToken: string };
-  /** A service, viewer on dev, with a token; offboarded along the way. */
   service: { member: string; token: string; api: CoffreClient };
-  /** Never admitted. */
   stranger: { email: string; browser: Browser };
-  /** A viewer on bulk, where there are more values than the bulk limit allows at once. */
   bulk: Person;
 };
 
-/** Every value set, by `project/environment/KEY`. */
 export type Canaries = Record<string, string>;
 
 export function canary(): string {
   return `coffre-canary-${randomBytes(12).toString('hex')}`;
 }
 
-/**
- * Sign in the way a browser does: to the stand-in GitHub, which asks for no
- * password, and back. The error is the one coffre sent the browser back to
- * /login with.
- */
 export async function signIn(
   deployment: Deployment,
   browser: Browser,
@@ -79,7 +65,6 @@ export async function signInAdmin(deployment: Deployment) {
   expect(signed.ok, `the bootstrap Owner was refused: ${'error' in signed ? signed.error : ''}`);
   const api = browser.client();
   const me = await api.me();
-  // Signing in first, with no Owner yet, made them the instance's Owner.
   expect(me.principal.id === deployment.owner && me.instanceRole === 'owner' && me.runsInstance, 'signed in as someone else, or not as the Owner', me);
   const admin: Person = { email: deployment.owner, member: `user:${deployment.owner}`, browser, api };
   return { detail: `${admin.email}, the bootstrap Owner, through GitHub`, value: admin };
@@ -103,11 +88,6 @@ export async function setUp(admin: Person) {
   return { detail: `${PROJECT}: dev and prod, ${Object.keys(canaries).length} values, and bulk`, value: canaries };
 }
 
-/**
- * What `probe --token` asks an operator for: an environment holding one
- * canary, and a service that reads it there and audits the project. Its
- * value joins the others, for the scans that follow.
- */
 export async function setUpLive(admin: Person, canaries: Canaries) {
   await admin.api.environments.create(LIVE, { name: 'Live' });
   const value = canary();
@@ -122,12 +102,6 @@ export async function setUpLive(admin: Person, canaries: Canaries) {
   };
 }
 
-/** The canaries in one environment, by key. */
-/**
- * A value written over one the checks made. The old one stays, under a name
- * no place has (`valuesIn` never lists it), for the scans to look for: its
- * version is still stored, and may still be in some output.
- */
 export function replaced(canaries: Canaries, path: string, value: string): void {
   const was = canaries[path];
   if (was !== undefined) canaries[`replaced ${Object.keys(canaries).length} ${path}`] = was;
@@ -142,7 +116,6 @@ export function valuesIn(canaries: Canaries, environment: string): Record<string
   );
 }
 
-/** A person the admin admits with this access, signed in in a browser of their own. */
 export async function personaOn(deployment: Deployment, admin: Person, name: string, access: Record<string, 'viewer' | 'developer' | 'maintainer'>): Promise<Person> {
   const email = `${name}@conformance.example`;
   const member = `user:${email}`;
@@ -180,7 +153,6 @@ export async function personas(deployment: Deployment, admin: Person) {
   };
 }
 
-/** `coffre login`: a device code, approved in a signed-in browser, for a CLI session. */
 export async function deviceLogin(deployment: Deployment, browser: Browser): Promise<string> {
   const json = { 'content-type': 'application/json' };
   const started = await fetch(`${deployment.origin}/api/auth/device`, {
@@ -201,12 +173,6 @@ export async function deviceLogin(deployment: Deployment, browser: Browser): Pro
   return session.access_token;
 }
 
-/**
- * A page's worth of API calls at once, as the pages fire them on a load,
- * right after sign-in, while the vault is fresh: every one answers. A call
- * that waited on another's work in the vault would be cancelled on
- * Cloudflare as hung, and the page would read the 503 or 401 as signed out.
- */
 export async function pageLoad(person: Person): Promise<string> {
   const paths = ['/api/me', '/api/sessions', '/api/projects', '/api/members', '/api/audit', '/api/identities', '/api/me', '/api/projects'];
   const statuses = await Promise.all(paths.map(async (path) => [path, (await person.browser.fetch(path)).status] as const));

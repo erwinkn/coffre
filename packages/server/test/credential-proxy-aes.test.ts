@@ -1,11 +1,3 @@
-// AES-256-GCM through the handle: a cipher's key stays in coffre, and the
-// app asks it to encrypt or decrypt, `credential(name).encrypt(plaintext, aad)`. Here both directions against Node's
-// createCipheriv, Equisafe's three stored formats, each built as its backend builds it, one answer for every failed
-// decrypt, the key's length checked after decoding, and no plaintext, AAD or key in the log, an error or the console.
-//
-// 0.14.7's assertions, on 0.16: each encrypt or decrypt is one `use` of the vault,
-// naming the cipher as its upstream, and the proxy keeps no key; the vault logs a credential's use of a key once a
-// minute, `secret.read` with `detail.credential` the cipher's name.
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { after, beforeEach, test, type TestContext } from 'node:test';
@@ -24,16 +16,12 @@ import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
 const ADA = 'user:ada';
 
-// Equisafe's two root keys, and the AES keys its backend derives from them, each stored in coffre as its 32 bytes in hex.
 const ROOT_ENCRYPTION_KEY = 'equisafe-root-encryption-key-7c1f0e9a';
 const POLICY_SEAL_KEY = '3f9a0c2e7b14d85a6c0e9f3b2a71d4c8e5f60a1b9c2d3e4f5a6b7c8d9e0f1a2b';
 const hkdf = (key: string | Buffer, info: string) => Buffer.from(hkdfSync('sha256', key, Buffer.alloc(0), info, 32));
 const KEYS = {
-  // payer-session.crypto.ts: HKDF-SHA256 of the root key's UTF-8, an empty salt.
   PAYER_SESSION_KEY: hkdf(ROOT_ENCRYPTION_KEY.trim(), 'equisafe/gas-station/payer-session'),
-  // billing-token.crypto.ts: the root key's SHA-256.
   BILLING_TOKEN_KEY: createHash('sha256').update(ROOT_ENCRYPTION_KEY.trim()).digest(),
-  // signature-cipher.util.ts: HKDF-SHA256 of the seal key's bytes, read as hex.
   POLICY_SIGNATURE_KEY: hkdf(Buffer.from(POLICY_SEAL_KEY, 'hex'), 'equisafe/policy-engine/approval-decision-signature'),
   SMALL_KEY: Buffer.alloc(32, 0xa5),
   WIDE_KEY: Buffer.alloc(32, 0x3c),
@@ -62,7 +50,6 @@ const dev = environment(market, 'dev');
 const staging = environment(market, 'staging');
 const bad = environment(market, 'bad');
 
-// Keys of 31 and 33 bytes, one outside its alphabet, and one a passphrase: none is AES-256's.
 const BAD = {
   PAYER_SESSION_KEY: KEYS.PAYER_SESSION_KEY.subarray(0, 31).toString('hex'),
   BILLING_TOKEN_KEY: Buffer.concat([KEYS.BILLING_TOKEN_KEY, Buffer.from([7])]).toString('hex'),
@@ -70,10 +57,8 @@ const BAD = {
   SMALL_KEY: ROOT_ENCRYPTION_KEY,
 };
 
-/** market/bad's SMALL_KEY, which a test writes again. */
 let badSmall: { id: string };
 
-/** What the console says while a test runs, every line of it. */
 const said: string[] = [];
 
 beforeEach(async () => {
@@ -100,7 +85,6 @@ beforeEach(async () => {
       value(world, secret(dev, 'WIDE_KEY'), KEYS.WIDE_KEY.toString('base64')),
       value(world, secret(dev, 'IFRAME_TOKEN_SECRET'), 'iframe_secret_0123456789'),
       value(world, secret(dev, 'YOUSIGN_WEBHOOK_SECRET'), 'ys_whsec_0123456789'),
-      // Identical raw key bytes in another environment to prove HKDF domain separation across environments.
       value(world, secret(staging, 'BILLING_TOKEN_KEY'), KEYS.BILLING_TOKEN_KEY.toString('hex')),
       ...badRows,
     ),
@@ -112,7 +96,6 @@ beforeEach(async () => {
   app.inputs.length = 0;
 });
 
-/** What `coffre run` gives the app for `path`: a handle of Ada's made for it, and its plan's environment, with the handle. */
 async function run(place = dev): Promise<Record<string, string>> {
   const handle = generateToken('handle');
   await write(world, ...rows('credentials', credential(handle, ADA, {
@@ -127,7 +110,6 @@ async function run(place = dev): Promise<Record<string, string>> {
   return { ...plan.env, COFFRE_CREDENTIALS: JSON.stringify(plan.credentials), COFFRE_HANDLE: handle };
 }
 
-/** Every answer coffre gave, as status, headers and body. */
 const answered: string[] = [];
 
 const used = (env: Record<string, string>, name: string) =>
@@ -138,7 +120,6 @@ const used = (env: Record<string, string>, name: string) =>
     return new Response(text, { status: answer.status, headers: answer.headers });
   });
 
-/** The JSON endpoint as anyone holding the handle asks it: status and body as text. */
 async function ask(env: Record<string, string>, body: unknown, path = '/use/market/dev'): Promise<[number, string]> {
   const answer = await app.request(path, { method: 'POST', headers: { authorization: `Bearer ${env.COFFRE_HANDLE}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const text = await answer.text();
@@ -146,7 +127,6 @@ async function ask(env: Record<string, string>, body: unknown, path = '/use/mark
   return [answer.status, text];
 }
 
-/** The vault's log entries not yet signed in, each its body parsed. */
 const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map(({ body }) => JSON.parse(body) as { action: string; credential: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } });
 
 const b64u = (bytes: Uint8Array | string) => Buffer.from(bytes).toString('base64url');
@@ -168,7 +148,6 @@ function nodeDecrypt(key: Buffer, sealed: { iv: Uint8Array; ciphertext: Uint8Arr
 
 test("coffre encrypts as Node's createCipheriv('aes-256-gcm') does, and decrypts what it makes, with and without AAD; each IV is coffre's own", async () => {
   const env = await run();
-  // The app holds the handle where each key was, and finds each cipher by name.
   for (const key of Object.keys(KEYS)) assert.equal(env[key], env.COFFRE_HANDLE, key);
   assert.deepEqual(Object.keys(JSON.parse(env.COFFRE_CREDENTIALS!) as object).sort(), ['billing-tokens', 'derived-a', 'derived-b', 'iframe-token', 'payer-session', 'policy-signatures', 'small', 'wide', 'yousign']);
   const payer = used(env, 'payer-session');
@@ -180,14 +159,11 @@ test("coffre encrypts as Node's createCipheriv('aes-256-gcm') does, and decrypts
     assert.deepEqual(Buffer.from((await payer.decrypt(sealed, aad))!), Buffer.from(plaintext));
     const made = nodeEncrypt(KEYS.PAYER_SESSION_KEY, Buffer.from(plaintext), aad);
     assert.deepEqual(Buffer.from((await payer.decrypt(made, aad))!), Buffer.from(plaintext), 'coffre decrypts what Node encrypted');
-    // AAD given as bytes is the same AAD.
     if (aad !== undefined) assert.deepEqual(Buffer.from((await payer.decrypt(made, Buffer.from(aad)))!), Buffer.from(plaintext));
   }
-  // Two encrypts of one plaintext: two IVs, so two ciphertexts.
   const [one, two] = [await payer.encrypt('same', 'aad'), await payer.encrypt('same', 'aad')];
   assert.notDeepEqual(one.iv, two.iv);
   assert.notDeepEqual(one.ciphertext, two.ciphertext);
-  // No caller gives the IV: one sent is refused, never used, and the vault is not asked.
   const before = app.calls.length;
   const [status, text] = await ask(env, { encrypt: { credential: 'payer-session', plaintext: b64u('x'), iv: b64u(Buffer.alloc(12)) } });
   assert.equal(status, 400, text);
@@ -197,27 +173,22 @@ test("coffre encrypts as Node's createCipheriv('aes-256-gcm') does, and decrypts
 
 test("Equisafe's three stored formats decrypt through coffre once each derived key is stored as hex, and coffre's encrypts are theirs again", async () => {
   const env = await run();
-  // payer-session.crypto.ts: `ps1:` then base64url of IV, ciphertext and tag; the AAD its row's.
   const aad = 'workspace-42:pimlico';
   const ps = nodeEncrypt(KEYS.PAYER_SESSION_KEY, 'refresh-token-abc', aad);
   const stored = `ps1:${Buffer.concat([ps.iv, ps.ciphertext, ps.tag]).toString('base64url')}`;
   const bytes = Buffer.from(stored.slice(4), 'base64url');
   const parts = { iv: bytes.subarray(0, 12), ciphertext: bytes.subarray(12, -16), tag: bytes.subarray(-16) };
   assert.equal(Buffer.from((await used(env, 'payer-session').decrypt(parts, aad))!).toString('utf8'), 'refresh-token-abc');
-  // billing-token.crypto.ts: `btv1:iv:tag:ciphertext`, each base64; no AAD.
   const bt = nodeEncrypt(KEYS.BILLING_TOKEN_KEY, 'pennylane-api-token');
   const billing = ['btv1', bt.iv.toString('base64'), bt.tag.toString('base64'), bt.ciphertext.toString('base64')].join(':');
   const [, iv, tag, data] = billing.split(':');
   assert.equal(Buffer.from((await used(env, 'billing-tokens').decrypt({ iv: Buffer.from(iv!, 'base64'), ciphertext: Buffer.from(data!, 'base64'), tag: Buffer.from(tag!, 'base64') }))!).toString('utf8'), 'pennylane-api-token');
-  // signature-cipher.util.ts: `v1:` then base64url of IV, ciphertext and tag; the AAD the decision's.
   const decision = 'approval-decision:7f3e';
   const sig = nodeEncrypt(KEYS.POLICY_SIGNATURE_KEY, '0xdeadbeef-signature', decision);
   const sealed = Buffer.from(`v1:${Buffer.concat([sig.iv, sig.ciphertext, sig.tag]).toString('base64url')}`.slice(3), 'base64url');
   assert.equal(Buffer.from((await used(env, 'policy-signatures').decrypt({ iv: sealed.subarray(0, 12), ciphertext: sealed.subarray(12, -16), tag: sealed.subarray(-16) }, decision))!).toString('utf8'), '0xdeadbeef-signature');
-  // And the other way: coffre encrypts, the backend's own decipher reads the format it builds.
   const mine = await used(env, 'billing-tokens').encrypt('new-token');
   assert.equal(nodeDecrypt(KEYS.BILLING_TOKEN_KEY, mine).toString('utf8'), 'new-token');
-  // One cipher's ciphertext under another's key decrypts to nothing.
   assert.equal(await used(env, 'billing-tokens').decrypt(ps, aad), null);
 });
 
@@ -237,11 +208,8 @@ test('a flipped bit in the tag, the IV, the AAD or the ciphertext, or another ke
     await asked({}, 'billing-tokens'), await asked({}, 'policy-signatures'),
   ];
   for (const one of answers) assert.deepEqual(one, [200, '{"plaintext":null}']);
-  // And with the success's headers: only whether the body holds a plaintext tells them apart. (Each response's CSP
-  // carries a nonce of its own, drawn at random, which tells nothing.)
   const headers = answered.slice(-11).map((line) => line.slice(4, line.indexOf(']] ') + 2).replace(/'nonce-[^']*'/, "'nonce'"));
   for (const one of headers) assert.equal(one, headers[0]);
-  // Malformed asks are 400s, not decrypts: not base64url, an IV that is not 12 bytes, a tag that is not 16. None asks the vault.
   const before = app.calls.length;
   for (const decrypt of [
     { iv: '!!', ciphertext: b64u(good.ciphertext), tag: b64u(good.tag) },
@@ -272,7 +240,6 @@ test("a cipher takes its maxBytes, the plaintext with its AAD, and no more: 413;
   const [status] = await ask(env, { decrypt: { credential: 'small', iv: b64u(Buffer.alloc(12)), ciphertext: b64u(Buffer.alloc(33)), tag: b64u(Buffer.alloc(16)) } });
   assert.equal(status, 413);
   assert.deepEqual(app.calls.slice(before), [], 'refused before the vault is asked');
-  // 64 KiB unless set.
   assert.equal((await used(env, 'payer-session').encrypt(Buffer.alloc(64 * 1024))).ciphertext.length, 64 * 1024);
   assert.equal((await ask(env, { encrypt: { credential: 'payer-session', plaintext: b64u(Buffer.alloc(64 * 1024 + 1)) } }))[0], 413);
 });
@@ -287,11 +254,9 @@ test('a key of 31 or 33 bytes, outside its encoding, or a passphrase is a 409 th
       assert.ok(!text.includes(BAD[key]) && !text.includes(BAD[key].slice(4, 20)), `${key}'s value in ${text}`);
     }
   }
-  // A key the environment lacks is no key of the wrong length: the use says what is missing.
   const [missing, lacks] = await ask(env, { encrypt: { credential: 'wide', plaintext: b64u('x') } }, '/use/market/bad');
   assert.equal(missing, 409, lacks);
   assert.match(lacks, /market\/bad holds no WIDE_KEY, which wide needs/);
-  // Base64 and base64url keys that decode cleanly to 31 and 33 bytes: their 409 comes from the length alone.
   let wide: ReturnType<typeof value> | null = null;
   for (const length of [31, 33]) {
     const bytes = Buffer.alloc(length, 0x5a);
@@ -326,7 +291,6 @@ test('a cipher is no signer, verifier or credential, and none of those is a ciph
   await expect({ decrypt: { credential: 'yousign', iv: '', ciphertext: '', tag: '' } }, /decrypt names a cipher.*yousign is a verifier/);
   await expect({ encrypt: { credential: 'nope', plaintext: msg } }, /encrypt names a cipher of this instance's/);
   await assert.rejects(used(env, 'iframe-token').encrypt('x'), /encrypt names a cipher/);
-  // A cipher's URL, as a credential's would be, reaches nothing; nor does a raw sign name it.
   const path = await app.request('/use/market/dev/payer-session/x', { headers: { 'x-coffre-handle': env.COFFRE_HANDLE! } });
   assert.equal(path.status, 404);
   assert.match(await path.text(), /payer-session is a cipher, which reaches no upstream/);
@@ -354,14 +318,11 @@ test("each encrypt and decrypt is one use, the cipher named, and logged by the v
       assert.equal(Buffer.from((await payer.decrypt(sealed, AAD))!).toString(), PLAINTEXT);
       assert.equal(await payer.decrypt({ ...sealed, tag: new Uint8Array(16) }, AAD), null);
     }
-    // Nothing is kept: every request asks the vault again, each time naming the cipher.
     assert.deepEqual(app.calls.slice(before), Array.from({ length: 12 }, () => 'use'));
     const inputs = app.inputs.slice(before) as { keys: string[]; purpose: string; upstream: UseInput['upstream'] }[];
     for (const input of inputs) assert.deepEqual([input.keys, input.purpose, input.upstream], [['PAYER_SESSION_KEY'], 'use', { credential: 'payer-session' }]);
-    // Twelve uses, one entry: the vault's once a minute.
     const entries = (await pending()).filter((entry) => entry.action === 'secret.read' && entry.detail.purpose === 'use');
     assert.deepEqual(entries.map((entry) => [entry.detail.credential, entry.detail.keys!.map((key) => key.key)]), [['payer-session', ['PAYER_SESSION_KEY']]]);
-    // Errors of every kind, each carrying the plaintext and AAD: none says them back.
     const broken = await run(bad);
     for (const name of ['payer-session', 'small', 'iframe-token', 'yousign', 'nope']) {
       for (const [handle, path] of [[env, '/use/market/dev'], [broken, '/use/market/bad']] as const) {
@@ -379,7 +340,6 @@ test("each encrypt and decrypt is one use, the cipher named, and logged by the v
     ...(await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log ORDER BY seq`)).map((row) => row.body),
   ];
   assert.ok(log.length > 0, 'the log holds the uses');
-  // What coffre said that is no decrypt's own answer: its errors and refusals, the log, the console.
   const errors = answered.filter((one) => !one.startsWith('200 '));
   assert.ok(errors.length > 30, `${errors.length} errors`);
   const everything = [...errors, ...log, ...said].join('\n');
@@ -421,24 +381,20 @@ test('aesGcm with hkdf: true derives domain-separated subkeys by project, enviro
   assert.equal(sealed.version, 1);
   assert.equal(sealed.alg, 'a256gcm');
 
-  // Verify the derived key matches the exact HKDF-SHA256 formula.
   const expectedSalt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-a').digest();
   const expectedKey = Buffer.from(hkdfSync('sha256', KEYS.BILLING_TOKEN_KEY, expectedSalt, 'payer-session', 32));
   assert.equal(nodeDecrypt(expectedKey, sealed, 'row-1').toString('utf8'), 'payer-secret');
 
-  // Same cipher + same purpose decrypts cleanly.
   const opened = await derivedA.decrypt(sealed, { aad: 'row-1', purpose: 'payer-session', details: true });
   assert.ok(opened !== null);
   assert.equal(Buffer.from(opened.plaintext).toString('utf8'), 'payer-secret');
   assert.equal(opened.version, 1);
   assert.equal(opened.stale, false);
 
-  // Different purpose, different credential name, or different environment (same raw key bytes!) cannot decrypt.
   assert.equal(await derivedA.decrypt(sealed, { aad: 'row-1', purpose: 'other-purpose' }), null);
   assert.equal(await derivedB.decrypt(sealed, { aad: 'row-1', purpose: 'payer-session' }), null);
   assert.equal(await derivedStaging.decrypt(sealed, { aad: 'row-1', purpose: 'payer-session' }), null);
 
-  // Validation: missing, empty, overlong, control-char, or non-ASCII purpose -> 400 before vault is asked.
   const before = app.calls.length;
   for (const badPurpose of [undefined, '', 'a'.repeat(129), 'has\0nul', 'has\nnewline', 'has\ttab', 'del\x7f', 'non-ascii-é', 42]) {
     const enc = await ask(devEnv, { encrypt: { credential: 'derived-a', plaintext: b64u('x'), ...(badPurpose === undefined ? {} : { purpose: badPurpose }) } });
@@ -446,7 +402,6 @@ test('aesGcm with hkdf: true derives domain-separated subkeys by project, enviro
     const dec = await ask(devEnv, { decrypt: { credential: 'derived-a', iv: b64u(sealed.iv), ciphertext: b64u(sealed.ciphertext), tag: b64u(sealed.tag), ...(badPurpose === undefined ? {} : { purpose: badPurpose }) } });
     assert.equal(dec[0], 400, `decrypt bad purpose ${JSON.stringify(badPurpose)}: ${dec[1]}`);
   }
-  // Passing purpose to a non-hkdf cipher fails closed with 400.
   assert.equal((await ask(devEnv, { encrypt: { credential: 'billing-tokens', plaintext: b64u('x'), purpose: 'p' } }))[0], 400);
   assert.equal((await ask(devEnv, { decrypt: { credential: 'billing-tokens', iv: b64u(sealed.iv), ciphertext: b64u(sealed.ciphertext), tag: b64u(sealed.tag), purpose: 'p' } }))[0], 400);
   assert.deepEqual(app.calls.slice(before), []);
@@ -464,22 +419,18 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   assert.equal(v1Sealed.version, 1);
   assert.equal(v1Sealed.alg, 'a256gcm');
 
-  // Rotate BILLING_TOKEN_KEY to version 2.
   const keyV2 = Buffer.alloc(32, 0xee).toString('hex');
   assert.equal((await api('PATCH', '/secrets/market/dev', { BILLING_TOKEN_KEY: keyV2 })).status, 200);
   world.memory.reads.clear();
 
-  // Decrypting v1 explicitly succeeds and reports stale: true.
   const openedV1 = await cipher.decrypt(v1Sealed, { aad: 'aad-1', details: true });
   assert.ok(openedV1 !== null);
   assert.equal(Buffer.from(openedV1.plaintext).toString('utf8'), 'v1-secret');
   assert.equal(openedV1.version, 1);
   assert.equal(openedV1.stale, true);
 
-  // Decrypting v1 ciphertext without a version (uses current v2) fails closed with null.
   assert.equal(await cipher.decrypt({ iv: v1Sealed.iv, ciphertext: v1Sealed.ciphertext, tag: v1Sealed.tag }, 'aad-1'), null);
 
-  // New encryptions use v2 and decrypt as stale: false.
   const v2Sealed = await cipher.encrypt('v2-secret', 'aad-2');
   assert.equal(v2Sealed.version, 2);
   const openedV2 = await cipher.decrypt(v2Sealed, { aad: 'aad-2', details: true });
@@ -488,7 +439,6 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   assert.equal(openedV2.version, 2);
   assert.equal(openedV2.stale, false);
 
-  // Prune versions below 2: decrypting v1 now fails closed identically to a tampered tag.
   const pruned = await api('POST', '/secrets/market/dev/BILLING_TOKEN_KEY/prune', { minVersion: 2 });
   assert.equal(pruned.status, 200, await pruned.clone().text());
   const prunedBody = (await pruned.json()) as { operationId: string; key: string; minVersion: number; currentVersion: number };
@@ -500,7 +450,6 @@ test('versioned encrypt, rotate, decrypt (stale flag), and prune lifecycle on ae
   const [futureStatus, futureText] = await ask(env, { decrypt: { credential: 'billing-tokens', iv: b64u(v2Sealed.iv), ciphertext: b64u(v2Sealed.ciphertext), tag: b64u(v2Sealed.tag), aad: b64u('aad-2'), version: 99 } });
   assert.deepEqual([futureStatus, futureText], [200, '{"plaintext":null}']);
 
-  // Version validation: encrypt rejects version; decrypt rejects non-positive / non-integer version before vault is asked.
   const before = app.calls.length;
   assert.equal((await ask(env, { encrypt: { credential: 'billing-tokens', plaintext: b64u('x'), version: 1 } }))[0], 400);
   for (const badVersion of [0, -1, 1.5, '1', 2 ** 31, null]) {
@@ -558,12 +507,10 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
   const v1 = await cipher.encrypt(PLAINTEXT, 'aad-row-1');
   const v1Hkdf = await derived.encrypt(PLAINTEXT, { aad: 'aad-hkdf', purpose: 'billing-tok' });
 
-  // Rotate BILLING_TOKEN_KEY to version 2.
   const keyV2 = Buffer.alloc(32, 0xdd);
   assert.equal((await api('PATCH', '/secrets/market/dev', { BILLING_TOKEN_KEY: keyV2.toString('hex') })).status, 200);
   world.memory.reads.clear();
 
-  // Single rewrap: 1 vault call, fresh IV, version 2, decrypts under v2, plaintext never in response.
   const beforeCalls = app.calls.length;
   const [rewrapStatus, rewrapRaw] = await ask(env, {
     rewrap: {
@@ -588,14 +535,12 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
   assert.notDeepEqual(rewrapped.iv, v1.iv);
   assert.equal(nodeDecrypt(keyV2, rewrapped, 'aad-row-1').toString('utf8'), PLAINTEXT);
 
-  // Rewrap on current version (v2 -> v2) refreshes IV cleanly.
   const refreshed = await cipher.rewrap(rewrapped, 'aad-row-1');
   assert.ok(refreshed !== null);
   assert.equal(refreshed.version, 2);
   assert.notDeepEqual(refreshed.iv, rewrapped.iv);
   assert.equal(nodeDecrypt(keyV2, refreshed, 'aad-row-1').toString('utf8'), PLAINTEXT);
 
-  // HKDF rewrap: right purpose succeeds under v2 derived subkey; wrong purpose fails closed { ciphertext: null }.
   const rewrappedHkdf = await derived.rewrap(v1Hkdf, { aad: 'aad-hkdf', purpose: 'billing-tok' });
   assert.ok(rewrappedHkdf !== null);
   assert.equal(rewrappedHkdf.version, 2);
@@ -607,7 +552,6 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
   assert.equal(openedHkdf.stale, false);
   assert.equal(await derived.rewrap(v1Hkdf, { aad: 'aad-hkdf', purpose: 'wrong-purpose' }), null);
 
-  // Prune v1 -> fail-closed oracle-free { ciphertext: null }, identical to tampered tag / wrong AAD / unknown version.
   assert.equal((await api('POST', '/secrets/market/dev/BILLING_TOKEN_KEY/prune', { minVersion: 2 })).status, 200);
   world.memory.reads.clear();
 
@@ -622,7 +566,6 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
     assert.deepEqual(await ask(env, { rewrap: body }, '/compute/market/dev'), [200, '{"ciphertext":null}']);
   }
 
-  // Validation before asking the vault: non-cipher -> 404; missing/bad version, bad purpose -> 400; oversize -> 413.
   const beforeRefusal = app.calls.length;
   assert.equal((await ask(env, { rewrap: { credential: 'iframe-token', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
   assert.equal((await ask(env, { rewrap: { credential: 'yousign', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
@@ -681,7 +624,7 @@ test('malformed current and historical AES keys conflict even when authenticatio
   };
   await rotate('00');
   await conflict('decrypt', 2);
-  await conflict('rewrap', 99); // Validate the destination before looking for the source.
+  await conflict('rewrap', 99);
   await rotate(KEYS.BILLING_TOKEN_KEY.toString('hex'));
   await conflict('decrypt', 2);
   await conflict('rewrap', 2);
@@ -733,7 +676,6 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
   const derived = used(env, 'derived-a');
   const small = used(env, 'small');
 
-  // Shared top-level purpose + per-item purpose override + rotation + mixed valid/invalid/pruned items.
   const v1Mixed = await derived.encryptBatch(
     [
       { plaintext: 'shared-v1', aad: 'a0' },
@@ -741,7 +683,6 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
     ],
     { purpose: 'default-purpose' },
   );
-  // Rotate BILLING_TOKEN_KEY to v2.
   const keyV2 = Buffer.alloc(32, 0xaa).toString('hex');
   assert.equal((await api('PATCH', '/secrets/market/dev', { BILLING_TOKEN_KEY: keyV2 })).status, 200);
   world.memory.reads.clear();
@@ -750,7 +691,6 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
   const tamperedTag = Buffer.from(v1Mixed[0]!.tag);
   tamperedTag[0] = tamperedTag[0]! ^ 1;
 
-  // Mixed batch decrypt: v1 (stale: true), v1 with override purpose (stale: true), v2 (stale: false), v2 omitted version, tampered -> null, unknown v99 -> null.
   const beforeMixDec = app.calls.length;
   const mixDec = await derived.decryptBatch(
     [
@@ -776,7 +716,6 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
     ],
   );
 
-  // Mixed batch rewrap: v1 -> v2, v1 override -> v2, tampered -> null, unknown v99 -> null, in 1 vault use call.
   const check = countAesSetup(t);
   const beforeMixRewrap = app.calls.length;
   const mixRewrap = await derived.rewrapBatch(
@@ -789,7 +728,7 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
     { purpose: 'default-purpose' },
   );
   assert.deepEqual(app.calls.slice(beforeMixRewrap), ['use']);
-  check(2, Array.from({ length: 4 }, () => ['encrypt', 'decrypt'])); // Two versions, two purposes each.
+  check(2, Array.from({ length: 4 }, () => ['encrypt', 'decrypt']));
   await derived.rewrap(v1Mixed[0]!, { aad: 'a0', purpose: 'default-purpose' });
   check(2, [['encrypt', 'decrypt'], ['encrypt']]);
   assert.equal(mixRewrap[0]?.version, 2);
@@ -797,7 +736,6 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
   assert.equal(mixRewrap[2], null);
   assert.equal(mixRewrap[3], null);
 
-  // Prune v1: rewrapped v2 items still decrypt, while old v1 items fail closed in batch decrypt & rewrap.
   assert.equal((await api('POST', '/secrets/market/dev/BILLING_TOKEN_KEY/prune', { minVersion: 2 })).status, 200);
   world.memory.reads.clear();
   const afterPruneDec = await derived.decryptBatch(
@@ -815,18 +753,14 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
   const afterPruneRewrap = await derived.rewrapBatch([{ ...v1Mixed[0]!, aad: 'a0' }], { purpose: 'default-purpose' });
   assert.deepEqual(afterPruneRewrap, [null]);
 
-  // Payload cap across batch items: `small` has maxBytes: 32.
   const okSmall = await small.encryptBatch([{ plaintext: 'a'.repeat(10), aad: 'b'.repeat(6) }, { plaintext: 'c'.repeat(16) }]);
   assert.equal(okSmall.length, 2);
 
-  // Validation errors (400) and payload-cap (413) refused before asking the vault.
   const beforeRefusal = app.calls.length;
-  // Total 33 > 32 across two small items -> 413.
   assert.equal((await ask(env, { encrypt: { credential: 'small', items: [{ plaintext: b64u('a'.repeat(17)) }, { plaintext: b64u('b'.repeat(16)) }] } }))[0], 413);
   assert.equal((await ask(env, { decrypt: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: b64u('a'.repeat(17)), tag: b64u(Buffer.alloc(16)) }, { iv: b64u(Buffer.alloc(12)), ciphertext: b64u('b'.repeat(16)), tag: b64u(Buffer.alloc(16)) }] } }))[0], 413);
   assert.equal((await ask(env, { rewrap: { credential: 'small', items: [{ iv: b64u(Buffer.alloc(12)), ciphertext: b64u('a'.repeat(17)), tag: b64u(Buffer.alloc(16)), version: 1 }, { iv: b64u(Buffer.alloc(12)), ciphertext: b64u('b'.repeat(16)), tag: b64u(Buffer.alloc(16)), version: 1 }] } }))[0], 413);
 
-  // Empty, 257 items, non-array items, mixed top-level fields, strict item fields, missing purpose -> 400.
   for (const body of [
     { encrypt: { credential: 'small', items: [] } },
     { decrypt: { credential: 'small', items: [] } },

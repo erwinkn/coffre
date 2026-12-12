@@ -157,7 +157,6 @@ test('mint is bounded by the minter, and enrolled and narrowed sessions cannot m
   for (const op of [() => guest.enrollments.mint(target, id), () => guest.enrollments.promote(target, id, byCi.id), () => guest.enrollments.list(target, id)]) {
     await assert.rejects(op(), { status: 403, reason: 'no_access' });
   }
-  // Designate the first service as minter on a second binding. Its enrolled session is still ineligible.
   const second = (await manager.bindings.create(deploy, { profile: 'enrollment', claims: {}, policy: { replicas: 1, mintedBy: target } })).binding.id;
   const code = await manager.enrollments.mint(deploy, second);
   const root = await exchange(byOwner.code);
@@ -183,7 +182,6 @@ test('renewal checks overlapping roots and freezes their binding', async () => {
   const { token } = await first.json() as { token: string };
   assert.equal((await exchange(code.code)).status, 200);
   await Promise.all(app.tracked);
-  // Both roots have been live for longer than the configured one-minute overlap.
   await amend(world, 'credentials', sql`enrollment_id = ${code.id}`, { createdAt: new Date(Date.now() - 65_000) });
   assert.equal((await asSession(token, renew)).status, 200);
   await Promise.all(app.tracked);

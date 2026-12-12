@@ -51,7 +51,6 @@ test('the common cases convert as the design says', () => {
     const conversion = convertEveryProjectGrants(input);
     assert.deepEqual({ role: conversion.role, scope: conversion.scope }, expected, name);
     assert.deepEqual(conversion.grants.map((grant) => `${grant.role} ${grant.environmentId ?? grant.projectId}`), grants, name);
-    // Whatever goes to project grants reaches no project made later.
     assert.equal(conversion.narrowed.some((loss) => loss.kind === 'later-projects'), grants.length > 0, name);
   }
 });
@@ -72,51 +71,38 @@ const losses = (conversion: ReturnType<typeof convertEveryProjectGrants>) =>
 test('a project grant they hold stays when the new one would not hold all it does, for as long', () => {
   const replaced = convertEveryProjectGrants(person([all('maintainer')], { grants: [held('market', 'viewer')] }));
   assert.deepEqual(replaced.grants.find((grant) => grant.projectId === 'market')?.replaces, 'viewer');
-  // Where they hold it all already, nothing is added.
   const covered = convertEveryProjectGrants(person([all('viewer')], { grants: [held('market', 'owner')] }));
   assert.deepEqual(given(covered), ['viewer billing']);
 });
 
 test('where one grant cannot hold both, a project\'s goes on to its environments, and nothing is lost', () => {
-  // W59's case: viewer on every project and auditor on billing kept auditor alone, and billing's values were lost.
   const auditor = convertEveryProjectGrants(person([all('viewer')], { grants: [held('billing', 'auditor')] }));
   assert.deepEqual(given(auditor), ['viewer market', 'viewer billing/dev']);
   assert.deepEqual(losses(auditor), ["viewer on billing's environments"]);
   assert.ok(allows({ role: auditor.role, scope: auditor.scope, grants: [held('billing', 'auditor'), ...auditor.grants] }, 'secret.read', { projectId: 'billing', environmentId: 'billing/dev', environmentSlug: 'dev' }));
-  // The other way round, the auditor's goes down instead, and billing reads on.
   const service = convertEveryProjectGrants({ ...person([all('auditor')], { grants: [held('billing', 'viewer')] }), person: false });
   assert.deepEqual(given(service), ['auditor market', 'auditor billing', 'viewer billing/dev']);
-  // A project grant that holds all of the new one but ends sooner stays, and the new one goes on to the environments, for good.
   const sooner = convertEveryProjectGrants(person([all('viewer')], { grants: [held('market', 'developer', 5_000)] }));
   assert.deepEqual(given(sooner), ['viewer market/dev', 'viewer market/prod', 'viewer billing']);
   assert.deepEqual(losses(sooner), ["viewer on market's environments"]);
-  // A grant held for good is not given up for one that ends: the one that ends goes on to the environments.
   const lasting = convertEveryProjectGrants(person([all('maintainer', 5_000)], { grants: [held('market', 'viewer')] }));
   assert.deepEqual(given(lasting), ['maintainer market until 5000', 'viewer market/dev', 'viewer market/prod', 'maintainer billing until 5000']);
-  // An environment where they read already needs nothing more.
   const below = convertEveryProjectGrants(person([all('viewer')], { grants: [held('billing', 'auditor'), held('billing/dev', 'developer')] }));
   assert.deepEqual(given(below), ['viewer market']);
 });
 
 test('where no grant can hold both, the one that reads stays and the loss is named', () => {
-  // Neither maintainer nor access-manager goes on an environment.
   const service = convertEveryProjectGrants({ ...person([all('maintainer')], { grants: [held('market', 'access-manager')] }), person: false });
   assert.deepEqual(given(service), ['maintainer market', 'maintainer billing']);
   assert.equal(service.grants[0]?.replaces, 'access-manager');
   assert.deepEqual(losses(service), ['lost access-manager on market, kept maintainer']);
-  // On an environment there is nowhere further to go.
   const environment = convertEveryProjectGrants(person([on('dev', 'viewer')], { grants: [held('market/dev', 'auditor')] }));
   assert.deepEqual(given(environment), ['viewer market/dev', 'viewer billing/dev']);
   assert.deepEqual(losses(environment), ['lost auditor on market/dev, kept viewer']);
-  // Of two that read, the one they had stays.
   const both = convertEveryProjectGrants({ ...person([on('dev', 'developer', 5_000)], { grants: [held('market/dev', 'viewer')] }), person: false });
   assert.deepEqual(losses(both), ['lost developer on market/dev, kept viewer']);
 });
 
-// What a member held in 0.4, independently of the conversion: a grant on
-// every project reached every project, those made later too, and one on a
-// slug each environment of that slug; an owner managed every project and
-// read the whole log.
 type Before = { admin: boolean; everyProject: readonly EveryProjectGrant[]; grants: ConversionInput['grants'] };
 function heldBefore(before: Before, permission: Permission, place: Place, at: number): boolean {
   const live = (expiresAt: number | null) => expiresAt === null || expiresAt > at;
@@ -153,7 +139,6 @@ const projectGrants = gs.arrays(
   return [{ projectId: projectId!, environmentId: environment === undefined ? null : place, role, expiresAt }];
 }));
 
-// A project made after the conversion, with an environment of each slug.
 const later = { id: 'later', environments: [{ id: 'later/dev', slug: 'dev' }, { id: 'later/prod', slug: 'prod' }, { id: 'later/other', slug: 'other' }] };
 
 const settings = propertySettings(128);
@@ -169,7 +154,6 @@ test(`nobody holds more after the conversion than before, nor less than it names
   if (admin) input.role = 'admin';
   const conversion = convertEveryProjectGrants(input);
   if (!input.person) assert.equal(conversion.role, 'member');
-  // The grants they end with: those they held, but where one replaced it.
   const given = new Map(conversion.grants.map((grant) => [grant.environmentId ?? grant.projectId, grant]));
   const grants = [...input.grants.filter((grant) => !given.has(grant.environmentId ?? grant.projectId!)), ...given.values()];
   for (const at of [0, 1_500, 2_500]) {
@@ -178,7 +162,6 @@ test(`nobody holds more after the conversion than before, nor less than it names
       const places: Place[] = [{ projectId: project.id }, ...project.environments.map((environment) => ({ projectId: project.id, environmentId: environment.id, environmentSlug: environment.slug }))];
       for (const place of places) {
         for (const permission of PERMISSIONS) {
-          // Managing a project is asked of the project: on an environment it says nothing of its own.
           if (place.environmentId != null && PROJECT_ONLY_PERMISSIONS.includes(permission)) continue;
           if (allows(after, permission, place)) {
             assert.ok(heldBefore({ admin, ...input }, permission, place, at), JSON.stringify({ input, conversion, permission, place, at }));
@@ -187,9 +170,6 @@ test(`nobody holds more after the conversion than before, nor less than it names
       }
     }
   }
-  // What they held in the projects there are now, they hold still, at any
-  // time, but for what the conversion names: a role that went on to a
-  // project's environments, on the project itself, and a role lost there.
   const exempt = (permission: Permission, place: Place) => conversion.narrowed.some((loss) =>
     (loss.kind === 'environments' && place.environmentId == null && loss.projectId === place.projectId && (ROLES[loss.role].permissions as readonly Permission[]).includes(permission))
     || (loss.kind === 'lost' && loss.projectId === place.projectId && (loss.environmentId === null || loss.environmentId === place.environmentId) && (ROLES[loss.lost].permissions as readonly Permission[]).includes(permission)));
@@ -207,7 +187,6 @@ test(`nobody holds more after the conversion than before, nor less than it names
       }
     }
   }
-  // One grant to a place, and only roles an environment takes on one.
   assert.equal(given.size, conversion.grants.length);
   for (const grant of conversion.grants) assert.ok(grant.environmentId === null || assignableToEnvironment(grant.role), JSON.stringify(grant));
 }, settings));

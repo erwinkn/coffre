@@ -36,7 +36,7 @@ function ceremony(input: Touch | NewPasskey, expected: Expected, type: 'webauthn
   const auth = bytes(input.authenticatorData, 37, limits.authenticatorDataMax);
   if (!timingSafeEqual(hash(expected.rpId), auth.subarray(0, 32))) throw new InvalidPasskey('relying party');
   const flags = auth[32];
-  const required = type === 'webauthn.create' ? 0x45 : 0x05; // UP, UV, and AT on creation.
+  const required = type === 'webauthn.create' ? 0x45 : 0x05;
   if ((flags & required) !== required || ((flags & 0x10) !== 0 && (flags & 0x08) === 0)) throw new InvalidPasskey('authenticator flags');
   return { proof: { drawnAt: challenge.drawnAt, challengeDigest: challenge.digest }, credentialId, clientData, auth };
 }
@@ -63,7 +63,6 @@ async function importKey(publicKey: Uint8Array, algorithm: PasskeyAlgorithm) {
   return key;
 }
 
-// DER SEQUENCE of two positive INTEGERs. Every valid P-256 length fits the short form.
 function p1363(der: Buffer): Buffer<ArrayBuffer> {
   const invalid = () => new InvalidPasskey('invalid ES256 signature');
   if (der.length > 72 || der[0] !== 0x30 || der[1] !== der.length - 2) throw invalid();
@@ -87,8 +86,6 @@ function p1363(der: Buffer): Buffer<ArrayBuffer> {
   return raw;
 }
 
-// The vault MAC binds the unique credential_id to its person, so userHandle is unnecessary.
-// Spending the challenge prevents replay even for synced keys that always report signCount zero.
 export async function verifyPasskeyAssertion(touch: Touch, expected: Expected & {
   publicKey: Uint8Array; algorithm: PasskeyAlgorithm;
 }): Promise<Result<Proof>> {

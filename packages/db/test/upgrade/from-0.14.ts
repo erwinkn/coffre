@@ -14,25 +14,12 @@ import { canonicalTimestamp } from '../../src/dialect.ts';
 import { migrateDatabase, migrationsFolder } from '../../src/migrate.ts';
 import { postgresClient } from '../../src/postgres.ts';
 
-/**
- * One session, opened at once, whose `query` runs text as written, several
- * statements too, and answers the last one's rows.
- */
 async function session(url: string) {
   const client = postgresClient(url, { max: 1 });
   const query = async (text: string) => ({ rows: [...(await client.unsafe(text))] as Record<string, any>[] });
   await query('SELECT 1');
   return { query, client, end: () => client.end() };
 }
-
-/**
- * The upgrade from 0.14: a 0.14
- * database with a row of every kind converts in place, only with coffre
- * offline, and each row becomes what the design's table says. Run by
- * scripts/test-upgrade.sh on a cluster of its own, since it sets the runtime
- * logins NOLOGIN, which are the cluster's: `DATABASE_URL` is its owner's, on
- * the database this makes and leaves, `coffre_upgraded`.
- */
 
 const TAG = '0022_smaller_vault';
 const owner = new URL(process.env.DATABASE_URL ?? '');
@@ -50,7 +37,6 @@ const id = (n: number) => u(n).slice(1, -1);
 const T0 = Date.UTC(2026, 9, 1);
 const day = 86_400_000;
 
-/** A copy of the migrations up to the one before 0.16's: what 0.14.7 ships. */
 function before(dir: string): string {
   const from = migrationsFolder();
   const folder = join(dir, 'migrations');
@@ -64,33 +50,19 @@ function before(dir: string): string {
   return folder;
 }
 
-/** An entry of 0.14's log: only what the upgrade reads is true to life. */
 type More = { decision?: string; code?: string; subject?: string; place?: [project: number, environment: number]; secret?: number; related?: number; metadata?: object; at?: number };
 const ENTRY_COLUMNS = 'seq, author, key_id, occurred_at, actor, action, decision, code, subject_principal, project_id, environment_id, secret_id, related_seq, metadata, prev_hash, mac, hash';
 const text = (value: string | undefined) => (value === undefined ? 'NULL' : `'${value}'`);
 const entry = (seq: number, author: 'app' | 'vault', actor: string, action: string, more: More = {}) =>
   `(${seq}, '${author}', 'k1', ${more.at ?? T0 + seq * 1000}, '${actor}', '${action}', '${more.decision ?? 'allow'}', ${text(more.code)}, ${text(more.subject)}, ` +
   `${more.place === undefined ? 'NULL, NULL' : `${u(more.place[0])}, ${u(more.place[1])}`}, ${more.secret === undefined ? 'NULL' : u(more.secret)}, ${more.related ?? 'NULL'}, '${JSON.stringify(more.metadata ?? {})}', ${h(1)}, ${h(2)}, ${h(3)})`;
-/** The vault's seal of a reference: `holder` in billing/prod reads market/prod's `source`. */
 const seal = (seq: number, reference: number, holder: number, source: number) =>
   entry(seq, 'vault', ADA, 'reference.create', { place: [2, 21], metadata: { reference: id(reference), secretId: id(holder), also: { projectId: id(1), environmentId: id(11), secretId: id(source) } } });
 
-/**
- * The keys 0.14's vault held, which the vault's adoption of this database is
- * given too (packages/vault/test/adopt-upgraded.ts): its local KEK, and the
- * signing key its log entries are under.
- */
 const KEK = new LocalKekProvider(Buffer.alloc(32, 7), 'k');
 const SIGNING = deriveLogKey('vault', Buffer.alloc(32, 8));
 const bytes = (value: Buffer) => `'\\x${value.toString('hex')}'`;
-/** A version as 0.14 wrote it, envelope format 1: secrets 101 and 102 are in market/prod, the rest in billing/prod. */
-/** Each version's encryption, by its number here: a restore copies its source's. */
 const encrypted = new Map<number, { sealed: ReturnType<typeof encrypt>; dek: Buffer }>();
-/**
- * A version as 0.14 wrote it, on `T0` and `at` days after, unless it
- * `restores` another: then as 0.14's restore wrote it, the same ciphertext,
- * IV and tag, and its data key wrapped again.
- */
 async function version(n: number, secret: number, number: number, more: { erased?: boolean; plaintext?: string; sensitive?: boolean; recipe?: string; pair?: [id: number, half: string]; at?: number; restores?: number; by?: string } = {}): Promise<string> {
   const [project, environment] = secret <= 102 ? [1, 11] : [2, 21];
   const ids = { projectId: id(project), environmentId: id(environment), secretId: id(secret) };
@@ -103,7 +75,6 @@ async function version(n: number, secret: number, number: number, more: { erased
   return `(${u(n)}, ${u(secret)}, ${number}, 1, ${bytes(ciphertext)}, ${bytes(sealed.iv)}, ${bytes(sealed.authTag)}, ${bytes(key)}, 'local', 'k', '1', ${stamp(T0 + (more.at ?? 0) * day)}, '${more.by ?? 'ada@acme.example'}', ${text(more.plaintext)}, ${more.sensitive ?? false}, ${text(more.recipe)}, ${more.pair === undefined ? 'NULL, NULL' : `${u(more.pair[0])}, '${more.pair[1]}'`})`;
 }
 const stamp = (ms: number) => `to_timestamp(${ms} / 1000.0)`;
-/** An entry 0.14's vault wrote, under its MAC: what the adoption reads of the archive. */
 function vouched(seq: number, action: string, metadata: object): string {
   const fields = { seq: BigInt(seq), author: 'vault' as const, keyId: SIGNING.keyId, occurredAt: T0 + seq * 1000, actor: ADA, action, decision: 'allow', code: null, subjectPrincipal: null, projectId: null, environmentId: null, secretId: null, secretVersionId: null, operationId: null, requestId: null, sourceIp: null, relatedSeq: null, metadata: JSON.stringify(metadata) };
   const prev = Buffer.alloc(32, 1);
@@ -115,20 +86,14 @@ const ADA = 'user:ada@acme.example';
 const BO = 'user:bo@acme.example';
 const API = 'token:api';
 const CI = 'token:ci';
-// Removed twice and brought back: generation 2, which the grant carried over takes.
 const CY = 'user:cy@acme.example';
-// Service accounts named as any non-space text may be: with a colon, exactly as a member's email, and as a column's
-// literals, which the upgrade must not take for them: a binding that issued a credential, the key rotation, sign-in.
 const DEPLOY = 'token:ci:deploy';
 const CY_SERVICE = 'token:cy@acme.example';
 const BINDING_SERVICE = `token:binding:${id(301)}`;
-/** The scope 0.14's app sealed binding 303 with: CI's grant, a Viewer of market/prod. */
 const SEALED = JSON.stringify([{ projectId: id(1), environmentId: id(11), role: 'viewer' }]);
 const COFFRE = 'token:coffre';
 const SIGNIN_SERVICE = 'token:system:signin';
-// And one named as Ada's principal, which must not take the revocation her `token.unbind` gives binding 302.
 const ADA_SERVICE = `token:${ADA}`;
-// Projects 1 and 2; environments 11 (market/prod), 12 (market/dev), 21 (billing/prod); secrets 101 and 102 in market/prod, 103 to 110 in billing/prod.
 const SEED = `
   INSERT INTO vault_members (principal, status, owner, role, scope, generation, created_at, created_by, status_changed_at, status_changed_by, access_seq, mac) VALUES
     ('${ADA}', 'active', true, NULL, NULL, 0, ${T0}, 'system:vault', ${T0}, 'system:vault', 1, ${h(9)}),
@@ -153,23 +118,14 @@ const SEED = `
   INSERT INTO secret_versions (id, secret_id, version, envelope_version, ciphertext, iv, auth_tag, wrapped_dek, kek_provider, kek_id, kek_version, created_at, created_by, plaintext, sensitive, recipe, pair_id, pair_half) VALUES
     ${(
       await Promise.all([
-        // Who wrote each, as 0.14.7's app wrote it: a person's bare email, a service account's bare name.
         version(1011, 101, 1, { sensitive: true }),
-        // An older version's recipe leaves with the versions' column.
         version(1021, 102, 1, { recipe: 'bytes:32:hex', by: 'api' }),
-        // Bo, since removed.
         version(1022, 102, 2, { plaintext: 'pk_live', by: 'bo@acme.example' }),
-        // An erased version, of a place since deleted: 0.14 empties its ciphertext and its wrapped key.
         version(1061, 106, 1, { erased: true, by: 'ci:deploy' }),
-        // Someone no row names, left as they are.
         version(1062, 106, 2, { by: 'ghost@acme.example' }),
-        // Cy, and a service account named as his email: the person.
         version(1071, 107, 1, { by: 'cy@acme.example' }),
-        // A key pair's private half, made by a recipe.
         version(1091, 109, 1, { recipe: 'ecdsa:p-256', pair: [1099, 'private'], by: 'coffre' }),
-        // Written on days 1 and 2; version 3 restores version 1 on day 3, and version 4 restores version 3 on day 4.
         version(1101, 110, 1, { at: 1 }),
-        // Named whole, as no release wrote it: left as it is.
         version(1102, 110, 2, { at: 2, by: ADA }),
         version(1103, 110, 3, { at: 3, restores: 1101 }),
         version(1104, 110, 4, { at: 4, restores: 1103 }),
@@ -187,22 +143,17 @@ const SEED = `
     ('${CY}', NULL, ${u(12)}, NULL, 'viewer', NULL, ${T0 + 10}, '${ADA}');
   INSERT INTO audit_log (${ENTRY_COLUMNS}) VALUES
     ${[
-      // References: 10 seals billing/DATABASE_URL, live; 11 seals OLD_REFERENCE, which 12 ends; FORGED_REFERENCE's row points at 13, which seals nothing.
       seal(10, 201, 103, 101),
       seal(11, 202, 104, 102),
       entry(12, 'vault', ADA, 'reference.end', { related: 11, metadata: { reason: 'removed' } }),
       entry(13, 'app', ADA, 'secret.write'),
-      // A secret with two versions that became a reference (14), which 15 ended: it has no value, not version 2 back.
       seal(14, 204, 106, 102),
       entry(15, 'vault', ADA, 'reference.end', { related: 14, metadata: { reason: 'broken' } }),
-      // One with a version that became a reference, live (16). One whose newest reference (18) ended, over an older
-      // one never ended (17): no reference. One given a value after its reference (19): a value.
       seal(16, 205, 107, 101),
       seal(17, 206, 108, 101),
       seal(18, 207, 108, 102),
       entry(19, 'vault', ADA, 'reference.end', { related: 18, metadata: { reason: 'broken' } }),
       seal(25, 208, 109, 101),
-      // A binding unbound; freezes, of every target: the instance (lifted), a service, a binding (frozen, lifted, frozen), a session, two upstream credentials (one lifted).
       entry(20, 'app', ADA, 'token.unbind', { metadata: { bindingId: id(302) } }),
       entry(30, 'app', ADA, 'workload.freeze', { metadata: { target: 'instance' } }),
       entry(31, 'app', ADA, 'workload.unfreeze', { metadata: { target: 'instance' } }),
@@ -216,17 +167,14 @@ const SEED = `
       entry(39, 'app', ADA, 'workload.unfreeze', { metadata: { target: `credential:${id(11)}/old` } }),
       entry(40, 'app', ADA, 'workload.freeze', { decision: 'deny', metadata: { target: CI } }),
       entry(41, 'app', ADA, 'workload.freeze', { metadata: { target: `credential:${id(11)}/adyen` } }),
-      // A code superseded, and the run a session was issued for.
       entry(50, 'app', CI, 'enrollment.supersede', { metadata: { enrollmentId: id(402) } }),
       entry(51, 'app', API, 'token.exchange', { metadata: { credentialId: id(503), bindingId: id(301), run: { repository: 'acme/api', run_id: '77' } } }),
-      // Reads: Ada's two of STRIPE_KEY, one listing DATABASE_URL, one refused; and one by a principal no row names.
       entry(60, 'vault', ADA, 'secret.read', { secret: 102, at: T0 + 2 * day }),
       entry(61, 'vault', ADA, 'secret.read', { secret: 102, at: T0 + 3 * day + 456 }),
       entry(62, 'vault', ADA, 'secret.read', { at: T0 + 4 * day, metadata: { secrets: [{ secretId: id(101) }, { secretId: 'not-a-secret' }] } }),
       entry(63, 'vault', ADA, 'secret.read', { decision: 'deny', secret: 103 }),
       entry(64, 'vault', 'token:gone', 'secret.read', { secret: 102 }),
       entry(65, 'vault', API, 'secret.read', { secret: 102, at: T0 + 6 * day }),
-      // The instance's policy and settings, as an Owner last changed them: market/dev protected, Viewer renamed, service accounts set up in dev alone.
       vouched(66, 'policy.change', { policy: { roles: { viewer: { name: 'Reader', description: 'Read and use secret values.', permissions: ['secret.read', 'secret.use'], protected: ['secret.use'] } }, instanceRoles: {}, protected: [{ projectId: id(1), environmentId: id(12), at: T0 }] } }),
       vouched(67, 'settings.change', { serviceAccounts: { projects: 'all', environments: { only: ['dev'] } } }),
     ].join(',\n    ')};
@@ -279,7 +227,6 @@ const SEED = `
   INSERT INTO capped_alerts (service, kind, raised_at) VALUES ('${API}', 'unknown_key', now());
 `;
 
-/** A time as the driver gives one, Postgres's own text, in milliseconds. */
 const ms = (value: unknown) => new Date(canonicalTimestamp(value as string)).getTime();
 
 test('a 0.14 database upgrades in place, only with coffre offline, and every row becomes what the design says', async (t) => {
@@ -297,33 +244,26 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
   const rows = async <R = Record<string, unknown>>(text: string) => (await db.query(text)).rows as R[];
   const one = async <R = Record<string, unknown>>(text: string) => (await rows<R>(text))[0]!;
 
-  // Drizzle's migrator on coffre's own driver, as `migrateDatabase` runs it.
   await migrate(createDatabase(db.client) as unknown as Parameters<typeof migrate>[0], { migrationsFolder: before(dir) });
   await db.query(SEED);
   const count = async (table: string) => Number((await one<{ n: string }>(`SELECT count(*) AS n FROM ${table}`)).n);
 
-  // Online, it changes nothing: the migration is one transaction.
   await assert.rejects(migrateDatabase(urlOf(UPGRADED)), (error: Error) => /still online.*Set coffre_runtime, coffre_vault_runtime NOLOGIN/.test(String((error as { cause?: unknown }).cause ?? error)));
   assert.equal(await count('vault_members'), 11);
 
-  // A session a runtime login still holds refuses it too.
   const held = await session(urlOf(UPGRADED, { name: 'coffre_runtime', password: 'local-runtime-only' }));
   try {
     await login(false);
     await assert.rejects(migrateDatabase(urlOf(UPGRADED)), (error: Error) => /coffre_runtime still has a session open/.test(String((error as { cause?: unknown }).cause ?? error)));
-    // Another login a host gave the app's rights is coffre online too.
     await admin.query(`DROP ROLE IF EXISTS reporting; CREATE ROLE reporting LOGIN; GRANT coffre_app TO reporting`);
     await assert.rejects(migrateDatabase(urlOf(UPGRADED)), (error: Error) => /still online.*Set reporting NOLOGIN/.test(String((error as { cause?: unknown }).cause ?? error)));
     await admin.query(`DROP ROLE reporting`);
-    // A host's administrator is not: Postgres 16 makes whoever created a role its member, and some hosts have that inherit.
     await admin.query(`DROP ROLE IF EXISTS host_admin; CREATE ROLE host_admin LOGIN CREATEROLE; GRANT coffre_app, coffre_vault TO host_admin`);
   } finally {
     await held.end();
   }
-  // Postgres drops the session from its list a moment after the client goes.
   for (let i = 0; i < 50 && (await rows(`SELECT 1 FROM pg_stat_activity WHERE usename = 'coffre_runtime'`)).length > 0; i += 1) await new Promise((done) => setTimeout(done, 100));
 
-  // A member 0.14's vault refuses, their row changed around it, stops it, until they are removed.
   await db.query(`INSERT INTO audit_log (${ENTRY_COLUMNS}) VALUES ${entry(70, 'vault', 'system:vault', 'vault.tampered', { decision: 'deny', code: 'mac', subject: BO })}`);
   await assert.rejects(migrateDatabase(urlOf(UPGRADED)), (error: Error) => /that report stands/.test(String((error as { cause?: unknown }).cause ?? error)) && String((error as { cause?: unknown }).cause).includes(BO));
   await db.query(`INSERT INTO audit_log (${ENTRY_COLUMNS}) VALUES ${entry(71, 'vault', ADA, 'member.remove', { subject: BO })}`);
@@ -381,11 +321,9 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
       { key: 'OLD_REFERENCE', source_id: null, versions: 0, current_version: null },
       { key: 'REFERENCE_THEN_VALUE', source_id: null, versions: 1, current_version: 1 },
       { key: 'RESTORED', source_id: null, versions: 4, current_version: 4 },
-      // Version 2 was replaced by the reference, and the reference ended: no value, and the next version is 3.
       { key: 'VALUE_THEN_ENDED_REFERENCE', source_id: null, versions: 2, current_version: null },
       { key: 'VALUE_THEN_REFERENCE', source_id: id(101), versions: 1, current_version: null },
     ]);
-    // A live reference keeps who made it and when, to the millisecond, as the member it is now; nothing else has either.
     assert.deepEqual(await rows(`SELECT key, source_set_by, (extract(epoch FROM source_set_at) * 1000)::float8 AS source_set_at FROM secrets WHERE source_set_by IS NOT NULL OR source_set_at IS NOT NULL ORDER BY key`), [
       { key: 'DATABASE_URL', source_set_by: ADA, source_set_at: T0 + 5 * day + 123 },
       { key: 'VALUE_THEN_REFERENCE', source_set_by: BO, source_set_at: T0 + 6 * day },
@@ -397,17 +335,13 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
       { key: 'RESTORED', id: id(1104) },
       { key: 'STRIPE_KEY', id: id(1022) },
     ]);
-    // How a current value is kept and was made is on its secret's row, as 0.14's version said it, for the adoption to vouch for.
     assert.deepEqual(await rows(`SELECT key, nature, recipe, pair_id, pair_half FROM secrets WHERE nature IS NOT NULL OR recipe IS NOT NULL ORDER BY key`), [
       { key: 'DATABASE_URL', nature: 'sensitive', recipe: null, pair_id: null, pair_half: null },
       { key: 'REFERENCE_THEN_VALUE', nature: 'secret', recipe: 'ecdsa:p-256', pair_id: id(1099), pair_half: 'private' },
       { key: 'RESTORED', nature: 'secret', recipe: null, pair_id: null, pair_half: null },
       { key: 'STRIPE_KEY', nature: 'plain', recipe: null, pair_id: null, pair_half: null },
     ]);
-    // An erased version stays erased: the adoption has nothing of it to encrypt again.
     assert.deepEqual(await rows(`SELECT octet_length(ciphertext) AS ciphertext, octet_length(wrapped_dek) AS wrapped FROM secret_versions WHERE id = ${u(1061)}`), [{ ciphertext: 0, wrapped: 0 }]);
-    // When each value was first written to its key: a restore's is its source's, a restore of a restore's the first,
-    // as 0.14 told them, by their IV and tag; and every other version's its own date.
     const first = await rows(`SELECT id, first_written_at, created_at FROM secret_versions ORDER BY id`);
     const of = (n: number) => first.find((row) => row.id === id(n))!;
     assert.deepEqual([1101, 1102, 1103, 1104].map((n) => ms(of(n).first_written_at)), [T0 + day, T0 + 2 * day, T0 + day, T0 + day]);
@@ -416,18 +350,14 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
 
   await t.test("who a row names is the member 0.16 names: 0.14.7's app wrote the bare id, resolved by membership, and a column's literals stay", async () => {
     assert.deepEqual(await rows(`SELECT id, created_by FROM secret_versions ORDER BY id`), [
-      // A person; a service account; a removed member; a service with a colon in its name; someone no row names, left alone.
       { id: id(1011), created_by: ADA },
       { id: id(1021), created_by: API },
       { id: id(1022), created_by: BO },
       { id: id(1061), created_by: DEPLOY },
       { id: id(1062), created_by: 'ghost@acme.example' },
-      // A person and a service account of the same bare id: the person.
       { id: id(1071), created_by: CY },
-      // A service account named `coffre` wrote this one.
       { id: id(1091), created_by: COFFRE },
       { id: id(1101), created_by: ADA },
-      // Named whole already: as it was.
       { id: id(1102), created_by: ADA },
       { id: id(1103), created_by: ADA },
       { id: id(1104), created_by: ADA },
@@ -439,20 +369,15 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
     assert.deepEqual(await rows(`SELECT subject, created_by, revoked_by FROM identities ORDER BY subject`), [
       { subject: '1001', created_by: ADA, revoked_by: null },
       { subject: '1002', created_by: BO, revoked_by: ADA },
-      // Revoked by sign-in, as the upgrade does too, though a service is named `system:signin`.
       { subject: '1003', created_by: CY, revoked_by: 'system:signin' },
       { subject: '1004', created_by: CY, revoked_by: null },
     ]);
-    // A binding's tombstone names its revoker as the log does, whole, though a service is named as Ada's principal.
     assert.deepEqual(await rows(`SELECT id, created_by, revoked_by FROM bindings ORDER BY id`), [
       { id: id(301), created_by: ADA, revoked_by: null },
       { id: id(302), created_by: ADA, revoked_by: ADA },
       { id: id(303), created_by: ADA, revoked_by: null },
       { id: id(304), created_by: ADA, revoked_by: ADA },
     ]);
-    // The workload's credential stands on its binding still, though a service is named `binding:<its id>`: a credential
-    // the binding issued does not outlive it. The key rotation's revocation and sign-in's stay theirs; the MCP
-    // connection's maker is its own member.
     assert.deepEqual(await rows(`SELECT id, created_by, revoked_by FROM credentials ORDER BY id`), [
       { id: id(501), created_by: ADA, revoked_by: null },
       { id: id(503), created_by: `binding:${id(301)}`, revoked_by: null },
@@ -465,8 +390,6 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
   });
 
   await t.test("bindings: a scope 0.14 sealed is kept as it was, and one of 0.4 it never sealed stays none, which reaches nothing", async () => {
-    // 0.16 gives no binding the grants its service holds: a null scope issues credentials that reach nothing (schema.ts,
-    // `bindings.scope`; the vault's `scopeOf`), and the binding is made again to reach anything.
     assert.deepEqual(await rows(`SELECT id, scope FROM bindings ORDER BY id`), [
       { id: id(301), scope: null },
       { id: id(302), scope: null },
@@ -496,7 +419,6 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
       { id: id(501), kind: 'cli', label: 'laptop', token_hint: 'coffre_cli_…abcd', frozen: false, revoked: false, run: null, client: null, replaced: false },
       { id: id(503), kind: 'workload', label: null, token_hint: 'coffre_wl_…ijkl', frozen: true, revoked: false, run: '{"run_id": "77", "repository": "acme/api"}', client: null, replaced: false },
       { id: id(504), kind: 'personal', label: 'scripts', token_hint: 'coffre_pat_…mnop', frozen: false, revoked: true, run: null, client: null, replaced: false },
-      // Expired two hours ago: the upkeep's to delete, a day after.
       { id: id(505), kind: 'browser', label: null, token_hint: 'coffre_web_…qrst', frozen: false, revoked: false, run: null, client: null, replaced: false },
       { id: id(506), kind: 'cli', label: null, token_hint: 'coffre_cli_…uvwx', frozen: false, revoked: true, run: null, client: null, replaced: false },
       { id: id(507), kind: 'cli', label: null, token_hint: 'coffre_cli_…yzab', frozen: false, revoked: true, run: null, client: null, replaced: false },
@@ -510,7 +432,6 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
     ]);
     assert.deepEqual(await rows(`SELECT hash = ${h(91)} AS recent FROM spent_id_tokens`), [{ recent: true }]);
     assert.equal(await count('device_logins'), 0);
-    // An account of a generation before its member's is revoked: it would hold its subject for good.
     assert.deepEqual(await rows(`SELECT subject, revoked_at IS NOT NULL AS revoked, revoked_by FROM identities ORDER BY subject`), [
       { subject: '1001', revoked: false, revoked_by: null },
       { subject: '1002', revoked: true, revoked_by: ADA },

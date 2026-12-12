@@ -14,7 +14,6 @@ function listed(key: string, generated: SecretKey['generated'], more: Partial<Se
 
 const pair = () => [listed('JWT_PRIVATE_KEY', PAIR), listed('JWT_PUBLIC_KEY', PAIR), listed('TOKEN', { recipe: 'bytes:32:base62' })];
 
-/** What the list shows the moment a save is made, before the server answers. */
 function shownAfter(entries: SecretKey[], vars: Parameters<ReturnType<typeof saveSecrets>['apply']>[1]): SecretKey[] {
   return saveSecrets({} as CoffreClient, { project: 'market', environment: 'dev' }, 'ada@acme.example').apply(entries, vars);
 }
@@ -58,7 +57,6 @@ test("a pair's Regenerate waits while a save of either half is on its way, its r
   const entries = pair();
   const vars = { active: entries, drafts: [], changes: { JWT_PRIVATE_KEY: { key: 'SIGNING_KEY', value: null, archived: false } } };
   const shown = shownAfter(entries, vars);
-  // What the save marks pending, as the page's status reads it: the key under both its names.
   const save = saveSecrets({} as CoffreClient, { project: 'market', environment: 'dev' }, 'ada@acme.example');
   const saving = new Set(save.targets(vars).map((target) => target.id));
   assert.deepEqual([...saving].sort(), ['JWT_PRIVATE_KEY', 'SIGNING_KEY']);
@@ -66,7 +64,6 @@ test("a pair's Regenerate waits while a save of either half is on its way, its r
   const liveGeneration = indexGenerations(shown);
   assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey)!, (key) => saving.has(key)), true, 'from the untouched half');
   assert.equal(regenerateWaits(publicKey.key, liveGeneration(publicKey)!, () => false), false, 'once the rename has landed');
-  // A key of its own waits only on its own save.
   const token = shown.find((entry) => entry.key === 'TOKEN')!;
   assert.equal(regenerateWaits('TOKEN', token.generated!, (key) => saving.has(key)), false);
   assert.equal(regenerateWaits('TOKEN', token.generated!, (key) => key === 'TOKEN'), true);
@@ -77,12 +74,10 @@ test("Regenerate is a save of every key it writes: both halves are pending until
   const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as unknown as CoffreClient;
   const change = regenerateSecret(client, { project: 'market', environment: 'dev' }, 'ada@acme.example');
   const vars = { key: 'JWT_PUBLIC_KEY', generated: PAIR, versions: { JWT_PRIVATE_KEY: 'private-v1', JWT_PUBLIC_KEY: 'public-v1' } };
-  // The page's status marks each target pending, and a row with a save on its way takes no edit.
   assert.deepEqual(change.targets(vars).map(({ id, kind }) => [id, kind]), [['JWT_PRIVATE_KEY', 'saving'], ['JWT_PUBLIC_KEY', 'saving']]);
   const busy = new Set(change.targets(vars).map((target) => target.id));
   assert.equal(regenerateWaits('JWT_PRIVATE_KEY', PAIR, (key) => busy.has(key)), true, 'nor regenerated again');
 
-  // Shown at once as the next versions, still a pair; nothing of the value.
   const shown = change.apply!(pair(), vars);
   assert.deepEqual(shown.map(({ key, version, generated }) => [key, version, generated]), [
     ['JWT_PRIVATE_KEY', 2, PAIR],
@@ -90,12 +85,10 @@ test("Regenerate is a save of every key it writes: both halves are pending until
     ['TOKEN', 1, { recipe: 'bytes:32:base62' }],
   ]);
 
-  // The value is made as the change runs, and sent with its recipe, under the pair's names.
   await change.run(vars);
   const [[path, patch]] = sent as [[string, Record<string, { generated: unknown; replaces: number }>]];
   assert.equal(path, 'market/dev');
   assert.deepEqual(Object.keys(patch), ['JWT_PRIVATE_KEY', 'JWT_PUBLIC_KEY']);
-  // Each replaces the version the page listed: the server refuses it if either has changed since.
   assert.deepEqual([patch.JWT_PUBLIC_KEY!.generated, patch.JWT_PRIVATE_KEY!.replaces, patch.JWT_PUBLIC_KEY!.replaces], [PAIR, 'private-v1', 'public-v1']);
 });
 

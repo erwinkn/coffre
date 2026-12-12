@@ -1,5 +1,3 @@
-// A browser, reduced to what coffre sees of one: a cookie jar, and the
-// headers a page on coffre's own origin sends with its calls.
 import { createClient, type CoffreClient } from '@coffre/client';
 
 export class Browser {
@@ -10,21 +8,14 @@ export class Browser {
     this.origin = origin;
   }
 
-  /** The cookies coffre left this browser, to hand a real one. */
   cookies(): [string, string][] {
     return [...this.#jar];
   }
 
-  /** Whether coffre left this browser a cookie. */
   get hasCookies(): boolean {
     return this.#jar.size > 0;
   }
 
-  /**
-   * A request as the browser makes it, cookies included, redirects not
-   * followed. Nothing else is added: a caller playing another site's page
-   * sets its own `origin`.
-   */
   async fetch(path: string | Request, init: RequestInit = {}): Promise<Response> {
     const request = typeof path === 'string' ? new Request(new URL(path, this.origin), init) : path;
     const ours = new URL(request.url).origin === this.origin;
@@ -44,7 +35,6 @@ export class Browser {
     return response;
   }
 
-  /** A call one of coffre's pages makes: JSON, from its own origin. */
   send(method: string, path: string, body?: unknown): Promise<Response> {
     return this.fetch(path, {
       method,
@@ -53,7 +43,6 @@ export class Browser {
     });
   }
 
-  /** The API as this browser's pages call it. */
   client(): CoffreClient {
     return createClient({
       url: this.origin,
@@ -66,7 +55,6 @@ export class Browser {
   }
 }
 
-/** The API as the CLI or a service calls it, with a bearer token. */
 export function bearer(origin: string, token: string): CoffreClient {
   return createClient({ url: origin, headers: () => ({ authorization: `Bearer ${token}` }) });
 }

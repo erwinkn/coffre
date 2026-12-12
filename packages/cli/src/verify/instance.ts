@@ -1,15 +1,3 @@
-// `coffre verify instance`: an instance checked from outside. First as
-// anyone on the network sees it; then with a bearer token that reads one
-// canary. The token is the operator's, from CI, with its canary; or, with
-// this CLI signed in as an admin or owner of the whole instance, one the run issues itself:
-// it finds or makes its own place, writes a fresh canary, and runs the
-// token's checks. However it ends,
-// the credential it issued is revoked. The session is the one `coffre login`
-// made, and it stays signed in. Neither credential, nor the canary, is ever
-// printed or written down.
-//
-// What stays: the project, the environment and the service, which the next
-// run finds, the canary's versions, and the run's entries in the audit log.
 import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 
@@ -22,12 +10,10 @@ import { anonymousChecks } from './anonymous.ts';
 import { Checks, client, expect, Failure, stop } from './checks.ts';
 import { parseCanary, tokenChecks, type Canary } from './token.ts';
 
-/** The run's own place on an instance, made the first time, and found after. Nothing else is touched. */
 export const PROBE = {
   project: 'conformance',
   environment: 'live',
   service: 'token:conformance-probe',
-  // Its own key, beside a CANARY an operator may keep for a run with a token from CI.
   key: 'SIGN_IN_CANARY',
 } as const;
 
@@ -59,14 +45,8 @@ refused.
 A run as an owner leaves its project, environment and service for the next,
 and writes its canary and its grants. Exits 1 when a check fails.`;
 
-/** What the run issued, to revoke at its end. */
 type Issued = { member: string; id: string };
 
-/**
- * `fetching` is the CLI's fetch for an instance (`main.ts`): every check's request goes through it, so a redirect is
- * never followed and Cloudflare Access answering any of them ends the run with what 0.16.0 says there, before a
- * credential is sent.
- */
 export async function verifyInstance(
   args: string[],
   store: Store,
@@ -85,7 +65,6 @@ export async function verifyInstance(
   if (positionals[0] !== undefined && session.url !== undefined) {
     stop(2, 'coffre: name the instance once: coffre verify instance <url>, or coffre --url <url> verify instance');
   }
-  // As no one, then with a bearer token, or as you: never as a CI run's ID token.
   if (session.service !== undefined) {
     stop(
       2,
@@ -105,7 +84,6 @@ export async function verifyInstance(
   const s = style(out);
   const report = new Checks(out);
   const saved = store.instances[origin];
-  // Access turns everyone away before coffre answers, and 0.16.0 takes no CLI's credential behind it.
   if (saved?.mode === 'cloudflare' || session.authMode === 'cloudflare') stop(1, `coffre: ${browsersOnly(origin)}`);
   if (saved?.kind === 'run') {
     stop(2, `coffre: verify instance checks as no one, then with a bearer token, or as you: the session saved for ${origin} is a run's ID token`);
@@ -117,7 +95,6 @@ export async function verifyInstance(
     if (values.canary.includes('=')) stop(2, "coffre: the canary's value is asked for, never an argument: paste it, or pipe it in");
     let canary: Canary;
     try {
-      // The path, checked before its value is asked for.
       parseCanary(values.canary, '-');
       canary = parseCanary(values.canary, await readSecret({ label: 'Canary value', hint: `The value of ${values.canary}, which the token reads. Hidden as you type.` }));
     } catch (error) {
@@ -125,7 +102,6 @@ export async function verifyInstance(
     }
     out.write(`${s.bold(`Checking ${origin}`)}, as no one and with the bearer token \`coffre login --token\` saved\n`);
     out.write(s.dim("  The token's reads add a few entries to the instance's audit log, kept as long as it keeps uses.\n\n"));
-    // Behind Access, as the checks found, the token is not sent.
     if (await anonymousChecks(report, origin, send)) stop(1, `coffre: ${browsersOnly(origin)}`);
     await tokenChecks(report, origin, { token, canary }, send);
     return finish(out, report);
@@ -134,7 +110,6 @@ export async function verifyInstance(
     stop(2, 'coffre: --canary goes with a bearer token, `coffre login <url> --token`; as an owner, the run writes a canary of its own');
   }
 
-  // The session `coffre login` made, and none other: no second sign-in.
   if (store.instances[origin] === undefined) stop(1, `coffre: ${signInError(`not signed in: run \`coffre login ${origin}\` first`)}`);
   let headers: () => Record<string, string>;
   try {
@@ -149,16 +124,11 @@ export async function verifyInstance(
       `  It keeps ${PROBE.project}/${PROBE.environment} and ${shownMember(PROBE.service)} for the next run, and its reads stay in the audit log as long as it keeps uses.\n\n`,
     ),
   );
-  // Behind Access, as the checks found, the session is not sent.
   if (await anonymousChecks(report, origin, send)) stop(1, `coffre: ${browsersOnly(origin)}`);
   await ownerChecks(report, origin, headers, send);
   finish(out, report);
 }
 
-/**
- * As the signed-in owner: who they are, set up, the token's checks, the log's newest proofs; and, however it ends, a Ctrl-C included, the credential
- * revoked. The session stays as it was.
- */
 export async function ownerChecks(report: Checks, origin: string, headers: () => Record<string, string>, send: typeof fetch): Promise<void> {
   const api = client(origin, headers, send);
   const owner = await report.check('owner', {}, () => signedIn(api, origin));
@@ -166,7 +136,6 @@ export async function ownerChecks(report: Checks, origin: string, headers: () =>
   const issued: Issued[] = [];
   let ended: Promise<string> | null = null;
   const end = () => (ended ??= cleanUp(api, issued));
-  // Ctrl-C, or a SIGTERM: the credential goes before the process does.
   const interrupted = (code: number) => () => void end().finally(() => process.exit(code));
   const onInt = interrupted(130);
   const onTerm = interrupted(143);
@@ -183,7 +152,6 @@ export async function ownerChecks(report: Checks, origin: string, headers: () =>
   }
 }
 
-/** The session's admin or owner of the whole instance: anyone else is stopped before anything is made. */
 async function signedIn(api: CoffreClient, origin: string): Promise<{ detail: string; value: string }> {
   let me;
   try {
@@ -201,7 +169,6 @@ async function signedIn(api: CoffreClient, origin: string): Promise<{ detail: st
   return { detail: `${who}, ${/^[aeiou]/.test(me.instanceRole) ? 'an' : 'a'} ${me.instanceRole}, with this CLI's session`, value: who };
 }
 
-/** Make what is missing of the run's place, and the service's two grants; then a fresh canary, and a fresh credential. */
 async function setUp(api: CoffreClient, issued: Issued[]): Promise<{ detail: string; value: { token: string; canary: Canary } }> {
   const place = `${PROBE.project}/${PROBE.environment}`;
   const made: string[] = [];
@@ -232,23 +199,14 @@ async function setUp(api: CoffreClient, issued: Issued[]): Promise<{ detail: str
   };
 }
 
-/** How long a page racing its head is asked again: the signer publishes a batch within its minute. */
 const PROOF_WAIT = { seconds: 90, every: 2 };
 
-/**
- * The newest page of the whole log, held to the head the vault vouched for in the page's own call, as conformance
- * holds it (`judgeProofs`): entries the head numbers proven, those past it not, and the stretch lacking none. One read
- * of at most 200 entries, whatever the log's length; the whole log is the signer's re-check, and `--full`'s.
- */
 async function logProofs(origin: string, headers: () => Record<string, string>, send: typeof fetch): Promise<string> {
   const wait = PROOF_WAIT;
-  // Every request is held to the wait too, its body included: a page that stalls ends this check, not the clean-up.
   const deadline = AbortSignal.timeout(wait.seconds * 1000);
   const api = client(origin, headers, (input, init) => send(input, { ...init, signal: deadline }));
   let judged: ProofJudgment | undefined;
   let listed = 0;
-  // A page racing its head (a batch signed, or a pruning committed, between the vault reading its head and the app
-  // reading the log) is asked again, and judged as it last read if it still races at the deadline.
   while (!deadline.aborted) {
     const page = await api.audit.list({ detail: '1', limit: 200 }).catch((error: unknown) => {
       if (deadline.aborted) return null;
@@ -272,7 +230,6 @@ async function logProofs(origin: string, headers: () => Record<string, string>, 
   return `${proven} ${proven === 1 ? 'entry' : 'entries'} of the newest page proven against the vault's head of ${head.size}, signed at ${head.signedAt}; ${past} past it, none missing`;
 }
 
-/** Revoke what the run issued, and say what stays: the session among it. */
 async function cleanUp(api: CoffreClient, issued: Issued[]): Promise<string> {
   for (const { member, id } of issued) await api.tokens.revoke(member, id);
   const { tokens } = await api.tokens.list(PROBE.service).catch(() => ({ tokens: [] as unknown[] }));
@@ -283,7 +240,6 @@ async function cleanUp(api: CoffreClient, issued: Issued[]): Promise<string> {
   );
 }
 
-/** The verdict, under the checks, and the exit code: 0 when every one passed, or was skipped for a reason given. */
 function finish(out: Output, report: Checks): void {
   const s = style(out);
   const { failed } = report;

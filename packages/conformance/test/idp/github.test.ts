@@ -71,7 +71,6 @@ test('the token endpoint answers JSON only when asked, with comma-separated scop
   assert.equal(body.token_type, 'bearer');
   assert.equal(body.scope, 'read:user,user:email');
 
-  // JSON bodies are accepted too.
   const second = await authorize({ scope: 'read:user' });
   const asForm = await fetch(`${web}/login/oauth/access_token`, {
     method: 'POST',
@@ -210,7 +209,6 @@ test('setGitHubUser simulates a recycled email, several emails, and leaving the 
   );
   assert.equal((await apiGet('/user/memberships/orgs/acme', token)).status, 404);
 
-  // A patch keeps what it does not mention.
   idp.setGitHubUser(email, { orgs: ['acme'] });
   assert.equal(idp.gitHubUserFor(email).id, 424242);
   assert.equal((await apiGet('/user/memberships/orgs/acme', await signIn({ email }))).status, 200);

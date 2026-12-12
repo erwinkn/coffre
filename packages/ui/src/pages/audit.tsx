@@ -38,7 +38,6 @@ export function AuditPage() {
   const client = useCoffre();
   const entries = useSuspenseQuery(queries.auditEntries(client, search));
   const result = entries.data;
-  // What this page has seen proven, by head, while it is open: see `shownProofs`.
   const proved = useRef<Proved>(new Map());
   const proofs = result.ok ? shownProofs(proved.current, result.head, result.entries) : new Map<number, Proof>();
   useEffect(() => {
@@ -64,8 +63,6 @@ export function AuditPage() {
   };
   const signed = result.head === null ? null : `${absolute(result.head.signedAt, false)} UTC`;
   const holes = result.holes ?? [];
-  // Kept entries are never pruned, so a kept one missing is removed; an aging
-  // one may have been pruned while the page read the log.
   const gone = (kind: 'kept' | 'aging') => {
     const found = holes.filter((hole) => hole[kind] > 0);
     const count = found.reduce((sum, hole) => sum + hole[kind], 0);
@@ -82,7 +79,6 @@ export function AuditPage() {
       <PageHeader
         title="Audit"
         actions={
-          // One region for every state, so each change of it is announced.
           <div className="chain-live" aria-live="polite" aria-atomic="true">
             <ProofStatus
               head={result.head}
@@ -127,8 +123,6 @@ export function AuditPage() {
       )}
 
       <div className="toolbar">
-        {/* One control for what the log lists. `exact` holds each link to the
-            whole search, so only the view shown lights up. */}
         <nav className="segmented" aria-label="Show">
           <Link to="/audit" search={{ actorId }} activeOptions={{ exact: true }}>
             Actions
@@ -213,11 +207,6 @@ export function AuditPage() {
 type Entry = AuditEntryView;
 type Filters = { decision?: 'deny'; actorId?: string };
 
-/**
- * One action: an entry, or a batch of them under one operation, which opens
- * to each; a read of several secrets, logged as one entry, opens to each
- * secret, under its entry's number.
- */
 function Line({
   batch,
   filters,
@@ -231,7 +220,6 @@ function Line({
 }) {
   const proofs = batch.map(proof);
   const shown = proofOf(proofs);
-  // A batch with an entry that fails opens on it.
   const [open, setOpen] = useState(shown === 'failed');
   const lead = batch[0]!;
   const sentence = describe(batch);
@@ -308,7 +296,6 @@ function Row({
   decided: string;
   filters: Filters;
   detail: '1' | undefined;
-  /** Its own, or a batch's: its worst entry's. */
   proof: Proof;
   toggle?: ReactNode;
   child?: boolean;
@@ -330,8 +317,6 @@ function Row({
         <Timestamp iso={entry.occurredAt} precise />
       </td>
       <td data-label="Who">
-        {/* Filtering to one actor is the second question anyone asks after
-            "what happened", so the actor is the control. */}
         <span className="actor">
           {typeof actor === 'string' ? (
             <Link to="/audit" search={{ ...filters, actorId: entry.actorId, detail }}>
@@ -344,13 +329,11 @@ function Row({
           )}
         </span>
         {entry.run !== null && (
-          // The run its issuer named when the credential was exchanged: what it asserted, kept in entry #exchangeSeq.
           <small className="actor-run" title={`Exchanged in entry ${entry.run.exchangeSeq}`}>
             {runLabel(entry.run)}
           </small>
         )}
         {entry.token != null && (
-          // The personal token the person made the request with, by the label it was made with.
           <small className="actor-run" title={`Personal token ${entry.token.id}`}>
             via token “{entry.token.label}”
           </small>
@@ -376,7 +359,6 @@ function Row({
   );
 }
 
-/** An entry that is not what the vault signed, said in words as well as in red. */
 function BreakMark() {
   return (
     <span className="break-mark">
@@ -386,7 +368,6 @@ function BreakMark() {
   );
 }
 
-/** Where a hole is, between the entries found around it. */
 function where(hole: { above: number | null; below: number | null }): string {
   if (hole.above !== null && hole.below !== null) return ` between entries ${hole.below} and ${hole.above}`;
   if (hole.below !== null) return ` after entry ${hole.below}`;
@@ -394,17 +375,6 @@ function where(hole: { above: number | null; below: number | null }): string {
   return '';
 }
 
-/**
- * What the entries shown prove, beside the title: rendered with the page,
- * from the answer that listed them, never a loading state.
- *
- * The vault vouches for a head of the log in the page's own call, and the
- * server proves each entry shown against it from the tiles. So the claim is
- * about what is on screen, every time it is shown, however long the log.
- * An entry past the head is not proven: signed since the vault's read, or
- * put there by a writer, which the page cannot tell apart; checking again,
- * against a newer head, settles the first.
- */
 function ProofStatus({
   head,
   counts,
@@ -414,9 +384,7 @@ function ProofStatus({
 }: {
   head: Head;
   counts: Record<Proof, number>;
-  /** The log lacks entries a prune may have taken while the page read it, which checking again settles. */
   pruned: boolean;
-  /** The page is being asked again. */
   checking: boolean;
   onCheck: () => void;
 }) {
@@ -427,8 +395,6 @@ function ProofStatus({
     </button>
   );
   if (counts.failed > 0) {
-    // A failure stands, but the rows past the head or a prune's gap beside
-    // it are still settled by checking again.
     return (
       <div className="chain">
         <span className="chain-flag chain-flag-bad">

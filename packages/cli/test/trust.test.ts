@@ -23,17 +23,13 @@ import {
 
 const SHA = 'b'.repeat(40);
 
-/** What the server's lookup would find: public repositories and projects, by name. */
 const lookup: Lookup = async (input) => {
-  // GitHub spells a repository as its tokens do, whatever the case it was asked in.
   if (input.github?.toLowerCase() === 'acme/api') return { github: 'acme/api', repositoryId: '41532', ownerId: '9919' };
   if (input.github === 'acme') return { github: 'acme', ownerId: '9919' };
   if (input.gitlab === 'acme/api' && input.gitlabUrl === undefined) return { gitlab: 'acme/api', projectId: '345', namespaceId: '12' };
-  // As the server answers, through a client that hands a 404 back to the command.
   throw new CoffreError(404, 'not_found', 'api.github.com did not find it: a private one\'s IDs are typed in');
 };
 
-/** Each binding the flags build is one the server accepts: here as it stores it. */
 async function built(flags: TrustFlags) {
   const binding = await bindingFrom(flags, lookup);
   return { ...binding, claims: checkBinding(binding).claims };
@@ -55,11 +51,9 @@ test('a workflow of the repository, on a branch, a tag or a release, with its ID
   assert.deepEqual([release.claims.ref, release.claims.workflow_ref, release.claims.event_name], [
     'refs/tags/v2.0.0', 'acme/api/.github/workflows/ship.yml@refs/tags/v2.0.0', 'release',
   ]);
-  // A private repository: its IDs are given, and nothing is looked up.
   const given = await built({ github: 'acme/secret', workflow: 'deploy.yml', branch: 'main', 'repository-id': '7', 'owner-id': '9919' });
   assert.equal(given.claims.repository_id, '7');
   await assert.rejects(bindingFrom({ github: 'acme/secret', workflow: 'deploy.yml', branch: 'main' }, lookup), /gh api repos\/acme\/secret/);
-  // Typed in another case, the workflow is named as GitHub names it, or no run's workflow_ref would match.
   const typed = await built({ github: 'Acme/API', workflow: 'deploy.yml', branch: 'main' });
   assert.equal(typed.claims.workflow_ref, 'acme/api/.github/workflows/deploy.yml@refs/heads/main');
 });
@@ -91,7 +85,6 @@ test('a reusable workflow is pinned to its commit and its caller\'s ref; the who
   assert.equal(organization.profile, 'github-reusable-organization');
   assert.equal(organization.claims.repository_id, undefined);
   await assert.rejects(bindingFrom({ github: 'acme/api', reusable: 'acme/deploy/.github/workflows/release.yml@refs/heads/main', branch: 'main' }, lookup), /--sha <commit>/);
-  // The organization's ID looked up when not given, from its name or any of its repositories'.
   for (const github of ['acme', 'acme/api']) {
     const looked = await built({ github, reusable: 'acme/deploy/.github/workflows/release.yml@refs/heads/main', sha: SHA, branch: 'main', 'any-repository': true });
     assert.deepEqual([looked.profile, looked.claims.repository_owner_id], ['github-reusable-organization', '9919']);
@@ -129,9 +122,7 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   const flags: TrustFlags = { issuer: CAPY, 'claim-prefix': ['sub=org/org_7Q/project/prj_42/'], claim: ['project=prj_42'], workload: true, repeats: true };
   const made = await bindingFrom(flags, lookup, { service: 'token:capy' });
   assert.deepEqual(made, { profile: 'custom', issuer: CAPY, claims: { project: 'prj_42', sub: { prefix: 'org/org_7Q/project/prj_42/' } }, policy: { repeats: true } });
-  // As the server stores it, which checks it again.
   assert.deepEqual(checkBinding({ profile: made.profile, issuer: made.issuer, claims: made.claims }).claims, { project: 'prj_42', sub: { prefix: 'org/org_7Q/project/prj_42/' } });
-  // One that stops mid-segment would take prj_423 too: refused here, before anything is asked.
   await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub=org/org_7Q/project/prj_42'] }, lookup), /--claim-prefix sub=.*delimiter its issuer uses/);
   for (const loose of ['sub=', 'sub=/']) {
     await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': [loose] }, lookup), /must contain a name/);
@@ -140,10 +131,8 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub'] }, lookup), /--claim-prefix takes <name>=<value>/);
   await assert.rejects(bindingFrom({ gcp: '104729384756102938475', 'claim-prefix': ['sub=a/'] }, lookup, { platforms }), /--claim-prefix is a custom binding's/);
   await assert.rejects(bindingFrom({ github: 'acme/api', workflow: 'deploy.yml', branch: 'main', 'claim-prefix': ['ref=refs/'] }, lookup), /--claim-prefix is a custom binding's/);
-  // Repeating tokens are a key-bound session's alone, never a bearer credential's, and never beside a key-naming audience.
   await assert.rejects(bindingFrom({ ...flags, workload: undefined }, lookup), /--repeats is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest`, 'role-id': ROLE_ID, repeats: true }, lookup), /an aws binding takes .*, not --repeats/);
-  // What the plan says of it.
   const plan = { ...made, issuer: CAPY, jwksUri: 'https://api.capy.ai/oidc/jwks.json', keys: null, scope: { 'market/dev': 'viewer' as const }, withheld: [] as string[], replaces: [], policy: { repeats: true as const } };
   assert.equal(describePlan('token:capy', plan, null), [
     `Would trust runs whose ID token, from ${CAPY}, says project=prj_42, sub starts with org/org_7Q/project/prj_42/ to sign in as service:capy, for key-bound sessions:`,
@@ -159,7 +148,6 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
     '',
   ].join('\n'));
 
-  // A lifetime of its own, in whole minutes up to a day, beside --repeats alone; the server checks it again.
   const longer = await bindingFrom({ ...flags, 'token-minutes': '120' }, lookup, { service: 'token:capy' });
   assert.deepEqual(longer.policy, { repeats: true, tokenMinutes: 120 });
   assert.deepEqual(checkPolicy('custom', longer.policy, { service: 'token:capy' }), { repeats: true, tokenMinutes: 120 });
@@ -167,7 +155,6 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '0' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '2h' }, lookup), /--token-minutes takes a whole number, not 2h/);
-  // Under keys uploaded with it (--jwks-file), the same limits.
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup, { uploaded: true }), /from 1 to 1440/);
   assert.deepEqual((await bindingFrom({ ...flags, 'token-minutes': '120' }, lookup, { uploaded: true })).policy, { repeats: true, tokenMinutes: 120 });
   await assert.rejects(bindingFrom({ ...flags, workload: undefined, 'token-minutes': '120' }, lookup), /is a key-bound session's: add --workload/);
@@ -187,7 +174,6 @@ test('the flags name one platform, and one of a branch or a tag', async () => {
   await assert.rejects(bindingFrom({ github: 'acme/api', branch: 'main' }, lookup), /--workflow deploy.yml/);
   assert.equal(serviceMember('api-deploy'), 'token:api-deploy');
   assert.equal(serviceMember('token:api-deploy'), 'token:api-deploy');
-  // As people write it now: the API keeps token:<name>.
   assert.equal(serviceMember('service:api-deploy'), 'token:api-deploy');
 });
 
@@ -217,7 +203,6 @@ test('a plan and a list show every claim in full', () => {
       '',
     ].join('\n'),
   );
-  // A Developer's binding, where market/prod holds sensitive values: told before it is saved (R32).
   assert.match(
     describePlan('token:api-deploy', { ...plan, withheld: ['market/prod'] }, null),
     /\n  reads no sensitive value of market\/prod: only one an Owner of its project issues does\n$/,
@@ -252,9 +237,7 @@ test('uploaded keys show by kid, or by thumbprint without one; replacing them na
     ].join('\n'),
   );
   assert.match(describeKeys('token:api', plan, { bindings: [{ id: 'new-1' }, { id: 'new-2' }] as BindingView[], replaced: ['old-1', 'old-2'] }), /\n  new-1 replaces old-1\n  new-2 replaces old-2\n/);
-  // Bindings an Owner made, re-keyed by someone else: told what the new ones will not read.
   assert.match(describeKeys('token:api', { ...plan, withheld: ['market/prod'] }, null), /\n  replaces old-2\n  reads no sensitive value of market\/prod: only one an Owner of its project issues does\nCredentials/);
-  // One of those planned was removed before the save: what the server answered, not the plan.
   const raced = describeKeys('token:api', plan, { bindings: [{ id: 'new-1' }] as BindingView[], replaced: ['old-1'] });
   assert.match(raced, /^Gave service:api's binding on .*\n  keys .*\n  new-1 replaces old-1\nCredentials/);
 });
@@ -312,18 +295,15 @@ test('a private repository or project: said in a line, then the command that get
     bindingFrom({ gitlab: 'acme/private', branch: 'main', 'gitlab-url': 'https://gitlab.acme.example' }, lookup),
     /^Error: GitLab shows coffre nothing of acme\/private: it is private, or not there\. Get its IDs with\n  glab api --hostname gitlab\.acme\.example projects\/acme%2Fprivate \| jq -r '"--project-id \\\(\.id\) --namespace-id \\\(\.namespace\.id\)"'\n/,
   );
-  // Any other refusal is said as it is, with no hint that would not help.
   const malformed: Lookup = async () => { throw new CoffreError(400, 'bad_request', 'a GitHub repository is <owner>/<name>'); };
   await assert.rejects(bindingFrom({ github: 'nope', workflow: 'deploy.yml', branch: 'main' }, malformed), { message: 'a GitHub repository is <owner>/<name>' });
 });
 
 test('one binding for every event or pipeline source named, push unless told', async () => {
   const three = await built({ github: 'acme/api', workflow: 'ci.yml', branch: 'main', event: ['schedule,push', 'workflow_dispatch', 'push'] });
-  // Stored once each, in GitHub's order.
   assert.deepEqual(three.claims.event_name, ['push', 'workflow_dispatch', 'schedule']);
   assert.equal((await built({ github: 'acme/api', workflow: 'ci.yml', branch: 'main' })).claims.event_name, 'push');
   assert.deepEqual((await built({ gitlab: 'acme/api', branch: 'main', source: ['web', 'schedule'] })).claims.pipeline_source, ['web', 'schedule']);
-  // Pull requests, by the branch they merge into, and workflow_run.
   const ci = await built({ github: 'acme/api', workflow: 'ci.yml', branch: 'main', event: ['push,pull_request,workflow_run'] });
   assert.deepEqual(ci.claims.event_name, ['push', 'pull_request', 'workflow_run']);
   await assert.rejects(bindingFrom({ github: 'acme/api', workflow: 'ci.yml', branch: 'main', event: ['pull_request_target'] }, lookup), /--event takes push, workflow_dispatch, schedule, release, pull_request, workflow_run, not pull_request_target/);
@@ -336,12 +316,10 @@ test('the preview says which events the binding accepts, the flag that adds thos
     describeEvents(push),
     'Accepts runs started by push. Not by workflow_dispatch or schedule: add them with --event, as --event push,workflow_dispatch,schedule.',
   );
-  // At a tag, a release runs, and a schedule never does.
   const tag = await built({ github: 'acme/api', workflow: 'ship.yml', tag: 'v1', event: ['push', 'release'] });
   assert.equal(describeEvents(tag), 'Accepts runs started by push and release. Not by workflow_dispatch: add them with --event, as --event push,release,workflow_dispatch.');
   const all = await built({ github: 'acme/api', workflow: 'deploy.yml', branch: 'main', event: ['push,workflow_dispatch,schedule'] });
   assert.equal(describeEvents(all), 'Accepts runs started by push, workflow_dispatch and schedule.');
-  // Never suggested; said what it exposes once chosen.
   const ci = await built({ github: 'acme/api', workflow: 'ci.yml', branch: 'main', event: ['push,workflow_dispatch,schedule,pull_request'] });
   assert.match(describeEvents(ci)!, /^Accepts runs started by push, workflow_dispatch, schedule and pull_request\.\npull_request: Anyone who can push a branch to the repository/);
   assert.equal(
@@ -394,7 +372,6 @@ const SA_UID = '8f2d6a1e-5b3c-4e7f-9a0b-1c2d3e4f5a6b';
 const TENANT = '72f988bf-86f1-41af-91ab-2d7cd011db47';
 const OBJECT = '4c1d3b2a-9f8e-4d7c-b6a5-0123456789ab';
 
-/** What the platforms' CLIs say, as the person running coffre trust is signed in to them; what each was asked. */
 let asked: string[];
 const platforms: PlatformLookup = {
   awsRole: async (name) => {
@@ -416,7 +393,6 @@ const platforms: PlatformLookup = {
   },
 };
 
-/** A workload's binding as the flags build it, and as the server would check it: its claims, then its policy, `reads` aside. */
 async function workload(flags: TrustFlags) {
   asked = [];
   const binding = await bindingFrom(flags, lookup, { service: 'token:ingest', platforms });
@@ -430,7 +406,6 @@ test("each workload platform's flag binds it by the IDs its platform never reuse
     profile: 'aws', issuer: null, claims: { account: ACCOUNT, role_id: ROLE_ID }, policy: {},
   });
   assert.deepEqual(asked, ['aws ingest-task']);
-  // A role under a path is looked up by its name; --role-id asks nothing.
   assert.deepEqual((await workload({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest-task`, 'role-id': 'AROAZ3EXAMPLE7QXYZAC' })).claims, { account: ACCOUNT, role_id: 'AROAZ3EXAMPLE7QXYZAC' });
   assert.deepEqual(asked, []);
   await assert.rejects(workload({ aws: `arn:aws:iam::${ACCOUNT}:role/teams/ingest-task` }), /aws iam get-role finds arn:aws:iam::671742253563:role\/ingest-task, not arn:aws:iam::671742253563:role\/teams\/ingest-task/);
@@ -450,7 +425,6 @@ test("each workload platform's flag binds it by the IDs its platform never reuse
   assert.equal(given.claims['kubernetes.io.namespace'], 'ingest');
   assert.deepEqual(asked, []);
   await assert.rejects(workload({ kubernetes: 'api' }), /--kubernetes takes <namespace>\/<service-account>/);
-  // A name a platform's CLI would read as one of its flags is no name.
   await assert.rejects(workload({ kubernetes: 'ingest/-o' }), /--kubernetes takes <namespace>\/<service-account>/);
   await assert.rejects(workload({ gcp: '--impersonate-service-account=x@y.iam.gserviceaccount.com' }), /email or unique ID/);
 
@@ -511,10 +485,8 @@ test("a workload binding's policy, from its flags: each one its profile takes, c
   await assert.rejects(workload({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest-task`, workload: true }), /--workload is for --github, --gitlab and --issuer/);
   await assert.rejects(workload({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest-task`, gcp: '1' }), /name one platform, not --aws and --gcp/);
   await assert.rejects(workload({ gcp: '1', tenant: TENANT }), /--tenant is --azure's/);
-  // A claim the platform's flags set is theirs: a --claim of it would be dropped, so it is refused.
   await assert.rejects(workload({ kubernetes: 'ingest/api', claim: ['sub=system:serviceaccount:other:x'] }), /--kubernetes sets sub from its own flags/);
   await assert.rejects(workload({ vercel: 'acme', 'owner-id': 'team_7Gw5ZMBpQA8h9GF832KGp7nw', 'project-id': 'prj_8bFh2nVq3eDcJ7tY5mWx', claim: ['environment=preview'] }), /--vercel sets environment from its own flags/);
-  // What narrows a CI run's binding narrows no workload's: refused, never dropped.
   for (const flag of ['branch', 'event', 'github-environment', 'workflow', 'namespace-id'] as const) {
     await assert.rejects(workload({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest-task`, [flag]: flag === 'event' ? ['push'] : 'x' }), new RegExp(`--${flag} says which CI runs a --github or --gitlab binding takes: --aws has none`));
   }
@@ -531,7 +503,6 @@ test("a CI run's binding is for a key-bound session with --workload, and a beare
   assert.equal(keyed.profile, 'github');
   await assert.rejects(bindingFrom({ ...flags, reads: ['market/ci=NPM_TOKEN'] }, lookup), /--reads is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ ...flags, source: ['10.0.0.0/8'] }, lookup), /--source is a key-bound session's: add --workload/);
-  // On GitLab, a pipeline source is a word and a session's source a CIDR: both, apart.
   const gitlab = await bindingFrom({ gitlab: 'acme/api', branch: 'main', workload: true, source: ['push,web', '10.0.0.0/8'] }, lookup, { service: 'token:ci' });
   assert.deepEqual([gitlab.claims.pipeline_source, gitlab.policy], [['push', 'web'], { sources: ['10.0.0.0/8'] }]);
   await assert.rejects(bindingFrom({ github: 'acme/api', workflow: 'deploy.yml', branch: 'main', source: ['push'] }, lookup), /--source is a GitLab pipeline's, or a CIDR: push is neither/);
@@ -562,7 +533,6 @@ test("a workload's plan says what it trusts, how its sessions live, and what eac
     '  from     10.0.0.0/8',
     '',
   ].join('\n'));
-  // A workload's plan says nothing of a CI run's events.
   assert.equal(describeEvents(plan), null);
   const enrollment = { ...plan, profile: 'enrollment' as const, issuer: 'urn:coffre:enrollment', claims: {}, policy: { replicas: 2, mintedBy: 'token:deploy' } };
   assert.equal(describePlan('token:api-prod', enrollment, null), [
@@ -575,7 +545,6 @@ test("a workload's plan says what it trusts, how its sessions live, and what eac
     '           freezes when a copy contends past 15 minutes of overlap',
     '',
   ].join('\n'));
-  // A Worker's call through a service binding is no session.
   const cloudflare = { ...plan, profile: 'cloudflare' as const, issuer: 'urn:coffre:cloudflare', claims: {}, policy: {} };
   assert.doesNotMatch(describePlan('token:api-prod', cloudflare, null), /\n  sessions/);
   const gcp = { ...plan, profile: 'gcp' as const, issuer: 'https://accounts.google.com', jwksUri: 'https://www.googleapis.com/oauth2/v3/certs', claims: { sub: '104729384756102938475' }, policy: { keyAudience: true as const } };

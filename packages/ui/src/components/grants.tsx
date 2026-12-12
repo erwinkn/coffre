@@ -10,13 +10,6 @@ import { RowFailure, RowPending, rowClass } from './row-state';
 import { ConfirmButton } from './ui';
 import { Clock, ShieldCheck } from './icons';
 
-/**
- * Grants as a table: who or where in the first column, then the access, when
- * it lapses, and a revoke.
- *
- * A project's page leads each row with the principal; a user's page leads with
- * the project. Everything after the first column is the same grant either way.
- */
 export function GrantsTable({ lead, children }: { lead: ReactNode; children: ReactNode }) {
   return (
     <div className="dt-wrap">
@@ -64,7 +57,6 @@ export function GrantRowView({
   const revoke = useChange(revokeGrant(useCoffre(), project));
   const { status, dismiss } = useChangeStatus(keys.grants(project));
   const state = status(grantId(grant));
-  // Someone's instance role reaching the project is shown here, and changed on their page in Users.
   const byRole = grant.scope === 'instance-role';
   const label = byRole ? grant.roleName : projectAccessLabel(grant);
   const expired = grant.expiresAt !== null && new Date(grant.expiresAt).getTime() < Date.now();
@@ -136,10 +128,6 @@ export function GrantRowView({
   );
 }
 
-/**
- * Grants the server refused to give: rolled back, so no row of theirs is
- * left, and listed here, after the table's rows, saying why.
- */
 export function RefusedGrants({ refused }: { refused: RefusedGrant[] }) {
   return refused.map(({ mutationId, vars, status, dismiss }) => (
     <RowFailure key={mutationId} status={status} columns={5} onDismiss={dismiss}>
@@ -150,7 +138,6 @@ export function RefusedGrants({ refused }: { refused: RefusedGrant[] }) {
 
 type RefusedGrant = FailedAdd<GrantVars> & { dismiss: () => void };
 
-/** The grants of one kind the server refused to give in a project, still to be said. */
 export function useRefusedGrants(project: string, grants: GrantRow[], principalType?: GrantRow['principalType']): RefusedGrant[] {
   const { failedAdds, dismiss } = useChangeStatus(keys.grants(project));
   return failedAdds<GrantVars>(grants.map(grantId))

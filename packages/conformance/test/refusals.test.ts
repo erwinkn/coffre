@@ -34,7 +34,6 @@ async function auditFixture(t: test.TestContext, status: number, error: string, 
   await using(database(), (sql) => sql.exec('CREATE TABLE log_pending (body TEXT)'));
   let output = '';
   const deployment = { database, output: () => output } as Deployment;
-  // What the admin wrote, as a reveal reads it back.
   const stored: Record<string, string> = { API_KEY: 'canary' };
   const admin = {
     browser: { send: async () => {

@@ -61,7 +61,6 @@ export function consentPage(opts: {
   clientId: string;
   redirectUri: string;
   scope: readonly string[];
-  /** The original request parameters, re-validated when the form comes back. */
   carry: URLSearchParams;
   hint?: string;
   message?: string;
@@ -95,7 +94,6 @@ ${personas}
   );
 }
 
-/** For requests that cannot safely be sent back to the client. */
 export function errorPage(label: string, message: string): string {
   return layout(
     'Sign-in error',

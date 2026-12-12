@@ -16,11 +16,6 @@ import { Key, Plus, X } from './icons';
 
 const LIFETIMES = [30, 90, 180, 365] as const;
 
-/**
- * The bearer tokens a service account presents to the API, for CI without
- * OIDC. A value exists in exactly
- * one place, this dialog, for as long as it stays open: coffre keeps a hash.
- */
 export function ServiceTokens({ serviceId, tokens, grants }: { serviceId: string; tokens: TokenRow[]; grants: HeldGrant[] }) {
   const change = revokeCredential(useCoffre(), memberRef('service', serviceId));
   const revoke = useChange(change);
@@ -147,7 +142,6 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
   const coffre = useCoffre();
   const { pending, error, setError, run } = useAction();
   const member = memberRef('service', serviceId);
-  // Told before it is issued: the sensitive values it would not read, as the server decides (R32).
   const plan = useQuery({ ...queries.tokenPlan(coffre, member, scope), enabled: open && issued === null && Object.keys(scope).length > 0 });
   const unread = withheldInWords(plan.data?.withheld, 'token');
 

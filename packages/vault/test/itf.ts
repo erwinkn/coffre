@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 
-/** ITF's big integers, maps, sets, tuples and variants, as plain values, each variable under its own name. */
 function plain(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(plain);
   if (value === null || typeof value !== 'object') return value;
@@ -13,7 +12,6 @@ function plain(value: unknown): unknown {
   return Object.fromEntries(Object.entries(v).map(([key, item]) => [key.split('::').at(-1)!, plain(item)]));
 }
 
-/** The states of one run Quint's simulator wrote (`--mbt --out-itf`): each with the action taken to reach it, and what it picked. */
 export function statesOf<State>(file: string): State[] {
   return (JSON.parse(readFileSync(file, 'utf8')) as { states: unknown[] }).states.map(plain) as State[];
 }

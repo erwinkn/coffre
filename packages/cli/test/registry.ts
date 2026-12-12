@@ -1,6 +1,3 @@
-// A stand-in npm registry, for pnpm to resolve from: each package's versions
-// with their own publish times, so that minimumReleaseAge has something to
-// hold back.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,7 +5,6 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-/** `files`, the package's own, its package.json among them, in place of one with only its name, version and dependencies. */
 export type Published = { version: string; daysAgo: number; dependencies?: Record<string, string>; files?: Record<string, string> };
 
 export async function registry(packages: Record<string, Published[]>): Promise<{ origin: string; close(): void }> {

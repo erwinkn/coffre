@@ -1,10 +1,3 @@
-// The SDK's `read`, which `coffre serve` answers `GET /read/…` with
-// (docs/workloads.md, "Values in memory"), against the app on its database:
-// a session signed in with an ID token naming its key reads the plain values
-// and those its binding lists in `reads`, in its place or another it reaches
-// by path, each read one use of the vault, though a credential shares the
-// project's name; any other key rejects `use_only`, with no value, and a
-// place it does not reach is never asked about.
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -51,7 +44,6 @@ after(() => app.close());
 
 const b64 = (claims: unknown) => Buffer.from(JSON.stringify(claims)).toString('base64url');
 let drawn = 0;
-/** A GitHub run's ID token for main, whose audience names the session's key, as a binding with `keyAudience` takes it. */
 const proof: Proof = {
   name: 'github',
   kind: 'oidc',
@@ -61,7 +53,6 @@ const proof: Proof = {
     return { oidc: `${input}.${sign('sha256', Buffer.from(input), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}` };
   },
 };
-/** The app as the SDK reaches it: every request on its public URL. */
 const through = ((input: RequestInfo | URL, init?: RequestInit) => app.request(input instanceof Request ? input.url : String(input), init)) as typeof fetch;
 
 const market = project('market');
@@ -81,8 +72,6 @@ beforeEach(async () => {
     hooks: value(world, secret(prod, 'HOOKS_KEY'), HMAC),
     app: value(world, secret(staging, 'APP_NAME'), APP, { plain: true }),
   };
-  // `deploy` views market, and its binding reads STRIPE_WEBHOOK_SECRET where it is held: the rest it only uses. A binding
-  // has a grant of its own at each environment its reads list, which says its project.
   const reads = { [prod.id]: { keys: [held.webhook.id] } };
   const scope = [{ projectId: market.id, environmentId: null, role: 'viewer' }, { projectId: market.id, environmentId: prod.id, role: 'viewer' }];
   await write(
@@ -104,7 +93,6 @@ async function signedIn(t: test.TestContext, place?: string): Promise<Workload> 
   return session;
 }
 
-/** What the read gave, and the vault's calls it made. */
 async function cost<T>(run: () => Promise<T>): Promise<[T | CoffreError, string[]]> {
   const calls = app.calls.length;
   const result = await run().catch((error: unknown) => {
@@ -126,7 +114,6 @@ test("a session reads its plain values and those its binding lists in reads, by 
     assert.deepEqual([refused.status, refused.reason, calls], [403, 'use_only', ['use']], key);
     for (const held of [STRIPE, ROOT]) assert.ok(!refused.message.includes(held), refused.message);
   }
-  // The plan, as `coffre serve` forwards it, at the place's own path: the values read gives, and no more.
   const planned = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json' } });
   const body = await planned.text();
   assert.deepEqual([planned.status, (JSON.parse(body) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
@@ -147,7 +134,6 @@ test("a session's computations reach its place by its explicit URL: a signature 
   const hooks = session.credential('hooks');
   const mac = (message: string | Uint8Array) => createHmac('sha256', HMAC).update(message).digest('hex');
   assert.deepEqual(await cost(() => hooks.sign('payload')), [mac('payload'), ['use']]);
-  // Past what JSON takes, the bytes as the body, `?sign=hooks`.
   const long = new Uint8Array(1024 * 1024 + 1).fill(7);
   assert.deepEqual(await cost(() => hooks.sign(long)), [mac(long), ['use']]);
 });

@@ -1,15 +1,5 @@
-/**
- * Postgres through the credential proxy's tunnel: coffre speaks Postgres's startup to the
- * app as a server, takes the handle as its password, logs in to the real
- * database itself with the real password, then pipes bytes both ways. The
- * app's driver is unchanged: `DATABASE_URL=postgres://app:<handle>@127.0.0.1:<port>/app`,
- * the port a listener of `coffre run`'s that carries each connection here
- * over a WebSocket. WebCrypto and web streams only, so it runs on Workers
- * and Node alike.
- */
 import type { Connect, Pipe, Socket } from '../plugins.ts';
 
-/** The real database, from its URL in the environment: `postgres://user:password@host:port/database?sslmode=require`. */
 export type Database = { host: string; port: number; user: string; password: string; database: string; tls: 'require' | 'disable' };
 
 const SSL_REQUEST = 80877103;
@@ -19,11 +9,9 @@ const PROTOCOL_3 = 196608;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** Parse a `DATABASE_URL`; TLS unless `sslmode=disable`, which only a local database should say. */
 export function database(url: string): Database {
   const parsed = new URL(url);
   if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') throw new Error('a Postgres URL starts postgres://');
-  // As an http URL reads it, which is how it is dialled: 127.1, 2130706433 and 0x7f000001 are all 127.0.0.1.
   const canonical = new URL(`http://${parsed.host}`).hostname;
   return {
     host: canonical.replace(/^\[|\]$/g, ''),
@@ -35,11 +23,9 @@ export function database(url: string): Database {
   };
 }
 
-/** Reads exact lengths from a stream, keeping what came beyond them: the chunks as they came, each copied out once. */
 class Reader {
   #reader: ReadableStreamDefaultReader<Uint8Array>;
   #chunks: Uint8Array[] = [];
-  /** How far into the first chunk was taken. */
   #offset = 0;
   #size = 0;
   constructor(stream: ReadableStream<Uint8Array>) {
@@ -49,7 +35,6 @@ class Reader {
     while (this.#size < length) {
       const { done, value } = await this.#reader.read();
       if (done) throw new Error('the connection closed');
-      // An empty chunk adds nothing: kept, it would only grow the queue.
       if (value.length === 0) continue;
       this.#chunks.push(value);
       this.#size += value.length;
@@ -70,18 +55,15 @@ class Reader {
     this.#size -= length;
     return out;
   }
-  /** One backend or frontend message: its type byte and its body, `max` bytes at most, refused before it is read. */
   async message(max: number): Promise<{ type: string; body: Uint8Array }> {
     const head = await this.take(5);
     const length = view(head).getInt32(1);
     if (length < 4 || length - 4 > max) throw new Error('a message longer than this step of the startup takes');
     return { type: String.fromCharCode(head[0]!), body: await this.take(length - 4) };
   }
-  /** How many bytes it read beyond what was taken. */
   get held(): number {
     return this.#size;
   }
-  /** What is left: what was read beyond the last message, then the rest of the stream. */
   rest(): ReadableStream<Uint8Array> {
     const held = this.#chunks.map((chunk, i) => (i === 0 ? chunk.subarray(this.#offset) : chunk));
     const reader = this.#reader;
@@ -102,7 +84,6 @@ class Reader {
   }
 }
 
-/** Writes whole messages to a stream. */
 class Writer {
   #writer: WritableStreamDefaultWriter<Uint8Array>;
   constructor(stream: WritableStream<Uint8Array>) {
@@ -140,7 +121,6 @@ const int32 = (value: number) => {
 };
 const cstring = (text: string) => concat(encoder.encode(text), new Uint8Array([0]));
 
-/** An ErrorResponse, as a server sends one: severity, SQLSTATE and message. */
 function errorResponse(code: string, message: string): Uint8Array {
   const fields = concat(encoder.encode('S'), cstring('FATAL'), encoder.encode('V'), cstring('FATAL'), encoder.encode('C'), cstring(code), encoder.encode('M'), cstring(message), new Uint8Array([0]));
   const out = new Uint8Array(5 + fields.length);
@@ -150,7 +130,6 @@ function errorResponse(code: string, message: string): Uint8Array {
   return out;
 }
 
-/** The parameters of a StartupMessage's body, after its protocol number. */
 function parameters(body: Uint8Array): Map<string, string> {
   const parts = decoder.decode(body).split('\0');
   const out = new Map<string, string>();
@@ -158,58 +137,29 @@ function parameters(body: Uint8Array): Map<string, string> {
   return out;
 }
 
-/** What a session needs from coffre: the handle checked and the database's URL opened, and the handle checked again later. */
 export type TunnelSession = {
-  /**
-   * The handle this tunnel was opened with, which the app must give as its
-   * password; null for a workload's, whose signed upgrade authenticated it,
-   * and whose app is asked for no password.
-   */
   handle: string | null;
-  /** Which tunnel of the handle's this is, and so how it dials, `<handle>\0<project>/<env>\0<tunnel>`: a cancel reaches its own tunnel's sessions only. */
   group: string;
-  /** The real database. */
   database: Database;
-  /** Whether the session may log in, asked just before it does; afterwards, `watch`'s checks decide. */
   stands(): Promise<boolean>;
-  /** Told how to end this session, which the checks of its handle's sessions end when they fail. Returns its undoing. */
   watch(end: () => void): () => void;
   connect: Connect;
 };
 
-/** How long a connection may take to log in, from its first byte to the database's AuthenticationOk. */
 const STARTUP_MS = 30_000;
-/** The longest message the startup takes from the app: a password is a handle, and parameters are few. */
 const MAX_STARTUP = 10_000;
-/** The longest message the database's login sends: a SASL exchange, an error. */
 const MAX_LOGIN = 65_536;
-/** How long a cancel request waits for the database to close its connection, which says the request arrived. */
 const CANCEL_MS = 5_000;
 
-/**
- * The cancel keys the app was given, by key, for the sessions logged in
- * now: each the database's own, which the app never sees, and the handle
- * that may use it. A cancel request names one of these or reaches nothing.
- * In this process only (on Workers, this isolate, which several objects may
- * share): a key outlives no session.
- */
 const cancels = new Map<string, { processId: number; secret: number; group: string; database: Database }>();
 
-/**
- * One connection of the app's, from its first byte to its last. A cancel
- * request names the key the app was given for one of this handle's live
- * sessions, and is forwarded to that session's database with its own key;
- * any other reaches nothing.
- */
 export async function tunnel(client: Pipe, session: TunnelSession): Promise<void> {
   const from = new Reader(client.readable);
   const to = new Writer(client.writable);
   let upstream: Socket | Pipe | null = null;
   let key: string | null = null;
   let ended = false;
-  // A dial still under way when the session ends is given up, not left to the system's timeout.
   const dialing = new AbortController();
-  /** The outbound socket, owned from the moment TCP is made, through TLS: closed at once if the session ended meanwhile. */
   const own = (pipe: Pipe) => {
     upstream = pipe;
     if (ended) pipe.close();
@@ -225,19 +175,15 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
       } catch {}
     }
   };
-  // From the first byte: its handle's checks failing, the app gone, or the login too slow, and the session ends.
   const deadline = setTimeout(end, STARTUP_MS);
   const unwatch = session.watch(end);
   void client.closed.then(end, end);
-  /** A step of the startup, which an ended session does not wait for: its work, left behind, fails unheard (a dial given up). */
   const step = <T,>(work: Promise<T>): Promise<T> =>
     ended
       ? (work.catch(() => undefined), Promise.reject(new Error('the session ended')))
       : Promise.race([work, client.closed.then(() => Promise.reject(new Error('the app went away')))]);
   try {
-    // The startup: SSL and GSS refused (the hop to the listener is local), a cancel forwarded, or the real StartupMessage.
     let startup: Map<string, string> | null = null;
-    // SSL, then GSS, as a driver asks: no more than one of each before the real startup.
     let negotiations = 0;
     while (startup === null) {
       const length = view(await step(from.take(4))).getInt32(0);
@@ -260,7 +206,6 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
       }
       startup = parameters(body.slice(4));
     }
-    // The app logs in with the handle as its password, which only who holds it knows: any process on the machine reaches the listener.
     if (session.handle !== null) {
       await to.message('R', int32(3));
       const password = await step(from.message(MAX_STARTUP));
@@ -269,18 +214,15 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
         return;
       }
     }
-    // Asked again now, whatever the last check said: a connection held at the prompt logs in only while its handle stands.
     if (!(await step(session.stands()))) {
       await to.write(errorResponse('28P01', 'coffre: the handle ended: run the app with `coffre run` again'));
       return;
     }
 
-    // The real database, logged in to with the real password.
     const db = session.database;
     const socket = await step(open(session, db, own, dialing.signal));
     const up = new Writer(socket.writable);
     const down = new Reader(socket.readable);
-    // The app's own parameters (application_name, client_encoding, …), but who and where are the real database's.
     startup.set('user', db.user);
     startup.set('database', db.database);
     const fields = [...startup].flatMap(([name, value]) => [cstring(name), cstring(value)]);
@@ -288,7 +230,6 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
     await up.write(concat(int32(body.length + 4), body));
     await step(authenticate(up, down, db));
 
-    // Logged in: what the database says until it is ready, its cancel key swapped for one of coffre's, then bytes both ways.
     await to.message('R', int32(0));
     for (;;) {
       const { type, body: said } = await step(down.message(MAX_LOGIN));
@@ -322,14 +263,6 @@ export async function tunnel(client: Pipe, session: TunnelSession): Promise<void
   }
 }
 
-/**
- * Bytes from one side to the other, each chunk written before the next is
- * read, so that each side reads only as fast as the other takes. Not
- * `pipeTo`: on Workers, piping into a stream of JavaScript's own, as the
- * WebSocket's (cloudflare-sockets.ts) is, keeps a promise for every chunk
- * until the pipe ends, and a session that streamed some 4.7 GB from the
- * database outgrew the object's 128 MB.
- */
 async function relay(from: ReadableStream<Uint8Array>, to: WritableStream<Uint8Array>): Promise<void> {
   const reader = from.getReader();
   const writer = to.getWriter();
@@ -340,12 +273,6 @@ async function relay(from: ReadableStream<Uint8Array>, to: WritableStream<Uint8A
   }
 }
 
-/**
- * A connection to the database: TLS first, unless the URL says
- * `sslmode=disable`, the server's one byte read alone. `own` is told of
- * each socket as it is made, TCP's then TLS's, so that whoever ends the
- * session closes what is open, however far this got.
- */
 async function open(session: TunnelSession, db: Database, own: (pipe: Pipe) => void, signal: AbortSignal): Promise<Socket | Pipe> {
   const socket = await session.connect(db.host, db.port, signal);
   own(socket);
@@ -355,7 +282,6 @@ async function open(session: TunnelSession, db: Database, own: (pipe: Pipe) => v
   writer.release();
   const reader = new Reader(socket.readable);
   const answer = await reader.take(1);
-  // Anything past the one byte came in plaintext, before TLS: a server that sends it is no Postgres, or someone between.
   const extra = reader.held;
   reader.release();
   if (answer[0] !== 'S'.charCodeAt(0)) {
@@ -371,17 +297,13 @@ async function open(session: TunnelSession, db: Database, own: (pipe: Pipe) => v
   return secure;
 }
 
-/** A cancel request of the app's: the key it was given, for a session of the same handle and tunnel; to its database, with its own key. */
 async function cancel(session: TunnelSession, given: string, own: (pipe: Pipe) => void, signal: AbortSignal): Promise<void> {
   const target = cancels.get(given);
-  // The same handle and tunnel: a cancel goes out the way its session's connection did, through its tunnel's network.
   if (target === undefined || target.group !== session.group) return;
   const socket = await open(session, target.database, own, signal);
   const writer = new Writer(socket.writable);
   await writer.write(concat(int32(16), int32(CANCEL_REQUEST), int32(target.processId), int32(target.secret)));
   writer.release();
-  // The database closes the connection once it has the request, and libpq waits for that: closing first can lose it. A VPC
-  // Network binding's socket is open before its connector has dialed the database, and closed then, it sends nothing.
   const reader = socket.readable.getReader();
   let late: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
@@ -394,7 +316,6 @@ async function cancel(session: TunnelSession, given: string, own: (pipe: Pipe) =
   socket.close();
 }
 
-/** Log in to the database as it asks: SCRAM-SHA-256, or a cleartext password. MD5 is refused: WebCrypto has none. */
 async function authenticate(up: Writer, down: Reader, db: Database): Promise<void> {
   let scram: Scram | null = null;
   let verified = false;
@@ -403,7 +324,6 @@ async function authenticate(up: Writer, down: Reader, db: Database): Promise<voi
     if (type === 'E') throw new Error(`the database refused the login: ${fieldsOf(body).get('M') ?? 'no reason given'}`);
     if (type !== 'R') throw new Error(`the database sent ${type} before the login ended`);
     const code = view(body).getInt32(0);
-    // SCRAM ends with the server's signature, verified, or it did not end: a server that skips it proved nothing.
     if (code === 0) {
       if (scram !== null && !verified) throw new Error("the database ended SCRAM without proving it knows the password: it is not the database the URL names");
       return;
@@ -436,16 +356,13 @@ async function hmac(key: Uint8Array<ArrayBuffer>, data: string): Promise<Uint8Ar
   return new Uint8Array(await crypto.subtle.sign('HMAC', imported, encoder.encode(data)));
 }
 
-/** The most PBKDF2 iterations the tunnel computes for one login: well past any real database's (Postgres's default is 4096). */
 const MAX_ITERATIONS = 100_000;
 
-/** SCRAM-SHA-256 (RFC 5802, RFC 7677), the client's side, as Postgres runs it: no channel binding, the user name left empty. */
 class Scram {
   readonly clientFirst: string;
   #bare: string;
   #password: string;
   #serverKey: Uint8Array<ArrayBuffer> | null = null;
-  /** Whether the client's final message went out: the server's own comes after it, once. */
   get answered(): boolean {
     return this.#serverKey !== null;
   }
@@ -464,7 +381,6 @@ class Scram {
     if (!nonce.startsWith(this.#bare.slice('n=,r='.length))) throw new Error("the database's SCRAM nonce is not ours");
     const salt = unbase64(fields.get('s')!);
     const iterations = Number(fields.get('i'));
-    // A count no database needs is a server spending the tunnel's time (RFC 5802, section 9): 4096 is Postgres's default.
     if (!Number.isInteger(iterations) || iterations < 1 || iterations > MAX_ITERATIONS) throw new Error(`the database asks for ${fields.get('i')} SCRAM iterations, past the ${MAX_ITERATIONS} the tunnel computes`);
     const key = await crypto.subtle.importKey('raw', encoder.encode(saslprep(this.#password)), 'PBKDF2', false, ['deriveBits']);
     const salted = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations }, key, 256));
@@ -483,36 +399,15 @@ class Scram {
   }
 }
 
-/**
- * Right-to-left characters (RandALCat), RFC 3454's table D.1, as Postgres
- * has it: Hebrew's and Arabic's punctuation and tatweel too, which are no
- * letters of those scripts. Left-to-right ones (table D.2, LCat) are
- * judged as letters of any other script, which leaves out the spacing marks
- * and symbols that table also holds (U+0903, a Devanagari sign, say).
- */
 const rtl = /[\u05BE\u05C0\u05C3\u05D0-\u05EA\u05F0-\u05F4\u061B\u061F\u0621-\u063A\u0640-\u064A\u066D-\u066F\u0671-\u06D5\u06DD\u06E5\u06E6\u06FA-\u06FE\u0700-\u070D\u0710\u0712-\u072C\u0780-\u07A5\u07B1\u200F\uFB1D\uFB1F-\uFB28\uFB2A-\uFB36\uFB38-\uFB3C\uFB3E\uFB40\uFB41\uFB43\uFB44\uFB46-\uFBB1\uFBD3-\uFD3D\uFD50-\uFD8F\uFD92-\uFDC7\uFDF0-\uFDFC\uFE70-\uFE74\uFE76-\uFEFC]/;
 
-/**
- * SASLprep (RFC 4013), as Postgres runs it on a SCRAM password: non-ASCII
- * spaces made spaces, what maps to nothing dropped, NFKC; and the password
- * as it is when nothing is left, or the result holds a prohibited or an
- * unassigned character, or mixes right-to-left with left-to-right
- * letters, which is Postgres's own fallback (src/common/saslprep.c). One
- * difference stays: Postgres judges "unassigned" by Unicode 3.2 and this
- * by the runtime's Unicode, so a password with a character assigned since
- * (an emoji) is prepared here and taken as it is there. That matters only
- * when preparing changes it, which for such passwords is rare.
- */
 export function saslprep(password: string): string {
   const mapped = password
     .replace(/[\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000]/g, ' ')
     .replace(/[\u00AD\u034F\u1806\u180B-\u180D\u200C-\u200D\u2060\uFE00-\uFE0F\uFEFF]/g, '')
     .normalize('NFKC');
-  // Controls, private use, non-characters, surrogates, and the bidirectional and tagging marks: C.2 to C.9.
   const prohibited = /[\u0000-\u001F\u007F-\u009F\u06DD\u070F\u180E\u200E\u200F\u2028-\u202E\u2FF0-\u2FFB\u2060-\u2063\u206A-\u206F\uE000-\uF8FF\uFDD0-\uFDEF\uFFF9-\uFFFF\u{1D173}-\u{1D17A}\u{E0001}\u{E0020}-\u{E007F}\u{F0000}-\u{10FFFF}\u{1FFFE}\u{1FFFF}\u{2FFFE}\u{2FFFF}]|\p{Cs}/u;
-  // Nothing left, or a character Unicode leaves unassigned: Postgres's own fallback, the password as it is.
   if (mapped === '' || prohibited.test(mapped) || /\p{Cn}/u.test(mapped)) return password;
-  // Bidirectional text: right-to-left characters only, no left-to-right one, the first and the last right-to-left.
   const chars = [...mapped];
   if (chars.some((char) => rtl.test(char))) {
     if (chars.some((char) => /\p{L}/u.test(char) && !rtl.test(char)) || !rtl.test(chars[0]!) || !rtl.test(chars.at(-1)!)) return password;

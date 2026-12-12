@@ -1,17 +1,3 @@
-// The CPU each request costs a deployment, as conformance boots it: on
-// Workers, both Workers' workerd; on Node, the server and the vault apart.
-// Each path is asked in a new isolate or process first (cold), then again
-// (warm), on a log as large as `--entries` and as many members as
-// `--members`. A request's CPU is the processes' own, read from Linux's
-// per-thread counters until they are quiet again, so the work it leaves
-// behind (`waitUntil`) counts too. `/livez`, which does nothing, is the
-// floor: what any request costs the runtime itself.
-//
-//   pnpm build, then
-//   pnpm bench:workers [--entries 10000] [--members 200] [--marks 2000]
-//   pnpm bench:node [--entries 10000]
-//   pnpm bench:workers --hot [--warm 12] [--only 'AES']
-//   pnpm bench:node --hot  (the local server fixture, even while Node does not ship)
 import { execFileSync, fork } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -38,7 +24,6 @@ const { values, positionals } = parseArgs({
     entries: { type: 'string', default: '0' },
     members: { type: 'string', default: '0' },
     keys: { type: 'string', default: '30' },
-    // An environment of that many keys, every one marked in each sample: none by default.
     marks: { type: 'string', default: '0' },
     warm: { type: 'string', default: '8' },
     cold: { type: 'string', default: '3' },
@@ -66,21 +51,12 @@ for (const name of ['entries', 'members', 'keys', 'marks', 'warm', 'cold', 'port
     process.exit(2);
   }
 }
-// The environment's reveals read every key, each sample as the same reader and the same service account, and the
-// examples' vault keeps its default bulk limit: 1000 keys per principal in 15 minutes, which a restart does not reset.
 const released = count('keys') * (count('cold') + 1 + count('warm'));
 if (!values.hot && released > 1000) {
   console.error(`--keys ${count('keys')} over ${count('cold')} cold and ${count('warm') + 1} warm samples reads ${released} keys as one reader, past the vault's bulk limit of 1000 in 15 minutes: lower one of them`);
   process.exit(2);
 }
 
-// --- CPU, from /proc ---------------------------------------------------------
-
-/**
- * Every process in these process groups, by group name. On Workers, the
- * workerd that runs the app and the vault, and not wrangler's own, which
- * answers on the port and hands each request on, as no deployment does.
- */
 function processes(groups: Record<string, number>): Map<string, number[]> {
   const proxy = `--socket-addr=entry=127.0.0.1:${values.port}`;
   const found = new Map<string, number[]>(Object.keys(groups).map((name) => [name, []]));
@@ -114,12 +90,6 @@ function cmdline(pid: string): string[] {
   }
 }
 
-/**
- * Milliseconds on CPU so far, by group: every thread's, from its schedstat,
- * in nanoseconds. A process that is gone, or whose counters cannot be read,
- * fails the measurement; a thread that ended between listing and reading is
- * passed over, as it no longer runs.
- */
 function cpu(of: Map<string, number[]>): Record<string, number> {
   const total = (pid: number) => {
     let ns = 0;
@@ -140,7 +110,6 @@ function cpu(of: Map<string, number[]>): Record<string, number> {
   return Object.fromEntries([...of].map(([name, pids]) => [name, pids.reduce((sum, pid) => sum + total(pid), 0)]));
 }
 
-/** The CPU `request` costs, by group, counted until the processes are quiet: 150ms without a tenth of a millisecond more. */
 async function measure(deployment: Deployment, request: () => Promise<unknown>): Promise<Record<string, number>> {
   const of = processes(deployment.serving());
   const before = cpu(of);
@@ -156,13 +125,10 @@ async function measure(deployment: Deployment, request: () => Promise<unknown>):
   return Object.fromEntries(Object.keys(last).map((name) => [name, last[name] - before[name]]));
 }
 
-// --- what is asked -------------------------------------------------------------
-
 const PROJECT = 'bench';
 const APP = `${PROJECT}/app`;
 const GROW = `${PROJECT}/grow`;
 const MARKS = `${PROJECT}/marks`;
-/** The keys `--marks` makes, each marked by every sample, sensitive and a secret by turns: by an Owner, who makes one a secret again. */
 const marked = Array.from({ length: Number(values.marks) }, (_, i) => `MARK_${i}`);
 let sensitive = false;
 
@@ -180,7 +146,6 @@ function paths(deployment: Deployment, people: { admin: Who; reader: Who; servic
   const reveal = (path: string) => ({ method: 'POST', body: JSON.stringify({ path }) });
   return [
     { name: 'GET /livez (the floor)', request: async () => ok(await fetch(`${origin}/livez`)) },
-    // Red or green, it costs what it costs: red only while the beats catch up with a log grown since the last.
     { name: 'GET /readyz', request: async () => void (await (await fetch(`${origin}/readyz`)).text()) },
     { name: 'GET /api/me, browser session', request: async () => ok(await people.admin.browser.send('GET', '/api/me')) },
     { name: 'GET /api/me, CLI session', request: async () => ok(await fetch(`${origin}/api/me`, { headers: as(people.cli) })) },
@@ -211,20 +176,16 @@ function paths(deployment: Deployment, people: { admin: Who; reader: Who; servic
   ];
 }
 
-// --- the deployment, and its data -----------------------------------------------
-
 async function populate(deployment: Deployment) {
   const { value: admin } = await signInAdmin(deployment);
   await admin.api.projects.create(PROJECT, { name: 'Bench' });
   for (const path of [APP, GROW]) await admin.api.environments.create(path, { name: path });
   await admin.api.secrets.set(APP, Object.fromEntries(Array.from({ length: count('keys') }, (_, i) => [`KEY_${i}`, `fake-value-${i}`])));
-  // Values of a typical API key's length.
   if (marked.length > 0) {
     await admin.api.environments.create(MARKS, { name: MARKS });
     await admin.api.secrets.set(MARKS, Object.fromEntries(marked.map((key, i) => [key, `fake-sk_live_${String(i).padStart(8, '0')}_0123456789abcdef`])));
   }
   const reader = await personaOn(deployment, admin, 'reader', { [APP]: 'viewer' });
-  // An instance in use: its policy changed now and then, and the reader's access too, which each check reads the newest of.
   for (let i = 0; i < 20; i++) {
     await admin.api.environments.protect(GROW, i % 2 === 0);
     await admin.api.access.set(reader.member, { [APP]: i % 2 === 0 ? 'developer' : 'viewer' });
@@ -239,7 +200,6 @@ async function populate(deployment: Deployment) {
     await admin.api.members.add(member);
     await admin.api.access.set(member, { [APP]: 'viewer' });
   }
-  // The log grown to size by writes, each an entry of the app's and one of the vault's, eight at a time.
   const sql = await deployment.database();
   const entries = async () => Number((await sql.query<{ n: string }>('SELECT count(*) AS n FROM log'))[0].n);
   let written = await entries();
@@ -252,13 +212,10 @@ async function populate(deployment: Deployment) {
     written = await entries();
   }
   await sql.close();
-  // The scheduled handler, as the Cron trigger would have run it by now.
   await deployment.scheduled();
   return { admin, reader, service: token, cli, entries: written };
 }
 
-// --hot uses the server's test fixtures so a binding is real RPC and the upstream is local.
-// Fork into a separate process group to exclude the driver and its proof signing from CPU.
 async function hot() {
   if (count('warm') === 0) throw new Error('--hot needs at least one warm sample');
   const database = `coffre_bench_${randomBytes(8).toString('hex')}`;
@@ -329,7 +286,6 @@ try {
   for (let round = 0; round < count('cold'); round++) {
     for (const path of asked) {
       await deployment.restart();
-      // A new browser session's sign-in, so that the restart is the request's only news.
       cold.set(path.name, [...(cold.get(path.name) ?? []), await measure(deployment, path.request)]);
     }
   }

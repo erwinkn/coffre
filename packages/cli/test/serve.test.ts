@@ -1,7 +1,3 @@
-// `coffre serve` and `coffre --service <name> run`, key-bound, against the
-// fake coffre (workload-fake.ts), which checks every proof as the server
-// does: what the app sends the local listener reaches coffre signed and as
-// sent, a tunnel's upgrade is signed, and the session ends with the process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -29,7 +25,6 @@ function cli(t: test.TestContext, args: string[], stdin = CODE, saved?: object):
     writeFileSync(join(home, '.coffre', 'credentials.json'), JSON.stringify(saved), { mode: 0o600 });
   }
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('COFFRE_') && !key.startsWith('ACTIONS_'))), COFFRE_STATE_DIR: home, HOME: home };
-  // From the package, whose dependencies a run's command imports.
   const child = spawn(process.execPath, ['--conditions=coffre:source', MAIN, ...args], { env, cwd: new URL('..', import.meta.url).pathname, stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => child.kill('SIGKILL'));
   child.stdin!.end(stdin);
@@ -39,7 +34,6 @@ function cli(t: test.TestContext, args: string[], stdin = CODE, saved?: object):
   return { child, stderr: () => stderr, stdout: () => stdout };
 }
 
-/** Waits until the process has said `pattern` on stderr, and gives the match. */
 async function said(run: ReturnType<typeof cli>, pattern: RegExp): Promise<RegExpMatchArray> {
   for (let i = 0; i < 200; i++) {
     const match = pattern.exec(run.stderr());
@@ -69,14 +63,12 @@ test("coffre serve forwards the app's requests signed, as sent, carries a tunnel
   assert.equal(sent.path, '/use/openai/chat/completions');
   assert.equal(sent.query, 'stream=false');
   assert.equal(sent.body, '{"model":"gpt-x"}');
-  // What the app set, and what Node's fetch added for it: never the app's stand-in key, nor the transport's.
   assert.equal(sent.headers['content-type'], 'application/json');
   assert.equal(sent.headers['openai-organization'], 'org-1');
   assert.equal(sent.headers.authorization, undefined);
   assert.equal(sent.headers.host, undefined);
   assert.equal((await fetch(`${listener}/api/me`)).status, 404);
 
-  // No password: the sidecar's boundary is the pod.
   assert.match(databaseUrl!, /^postgres:\/\/app@127\.0\.0\.1:\d+\/app\?sslmode=disable$/);
   const client = postgresClient(databaseUrl!, { max: 1 });
   assert.deepEqual([...await client.unsafe('select three')], [{ value: 'select three' }]);
@@ -90,7 +82,6 @@ test("coffre serve forwards the app's requests signed, as sent, carries a tunnel
 });
 
 test("coffre serve's /read/ answers what read does, the value alone and no-store; a key it only uses, or a place it does not reach, gets no value; no value reaches its output", async (t) => {
-  // A key's PEM, byte for byte: its newlines and its last one kept, as an app's config wants it.
   const ROOT = '-----BEGIN PRIVATE KEY-----\nclé-5f1c-root\n-----END PRIVATE KEY-----\n';
   const [WEBHOOK, SID, APP] = ['whsec_canary_7d2e', 'AC_canary_0193', 'market-staging-canary'];
   const coffre = await fakeCoffre({
@@ -111,13 +102,10 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
 
   assert.deepEqual(await got('/read/market/prod/ROOT_ENCRYPTION_KEY'), { status: 200, type: 'text/plain; charset=utf-8', cache: 'no-store', body: ROOT });
   assert.equal((await got('/read/market/prod/STRIPE_WEBHOOK_SECRET')).body, WEBHOOK);
-  // A bare key is in --place; another place the session reaches, by its path, percent-encoded or not.
   assert.equal((await got('/read/TWILIO_SID')).body, SID);
   assert.equal((await got('/read/market/%73taging/APP_NAME')).body, APP);
-  // Each read is one call to coffre: the plan, signed, as the SDK's read asks it.
   assert.deepEqual(coffre.log.filter((line) => line.startsWith('GET /use/')), ['GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/staging 200']);
 
-  // What the session only uses, or does not hold, is refused as read refuses it: 403 use_only, and no value.
   const refused = await got('/read/market/prod/STRIPE_SECRET_KEY');
   assert.deepEqual([refused.status, refused.cache, JSON.parse(refused.body)], [403, 'no-store', {
     error: 'forbidden',
@@ -125,7 +113,6 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
     message: 'api-prod reads no STRIPE_SECRET_KEY in market/prod: it reads plain values and those its binding lists in reads, and uses every other through coffre',
   }]);
   assert.equal((await got('/read/market/staging/TWILIO_SID')).status, 403);
-  // A place it does not reach is never asked about: coffre sees no request for it.
   const calls = coffre.log.length;
   const outside = await got('/read/market/dev/TWILIO_SID');
   assert.deepEqual([outside.status, JSON.parse(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
@@ -135,7 +122,6 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   assert.deepEqual([posted.status, posted.headers.get('allow')], [405, 'GET']);
   assert.equal(coffre.log.length, calls);
 
-  // Without --place, a session of two environments names the one in the path.
   const unplaced = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
   const [, other] = await said(unplaced, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
   const bare = await fetch(`${other}/read/TWILIO_SID`);
@@ -163,8 +149,6 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
     return { status: response.status, body: await response.text() };
   };
   assert.deepEqual(await got('/read/TWILIO_SID'), { status: 200, body: SID });
-  // A value that is no string, beside the one asked for or as it; a plan with no values, or none at all; one for
-  // another place, as an older coffre's credential at the path could answer: coffre's answer is broken, not a refusal.
   const broken = [];
   for (const each of [
     { environment: 'market/prod', values: { TWILIO_SID: SID, ODD: [ODD] } },
@@ -182,7 +166,6 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
     assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes(SID) && !body.includes('use_only'), body);
     assert.equal(JSON.parse(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
   }
-  // A refusal keeps its status and codes; its words, whatever they quote, stay out.
   status = 429;
   plan = { error: 'too_many_requests', reason: 'limit', message: `past the limit, says ${CUT}` };
   const limited = await got('/read/TWILIO_SID');
@@ -191,19 +174,16 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
   plan = { error: `bad ${CUT}`, reason: CUT.toUpperCase(), message: CUT };
   const upstream = await got('/read/TWILIO_SID');
   assert.deepEqual([upstream.status, JSON.parse(upstream.body)], [502, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 502' }]);
-  // Codes are those coffre's API names: a value shaped like one is no code.
   status = 403;
   plan = { error: SHAPED, reason: SHAPED, message: SHAPED };
   const shaped = await got('/read/TWILIO_SID');
   assert.deepEqual([shaped.status, JSON.parse(shaped.body)], [403, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 403' }]);
-  // A redirect is no plan, followed nowhere, though it points back at coffre and its body is one.
   status = 302;
   plan = { environment: 'market/prod', values: { TWILIO_SID: CUT }, credentials: [], tunnels: {} };
   const asked = coffre.log.length;
   const redirected = await got('/read/TWILIO_SID');
   assert.deepEqual([redirected.status, JSON.parse(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.deepEqual(coffre.log.slice(asked), ['GET /use/market/prod 302']);
-  // A success that is not a 200 is no plan, though its body is one: a 206's is part of one.
   status = 206;
   const partial = await got('/read/TWILIO_SID');
   assert.deepEqual([partial.status, JSON.parse(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
@@ -274,7 +254,6 @@ test("a service's run, key-bound: the values it may read, its credentials and da
   assert.equal(printed.models, 200);
   assert.deepEqual(printed.rows, [{ value: 'select four' }]);
   assert.match(run.stderr(), /market\/prod: STRIPE_SECRET_KEY is used through coffre now; list it in the binding's reads if this job must hold it/);
-  // What the app's fetch sent, signed; the handle header `credential()` sends empty is coffre's own, and goes nowhere.
   const sent = coffre.forwarded.find((each) => each.path === '/use/market/prod/openai/models')!;
   assert.equal(sent.headers.accept, 'application/json');
   assert.ok(!('x-coffre-handle' in sent.headers) && !('authorization' in sent.headers), JSON.stringify(sent.headers));
@@ -306,7 +285,6 @@ test('--proof oidc:<file> sends the ID token the file holds, read at the sign-in
   const empty = cli(t, ['--url', coffre.url, '--service', 'api-prod', 'run', '--proof', `oidc:${join(dir, 'empty.jwt')}`, 'market/prod', '--', process.execPath, '-e', ''], '');
   assert.equal((await once(empty.child, 'exit'))[0], 1);
   assert.match(empty.stderr(), /no ID token at .*empty\.jwt: the file is empty/);
-  // An unset variable leaves `oidc:` alone: a usage error, never a prompt for a token.
   const unnamed = cli(t, ['--url', coffre.url, '--service', 'api-prod', 'run', '--proof', 'oidc:', 'market/prod', '--', process.execPath, '-e', ''], '');
   assert.notEqual((await once(unnamed.child, 'exit'))[0], 0);
   assert.match(unnamed.stderr(), /--proof oidc:<file> names the file holding the ID token/);
@@ -318,14 +296,12 @@ test("a service's run falls back to the bearer exchange where the instance has n
   t.after(() => coffre.close());
   const run = cli(t, ['--url', coffre.url, '--service', 'api-prod', 'run', '--proof', 'enrollment', 'market/prod', '--', process.execPath, '-e', '']);
   const [code] = await once(run.child, 'exit');
-  // The bearer path's exchange trades the run's ID token, which a job outside GitHub Actions lacks.
   assert.equal(code, 1);
   assert.deepEqual(coffre.log, ['POST /api/auth/workload 501']);
   assert.match(run.stderr(), /--service signs in with the run's ID token, and there is none/);
 });
 
 test("Cloudflare Access in front of /use/: a run's plan says browsers only, an answer the proxy relays stays the app's, and serve goes by its own --url", async (t) => {
-  // Access in front of the plan, coffre's own answer: the run says what 0.16.0 does there, not that it got no plan.
   const planned = await fakeCoffre({ access: (path) => path === '/use/market/prod' });
   t.after(() => planned.close());
   const run = cli(t, ['--url', planned.url, '--service', 'api-prod', 'run', '--proof', 'enrollment', 'market/prod', '--', process.execPath, '-e', '']);
@@ -341,8 +317,6 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.match(misplaced.stderr(), /reaches market\/prod, not market\/dev/);
   assert.ok(cleanup.log.includes('POST /api/auth/logout access'));
 
-  // An upstream behind an Access of its own, through the sidecar: its login redirect is the app's answer, and the sidecar
-  // stays up. Its default instance, another one behind Access as a 0.14 session says, is not the one it names.
   const relayed = await fakeCoffre({ upstream: () => ({ status: 302, headers: { location: 'https://partner.cloudflareaccess.com/cdn-cgi/access/login/api.partner.example' } }) });
   t.after(() => relayed.close());
   const other = 'https://secrets.acme.example';
@@ -359,8 +333,6 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.doesNotMatch(serve.stderr(), /is behind Cloudflare Access/);
   assert.deepEqual(relayed.forwarded.map(({ path }) => path), ['/use/partner/orders']);
 
-  // Access in front of coffre after the sidecar signed in: the read it answered gets a 502, the sidecar says why once, and
-  // stays up for the requests it can still carry.
   const later = await fakeCoffre({ access: (path) => path === '/use/' || path === '/use/market/prod' });
   t.after(() => later.close());
   const sidecar = cli(t, ['serve', '--url', later.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
@@ -375,7 +347,6 @@ test("Cloudflare Access in front of /use/: a run's plan says browsers only, an a
   assert.equal(sidecar.child.exitCode, null, sidecar.stderr());
   assert.equal(sidecar.stderr().split(`coffre: ${later.url} is behind Cloudflare Access`).length, 2, sidecar.stderr());
 
-  // Its other form, coffre's own 401 for a credential behind Access: the read gets it, its reason kept, and the same once.
   const json = await fakeCoffre({ planStatus: () => 401, plan: () => ({ error: 'unauthenticated', reason: 'browsers_only', message: 'browsers only' }) });
   t.after(() => json.close());
   const behind = cli(t, ['serve', '--url', json.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
@@ -411,7 +382,6 @@ test("coffre serve's /read/ while its session is proved again: a 200 with no ses
   t.after(() => coffre.close());
   const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
   const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
-  // The session's expiry is near at once: the read proves it again first, which waits on approval once, then gets a 200 with none.
   await new Promise((resolve) => setTimeout(resolve, 600));
   const read = await fetch(`${listener}/read/TWILIO_SID`);
   const body = await read.text();
@@ -437,7 +407,6 @@ test('coffre serve sends no proof to an instance outside TLS, and survives a req
   const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--place', 'market/staging', '--listen', '127.0.0.1:0', '--tunnel', 'db=127.0.0.1:0']);
   const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
   const [, databaseUrl] = await said(run, /db on (postgres:\/\/\S+)/);
-  // A request target no URL parser takes: answered 400, and the sidecar goes on.
   const raw = connectTcp(Number(new URL(listener!).port), '127.0.0.1');
   raw.end('GET http://[ HTTP/1.1\r\nhost: x\r\n\r\n');
   let answer = '';
@@ -482,11 +451,8 @@ test('through the sidecar: a redirect within coffre comes back to it, a SigV4 up
   const size = 17 * 1024 * 1024;
   const upload = await fetch(`${listener}/use/s3/bucket/big`, { method: 'PUT', headers: { 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' }, body: new Uint8Array(size) });
   assert.deepEqual(await upload.json(), { path: '/use/s3/bucket/big', size });
-  // With the length it says, which coffre streams it by: without one, coffre would read it whole, and refuse it past 16 MiB.
   assert.equal(coffre.forwarded.at(-1)!.length, String(size));
 
-  // The gate restarts: the next upgrade is refused for its nonce, and the one after it signs with the nonce that refusal gave.
-  // The sidecar closes the app's connection it could not carry: that query fails, and the next connection answers.
   coffre.gate.restart();
   const client = postgresClient(databaseUrl!, { max: 1 });
   await assert.rejects(client.unsafe('select five'), { code: 'CONNECTION_CLOSED' });
@@ -495,7 +461,6 @@ test('through the sidecar: a redirect within coffre comes back to it, a SigV4 up
   assert.deepEqual(coffre.log.filter((line) => line.startsWith('GET /use/market/prod/db')), ['GET /use/market/prod/db use_dpop_nonce', 'GET /use/market/prod/db upgrade']);
 });
 
-/** The most the process has held in memory so far, in bytes (Linux's VmHWM); null where /proc does not say. */
 function peak(pid: number): number | null {
   try {
     return Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))![1]) * 1024;
@@ -523,11 +488,9 @@ test('through the sidecar, a 55 MB document is held once, in memory, hashed as i
   assert.equal(forwarded.headers['content-digest'], `sha-256=:${sha256.toString('base64')}:`);
   assert.equal(forwarded.headers['content-type'], `multipart/form-data; boundary=${boundary}`);
   assert.equal(forwarded.length, String(body.length));
-  // One copy of the body, and some room (70 MB here): one buffer of it handed to the SDK, which reads it whole, grew by 430 MB.
   const after = peak(run.child.pid!);
   if (before !== null && after !== null) assert.ok(after - before < 1.5 * body.length, `the sidecar grew by ${after - before} bytes for a body of ${body.length}`);
 
-  // An app's own digest of another algorithm stays, beside the sidecar's, which the body streams by; a sha-256 that is none is refused here.
   const sha512 = `sha-512=:${createHash('sha512').update('a receipt').digest('base64')}:`;
   const own = await fetch(`${listener}/use/yousign/v3/receipts`, { method: 'POST', headers: { 'content-digest': sha512 }, body: 'a receipt' });
   assert.equal(own.status, 200, await own.text());
@@ -535,23 +498,19 @@ test('through the sidecar, a 55 MB document is held once, in memory, hashed as i
   const malformed = await fetch(`${listener}/use/yousign/v3/receipts`, { method: 'POST', headers: { 'content-digest': 'sha-256=:bm90IGEgZGlnZXN0:' }, body: 'a receipt' });
   assert.equal(malformed.status, 400);
   assert.match(((await malformed.json()) as { message: string }).message, /Content-Digest declares a body's SHA-256 once/);
-  // The app's own SHA-256 of other bytes: refused here, nothing sent to coffre.
   const forwardedBefore = coffre.forwarded.length;
   const wrong = await fetch(`${listener}/use/yousign/v3/receipts`, { method: 'POST', headers: { 'content-digest': `sha-256=:${createHash('sha256').update('another receipt').digest('base64')}:` }, body: 'a receipt' });
   assert.deepEqual([wrong.status, ((await wrong.json()) as { message: string }).message], [400, 'the body is not what its Content-Digest says']);
   assert.equal(coffre.forwarded.length, forwardedBefore);
 
-  // An empty POST declares the empty body's digest, and streams as any other.
   const empty = await fetch(`${listener}/use/yousign/v3/ping`, { method: 'POST' });
   assert.deepEqual(await empty.json(), { size: 0, sha256: createHash('sha256').digest('hex') });
 
-  // The gate restarts: the stream, refused for its nonce, goes again from the chunks the sidecar holds, signed with the new one.
   coffre.gate.restart();
   const again = await fetch(`${listener}/use/yousign/v3/documents`, { method: 'POST', body: 'a small document' });
   assert.equal(again.status, 200, await again.text());
   assert.deepEqual(coffre.log.filter((line) => line.startsWith('POST /use/yousign/v3/documents')), ['POST /use/yousign/v3/documents use_dpop_nonce', 'POST /use/yousign/v3/documents 200']);
 
-  // Past 95 MiB, refused by the sidecar itself, before a byte goes to coffre: as it reads past it, or at once when its length says so.
   const forwards = coffre.forwarded.length;
   const over = new Uint8Array(95 * 1024 * 1024 + 1);
   const huge = await fetch(`${listener}/use/yousign/v3/documents`, { method: 'POST', body: new ReadableStream({ start: (out) => (out.enqueue(over), out.close()) }), duplex: 'half' } as RequestInit);
@@ -564,7 +523,6 @@ test('through the sidecar, a 55 MB document is held once, in memory, hashed as i
       asked.destroy();
     });
     asked.on('error', reject);
-    // Nothing of the body is sent: the answer comes before it.
     asked.flushHeaders();
   });
   assert.equal(refusedAtOnce, 413);
@@ -576,18 +534,14 @@ test("through the sidecar, a raw message to sign, from credential(name).sign pas
   t.after(() => coffre.close());
   const run = cli(t, ['serve', '--url', coffre.url, '--service', 'api-prod', '--proof', 'enrollment', '--listen', '127.0.0.1:0']);
   const [, listener] = await said(run, /(http:\/\/127\.0\.0\.1:\d+)\/use\/<credential>/);
-  // What `coffre serve` gives the app: each credential at the listener, and no handle.
   const sumsub = credential('sumsub-key', { COFFRE_CREDENTIALS: JSON.stringify({ 'sumsub-key': `${listener}/use/market/prod/sumsub-key` }), COFFRE_HANDLE: '' });
   const message = randomBytes(10 * 1024 * 1024);
   const sha256 = createHash('sha256').update(message).digest();
   assert.equal(await sumsub.sign(message), `sign=sumsub-key:${sha256.toString('hex')}:${message.length}`);
   const forwarded = coffre.forwarded.at(-1)!;
   assert.deepEqual([forwarded.path, forwarded.headers['content-digest'], forwarded.headers['content-type']], ['/compute/market/prod', `sha-256=:${sha256.toString('base64')}:`, 'application/octet-stream']);
-  // At 1 MiB, JSON, as before.
   await sumsub.sign(message.subarray(0, 1024 * 1024));
   assert.equal(coffre.forwarded.at(-1)!.headers['content-type'], 'application/json');
-  // Streamed, not held: coffre has 6 MiB of it before the app sends past 8 MiB, which a sidecar reading it whole would wait
-  // for. At the place's own URL, as the SDK sends it, and at the one a credential's name may share.
   for (const place of ['/compute', '/compute/market/prod', '/use/market/prod']) {
     const start = coffre.received;
     let sent = 0;
@@ -619,7 +573,6 @@ test("a service's run refuses a credential two of its environments name, and a r
   const slow = await fakeCoffre({ planDelayMs: 10_000 });
   t.after(() => slow.close());
   const run = cli(t, ['--url', slow.url, '--service', 'api-prod', 'run', '--proof', 'enrollment', '--', process.execPath, '-e', '']);
-  // Stopped while its plan is being asked for: the session exists, the command does not yet.
   for (let i = 0; i < 200 && !slow.log.some((line) => line.endsWith(' waiting')); i++) await new Promise((resolve) => setTimeout(resolve, 50));
   run.child.kill('SIGTERM');
   const [exit, signal] = await once(run.child, 'exit');

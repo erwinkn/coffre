@@ -1,8 +1,3 @@
-// The signer in workerd, as it runs on Cloudflare: a Durable Object with
-// SQLite storage and an alarm, the database through a Hyperdrive binding,
-// an alert sent over the network. signer-host.test.ts holds what it does
-// case by case, over a storage played in memory; this holds that the real
-// one is what that one plays.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,12 +45,10 @@ before(async () => {
       compatibility_flags: ['nodejs_compat'],
       vars: { SIGNING_KEY: seed.toString('base64'), ALERT_URL: `http://127.0.0.1:${(webhook.address() as AddressInfo).port}/` },
       hyperdrive: [{ binding: 'HYPERDRIVE', id: 'signer-test', localConnectionString: VAULT_URL }],
-      // As a deployment's vault/wrangler.jsonc: SQLite-backed, so that a run's changes are one transaction.
       durable_objects: { bindings: [{ name: 'SIGNER', class_name: 'CoffreSigner' }] },
       migrations: [{ tag: 'signer', new_sqlite_classes: ['CoffreSigner'] }],
     }),
   );
-  // Bundled from the packages' sources, as the tests read them.
   process.env.WRANGLER_BUILD_CONDITIONS = 'coffre:source,workerd,worker,browser';
   worker = await unstable_dev(fileURLToPath(new URL('./workers/signer-worker.ts', import.meta.url)), {
     config: join(dir, 'wrangler.json'),
@@ -77,7 +70,6 @@ async function call(body: { method: 'wake'; hash: string } | { method: 'status' 
   return answer.result;
 }
 
-/** `ready`, asked every 100 ms, within `ms`. */
 async function until(ready: () => Promise<boolean> | boolean, ms: number, what: string): Promise<void> {
   for (const end = Date.now() + ms; !(await ready()); ) {
     assert.ok(Date.now() < end, `${what}, within ${ms} ms`);
@@ -99,7 +91,6 @@ test('in workerd: an entry the vault told of is in the log a second later, under
 
   const count = async (table: 'log' | 'log_pending') => (await rowsOf<{ n: number }>(vault.owner, sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`))[0]!.n;
   await until(async () => (await count('log')) === 2, 10_000, 'both entries are in the log');
-  // The alarm, not a wake-up, ran it: a second after the vault told of the first.
   assert.ok(Date.now() - told >= 900, 'not before its second');
   assert.equal(await count('log_pending'), 0);
   const [head] = await rowsOf<{ size: number; keptSize: number; keptRoot: string; agingSize: number; agingRoot: string; agingFrom: number; signedAt: number; mac: Buffer }>(
@@ -112,7 +103,6 @@ test('in workerd: an entry the vault told of is in the log a second later, under
   await until(() => alerts.length > 0, 10_000, 'the alert is sent');
   assert.deepEqual(alerts.map((alert) => alert.findings), [[{ found: 'forged', of: 'pending:3' }]]);
 
-  // What it signed is in its storage: put back, it is refused as signed already, by a run of its own.
   await vault.owner.execute(sql`INSERT INTO log_pending (kept, body, mac) VALUES (${entries[0]!.kept}, ${entries[0]!.body}, decode(${entries[0]!.mac.toString('hex')}, 'hex'))`);
   const next = pending(key, { kept: true, action: 'secret.read', actor: null, credential: null, request: null, ip: null, objects: [], detail: {} }, Date.now(), []);
   await vault.db.execute(sql`INSERT INTO log_pending (kept, body, mac) VALUES (true, ${next.body}, decode(${next.mac.toString('hex')}, 'hex'))`);

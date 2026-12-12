@@ -21,7 +21,6 @@ function market(prodProtected: boolean): ProjectSummary {
   };
 }
 
-/** A Developer of market: all of it in dev, and in prod too unless protected, where they only use and write. */
 function developer(prodProtected: boolean) {
   const prod: Permission[] = prodProtected ? ['secret.use', 'secret.write'] : ['secret.read', 'secret.use', 'secret.write'];
   return {

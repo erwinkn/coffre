@@ -1,42 +1,27 @@
-// A real browser, for what only one shows: coffre's pages as they render
-// and hydrate, their scripts run. Headless Chrome, driven over the DevTools
-// protocol with Node's own WebSocket, so that conformance depends on no
-// browser package; the machine's Chrome or Chromium does.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
-/** What a page did, loaded: the heading it shows, and every error its scripts and console reported. */
 export type Loaded = {
   heading: string | null;
-  /** The tab the page shows, for a page with tabs. */
   tab: string | null;
-  /** The titles of the page's cards, in order. */
   cards: string[];
-  /** What a person reads on it. */
   text: string;
-  /** The address it ends at, once its scripts have run: a notice read once is taken out of it. */
   href: string;
-  /** The text of the dialog open at the end, as after `then` opened one; null for none. */
   dialog: string | null;
-  /** What `then` returned, as JSON gives it; null without one. */
   answer: unknown;
-  /** What the tab's virtual authenticator holds at the end, given one (`passkeys`): to hand the next tab. */
   passkeys: VirtualCredential[];
   errors: string[];
 };
 
-/** A passkey a virtual authenticator holds, as DevTools' WebAuthn domain gives and takes it. */
 export type VirtualCredential = Record<string, unknown> & { credentialId: string; rpId?: string };
 
-/** How long one DevTools call may take: a Chrome stalled on a loaded host fails the call rather than hang whoever waits on it. */
 const ANSWER_MS = 60_000;
 
 const NAMES = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'chrome'];
 const MAC = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium'];
 
-/** A Chrome or Chromium on this machine: on PATH, where macOS keeps it, or Playwright's. */
 export function findChrome(): string | null {
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
     for (const name of NAMES) if (dir !== '' && existsSync(join(dir, name))) return join(dir, name);
@@ -81,7 +66,6 @@ export class Chrome {
     });
   }
 
-  /** Chrome at `executable`, headless, with a profile of its own, gone when closed. */
   static async open(executable: string): Promise<Chrome> {
     const profile = mkdtempSync(join(tmpdir(), 'coffre-chrome-'));
     const child = spawn(
@@ -93,7 +77,6 @@ export class Chrome {
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-gpu',
-        // Only coffre's own pages are loaded; CI's runners have no user namespaces for Chrome's sandbox.
         '--no-sandbox',
         'about:blank',
       ],
@@ -143,18 +126,6 @@ export class Chrome {
     });
   }
 
-  /**
-   * `url` in a tab of its own, with `cookies` for its origin: the heading it
-   * shows once its scripts have run and settled, and every uncaught error,
-   * console error and failed load along the way. `then`, a script run once
-   * the page settles, does what a person would next, such as open a dialog,
-   * whose text is read with the rest, and may answer what it saw. With
-   * `passkeys`, the tab has a platform authenticator that verifies its user
-   * at once, holding those: WebAuthn's ceremonies run as on a device. With
-   * `until`, an expression, the page is read once it holds, after `then`,
-   * however long the pages it leaves for take, up to 30 seconds, rather
-   * than after `settle`.
-   */
   async load(
     url: string,
     cookies: [string, string][],
@@ -196,7 +167,6 @@ export class Chrome {
       }
       await this.#send('Page.navigate', { url }, sessionId);
       await Promise.race([load, new Promise((resolve) => setTimeout(resolve, 30_000))]);
-      // What streams in after the load, and hydration, have their time: the page may render, then fail.
       await new Promise((resolve) => setTimeout(resolve, settle));
       let answer: unknown = null;
       if (then !== undefined) {
@@ -204,11 +174,9 @@ export class Chrome {
           result: { value?: unknown };
         };
         answer = result.value ?? null;
-        // What it asked of the server has its time to come back: until the page shows it, or for `settle`.
         if (until === undefined) await new Promise((resolve) => setTimeout(resolve, settle));
         else await this.#until(until, sessionId);
       }
-      // The heading, the tab shown, the cards' titles in order, all the text a person reads, and where the page ended.
       const expression = `({
         heading: document.querySelector('h1')?.textContent?.trim() || null,
         tab: document.querySelector('.tabs [aria-current=page]')?.textContent?.trim() || null,
@@ -228,11 +196,9 @@ export class Chrome {
     }
   }
 
-  /** Until `expression` holds in the tab, through the navigations between, for at most 30 seconds. */
   async #until(expression: string, sessionId: string): Promise<void> {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      // A page on its way out answers with its context gone: the next one is asked again.
       const held = await this.#send('Runtime.evaluate', { expression: `Boolean(${expression})`, returnByValue: true }, sessionId).then(
         (answer) => (answer as { result: { value?: unknown } }).result.value === true,
         () => false,

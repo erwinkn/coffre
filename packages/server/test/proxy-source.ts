@@ -1,5 +1,3 @@
-// The same request suites run once with deployment maps and once with a
-// snapshot of JSON rows. Bindings and executable rules stay in code.
 import { credentialProxy, proxyRoutes, type CredentialProxyOptions, type ProxyOptions, type Limits } from '../src/proxy.ts';
 
 export function testProxy(options: CredentialProxyOptions) {

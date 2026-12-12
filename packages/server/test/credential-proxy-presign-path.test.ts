@@ -1,6 +1,3 @@
-// A presigned URL's path is held to the same rule as a request's through its credential, `climbs`: a segment a server
-// reads as a dot segment (`..;x`, `..%20`, `..%00`), or one decoded twice (`%252e%252e`), never takes it out of the
-// credential's `paths`. Through the plugin's route with a fake coffre: no database, refused before anything opens.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 

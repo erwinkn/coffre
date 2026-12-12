@@ -1,5 +1,3 @@
-// What arranges and fills environments: folders, which change nothing but
-// how lists read, forks, and references, which the vault seals.
 import { randomUUID } from 'node:crypto';
 
 import { CoffreError, type AuditEntryView } from '@coffre/client';
@@ -10,14 +8,8 @@ import { expect, refused, until, PUBLISHED_SECONDS } from '../report.ts';
 import { canary, DEV, PROD, PROJECT, valuesIn, type Canaries, type People, type Person } from './people.ts';
 import { query } from './storage.ts';
 
-/** Where the fork check copies dev to; archived once checked. */
 const FORKED = `${PROJECT}/forked`;
 
-/**
- * A folder grants, hides and renames nothing: a secret filed in one is
- * still read, run and exported by its own name, by the same people, and
- * only those who may write may file it.
- */
 export async function folders({ admin, reader }: People, canaries: Canaries): Promise<string> {
   const keys = Object.keys(valuesIn(canaries, DEV));
   const key = keys[0];
@@ -42,10 +34,6 @@ export async function folders({ admin, reader }: People, canaries: Canaries): Pr
   return 'a filed secret is read and run by its own name, by the same people; only writers file it';
 }
 
-/**
- * A fork copies dev's values into a new environment, and nothing of who
- * may read dev: a viewer on dev reads neither the fork nor makes one.
- */
 export async function forks({ admin, reader }: People, canaries: Canaries): Promise<string> {
   const dev = valuesIn(canaries, DEV);
   await refused('a viewer forked an environment', reader.api.environments.create(FORKED, { name: 'Forked', from: DEV.split('/')[1]! }));
@@ -63,14 +51,8 @@ export async function forks({ admin, reader }: People, canaries: Canaries): Prom
   return "a fork holds dev's values and no history, and a viewer on dev neither makes one nor reads it";
 }
 
-/** Where the inheritance check forks prod; archived once checked. */
 const INHERITS = `${PROJECT}/prod-inherits`;
 
-/**
- * A fork that inherits reads its parent's values live and copies none, and
- * lends nothing: the reader, a viewer on dev given
- * the fork alone, reads none of what it inherits from prod.
- */
 export async function inheritance({ admin, reader }: People, canaries: Canaries): Promise<string> {
   const prod = valuesIn(canaries, PROD);
   const [key] = Object.keys(prod);
@@ -96,16 +78,8 @@ export async function inheritance({ admin, reader }: People, canaries: Canaries)
   return "a fork that inherits prod reads prod's values, copies none, and lends none to a reader of the fork alone";
 }
 
-/** The key the reader keeps in their personal dev, which goes with it once checked. */
 const PERSONAL = 'CONFORMANCE_PERSONAL';
 
-/**
- * A personal config's values are its owner's alone: the reader, a viewer on dev, keeps a value in `dev@me` and reads it;
- * the admin, an Owner of the whole instance, sees that it exists and its
- * key's name, and reads none of it, and their own `dev@me` is dev; and a
- * row made the admin's around coffre, in the database, opens nothing,
- * since the vault bound the value to its owner.
- */
 export async function personalConfigs(deployment: Deployment, { admin, reader }: People): Promise<string> {
   const mine = `${DEV}@me`;
   const value = canary();
@@ -133,11 +107,9 @@ export async function personalConfigs(deployment: Deployment, { admin, reader }:
   return "a personal value is read by its owner alone: an Owner sees its key's name, reads none of it, and a forged owner opens nothing";
 }
 
-/** The key in dev the reference check makes, archived once checked. */
 const HELD = 'CONFORMANCE_REFERENCE';
 const FORGED = 'CONFORMANCE_FORGED';
 
-/** The status a call failed with and its reason, the vault's or the app's, or that it went through. */
 async function outcome(call: Promise<unknown>): Promise<string> {
   try {
     await call;
@@ -148,21 +120,11 @@ async function outcome(call: Promise<unknown>): Promise<string> {
   }
 }
 
-/**
- * A reference lets whoever reads its holder read its source, so only the
- * vault makes one, and a read through one is checked against the vault's
- * own entry: the reader, a viewer on dev with no grant on prod, reads
- * prod's value through dev's reference, and the read is in prod's log and
- * dev's; a reference row the vault never made, written straight into the
- * database, reads nothing; a developer on dev who cannot read prod makes
- * none; and once broken, it reads no more.
- */
 export async function references(deployment: Deployment, { admin, reader, leaver }: People, canaries: Canaries): Promise<string> {
   const [sourceKey] = Object.keys(valuesIn(canaries, PROD));
   expect(sourceKey !== undefined, 'prod holds no secret to refer to');
   const source = `${PROD}/${sourceKey}`;
   await refused('a viewer on dev read prod directly', reader.api.secrets.reveal(source));
-  // 0.14 refused it `missing_secret_read`; 0.16's vault, `no_access`, as any place the maker does not read.
   const made = await outcome(leaver.api.secrets.set(DEV, { [HELD]: { ref: source } }));
   expect(made === '403 no_access', "a developer on dev who cannot read prod made a reference to prod's secret", made);
 
@@ -170,9 +132,6 @@ export async function references(deployment: Deployment, { admin, reader, leaver
   try {
     const read = await reader.api.secrets.reveal(`${DEV}/${HELD}`);
     expect(read.values[HELD] === canaries[source], "a viewer on dev did not read prod's value through dev's reference");
-    // 0.16's entry names the read by its reader and its request, and each key read through a reference by its holder, `through`;
-    // the page lists it once the signer has published it, within its minute. The source key's own log is looked at
-    // too, to tell a read missing from prod's log from one missing from the log altogether.
     const through = (entry: AuditEntryView) => entry.requestId === read.operationId && entry.action === 'secret.read'
       && entry.actorType === 'user' && entry.actorId === reader.email
       && Array.isArray(entry.metadata.keys) && entry.metadata.keys.some((key: unknown) => typeof key === 'object' && key !== null && 'through' in key);
@@ -185,10 +144,6 @@ export async function references(deployment: Deployment, { admin, reader, leaver
     expect(seen[PROD] && seen[DEV], "the reader's read through the reference is not in both the source's log and the holder's",
       { seen, shown: Object.fromEntries(Object.entries(shown).map(([path, entries]) => [path, entries.slice(0, 5).map((entry) => `${entry.seq} ${entry.action} ${entry.actorId} ${entry.requestId}`)])) });
 
-    // What it reads cannot be archived while it reads it (D41): not the key, nor its environment. Its
-    // project could be, since the reference is held there too, and archiving it stops no one else's read.
-    // 0.16's refusal does not name the holder, as 0.14.7's did: the source's references list does, to whoever
-    // lists or manages access there, and the refusal says so.
     const archives: [string, (archived: boolean) => Promise<unknown>][] = [
       [source, (archived) => admin.api.secrets.update(source, { archived })],
       [PROD, (archived) => admin.api.environments.update(PROD, { archived })],
@@ -201,8 +156,6 @@ export async function references(deployment: Deployment, { admin, reader, leaver
       const holders = (await admin.api.references.list(what)).references.filter((reference) => reference.source === source).map((reference) => reference.holder);
       expect(holders.includes(`${DEV}/${HELD}`), `${what}'s references do not name ${DEV}/${HELD}, the reference that blocks its archive`, holders);
     }
-    // Unless what holds it is archived (D58): nobody reads through it then, so its source archives. Restored,
-    // the holder reads nothing through it until its source is back, and says so.
     await admin.api.secrets.update(`${DEV}/${HELD}`, { archived: true });
     const underArchived = await outcome(admin.api.secrets.update(source, { archived: true })).finally(() => admin.api.secrets.update(`${DEV}/${HELD}`, { archived: false }));
     try {
@@ -215,7 +168,6 @@ export async function references(deployment: Deployment, { admin, reader, leaver
     const back = await reader.api.secrets.reveal(`${DEV}/${HELD}`);
     expect(back.values[HELD] === canaries[source], 'a reference did not read its source again once both were restored');
 
-    // A row the vault never sealed: a key in dev whose row says it reads prod's secret, its MAC none of the vault's.
     const forged = await using(deployment.database(), async (sql) => {
       const [holder] = await query<{ project_id: string; environment_id: string }>(sql,
         'SELECT project_id, environment_id FROM secrets WHERE key = $1', [HELD]);
@@ -229,14 +181,12 @@ export async function references(deployment: Deployment, { admin, reader, leaver
     });
     try {
       const forgedRead = await outcome(reader.api.secrets.reveal(`${DEV}/${FORGED}`));
-      // A row the vault did not write is no row to it: the key is not there (0.16's `unknown_key`), and nothing is read through it.
       expect(forgedRead === '404 unknown_key', `a reference row the vault never made was read: ${forgedRead}`);
     } finally {
       await using(deployment.database(), (sql) => query(sql, 'DELETE FROM secrets WHERE id = $1', [forged]));
     }
 
     await admin.api.references.break(`${DEV}/${HELD}`);
-    // A key whose reference ended has no value until someone writes one (0.16's `no_value`; 0.14.7 answered 409).
     const broken = await reader.api.secrets.reveal(`${DEV}/${HELD}`).then((answer) => answer, (error: unknown) => error);
     const said = broken instanceof CoffreError ? `${broken.status} ${broken.reason ?? broken.code}` : 'let through';
     expect(said === '404 no_value' && !JSON.stringify(broken instanceof Error ? { ...broken, message: broken.message } : broken).includes(canaries[source]!),
@@ -247,19 +197,10 @@ export async function references(deployment: Deployment, { admin, reader, leaver
   return "a viewer on dev reads prod's value through a reference, logged in both; prod and its key cannot be archived while it reads them, but can once its holder is archived, which then reads nothing until they are back; a forged row is refused, a broken one reads no more, and none is made without read on the source";
 }
 
-/** A key prod has and dev does not, for the missing-keys check; archived once checked. */
 const PROD_ONLY = 'CONFORMANCE_PROD_ONLY';
 
 const LOOSE = 'CONFORMANCE_LOOSENED';
 
-/**
- * A sensitive value is made a secret in place by an Owner alone (R30): the
- * leaver, a developer on dev, is refused, and told the listing does not
- * offer it; the admin's mark answers no value, and the reader, a viewer on
- * dev, reads it after, as a secret, its old version still sensitive. Its
- * own `secret.loosen`, which "keys behind writes" holds to the vault's
- * `key.rewrap`. The key is archived after.
- */
 export async function loosening({ admin, reader, leaver }: People): Promise<string> {
   const value = canary();
   const path = `${DEV}/${LOOSE}`;
@@ -280,8 +221,6 @@ export async function loosening({ admin, reader, leaver }: People): Promise<stri
     expect(read.values[LOOSE] === value, "the reader did not read the loosened value as dev's secret");
     const versions = (await admin.api.secrets.history(path)).versions.map((version) => version.sensitivity);
     expect(versions.join() === 'secret,sensitive', 'the loosening changed the old version too, or made none', versions);
-    // The page lists what the signer has published, within its minute. The entry's line for the key says the nature it
-    // `was` and the one it is now.
     let logged: AuditEntryView[] = [];
     await until('the loosening on the audit page', async () => {
       logged = (await admin.api.audit.list({ path, limit: 50 })).entries.filter((entry) => entry.action === 'secret.loosen');
@@ -295,22 +234,10 @@ export async function loosening({ admin, reader, leaver }: People): Promise<stri
   return 'the admin makes a sensitive value a secret in place, answered no value, as a new version, logged as secret.loosen; a developer on dev may not';
 }
 
-/**
- * `{ sensitivity }` alone, a nature changed in place, as the page sends it:
- * the client's types carry it again once 0.16 serves it (UNSERVED, in
- * ../unserved.ts).
- */
 function loosen(person: Person): Promise<Response> {
   return person.browser.send('PATCH', `/api/secrets/${DEV}`, { [LOOSE]: { sensitivity: 'secret' } });
 }
 
-/**
- * Within a project, key names are not secret; values are. What dev is
- * missing is compared with every sibling: the reader, a viewer on dev who
- * cannot read prod, is told prod has the key, as the admin is, and nothing
- * of its value, and dismisses nothing. A dismissal is the team's, and
- * restoring undoes it.
- */
 export async function missingKeys({ admin, reader }: People): Promise<string> {
   const value = canary();
   await admin.api.secrets.set(PROD, { [PROD_ONLY]: value });

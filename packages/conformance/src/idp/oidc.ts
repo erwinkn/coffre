@@ -7,11 +7,6 @@ import { displayName } from './people.ts';
 
 const ACCESS_TOKEN_TTL = 3600;
 
-/**
- * A small OpenID Connect provider: authorization code flow with PKCE,
- * confidential clients, userinfo. Enough for a generic OIDC client to run
- * its real code path end to end.
- */
 export class OidcProvider {
   #idp: DevIdp;
   #authz: AuthorizationServer;
@@ -78,7 +73,6 @@ export class OidcProvider {
     };
   }
 
-  /** RFC 6749 §4.1.3, errors per §5.2. */
   async #token(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const fail = (status: number, error: string, description: string, headers: Record<string, string> = {}) =>
       sendJson(res, status, { error, error_description: description }, { 'cache-control': 'no-store', ...headers });
@@ -142,7 +136,6 @@ export class OidcProvider {
     );
   }
 
-  /** client_secret_basic or client_secret_post, never both (RFC 6749 §2.3). */
   #authenticate(
     req: IncomingMessage,
     params: URLSearchParams,
@@ -155,7 +148,6 @@ export class OidcProvider {
       if (params.has('client_secret')) {
         return { error: 'invalid_request', description: 'use one client authentication method' };
       }
-      // §2.3.1: both halves are form-encoded before base64.
       const decoded = Buffer.from(basic, 'base64').toString('utf8');
       const colon = decoded.indexOf(':');
       if (colon < 0) return { error: 'invalid_client', description: 'malformed Basic credentials' };

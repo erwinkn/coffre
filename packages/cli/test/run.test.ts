@@ -42,21 +42,14 @@ type Environment = {
   listed?: Listed[];
   refused?: number;
   reason?: string;
-  /** The reasons its reads answer 409 `conflict` with, one apiece, before it reads as asked. */
   conflicts?: string[];
-  /** Its lists' and reads' 503 answers, one apiece, before any other: `unavailable` with its reason or none, or a whole body (`{ error: 'migrating' }`, or `'<html>'`, as Cloudflare's page). */
   unavailable?: (string | null | Record<string, string>)[];
-  /** How many of its first reads lose their connection, reset before any answer. */
   dropped?: number;
-  /** The `Retry-After` its 503s say, in seconds. */
   retryAfter?: string;
-  /** The instance's threshold, 365 if not given; `'unsaid'` for an instance before it, which leaves it out. */
   rotateAfterDays?: number | null | 'unsaid';
-  /** Read whole, whatever keys it is asked for, as an instance before 0.12. */
   whole?: boolean;
 };
 
-/** A coffre holding these environments, which keeps every request it is sent. */
 async function instance(t: test.TestContext, environments: Record<string, Environment>) {
   const home = mkdtempSync(join(tmpdir(), 'coffre-run-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -115,7 +108,6 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
     origin: `http://127.0.0.1:${address.port}`,
     requests,
     environment,
-    /** `extra` is set over the caller's environment; a key given as undefined is unset in it. `timeout`, after which the CLI is stopped. */
     async coffre(args: string[], extra: Record<string, string | undefined> = {}, timeout = 10_000) {
       const env: Record<string, string | undefined> = Object.assign(environment(), extra);
       const child = spawn(process.execPath, ['--conditions=coffre:source', new URL('../src/main.ts', import.meta.url).pathname, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout });
@@ -129,7 +121,6 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
   };
 }
 
-/** A command that prints the variables named, as run hands them to it. */
 const printing = (...keys: string[]) => [process.execPath, '-e', `process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(keys)}.map((k) => [k, process.env[k] ?? null]))))`];
 
 test('run of several environments injects their union, each read once, after each is listed', async (t) => {
@@ -145,7 +136,6 @@ test('run of several environments injects their union, each read once, after eac
 
 test('run overwrites a variable the shell sets, unless --keep-existing keeps it, empty ones too, and says which by name', async (t) => {
   const coffre = await instance(t, { 'deploy/prod': { values: { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' } } });
-  // The caller's own environment may set any of these.
   const unset = { STRIPE_KEY: undefined, EMPTY_HERE: undefined, FRESH: undefined };
   const shell = { ...unset, STRIPE_KEY: 'sk_test_x', EMPTY_HERE: '' };
   const show = printing('STRIPE_KEY', 'EMPTY_HERE', 'FRESH');
@@ -163,7 +153,6 @@ test('run overwrites a variable the shell sets, unless --keep-existing keeps it,
     assert.ok(!keeping.stderr.includes('sk_test_x') && !keeping.stderr.includes('coffre-stripe-value'), 'a value was printed');
   }
 
-  // Nothing set in the shell, nothing kept, nothing said.
   const untouched = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', '--', ...show], unset);
   assert.equal(untouched.code, 0, untouched.stderr);
   assert.deepEqual(JSON.parse(untouched.stdout), { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' });
@@ -181,7 +170,6 @@ test('--keep-existing across several environments keeps the union\'s shell-set k
   assert.equal(merged.code, 0, merged.stderr);
   assert.deepEqual(JSON.parse(merged.stdout), { TOKEN: 'mine', URL: 'deploy-url-value', SECRET: 'auth-secret-value' });
 
-  // The shell's TOKEN settles nothing between two environments that both define it.
   const clashing = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', 'www/prod', '--', ...printing('TOKEN')], { ...unset, TOKEN: 'mine' });
   assert.equal(clashing.code, 1);
   assert.equal(clashing.stdout, '', 'the command ran');
@@ -288,7 +276,6 @@ test('export --keys lists first and reads only the keys it names, by name or pre
     'auth/prod': { values: { GITHUB_CLIENT_SECRET: 'gh', SHARED: 'auth' } },
     'www/prod': { values: { UNRELATED: 'y' } },
   });
-  // SHARED, which two of them define, is no clash: it is not read.
   const run = await coffre.coffre(['export', 'deploy/prod', 'auth/prod', 'www/prod', '--keys', 'DATABASE_URL\nSTRIPE_*', '--keys=GITHUB_CLIENT_SECRET STRIPE_*', '--format', 'json']);
   assert.equal(run.code, 0, run.stderr);
   assert.equal(run.stdout, `${JSON.stringify({ DATABASE_URL: 'db', GITHUB_CLIENT_SECRET: 'gh', STRIPE_KEY: 'sk', STRIPE_WEBHOOK: 'wh' }, null, 2)}\n`);
@@ -297,7 +284,6 @@ test('export --keys lists first and reads only the keys it names, by name or pre
     'list deploy/prod', 'list auth/prod', 'list www/prod',
     'reveal deploy/prod: DATABASE_URL STRIPE_KEY STRIPE_WEBHOOK', 'reveal auth/prod: GITHUB_CLIENT_SECRET',
   ]);
-  // Of one environment too: listed, then those keys only.
   coffre.requests.length = 0;
   const one = await coffre.coffre(['export', 'deploy/prod', '--keys', 'STRIPE_KEY', '--format', 'dotenv']);
   assert.equal(one.code, 0, one.stderr);
@@ -313,7 +299,6 @@ test('export --keys stops before anything is read on a name none of the environm
   const cases: [string, string][] = [
     ['DATABASE_URL DATABSE_URL', 'coffre: deploy/prod and auth/prod hold no key that --keys names as DATABSE_URL. Nothing was read\n'],
     ['DATABASE_URL STRIPE_*', 'coffre: deploy/prod and auth/prod hold no key that --keys names as STRIPE_*. Nothing was read\n'],
-    // Archived, or without a value, a key is not one to export.
     ['TOKEN OLD_KEY EMPTY', 'coffre: deploy/prod and auth/prod hold no key that --keys names as OLD_KEY and EMPTY. Nothing was read\n'],
   ];
   for (const [keys, said] of cases) {
@@ -327,7 +312,6 @@ test('export --keys stops before anything is read on a name none of the environm
   coffre.requests.length = 0;
   const one = await coffre.coffre(['export', 'deploy/prod', '--keys', 'TOKEN']);
   assert.equal(one.stderr, 'coffre: deploy/prod holds no key that --keys names as TOKEN. Nothing was read\n');
-  // A key two of them define clashes once named, as without --keys.
   const clashing = await instance(t, { 'deploy/prod': { values: { TOKEN: 'a' } }, 'auth/prod': { values: { TOKEN: 'b' } } });
   const named = await clashing.coffre(['export', 'deploy/prod', 'auth/prod', '--keys', 'TOK*']);
   assert.equal(named.stderr, 'coffre: deploy/prod and auth/prod both define TOKEN: a key comes from one environment only. Nothing was read\n');
@@ -562,7 +546,6 @@ test("list of a fork says where each key stands to its parent's: inherited, over
 });
 
 test("list says how old each value is, a reference's its source's, flags those past the instance's rotateAfterDays, and lists only them", async (t) => {
-  // An hour into each day, so that no day boundary falls between here and the CLI's clock.
   const ago = (days: number) => new Date(Date.now() - days * 86_400_000 - 3_600_000).toISOString();
   const coffre = await instance(t, {
     'deploy/prod': {
@@ -597,13 +580,11 @@ test("list says how old each value is, a reference's its source's, flags those p
   const older = await coffre.coffre(['list', 'deploy/prod', '--older-than', '365d']);
   assert.equal(older.stdout.split('\n').filter(Boolean).map((line) => line.split('\t')[0]).join(' '), 'SHARED');
 
-  // An instance that flags nothing has nothing for --stale, and says how else to ask; no flag on any line.
   const off = await coffre.coffre(['list', 'www/prod', '--stale']);
   assert.notEqual(off.code, 0);
   assert.match(off.stderr, /flags no value for rotation.*--older-than 90d/);
   assert.equal((await coffre.coffre(['list', 'www/prod'])).stdout, 'OLD\tv1\tbo@acme.example\t1000 days ago\n');
 
-  // An instance before rotation ages says nothing of them: --stale would list nothing, so it refuses, and saying why.
   const old = await coffre.coffre(['list', 'old/prod', '--stale', '--json']);
   assert.notEqual(old.code, 0);
   assert.equal(old.stdout, '');
@@ -632,7 +613,6 @@ test('get in a terminal ends its line, so the prompt comes back on one of its ow
   const coffre = await instance(t, { 'app/prod': { values: { PLAIN: 'visible-value' } } });
   const { output, code } = await inTerminal(['get', 'app/prod/PLAIN'], coffre.environment(), async () => {});
   assert.equal(code, 0, output);
-  // The terminal turns the newline into CR LF.
   assert.equal(output, 'visible-value\r\n');
 });
 
@@ -640,18 +620,15 @@ test("a terminal's Ctrl-C reaches a run's command, and the run waits for it; a S
   const { environment } = await instance(t, { 'market/dev': { values: { API_KEY: 'k' } } });
   const run = (script: string) =>
     spawn(process.execPath, ['--conditions=coffre:source', new URL('../src/main.ts', import.meta.url).pathname, 'run', 'market/dev', '--', process.execPath, '-e', script], { env: environment(), stdio: ['ignore', 'pipe', 'ignore'] });
-  // The command says when its handler is set, the run's set before it started: then the signal goes.
   const started = async (child: ReturnType<typeof run>) => {
     let said = '';
     for await (const chunk of child.stdout!) if ((said += String(chunk)).includes('ready')) return;
     assert.fail('the command never said it was ready');
   };
-  // Its command answers SIGINT itself, as a psql at its prompt does: the run, sent it too by the terminal, keeps its listeners and waits.
   const interrupted = run("process.on('SIGINT', () => {}); console.log('ready'); setTimeout(() => process.exit(7), 1000)");
   await started(interrupted);
   interrupted.kill('SIGINT');
   assert.deepEqual(await once(interrupted, 'exit'), [7, null]);
-  // A SIGTERM sent to the run alone ends its command, which the run does not leave behind.
   const terminated = run("process.on('SIGTERM', () => process.exit(9)); console.log('ready'); setTimeout(() => {}, 20000)");
   await started(terminated);
   terminated.kill('SIGTERM');
@@ -701,7 +678,6 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
     if (req.method === 'DELETE' && req.url === '/api/handles/h1') return send(200, { revoked: true });
     if (req.url === '/use/market/dev') {
       const at = `http://${req.headers.host}/use/market/dev/schumann`;
-      // A placeholder shaped as its client checks it, a JWT here, is no value given as it is.
       return send(200, { environment: 'market/dev', env: { SCHUMANN_API_KEY: handle, WEBHOOK_SECRET: 'whsec_local', DFNS_AUTH_TOKEN: `e30.e30.${handle}` }, credentials: { schumann: at }, left: ['DATABASE_URL'] });
     }
     send(404, { error: 'not_found', message: `no route for ${req.url}` });
@@ -720,7 +696,6 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
   const at = `http://127.0.0.1:${port}/use/market/dev/schumann`;
-  // No base URL: the app's own config points at the proxy's stable URL, `/use/schumann`.
   assert.deepEqual(JSON.parse(stdout), {
     SCHUMANN_API_KEY: handle,
     SCHUMANN_BASE_URL: null,
@@ -730,22 +705,14 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
     COFFRE_CREDENTIALS: JSON.stringify({ schumann: at }),
   });
   assert.match(stderr, /placeholders for market\/dev: schumann/);
-  // The handle ends with the command, by its expiry at the latest, in UTC: it is no handle `coffre tokens` would list afterwards.
   assert.match(stderr, /the handle ends with the command, by \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z at the latest\n/);
   assert.doesNotMatch(stderr, /could not be confirmed ended|lists it|tokens revoke/);
   assert.match(stderr, /values as they are, which you may read: WEBHOOK_SECRET$/m);
   assert.match(stderr, /left out, neither proxied nor yours to read: DATABASE_URL/);
-  // Never a read of values: the proxy's question, one handle made with the token, the plan asked with the handle; and
-  // once the command ended, the handle revoked, so that nothing the run started holds it after.
   assert.deepEqual(requests, ['GET /use token', 'POST /api/handles token', 'GET /use/market/dev handle', 'DELETE /api/handles/h1 token']);
   assert.match(labels[0]!, /^coffre run on .+: market\/dev$/);
 });
 
-/**
- * A person's `run` or `export` of market/dev on an instance with the credential proxy, whose handle h1 is revoked as
- * `revoke` answers, signed in with a personal token or a session: its stderr, its code, the handle's expiry and the
- * instance's origin.
- */
 async function withHandle(t: test.TestContext, command: string[], revoke: (res: import('node:http').ServerResponse) => void, signedIn: 'token' | 'session' = 'token', lifeMs = 3_600_000) {
   const home = mkdtempSync(join(tmpdir(), 'coffre-run-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -769,7 +736,6 @@ async function withHandle(t: test.TestContext, command: string[], revoke: (res: 
   const origin = `http://127.0.0.1:${port}`;
   if (signedIn === 'token') signedInWithToken(home, origin, `coffre_pat_${'p'.repeat(43)}`);
   else {
-    // A person's session: no `kind`, as a browser sign-in leaves it.
     mkdirSync(join(home, '.coffre'), { recursive: true, mode: 0o700 });
     const session = { mode: 'signin', token: `coffre_ses_${'s'.repeat(43)}`, expiresAt: null, obtainedAt: new Date().toISOString() };
     writeFileSync(join(home, '.coffre', 'credentials.json'), JSON.stringify({ version: 2, current: origin, instances: { [origin]: session } }), { mode: 0o600 });
@@ -789,7 +755,6 @@ const unconfirmed = (stderr: string) => stderr.split('\n').filter((line) => line
 test("a person's run says its handle's id, how long it may work and how to end it when the revoke at exit is refused: as a session, `coffre tokens revoke` on the instance it ran on; its code stays the command's", async (t) => {
   const ran = await withHandle(t, ['run', 'market/dev', '--', 'true'], (res) => void res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'unavailable', message: 'try later' })), 'session');
   assert.equal(ran.code, 0, ran.stderr);
-  // Unconfirmed: the server may have ended it and lost the answer. Its session ended, the handle ends with it (#824).
   assert.deepEqual(unconfirmed(ran.stderr), [`coffre: the handle h1 of this run could not be confirmed ended: it may work while your session stands, until ${ran.expiresAt} at the latest; \`coffre --url ${ran.origin} tokens revoke h1 --apply\` ends it`]);
 });
 
@@ -838,7 +803,6 @@ test("a person's run whose revoke at exit meets Cloudflare Access says so too, a
 test("a person's export says its handle outlives the command, while their session stands and to its expiry in UTC at the latest, and how to end it, on its instance", async (t) => {
   const exported = await withHandle(t, ['export', 'market/dev'], (res) => void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ revoked: true })), 'session');
   assert.equal(exported.code, 0, exported.stderr);
-  // It makes no revoke of its own, which would end the placeholders it exported.
   assert.equal(exported.deletes(), 0);
   assert.ok(exported.stderr.includes(`; the handle h1 outlives this command: it works while your session stands, until ${exported.expiresAt} at the latest; \`coffre --url ${exported.origin} tokens revoke h1 --apply\` ends it\n`), exported.stderr);
   assert.doesNotMatch(exported.stderr, /could not be confirmed ended|ends with the command/);
@@ -864,7 +828,6 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
     if (req.url === '/use/market/dev') return send(200, { environment: 'market/dev', env: {}, credentials: {}, tunnels: { db: { key: 'DATABASE_URL', url: `ws://${req.headers.host}/use/market/dev/db` } }, left: [] });
     send(404, { error: 'not_found', message: req.url });
   });
-  // coffre's end of the tunnel: the handle checked, each byte echoed back with what it saw.
   const sockets = new WebSocketServer({ noServer: true });
   const asked: string[] = [];
   server.on('upgrade', (req, socket, head) => {
@@ -877,7 +840,6 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
   const { port } = server.address() as { port: number };
   signedInWithToken(home, `http://127.0.0.1:${port}`, pat);
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('COFFRE_'))), COFFRE_STATE_DIR: home, HOME: home };
-  // The app: connects to DATABASE_URL's host and port, sends a byte string, prints the URL and what came back.
   const app = `const u = new URL(process.env.DATABASE_URL); const s = require('node:net').connect(Number(u.port), u.hostname, () => s.write('ping')); s.on('data', (d) => { console.log(JSON.stringify({ url: process.env.DATABASE_URL, got: String(d) })); s.destroy(); });`;
   const child = spawn(process.execPath, ['--conditions=coffre:source', new URL('../src/main.ts', import.meta.url).pathname, 'run', 'market/dev', '--', process.execPath, '-e', app], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
   let stdout = '';
@@ -895,7 +857,6 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
 
 test('a tunnel whose coffre never answers the upgrade gives up on it, closing the app connection', async () => {
   const { listen } = await import('../src/tunnels.ts');
-  // A coffre that takes the connection and never answers it.
   const held: import('node:net').Socket[] = [];
   const silent = (await import('node:net')).createServer((socket) => held.push(socket));
   silent.listen(0, '127.0.0.1');
@@ -909,7 +870,6 @@ test('a tunnel whose coffre never answers the upgrade gives up on it, closing th
     app.write(Buffer.from([0, 0, 0, 8, 4, 210, 22, 47]));
     const started = Date.now();
     await once(app, 'close');
-    // The listener waits its handshake's time (70 s unless told), past the time coffre has to answer with its own refusal.
     assert.ok(Date.now() - started < 5_000);
     tunnel.close();
   } finally {
@@ -926,7 +886,6 @@ for (const raced of [false, true]) {
     const handle = `coffre_use_${'h'.repeat(43)}`;
     const requests: string[] = [];
     const written: Record<string, { value: string; generated: { recipe: string }; replaces: string }>[] = [];
-    // What the person's personal config holds: the winner's, when another run wrote first.
     let mine: string | null = null;
     const server = createServer(async (req, res) => {
       let body = '';
@@ -966,7 +925,6 @@ for (const raced of [false, true]) {
     child.stderr.setEncoding('utf8').on('data', (data: string) => (stderr += data));
     const [code] = await once(child, 'close');
     assert.equal(code, 0, stderr);
-    // Made here by the recipe, sent with it and the version it replaces, never shown.
     assert.equal(written.length, 1);
     const { value, generated, replaces } = written[0]!.SEAL_KEY!;
     assert.match(value, /^[0-9a-f]{64}$/);

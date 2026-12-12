@@ -1,17 +1,3 @@
-// `coffre migrate`: bring a deployment's database up to the schema of the
-// version it pins, with the migrations this CLI carries, which must be that
-// version's. Its pipeline runs it in the deployment's folder before every
-// deploy: the app it deploys serves nothing until its migrations have run
-// (503 `migrating`), and the app before it keeps serving on the new schema
-// until then, as every migration lets it.
-//
-// It asks for the database owner's direct URL, at a hidden prompt or on
-// stdin, never the command line; shows what it will apply; and applies it
-// under the migration lock, with the privileges reasserted. Without a
-// terminal, only with --yes. With nothing to apply, it asks nothing: it
-// reasserts the privileges, as every run does. --backup-login <role> grants
-// that existing role the read-only group coffre_backup, on every run, asked
-// or not; coffre never makes the role, and never revokes the group from it.
 import { parseArgs } from 'node:util';
 
 import { AfterMigrations, backupLoginProblem, DatabaseAhead, migrateDatabase, migrationStatus, NotOwner } from '@coffre/db/migrate';
@@ -24,10 +10,8 @@ import { cliVersion } from './version.ts';
 
 class MigrateError extends Error {}
 
-/** A deployment's folder: where it is, and the one version its `@coffre/*` packages are pinned at. */
 export type Deployment = { dir: string; version: string };
 
-/** The deployment `dir` holds, as `coffre init` writes one; null for a folder that holds none. */
 export function deploymentAt(dir: string): Deployment | null {
   const kind = deploymentKind(dir);
   if (kind !== 'workers' && kind !== 'node') return null;
@@ -41,23 +25,14 @@ export function deploymentAt(dir: string): Deployment | null {
   return { dir, version: versions[0]! };
 }
 
-/**
- * Why this CLI may not migrate a deployment that pins `pinned`: the
- * migrations it carries are its own version's. Null when they agree.
- */
 export function pinProblem(cli: string, pinned: string): string | null {
   if (cli === pinned) return null;
   return `this deployment pins coffre ${pinned}, and this CLI is ${cli}, whose migrations are another version's: ` +
     "migrate with the deployment's own, `pnpm exec coffre migrate`, after `pnpm install`";
 }
 
-/**
- * A migration's refusal, as Postgres raised it: the migration's own sentence,
- * not the SQL around it.
- */
 export function migrationFailure(error: unknown): string {
   if (error instanceof NotOwner) return `${error.message}. Nothing was changed`;
-  // After the migrations' transaction: what it applied stays.
   if (error instanceof AfterMigrations) return error.message;
   for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
     const code = (cause as { code?: unknown }).code;
@@ -99,10 +74,6 @@ export async function migrate(args: string[]): Promise<void> {
   }
 }
 
-/**
- * In a deployment's folder: its database to the schema of the version it
- * pins, which this CLI must be. What its pipeline runs before the deploy.
- */
 async function migrateDeployment(
   deployment: Deployment,
   options: Options,
@@ -136,14 +107,12 @@ async function migrateDeployment(
   }
   const { applied, pending, notOwner } = status;
   if (pending.length === 0) {
-    // Nothing to apply now, but the next release's migrations would be refused: said while there is time.
     if (notOwner !== null) {
       if (options.backupLogin !== undefined) throw new MigrateError(`${notOwner.message}. Nothing was changed`);
       out.write(`${s.green('✓')} ${where} is up to date, at coffre ${deployment.version}'s schema: ${count(applied.length, 'migration')}, the last ${applied.at(-1)}\n`);
       out.write(`  ${s.dim(`The next migration needs another login: ${notOwner.message}`)}\n`);
       return;
     }
-    // What every run does with nothing to apply: the privileges a restore leaves out, and the backup login's group.
     try {
       await migrateDatabase(url.href, { backupLogin: options.backupLogin });
     } catch (error) {
@@ -165,7 +134,6 @@ async function migrateDeployment(
   }
 }
 
-/** Apply `pending` to the database, asking first unless told yes. */
 async function apply(url: URL, where: string, pending: string[], step: Step, options: Options): Promise<string> {
   if (!options.yes && !(await step.ask(`Apply ${count(pending.length, 'migration')} to ${where}?`))) throw new Cancelled();
   step.note(`Applying ${listed(pending, 'and')}`);
@@ -173,7 +141,6 @@ async function apply(url: URL, where: string, pending: string[], step: Step, opt
     await migrateDatabase(url.href, {
       backupLogin: options.backupLogin,
       onPlan(plan) {
-        // Under the lock now: what was read before, or another run got there first.
         if (plan.pending.join() !== pending.join()) {
           throw new MigrateError(`another migration ran meanwhile: ${where} now lacks ${listed(plan.pending, 'and') || 'nothing'}`);
         }
@@ -199,7 +166,6 @@ function parseOptions(args: string[]): Options {
       strict: true,
     }));
   } catch {
-    // The error would quote the argument, which may be the connection string itself.
     const leaked = args.some((arg) => /postgres(ql)?:|@/i.test(arg));
     throw new MigrateError(
       'coffre migrate takes only --yes and --backup-login <role>. ' +
@@ -227,4 +193,3 @@ function fail(out: Output, message: string, code = 1): never {
   out.write(`${s.red('✗')} ${message}\n`);
   process.exit(code);
 }
-

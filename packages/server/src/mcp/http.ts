@@ -1,7 +1,3 @@
-// MCP's OAuth over HTTP: the two
-// metadata documents, and the token, registration and revocation endpoints,
-// each one call to the vault and no statement of the app's. `app.ts` routes
-// to them and checks the method.
 import { generateToken, hashToken, tokenKind } from '@coffre/core/identity';
 import { ClientInvalid, clientIdKept, clientName, MCP_SCOPES, parseScopes, redirectKind, registrationRedirects, scopeString, type McpScope } from '@coffre/core/mcp';
 import type { Asked } from '@coffre/core/vault';
@@ -14,39 +10,32 @@ import { admit, isResource, mcpOf, OAuthError, resourceOf } from './oauth.ts';
 
 type Path = (request: Request, runtime: CoffreRuntime, sourceIp: string | null) => Promise<Response>;
 
-/** What any OAuth endpoint reads of a body: a few short fields. */
 const BODY_BYTES = 16 * 1024;
 
 const NO_STORE = { 'cache-control': 'no-store', pragma: 'no-cache' };
 
-/** A PKCE verifier (RFC 7636, section 4.1). */
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 
 const hashed = (token: string) => hashToken(token).toString('hex');
 
-/** The deployment's MCP, or the 404 of one that serves none. */
 function served(runtime: CoffreRuntime) {
   return mcpOf(runtime.auth) ?? errorResponse(new ApiError('not_found', "this instance serves no MCP: the deployment's signin({ mcp }) turns it on"));
 }
 
-/** Where the protected resource's metadata is: the path-suffixed form, which clients try first (RFC 9728, section 3.1). */
 export const resourceMetadataUrl = (runtime: CoffreRuntime) => `${runtime.publicUrl}/.well-known/oauth-protected-resource/mcp`;
 
-/** `GET /.well-known/oauth-protected-resource[/mcp]`: the MCP endpoint, and who issues its tokens. */
 export const protectedResource: Path = async (_request, runtime) => {
   const mcp = served(runtime);
   if (mcp instanceof Response) return mcp;
   return jsonResponse({
     resource: resourceOf(runtime.publicUrl),
     authorization_servers: [runtime.publicUrl],
-    // The minimum, which clients ask for: the person ticks the rest on the consent page.
     scopes_supported: ['read'],
     bearer_methods_supported: ['header'],
     resource_name: `coffre at ${new URL(runtime.publicUrl).host}`,
   });
 };
 
-/** `GET /.well-known/oauth-authorization-server` (RFC 8414). */
 export const authorizationServer: Path = async (_request, runtime) => {
   const mcp = served(runtime);
   if (mcp instanceof Response) return mcp;
@@ -63,7 +52,6 @@ export const authorizationServer: Path = async (_request, runtime) => {
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     revocation_endpoint_auth_methods_supported: ['none'],
-    // Claude uses a metadata document only when both this and `none` above are there.
     client_id_metadata_document_supported: true,
     authorization_response_iss_parameter_supported: true,
   });
@@ -76,17 +64,13 @@ function oauthError(error: unknown): Response {
       ...(error.status === 429 ? { 'retry-after': '60' } : error.status === 503 ? { 'retry-after': UNAVAILABLE_RETRY_AFTER } : {}),
     });
   }
-  // Anything else as the API maps and logs it (`toErrorBody`): coffre not answering for a moment, a lock or a connection
-  // that gave up included, is the client's to ask again; a request that is wrong is the client's to fix.
   const { status, body } = toErrorBody(error);
   if (status === 503) return jsonResponse({ error: 'temporarily_unavailable', error_description: body.message }, 503, { ...NO_STORE, 'retry-after': UNAVAILABLE_RETRY_AFTER });
   if (status === 400) return jsonResponse({ error: 'invalid_request', error_description: body.message }, 400, NO_STORE);
-  // `toErrorBody` logged what it did not know, and `noteTampered` a row the vault did not write; a refusal of the API's has no place here.
   if (status !== 500) console.error('oauth endpoint failed', logged(error));
   return jsonResponse({ error: 'server_error', error_description: 'something went wrong; see the server log' }, 500, NO_STORE);
 }
 
-/** A form-encoded body, every field at most once (RFC 6749, section 3.2). */
 async function form(request: Request): Promise<URLSearchParams> {
   const type = request.headers.get('content-type') ?? '';
   if (!/^application\/x-www-form-urlencoded\b/i.test(type)) {
@@ -105,14 +89,12 @@ function required(form: URLSearchParams, name: string): string {
   return value;
 }
 
-/** A refusal no client's request words: a row written behind the vault (said once in the server's log), or the vault not yet in charge. */
 function fault(route: string, request: string, code: string): ApiError {
   const error = refusal(code);
   noteTampered(error, route, request);
   return error;
 }
 
-/** The vault's refusals of a token request, as OAuth words them (RFC 6749, section 5.2). */
 const GRANT_REFUSED: Record<string, [string, string]> = {
   unknown_grant: ['invalid_grant', 'unknown code or refresh token, or its connection has ended'],
   expired: ['invalid_grant', 'that code has expired, or its connection has ended: connect again'],
@@ -123,8 +105,6 @@ const GRANT_REFUSED: Record<string, [string, string]> = {
   invalid_scope: ['invalid_scope', 'a refresh may narrow the scopes, not widen them'],
 };
 
-
-/** Whether a redirect is one the vault keeps: HTTPS, or HTTP on loopback, of 400 characters at most. */
 function keptRedirect(value: string): boolean {
   try {
     redirectKind(value);
@@ -134,13 +114,6 @@ function keptRedirect(value: string): boolean {
   }
 }
 
-/**
- * `POST /api/oauth/token`: a code, then refresh tokens, for an access token
- * and the next refresh token, which the app draws and the vault keeps by
- * their SHA-256. Admission first, both limits, before the body. One
- * `change`, `mcp.token`; a code or a refresh token presented after it was
- * replaced ends the connection, and is answered `invalid_grant`.
- */
 export const oauthToken: Path = async (request, runtime, sourceIp) => {
   const mcp = served(runtime);
   if (mcp instanceof Response) return mcp;
@@ -159,7 +132,6 @@ export const oauthToken: Path = async (request, runtime, sourceIp) => {
       const [code, verifier, redirectUri] = [required(params, 'code'), required(params, 'code_verifier'), required(params, 'redirect_uri')];
       if (!VERIFIER.test(verifier)) throw new OAuthError('invalid_grant', GRANT_REFUSED.wrong_verifier![1]);
       if (!keptRedirect(redirectUri)) throw new OAuthError('invalid_grant', GRANT_REFUSED.wrong_redirect![1]);
-      // A CLI login's days, which the configuration holds to 365, the vault's ceiling, in whole minutes.
       const minutes = Math.max(1, Math.round(mcp.cliSessionDays * 24 * 60));
       change = { ...asked, grant, code: hashed(code), verifier, redirectUri, minutes };
     } else if (grant === 'refresh_token') {
@@ -169,7 +141,6 @@ export const oauthToken: Path = async (request, runtime, sourceIp) => {
       if (scope !== null) {
         const parsed = parseScopes(scope);
         if (parsed.unknown.length > 0) throw new OAuthError('invalid_scope', `unknown scopes: ${parsed.unknown.join(', ')}`);
-        // `read` among them always, as every connection holds it.
         scopes = parsed.scopes;
       }
       change = { ...asked, grant, refresh: hashed(refresh), scopes };
@@ -199,12 +170,6 @@ export const oauthToken: Path = async (request, runtime, sourceIp) => {
   }
 };
 
-/**
- * `POST /api/oauth/register` (RFC 7591), the fallback to metadata
- * documents: public clients only, with the redirects coffre accepts and the
- * others left out. JSON, unlike the token endpoint. What bounds it: the
- * limits first, then the vault's ceiling on the table (`oauth.register`).
- */
 export const oauthRegister: Path = async (request, runtime, sourceIp) => {
   const mcp = served(runtime);
   if (mcp instanceof Response) return mcp;
@@ -247,11 +212,6 @@ export const oauthRegister: Path = async (request, runtime, sourceIp) => {
   }
 };
 
-/**
- * `POST /api/oauth/revoke` (RFC 7009): either token ends its connection,
- * `mcp.revoke`. 200 whatever the token, so it tells nobody which exist; one
- * that is not an MCP token's shape is not asked about.
- */
 export const oauthRevoke: Path = async (request, runtime, sourceIp) => {
   const mcp = served(runtime);
   if (mcp instanceof Response) return mcp;

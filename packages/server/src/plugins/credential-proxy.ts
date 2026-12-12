@@ -1,4 +1,3 @@
-// The deployment API, including the credentialProxy plugin alias.
 export {
   header, query, form, json, path, basic, sigv4, jwt, prefix, allow, deny, postgres, privateKey, hmac, aesGcm, credentialProxy, decide,
 } from '../proxy.ts';

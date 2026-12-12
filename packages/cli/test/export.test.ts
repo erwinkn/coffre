@@ -21,10 +21,6 @@ const awkward = {
   CR: 'last character is CR\r',
 };
 
-/** Read the runner's heredoc grammar. Windows ReadLine strips CRLF; Linux
- * strips LF only. Keep the exact substring between the framing newlines.
- * https://github.com/actions/runner/blob/main/src/Runner.Worker/FileCommandManager.cs
- */
 function readEnvironment(text: string, newline = '\n'): Record<string, string> {
   let offset = 0;
   const line = () => {
@@ -71,7 +67,6 @@ test('GitHub masks escape percent, CR and LF, and mask each nonempty line as wel
 test('GitHub refuses invalid entries and keys a later step would take code from', () => {
   assert.throws(() => githubEnvironment([['NOT-A-NAME', 'private']]), /valid variable name/);
   assert.throws(() => githubEnvironment([['K', 'a\0b']]), /NUL/);
-  // What a later step would take code from, each named, a family by any of its names, and in any case; a credential beside them, never.
   for (const key of ['NODE_OPTIONS', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'BASH_ENV', 'PATH', 'LD_AUDIT', 'MAVEN_OPTS', 'GRADLE_OPTS', 'CFLAGS', 'LDFLAGS', 'CGO_LDFLAGS', 'GIT_SSH_COMMAND', 'GIT_CONFIG_KEY_0', 'NODE_PATH', 'PYTHONPATH', 'PYTHONSTARTUP', 'PERL5OPT', 'RUBYOPT', 'JAVA_TOOL_OPTIONS', 'npm_config_script_shell', 'NPM_CONFIG_PNPMFILE', 'PNPM_CONFIG_NODE_OPTIONS', 'pnpm_config_script_shell', 'PNPM_CONFIG_PNPMFILE', 'MAVEN_ARGS', 'GOCACHEPROG', 'GOAUTH', 'BROWSER', 'PYTHONWARNINGS', 'PreBuildEvent', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER', 'CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER', 'CARGO_BUILD_RUSTC', 'CARGO_REGISTRIES_ACME_CREDENTIAL_PROVIDER', 'CC', 'MAKEFLAGS', 'ld_preload', 'Path']) {
     assert.throws(() => githubEnvironment([['GOOD', 'kept'], [key, 'private']]), new RegExp(`^Error: ${key} cannot be set through GITHUB_ENV`), key);
   }
@@ -107,7 +102,6 @@ async function fixture(t: test.TestContext, values: Record<string, string> = awk
     requests++;
     assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
     const send = (value: unknown) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
-    // --keys lists the environment first, which opens no value.
     if (req.method === 'GET' && req.url === '/api/secrets/market/prod') return send({ keys: Object.keys(values).map((key) => ({ key, version: 1, archived: false, reference: null })) });
     assert.equal(req.method, 'POST');
     assert.equal(req.url, '/api/reveals');
@@ -124,12 +118,10 @@ async function fixture(t: test.TestContext, values: Record<string, string> = awk
   return {
     envFile,
     requests: () => requests,
-    /** `keys`: what --keys names, every key unless said, and none given as null. */
     async run(format: string, path: string | null = envFile, keys: string | null = Object.keys(values).join(' '), session: string[] = []) {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('COFFRE_') && key !== 'GITHUB_ENV'));
       Object.assign(env, { COFFRE_STATE_DIR: directory, HOME: directory });
       if (path !== null) env.GITHUB_ENV = path;
-      // As the Action runs it: the token saved by `coffre login --token`, never in an argument or a variable.
       signedInWithToken(directory, `http://127.0.0.1:${address.port}`, TOKEN);
       const child = spawn(process.execPath, ['--conditions=coffre:source', new URL('../src/main.ts', import.meta.url).pathname, ...session, 'export', 'market/prod', '--format', format, ...(keys === null ? [] : ['--keys', keys])], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 });
       let stdout = '';
@@ -177,7 +169,6 @@ test('CLI GitHub export needs --keys, and refuses one a later step would take co
   assert.equal(unnamed.code, 1);
   assert.equal(unnamed.stderr, 'coffre: --format github exports to every later step of the job only the keys the workflow names: --keys "DATABASE_URL STRIPE_*". To hand every key to one process, `coffre run market/prod -- <command>`\n');
   assert.equal(setup.requests(), 0);
-  // A name refused before any request, a prefix's find once listed: neither read.
   const named = await setup.run('github', setup.envFile, 'GOOD BASH_ENV');
   assert.equal(named.code, 1);
   assert.match(named.stderr, /^coffre: BASH_ENV cannot be set through GITHUB_ENV: .* Nothing was read\n$/);
@@ -188,7 +179,6 @@ test('CLI GitHub export needs --keys, and refuses one a later step would take co
   assert.equal(setup.requests(), 1, 'listed, never read');
   assert.equal(prefixed.stdout, '');
   assert.equal(readFileSync(setup.envFile, 'utf8'), before);
-  // What the denylist leaves, a prefix exports.
   const allowed = await setup.run('github', setup.envFile, 'GOOD LD_SDK*');
   assert.equal(allowed.code, 0, allowed.stderr);
   assert.deepEqual(readEnvironment(readFileSync(setup.envFile, 'utf8')), { EXISTING: 'kept', GOOD: 'private', LD_SDK_KEY: 'sdk' });

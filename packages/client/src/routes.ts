@@ -1,23 +1,13 @@
-// The API's routes, as checks call them: `coffre verify instance` and the
-// local conformance run. Both tables are typed over the route map, so a
-// route added to the server fails the typecheck here until it is listed,
-// and from then on every check that walks a table covers it: the anonymous
-// refusal, the canary scans, the cross-site one.
 import type { Params, RouteInput, RouteKey } from './index.ts';
 
 export type GetKey = Extract<RouteKey, `GET ${string}`>;
 
-/** Each GET route, with what to ask it. */
 export type GetCalls = { [K in GetKey]: { params: Params<K>; input?: RouteInput<K> }[] };
 
-/** What the GET routes are asked about: places, secrets and members to name. */
 export type Subjects = {
   places: { project: string; environment: string }[];
-  /** Secrets whose history to ask for. */
   secrets: { project: string; environment: string; key: string }[];
-  /** `user:…` and `token:…`. */
   members: string[];
-  /** Tokens whose credentials to list. */
   services: string[];
 };
 
@@ -61,7 +51,6 @@ export function getCalls({ places, secrets, members, services }: Subjects): GetC
   };
 }
 
-/** Each GET call as a URL, with its parameters and query filled in. */
 export function getUrls(origin: string, calls: GetCalls): { key: GetKey; url: string }[] {
   const urls: { key: GetKey; url: string }[] = [];
   for (const [key, asks] of Object.entries(calls) as [GetKey, { params: Record<string, string>; input?: object }[]][]) {
@@ -70,7 +59,6 @@ export function getUrls(origin: string, calls: GetCalls): { key: GetKey; url: st
   return urls;
 }
 
-/** Every route, whatever its method. */
 const EVERY_ROUTE: { [K in RouteKey]: true } = {
   'GET /me': true,
   'GET /projects': true,
@@ -154,10 +142,6 @@ const EVERY_ROUTE: { [K in RouteKey]: true } = {
   'GET /audit/keys': true,
 };
 
-/**
- * Every route as a method and a URL, each parameter a made-up value: what
- * a caller with no right to any of them would send.
- */
 export function everyRoute(origin: string): { key: RouteKey; method: string; url: string }[] {
   return (Object.keys(EVERY_ROUTE) as RouteKey[]).map((key) => {
     const [method, pattern] = key.split(' ') as [string, string];

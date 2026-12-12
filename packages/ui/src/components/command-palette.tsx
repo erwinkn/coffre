@@ -23,24 +23,17 @@ import {
   Users,
 } from './icons';
 
-/** One line of the palette. */
 type Command = {
-  /** What a query is matched against: the name, then words people may type for it. */
   value: string;
   icon: ReactNode;
   label: ReactNode;
   hint?: string;
   run: () => void;
-  /** The page it opens, offered only if the deployment kept it. */
   path?: string;
 };
 
 type CommandGroup = { value: string; items: Command[] };
 
-/**
- * Every word of the query appears somewhere in the command's value, so
- * `prod acme` finds `acme/prod` and `denied` finds "Audit, denials only".
- */
 function matches(command: Command, query: string): boolean {
   const value = command.value.toLowerCase();
   return query
@@ -49,15 +42,6 @@ function matches(command: Command, query: string): boolean {
     .every((word) => value.includes(word));
 }
 
-/**
- * Command palette.
- *
- * The fast path, never the only path: everything reachable here is also
- * reachable by clicking.
- *
- * Selecting an item uses router navigation so the destination loader finishes
- * before the new screen replaces the current one.
- */
 export function CommandPalette({
   projects,
   capabilities,
@@ -231,7 +215,6 @@ export function CommandPalette({
       <Dialog.Portal container={portal}>
         <Dialog.Backdrop className="overlay" />
         <Dialog.Popup className="palette" aria-label="Jump to a project, environment or page">
-          {/* `inline`: the list sits in the dialog, always shown, not in a popup of its own. */}
           <Autocomplete.Root
             items={groups}
             filter={matches}

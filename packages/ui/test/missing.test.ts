@@ -16,7 +16,6 @@ const list = missingList(place);
 
 const key = (name: string): MissingKey => ({ key: name, in: ['prod'], folder: null });
 
-/** An answer the test gives when it chooses. */
 function later<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -27,11 +26,6 @@ function later<T>() {
   return { promise, resolve, reject };
 }
 
-/**
- * The server, as far as market/dev's missing keys go: what prod has and dev
- * lacks, what the team dismissed, and each dismissal patch held until the
- * test answers it.
- */
 function server(names: string[]) {
   const dismissed = new Set<string>();
   const held: { patch: Record<string, true | null>; answer: ReturnType<typeof later<unknown>> }[] = [];
@@ -59,13 +53,11 @@ function server(names: string[]) {
   return { client, held };
 }
 
-/** The panel's read, on screen as the environment page has it. */
 async function onScreen(queryClient: QueryClient, client: CoffreClient) {
   await queryClient.fetchQuery(queries.missing(client, place));
   return new QueryObserver(queryClient, queries.missing(client, place)).subscribe(() => {});
 }
 
-/** What the panel lists: when nothing, it does not show at all. */
 function listed(queryClient: QueryClient): string[] {
   const data = queryClient.getQueryData(list.queryKey) as Parameters<typeof list.items>[0] | undefined;
   return data === undefined ? [] : list.items(data).map((entry) => entry.key);
@@ -81,7 +73,6 @@ function changes(queryClient: QueryClient) {
     }));
 }
 
-/** Until whatever the change set off has run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('dismissing every missing key empties the panel at once, and it stays empty with the dismissed keys read back', async () => {

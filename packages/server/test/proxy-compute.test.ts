@@ -1,7 +1,3 @@
-// What the app asks coffre to make with an environment's values, which it never holds: a presigned URL, a signature, a signature checked, AES-256-GCM. Each is one `use` of the vault, naming what
-// makes it as its upstream, for a handle or a workload's session, and nothing is kept. That each makes what Node and
-// the providers make is credential-proxy-sign, -hmac, -aes and -s3.test.ts's; here, the caller: a session's proof,
-// gate and limits, a narrowed session, a revoked or frozen credential, and how long a presigned URL lasts.
 import assert from 'node:assert/strict';
 import { createDecipheriv, createHash, createHmac, generateKeyPairSync, verify } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -51,12 +47,10 @@ const b64 = (text: string | Buffer) => Buffer.from(text).toString('base64url');
 
 let handle: string;
 let handleId: string;
-/** A session of the deploy service: its token, key and row. */
 type Held = { token: string; key: ProofKey; id: string };
 let deploy: Held;
 let deployBinding: ReturnType<typeof binding>;
 
-/** A session of the deploy service, reaching prod alone, written as `more` says. */
 async function sessionOf(more: Parameters<typeof session>[2] = {}): Promise<Held> {
   const key = await generateProofKey();
   const token = generateToken('workload');
@@ -93,10 +87,9 @@ beforeEach(async () => {
   await world.owner.execute(sql`DELETE FROM log_pending`);
   app.calls.length = 0;
   asked.length = 0;
-  await app.request('/use'); // Settle the proxy route snapshot before measuring warm requests.
+  await app.request('/use');
 });
 
-/** What a request cost: its answer, the vault's calls, the app's statements and the gates asked. */
 async function cost(run: () => Promise<Response>): Promise<[Response, string[], number, string[]]> {
   const [calls, statements, gated] = [app.calls.length, app.statements, asked.length];
   const result = await run();
@@ -109,10 +102,8 @@ const json = async <T = Record<string, unknown>>(response: Response): Promise<T>
   return (await response.json()) as T;
 };
 
-/** An ask as the handle's holder sends it, `credential(name)`'s way: the handle its bearer token. */
 const asHandle = (body: unknown, path = '/compute/market/prod') => app.request(path, { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-/** An ask as a session sends it, its proof signing the body (`signed`, unless told another) under the gate's nonce. */
 async function asSession(who: Held, body: unknown, path = '/compute', options: { signed?: unknown } = {}): Promise<Response> {
   const bytes = Buffer.from(JSON.stringify(body));
   const signedBytes = options.signed === undefined ? bytes : Buffer.from(JSON.stringify(options.signed));
@@ -121,7 +112,6 @@ async function asSession(who: Held, body: unknown, path = '/compute', options: {
   return app.request(path, { method: 'POST', headers: { authorization: `DPoP ${who.token}`, dpop: proof, ...headers }, body: bytes });
 }
 
-/** The vault's log entries not yet signed in: the credential each names, and the host where it names one. */
 async function logged(): Promise<(string | undefined)[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.map(({ body }) => {
@@ -130,7 +120,6 @@ async function logged(): Promise<(string | undefined)[]> {
   });
 }
 
-/** As a request a moment later, past the vault's memory (two seconds). */
 const later = () => {
   world.memory.reads.clear();
   world.memory.callers.clear();
@@ -169,12 +158,9 @@ test("a session's ask: one statement routes it, its gate takes the proof once, t
   decipher.setAAD(Buffer.from('workspace-1'));
   decipher.setAuthTag(Buffer.from(tag, 'base64url'));
   assert.equal(Buffer.concat([decipher.update(Buffer.from(ciphertext, 'base64url')), decipher.final()]).toString(), 'pennylane-token');
-  // Each logged once a minute under its own name, by the vault, the HMAC's and the verifier's apart though they share a key;
-  // a presign's with its URL's host; nothing of what was signed, checked or encrypted.
   assert.deepEqual(await logged(), ['s3 s3.eu-west-3.example', 'dfns-key', 'sumsub-key', 'webhook', 'tokens']);
   const text = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending`)).map((row) => row.body).join('\n');
   for (const leaked of ['transfer 10', 'pennylane', WEBHOOK_SECRET, b64('transfer 10')]) assert.ok(!text.includes(leaked), leaked);
-  // A handle's, the same: one use, and no statement where it names its place.
   const [answer, calls, statements] = await cost(() => asHandle(SIGN));
   assert.ok(verify(undefined, Buffer.from('transfer 10'), pair.publicKey, Buffer.from((await json(answer)).signature as string, 'base64url')));
   assert.deepEqual([calls, statements], [['use'], 0]);
@@ -204,13 +190,10 @@ test("a session's raw message is bound by its Content-Digest, which its proof si
   const [signed, calls, statements] = await cost(() => raw(body, declared));
   assert.equal((await json(signed)).signature, createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex'));
   assert.deepEqual([calls, statements], [['use'], 1]);
-  // None declared: refused before anyone is asked.
   const [undeclared, undeclaredCalls] = await cost(() => raw(body, {}));
   assert.deepEqual([(await failed(undeclared))[0], undeclaredCalls], [400, []]);
-  // Declared, and not among what the proof signs: refused before the secret is opened.
   const [unsigned, unsignedCalls] = await cost(() => raw(body, { ...declared, 'x-other': 'one' }, { 'x-other': 'one' }));
   assert.deepEqual([(await failed(unsigned))[0], unsignedCalls], [400, []]);
-  // Other bytes than the digest says, of the same length: opened, and nothing signed.
   const tampered = Buffer.from(body);
   tampered[0] = 0x30;
   const [other, otherCalls] = await cost(() => raw(tampered, declared));
@@ -228,19 +211,16 @@ test("a cipher's limit is the gate's: past it, 429 and nothing opened", async ()
   for (let i = 0; i < 2; i++) await json(await asSession(deploy, ASKS.encrypt));
   const [limited, calls] = await cost(() => asSession(deploy, ASKS.encrypt));
   assert.deepEqual([...(await failed(limited)), calls], [429, 'limit', []]);
-  // A handle's is no workload's: no limit.
   for (let i = 0; i < 3; i++) await json(await asHandle(ASKS.encrypt));
 });
 
 test("a narrowed session makes nothing past its limits: the vault holds it to its credentials, the app to its methods and paths", async () => {
   const narrowed = (constraints: object) => sessionOf({ ancestors: JSON.stringify([deploy.id]), constraints: JSON.stringify(constraints) });
-  // Narrowed to s3: every signer, verifier and cipher is refused by the vault, at its use.
   const s3Only = await narrowed({ credentials: ['s3'] });
   for (const name of ['sign', 'jwks', 'hmac', 'verify', 'encrypt'] as const) {
     const [refused, calls] = await cost(() => asSession(s3Only, ASKS[name]));
     assert.deepEqual([(await failed(refused))[0], calls], [403, ['use']], name);
   }
-  // Narrowed to paths: a presigned URL within them only, and nothing signed, there being no request to hold them to.
   const paths = await narrowed({ credentials: ['s3', 'dfns-key'], methods: ['GET'], paths: ['/bucket/public'] });
   await json(await asSession(paths, { presign: { credential: 's3', path: '/bucket/public/a.pdf' } }));
   for (const body of [{ presign: { credential: 's3', path: '/bucket/private/a.pdf' } }, { presign: { credential: 's3', path: '/bucket/public/a.pdf', method: 'HEAD' } }, SIGN]) {
@@ -254,7 +234,6 @@ test('a revoked handle, or a signer frozen in its place, makes nothing at its ne
   await amend(world, 'environments', sql`id = ${prod.id}`, { frozenCredentials: ['dfns-key'] });
   later();
   for (const ask of [() => asHandle(SIGN), () => asSession(deploy, SIGN)]) assert.equal((await failed(await ask()))[0], 403);
-  // Frozen by name: another signer of the same place still signs.
   await json(await asHandle(ASKS.hmac));
   await amend(world, 'credentials', sql`id = ${handleId}`, { revokedAt: new Date(), revokedBy: ADA });
   later();
@@ -268,7 +247,6 @@ test("a presigned URL lasts no longer than its credential's end, the vault's wor
     return { seconds: Number(new URL(url).searchParams.get('X-Amz-Expires')), expiresAt: Date.parse(expiresAt) };
   };
   const PRESIGN = { presign: { credential: 's3', path: '/bucket/report.pdf', expiresIn: 3600 } };
-  // As asked, within the hour and the handle's.
   assert.equal((await lasting(await asHandle({ presign: { ...PRESIGN.presign, expiresIn: 900 } }))).seconds, 900);
   const end = Date.now() + 120_000;
   await amend(world, 'credentials', sql`id = ${handleId}`, { expiresAt: new Date(end) });
@@ -276,14 +254,12 @@ test("a presigned URL lasts no longer than its credential's end, the vault's wor
   const capped = await lasting(await asHandle(PRESIGN));
   assert.ok(capped.seconds <= 120 && capped.seconds >= 118, String(capped.seconds));
   assert.ok(capped.expiresAt <= end);
-  // A session's hard end comes first; and a narrowed one's, the end of the session above it.
   const brief = await sessionOf({ notAfter: new Date(Date.now() + 60_000) });
   assert.ok((await lasting(await asSession(brief, PRESIGN))).seconds <= 60);
   await amend(world, 'credentials', sql`id = ${deploy.id}`, { notAfter: new Date(Date.now() + 30_000) });
   const child = await sessionOf({ ancestors: JSON.stringify([deploy.id]) });
   later();
   assert.ok((await lasting(await asSession(child, PRESIGN))).seconds <= 30);
-  // What it answers is when the URL ends, X-Amz-Date and X-Amz-Expires, however long signing took: here past a second.
   const subtle = crypto.subtle;
   const sign = subtle.sign.bind(subtle);
   let slowed = false;
@@ -306,7 +282,6 @@ test("a presigned URL lasts no longer than its credential's end, the vault's wor
   const urlEnd = Date.UTC(+at[1]!, +at[2]! - 1, +at[3]!, +at[4]!, +at[5]!, +at[6]!) + Number(query.get('X-Amz-Expires')) * 1000;
   assert.equal(Date.parse(slow.expiresAt), urlEnd);
   assert.ok(urlEnd <= end);
-  // A handle that ends within the second presigns nothing.
   await amend(world, 'credentials', sql`id = ${handleId}`, { expiresAt: new Date(Date.now() + 500) });
   later();
   assert.equal((await failed(await asHandle(PRESIGN)))[0], 401);
@@ -316,7 +291,6 @@ test("a raw message signs nothing once its credential has ended, though it came 
   const body = Buffer.alloc(64 * 1024, 'r');
   const digest = createHash('sha256').update(body).digest('hex');
   const signature = createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
-  /** The body in halves, the second once `until` has passed. */
   const slow = (until: number) => {
     let sent = 0;
     return new ReadableStream<Uint8Array>({
@@ -336,10 +310,8 @@ test("a raw message signs nothing once its credential has ended, though it came 
   };
   const ending = async (end: number, who: Held | 'handle', label: string) => {
     later();
-    // Whole before the end: signed.
     assert.equal((await json(await ask(who, new Uint8Array(body)))).signature, signature, label);
     later();
-    // Its second half past the end: opened in time, and signed by nothing.
     const [late, calls] = await cost(() => ask(who, slow(end)));
     const text = await late.clone().text();
     assert.deepEqual([...(await failed(late)), calls], [503, 'late', ['use']], `${label}: ${text}`);

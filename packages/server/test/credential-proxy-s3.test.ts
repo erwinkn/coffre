@@ -1,14 +1,3 @@
-// S3 through the credential proxy: the AWS SDK signs with the handle as its access key, at the
-// proxy's endpoint, and the proxy discards that signature and signs again
-// with the real keys, for the upstream. The fake S3 here checks each request
-// with the SDK's own signer (`@smithy/signature-v4`) under the real secret,
-// as S3 would, and keeps objects in memory.
-//
-// 0.14.7's assertions, on 0.16: each
-// request through the proxy, and each presign, is one `use` of the vault,
-// which logs the pair once a minute; the log no longer names a presign's path
-// or life. Then what 0.16 adds: a presigned URL never outlasts the handle,
-// the vault's word on its end.
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, type Hash, type Hmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -36,8 +25,6 @@ const REGION = 'eu-west-3';
 const objects = new Map<string, string>();
 const seen: { method: string; url: string; verified: boolean; authorization: string; hash: string }[] = [];
 
-/** SHA-256 and its HMAC, as the SDK's signer takes a hash. */
-/** What the signer hands a hash: a string, or bytes in any view. */
 type SourceData = string | ArrayBuffer | ArrayBufferView;
 const bytes = (data: SourceData) => (typeof data === 'string' ? data : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data));
 
@@ -54,7 +41,6 @@ class Sha256 {
   }
 }
 
-/** Whether S3 would take the request: its signature, recomputed with the real secret. */
 async function verified(request: IncomingMessage, body: Buffer): Promise<boolean> {
   const authorization = request.headers.authorization ?? '';
   const signedHeaders = /SignedHeaders=([^,]+)/.exec(authorization)?.[1]?.split(';') ?? [];
@@ -81,7 +67,6 @@ const s3: Server = createServer(async (request, response) => {
   try {
     for await (const chunk of request) chunks.push(chunk as Buffer);
   } catch {
-    // An upload the proxy stopped mid-way: S3 stores nothing of it.
     return;
   }
   const body = Buffer.concat(chunks);
@@ -113,8 +98,6 @@ const app = await openApp({
   plugins: [testProxy({
     credentials: {
       s3: { upstream: s3Url, inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: REGION, service: 's3' }) },
-      // The same bucket with a session token: 0.14.7 swapped the deployment's config for it, which an app made once keeps.
-      // The same bucket for HEAD alone: a presigned GET of it is refused.
       s3head: { upstream: s3Url, inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', region: REGION, service: 's3' }), methods: ['HEAD'] },
       s3session: { upstream: s3Url, inject: sigv4({ accessKeyId: '{AWS_ACCESS_KEY_ID}', secretAccessKey: '{AWS_SECRET_ACCESS_KEY}', sessionToken: '{AWS_SESSION_TOKEN}', region: REGION, service: 's3' }) },
     },
@@ -124,7 +107,6 @@ const app = await openApp({
 const { world } = app;
 const route = (path: string, init?: RequestInit) => app.request(path, init);
 
-// coffre over HTTP, as the SDK reaches it: each request handed to the app as it came.
 const coffre: Server = createServer(async (request, response) => {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -146,7 +128,6 @@ after(async () => {
 
 const market = project('market');
 const dev = environment(market, 'dev');
-/** A handle's scope: it reads and uses market/dev, as `POST /handles` makes it for a Developer there. */
 const ON_DEV = JSON.stringify([{ projectId: market.id, environmentId: dev.id, role: 'viewer' }]);
 
 beforeEach(async () => {
@@ -166,19 +147,16 @@ beforeEach(async () => {
   );
   await world.owner.execute(sql`DELETE FROM log_pending`);
   await app.request('/livez');
-  // The app's first request reads whether it is migrated: no request's cost.
   await app.request('/api/me', { headers: { authorization: 'Bearer nobody' } });
   app.calls.length = 0;
 });
 
-/** A handle of Ada's for market/dev, as `coffre run` makes one, ending in `ms`. */
 async function handleFor(ms = 3_600_000): Promise<string> {
   const handle = generateToken('handle');
   await write(world, ...rows('credentials', credential(handle, ADA, { kind: 'handle', scope: ON_DEV, places: JSON.stringify([{ environmentId: dev.id, personal: false }]), expiresAt: new Date(Date.now() + ms) })));
   return handle;
 }
 
-/** The vault's log entries of proxied uses not yet signed in: the credential each names, and the keys it logs. */
 async function uses(): Promise<{ credential?: string; keys: string[] }[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.flatMap(({ body }) => {
@@ -187,21 +165,17 @@ async function uses(): Promise<{ credential?: string; keys: string[] }[]> {
   });
 }
 
-/** The vault's calls since `from`, `app.calls.length` then. */
 const callsSince = (from: number) => app.calls.slice(from);
 
-/** The app's S3 client, its keys from what `coffre run` gave it and its endpoint the proxy's stable URL, as an app configures one for MinIO. */
 async function appClient(ms?: number): Promise<{ client: S3Client; handle: string }> {
   const handle = await handleFor(ms);
   const plan = (await (await route('/use/market/dev', { headers: { authorization: `Bearer ${handle}` } })).json()) as { env: Record<string, string> };
   assert.equal(plan.env.AWS_ACCESS_KEY_ID, handle);
   const client = new S3Client({
     region: REGION,
-    // The app's own config: `<publicUrl>/use/s3`, which the test's coffre, on loopback, answers.
     endpoint: `${coffreUrl}/use/s3`,
     forcePathStyle: true,
     credentials: { accessKeyId: plan.env.AWS_ACCESS_KEY_ID!, secretAccessKey: plan.env.AWS_SECRET_ACCESS_KEY! },
-    // No aws-chunked uploads: their chunk signatures chain from one only the real key makes.
     requestChecksumCalculation: 'WHEN_REQUIRED',
     responseChecksumValidation: 'WHEN_REQUIRED',
   });
@@ -217,7 +191,6 @@ test('put, get and list through the proxy: the SDK signs with the handle, S3 see
   const listed = await client.send(new ListObjectsV2Command({ Bucket: 'uploads', Prefix: 'kyc/' }));
   assert.deepEqual(listed.Contents?.map((object) => object.Key), ['kyc/a b+c.txt']);
 
-  // A client that sends no payload hash, as a bare fetch to an AWS API would: signed with the empty body's SHA-256.
   const bare = await route('/use/market/dev/s3/uploads/?list-type=2', { headers: { authorization: `AWS4-HMAC-SHA256 Credential=${handle}/20261018/${REGION}/s3/aws4_request, SignedHeaders=host, Signature=00` } });
   assert.equal(bare.status, 200);
   assert.equal(seen.at(-1)!.hash, createHash('sha256').update('').digest('hex'));
@@ -225,7 +198,6 @@ test('put, get and list through the proxy: the SDK signs with the handle, S3 see
   assert.equal(seen.length, 4);
   assert.ok(seen.every((request) => request.verified), JSON.stringify(seen));
   assert.ok(seen.every((request) => !request.authorization.includes(handle)), 'the handle never reaches S3');
-  // Each request asks the vault again, which logs the pair once for the minute.
   assert.deepEqual(callsSince(from), ['use', 'use', 'use', 'use']);
   assert.deepEqual(await uses(), [{ credential: 's3', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] }]);
 });
@@ -294,12 +266,10 @@ test("coffre's presigned URLs are the AWS SDK's own, byte for byte", async () =>
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const ours = await presignV4('GET', url, { accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET, sessionToken: 'session-token' }, { region: REGION, service }, 300, date);
     const signer = new SignatureV4({ credentials: { accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET, sessionToken: 'session-token' }, region: REGION, service, sha256: Sha256, uriEscapePath: false, applyChecksum: false });
-    // As the SDK's S3 presigner asks it: the payload unsigned, said in a header it does not sign.
     const theirs = await signer.presign({ method: 'GET', protocol: 'https:', hostname: url.hostname, path: url.pathname, query: { ...query }, headers: { host: url.host, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' } }, { signingDate: date, expiresIn: 300, unsignableHeaders: new Set(['x-amz-content-sha256']), unhoistableHeaders: new Set(['x-amz-content-sha256']) });
     assert.equal(ours.searchParams.get('X-Amz-Signature'), theirs.query!['X-Amz-Signature'], path);
     assert.equal(ours.searchParams.get('X-Amz-Credential'), theirs.query!['X-Amz-Credential']);
   }
-  // Another service signs the empty body a GET has, as the SDK's own presigner does with no payload hash said.
   const api = new URL('https://abc.execute-api.eu-west-3.amazonaws.com/prod/a%20b');
   const ours = await presignV4('GET', api, { accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET }, { region: REGION, service: 'execute-api' }, 300, date);
   const signer = new SignatureV4({ credentials: { accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET }, region: REGION, service: 'execute-api', sha256: Sha256, uriEscapePath: true, applyChecksum: false });
@@ -322,26 +292,20 @@ test('the app asks coffre to presign a GET: the URL is the upstream\'s, with the
   assert.equal(presigned.searchParams.get('X-Amz-Expires'), '300');
   assert.equal(url.includes(SECRET) || url.includes(handle), false, 'neither the secret nor the handle');
   assert.ok(Math.abs(Date.parse(expiresAt) - Date.now() - 300_000) < 5000);
-  // One use, naming the credential; the log no longer says the path or the life it signed.
   assert.deepEqual(callsSince(from), ['use']);
   assert.deepEqual(await uses(), [{ credential: 's3', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] }]);
 
-  // What it does not sign: an upload, a long life, a path outside, a credential that does not sign, or without the handle.
   assert.equal((await ask({ credential: 's3', path: '/uploads/x', method: 'PUT' })).status, 400);
   assert.equal((await ask({ credential: 's3', path: '/uploads/x', expiresIn: 86_400 })).status, 400);
   assert.equal((await ask({ credential: 's3', path: '/uploads/%2e%2e/x' })).status, 400);
-  // A tab or a line break inside an encoded slash or backslash, which the URL would drop, joining it again.
   for (const path of ['/uploads/..%2\tfprivate', '/uploads/..%5\ncprivate', '/uploads/a\rb']) assert.equal((await ask({ credential: 's3', path })).status, 400, JSON.stringify(path));
   assert.equal((await ask({ credential: 's3', path: '/uploads/x?X-Amz-Expires=99' })).status, 400);
   assert.equal((await ask({ credential: 's3', path: '/uploads/x', query: { 'X-Amz-Expires': '99' } })).status, 400);
   assert.equal((await ask({ credential: 'nope', path: '/uploads/x' })).status, 404);
-  // A credential's own methods hold the URL's.
   assert.equal((await ask({ credential: 's3head', path: '/uploads/x' })).status, 405);
   assert.equal((await ask({ credential: 's3head', path: '/uploads/x', method: 'HEAD' })).status, 200);
-  // No URL to share carries the handle, in its path or its query.
   assert.equal((await ask({ credential: 's3', path: `/uploads/${handle}` })).status, 400);
   assert.equal((await ask({ credential: 's3', path: '/uploads/x', query: { 'response-content-disposition': `attachment; filename=${handle}` } })).status, 400);
-  // Encoded, beside a byte that is no UTF-8: still the handle.
   assert.equal((await ask({ credential: 's3', path: `/uploads/%FF/${handle.replace('_', '%5F')}` })).status, 400);
   assert.equal((await route('/use/market/dev', { method: 'POST', body: JSON.stringify({ presign: { credential: 's3', path: '/x' } }) })).status, 401);
 });
@@ -384,7 +348,6 @@ test("a handle's upload past 16 MiB that declares its Content-Digest streams, S3
     const body = new ReadableStream<Uint8Array>({
       pull(out) {
         if (at >= bytes.length) return out.close();
-        // At `cut`, then each MiB: a boundary the test places.
         const end = at < cut ? cut : at + 1024 * 1024;
         out.enqueue(bytes.subarray(at, end));
         at = end;

@@ -4,16 +4,6 @@ import { useState } from 'react';
 import { failureMessage } from './coffre';
 import { refresh } from './queries';
 
-/**
- * Run a change against the API, then refetch what it touched. A failed call
- * leaves the page as it was and says why, in `error`.
- *
- * Each change names what it touches (`affects` in `lib/queries.ts`), and
- * those queries are refetched before the change counts as done: at once where
- * they are on screen, such as the sidebar's project tree, and on next use
- * where they are not. So your own change always shows, and nothing else is
- * asked for again.
- */
 export function useAction() {
   const queryClient = useQueryClient();
   const [pending, setPending] = useState(false);
@@ -26,8 +16,6 @@ export function useAction() {
       onSuccess,
     }: {
       affects: QueryKey[] | ((result: T) => QueryKey[]);
-      // `unknown` rather than `void`, so a one-expression callback can end in
-      // `toast.success(...)` -- which returns an id -- without a block body.
       onSuccess?: (result: T) => unknown;
     },
   ): Promise<void> {

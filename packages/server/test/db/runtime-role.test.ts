@@ -9,7 +9,6 @@ import {
   TEST_RUNTIME_DATABASE_URL,
 } from './connections.ts';
 
-
 test(
   'Drizzle migrations preserve the restricted runtime database identity',
   async () => {
@@ -75,8 +74,6 @@ test(
       );
       assert.equal(ownership.object_count, 0);
 
-      // In 0.16 the app writes nothing: every change is the vault's. Its
-      // group holds SELECT and nothing else, on no table and no column of one.
       const writes = await owner.unsafe<{ privilege: string }[]>(
         `SELECT format('%s.%s', table_name, privilege_type) AS privilege
            FROM information_schema.table_privileges
@@ -113,7 +110,6 @@ test(
         ORDER BY role`,
     )];
     try {
-      // A one-database dump leaves these privileges behind, including PUBLIC's defaults.
       await owner.unsafe(`DO $$ BEGIN
         EXECUTE format(
           'GRANT CREATE, TEMPORARY ON DATABASE %I TO PUBLIC, coffre_app, coffre_runtime, coffre_vault, coffre_vault_runtime, coffre_backup',

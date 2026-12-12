@@ -1,5 +1,3 @@
-// `pnpm db:migrate [--backup-login <role>]`: the workspace's own migrator,
-// for dev and the tests. A deployment runs `coffre-server migrate`.
 import { parseArgs } from 'node:util';
 
 import { migrateDatabase } from './migrate.ts';

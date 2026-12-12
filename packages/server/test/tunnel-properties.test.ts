@@ -1,11 +1,3 @@
-// The object's end of the Postgres tunnel on Workers (`fromWebSocket`,
-// cloudflare-sockets.ts), driven against a client written from the protocol, through a
-// simulated WebSocket whose schedule Hegel draws: who writes, how much, when
-// each frame arrives (in order, each way), when the database reads, and when
-// either side closes or the network goes. Text frames are counts of bytes
-// taken, binary frames are bytes; each side sends at most a window the other
-// has not counted, and the object ends a client that does otherwise with 1008.
-// `coffre run`'s end has its own properties (packages/cli/test/tunnel-properties.test.ts).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -15,21 +7,13 @@ import { propertySettings } from '../../../scripts/property-settings.ts';
 import { fromWebSocket, type WorkersWebSocket } from '../src/cloudflare-sockets.ts';
 
 const KiB = 1024;
-/** The protocol's numbers, from the design: a window, a count at least this often, and what ends a client. */
 const WINDOW = 1024 * KiB;
 const COUNT_EVERY = 128 * KiB;
 const MOST_HELD = 2 * WINDOW;
-/** The largest message either side sends: a database read, or the app's. */
 const BIGGEST = 300 * KiB;
 const COUNT = /^\d{1,10}$/;
 
-/**
- * Each direction's bytes are a long pseudo-random sequence, so a chunk
- * dropped, repeated or out of order does not line up with what was written
- * at its offset.
- */
 const PERIOD = 1_000_003;
-/** The longest message, a cheat's that fills the object to its bound. */
 const LONGEST = MOST_HELD + 1;
 const pattern = (() => {
   const bytes = Buffer.alloc(PERIOD + LONGEST);
@@ -44,7 +28,6 @@ const pattern = (() => {
   return bytes;
 })();
 
-/** One direction: what its writer wrote, and what its reader took, which must be a prefix of it. */
 class Flow {
   written = 0;
   taken = 0;
@@ -63,16 +46,12 @@ class Flow {
 
 type Frame = { kind: 'binary'; data: Uint8Array } | { kind: 'text'; data: string } | { kind: 'close'; code: number };
 
-/** The object's WebSocket, as workerd gives it: what it sends goes on the wire to the client, in order. */
 class ObjectSocket implements WorkersWebSocket {
-  // As socketsObject sets it, before the pipe is made.
   binaryType: 'blob' | 'arraybuffer' = 'arraybuffer';
   readonly #onMessage: ((event: { data: ArrayBuffer | string }) => void)[] = [];
   readonly #onEnd = { close: [] as (() => void)[], error: [] as (() => void)[] };
-  /** The code the object closed with; whether the client's close, or the network, ended it. */
   closedWith: number | null = null;
   gone = false;
-  /** Bytes it sent, and the sum of its counts. */
   sent = 0;
   counted = 0;
   readonly wire: Frame[];
@@ -109,11 +88,6 @@ class ObjectSocket implements WorkersWebSocket {
   }
 }
 
-/**
- * `coffre run`'s listener as the design describes it: it sends the app's
- * bytes while less than a window is uncounted, counts back once 128 KiB of
- * what it took piles up, or on a keepalive, and checks the object's counts.
- */
 class Client {
   sent = 0;
   counted = 0;
@@ -158,7 +132,6 @@ class Client {
       this.inbox.push(frame.data);
       this.received += frame.data.length;
     } else {
-      // The object's close, or its answer to ours.
       if (this.open) this.wire.push({ kind: 'close', code: frame.code });
       this.open = false;
     }
@@ -189,13 +162,11 @@ const endings = ['client-close', 'object-close', 'vanish'] as const;
 const cheats = ['bad-count', 'over-count', 'flood', 'fill'] as const;
 type Kind = typeof kinds[number] | typeof endings[number] | typeof cheats[number];
 type Operation = { kind: Kind; size: number; n: number; text: string };
-/** Text that is no count, eleven digits however small, and now and then a count. */
 const badCount = gs.oneOf(
   gs.sampledFrom(['', '-1', '+1', '1.0', ' 1', '1 ', '1e3', '0x10', 'NaN', 'Infinity', '\u0663', '12345678901', '00000000000', '00000000001']),
   gs.fromRegex('[0-9]{1,12}', { fullmatch: true }),
   gs.text({ codec: 'utf-8', maxSize: 4 }),
 );
-/** A write's size: any, and often the sizes the bounds turn on. */
 const size = gs.oneOf(gs.integers({ minValue: 0, maxValue: BIGGEST }), gs.sampledFrom([BIGGEST, 64 * KiB, COUNT_EVERY - 1, COUNT_EVERY, 1]));
 const operation = (from: readonly Kind[]) => gs.record({
   kind: gs.sampledFrom(from),
@@ -206,7 +177,6 @@ const operation = (from: readonly Kind[]) => gs.record({
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** One run: the object's end, a client, the wires between them, and the database's side of the pipe. */
 async function run(operations: Operation[], { honest }: { honest: boolean }) {
   const toClient: Frame[] = [];
   const toObject: Frame[] = [];
@@ -219,7 +189,6 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
   let closed = false;
   void pipe.closed.then(() => (closed = true));
 
-  // The database reads only when the schedule lets it.
   const reader = pipe.readable.getReader();
   let permits = 0;
   let permitted: (() => void) | null = null;
@@ -239,7 +208,6 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
     permitted = null;
   };
 
-  // The database's answers, one write at a time, as a socket's pump awaits each.
   const writer = pipe.writable.getWriter();
   const answers: number[] = [];
   let writing = false;
@@ -259,12 +227,9 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
     );
   };
 
-  // What the object must do, from what it was sent and what it sent: the client's bytes it holds (taken
-  // and not counted back, or queued) and the counts it accepted.
   let delivered = 0;
   let accepted = 0;
   let cheated = false;
-  /** Frames delivered, either way. */
   let moved = 0;
   const done = () => object.closedWith !== null || object.gone;
   const toObjectFrames = (n: number) => {
@@ -274,7 +239,6 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
       if (frame.kind === 'close') {
         if (done()) continue;
         object.end('close');
-        // workerd answers a client's close itself.
         toClient.push({ kind: 'close', code: 1000 });
         continue;
       }
@@ -295,7 +259,6 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
       cheated ||= refused;
     }
   };
-  /** What is on its way to the object: the sum of the counts, and the bytes. */
   const counting = () => toObject.reduce((sum, frame) => sum + (frame.kind === 'text' && COUNT.test(frame.data) ? Number(frame.data) : 0), 0);
   const sending = () => toObject.reduce((sum, frame) => sum + (frame.kind === 'binary' ? frame.data.length : 0), 0);
   const toClientFrames = (n: number) => {
@@ -309,7 +272,6 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
     assert.ok(held <= MOST_HELD, `${where}: the object holds ${held} bytes of the client's`);
     if (honest) assert.ok(held < WINDOW + BIGGEST, `${where}: the object holds ${held} bytes of an honest client's, more than a window and a message`);
     assert.ok(object.sent - accepted < WINDOW + BIGGEST, `${where}: the object sent ${object.sent - accepted} bytes uncounted, more than a window and one write`);
-    // Credit is conserved: the object counts back what the database took, never more, and owes less than 128 KiB of it.
     assert.ok(object.counted <= up.taken, `${where}: the object counted ${object.counted} bytes of the ${up.taken} the database took`);
     if (!done()) assert.ok(up.taken - object.counted < COUNT_EVERY, `${where}: the object owes the client a count of ${up.taken - object.counted} bytes`);
   };
@@ -332,16 +294,13 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
         if (!object.gone) object.end('error');
         break;
       case 'bad-count': client.text(op.text); break;
-      // A count of what the object sent and has not had counted, by the time it was sent, give or take a byte.
       case 'over-count': client.text(String(Math.max(0, object.sent - accepted - counting() + (op.n % 3) - 1))); break;
-      // One message that fills what the object holds of the client's to its bound, give or take a byte.
       case 'fill': client.binary(Math.max(0, MOST_HELD - (delivered - object.counted) - sending() + (op.n % 3) - 1)); break;
       case 'flood': for (let k = 0; k < op.n; k++) client.binary(op.size); break;
     }
     await check(`after operation ${i} (${op.kind})`);
   }
 
-  // Then everyone does everything they can, until nothing moves: whatever is owed must come.
   const drain = async () => {
     allow(Infinity);
     for (let rounds = 0; ; rounds++) {
@@ -360,11 +319,9 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
     }
   };
   await drain();
-  // An honest run nobody ended is still open, so that what it owes is checked below, not skipped.
   if (honest && !operations.some((op) => (endings as readonly string[]).includes(op.kind))) assert.ok(!done(), 'an honest tunnel nobody ended has ended');
   if (!done()) {
     if (honest) {
-      // Liveness: both ways, every byte written arrived, once and in order, and nobody waits on credit.
       assert.equal(up.taken, up.written, "the database took every byte the app wrote");
       assert.equal(down.taken, down.written, 'the app took every byte the database wrote');
       assert.ok(answers.length === 0 && !writing && client.pending.length === 0, 'no write waits on a count');
@@ -372,11 +329,9 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
     client.close();
     await drain();
   }
-  // Both ends finish: the object's pipe ends, the database's read ends, no write is left waiting.
   assert.ok(closed, "the object's pipe ended");
   assert.ok(readEnded, "the database's read ended");
   assert.ok(!writing, 'no write is left waiting');
-  // Whatever reached the object before it ended, it gave to the database.
   assert.equal(up.taken, delivered, 'the database took every byte the object accepted');
   if (honest) assert.ok(!cheated && object.closedWith !== 1008, 'an honest client is never ended for cheating');
 }

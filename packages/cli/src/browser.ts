@@ -1,10 +1,5 @@
-// Sending someone to a page in their browser, as far as this machine can.
-// On a server or a VM there is often no browser here at all: the address
-// is printed too, and every browser step also takes the address its
-// callback failed at, pasted back (`localCallback`).
 import { spawn } from 'node:child_process';
 
-/** Open `url` in this machine's browser, if it has one. Silent either way. */
 export function openBrowser(url: string, platform: NodeJS.Platform = process.platform): void {
   const [command, ...args] =
     platform === 'darwin' ? ['open', url] : platform === 'win32' ? ['cmd', '/c', 'start', '', url] : ['xdg-open', url];
@@ -13,16 +8,9 @@ export function openBrowser(url: string, platform: NodeJS.Platform = process.pla
     child.on('error', () => {});
     child.unref();
   } catch {
-    // No opener here: the printed address serves.
   }
 }
 
-/**
- * `text` as a callback address on this machine, or why not: it must name
- * localhost or 127.0.0.1, `port` and `path`, and carry each of `params`.
- * Only such an address is ever fetched, so a paste can never send this
- * machine anywhere else.
- */
 export function localCallback(text: string, port: number, path: string, params: readonly string[]): URL | string {
   let url: URL;
   try {

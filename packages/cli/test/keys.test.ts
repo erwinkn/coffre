@@ -13,7 +13,6 @@ const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const NAMES = ['APP_KEY', 'VAULT_KEY_ID', 'VAULT_KEY'];
 const VAULT_ID = /^vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}$/;
 
-/** `coffre keys` with no terminal: pipes all round, in an empty directory with no home. */
 function coffreKeys(args: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-keys-'));
   try {
@@ -29,7 +28,6 @@ function coffreKeys(args: string[] = []) {
   }
 }
 
-/** What the vault and the server accept: 32 bytes, base64, and an id the vault takes. */
 function assertUsable(keys: Record<string, string>): void {
   assert.deepEqual(Object.keys(keys), NAMES);
   assert.match(keys.VAULT_KEY_ID!, VAULT_ID);
@@ -65,7 +63,6 @@ test('coffre keys refuses to print its values without a terminal', () => {
   assert.match(run.stderr, /In a script, --json prints them to stdout instead/);
 });
 
-/** A clipboard tool that keeps what it was given, and how it was called: wl-copy and wl-paste, on a fake Wayland. */
 function fakeClipboard() {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-clipboard-'));
   const tool = (name: string, body: string) => {
@@ -91,7 +88,6 @@ test('on a terminal, the keys are shown on the alternate screen alone, and copy 
       await terminal.waitFor('reveal all');
       terminal.send('c');
       await terminal.waitFor('Copied the app key');
-      // Copied, not shown: the value went to the clipboard tool on its stdin, and never in its arguments.
       copied = fake.clipboard();
       assert.equal(Buffer.from(copied, 'base64').length, 32);
       assert.ok(!fake.argv().includes(copied));
@@ -118,7 +114,6 @@ test('revealed on the alternate screen, the keys never reach the main one', { sk
     await terminal.waitFor('reveal all');
     terminal.send('R');
     await terminal.waitFor('Vault key');
-    // Ctrl-C asks, and a second leaves: never with a secret on the way out.
     terminal.send('\x03');
     await terminal.waitFor('Have you saved');
     terminal.send('\x03');

@@ -7,20 +7,6 @@ import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import { migrationsFolder } from './migrate.ts';
 import * as schema from './schema.ts';
 
-/**
- * Applied migrations are immutable. Schema changes append a migration to
- * the journal; custom safety checks belong in that new migration.
- *
- * The baseline is baseline/postgres.sql with its `-- @schema` line replaced
- * by the tables drizzle-kit generates from the schema. The template holds
- * what a schema cannot say: the audit chain's first rows, the audit log's
- * append-only and the secret versions' erase-only triggers, and the runtime
- * roles and their grants. Since 0.4.0, every database starts from this one
- * baseline.
- *
- * `pnpm db:generate` runs this file and appends pending schema changes.
- */
-
 const TAG = '0000_baseline';
 const MARKER = '-- @schema\n';
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -40,7 +26,6 @@ export async function journal(): Promise<{ idx: number; tag: string }[]> {
   return (JSON.parse(text) as { entries: { idx: number; tag: string }[] }).entries;
 }
 
-/** The statements that would bring the last snapshot to the schema. */
 async function pending(): Promise<string[]> {
   const last = String((await journal()).at(-1)!.idx).padStart(4, '0');
   const snapshot = JSON.parse(
@@ -49,7 +34,6 @@ async function pending(): Promise<string[]> {
   return generateMigration(snapshot, generateDrizzleJson(schema) as never);
 }
 
-/** Why the migration tree is out of date: empty when it matches the schema. */
 export async function staleness(): Promise<string[]> {
   const tags = await journal().then(
     (entries) => entries.map((entry) => entry.tag),
@@ -67,7 +51,6 @@ function generate(): void {
   execFileSync(
     `${packageRoot}node_modules/.bin/drizzle-kit`,
     ['generate', '--config', 'drizzle.postgres.config.ts', '--name', process.argv[2] ?? 'schema'],
-    // drizzle-kit loads the schema, which imports the workspace's other packages by their sources.
     { cwd: here, stdio: 'inherit', env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --conditions=coffre:source`.trim() } },
   );
 }

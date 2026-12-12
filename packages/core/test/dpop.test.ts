@@ -30,7 +30,6 @@ async function expectation(key: ProofKey, overrides: Partial<ProofExpectation> =
 
 const ENCODER = new TextEncoder();
 
-/** A proof of any header and claims, signed by `key`: what a client of its own could send. */
 async function forged(key: ProofKey, header: object, claims: object): Promise<string> {
   const input = `${base64url(ENCODER.encode(JSON.stringify(header)))}.${base64url(ENCODER.encode(JSON.stringify(claims)))}`;
   const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key.privateKey, ENCODER.encode(input));
@@ -47,9 +46,7 @@ test('a proof verifies for the request it signs, and names its key, its jti, its
   assert.equal(verified.jkt, await thumbprint(key.jwk));
   assert.match(verified.jti, /^[A-Za-z0-9_-]{22}$/);
   assert.equal(verified.nonce, 'g1.7Hq2');
-  // Every header the app set but the transport's own, in Headers' order: user-agent too, which is the app's.
   assert.deepEqual(verified.hdr, ['content-type', 'idempotency-key', 'stripe-account', 'user-agent']);
-  // The key is the proof's: the private half never left the process.
   await assert.rejects(crypto.subtle.exportKey('jwk', key.privateKey));
 });
 
@@ -61,7 +58,6 @@ test("the exchange's proof signs no token and no content, and checks its time wi
   assert.equal(reason(await verifyProof(proof, { ...expect, now: (NOW + 61) * 1000 })), 'iat');
   assert.equal(reason(await verifyProof(proof, { ...expect, token: TOKEN })), 'ath');
   assert.equal(reason(await verifyProof(proof, { ...expect, content: { headers: new Headers(), body: await bodyDigest('') } })), 'req');
-  // And a session's proof is no exchange's: it signs a token the exchange has none of.
   assert.equal(reason(await verifyProof(await signed(key), { ...expect, method: 'POST', url: URL_ })), 'ath');
 });
 
@@ -72,7 +68,6 @@ test('each part of the request a proof signs, changed, is refused for what it is
   const cases: [string, Partial<ProofExpectation>, string][] = [
     ['another key', { jkt: await thumbprint(other.jwk) }, 'jkt'],
     ['another method', { method: 'PUT' }, 'htm'],
-    // Methods are case-sensitive: `post` is POST as Fetch sends it, and no proof of POST is one of `patch`.
     ['the method in lower case, normalized by Fetch', { method: 'post' }, 'ok'],
     ['another path', { url: URL_.replace('charges', 'refunds') }, 'htu'],
     ['another host', { url: URL_.replace('secrets.acme', 'secrets.evil') }, 'htu'],
@@ -95,11 +90,9 @@ test('each part of the request a proof signs, changed, is refused for what it is
   const lower = await signed(key, { method: 'patch' });
   assert.equal(reason(await verifyProof(lower, await expectation(key, { method: 'patch' }))), 'ok', 'a proof signs patch as given');
   assert.equal(reason(await verifyProof(lower, await expectation(key, { method: 'PATCH' }))), 'htm');
-  // A header the proof did not name is dropped, not refused: the proxy forwards only what `hdr` names.
   const added = headers();
   added.set('via', '1.1 proxy');
   assert.equal(reason(await verifyProof(proof, await expectation(key, { content: { headers: added, body: await bodyDigest(BODY) } }))), 'ok');
-  // Within the skew either way.
   assert.equal(reason(await verifyProof(proof, await expectation(key, { now: (NOW + 300) * 1000 }))), 'ok');
 });
 
@@ -133,16 +126,13 @@ test('a proof is refused by its shape, its key and its claims before anything is
   assert.equal(reason(parseProof(`${head}=.${payload}.${signature}`)), 'malformed', 'padding');
   assert.equal(reason(parseProof(`${head}.${payload}.${signature}${'A'.repeat(2048)}`)), 'malformed', 'longer than 2 KiB');
 
-  // A point off the curve parses, and is refused by the key's import.
   const off = { ...key.jwk, y: base64url(new Uint8Array(32).fill(1)) };
   const refused = await verifyProof(await forged(key, { ...header, jwk: off }, claims), { method: 'GET', url: claims.htu, now: NOW * 1000 });
   assert.equal(reason(refused), 'key');
-  // A payload changed after signing.
   const changed = base64url(ENCODER.encode(JSON.stringify({ ...claims, htu: 'https://secrets.acme.example/use/y' })));
   assert.equal(reason(await verifyProof(`${head}.${changed}.${signature}`, { method: 'GET', url: 'https://secrets.acme.example/use/y', now: NOW * 1000 })), 'signature');
 });
 
-/** P-256's order, for the signature twin. */
 const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 
 test('the (r, n − s) twin of a signature verifies too, and carries the one jti the gate takes once', async () => {
@@ -183,7 +173,6 @@ test('htu is the URL as Cloudflare normalizes its path, and canonicalHtu is idem
     ['https://secrets.acme.example/use/a/../b/./c', 'https://secrets.acme.example/use/b/c'],
     ['https://secrets.acme.example/use/a/%2e%2E/b', 'https://secrets.acme.example/use/b'],
     ['https://secrets.acme.example//use///a\\b', 'https://secrets.acme.example/use/a/b'],
-    // Cloudflare's own example: slashes merged before dot segments go.
     ['https://secrets.acme.example/hello//../path', 'https://secrets.acme.example/path'],
     ['https://secrets.acme.example/use/a b/é', 'https://secrets.acme.example/use/a%20b/%C3%A9'],
     ['https://secrets.acme.example', 'https://secrets.acme.example/'],
@@ -193,7 +182,6 @@ test('htu is the URL as Cloudflare normalizes its path, and canonicalHtu is idem
     assert.equal(canonicalHtu(canonicalHtu(given)), expected, `${given}, again`);
   }
   assert.throws(() => canonicalHtu('wss://secrets.acme.example/use/db'), TypeError);
-  // A lone %, which would make `%3%41` and `%3A` one path.
   for (const lone of ['https://secrets.acme.example/use/%3%41', 'https://secrets.acme.example/use/%%32%65/', 'https://secrets.acme.example/use/%', 'https://secrets.acme.example/use/%zz']) {
     assert.throws(() => canonicalHtu(lone), TypeError, lone);
   }
@@ -252,7 +240,6 @@ test('the signer makes no proof the verifier would refuse for its size', async (
   assert.ok(proof.length <= MAX_PROOF_LENGTH);
   assert.equal(reason(await verifyProof(proof, { method: 'GET', url: long, token: TOKEN, now: NOW * 1000 })), 'ok');
   await assert.rejects(createProof(key, { method: 'GET', url: `${long}${'a'.repeat(700)}`, token: TOKEN, iat: NOW }), /at most 2048 characters/);
-  // Nor one that signs more headers than it takes: 32 is the most.
   const many = (count: number) => Array.from({ length: count }, (_, i): [string, string] => [`x-${i}`, 'v']);
   const most = await createProof(key, { method: 'GET', url: long, token: TOKEN, iat: NOW, content: { headers: many(32), body: await bodyDigest('') } });
   assert.equal(reason(parseProof(most)), 'ok');
@@ -268,7 +255,6 @@ test("a body's line is one rule for the SDK and coffre: no bytes sign the empty 
   assert.equal(await bodyLine({ declared: hash, length: null }), hash, 'a stream of no stated length signs what it declares');
   assert.equal(await bodyLine({ declared: 'UNSIGNED-PAYLOAD', length: null }), UNSIGNED_BODY);
   assert.equal(await bodyLine({ declared: 'STREAMING-UNSIGNED-PAYLOAD-TRAILER', length: 5 }), UNSIGNED_BODY);
-  // No bytes, however they are known: read, or a stream's content-length of 0.
   assert.equal(await bodyLine({ declared: 'UNSIGNED-PAYLOAD', length: 0 }), empty);
   assert.equal(await bodyLine({ declared: hash, length: 0, bytes: new Uint8Array() }), empty);
   assert.equal(await bodyLine({ declared: null, length: 0 }), empty);
