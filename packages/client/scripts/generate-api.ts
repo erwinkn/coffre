@@ -141,8 +141,16 @@ function byKind(a: string, b: string): number {
  * printed once under its own name.
  */
 function printer(checker: ts.TypeChecker) {
+  const hints = new Map<string, string>();
   const open = new Set<ts.Type>();
   const recursive = new Map<string, ts.Type>();
+
+  // The server's names are suggestions, never references or imports.
+  function suggest(type: ts.Type, text: string): string {
+    const name = type.aliasSymbol?.name ?? type.symbol?.name;
+    if (name && name !== 'Record' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
+    return text;
+  }
 
   function print(type: ts.Type, indent: string): string {
     const flags = type.flags;
@@ -168,7 +176,7 @@ function printer(checker: ts.TypeChecker) {
     }
     open.add(type);
     try {
-      return type.isUnion() ? union(type.types, indent) : object(type, indent);
+      return suggest(type, type.isUnion() ? union(type.types, indent) : object(type, indent));
     } finally {
       open.delete(type);
     }
@@ -214,7 +222,7 @@ function printer(checker: ts.TypeChecker) {
       // An optional property that is only ever `undefined` is never sent.
       if (members.length === 0) continue;
       const name = /^[A-Za-z_$][\w$]*$/.test(property.name) ? property.name : JSON.stringify(property.name);
-      lines.push(`${inner}${name}${optional ? '?' : ''}: ${union(members, inner)};`);
+      lines.push(`${inner}${name}${optional ? '?' : ''}: ${suggest(value, union(members, inner))};`);
     }
     return lines.length === 0 ? '{}' : `{\n${lines.join('\n')}\n${indent}}`;
   }
@@ -235,14 +243,95 @@ function printer(checker: ts.TypeChecker) {
     return [...done.keys()].sort().map((name) => done.get(name)!);
   }
 
-  return { print, definitions };
+  return { print, definitions, hints };
+}
+
+// Only indentation can differ. In particular, keep the order of properties
+// and union members and the distinction between optional and nullable.
+function shapeKey(text: string): string {
+  return text.replaceAll(/\n */g, '\n');
+}
+
+function localName(node: ts.Node): string {
+  const parent = node.parent;
+  const property = ts.isPropertySignature(parent) && ts.isIdentifier(parent.name) ? parent.name.text : '';
+  const field = node.getText().match(/\n *([a-zA-Z]\w*)\??:/)?.[1];
+  const map = node.getText().match(/^\{\n *\[key: string\]: (\w+);\n *\}$/);
+  const label = property && property !== 'input' && property !== 'output' ? property : field;
+  const name = map ? map[1] + 'Map' : label ?? 'Shape';
+  return 'Wire' + name.replace(/(?:^|_)(\w)/g, (_, letter: string) => letter.toUpperCase());
+}
+
+/** Share whole wire types after conversion to JSON. Only the generated type
+ * literals and unions participate, so a recursive reference stays a name. */
+export function shareTypes(source: string, hints = new Map<string, string>()): string {
+  const file = ts.createSourceFile('api.ts', source, ts.ScriptTarget.Latest, true);
+  const names = new Map<string, string>();
+  const used = new Set<string>();
+  const declarations = file.statements.filter(ts.isTypeAliasDeclaration);
+  const routes = declarations.find((alias) => alias.name.text === 'Api')?.type;
+  for (const statement of declarations) {
+    const key = shapeKey(statement.type.getText());
+    if (!names.has(key)) names.set(key, statement.name.text);
+    used.add(statement.name.text);
+  }
+
+  function candidate(node: ts.Node): string {
+    if (!ts.isTypeLiteralNode(node) && !ts.isUnionTypeNode(node)) return '';
+    // Keep each route's input and output together in the table.
+    if (node.parent.parent === routes) return '';
+    return shapeKey(node.getText());
+  }
+
+  // Count children once per distinct parent. A repeated response alone
+  // shouldn't give every object inside it an alias of its own.
+  const counts = new Map<string, number>();
+  function count(node: ts.Node) {
+    const key = candidate(node);
+    if (key) {
+      const uses = (counts.get(key) ?? 0) + 1;
+      counts.set(key, uses);
+      if (uses > 1) return;
+    }
+    ts.forEachChild(node, count);
+  }
+  count(file);
+
+  const locals: string[] = [];
+  function render(node: ts.Node): string {
+    const key = candidate(node);
+    const name = names.get(key);
+    if (name && !(ts.isTypeAliasDeclaration(node.parent) && node.parent.name.text === name)) return name;
+
+    // Splice just the replacements into the printer's original formatting.
+    let start = node === file ? 0 : node.getStart();
+    let text = '';
+    ts.forEachChild(node, (child) => {
+      text += source.slice(start, child.getStart()) + render(child);
+      start = child.end;
+    });
+    text += source.slice(start, node.end);
+
+    if (name || (counts.get(key) ?? 0) < 2 || !text.includes('\n')) return text;
+    const base = hints.get(key) ?? localName(node);
+    let local = base;
+    for (let i = 2; used.has(local); i++) local = base + i;
+    used.add(local);
+    names.set(key, local);
+    // The closing brace is at the original indentation, even in a tuple.
+    const padding = text.slice(text.lastIndexOf('\n') + 1).match(/^ */)![0];
+    locals.push(`type ${local} = ${text.replaceAll('\n' + padding, '\n')};`);
+    return local;
+  }
+  const output = render(file);
+  return [output, ...locals.sort().map((local) => local + '\n')].join('\n');
 }
 
 export function generate(): string {
   const keys = routeKeys();
   const built = program(probeSource(keys));
   const types = aliases(built);
-  const { print, definitions } = printer(built.getTypeChecker());
+  const { print, definitions, hints } = printer(built.getTypeChecker());
   const typeOf = (name: string) => types.get(name)!;
 
   const out = [
@@ -264,7 +353,7 @@ export function generate(): string {
     out.push(`export type ${name} = ${print(typeOf(`named_${name}`), '')};`, '');
   }
   for (const definition of definitions()) out.push(definition, '');
-  return out.join('\n');
+  return shareTypes(out.join('\n'), hints);
 }
 
 if (import.meta.main) {
