@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -286,7 +287,7 @@ test('the full run finds a row put back, one deleted, one written behind the vau
 
 test('the full run finds an older head put back, though it is genuine, one edited under its MAC, and one deleted; the next signing writes the head again, and a signer opened again holds it still', async () => {
   const head = async () => (await rowsOf<{ mac: string }>(vault.owner, sql`SELECT encode(mac, 'hex') AS mac FROM log_head`))[0]?.mac ?? null;
-  const kept = () => (JSON.parse(store.kept.get('head') as string) as unknown[]).at(-1);
+  const kept = () => (parseJson(store.kept.get('head') as string) as unknown[]).at(-1);
   const wrong = [{ found: 'row', of: HEAD_ROW }];
   assert.deepEqual(await run(), []);
   await member(bo, 'owner');

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, sign, type Hash, type Hmac, type KeyObject } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -102,7 +104,7 @@ const KUBE_JWKS = JSON.stringify({ keys: [jwk(kube1.publicKey, 'kube-1')] });
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const now = () => Math.floor(Date.now() / 1000);
 let drawn = 0;
-function idToken(claims: Record<string, unknown>, { key = github1.privateKey, kid = 'gh-1' }: { key?: KeyObject; kid?: string } = {}): string {
+function idToken(claims: JsonObject, { key = github1.privateKey, kid = 'gh-1' }: { key?: KeyObject; kid?: string | number } = {}): string {
   drawn += 1;
   const input = `${b64({ alg: 'ES256', kid, typ: 'JWT' })}.${b64({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: PUBLIC_URL, iat: now() - 10, exp: now() + 290, jti: `run-${drawn}`, ...MAIN, ...claims })}`;
   return `${input}.${sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
@@ -152,7 +154,7 @@ type Answer = { status: number; body: { token?: string; tokenType?: string; expi
 const read = async (got: Response): Promise<Answer> => ({ status: got.status, body: (await got.json()) as Answer['body'], nonce: got.headers.get('dpop-nonce') });
 const reason = (answer: Answer) => [answer.status, answer.body.reason];
 
-async function signIn(proof: Record<string, unknown>, options: { key?: ProofKey; dpop?: string | null; service?: string; through?: typeof app } = {}): Promise<Answer> {
+async function signIn(proof: JsonObject, options: { key?: ProofKey; dpop?: string | null; service?: string; through?: typeof app } = {}): Promise<Answer> {
   const url = `${PUBLIC_URL}/api/auth/workload`;
   const dpop = options.dpop !== undefined ? options.dpop : await createProof(options.key ?? held, { method: 'POST', url });
   const headers: Record<string, string> = { 'content-type': 'application/json', ...(dpop === null ? {} : { dpop }) };
@@ -252,7 +254,7 @@ test('the alert shows the key a token names only as a kid is written, at most 64
     else assert.ok(alert.text.includes(`its token names key "${shown}", not one uploaded`), alert.text);
     assert.doesNotMatch(alert.text, /curl|\n/);
   }
-  const numbered = idToken({ iss: KUBE, sub: 'system:serviceaccount:ci:runner' }, { key: kube2.privateKey, kid: 42 as unknown as string });
+  const numbered = idToken({ iss: KUBE, sub: 'system:serviceaccount:ci:runner' }, { key: kube2.privateKey, kid: 42 });
   assert.deepEqual(reason(await signIn({ oidc: numbered }, { service: 'numbered' })), [401, 'malformed']);
   assert.equal(alerts.some((said) => said.service === 'token:numbered'), false);
 });
@@ -261,7 +263,7 @@ const CAPY = 'https://api.capy.ai/oidc/orgs/org_7Q';
 const CAPY_KEYS = 'https://api.capy.ai/oidc/jwks.json';
 const capy1 = pair();
 const PROJECT = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' };
-const capyToken = (claims: Record<string, unknown> = {}) =>
+const capyToken = (claims: JsonObject = {}) =>
   idToken({ iss: CAPY, sub: 'org/org_7Q/project/prj_42/thread/t_1', org: 'org_7Q', project: 'prj_42', thread: 't_1', iat: now() - 40 * 60, exp: now() + 20 * 60, ...claims }, { key: capy1.privateKey, kid: 'capy-1' });
 
 test('a custom binding takes a sub by its prefix, segment by segment, beside an exact claim; a token its issuer repeats signs in again, for any key, until its exp', async () => {
@@ -271,14 +273,14 @@ test('a custom binding takes a sub by its prefix, segment by segment, beside an 
   const token = capyToken();
   const first = await signIn({ oidc: token });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  const exp = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()).exp as number;
+  const exp = parseJson(Buffer.from(token.split('.')[1]!, 'base64url').toString()).exp as number;
   assert.equal(Date.parse(first.body.notAfter!), exp * 1000);
   assert.deepEqual([(await asSession('/api/me', first.body.token!, { method: 'GET' })).body.principal?.id], ['deploy']);
   const second = await signIn({ oidc: token }, { key: await generateProofKey() });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   assert.equal((await signIn({ oidc: token })).status, 200);
   const hash = createHash('sha256').update(token.split('.').slice(0, 2).join('.'), 'ascii').digest('hex');
-  const exchanges = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { action: string; detail: { proof: string | null } }).filter((body) => body.action === 'token.exchange');
+  const exchanges = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as { action: string; detail: { proof: string | null } }).filter((body) => body.action === 'token.exchange');
   assert.deepEqual(exchanges.map((body) => body.detail.proof), [hash, hash, hash]);
 
   assert.deepEqual(reason(await signIn({ oidc: capyToken({ sub: 'org/org_7Q/project/prj_423/thread/t_1' }) })), [401, 'no_match']);

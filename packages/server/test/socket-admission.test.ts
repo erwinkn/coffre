@@ -12,8 +12,11 @@ function runtimeOf(failure: () => Error, socket: () => Promise<Response>, migrat
   const fails = () => {
     throw failure();
   };
-  const db = { execute: async () => fails(), select: () => ({ from: async () => fails() }) };
-  return { db, schema: { migrated }, plugins: [{ name: 'sockets', routes: { prefix: '/sockets', fetch: async () => new Response(), socket } }] } as unknown as CoffreRuntime;
+  const db: object = { execute: async () => fails(), select: () => ({ from: async () => fails() }) };
+  // Safety: This test reaches only the migration check and the failing database methods.
+  const runtime: Pick<CoffreRuntime, 'db' | 'plugins'> & { schema: { migrated: boolean } } = { db: db as CoffreRuntime['db'], schema: { migrated }, plugins: [{ name: 'sockets', routes: { prefix: '/sockets', fetch: async () => new Response(), socket } }] };
+  // Safety: Admission only needs the migration flag, plugins and the failing database.
+  return runtime as CoffreRuntime;
 }
 
 test("a pool with no connection to give, at the migration door, refuses a plugin's WebSocket with 503 and Retry-After, and its plugin is never asked", async () => {

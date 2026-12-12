@@ -1,3 +1,8 @@
+import types from './scripts/lint/types.mjs';
+import comments from './scripts/lint/comments.mjs';
+import antiSlop from './scripts/lint/anti-slop/index.mjs';
+import plain from './scripts/lint/plain.mjs';
+import pitfalls from './scripts/lint/pitfalls.mjs';
 import path from 'node:path';
 
 import { defineConfig } from 'eslint/config';
@@ -88,14 +93,53 @@ const packageImports = {
   },
 };
 
+const strict = {
+  'comments/allowlist': ['error', { parties: ['Cloudflare', 'Workerd', 'Hyperdrive', 'Postgres', 'WebCrypto', 'RFC', 'GitHub', 'React', 'TanStack', 'Vite', 'Node', 'Browser'] }],
+  'anti-slop/no-chained-type-assertions': 'error',
+  'anti-slop/no-unsafe-dictionary-type': 'error',
+  'anti-slop/no-reduce-accumulator-copy': 'error',
+  'anti-slop/no-unknown-returns': 'error',
+  'anti-slop/no-unknown-type-aliases': 'error',
+  'anti-slop/no-reflect': 'error',
+  'plain/no-metaprogramming': 'error',
+  'plain/plain-classes': 'error',
+  'plain/no-passthrough-wrapper': 'error',
+  'plain/no-ts-enum': 'error',
+  'pitfalls/no-silent-catch': ['error', { catchClause: true, kept: 'empty-block' }],
+  'pitfalls/no-nullish-coalescing-arithmetic-precedence': 'error',
+  'pitfalls/no-path-prefix-containment': 'error',
+  'pitfalls/no-impure-call-at-module-scope': 'error',
+  'pitfalls/no-unguarded-throwing-parse-call': 'error',
+  'no-unused-vars': ['error', { args: 'all', varsIgnorePattern: '^_', argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_', ignoreRestSiblings: true }],
+  'no-fallthrough': 'error',
+  'no-case-declarations': 'error',
+  'no-eval': 'error',
+  'no-implied-eval': 'error',
+  'no-var': 'error',
+  'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
+  'no-constant-binary-expression': 'error',
+  'no-duplicate-case': 'error',
+  'no-dupe-keys': 'error',
+  'no-dupe-else-if': 'error',
+  'no-unsafe-finally': 'error',
+  'no-unsafe-optional-chaining': 'error',
+  'no-unreachable': 'error',
+  'no-async-promise-executor': 'error',
+  'no-self-assign': 'error',
+  'use-isnan': 'error',
+  'valid-typeof': 'error',
+};
+
 export default defineConfig([
   {
     name: 'coffre/package-imports',
     files: ['packages/*/{src,test,scripts}/**/*.{ts,tsx}'],
     ignores: ['packages/ui/src/routeTree.gen.ts'],
     ...parsing,
-    plugins: { coffre: { rules: { 'package-imports': packageImports } } },
+    plugins: { comments, plain, pitfalls, 'anti-slop': antiSlop, coffre: { rules: { 'package-imports': packageImports, types } } },
     rules: {
+      ...strict,
+      'coffre/types': 'error',
       'coffre/package-imports': 'error',
     },
   },
@@ -128,6 +172,7 @@ export default defineConfig([
     ignores: ['packages/ui/src/routeTree.gen.ts'],
     ...parsing,
     rules: {
+      'plain/max-use-state': 'error',
       'no-restricted-imports': ['error', uiBoundaries],
     },
   },

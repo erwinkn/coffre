@@ -1,3 +1,4 @@
+import type { JsonValue } from '@coffre/client';
 import * as oauth from 'oauth4webapi';
 
 import type { GitHubProviderConfig } from './config.ts';
@@ -171,7 +172,7 @@ function apiHeaders(token: string): Record<string, string> {
   };
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response): Promise<JsonValue> {
   try {
     return await response.json();
   } catch {

@@ -1,3 +1,4 @@
+import type { JsonValue } from '@coffre/client';
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -46,7 +47,7 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
       callback(Object.assign(new Error(`${hostname} resolves to an address that is not public`), { code: 'ENOTPUBLIC' }), '', 0);
       return;
     }
-    if (options.all) (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, addresses);
+    if (options.all) (callback as (error: null, addresses: LookupAddress[]) => void)(null, addresses);
     else callback(null, addresses[0]!.address, addresses[0]!.family);
   });
 };
@@ -55,7 +56,7 @@ function headerValue(value: string | string[] | undefined): string | null {
   return value === undefined ? null : Array.isArray(value) ? value.join(', ') : value;
 }
 
-function read(url: URL, response: IncomingMessage): Promise<unknown> {
+function read(url: URL, response: IncomingMessage): Promise<JsonValue> {
   return new Promise((resolve, reject) => {
     if (response.statusCode !== 200) {
       response.destroy();

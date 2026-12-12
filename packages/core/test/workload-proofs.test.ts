@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -17,7 +19,7 @@ const RUN: ProofFor = { kind: 'run' };
 const SESSION: ProofFor = { kind: 'session', jkt: JKT };
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const token = (claims: Record<string, unknown>): DecodedToken => {
+const token = (claims: JsonObject): DecodedToken => {
   const read = readIdToken(`${part({ alg: 'RS256', kid: 'k1' })}.${part({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: ORIGIN, iat: at(-10), exp: at(290), ...claims })}.c2ln`);
   assert.ok(!('refused' in read));
   return read;
@@ -25,7 +27,7 @@ const token = (claims: Record<string, unknown>): DecodedToken => {
 
 const MAIN = { repository_owner_id: '9919', repository_id: '41532', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/heads/main', ref: 'refs/heads/main', event_name: 'push' };
 let made = 0;
-const binding = (more: Partial<ProofBinding> & { claimed?: Record<string, string | string[]>; rules?: Record<string, unknown> } = {}): ProofBinding => {
+const binding = (more: Partial<ProofBinding> & { claimed?: Parameters<typeof canonicalClaims>[0]; rules?: JsonObject } = {}): ProofBinding => {
   const { claimed, rules, ...rest } = more;
   made += 1;
   return {
@@ -34,7 +36,7 @@ const binding = (more: Partial<ProofBinding> & { claimed?: Record<string, string
     createdAt: new Date(Date.UTC(2026, 0, 1) + made * 1000), ...rest,
   };
 };
-const match = (claims: Record<string, unknown>, bindings: ProofBinding[], wanted: ProofFor = RUN, under = FETCHED, now = NOW) => {
+const match = (claims: JsonObject, bindings: ProofBinding[], wanted: ProofFor = RUN, under = FETCHED, now = NOW) => {
   const found = matchIdToken(token(claims), bindings, { under, publicUrl: ORIGIN, wanted, now });
   return 'refused' in found ? found.refused : found;
 };
@@ -87,7 +89,7 @@ test("a CI run's token is for this instance alone, within its times on the vault
 
 test("a session's token names its key in the audience where its platform lets the caller choose one, and is spent unless it does", () => {
   const keyed = binding({ rules: {} });
-  assert.deepEqual(JSON.parse(keyed.policy!), { keyAudience: true });
+  assert.deepEqual(parseJson(keyed.policy!), { keyAudience: true });
   for (const aud of [`${ORIGIN}#jkt=${JKT}`, `${ORIGIN}?jkt=${JKT}`, [`${ORIGIN}#jkt=${JKT}`]]) {
     const found = match({ ...MAIN, aud }, [keyed], SESSION);
     assert.ok(typeof found !== 'string', JSON.stringify(aud));
@@ -132,7 +134,7 @@ test('a managed identity repeats its token for hours: never spent, any age, its 
 });
 
 test("a session's hard end is the earliest of its binding's hours and, unless its token names the key, the token's own end", () => {
-  const policy = (rules: Record<string, unknown>, profile = 'custom') => checkPolicy(profile as never, rules, { service: 'token:deploy' });
+  const policy = (rules: JsonObject, profile = 'custom') => checkPolicy(profile as never, rules, { service: 'token:deploy' });
   const custom = { profile: 'custom' };
   assert.equal(hardEnd(custom, policy({}), NOW, null), NOW + 24 * 3_600_000);
   assert.equal(hardEnd(custom, policy({ sessionHours: 2 }), NOW, at(3 * 3600)), NOW + 2 * 3_600_000);
@@ -158,7 +160,7 @@ test('a signature is verified under the keys a binding carries: unknown_signer f
   const keyed = async (alg: 'RS256' | 'ES256', kid?: string) => {
     const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
     const jwk: JWK = { ...(await exportJWK(publicKey)), alg, ...(kid === undefined ? {} : { kid }) };
-    const sign = (header: Record<string, unknown> = {}) => new SignJWT({ iss: 'i', sub: 's', aud: ORIGIN, iat: at(0), exp: at(60) }).setProtectedHeader({ alg, ...(kid === undefined ? {} : { kid }), ...header }).sign(privateKey);
+    const sign = (header: JsonObject = {}) => new SignJWT({ iss: 'i', sub: 's', aud: ORIGIN, iat: at(0), exp: at(60) }).setProtectedHeader({ alg, ...(kid === undefined ? {} : { kid }), ...header }).sign(privateKey);
     return { jwk, sign, key: privateKey };
   };
   const [a, b] = [await keyed('RS256', 'a'), await keyed('ES256', 'b')];
@@ -186,7 +188,7 @@ test('a signature is verified under the keys a binding carries: unknown_signer f
 test("AWS's answer is matched to the oldest aws binding naming its role's account and unique ID; a root, a user or an answer that disagrees with itself, never", () => {
   const ACCOUNT = '671742253563';
   const ROLE = { account: ACCOUNT, arn: `arn:aws:sts::${ACCOUNT}:assumed-role/ingest-task/ingest-fn`, userId: 'AROAZ3EXAMPLE7QXYZAB:ingest-fn' };
-  const aws = (claims: Record<string, string>, rules: Record<string, unknown> | null = {}) => binding({ profile: 'aws', issuer: 'urn:coffre:aws', jwksUri: 'urn:coffre:aws', claimed: claims, ...(rules === null ? {} : { rules }) });
+  const aws = (claims: Record<string, string>, rules: JsonObject | null = {}) => binding({ profile: 'aws', issuer: 'urn:coffre:aws', jwksUri: 'urn:coffre:aws', claimed: claims, ...(rules === null ? {} : { rules }) });
   const [first, second] = [aws({ account: ACCOUNT, role_id: 'AROAZ3EXAMPLE7QXYZAB' }), aws({ account: ACCOUNT, role_id: 'AROAZ3EXAMPLE7QXYZAB' })];
   const found = matchAwsAnswer(ROLE, [second, first]);
   assert.ok(!('refused' in found));
@@ -222,7 +224,7 @@ test('a token that is no compact JWS, or whose claims are not of their types, is
 
 test('a custom binding whose tokens repeat spends none: each lives an hour at most, is an hour old at most, and ends its session at its exp', () => {
   const CAPY: VerifiedUnder = { issuer: 'https://api.capy.ai/oidc/orgs/org_7Q', jwksUri: 'https://api.capy.ai/oidc/jwks.json' };
-  const claimed = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } as unknown as Record<string, string>;
+  const claimed = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' };
   const repeats = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true } });
   const once = binding({ profile: 'custom', ...CAPY, claimed, rules: {} });
   const thread = { iss: CAPY.issuer, sub: 'org/org_7Q/project/prj_42/thread/t_1', project: 'prj_42', aud: ORIGIN, iat: at(-40 * 60), exp: at(20 * 60) };
@@ -254,7 +256,7 @@ test('a custom binding whose tokens repeat spends none: each lives an hour at mo
 
 test("a repeating binding's tokenMinutes is its own cap on a token's lifetime, iat to exp, and its age: 60 unless said, and a spent token's hour unchanged", () => {
   const CAPY: VerifiedUnder = { issuer: 'https://api.capy.ai/oidc/orgs/org_7Q', jwksUri: 'https://api.capy.ai/oidc/jwks.json' };
-  const claimed = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' } as unknown as Record<string, string>;
+  const claimed = { sub: { prefix: 'org/org_7Q/project/prj_42/' }, project: 'prj_42' };
   const hour = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true } });
   const twoHours = binding({ profile: 'custom', ...CAPY, claimed, rules: { repeats: true, tokenMinutes: 120 } });
   const once = binding({ profile: 'custom', ...CAPY, claimed, rules: {} });

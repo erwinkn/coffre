@@ -1,8 +1,9 @@
+import type { JsonValue } from '@coffre/client';
 import { postgresSession } from '@coffre/db/connect';
 
 export type Sql = {
   readonly schema: string;
-  query<Row = Record<string, unknown>>(statement: string, params?: unknown[]): Promise<Row[]>;
+  query<Row = Record<string, JsonValue | Uint8Array | Date>>(statement: string, params?: unknown[]): Promise<Row[]>;
   exec(statements: string): Promise<void>;
   close(): Promise<void>;
 };

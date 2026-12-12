@@ -1,3 +1,4 @@
+import { fromBase64 } from './json.ts';
 export const MAX_PROOF_LENGTH = 2048;
 export const MAX_SIGNED_HEADERS = 32;
 
@@ -51,7 +52,7 @@ export function fromBase64url(text: string): Uint8Array | null {
     const last = BASE64URL.indexOf(text.at(-1)!);
     if ((last & (remainder === 2 ? 15 : 3)) !== 0) return null;
   }
-  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const binary = fromBase64(text.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
@@ -129,7 +130,7 @@ export function declaredDigest(header: string): string | null {
   const members = header.split(',').map((member) => member.trim()).filter((member) => /^sha-256(?:[=;]|$)/.test(member));
   if (members.length === 0) return null;
   const base64 = members.length === 1 ? /^sha-256=:([A-Za-z0-9+/]{43}=):$/.exec(members[0]!)?.[1] : undefined;
-  const bytes = base64 === undefined ? null : Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const bytes = base64 === undefined ? null : Uint8Array.from(fromBase64(base64), (char) => char.charCodeAt(0));
   if (bytes === null || btoa(String.fromCharCode(...bytes)) !== base64) throw new TypeError('Content-Digest declares a body\'s SHA-256 once, as sha-256=:<44 characters of base64>:');
   return hex(bytes);
 }

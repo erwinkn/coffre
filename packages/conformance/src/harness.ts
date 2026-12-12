@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -52,7 +53,7 @@ function deploymentCli(dir: string): string {
   } catch {
     throw new Failure(`${dir} has no @coffre/cli of its own: pin it among its devDependencies, as coffre init does, and install`);
   }
-  const bin = (JSON.parse(readFileSync(manifest, 'utf8')) as { bin?: Record<string, string> }).bin?.coffre;
+  const bin = (parseJson(readFileSync(manifest, 'utf8')) as { bin?: Record<string, string> }).bin?.coffre;
   if (bin === undefined) throw new Failure(`${manifest} names no coffre bin`);
   return join(dirname(manifest), bin);
 }

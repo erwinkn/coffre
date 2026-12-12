@@ -32,7 +32,7 @@ const material: KeyMaterial = {
 
 const b64 = (key: Buffer) => key.toString('base64');
 
-async function refusal(verdict: () => unknown): Promise<string> {
+async function refusal(verdict: () => void): Promise<string> {
   try {
     await verdict();
   } catch (error) {
@@ -93,7 +93,7 @@ type Seen = { method: string; url: string; headers: IncomingMessage['headers']; 
 
 const SESSION = `coffre_cli_${'s'.repeat(43)}`;
 
-async function fakeInstance(t: test.TestContext, answer: (method: string, path: string) => unknown) {
+async function fakeInstance(t: test.TestContext, answer: (method: string, path: string) => object | string | undefined | null) {
   const seen: Seen[] = [];
   const server = createServer((req, res) => {
     let body = '';

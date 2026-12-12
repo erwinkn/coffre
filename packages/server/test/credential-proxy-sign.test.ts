@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify, type KeyObject } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
@@ -44,9 +46,9 @@ const dfns = createServer(async (request, response) => {
     return send(200, { challenge, challengeIdentifier: `ch-${challenges.size - 1}`, allowCredentials: { key: [{ type: 'public-key', id: CRED_ID }], webauthn: [] }, supportedCredentialKinds: [{ kind: 'Key', factor: 'first', requiresSecondFactor: false }], userVerification: 'required', externalAuthenticationUrl: '' });
   }
   if (request.url === '/auth/action') {
-    const { challengeIdentifier, firstFactor } = JSON.parse(body) as { challengeIdentifier: string; firstFactor: KeyAssertion };
+    const { challengeIdentifier, firstFactor } = parseJson(body) as { challengeIdentifier: string; firstFactor: KeyAssertion };
     const clientData = Buffer.from(firstFactor.credentialAssertion.clientData, 'base64url');
-    const parsed = JSON.parse(clientData.toString()) as { type: string; challenge: string };
+    const parsed = parseJson(clientData.toString()) as { type: string; challenge: string };
     const valid = firstFactor.kind === 'Key' && firstFactor.credentialAssertion.credId === CRED_ID && parsed.type === 'key.get' && parsed.challenge === challenges.get(challengeIdentifier)
       && verify(undefined, clientData, keys.p256.publicKey, Buffer.from(firstFactor.credentialAssertion.signature, 'base64url'));
     return valid ? send(200, { userAction: `ua-${challengeIdentifier}` }) : send(401, { error: { message: 'User action signature is invalid' } });
@@ -57,6 +59,7 @@ const dfns = createServer(async (request, response) => {
     return send(200, { id: 'wa-new', network: 'EthereumSepolia' });
   }
   send(404, { error: { message: 'no such route' } });
+  return undefined;
 });
 await new Promise<void>((resolve) => dfns.listen(0, '127.0.0.1', resolve));
 const dfnsUrl = `http://127.0.0.1:${(dfns.address() as AddressInfo).port}`;
@@ -127,9 +130,9 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-async function api(method: string, path: string, body?: unknown): Promise<[number, Record<string, unknown>]> {
+async function api(method: string, path: string, body?: unknown): Promise<[number, JsonObject]> {
   const response = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  return [response.status, (await response.json()) as Record<string, unknown>];
+  return [response.status, (await response.json()) as JsonObject];
 }
 
 const fetcher = (input: string, init?: RequestInit) => app.request(input.slice(PUBLIC_URL.length), init);
@@ -149,7 +152,7 @@ async function run(path = 'market/dev'): Promise<{ env: Record<string, string>; 
 async function loggedFor(name: string): Promise<{ action: string; purpose?: string; keys: string[] }[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies
-    .map(({ body }) => JSON.parse(body) as { action: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } })
+    .map(({ body }) => parseJson(body) as { action: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } })
     .filter((entry) => entry.detail.credential === name)
     .map((entry) => ({ action: entry.action, purpose: entry.detail.purpose, keys: (entry.detail.keys ?? []).map((key) => key.key) }));
 }

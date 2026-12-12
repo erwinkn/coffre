@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import { parseArgs } from 'node:util';
 
 import { AfterMigrations, backupLoginProblem, DatabaseAhead, migrateDatabase, migrationStatus, NotOwner } from '@coffre/db/migrate';
@@ -93,7 +94,7 @@ async function migrateDeployment(
     command: 'coffre migrate',
   });
   secrets.push(...typed);
-  const where = `${url.hostname}${decodeURIComponent(url.pathname)}`;
+  const where = `${url.hostname}${urlComponent(url.pathname)}`;
   let status: Awaited<ReturnType<typeof migrationStatus>>;
   try {
     status = await migrationStatus(url.href);

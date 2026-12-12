@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { keyReference, parseDefinition, type Definition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -615,12 +617,12 @@ async function shaped(coffre: PluginContext, credential: Resolved, handle: strin
   return `${UNSIGNED}.${base64url(new TextEncoder().encode(JSON.stringify({ ...claims, exp: Math.floor(Date.parse(expiresAt) / 1000) })))}.${handle}`;
 }
 
-function claimsOf(token: string | undefined): Record<string, unknown> | null {
+function claimsOf(token: string | undefined): JsonObject | null {
   const parts = token?.split('.') ?? [];
   if (parts.length !== 3) return null;
   try {
     const claims: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(parts[1]!.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0))));
-    return typeof claims === 'object' && claims !== null && !Array.isArray(claims) ? (claims as Record<string, unknown>) : null;
+    return typeof claims === 'object' && claims !== null && !Array.isArray(claims) ? (claims as JsonObject) : null;
   } catch {
     return null;
   }
@@ -705,12 +707,12 @@ function checkedBody(request: Request, credential: Resolved, relative: string, c
   const normalize = (n: number) => Number.isFinite(n) ? n || 0 : null;
   if (typeof value === 'number') value = normalize(value);
   else if (value !== null && typeof value === 'object') {
-    const pending = [value as Record<string, unknown>];
+    const pending = [value as JsonObject];
     while (pending.length > 0) {
       const parent = pending.pop()!;
       for (const [key, child] of Object.entries(parent)) {
         if (typeof child === 'number') parent[key] = normalize(child);
-        else if (child !== null && typeof child === 'object') pending.push(child as Record<string, unknown>);
+        else if (child !== null && typeof child === 'object') pending.push(child as JsonObject);
       }
     }
   }
@@ -754,7 +756,7 @@ function deciding(ruled: readonly Ruled[], method: string, relative: string): Ru
 export function decide(rules: readonly Rule[], method: string, path: string, sent?: { body: unknown; place: string }): { allowed: boolean; rule: string | null } {
   const rule = deciding(rulesOf('rules', rules), method, path);
   const text = sent === undefined ? undefined : JSON.stringify(sent.body);
-  const allowed = rule?.verdict === 'allow' && (rule.body === undefined || (text !== undefined && passes(rule.body, JSON.parse(text), placeOf(sent!.place))));
+  const allowed = rule?.verdict === 'allow' && (rule.body === undefined || (text !== undefined && passes(rule.body, parseJson(text), placeOf(sent!.place))));
   return { allowed, rule: rule?.said ?? null };
 }
 
@@ -918,7 +920,7 @@ async function refused<T>(asking: Promise<T>): Promise<T | Response> {
   }
 }
 
-async function workloadForward(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null, credential: Resolved, rest: string[], search: string): Promise<Response | null> {
+async function workloadForward(request: Request, coffre: PluginContext, _proxy: Proxy, path: string | null, credential: Resolved, rest: string[], search: string): Promise<Response | null> {
   if (!coffre.bound && sessionToken(request) === null) return null;
   const checked = aim(request, credential, rest, search);
   if (checked instanceof Response) return checked;
@@ -983,7 +985,7 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   if (isRaw(request)) return signRaw(request, coffre, proxy, path);
   const raw = await boundedBody(request, Math.ceil(proxy.messageBytes / 3) * 4 + MAX_BATCH_ITEMS * 576);
   if (raw === null) return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
-  type Asked = Partial<Record<Operation, Record<string, unknown>>>;
+  type Asked = Partial<Record<Operation, JsonObject>>;
   let asked: Asked | null = null;
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(raw ?? new Uint8Array(0)));
@@ -1074,7 +1076,7 @@ function liveEntries(opened: Used, key: string): UsedVersion[] {
   }];
 }
 
-async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: Record<string, unknown>): Promise<Response> {
+async function sign(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: JsonObject): Promise<Response> {
   if (asked.items !== undefined) {
     if (signer.kind !== 'hmac') return failure(400, 'batch sign is only available for HMAC signers');
     return hmacBatch(coffre, proxy, path, who, name, signer, 'sign', asked);
@@ -1136,7 +1138,7 @@ async function jwks(
   return answer({ keys });
 }
 
-async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: Record<string, unknown>): Promise<Response> {
+async function verify(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, verifier: Hmac, asked: JsonObject): Promise<Response> {
   if (asked.items !== undefined) return hmacBatch(coffre, proxy, path, who, name, verifier, 'verify', asked);
   const message = messageOf(asked.message);
   if (message === null) return failure(400, 'verify a message given as base64url: the body as it came, byte for byte');
@@ -1208,7 +1210,7 @@ function hmacChecker(opened: Used, path: string, name: string, verifier: Hmac) {
   };
 }
 
-async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, hmac: Hmac, operation: 'sign' | 'verify', asked: Record<string, unknown>): Promise<Response> {
+async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, hmac: Hmac, operation: 'sign' | 'verify', asked: JsonObject): Promise<Response> {
   if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
     return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
   }
@@ -1226,7 +1228,7 @@ async function hmacBatch(coffre: PluginContext, proxy: Proxy, path: string, who:
   let totalBytes = 0;
   for (const [i, raw] of asked.items.entries()) {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return failure(400, `${operation} items[${i}] must be an object`);
-    const item = raw as Record<string, unknown>;
+    const item = raw as JsonObject;
     for (const field of Object.keys(item)) {
       if (!allowed.includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
     }
@@ -1292,7 +1294,7 @@ async function crypt(
   name: string,
   cipher: Cipher,
   operation: AesOperation,
-  asked: Record<string, unknown>,
+  asked: JsonObject,
 ): Promise<Response> {
   const batch = asked.items !== undefined;
   const items = batch ? aesBatch(cipher, name, operation, asked) : aesScalar(cipher, name, operation, asked);
@@ -1311,7 +1313,7 @@ async function crypt(
   return executeAes(opened, path, name, cipher, operation, items, batch);
 }
 
-function aesScalar(cipher: Cipher, name: string, operation: AesOperation, asked: Record<string, unknown>): AesItem[] | Response {
+function aesScalar(cipher: Cipher, name: string, operation: AesOperation, asked: JsonObject): AesItem[] | Response {
   const sealing = operation === 'encrypt';
   const rewrapping = operation === 'rewrap';
   if (sealing && asked.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
@@ -1333,7 +1335,7 @@ function aesScalar(cipher: Cipher, name: string, operation: AesOperation, asked:
   return [{ text, aad, iv, tag, version, purpose: purpose.purpose }];
 }
 
-function aesBatch(cipher: Cipher, name: string, operation: AesOperation, asked: Record<string, unknown>): AesItem[] | Response {
+function aesBatch(cipher: Cipher, name: string, operation: AesOperation, asked: JsonObject): AesItem[] | Response {
   if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) {
     return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
   }
@@ -1354,7 +1356,7 @@ function aesBatch(cipher: Cipher, name: string, operation: AesOperation, asked: 
     if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) {
       return failure(400, `${operation} items[${i}] must be an object`);
     }
-    const item = rawItem as Record<string, unknown>;
+    const item = rawItem as JsonObject;
     for (const key of Object.keys(item)) {
       if (!allowed.has(key)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(key)}`);
     }

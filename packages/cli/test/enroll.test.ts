@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -15,7 +16,7 @@ function fixture(count = 1) {
   const client = createClient({ url: 'https://coffre.example', transport: async request => {
     const path = new URL(request.url).pathname;
     const body = await request.text();
-    calls.push([request.method, path, body && JSON.parse(body)]);
+    calls.push([request.method, path, body && parseJson(body)]);
     if (path.endsWith('/bindings')) return Response.json({ bindings: [
       { profile: 'github', id: 'github' }, ...Array.from({ length: count }, () => ({ profile: 'enrollment', id: 'binding' })),
     ] });
@@ -38,7 +39,7 @@ test('mint selects the one enrollment binding and reserves stdout for the code',
     ['GET', '/api/members/token%3Aapi/bindings', ''],
     ['POST', '/api/members/token%3Aapi/bindings/binding/enrollments', { expiresInSeconds: 14400 }],
   ]);
-  assert.deepEqual(JSON.parse((await fixture().run(['--json'])).out), issued);
+  assert.deepEqual(parseJson((await fixture().run(['--json'])).out), issued);
 });
 
 test('enroll lists session counts, promotes by ID and asks for a binding on ambiguous discovery', async () => {

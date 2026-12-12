@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import { APPROVAL_SECONDS, MAX_ASK_ARGUMENTS, MAX_PENDING } from '@coffre/core/mcp';
@@ -16,7 +18,7 @@ export const approvalWait = { ms: 25_000 };
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'failed' | 'expired';
 
-export type Outcome = { text: string; result?: Record<string, unknown>; error?: string };
+export type Outcome = { text: string; result?: JsonObject; error?: string };
 
 export type ApprovalView = {
   id: string;
@@ -53,8 +55,8 @@ function canonical(value: unknown): string {
   if (typeof value === 'object' && value !== null) {
     return `{${Object.keys(value)
       .sort()
-      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
-      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
+      .filter((key) => (value as JsonObject)[key] !== undefined)
+      .map((key) => `${JSON.stringify(key)}:${canonical((value as JsonObject)[key])}`)
       .join(',')}}`;
   }
   return JSON.stringify(value);
@@ -67,7 +69,7 @@ export function statusOf(row: ApprovalRow): ApprovalStatus {
 export function outcomeOf(row: ApprovalRow, tool: Tool): Outcome | null {
   const status = statusOf(row);
   if (status === 'pending') return null;
-  if (status === 'approved') return tool.change!.done(JSON.parse(row.arguments) as never, row.decidedAt ?? row.now);
+  if (status === 'approved') return tool.change!.done(parseJson(row.arguments) as never, row.decidedAt ?? row.now);
   if (status === 'denied') return { text: 'The person denied this on coffre: nothing changed.' };
   return { text: `This approval ${status === 'expired' ? 'expired before the person decided it' : `is ${status}`}: nothing changed.` };
 }
@@ -76,13 +78,13 @@ export const approvalUrl = (publicUrl: string, id: string) => `${publicUrl}/appr
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-export function askable(args: Record<string, unknown>): string {
+export function askable(args: JsonObject): string {
   const text = canonical(args);
   if (text.length > MAX_ASK_ARGUMENTS) throw badRequest(`this call's arguments are too long to ask for an approval: ${MAX_ASK_ARGUMENTS} characters as JSON at most, so name fewer places or claims at once`);
   return text;
 }
 
-export async function ask(ctx: ApiContext, connection: string, tool: Tool, args: Record<string, unknown>): Promise<{ id: string; expiresAt: Date; joined: boolean } | { full: true }> {
+export async function ask(ctx: ApiContext, connection: string, tool: Tool, args: JsonObject): Promise<{ id: string; expiresAt: Date; joined: boolean } | { full: true }> {
   const asked = askable(args);
   for (let attempt = 0; ; attempt += 1) {
     const answer = await ctx.vault.change<'mcp.ask'>({ ...ctx.shown, op: 'mcp.ask', tool: tool.name, arguments: asked, place: tool.change!.place(args as never) });
@@ -122,7 +124,7 @@ function ago(at: Date, now: Date): string {
 export async function viewApproval(ctx: ApiContext, id: string): Promise<ApprovalView> {
   const { row, tool, client } = await mine(ctx, id);
   const status = statusOf(row);
-  const args = JSON.parse(row.arguments) as never;
+  const args = parseJson(row.arguments) as never;
   const change = tool.change!;
   const viewing: Viewing = { reveals: client.scopes.includes('reveal'), transport: ctx.transport };
   let details: Detail[] = [];
@@ -170,7 +172,7 @@ function unread(error: unknown): Detail[] {
 export async function decide(ctx: ApiContext, id: string, input: Decide): Promise<Decision> {
   const { row, tool, client } = await mine(ctx, id);
   const change = tool.change!;
-  const args = JSON.parse(row.arguments) as never;
+  const args = parseJson(row.arguments) as never;
   if (input.digest !== row.digest || row.digest !== callDigest(tool.name, args)) throw conflict('this change is not the one the page showed: open the approval again');
   const status = statusOf(row);
   if (status !== 'pending') throw conflict(`this approval is ${status} already`);

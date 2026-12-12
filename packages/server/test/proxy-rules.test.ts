@@ -1,3 +1,4 @@
+import { parseJson, urlComponent } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -48,7 +49,7 @@ const proxy = testProxy({
     bare: through('https://tg.example/a/long/base/path/for/the/bot', path('{TELEGRAM}')),
     angled: through('https://tg.example/angled', path('bot{ANGLED}')),
     accented: through('https://tg.example/accented', path('bot{ACCENTED}')),
-    failing: { upstream: 'https://tg.example/tg', inject: path('bot{TELEGRAM}'), egress: { fetch: async (url) => Promise.reject(new Error(`could not reach ${url.href} (${decodeURIComponent(url.href)})`)) } },
+    failing: { upstream: 'https://tg.example/tg', inject: path('bot{TELEGRAM}'), egress: { fetch: async (url) => Promise.reject(new Error(`could not reach ${url.href} (${urlComponent(url.href)})`)) } },
   },
 });
 
@@ -165,14 +166,14 @@ test("a JSON rule (Turnstile's siteverify) fills its field and keeps every other
   assert.equal(sent[0]!.body.toString(), expected);
   assert.equal(sent[0]!.headers.get('content-digest'), contentDigest(await bodyDigest(expected)), 'the digest that goes on is of what goes on');
   assert.equal((await post('/use/market/dev/turnstile/siteverify', { 'content-type': 'application/json; charset="utf-8"' }, JSON.stringify({ secret: handle, response: 'é"' }))).status, 200);
-  assert.deepEqual(JSON.parse(sent[1]!.body.toString()), { secret: TURNSTILE, response: 'é"' });
+  assert.deepEqual(parseJson(sent[1]!.body.toString()), { secret: TURNSTILE, response: 'é"' });
   assert.equal((await post('/use/turnstile/siteverify', JSON_TYPE, `﻿{"secret":"${handle}"}`)).status, 200);
   assert.deepEqual(sent[2]!.body, Buffer.from(`﻿{"secret":"${TURNSTILE}"}`));
   assert.equal((await post('/use/turnstile-form/siteverify', FORM, `secret=${handle}&response=XXXX`)).status, 200);
   assert.equal(sent[3]!.body.toString(), `secret=${TURNSTILE}&response=XXXX`);
   const many = { secret: handle, items: Array<string>(600).fill('a') };
   assert.equal((await post('/use/turnstile/siteverify', JSON_TYPE, JSON.stringify(many))).status, 200);
-  assert.deepEqual(JSON.parse(sent[4]!.body.toString()), { ...many, secret: TURNSTILE });
+  assert.deepEqual(parseJson(sent[4]!.body.toString()), { ...many, secret: TURNSTILE });
 });
 
 test('an upstream that echoes the body gives the app none of the value, JSON or form', async () => {
@@ -317,9 +318,9 @@ test("a path rule's redirect under the upstream that quotes the token, as sent o
     const moved = await app.request(`/use/telegram/${at}`);
     assert.deepEqual([moved.status, moved.headers.get('location')], [302, want], at);
   }
-  answer = (url) => redirect(`https://tg.example${url.pathname.replace(/absolute$/, 'getMe')}?again=${encodeURIComponent(decodeURIComponent(url.pathname))}`, 307);
+  answer = (url) => redirect(`https://tg.example${url.pathname.replace(/absolute$/, 'getMe')}?again=${encodeURIComponent(urlComponent(url.pathname))}`, 307);
   const location = (await app.request(`/use/telegram/bot${handle}/absolute`)).headers.get('location')!;
-  assert.ok(location.startsWith(`${proxied}/bot${handle}/getMe?again=`) && free(location) && free(decodeURIComponent(location)), location);
+  assert.ok(location.startsWith(`${proxied}/bot${handle}/getMe?again=`) && free(location) && free(urlComponent(location)), location);
   answer = (url) => redirect(`${url.pathname.split('/').at(-1)!.replace(':', '%3a')}/getMe`);
   assert.equal((await app.request(`/use/aiogram/x/bot987654321:${handle}`)).headers.get('location'), `${PUBLIC_URL}/use/market/dev/aiogram/x/bot987654321:${handle}/getMe`);
 });
@@ -340,9 +341,9 @@ test("a path rule's redirect elsewhere, or quoting the token in a form coffre do
     const moved = await app.request(`/use/${at.replace('{h}', handle)}`);
     const said = await moved.text();
     assert.deepEqual([moved.status, moved.headers.get('location')], [502, null], at);
-    for (const value of [TOKEN, ANGLED, ACCENTED]) assert.ok(free(said, value) && free(decodeURIComponent(said), value), said);
+    for (const value of [TOKEN, ANGLED, ACCENTED]) assert.ok(free(said, value) && free(urlComponent(said), value), said);
   }
-  answer = (url) => new Response(`no route for ${url.pathname} (${decodeURIComponent(url.pathname)})`, { status: 404, headers: { 'content-type': 'text/plain', 'x-path': url.pathname } });
+  answer = (url) => new Response(`no route for ${url.pathname} (${urlComponent(url.pathname)})`, { status: 404, headers: { 'content-type': 'text/plain', 'x-path': url.pathname } });
   const echoed = await app.request(`/use/telegram/bot${handle}/echo`);
   const page = await echoed.text();
   assert.ok(free(page) && free(echoed.headers.get('x-path')!) && page.includes('[redacted by coffre]'), page);
@@ -360,7 +361,7 @@ test('a path rule\'s token is in no log line, log entry or refusal, and the use 
     await (await app.request(`/use/failing/bot${handle}/getMe`)).text();
   });
   assert.ok(free(said), said);
-  const entries = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { action: string; detail: { credential?: string } });
+  const entries = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as { action: string; detail: { credential?: string } });
   assert.ok(free(JSON.stringify(entries)) && !JSON.stringify(entries).includes(handle));
   assert.ok(entries.some((entry) => entry.detail.credential === 'telegram'));
 });

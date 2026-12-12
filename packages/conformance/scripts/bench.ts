@@ -10,7 +10,7 @@ import { generateProofKey, thumbprint } from '@coffre/client/dpop';
 import type { CoffreClient } from '@coffre/client';
 
 import { hotPaths, type Fixture } from './hot.ts';
-import { bearer, Browser } from '../src/browser.ts';
+import { Browser } from '../src/browser.ts';
 import { deviceLogin, personaOn, signIn, signInAdmin } from '../src/checks/people.ts';
 import { boot, type Deployment, type Kind } from '../src/harness.ts';
 

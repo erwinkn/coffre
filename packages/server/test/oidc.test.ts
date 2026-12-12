@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { after, beforeEach, mock, test } from 'node:test';
@@ -57,7 +59,7 @@ const KUBE_JWKS = JSON.stringify({ keys: [jwk(kube1.publicKey, 'kube-1')] });
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const now = () => Math.floor(Date.now() / 1000);
 let drawn = 0;
-function idToken(claims: Record<string, unknown> = {}, { key = github1.privateKey, kid = 'gh-1' }: { key?: KeyObject; kid?: string } = {}): string {
+function idToken(claims: JsonObject = {}, { key = github1.privateKey, kid = 'gh-1' }: { key?: KeyObject; kid?: string } = {}): string {
   drawn += 1;
   const input = `${b64({ alg: 'ES256', kid, typ: 'JWT' })}.${b64({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: PUBLIC_URL, iat: now() - 10, exp: now() + 290, jti: `run-${drawn}`, ...MAIN, ...claims })}`;
   return `${input}.${sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
@@ -134,7 +136,7 @@ test("the audit page leads each entry a run's credential wrote to its run, throu
   await (await signerOf(world)).sign();
   await world.owner.delete(credentials).where(eq(credentials.principal, DEPLOY));
 
-  type Entry = { seq: number; action: string; actorId: string; run: { exchangeSeq: number; claims: Record<string, unknown> } | null };
+  type Entry = { seq: number; action: string; actorId: string; run: { exchangeSeq: number; claims: JsonObject } | null };
   const got = await call('aud-cli', '/api/audit?detail=1');
   assert.equal(got.status, 200);
   const entries = ((await got.json()) as { entries: Entry[] }).entries.filter((entry) => entry.action !== 'test.write');
@@ -158,7 +160,7 @@ test("a revocation is its caller's: the entry leads to the run that revoked, nev
     tokens.set(runId, run.body.token!);
   }
   await sign();
-  const exchanges = (await world.owner.select({ body: log.body }).from(log)).map((row) => JSON.parse(row.body) as { action: string; credential: string; detail: { run: { run_id: string } } }).filter((body) => body.action === 'token.exchange');
+  const exchanges = (await world.owner.select({ body: log.body }).from(log)).map((row) => parseJson(row.body) as { action: string; credential: string; detail: { run: { run_id: string } } }).filter((body) => body.action === 'token.exchange');
   const credentialOf = (runId: string) => exchanges.find((body) => body.detail.run.run_id === runId)!.credential;
   const revoke = async (bearer: string, id: string) => (await call(bearer, `/api/sessions/${id}`, { method: 'DELETE' })).status;
   assert.equal(await revoke(tokens.get('7001')!, '22222222-2222-4222-8222-222222222222'), 404);
@@ -166,7 +168,7 @@ test("a revocation is its caller's: the entry leads to the run that revoked, nev
   assert.equal(await revoke('cy-cli', credentialOf('7003')), 200);
   await sign();
 
-  type Entry = { seq: number; action: string; actorId: string; run: { claims: Record<string, unknown> } | null };
+  type Entry = { seq: number; action: string; actorId: string; run: { claims: JsonObject } | null };
   const got = await call('aud-cli', '/api/audit?detail=1');
   assert.equal(got.status, 200);
   const revocations = ((await got.json()) as { entries: Entry[] }).entries.filter((entry) => entry.action === 'token.revoke').sort((x, y) => x.seq - y.seq);
@@ -186,12 +188,12 @@ test("an exchange the tree does not prove says no entry's run: a writer who forg
   assert.equal(plainly.status, 200, await plainly.text());
   await (await signerOf(world)).sign();
 
-  type Entry = { seq: number; action: string; actorId: string; proof: string; run: { exchangeSeq: number; claims: Record<string, unknown> } | null };
+  type Entry = { seq: number; action: string; actorId: string; proof: string; run: { exchangeSeq: number; claims: JsonObject } | null };
   const page = async () => ((await (await call('aud-cli', '/api/audit?detail=1')).json()) as { entries: Entry[] }).entries.filter((entry) => entry.action !== 'test.write');
   const [, , exchanged, written] = (await page()) as [Entry, Entry, Entry, Entry];
   assert.deepEqual([exchanged.action, written.action], ['token.exchange', 'secret.write']);
   const [real] = await world.owner.select({ body: log.body }).from(log).where(eq(log.seq, BigInt(exchanged.seq)));
-  const forged = JSON.parse(real!.body) as { credential: string; detail: { run: Record<string, unknown> } };
+  const forged = parseJson(real!.body) as { credential: string; detail: { run: JsonObject } };
   forged.credential = plain.id;
   forged.detail.run = { ...forged.detail.run, ref: 'refs/heads/FORGED' };
   await world.owner.update(log).set({ body: JSON.stringify(forged) }).where(eq(log.seq, BigInt(written.seq)));
@@ -219,7 +221,7 @@ test("a run's exchange far below its read, in tiles of its own, is proven in the
   assert.equal((await call(run.body.token!, '/api/reveals', { method: 'POST', body: JSON.stringify({ path: 'market/prod/API_KEY' }) })).status, 200);
   await (await signerOf(world)).sign();
 
-  type Entry = { action: string; proof: string; run: { exchangeSeq: number; claims: Record<string, unknown> } | null };
+  type Entry = { action: string; proof: string; run: { exchangeSeq: number; claims: JsonObject } | null };
   const [got, , statements] = await cost(async () => (await (await call('aud-cli', '/api/audit?limit=1&detail=1')).json()) as { entries: Entry[] });
   const [read] = got.entries as [Entry];
   assert.deepEqual([read.action, read.proof, read.run?.claims.ref, statements], ['secret.read', 'proven', MAIN.ref, 2]);

@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { AuthorizationServer, Flavor } from './authorize.ts';
@@ -152,7 +153,7 @@ export class OidcProvider {
       const colon = decoded.indexOf(':');
       if (colon < 0) return { error: 'invalid_client', description: 'malformed Basic credentials' };
       try {
-        const formDecode = (s: string) => decodeURIComponent(s.replaceAll('+', ' '));
+        const formDecode = (s: string) => urlComponent(s.replaceAll('+', ' '));
         clientId = formDecode(decoded.slice(0, colon));
         clientSecret = formDecode(decoded.slice(colon + 1));
       } catch {

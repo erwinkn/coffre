@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -16,8 +17,6 @@ const vault = openLocalVault(world.db, world, { wake: world.wake, now: world.now
 after(() => world.close());
 
 const [ada, bo, cy, dee] = [user('ada'), user('bo'), user('cy'), user('dee')];
-let url: { id: string };
-let stripe: { id: string };
 let held: { id: string };
 let primary: { id: string };
 let prod: ReturnType<typeof environment>;
@@ -31,8 +30,8 @@ beforeEach(async () => {
   const billing = project('billing');
   prod = environment(market, 'prod');
   const there = environment(billing, 'prod');
-  const source = (stripe = value(world, secret(there, 'STRIPE_KEY'), 'sk_live'));
-  const database = (url = value(world, secret(prod, 'DATABASE_URL'), 'postgres://prod'));
+  const source = value(world, secret(there, 'STRIPE_KEY'), 'sk_live');
+  const database = value(world, secret(prod, 'DATABASE_URL'), 'postgres://prod');
   const reference = (held = secret(prod, 'STRIPE_KEY', { sourceId: source.id }));
   const read = (primary = value(world, secret(prod, 'PRIMARY'), 'postgres://primary'));
   await write(world, ...rows('projects', market, billing), ...rows('environments', prod, there),
@@ -54,7 +53,7 @@ const written = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, row!)!;
 };
-const lines = async () => ((await written()).detail as { keys: Record<string, unknown>[] }).keys.map(({ secret: _, ...line }) => line);
+const lines = async () => ((await written()).detail as { keys: JsonObject[] }).keys.map(({ secret: _, ...line }) => line);
 const given = async (keys: string[], place: Partial<UseInput> = {}) => {
   world.tick(2000);
   const answer = await vault.use(reveal(keys, place));

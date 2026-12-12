@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -104,7 +105,7 @@ const dryRun = (name: string) => readFileSync(join(dir, 'wrangler', `dry-${name}
 type Call = { args: string[]; stdin: string; account: string | null };
 function calls(): Call[] {
   const path = join(dir, 'wrangler', 'calls.jsonl');
-  const all = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Call) : [];
+  const all = existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').map((line) => parseJson(line) as Call) : [];
   rmSync(path, { force: true });
   return all;
 }
@@ -159,7 +160,7 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     await terminal.waitFor('Set Cloudflare up too?');
     terminal.send('\r');
     await terminal.waitFor('https://dash.cloudflare.com/oauth2/auth');
-    const login = JSON.parse(readFileSync(join(dir, 'wrangler', 'login'), 'utf8')) as { port: number; state: string };
+    const login = parseJson(readFileSync(join(dir, 'wrangler', 'login'), 'utf8')) as { port: number; state: string };
     terminal.send(`http://localhost:${login.port}/oauth/callback?code=cf-c0de&state=${login.state}\r`);
     await terminal.waitFor('Which Cloudflare account?');
     terminal.send('\r');
@@ -226,11 +227,11 @@ test('a first run: signed in, Hyperdrive, the GitHub App and the files done; the
     ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin'],
     ['deploy', '-c', 'app/dist/server/wrangler.json', '--secrets-file', '/dev/stdin'],
   ]);
-  assert.deepEqual(JSON.parse(deploys[0]!.stdin), { VAULT_KEY: vaultKey });
+  assert.deepEqual(parseJson(deploys[0]!.stdin), { VAULT_KEY: vaultKey });
   assert.match(dryRun('coffre-vault'), /env\.VAULT_KEY \("\(hidden\)"\)/);
   assert.match(dryRun('coffre-vault'), new RegExp(`env\\.VAULT_HYPERDRIVE \\(${configs[1]!.id}\\)`));
   assert.ok(!dryRun('coffre-vault').includes(vaultKey!));
-  const sent = JSON.parse(deploys[1]!.stdin) as { APP_KEY: string; GITHUB_CLIENT_SECRET: string };
+  const sent = parseJson(deploys[1]!.stdin) as { APP_KEY: string; GITHUB_CLIENT_SECRET: string };
   assert.equal(sent.APP_KEY, appKey);
   secrets.add(sent.GITHUB_CLIENT_SECRET);
   assertKept(output, wrangler);
@@ -281,7 +282,7 @@ test('the run after: the vault keeps its key; the app gets a new one, and a new 
   const wrangler = calls();
   const deploys = wrangler.filter(({ args }) => args[0] === 'deploy');
   assert.deepEqual(deploys.map(({ args }) => args.length), [3, 5]);
-  assert.deepEqual(JSON.parse(deploys[1]!.stdin), { APP_KEY: appKey, GITHUB_CLIENT_SECRET: clientSecret });
+  assert.deepEqual(parseJson(deploys[1]!.stdin), { APP_KEY: appKey, GITHUB_CLIENT_SECRET: clientSecret });
   assert.match(dryRun('coffre'), /env\.APP_KEY \("\(hidden\)"\)[\s\S]*env\.GITHUB_CLIENT_SECRET \("\(hidden\)"\)/);
   assert.match(dryRun('coffre'), /env\.VAULT \(coffre-vault\)/);
   for (const value of [appKey!, clientSecret]) assert.ok(!dryRun('coffre').includes(value));

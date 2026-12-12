@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -59,7 +60,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -78,7 +79,7 @@ type Directory = { members: Member[]; removed: { principalType: string; principa
 const directory = async (label: string, path?: string): Promise<[Directory, string[], number]> => {
   const [[status, body], calls, statements] = await cost(() => call(label, 'GET', `/members${path === undefined ? '' : `?path=${encodeURIComponent(path)}`}`));
   assert.equal(status, 200, JSON.stringify(body));
-  return [body as unknown as Directory, calls, statements];
+  return [body as Directory, calls, statements];
 };
 const brief = (listed: Directory) => listed.members.map((member) => `${member.member}: ${member.instanceRole}${member.reachesByRole ? ' (by role)' : ''}${member.managed ? ' (managed)' : ''}, ${member.grants.map((held) => `${held.project}${held.environment === null ? '' : `/${held.environment}`}=${held.role}`).join(' ')}`.trimEnd().replace(/,$/, ''));
 
@@ -167,7 +168,7 @@ test("one member's access: the grants the caller manages, their role, and their 
   const access = async (label: string, member: string): Promise<[Access, string[], number]> => {
     const [[status, body], calls, statements] = await cost(() => call(label, 'GET', `/members/${encodeURIComponent(member)}/access`));
     assert.equal(status, 200, JSON.stringify(body));
-    return [body as unknown as Access, calls, statements];
+    return [body as Access, calls, statements];
   };
   const [adas] = await access('cy-cli', ada);
   assert.deepEqual({ ...adas, grants: adas.grants.map((held) => held.id) }, {
@@ -209,7 +210,7 @@ test('removing a member: their grants go, and their sessions end', async () => {
   const [[status, removal], calls, statements] = await cost(() => call('cy-cli', 'DELETE', `/members/${ada}`));
   assert.deepEqual([status, removal.revoked, calls, statements], [200, { grants: 2, sessions: 1, tokens: 0, identities: 0, apps: 0 }, ['change'], 1]);
   assert.deepEqual(removal.report, (await report(ada))[0]);
-  const { status: left, removedBy, live } = removal.report as unknown as Report;
+  const { status: left, removedBy, live } = removal.report as Report;
   assert.deepEqual([left, removedBy, live], ['removed', 'cy@acme.example', { grants: 0, sessions: 0, tokens: 0, identities: 0, apps: 0 }]);
   assert.deepEqual(refused(await call('ada-cli', 'GET', '/me')), [401, 'unauthenticated', 'unauthenticated']);
   const [listed] = await directory('cy-cli');
@@ -464,11 +465,11 @@ test('the enrollment routes require workloads to be configured', async () => {
 });
 
 type Exposed = { project: string; environment: string; key: string; version: number; how: 'read' | 'wrote'; at: string };
-type Report = Record<string, unknown> & { status: string; exposed: Exposed[]; rotated: number; live: Record<string, number>; apps: ConnectedApp[] };
+type Report = JsonObject & { status: string; exposed: Exposed[]; rotated: number; live: Record<string, number>; apps: ConnectedApp[] };
 const report = async (member: string): Promise<[Report, string[], number]> => {
   const [[status, body], calls, statements] = await cost(() => call('cy-cli', 'GET', `/members/${member}`));
   assert.equal(status, 200, JSON.stringify(body));
-  return [body as unknown as Report, calls, statements];
+  return [body as Report, calls, statements];
 };
 const toRotate = async (member: string) => {
   const [body] = await report(member);
@@ -536,7 +537,7 @@ test("an Owner removing another is told what they read and the app they connecte
   assert.deepEqual([(await report(dee))[0].live.apps, (await report(dee))[0].apps.length], [1, 1]);
 
   const [status, body] = await call('cy-cli', 'DELETE', `/members/${dee}`);
-  const removed = body.report as unknown as Report;
+  const removed = body.report as Report;
   assert.deepEqual([status, (body.revoked as Record<string, number>).apps], [200, 1]);
   assert.deepEqual([removed.status, removed.instanceRole, removed.removedBy, removed.live.apps, removed.apps, removed.exposed.map((key) => `${key.project}/${key.environment}/${key.key} ${key.how}`)],
     ['removed', 'member', 'cy@acme.example', 0, [], ['market/prod/STRIPE_KEY read']]);

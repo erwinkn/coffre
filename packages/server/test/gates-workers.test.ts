@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,7 +44,7 @@ after(async () => {
   if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 });
 
-async function ask<T = GateAdmission>(body: Record<string, unknown>): Promise<T> {
+async function ask<T = GateAdmission>(body: JsonObject): Promise<T> {
   const response = await worker!.fetch('http://gate/', { method: 'POST', body: JSON.stringify(body) });
   assert.equal(response.status, 200, await response.clone().text());
   return (await response.json()) as T;

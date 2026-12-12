@@ -73,7 +73,7 @@ function server(grants: GrantRow[]) {
     },
     me: async () => null,
     projects: { list: async () => ({ projects: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, grants, held };
 }
 
@@ -129,7 +129,7 @@ test('a grant to a new service account makes it in the same call, and its refusa
   const { client } = server([lead]);
   const sent: [string, unknown][] = [];
   const asked = later<unknown>();
-  (client.members as unknown as { add: (member: string, input: unknown) => Promise<unknown> }).add = (member, input) => {
+  (client.members as { add: (member: string, input: unknown) => Promise<unknown> }).add = (member, input) => {
     sent.push([member, input]);
     return asked.promise;
   };
@@ -282,7 +282,7 @@ test('a service account added is read again once made: what was asked of it befo
         return { bindings: [] };
       },
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   await queryClient.fetchQuery(queries.directory(client, true));
   const add = new MutationObserver(queryClient, changeOptions(queryClient, invite(client)));

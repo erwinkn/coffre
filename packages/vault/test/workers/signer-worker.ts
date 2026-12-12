@@ -17,7 +17,7 @@ export class CoffreSigner extends signerObject((env: Env) => ({
     if (!response.ok) throw new Error(`the alert was answered ${response.status}`);
   },
 })) {
-  async refusedStep(): Promise<unknown> {
+  async refusedStep() {
     const store = storeOf(this.ctx.storage);
     await store.write(new Map([['probe was', 1]]));
     const refused = await store.write(new Map<string, unknown>([['probe was', undefined], ['probe new', 2], ['probe never', () => {}]])).then(() => false, () => true);
@@ -33,7 +33,7 @@ export default {
     try {
       const signer = signerOf(env.SIGNER, SIGNER);
       if (method === 'status') return Response.json({ ok: true, result: await signer.status() });
-      if (method === 'refusedStep') return Response.json({ ok: true, result: await (signer as unknown as CoffreSigner).refusedStep() });
+      if (method === 'refusedStep') return Response.json({ ok: true, result: await (signer as CoffreSigner).refusedStep() });
       await signer.wake(Buffer.from(hash!, 'hex'));
       return Response.json({ ok: true });
     } catch (error) {

@@ -1,3 +1,5 @@
+import type { JsonValue } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -65,7 +67,7 @@ test('a refusal is an answer, which wrote nothing and woke nobody', async () => 
 test('a use that is not what the contract says is a fault, before any read', async () => {
   const sparse = ['A'];
   sparse[2] = 'C';
-  const bad: Partial<Record<'token' | 'proof' | keyof UseInput, unknown>>[] = [
+  const bad: Partial<Record<'token' | 'proof' | keyof UseInput, JsonValue>>[] = [
     { token: 'ada-cli' }, { token: tokenOf('ada-cli').toString('hex').toUpperCase() }, { project: 7 }, { environment: 'x'.repeat(257) }, { mine: 'yes' },
     { keys: ['A', 7] }, { keys: sparse }, { keys: 'A' }, { keys: Array.from({ length: 1001 }, (_, i) => `K${i}`) }, { keys: ['A\0'] },
     { purpose: 'copy' }, { purpose: 7 }, { ip: 7 }, { request: {} }, { proof: 7 }, { upstream: 'stripe' }, { upstream: { credential: 'x'.repeat(257) } },
@@ -102,7 +104,9 @@ test('who a request is crosses as JSON: what it holds, as the app decides on it,
   assert.deepEqual(await vault.caller({ token: tokenOf('nobody').toString('hex'), proof: null, request: null, ip: null }), { refused: 'unauthenticated' });
   const headed = await vault.caller({ token: tokenOf('ada-cli').toString('hex'), proof: null, request: null, ip: null, head: true });
   assert.ok(!('refused' in headed) && headed.head === null, JSON.stringify(headed));
-  const plain = await vault.caller({ token: tokenOf('ada-cli').toString('hex'), proof: null, request: null, ip: null, head: 'yes' as unknown as boolean });
+  const head: unknown = 'yes';
+  // Safety: Exercise the contract with a non-boolean flag.
+  const plain = await vault.caller({ token: tokenOf('ada-cli').toString('hex'), proof: null, request: null, ip: null, head: head as boolean });
   assert.ok(!('refused' in plain) && !('head' in plain), JSON.stringify(plain));
   assert.equal(world.woken.length, 0);
   for (const bad of [{ token: 'ada-cli' }, { proof: 7 }, { ip: {} }]) {
@@ -146,7 +150,7 @@ test('the database holds no key: not the KEK, the signing key or a key derived f
       const tables = await rowsOf<{ schema: string; name: string }>(scanned.owner, sql`SELECT table_schema AS schema, table_name AS name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema')`);
       const values: Buffer[] = [];
       for (const { schema, name } of tables) {
-        for (const row of await rowsOf<Record<string, unknown>>(scanned.owner, sql`SELECT * FROM ${sql.identifier(schema)}.${sql.identifier(name)}`)) {
+        for (const row of await rowsOf<JsonObject>(scanned.owner, sql`SELECT * FROM ${sql.identifier(schema)}.${sql.identifier(name)}`)) {
           for (const value of Object.values(row)) {
             values.push(value instanceof Uint8Array ? Buffer.from(value) : Buffer.from(value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value)));
           }

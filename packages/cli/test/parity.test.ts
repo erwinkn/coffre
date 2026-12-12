@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -120,7 +121,7 @@ test('enroll covers the enrollment routes and session approval remains unbuilt',
 });
 
 test('--version prints the version; help and --help the commands', async () => {
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  const { version } = parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   for (const flag of ['--version', '-v']) assert.deepEqual(await coffre([flag]), { code: 0, stdout: `${version}\n`, stderr: '' });
   for (const args of [[], ['--help'], ['help']]) {
     const run = await coffre(args);

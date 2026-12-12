@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -264,14 +265,14 @@ test('`coffre logout` ends the token it sends, and one that no longer stands is 
   assert.equal((await logout({ cookie: `${SESSION}=bo-web`, 'sec-fetch-site': 'cross-site' })).status, 403);
 });
 
-async function started(label = 'laptop'): Promise<{ device_code: string; user_code: string; [more: string]: unknown }> {
+async function started(label = 'laptop'): Promise<{ device_code: string; user_code: string }> {
   const response = await app.request('/api/auth/device', { method: 'POST', body: JSON.stringify({ client_label: label }) });
   assert.equal(response.status, 200);
   return (await response.json()) as { device_code: string; user_code: string };
 }
 const poll = async (code: string) => {
   const response = await app.request('/api/auth/device/token', { method: 'POST', body: JSON.stringify({ device_code: code }) });
-  return [response.status, await response.json()] as [number, Record<string, unknown>];
+  return [response.status, await response.json()] as [number, JsonObject];
 };
 const asBo = { cookie: `${SESSION}=bo-web`, 'sec-fetch-site': 'same-origin' };
 const decide = (code: string, approve: boolean, headers: Record<string, string> = asBo) =>
@@ -287,7 +288,7 @@ test('a device login over HTTP: the CLI starts it, Bo sees and approves it, the 
 
   const typed = login.user_code.replace('-', '').toLowerCase();
   const page = await app.request(`/api/device-logins/${typed}`, { headers: { cookie: `${SESSION}=bo-web` } });
-  const shown = (await page.json()) as { request: Record<string, unknown>; sessionDays: number };
+  const shown = (await page.json()) as { request: JsonObject; sessionDays: number };
   assert.equal(page.status, 200);
   assert.deepEqual({ ...shown, request: { ...shown.request, createdAt: undefined, expiresAt: undefined } }, {
     request: { userCode: login.user_code, clientLabel: 'laptop', clientIp: '192.0.2.7', createdAt: undefined, expiresAt: undefined }, sessionDays: 30,
@@ -343,7 +344,7 @@ test('a user code another login holds is drawn again, four times at most; then t
   assert.deepEqual([given.status, given.headers.get('retry-after'), ((await given.json()) as { error: string }).error, givenCalls.length], [503, '5', 'unavailable', 4]);
 });
 
-const waiting = (count: number, ip: string | null, more: Record<string, unknown> = {}) =>
+const waiting = (count: number, ip: string | null, more: object = {}) =>
   rows('deviceLogins', ...Array.from({ length: count }, () => ({
     id: randomUUID(), deviceCodeHash: Buffer.from(hex(randomUUID()), 'hex'), userCode: randomUUID(), clientLabel: null, clientIp: ip,
     createdAt: new Date(), expiresAt: new Date(Date.now() + 600_000), decidedAt: null, decision: null, generation: 0, principal: null, consumedAt: null, ...more,

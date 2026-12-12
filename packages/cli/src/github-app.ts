@@ -122,6 +122,7 @@ export async function createGitHubApp(step: Step, say: { aside: (text: string) =
         ? send(200, page("coffre's GitHub App", "<h1>coffre's GitHub App is made</h1><p>Back to your terminal: setup carries on there.</p>"))
         : send(400, page('coffre', `<h1>Not made</h1><p>${escape(error)}</p>`)),
     );
+    return undefined;
   });
   const port = await listen(server);
   try {

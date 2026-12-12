@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -317,7 +318,7 @@ test('the rows that lapsed go a day past their expiry, by a change the mirror fo
   assert.equal(approvals.length, 2);
   const [entry] = await rowsOf<{ kept: boolean; body: string }>(vault.owner, sql`SELECT kept, body FROM log WHERE body::jsonb ->> 'action' = 'upkeep.expire'`);
   assert.equal(entry?.kept, false, 'under the tree that ages out');
-  assert.deepEqual(JSON.parse(entry.body).objects, [`credential:${old.id}`, `device_login:${oldLogin.id}`, `enrollment_code:${free.id}`]);
+  assert.deepEqual(parseJson(entry.body).objects, [`credential:${old.id}`, `device_login:${oldLogin.id}`, `enrollment_code:${free.id}`]);
   assert.deepEqual(await minute(), [], 'the mirror followed');
 
   await world.amend(vault, 'credentials', sql`id = ${workload.id}`, { expiresAt: databaseAgo(2 * DAY) });
@@ -413,7 +414,7 @@ test('a registered OAuth client no MCP credential names goes a week after it was
   const left = await rowsOf<{ id: string }>(vault.owner, sql`SELECT id::text FROM oauth_clients ORDER BY id`);
   assert.deepEqual(left.map(({ id }) => id), [named.id, carried.id, young.id, forged].sort());
   const [entry] = await rowsOf<{ body: string }>(vault.owner, sql`SELECT body FROM log WHERE body::jsonb ->> 'action' = 'upkeep.expire'`);
-  assert.deepEqual(JSON.parse(entry!.body).objects, [`oauth_client:${unused.id}`]);
+  assert.deepEqual(parseJson(entry!.body).objects, [`oauth_client:${unused.id}`]);
   vault.tick(DAY);
   assert.deepEqual((await minute()).filter((finding) => finding.of !== JSON.stringify(['oauth_clients', forged])), []);
   assert.deepEqual((await rowsOf<{ id: string }>(vault.owner, sql`SELECT id::text FROM oauth_clients ORDER BY id`)).map(({ id }) => id), [named.id, carried.id, forged].sort());

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import { isCredentialScope, type CredentialScope } from '@coffre/core/access';
@@ -174,7 +176,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       if (vault.workloads === null || account === undefined || account.status !== 'active') return { refused: 'no_match' };
       const live = seen.bindings.filter((row) => row.principal === account.id && row.generation === account.generation && row.revokedAt === null && row.policy !== null && profiles.includes(row.profile));
       if (live.length > MAX_BINDINGS) return { refused: 'no_match' };
-      let found: { binding: Row<typeof bindings>; claims: Record<string, unknown>; spends: Buffer | null; token: Buffer | null; exp: number | null };
+      let found: { binding: Row<typeof bindings>; claims: JsonObject; spends: Buffer | null; token: Buffer | null; exp: number | null };
       const [enrollment] = seen.code;
       if (proof.kind === 'oidc') {
         if (proof.under.jwksUri.startsWith(CARRIED)) {
@@ -197,7 +199,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
         found = { binding: matched.binding, claims: matched.claims, spends: null, token: null, exp: null };
       }
       const { binding } = found;
-      const says = JSON.parse(binding.policy!) as BindingPolicy;
+      const says = parseJson(binding.policy!) as BindingPolicy;
       const refused = sessionRefusal(says, from.ip, { noReads: vault.workloads.noReads });
       if (refused !== null) return { refused };
       const [instance] = seen.instance;
@@ -209,7 +211,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       const expiresAt = new Date(Math.min(at + (enrollment ? ENROLLMENT_MS : SESSION_MS), notAfter));
       if (enrollment && expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
       const scope = scopeOf(enrollment?.scope ?? binding.scope);
-      const places = reachedBy(JSON.parse(scope) as CredentialScope, seen);
+      const places = reachedBy(parseJson(scope) as CredentialScope, seen);
       const run = runClaims(found.claims);
       const now = new Date(at);
       return {

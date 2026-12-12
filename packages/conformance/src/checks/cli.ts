@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -73,7 +74,7 @@ export class Cli {
   }
 
   session(): string {
-    const store = JSON.parse(readFileSync(join(this.home, '.coffre', 'credentials.json'), 'utf8')) as { instances: Record<string, { token?: string }> };
+    const store = parseJson(readFileSync(join(this.home, '.coffre', 'credentials.json'), 'utf8')) as { instances: Record<string, { token?: string }> };
     const token = store.instances[this.origin]?.token;
     expect(token !== undefined, `no session for ${this.origin} in the CLI's credentials`, Object.keys(store.instances));
     return token;
@@ -251,7 +252,7 @@ export async function manageByCli(cli: Cli): Promise<string> {
     const read = await service(['get', 'conformance-cli/ci/API_TOKEN']);
     expect(read.trim() === value, 'the issued token did not read the renamed secret', read);
 
-    const [listed] = JSON.parse(await coffre(['tokens', 'conformance-deploy', '--json'])) as { id: string; label: string }[];
+    const [listed] = parseJson(await coffre(['tokens', 'conformance-deploy', '--json'])) as { id: string; label: string }[];
     expect(listed?.label === 'conformance', 'tokens --json does not list the issued token', listed);
     const preview = await coffre(['tokens', 'revoke', 'conformance-deploy', listed!.id]);
     expect(/Nothing changed\. Re-run with --apply/.test(preview), 'tokens revoke without --apply did not preview', preview);
@@ -271,19 +272,19 @@ export async function manageByCli(cli: Cli): Promise<string> {
     await agent(['set', 'conformance-cli/ci/OTHER'], 'x\n', 1);
     const minted = await agent(['tokens', 'issue', '--label', 'again', '--scope', 'conformance-cli/ci=viewer'], undefined, 1);
     expect(/a personal token cannot do this/.test(minted), 'a personal token made another, or was not refused plainly', minted);
-    const [mine] = JSON.parse(await coffre(['tokens', '--json'])) as { id: string; label: string }[];
+    const [mine] = parseJson(await coffre(['tokens', '--json'])) as { id: string; label: string }[];
     expect(mine?.label === 'conformance-agent', 'tokens --json does not list the personal token', mine);
     await coffre(['tokens', 'revoke', mine!.id, '--apply']);
     await revoked(helper, ', with a personal token', ['get', 'conformance-cli/ci/API_TOKEN']);
 
     await coffre(['revoke', 'conformance-cli', 'conformance-deploy', '--env', 'ci', '--service']);
     await coffre(['archive', 'conformance-cli/ci/API_TOKEN']);
-    const keys = JSON.parse(await coffre(['list', 'conformance-cli/ci', '--json'])) as { key: string; archived: boolean }[];
+    const keys = parseJson(await coffre(['list', 'conformance-cli/ci', '--json'])) as { key: string; archived: boolean }[];
     expect(keys.length === 1 && keys[0]!.key === 'API_TOKEN' && keys[0]!.archived, 'the renamed secret is not listed, archived', keys);
     await coffre(['projects', 'archive', 'conformance-cli']);
-    const projects = JSON.parse(await coffre(['projects', '--json'])) as { slug: string; archivedAt: string | null }[];
+    const projects = parseJson(await coffre(['projects', '--json'])) as { slug: string; archivedAt: string | null }[];
     expect(projects.find(({ slug }) => slug === 'conformance-cli')?.archivedAt !== null, 'the project is not archived', projects);
-    const sessions = JSON.parse(await coffre(['sessions', '--json'])) as { kind: string; current: boolean }[];
+    const sessions = parseJson(await coffre(['sessions', '--json'])) as { kind: string; current: boolean }[];
     expect(sessions.some(({ kind, current }) => kind === 'cli' && current), "sessions --json does not mark this CLI's session", sessions);
     return `${steps.length} commands: ${[...new Set(steps)].join(', ')}; each token only in its 0600 file and piped to login, refused once revoked; a personal token reads within its scope and makes no token`;
   } finally {

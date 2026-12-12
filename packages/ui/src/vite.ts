@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { searchForWorkspaceRoot, type Plugin } from 'vite';
 
 export function versionDrift(root: string): string[] {
-  const own = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+  const own = parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
     version: string;
     peerDependencies: Record<string, string>;
   };

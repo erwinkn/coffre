@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -68,7 +69,7 @@ const written = async () => {
   return entryOf(world.keys, found!)!;
 };
 const named = (entry: Awaited<ReturnType<typeof written>>) =>
-  entry.rows.map(({ row: name, was, now }) => `${(JSON.parse(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
+  entry.rows.map(({ row: name, was, now }) => `${(parseJson(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await count('grants'), JSON.stringify(await members())];
   await run();
@@ -88,7 +89,7 @@ test('whoever runs the instance admits a member, with any role but Owner, which 
   const scope = { projects: { only: ['market'] }, environments: { only: ['prod', 'dev', 'dev'] } };
   const stored = { projects: { only: [market.id] }, environments: { only: ['dev', 'prod'] } };
   assert.deepEqual(await put('ada-cli', user('dev'), 'developer', scope), as(true, 'developer', stored));
-  assert.deepEqual(JSON.parse((await row(user('dev')))!.scope!), stored);
+  assert.deepEqual(parseJson((await row(user('dev')))!.scope!), stored);
   assert.ok(named(await written()).includes('projects read'), 'the project its scope names, by the slug it was named by');
   assert.deepEqual(await put('ada-cli', user('own'), 'owner', { projects: { except: [] }, environments: 'all' }), as(true, 'owner'));
   assert.deepEqual(await put('fay-cli', api.replace('api', 'ci')), as(true, 'member'), 'a service account');

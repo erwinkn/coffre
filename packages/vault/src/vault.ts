@@ -1,12 +1,13 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { withFreshness } from './ops/fresh.ts';
 import { keyCheckOf } from '@coffre/core/kek';
-import { PURPOSES, type About, type Answers, type Asked, type Change, type McpUnasked, type Presented, type Unasked, type Upstream, type UseInput, type Vault, type WorkloadsUnasked } from '@coffre/core/vault';
+import { PURPOSES, type About, type Asked, type Change, type McpUnasked, type Presented, type Unasked, type Upstream, type UseInput, type Vault, type WorkloadsUnasked } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
 import { logged } from '@coffre/db/dialect';
 
 import type { ResolvedVaultConfig } from './config.ts';
 import { caller } from './caller.ts';
-import { change, weigh, type Operation, type Parts } from './change.ts';
+import { change, weigh } from './change.ts';
 import { OPERATIONS } from './ops/index.ts';
 import { bound, HASH, presented, text } from './ops/input.ts';
 import { through } from './ops/via.ts';
@@ -55,7 +56,7 @@ function hostname(value: unknown): value is string {
 function upstreamOf(value: unknown): Upstream | null | undefined {
   if (value === null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const { credential, host, egress, ...rest } = value as Record<string, unknown>;
+  const { credential, host, egress, ...rest } = value as JsonObject;
   if (Object.keys(rest).length > 0 || !text(credential) || !(host === undefined || hostname(host)) || !(egress === undefined || egress === true)) return undefined;
   return { credential, ...(host === undefined ? {} : { host }), ...(egress === true ? { egress } : {}) };
 }
@@ -76,11 +77,13 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
   const serving: Serving = { ...prepared, db, now, wake: told };
   const operation = <O extends Change['op']>(input: Asked<O>) => {
     if (!Object.hasOwn(OPERATIONS, input.op)) throw new TypeError('a change names an operation the contract has');
-    const made = OPERATIONS[input.op] as unknown as (input: Asked<O>, vault: Deciding) => Operation<Parts, Answers[O], unknown>;
+    // Safety: Asked distributes over O and each variant carries its own operation name.
+    const op = input.op as O;
+    const made = OPERATIONS[op];
     const operation = made(input, prepared);
     if (!('via' in input) || input.via === undefined) return withFreshness(input, operation, prepared.passkeys);
     if (Object.hasOwn(UNASKED, input.op)) throw new TypeError('a change nobody asks is made for no connection');
-    return withFreshness(input, through(operation, input.via, presented(input as unknown as Presented).token), prepared.passkeys);
+    return withFreshness(input, through(operation, input.via, presented(input as Presented).token), prepared.passkeys);
   };
   return {
     async use(input) {

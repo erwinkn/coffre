@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,7 +28,7 @@ const alerts: SignerAlert[] = [];
 const webhook = createServer((request, response) => {
   let body = '';
   request.on('data', (chunk) => (body += chunk)).on('end', () => {
-    alerts.push(JSON.parse(body) as SignerAlert);
+    alerts.push(parseJson(body) as SignerAlert);
     response.end();
   });
 });
@@ -63,9 +65,9 @@ after(async () => {
   await vault.close();
 });
 
-async function call(body: { method: 'wake'; hash: string } | { method: 'status' | 'refusedStep' }): Promise<unknown> {
+async function call(body: { method: 'wake'; hash: string } | { method: 'status' | 'refusedStep' }): Promise<JsonValue | undefined> {
   const response = await worker.fetch('/', { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
-  const answer = (await response.json()) as { ok: boolean; result?: unknown; error?: string };
+  const answer = (await response.json()) as { ok: boolean; result?: JsonValue; error?: string };
   assert.ok(answer.ok, answer.error ?? 'the call failed');
   return answer.result;
 }

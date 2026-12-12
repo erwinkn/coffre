@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { generateToken, hashToken, tokenKind } from '@coffre/core/identity';
 import { ClientInvalid, clientIdKept, clientName, MCP_SCOPES, parseScopes, redirectKind, registrationRedirects, scopeString, type McpScope } from '@coffre/core/mcp';
 import type { Asked } from '@coffre/core/vault';
@@ -179,7 +180,7 @@ export const oauthRegister: Path = async (request, runtime, sourceIp) => {
       throw error instanceof ApiError ? new OAuthError('invalid_client_metadata', error.message) : error;
     });
     if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new OAuthError('invalid_client_metadata', 'the registration is not a JSON object');
-    const fields = body as Record<string, unknown>;
+    const fields = body as JsonObject;
     const method = fields.token_endpoint_auth_method;
     if (method !== undefined && method !== 'none') {
       throw new OAuthError('invalid_client_metadata', 'coffre registers public clients only: token_endpoint_auth_method must be none');

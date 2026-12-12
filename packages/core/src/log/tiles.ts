@@ -38,7 +38,7 @@ function hashUp(hashes: readonly Hash[]): Hash {
   return Buffer.from(layer[0]!);
 }
 
-export function tilesFor(compute: (nodes: Nodes) => unknown): TileKey[] {
+export function tilesFor(compute: (nodes: Nodes) => void): TileKey[] {
   const seen = new Map<string, TileKey>();
   compute((level, index) => {
     const { tile } = tileOf(level, index);

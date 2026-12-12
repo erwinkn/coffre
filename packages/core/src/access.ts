@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 export const PERMISSIONS = [
   'secret.read',
   'secret.use',
@@ -247,11 +248,11 @@ export function isScope(value: unknown): value is Scope {
     if (typeof filter !== 'object' || filter === null || Array.isArray(filter)) return false;
     const keys = Object.keys(filter);
     if (keys.length !== 1 || (keys[0] !== 'only' && keys[0] !== 'except')) return false;
-    const list = (filter as Record<string, unknown>)[keys[0]];
+    const list = (filter as JsonObject)[keys[0]];
     return Array.isArray(list) && list.every((item) => typeof item === 'string' && item.length > 0);
   };
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const { projects, environments, ...rest } = value as Record<string, unknown>;
+  const { projects, environments, ...rest } = value as JsonObject;
   return Object.keys(rest).length === 0 && isFilter(projects) && isFilter(environments);
 }
 
@@ -395,7 +396,7 @@ export function isCredentialScope(value: unknown): value is CredentialScope {
   const column = (list: unknown) => Array.isArray(list) && list.every((permission) => PERMISSIONS.includes(permission as Permission)) && new Set(list).size === list.length;
   return value.every((grant: unknown) => {
     if (typeof grant !== 'object' || grant === null || Array.isArray(grant)) return false;
-    const { projectId, environmentId, role, permissions, sensitive, reads, ...rest } = grant as Record<string, unknown>;
+    const { projectId, environmentId, role, permissions, sensitive, reads, ...rest } = grant as JsonObject;
     if (Object.keys(rest).length > 0 || typeof projectId !== 'string' || typeof role !== 'string') return false;
     if (sensitive !== undefined && typeof sensitive !== 'boolean') return false;
     if (reads !== undefined && environmentId === null) return false;
@@ -405,7 +406,7 @@ export function isCredentialScope(value: unknown): value is CredentialScope {
       if (!isBuiltinRole(role)) return false;
     } else {
       if (typeof permissions !== 'object' || permissions === null || Array.isArray(permissions)) return false;
-      const { normal, protected: guarded, ...more } = permissions as Record<string, unknown>;
+      const { normal, protected: guarded, ...more } = permissions as JsonObject;
       if (Object.keys(more).length > 0 || !column(normal) || !column(guarded)) return false;
     }
     const definition = scopeDefinition(grant as ScopeGrant);

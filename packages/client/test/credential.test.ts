@@ -1,3 +1,5 @@
+import { parseJson } from '../src/json.ts';
+import type { JsonObject } from '../src/json.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { credential } from '../src/credential.ts';
@@ -30,9 +32,9 @@ test('a successful HTTP status preserves a JSON body error', async () => {
 });
 
 test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details, and backwards-compatible signatures', async () => {
-  const sent: { url: string; body?: Record<string, unknown> }[] = [];
+  const sent: { url: string; body?: JsonObject }[] = [];
   const cred = credential('auth', { COFFRE_CREDENTIALS: JSON.stringify({ auth: 'https://proxy.example/use/project/dev/auth' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
-    const parsed = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    const parsed = typeof init?.body === 'string' ? (parseJson(init.body) as JsonObject) : undefined;
     sent.push({ url: input, body: parsed });
     if (parsed?.encrypt) return Response.json({ iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' });
     if (parsed?.decrypt) return Response.json({ plaintext: 'cGxhaW4', version: 1, stale: true });
@@ -76,9 +78,9 @@ test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details
 });
 
 test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-trip cleanly', async () => {
-  const sent: { url: string; body?: Record<string, unknown> }[] = [];
+  const sent: { url: string; body?: JsonObject }[] = [];
   const cred = credential('box', { COFFRE_CREDENTIALS: JSON.stringify({ box: 'https://proxy.example/use/project/dev/box' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
-    const parsed = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    const parsed = typeof init?.body === 'string' ? (parseJson(init.body) as JsonObject) : undefined;
     sent.push({ url: input, body: parsed });
     if (parsed?.sign) return Response.json({ signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' });
     if (parsed?.rewrap && 'items' in (parsed.rewrap as object)) {
@@ -171,7 +173,7 @@ test('HMAC batch clients reject incomplete or malformed results', async () => {
 
 test('the HMAC batch SDK preserves unexpected item fields for server validation', async () => {
   const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
-    const { sign } = JSON.parse(String(init?.body));
+    const { sign } = parseJson(String(init?.body));
     assert.deepEqual(sign.items, [{ message: 'YQ', version: 1 }]);
     return Response.json({ message: 'unrecognized field "version"' }, { status: 400 });
   });
@@ -187,7 +189,7 @@ test('batch verification preserves version getters and rejects a version supplie
     get purpose() { return 'p'; }
   }
   const mac = credential('mac', { COFFRE_CREDENTIALS: '{"mac":"https://proxy.example/use/p/dev/mac"}', COFFRE_HANDLE: 'handle' }, async (_, init) => {
-    const { verify } = JSON.parse(String(init?.body));
+    const { verify } = parseJson(String(init?.body));
     assert.deepEqual(verify.items, [{ message: 'YQ', signature: 's', purpose: 'p', version: 1 }]);
     return Response.json({ items: [{ valid: true, stale: true, version: 1 }] });
   });

@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { checkContext, type SecretContext } from '../context.ts';
 import { signV4, type AwsCredentials } from './sigv4.ts';
 import { cancellable, checkOperation, delay, operationSignal } from './cancellation.ts';
@@ -47,7 +48,7 @@ export class AwsKmsKekProvider implements KekProvider {
         `the KMS key must be a key ARN, like arn:aws:kms:eu-west-3:123456789012:key/<id>, not an alias; got "${options.keyArn}"`,
       );
     }
-    const [, partition, region] = match as unknown as [string, string, string];
+    const [, partition, region] = match;
     this.keyId = options.keyArn;
     this.#region = region;
     this.#url = new URL(`https://kms.${region}.amazonaws.com${partition === 'aws-cn' ? '.cn' : ''}/`);
@@ -192,10 +193,10 @@ function base64(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 }
 
-function parse(text: string): Record<string, unknown> | null {
+function parse(text: string): JsonObject | null {
   try {
     const value = JSON.parse(text) as unknown;
-    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+    return typeof value === 'object' && value !== null ? (value as JsonObject) : null;
   } catch {
     return null;
   }

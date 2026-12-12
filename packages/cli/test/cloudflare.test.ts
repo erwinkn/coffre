@@ -1,3 +1,4 @@
+import { parseJson, urlComponent } from '@coffre/client';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -259,9 +260,9 @@ test("wrangler deploys with the secrets on its stdin, as its secrets file: never
     const key = 'K'.repeat(43) + '=';
     await deployWorker(wrangler, 'vault/wrangler.jsonc', 'acc-acme', { VAULT_KEY: key });
     await deployWorker(wrangler, 'app/wrangler.jsonc', 'acc-acme', {});
-    const calls = readFileSync(join(dir, '.state', 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const calls = readFileSync(join(dir, '.state', 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => parseJson(line));
     assert.deepEqual(calls[0].args, ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin']);
-    assert.deepEqual(JSON.parse(calls[0].stdin), { VAULT_KEY: key });
+    assert.deepEqual(parseJson(calls[0].stdin), { VAULT_KEY: key });
     assert.equal(calls[0].account, 'acc-acme');
     assert.deepEqual(calls[1].args, ['deploy', '-c', 'app/wrangler.jsonc']);
     assert.deepEqual(await new CloudflareApi(TOKEN, cloudflare.url).secretNames('acc-acme', 'coffre-vault'), ['VAULT_KEY']);
@@ -307,7 +308,7 @@ function signInSetup(t: { after: (fn: () => Promise<void>) => void }) {
     remove();
   });
   const login = () =>
-    until(() => (existsSync(join(state, 'login')) ? (JSON.parse(readFileSync(join(state, 'login'), 'utf8')) as { port: number; state: string }) : undefined));
+    until(() => (existsSync(join(state, 'login')) ? (parseJson(readFileSync(join(state, 'login'), 'utf8')) as { port: number; state: string }) : undefined));
   return { dir, state, opener, terminal, printed, signing, login };
 }
 
@@ -334,7 +335,7 @@ test("Cloudflare sign-in: wrangler's login, finished by its callback pasted back
   await type(terminal.keys, `http://localhost:${port}/oauth/callback?code=c0de&state=${nonce}\r`);
   await signing;
   assert.ok(!terminal.drawn().includes('c0de'), 'the pasted address is never drawn');
-  const calls = readFileSync(join(state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line).args.join(' '));
+  const calls = readFileSync(join(state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => parseJson(line).args.join(' '));
   assert.deepEqual(calls, ['auth token --json', 'login --browser=false', 'auth token --json']);
 });
 
@@ -452,10 +453,10 @@ test("the GitHub App's manifest: named for the address, private, coffre's callba
 test('the page and the data: address post the same manifest, to GitHub and nowhere else', () => {
   const github = { web: 'https://github.com', api: 'https://api.github.com' };
   const manifest = appManifest('https://secrets.acme.test', 'http://127.0.0.1:5000/created');
-  for (const html of [manifestPage(github, manifest, 'st4te'), decodeURIComponent(manifestAddress(github, manifest, 'st4te').slice('data:text/html,'.length))]) {
+  for (const html of [manifestPage(github, manifest, 'st4te'), urlComponent(manifestAddress(github, manifest, 'st4te').slice('data:text/html,'.length))]) {
     const form = manifestForm(html);
     assert.equal(form.action, 'https://github.com/settings/apps/new?state=st4te');
-    assert.deepEqual(JSON.parse(form.manifest), manifest);
+    assert.deepEqual(parseJson(form.manifest), manifest);
     assert.equal([...html.matchAll(/https?:\/\/[^\s"'<]+/g)].filter(([url]) => !url.startsWith('https://github.com/') && !url.includes('acme.test') && !url.startsWith('http://127.0.0.1:5000/')).length, 0);
   }
   const address = manifestAddress(github, manifest, 'st4te');
@@ -548,7 +549,7 @@ for (const road of ['the browser here', 'the address pasted back'] as const) {
         assert.match(await done.text(), /coffre's GitHub App is made/);
       } else {
         const data = printed[1]![1];
-        const back = new URL(await submitManifest(decodeURIComponent(data.slice('data:text/html,'.length))));
+        const back = new URL(await submitManifest(urlComponent(data.slice('data:text/html,'.length))));
         const other = new URL(back.href);
         other.searchParams.set('state', 'another-run');
         await type(terminal.keys, `${other.href}\r`);

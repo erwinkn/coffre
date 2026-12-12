@@ -149,7 +149,7 @@ function lookupSelf(me: Me, now = Date.now()) {
   };
 }
 
-function success(data: unknown, auth: Record<string, unknown> | null = null, warnings: string[] | null = null): Response {
+function success(data: unknown, auth: object | null = null, warnings: string[] | null = null): Response {
   return Response.json(
     { request_id: crypto.randomUUID(), lease_id: '', renewable: false, lease_duration: 0, data, wrap_info: null, warnings, auth, mount_type: 'kv' },
     { headers: { 'cache-control': 'no-store' } },

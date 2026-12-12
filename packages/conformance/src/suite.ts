@@ -80,7 +80,7 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('exchanges limited', { binding }, () => exchangesLimited(deployment));
   await report.check('tokens unlogged', { binding }, () => tokensUnlogged(deployment));
 
-  await report.check('keys behind writes', { people }, ({ people }) => writesAgree(deployment));
+  await report.check('keys behind writes', { people }, () => writesAgree(deployment));
   await report.check('no audit, no value', all, ({ people, canaries }) => noAuditNoValue(deployment, people, canaries));
 
   await report.check('access authorship', { people }, ({ people }) => accessAuthorship(deployment, people));

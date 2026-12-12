@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { createHash, randomBytes } from 'node:crypto';
 import { after } from 'node:test';
 
@@ -78,7 +80,7 @@ export async function client(token: string, mode: 'modern' | 'legacy', options: 
       fetch: async (input, init) => {
         const request = new Request(input, init);
         const body = request.method === 'POST' ? await request.text() : undefined;
-        sent.push(`${request.method} ${body === undefined ? '-' : ((JSON.parse(body) as { method?: string }).method ?? '-')} ${request.headers.get('mcp-protocol-version') ?? '-'}`);
+        sent.push(`${request.method} ${body === undefined ? '-' : ((parseJson(body) as { method?: string }).method ?? '-')} ${request.headers.get('mcp-protocol-version') ?? '-'}`);
         return app.request(new URL(request.url).pathname, { method: request.method, headers: request.headers, ...(body === undefined ? {} : { body }) });
       },
     }),
@@ -86,9 +88,9 @@ export async function client(token: string, mode: 'modern' | 'legacy', options: 
   return mcp;
 }
 
-export type Result = { structuredContent?: Record<string, unknown>; content: { type: string; text?: string }[]; isError?: boolean };
+export type Result = { structuredContent?: JsonObject; content: { type: string; text?: string }[]; isError?: boolean };
 
-export function raw(token: string, body: Record<string, unknown>, headers: Record<string, string | null> = {}): Promise<Response> {
+export function raw(token: string, body: JsonObject, headers: Record<string, string | null> = {}): Promise<Response> {
   const base: Record<string, string> = {
     authorization: `Bearer ${token}`,
     'content-type': 'application/json',
@@ -103,11 +105,11 @@ export function raw(token: string, body: Record<string, unknown>, headers: Recor
   return app.request('/mcp', { method: 'POST', headers: base, body: JSON.stringify({ jsonrpc: '2.0', id: 7, ...body }) });
 }
 
-export function envelope(capabilities: Record<string, unknown> = {}) {
+export function envelope(capabilities: JsonObject = {}) {
   return { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': capabilities };
 }
 
-export async function callRaw(token: string, name: string, args: Record<string, unknown>, more: Record<string, unknown> = {}, capabilities: Record<string, unknown> = {}) {
+export async function callRaw(token: string, name: string, args: JsonObject, more: JsonObject = {}, capabilities: JsonObject = {}) {
   const response = await raw(token, { method: 'tools/call', params: { name, arguments: args, ...more, _meta: envelope(capabilities) } }, { 'mcp-name': name });
-  return { status: response.status, headers: response.headers, body: (await response.json()) as { result?: Result & Record<string, unknown>; error?: { code: number; message: string } } };
+  return { status: response.status, headers: response.headers, body: (await response.json()) as { result?: Result & JsonObject; error?: { code: number; message: string } } };
 }

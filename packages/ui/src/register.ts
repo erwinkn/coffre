@@ -102,7 +102,7 @@ const routeTree = root.addChildren([
 ]);
 
 declare module '@tanstack/react-router' {
-  interface Register {
+  export interface Register {
     router: ReturnType<typeof createRouter<typeof routeTree>>;
   }
 }

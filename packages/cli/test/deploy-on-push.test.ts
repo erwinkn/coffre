@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -130,7 +131,7 @@ test("a directory's remote: origin, or its only one; none without git", (t) => {
 test("the forms setup fills in: the dashboard's for the deploy's token, GitHub's for a day's token on the repository's secrets", () => {
   const form = new URL(tokenForm(tokenName(REPOSITORY), ZONE));
   assert.equal(form.origin + form.pathname, 'https://dash.cloudflare.com/profile/api-tokens');
-  assert.deepEqual(JSON.parse(form.searchParams.get('permissionGroupKeys')!), [
+  assert.deepEqual(parseJson(form.searchParams.get('permissionGroupKeys')!), [
     { key: 'workers_scripts', type: 'edit' },
     { key: 'account_settings', type: 'read' },
     { key: 'workers_kv_storage', type: 'edit' },
@@ -138,7 +139,7 @@ test("the forms setup fills in: the dashboard's for the deploy's token, GitHub's
     { key: 'workers_routes', type: 'edit' },
   ]);
   assert.deepEqual([form.searchParams.get('accountId'), form.searchParams.get('zoneId'), form.searchParams.get('name')], ['*', 'all', 'coffre deploys: acme/secrets']);
-  assert.ok(!JSON.parse(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!).some(({ key }: { key: string }) => key === 'workers_routes'));
+  assert.ok(!parseJson(new URL(tokenForm('x', null)).searchParams.get('permissionGroupKeys')!).some(({ key }: { key: string }) => key === 'workers_routes'));
 
   const pat = new URL(githubTokenForm({ web: 'https://github.com', api: 'https://api.github.com' }, REPOSITORY));
   assert.equal(pat.href.split('?')[0], 'https://github.com/settings/personal-access-tokens/new');

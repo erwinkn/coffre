@@ -1,6 +1,6 @@
 import { useLoaderData, useParams, useSearch } from '@tanstack/react-router';
 
-type PageOptions = { loader?: (context: never) => unknown; validateSearch?: (search: never) => unknown };
+type PageOptions = { loader?: (context: never) => void; validateSearch?: (search: never) => void };
 
 type Params<TOptions extends PageOptions> = Parameters<NonNullable<TOptions['loader']>>[0] extends { params: infer P } ? P : object;
 

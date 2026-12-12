@@ -1,4 +1,5 @@
-import type { PluginContext, Used, WorkloadUse } from '../../src/plugins.ts';
+import { pluginContext } from '../plugin-context.ts';
+import type { Used, WorkloadUse } from '../../src/plugins.ts';
 import { credentialProxy, header, sigv4, type Egress } from '../../src/plugins/credential-proxy.ts';
 
 type Env = { EGRESS: Egress; MISSING?: Egress; UPSTREAM: string };
@@ -8,7 +9,7 @@ const AWS = { AWS_ACCESS_KEY_ID: 'AKIAREAL0123456789AB', AWS_SECRET_ACCESS_KEY: 
 
 const session: WorkloadUse = { principal: 'token:api-prod', hdr: ['content-type', 'content-digest'], nonce: 'nonce-1', path: 'market/dev' };
 
-const coffre = {
+const coffre = pluginContext({
   publicUrl: 'https://secrets.acme.example',
   workload: async (request: Request) => (/^DPoP coffre_wl_/.test(request.headers.get('authorization') ?? '') ? session : null),
   handle: async () => ({ expiresAt: new Date(Date.now() + 3_600_000).toISOString(), paths: ['market/dev'] }),
@@ -19,7 +20,7 @@ const coffre = {
     environment: { path: 'market/dev', personal: false },
     workload: typeof caller === 'string' ? null : { policy: {} as never, constraints: null },
   }),
-} as unknown as PluginContext;
+});
 
 const proxy = (egress: Egress | undefined, upstream: string) =>
   credentialProxy({

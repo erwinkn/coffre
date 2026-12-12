@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -40,7 +41,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; principal?: { id: string } } & Record<string, unknown>;
+type Body = { error?: string; principal?: { id: string } } & JsonObject;
 const answered = async (response: Promise<Response>): Promise<[number, Body]> => {
   const got = await response;
   return [got.status, (await got.json()) as Body];

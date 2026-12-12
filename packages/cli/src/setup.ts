@@ -1,5 +1,6 @@
+import { urlComponent } from '@coffre/client';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -13,7 +14,7 @@ import { init, KINDS, UNRELEASED, type Kind } from './init.ts';
 import { generateKeys, jsonWarning, keyGuide, keyValues, needsTerminal, type Keys } from './keys.ts';
 import { type GuideBlock, type Screen, showSecrets, type Value } from './secrets.ts';
 import { StepFailed, Steps } from './steps.ts';
-import { Cancelled, type Keyboard, listed, openTerminal, type Output, paragraph, release, row, select, style, type Style } from './tty.ts';
+import { Cancelled, type Keyboard, listed, openTerminal, type Output, paragraph, release, row, select, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 import { Cloudflare, type Database, deployedSummary, Later } from './workers.ts';
 
@@ -199,7 +200,7 @@ async function scaffold(dir: string, keys: Keyboard, out: Output, clean: (error:
 type Inspected = { connections: Connections; used: boolean; existing: ReadonlyMap<string, boolean> };
 
 async function inspect(administrator: URL, workers: boolean, out: Output, clean: (error: unknown) => string): Promise<Inspected> {
-  const user = decodeURIComponent(administrator.username);
+  const user = urlComponent(administrator.username);
   const where = whereOf(administrator);
   const steps = new Steps(
     out,
@@ -238,7 +239,7 @@ async function inspect(administrator: URL, workers: boolean, out: Output, clean:
 }
 
 function whereOf(administrator: URL): string {
-  return `${administrator.hostname}${decodeURIComponent(administrator.pathname)}`;
+  return `${administrator.hostname}${urlComponent(administrator.pathname)}`;
 }
 
 async function installFirst(dir: string, out: Output, clean: (error: unknown) => string): Promise<void> {
@@ -263,7 +264,7 @@ async function run(
   clean: (error: unknown) => string,
 ): Promise<SetupResult> {
   const { cloudflare, connections } = options;
-  const user = decodeURIComponent(administrator.username);
+  const user = urlComponent(administrator.username);
   const version = cliVersion();
   const steps = new Steps(
     out,
@@ -382,7 +383,7 @@ async function holdsData(client: PostgresClient): Promise<boolean> {
 }
 
 function asRead(administrator: URL, used: boolean, existing: ReadonlyMap<string, boolean>): Database {
-  const user = decodeURIComponent(administrator.username);
+  const user = urlComponent(administrator.username);
   const login = (component: Runtime) => ({ login: loginFor(ROLES[component], user), exists: existing.has(ROLES[component]) });
   return { administrator, used, logins: { app: login('app'), vault: login('vault') } };
 }
@@ -435,7 +436,7 @@ async function changeRole(client: PostgresClient, user: string, role: string, sq
 }
 
 async function activate(administrator: URL, backup: Login, out: Output, clean: (error: unknown) => string): Promise<void> {
-  const user = decodeURIComponent(administrator.username);
+  const user = urlComponent(administrator.username);
   const steps = new Steps(out, [`Give ${backup.role} the password shown`], () => null, clean);
   const client = postgresClient(administrator.href, { max: 1, application_name: 'coffre-setup' });
   try {

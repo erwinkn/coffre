@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -56,7 +57,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const as = (label: string, init: RequestInit = {}) => ({ ...init, headers: { authorization: `Bearer ${label}`, ...(init.headers as Record<string, string> | undefined) } });
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, as(label, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }));

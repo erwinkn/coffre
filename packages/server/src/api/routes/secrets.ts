@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { formatRecipe, parseRecipe, recipeProblem, type Generation } from '@coffre/core/recipe';
@@ -51,7 +52,7 @@ const sourcePath = readPath.refine((path) => path.key !== undefined && personalO
 
 const generation = z.object({ recipe: z.string().max(64), pair: z.object({ private: secretKey, public: secretKey }).strict().optional() }).strict();
 
-function generationProblem(patch: Readonly<Record<string, unknown>>): string | null {
+function generationProblem(patch: Readonly<JsonObject>): string | null {
   const generationOf = (value: unknown): Generation | null =>
     value !== null && typeof value === 'object' && 'generated' in value ? (value as { generated: Generation }).generated : null;
   for (const [key, value] of Object.entries(patch)) {

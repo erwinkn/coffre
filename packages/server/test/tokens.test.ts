@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -65,7 +66,7 @@ async function instanceOf(setting: string) {
   app.calls.length = 0;
 }
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const call = async (bearer: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${bearer}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -255,9 +256,11 @@ test("ending a session: the caller's own, or anyone's to whoever runs the instan
 
 test("behind Cloudflare Access there are no tokens, handles or sessions of coffre's: 404, before the vault is asked", async () => {
   const asked: string[] = [];
-  const ctx = { auth: { mode: 'cloudflare' }, vault: new Proxy({}, { get: (_, name) => () => asked.push(String(name)) }), caller: async () => asked.push('caller') } as unknown as ApiContext;
+  const vault = new Proxy({}, { get: (_, name) => () => asked.push(String(name)) });
+  const ctx: Pick<ApiContext, 'caller'> & { auth: { mode: 'cloudflare' }; vault: object } = { auth: { mode: 'cloudflare' }, vault, caller: async () => { asked.push('caller'); throw new Error('unexpected caller'); } };
   for (const [key, def] of Object.entries(tokenRoutes)) {
-    await assert.rejects((def.run as (ctx: ApiContext, call: unknown) => Promise<unknown>)(ctx, { params: { member: ci, id: ids.ciToken }, input: { label: 'run', paths: ['market/dev'], expiresInDays: 1 }, query: {} }), (error: ApiError) => error.code === 'not_found', key);
+    // Safety: Cloudflare mode must refuse the route before the rest of the context is read.
+    await assert.rejects((def.run as (ctx: ApiContext, call: unknown) => Promise<object>)(ctx as ApiContext, { params: { member: ci, id: ids.ciToken }, input: { label: 'run', paths: ['market/dev'], expiresInDays: 1 }, query: {} }), (error: ApiError) => error.code === 'not_found', key);
   }
   assert.deepEqual(asked, []);
 });

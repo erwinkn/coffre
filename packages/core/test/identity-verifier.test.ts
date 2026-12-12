@@ -107,7 +107,9 @@ test('rejects an HMAC token that reuses the public key as the shared secret', as
 
 test('rejects an empty or missing token', async () => {
   await assert.rejects(() => verifier.verify(''), /token/i);
-  await assert.rejects(() => verifier.verify(undefined as unknown as string), /token/i);
+  const missing: unknown = undefined;
+  // Safety: Deliberately pass a missing token to test the runtime check.
+  await assert.rejects(() => verifier.verify(missing as string), /token/i);
   await assert.rejects(() => verifier.verify('not-a-jwt'), /.+/);
 });
 

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -64,7 +65,7 @@ test('a policy holds only what its profile allows, and is canonical: one policy,
   assert.equal(policyText(policy), `{"mintedBy":"token:deploy","reads":{"${ENV}":{"keys":["${KEY}"]}},"replicas":2,"sources":["162.220.232.0/24","2001:db8::/32"]}`);
   const again = checkPolicy('enrollment', { replicas: 2, sources: ['2001:db8::/32', '162.220.232.0/24'], mintedBy: 'token:deploy', reads: { [ENV]: { keys: [KEY] } } }, { service: SERVICE });
   assert.equal(policyText(again), policyText(policy));
-  assert.deepEqual(checkPolicy('enrollment', JSON.parse(policyText(policy)), { service: SERVICE }), policy);
+  assert.deepEqual(checkPolicy('enrollment', parseJson(policyText(policy)), { service: SERVICE }), policy);
 
   for (const profile of ['github', 'github-reusable', 'github-reusable-organization', 'gcp', 'fly', 'vercel'] as const) {
     assert.equal(policyText(checkPolicy(profile, {}, { service: SERVICE })), '{"keyAudience":true}', profile);

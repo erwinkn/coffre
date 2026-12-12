@@ -17,9 +17,9 @@ const IDLE_DATABASE_MS = 5000;
 
 export const SIGNER = 'signer';
 
-export type SignerNamespace = {
-  idFromName(name: string): unknown;
-  get(id: unknown): { adopt(): Promise<boolean>; wake(hash: Uint8Array): Promise<void>; status(): Promise<SignerStatus> };
+export type SignerNamespace<Id = unknown> = {
+  idFromName(name: string): Id;
+  get(id: Id): { adopt(): Promise<boolean>; wake(hash: Uint8Array): Promise<void>; status(): Promise<SignerStatus> };
 };
 
 export const signerOf = (namespace: SignerNamespace, name: string) => namespace.get(namespace.idFromName(name));

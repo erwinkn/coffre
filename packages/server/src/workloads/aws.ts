@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import type { CallerIdentity } from '@coffre/core/identity';
@@ -29,7 +30,7 @@ export type CheckedAwsRequest = { url: string; region: string; headers: Record<s
 export function checkAwsRequest(input: unknown, expected: { publicUrl: string; jkt: string; now: number }): CheckedAwsRequest | AwsRefusal {
   const malformed = (why: string) => refusal('malformed', `the aws proof ${why}`);
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return malformed('is { url, headers, body }');
-  const { url, headers: given, body, ...rest } = input as Record<string, unknown>;
+  const { url, headers: given, body, ...rest } = input as JsonObject;
   if (Object.keys(rest).length > 0) return malformed(`holds url, headers and body, not ${Object.keys(rest).join(', ')}`);
   if (typeof url !== 'string' || typeof body !== 'string' || typeof given !== 'object' || given === null || Array.isArray(given)) {
     return malformed('is { url, headers, body }, the first and last strings');
@@ -53,7 +54,7 @@ export function checkAwsRequest(input: unknown, expected: { publicUrl: string; j
   }
   const authorization = AUTHORIZATION.exec(headers.authorization ?? '');
   if (authorization === null) return malformed('has no authorization of SigV4 for sts: AWS4-HMAC-SHA256 Credential=…/<date>/<region>/sts/aws4_request, SignedHeaders=…, Signature=…');
-  const [, , scopeDate, scopeRegion, signedList] = authorization as unknown as [string, string, string, string, string];
+  const [, , scopeDate, scopeRegion, signedList] = authorization;
   if (scopeRegion !== region) return malformed(`is signed for ${scopeRegion}, and sent to ${region}'s host`);
   const signed = signedList.split(';');
   const sorted = [...new Set(signed)].sort();

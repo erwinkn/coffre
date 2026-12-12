@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -13,7 +15,7 @@ import { PgTable } from 'drizzle-orm/pg-core';
 import { failureOf } from '../src/failure.ts';
 import { Busy, CHANGE_LOCK, change, commit, drop, part, prepare, put, weigh, written, type Operation, type Parts, type Refusal, type Seen, type Write } from '../src/change.ts';
 import { entryOf, type Said } from '../src/entry.ts';
-import { keyOf, nameOf, sealedBy, shapeOf, type Fresh, type Row, type Sealed } from '../src/rows.ts';
+import { keyOf, nameOf, shapeOf, type Fresh, type Row, type Sealed } from '../src/rows.ts';
 import { postgresProxy } from '../../../scripts/postgres-proxy.ts';
 import { emptyDatabase, openTestVault, VAULT_URL } from './database.ts';
 import { binding, credential } from './world.ts';
@@ -122,7 +124,7 @@ test('every sealed table has a row that reads back as the vault sealed it', asyn
     const found = await seenOf(table);
     assert.equal(found.length, wrote.length, `${shapeOf(table).name}: rows the vault wrote and does not take as its own`);
     for (const [, row] of wrote) {
-      const { mac: _, ...read } = found.find((other) => nameOf(table, other) === nameOf(table, row))! as Record<string, unknown>;
+      const { mac: _, ...read } = found.find((other) => nameOf(table, other) === nameOf(table, row))! as JsonObject;
       delete read.activeSubject;
       assert.deepEqual(read, row, `${shapeOf(table).name} reads back as written`);
     }
@@ -362,7 +364,7 @@ test('a change that is a use of a binding moves its last use on, to its entry\'s
     decide: ({ binding: [found], who: [was] }) => ({ writes: [put(principals, member(ada, to), was!)], once, used: found!, entry: said('token.exchange', api), answer: to }),
   });
   const lastUse = async () => (await rowsOf<{ at: string | null }>(vault.owner, sql`SELECT last_used_at AS at FROM bindings WHERE id = ${bound.id}`)).map(({ at }) => (at === null ? null : new Date(at).getTime()))[0];
-  const entryAt = async () => (JSON.parse((await rowsOf<{ body: string }>(vault.owner, sql`SELECT body FROM log_pending ORDER BY id DESC LIMIT 1`))[0]!.body) as { at: number }).at;
+  const entryAt = async () => (parseJson((await rowsOf<{ body: string }>(vault.owner, sql`SELECT body FROM log_pending ORDER BY id DESC LIMIT 1`))[0]!.body) as { at: number }).at;
 
   const lost = await prepare(vault, exchange('admin'));
   await done({ read: { who: read.who }, decide: ({ who: [was] }) => ({ writes: [put(principals, member(ada, 'auditor'), was!)], entry: said('role.auditor', ada), answer: null }) });

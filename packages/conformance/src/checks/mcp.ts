@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { createHash, randomBytes } from 'node:crypto';
 
 import { CoffreError, type AuditEntryView } from '@coffre/client';
@@ -20,16 +21,16 @@ type Tokens = { access_token: string; refresh_token: string; scope: string; toke
 
 const base64url = (bytes: Buffer) => bytes.toString('base64url');
 
-async function json(response: Response): Promise<Record<string, unknown>> {
+async function json(response: Response): Promise<JsonObject> {
   const text = await response.text();
   try {
-    return JSON.parse(text) as Record<string, unknown>;
+    return JSON.parse(text) as JsonObject;
   } catch {
     return { text };
   }
 }
 
-function mcp(deployment: Deployment, headers: Record<string, string>, method = 'server/discover', params: Record<string, unknown> = {}): Promise<Response> {
+function mcp(deployment: Deployment, headers: Record<string, string>, method = 'server/discover', params: JsonObject = {}): Promise<Response> {
   return fetch(`${deployment.origin}/mcp`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
@@ -84,7 +85,7 @@ async function redeem(deployment: Deployment, clientId: string, { code, verifier
   expect(answer.status === 200 && typeof body.access_token === 'string' && typeof body.refresh_token === 'string',
     `redeeming the code answered ${answer.status}`, body);
   expect(answer.headers.get('cache-control') === 'no-store', 'tokens were answered without cache-control: no-store');
-  return body as unknown as Tokens;
+  return body as Tokens;
 }
 
 async function refused(deployment: Deployment, what: string, fields: Record<string, string>): Promise<void> {
@@ -163,7 +164,7 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
 
   const rotate = (refresh: string) => token(deployment, { grant_type: 'refresh_token', refresh_token: refresh, client_id: clientId });
   const rotated = await rotate(first.refresh_token);
-  const next = (await json(rotated)) as unknown as Tokens;
+  const next = (await json(rotated)) as Tokens;
   expect(rotated.status === 200 && next.refresh_token !== first.refresh_token, `refreshing answered ${rotated.status}, or the same refresh token`);
   expect(await discovers(deployment, next.access_token), 'a refreshed access token was refused');
   await refused(deployment, 'a replaced refresh token', { grant_type: 'refresh_token', refresh_token: first.refresh_token, client_id: clientId });
@@ -213,7 +214,7 @@ export async function mcpConnect(deployment: Deployment, people: People): Promis
   return '401 and both metadata documents; registered, approved, redeemed and discovered; only at /mcp, and only its token there; a reused refresh token, a reused code and a disconnection each end the connection, and the log says so';
 }
 
-async function modern(deployment: Deployment, access: string, method: string, params: Record<string, unknown> = {}, name?: string, capabilities: Record<string, unknown> = {}) {
+async function modern(deployment: Deployment, access: string, method: string, params: JsonObject = {}, name?: string, capabilities: JsonObject = {}) {
   const response = await mcp(deployment, {
     authorization: `Bearer ${access}`,
     'mcp-protocol-version': '2026-07-28',
@@ -250,11 +251,11 @@ export async function mcpRead(deployment: Deployment, people: People, canaries: 
   const names = result?.tools?.map((tool) => tool.name) ?? [];
   expect(names.includes('list_secrets') && !names.includes('run_with_secrets') && !names.includes('create_project') && !names.includes('read_audit_log') && result?.cacheScope === 'private' && typeof result.ttlMs === 'number' && result.ttlMs <= 600_000,
     "tools/list does not list the reader's tools alone, cached for them only and briefly", listed.body);
-  const callTool = async (tool: string, args: Record<string, unknown>) => {
+  const callTool = async (tool: string, args: JsonObject) => {
     const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args }, tool);
     answers.push(JSON.stringify(body));
     expect(response.status === 200, `tools/call ${tool} answered ${response.status}`, body);
-    return body.result as { structuredContent?: Record<string, unknown>; content?: { text?: string }[]; isError?: boolean };
+    return body.result as { structuredContent?: JsonObject; content?: { text?: string }[]; isError?: boolean };
   };
   const dev = await callTool('list_secrets', { environment: DEV });
   const keys = ((dev.structuredContent?.keys ?? []) as { key: string }[]).map((key) => key.key);
@@ -322,7 +323,7 @@ export async function mcpChanges(deployment: Deployment, people: People, canarie
   const changer = await personaOn(deployment, admin, 'changer', { [`${PROJECT}-mcp`]: 'maintainer' });
   const clientId = await register(deployment);
   const answers: string[] = [];
-  const call = async (access: string, tool: string, args: Record<string, unknown>, more: Record<string, unknown> = {}, capabilities: Record<string, unknown> = {}) => {
+  const call = async (access: string, tool: string, args: JsonObject, more: JsonObject = {}, capabilities: JsonObject = {}) => {
     const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args, ...more }, tool, capabilities);
     answers.push(JSON.stringify(body));
     return { status: response.status, challenge: response.headers.get('www-authenticate') ?? '', result: body.result as ToolAnswer | undefined, error: body.error as { code?: number } | undefined };
@@ -436,7 +437,7 @@ export async function mcpValues(deployment: Deployment, people: People, canaries
   const { reader } = people;
   const clientId = await register(deployment);
   const answers: string[] = [];
-  const call = async (access: string, tool: string, args: Record<string, unknown>) => {
+  const call = async (access: string, tool: string, args: JsonObject) => {
     const { response, body } = await modern(deployment, access, 'tools/call', { name: tool, arguments: args }, tool);
     answers.push(JSON.stringify(body));
     return { status: response.status, challenge: response.headers.get('www-authenticate') ?? '', result: body.result as ToolAnswer & { structuredContent?: { values?: Record<string, string> } } | undefined };

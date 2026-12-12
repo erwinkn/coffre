@@ -86,9 +86,9 @@ function relationalSchema(): Relational {
 
 class Session extends PostgresJsSession<PostgresClient, typeof schema, Relations> {
   override transaction<T>(work: (tx: PostgresJsTransaction<typeof schema, Relations>) => Promise<T>, config?: PgTransactionConfig): Promise<T> {
-    const { dialect, schema: tables, options } = this as unknown as { dialect: PgDialect; schema: Relational; options: object };
+    const tables = relationalSchema();
     return this.client.begin(config === undefined ? '' : transactionOptions(config), (client) =>
-      work(new PostgresJsTransaction(dialect, new PostgresJsSession(client, dialect, tables, options), tables))) as Promise<T>;
+      work(new PostgresJsTransaction(this.dialect, new PostgresJsSession(client, this.dialect, tables), tables))) as Promise<T>;
   }
 }
 

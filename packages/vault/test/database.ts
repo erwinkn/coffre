@@ -59,28 +59,28 @@ export function memoryStore() {
   const kept = new Map<string, unknown>();
   return {
     kept,
-    down: false,
+    down: false as boolean,
     read: async () => structuredClone(kept),
     async write(changes: ReadonlyMap<string, unknown>) {
       if (this.down) throw new Error('storage is down');
       for (const [key, value] of structuredClone(changes)) if (value === undefined) kept.delete(key);
       else kept.set(key, value);
     },
-  } satisfies Store & Record<string, unknown>;
+  } satisfies Store & { kept: typeof kept; down: boolean };
 }
 
 export function objectStorage() {
   const kept = new Map<string, unknown>();
   const storage = {
     kept,
-    down: false,
+    down: false as boolean,
     refuses: null as string | null,
     noAlarm: false,
     alarm: null as number | null,
     sets: 0,
     syncs: 0,
     kv: {
-      get: (key: string): unknown => structuredClone(kept.get(key)),
+      get: (key: string) => structuredClone(kept.get(key)),
       list: (): [string, unknown][] => structuredClone([...kept]),
       put(key: string, value: unknown): void {
         if (key === storage.refuses) throw new Error(`storage refuses ${key}`);

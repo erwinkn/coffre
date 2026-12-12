@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type CryptoKey } from 'jose';
 
@@ -280,7 +281,7 @@ export class DevIdp {
   }
 
   async #sign(
-    claims: Record<string, unknown>,
+    claims: JsonObject,
     opts: {
       audience: string;
       issuer?: string;

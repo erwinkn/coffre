@@ -3,21 +3,21 @@ import type { ConnectionOptions } from 'node:tls';
 
 export interface Socket {
   readonly readyState?: string;
-  on(event: 'data', listener: (chunk: Buffer) => void): unknown;
-  on(event: 'error', listener: (error: Error) => void): unknown;
-  on(event: 'close', listener: (hadError?: boolean) => void): unknown;
-  on(event: 'connect' | 'secureConnect' | 'drain', listener: () => void): unknown;
-  once(event: 'data', listener: (chunk: Buffer) => void): unknown;
-  once(event: 'close', listener: () => void): unknown;
-  removeListener(event: 'data', listener: (chunk: Buffer) => void): unknown;
-  removeListener(event: 'connect', listener: () => void): unknown;
-  removeAllListeners(): unknown;
+  on(event: 'data', listener: (chunk: Buffer) => void): void;
+  on(event: 'error', listener: (error: Error) => void): void;
+  on(event: 'close', listener: (hadError?: boolean) => void): void;
+  on(event: 'connect' | 'secureConnect' | 'drain', listener: () => void): void;
+  once(event: 'data', listener: (chunk: Buffer) => void): void;
+  once(event: 'close', listener: () => void): void;
+  removeListener(event: 'data', listener: (chunk: Buffer) => void): void;
+  removeListener(event: 'connect', listener: () => void): void;
+  removeAllListeners(): void;
   write(data: Uint8Array, callback?: () => void): boolean;
-  end(data: Uint8Array): unknown;
-  destroy(): unknown;
-  setKeepAlive?(enable: boolean, delay: number): unknown;
-  ref?(): unknown;
-  unref?(): unknown;
+  end(data: Uint8Array): void;
+  destroy(): void;
+  setKeepAlive?(enable: boolean, delay: number): void;
+  ref?(): void;
+  unref?(): void;
 }
 
 export type Address = { readonly host: string; readonly port: number; readonly tls: boolean } | { readonly path: string };
@@ -28,9 +28,9 @@ export interface Platform {
   tcp(to: Address, connected: () => void): Socket;
   startTls(socket: Socket, options: TlsOptions): Socket;
   isIP(host: string): number;
-  setImmediate(fn: () => void): unknown;
+  setImmediate(fn: () => void): object | number;
   clearImmediate(handle: unknown): void;
-  nextTask(fn: () => void): unknown;
+  nextTask(fn: () => void): object | number;
   cancelTask(handle: unknown): void;
   now(): number;
   randomBytes(length: number): Buffer;

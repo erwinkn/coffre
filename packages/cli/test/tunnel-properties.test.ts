@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import type { Socket } from 'node:net';
 import test, { type TestContext } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
-import type { WebSocket } from 'ws';
 
 import { propertySettings } from '../../../scripts/property-settings.ts';
 import { carry } from '../src/tunnels.ts';
@@ -267,7 +265,7 @@ async function run(t: TestContext, operations: Operation[], { paces, honest }: {
   const app = new AppSocket();
   const ws = new ListenerSocket();
   const coffre = new Coffre(paces, up, down);
-  carry(app as unknown as Socket, ws as unknown as WebSocket, KEEPALIVE_MS);
+  carry(app, ws, KEEPALIVE_MS);
   ws.readyState = OPEN;
   ws.emit('open');
 
@@ -438,7 +436,7 @@ test('the listener takes a count of one to ten decimal digits: eleven are refuse
   for (const [count, refused] of [['0000000000', false], ['0000000005', false], ['00000000000', true], ['00000000001', true]] as const) {
     const app = new AppSocket();
     const ws = new ListenerSocket();
-    carry(app as unknown as Socket, ws as unknown as WebSocket, KEEPALIVE_MS);
+    carry(app, ws, KEEPALIVE_MS);
     ws.readyState = OPEN;
     ws.emit('open');
     app.outbox.push(Buffer.alloc(5));

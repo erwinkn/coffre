@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 export const MCP_SCOPES = ['read', 'write', 'reveal', 'manage-access'] as const;
 
 export type McpScope = (typeof MCP_SCOPES)[number];
@@ -134,7 +135,7 @@ export function clientFromDocument(clientId: string, document: unknown): ClientM
   if (typeof document !== 'object' || document === null || Array.isArray(document)) {
     throw new ClientInvalid('the client metadata document is not a JSON object');
   }
-  const fields = document as Record<string, unknown>;
+  const fields = document as JsonObject;
   if (fields.client_id !== clientId) throw new ClientInvalid('the client metadata document names another client_id than its own URL');
   const method = fields.token_endpoint_auth_method;
   if (method !== undefined && method !== 'none') {

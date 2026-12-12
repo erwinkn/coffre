@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -59,7 +60,7 @@ const written = async (pending: ReturnType<typeof vault.change<'secret.write'>>)
 const versions = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM secret_versions`))[0]!.n;
 const lines = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
-  return (entryOf(world.keys, row!)!.detail as { keys: Record<string, unknown>[] }).keys.map(({ secret: _, ...line }) => line);
+  return (entryOf(world.keys, row!)!.detail as { keys: JsonObject[] }).keys.map(({ secret: _, ...line }) => line);
 };
 const opened = async (environment: string, keys: string[]) => {
   world.memory.reads.clear();
@@ -194,20 +195,21 @@ test('a row a regenerate is decided on, edited behind the vault, refuses it rath
 });
 
 test('a generated value that is not what the contract says is a fault, before any read', async () => {
-  const item = (more: Record<string, unknown>) => ({ key: PAIR.private, value: 'x', ...more }) as KeyWrite;
-  const half = { key: PAIR.public, value: 'y', generated: made('ecdsa:p-256', PAIR) } as KeyWrite;
-  const bad: KeyWrite[][] = [
+  const item = (more: JsonObject) => ({ key: PAIR.private, value: 'x', ...more });
+  const half = { key: PAIR.public, value: 'y', generated: made('ecdsa:p-256', PAIR) };
+  const bad: object[][] = [
     [item({ nature: 'plain', generated: made('bytes:32:hex') })], [item({ generated: made('BYTES:32') })], [item({ generated: made('bytes:32') })], [item({ generated: made('nope') })], [item({ generated: {} })], [item({ generated: 'bytes:32:hex' })],
-    [item({ generated: made('bytes:32:hex', PAIR) }), { ...half, generated: made('bytes:32:hex', PAIR) } as KeyWrite], [item({ generated: made('ecdsa:p-256') }), half],
-    [item({ generated: made('ed25519') })], [item({ generated: made('ED25519', PAIR) }), { ...half, generated: made('ED25519', PAIR) } as KeyWrite], [item({ generated: made('ed25519', PAIR) })],
+    [item({ generated: made('bytes:32:hex', PAIR) }), { ...half, generated: made('bytes:32:hex', PAIR) }], [item({ generated: made('ecdsa:p-256') }), half],
+    [item({ generated: made('ed25519') })], [item({ generated: made('ED25519', PAIR) }), { ...half, generated: made('ED25519', PAIR) }], [item({ generated: made('ed25519', PAIR) })],
     [item({ generated: made('ecdsa:p-256', PAIR) })], [item({ generated: made('ecdsa:p-384', PAIR) }), half], [item({ generated: made('ecdsa:p-256', { ...PAIR, public: 'OTHER' }) }), half],
-    [{ key: 'OTHER', value: 'x', generated: made('ecdsa:p-256', PAIR) } as KeyWrite, half], [item({ generated: made('ecdsa:p-256', { private: PAIR.private, public: PAIR.private }) })],
-    [item({ replaces: 'v1' })], [item({ replaces: '0A000000-0000-4000-8000-000000000000' })], [{ key: 'TOKEN', restore: 1, replaces: { source: 'v1' } } as unknown as KeyWrite],
-    [{ key: 'TOKEN', archived: true, replaces: { source: '00000000-0000-4000-8000-000000000000', more: 1 } } as unknown as KeyWrite], [{ key: 'TOKEN', archived: true, replaces: 1 } as unknown as KeyWrite],
-    [{ key: 'TOKEN', restore: 1, generated: made('bytes:32:hex') } as unknown as KeyWrite], [{ key: 'TOKEN', archived: true, generated: made('bytes:32:hex') } as unknown as KeyWrite],
-    [{ key: 'TOKEN', inherit: true, replaces: '00000000-0000-4000-8000-000000000000' } as unknown as KeyWrite],
+    [{ key: 'OTHER', value: 'x', generated: made('ecdsa:p-256', PAIR) }, half], [item({ generated: made('ecdsa:p-256', { private: PAIR.private, public: PAIR.private }) })],
+    [item({ replaces: 'v1' })], [item({ replaces: '0A000000-0000-4000-8000-000000000000' })], [{ key: 'TOKEN', restore: 1, replaces: { source: 'v1' } }],
+    [{ key: 'TOKEN', archived: true, replaces: { source: '00000000-0000-4000-8000-000000000000', more: 1 } }], [{ key: 'TOKEN', archived: true, replaces: 1 }],
+    [{ key: 'TOKEN', restore: 1, generated: made('bytes:32:hex') }], [{ key: 'TOKEN', archived: true, generated: made('bytes:32:hex') }],
+    [{ key: 'TOKEN', inherit: true, replaces: '00000000-0000-4000-8000-000000000000' }],
   ];
-  for (const keys of bad) await assert.rejects(vault.change(writing(keys)), TypeError, JSON.stringify(keys).slice(0, 120));
+  // Safety: Each malformed write must fail before any database read.
+  for (const keys of bad) await assert.rejects(vault.change(writing(keys as KeyWrite[])), TypeError, JSON.stringify(keys).slice(0, 120));
   await assert.rejects(vault.change(renaming('DATABASE_URL', 'v1' as Replaces)), TypeError);
   assert.equal(world.woken.length, 0);
 });

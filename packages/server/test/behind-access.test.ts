@@ -6,7 +6,7 @@ import { createProof, generateProofKey, thumbprint } from '@coffre/client/dpop';
 import { DevIdp } from '@coffre/conformance/idp';
 import { generateToken, type Auth, type AuthConfig } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
-import { binding, credential, emptyDatabase, identity, instance, principal, role, rows, session, user, write } from '@coffre/vault/testing';
+import { binding, credential, emptyDatabase, instance, principal, role, rows, session, user, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
 import { ACCESS_SUBJECT_COOKIE, BROWSERS_ONLY } from '../src/behind-access.ts';

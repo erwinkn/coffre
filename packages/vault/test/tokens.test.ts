@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -83,7 +84,7 @@ const minted = async () => {
   const answer = await vault.caller(shown('minted'));
   const [row] = await rowsOf<{ kind: string; principal: string; generation: number; scope: string; places: string | null; label: string | null; token_hint: string; created_by: string; expires_at: Date }>(world.owner,
     sql`SELECT kind, principal, generation, scope, places, label, token_hint, created_by, expires_at FROM credentials WHERE token_hash = ${tokenOf('minted')}`);
-  return { who: 'refused' in answer ? answer.refused : `${answer.principal} ${answer.credential.kind}`, row: row!, scope: row === undefined ? [] : (JSON.parse(row.scope) as unknown[]) };
+  return { who: 'refused' in answer ? answer.refused : `${answer.principal} ${answer.credential.kind}`, row: row!, scope: row === undefined ? [] : (parseJson(row.scope) as unknown[]) };
 };
 const uses = async (place: string, label = 'minted') => {
   const [projectSlug, environmentSlug] = place.split('/');
@@ -209,10 +210,10 @@ test("a handle reaches each environment named and each parent it inherits from t
     { projectId: ids.market, environmentId: ids.staging, role: 'viewer', permissions: capped },
   ].sort((a, b) => (`${a.projectId}/${a.environmentId}` < `${b.projectId}/${b.environmentId}` ? -1 : 1));
   assert.deepEqual(scope, expected);
-  assert.deepEqual(JSON.parse(row.places!), [{ environmentId: ids.staging, personal: false }, { environmentId: ids.prod, personal: true }]);
+  assert.deepEqual(parseJson(row.places!), [{ environmentId: ids.staging, personal: false }, { environmentId: ids.prod, personal: true }]);
   const entry = await lastMade();
   assert.deepEqual([entry.kept, entry.action, entry.actor], [false, 'token.create', cy]);
-  assert.deepEqual(entry.detail.places, JSON.parse(row.places!));
+  assert.deepEqual(entry.detail.places, parseJson(row.places!));
   await dropped('credentials', sql`token_hash = ${tokenOf('minted')}`);
   assert.deepEqual(await vault.change(handle('bo-cli', ['market/staging'])), { refused: 'no_access' });
   assert.deepEqual(await vault.change(handle('bo-cli', ['market/nope'])), { refused: 'no_access' });

@@ -1,4 +1,4 @@
-import { count, getTableColumns, getTableName, is, sql } from 'drizzle-orm';
+import { count, getTableColumns, is, sql } from 'drizzle-orm';
 import { getTableConfig, PgTable } from 'drizzle-orm/pg-core';
 
 import type { Queryable } from './database.ts';

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -65,7 +66,7 @@ test("one domain on the account: its fallback origin made, the custom hostname m
     ]);
     assert.deepEqual(fake.state.fallback.get('zone-1'), { origin: 'coffre-fallback.acme.test', status: 'pending_deployment' });
     const posted = fake.state.requests.find(({ method, path }) => method === 'POST' && path === '/client/v4/zones/zone-1/custom_hostnames')!;
-    assert.deepEqual(JSON.parse(posted.body), { hostname: ADDRESS, ssl: { method: 'txt', type: 'dv' } });
+    assert.deepEqual(parseJson(posted.body), { hostname: ADDRESS, ssl: { method: 'txt', type: 'dv' } });
     assert.deepEqual(recordsToAdd(served.hostname, served.target).map(({ name }) => name), [ADDRESS, `_cf-custom-hostname.${ADDRESS}`, `_acme-challenge.${ADDRESS}`, `_acme-challenge.${ADDRESS}`]);
 
     fake.state.requests.length = 0;

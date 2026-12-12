@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonValue } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -89,7 +91,7 @@ test('a write gives each key its next version, makes the keys the environment la
     { key: 'API_KEY', version: 1, nature: 'sensitive', made: true, secret: undefined },
     { key: 'ACCOUNT', version: 1, nature: 'plain', made: true, secret: undefined },
   ]);
-  const tables = entry.rows.map(({ row: name, was, now }) => `${(JSON.parse(name) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
+  const tables = entry.rows.map(({ row: name, was, now }) => `${(parseJson(name) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
   assert.deepEqual(tables, ['credentials read', 'environments read', 'environments read', 'grants read', 'principals read', 'projects read', 'roles read', 'roles read', 'secrets made', 'secrets made', 'secrets replaced']);
   assert.ok(entry.objects.includes(`secret:${url.id}`) && entry.objects.includes(`principal:${ada}`), entry.objects.join());
   const [by] = await rowsOf<{ by: string }>(world.owner, sql`SELECT created_by AS by FROM secret_versions WHERE secret_id = ${url.id} AND version = 2`);
@@ -337,8 +339,8 @@ test('two writes of one key decided on the same rows are two versions, one after
 });
 
 test('a write that is not what the contract says is a fault, before any read', async () => {
-  const one = (value: unknown, key: unknown = 'A', nature: unknown = 'secret') => ({ keys: [{ key, value, nature }] });
-  const bad: Partial<Record<keyof SecretWrite, unknown>>[] = [
+  const one = (value: JsonValue, key: JsonValue = 'A', nature: JsonValue = 'secret') => ({ keys: [{ key, value, nature }] });
+  const bad: Partial<Record<keyof SecretWrite, JsonValue>>[] = [
     { keys: [] }, { keys: 'A' }, { keys: [null] }, one('x', 'A', 'public'), one(7), one('x'.repeat(64 * 1024 + 1)), one('a\0b'), one('half \ud83d'), one('x', 'a-b'), one('x', '1A'), one('x', 'A'.repeat(129)), one('x', 7),
     { keys: [{ key: 'A', value: 'x', nature: 'secret' }, { key: 'A', value: 'y', nature: 'secret' }] },
     { keys: Array.from({ length: 2001 }, (_, i) => ({ key: `K${i}`, value: 'x', nature: 'secret' })) },
@@ -359,7 +361,7 @@ test('a workload\'s session writes as its service may, with its key; one that is
   const by = (label: string, proof: string | null = label) => vault.change({ ...writing(label, { DATABASE_URL: `by ${label}` }), proof });
 
   assert.deepEqual(await by('pod'), { answer: { keys: { DATABASE_URL: { version: 2, nature: 'secret' } }, outcomes: { DATABASE_URL: { compare: { secret: url.id, version: 1 } } } } });
-  const tables = (await written()).rows.map(({ row }) => (JSON.parse(row) as string[])[0]);
+  const tables = (await written()).rows.map(({ row }) => (parseJson(row) as string[])[0]);
   assert.ok(tables.includes('bindings') && tables.includes('policy'), tables.join());
   assert.deepEqual(await by('pod', null), { refused: 'unauthenticated' }, 'without its key');
   assert.deepEqual(await by('tool'), { refused: 'narrowed' });

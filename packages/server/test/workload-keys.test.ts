@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test, { beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign as signWith, type KeyObject } from 'node:crypto';
@@ -8,9 +9,9 @@ import { FetchRefused, type WorkloadTransport } from '../src/workloads/transport
 const ISSUER = 'https://token.actions.githubusercontent.com';
 const KEYS = `${ISSUER}/.well-known/jwks`;
 const AUDIENCE = 'https://secrets.acme.example';
-const T0 = Date.now();
+let start: number;
 
-type Key = { kid: string; privateKey: KeyObject; jwk: Record<string, unknown> };
+type Key = { kid: string; privateKey: KeyObject; jwk: JsonWebKey & { kid: string } };
 
 function key(kid: string): Key {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -20,7 +21,7 @@ function key(kid: string): Key {
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
 function token(by: Key, at = 0): string {
-  const seconds = Math.floor((T0 + at) / 1000);
+  const seconds = Math.floor((start + at) / 1000);
   const input = `${part({ alg: 'RS256', kid: by.kid, typ: 'JWT' })}.${part({ iss: ISSUER, aud: AUDIENCE, sub: 'repo:acme/api', iat: seconds - 10, exp: seconds + 1800 })}`;
   return `${input}.${signWith('sha256', Buffer.from(input), by.privateKey).toString('base64url')}`;
 }
@@ -50,6 +51,7 @@ const transport: WorkloadTransport = {
 };
 
 beforeEach(() => {
+  start = Date.now();
   forgetKeys();
   published = [known];
   cacheControl = 'public, max-age=3600, must-revalidate';
@@ -93,7 +95,7 @@ async function verify(by: Key, at = 0): Promise<{ outcome: string; fetches: numb
 }
 
 function attempt(by: Key, at = 0) {
-  return verifyWithKeys(transport, KEYS, token(by, at), { issuer: ISSUER, audience: AUDIENCE, now: new Date(T0 + at) });
+  return verifyWithKeys(transport, KEYS, token(by, at), { issuer: ISSUER, audience: AUDIENCE, now: new Date(start + at) });
 }
 
 const VERIFIED = 'verified repo:acme/api';
@@ -294,7 +296,7 @@ test("a quiet one issuer's failure set on a URL another issuer shares tells that
   timeouts = 2;
   assert.deepEqual(await verify(known), { outcome: 'unavailable 10', fetches: 2 });
   const other = 'https://issuer.acme.example';
-  const quiet = (await verifyWithKeys(transport, KEYS, token(known, 1000), { issuer: other, audience: AUDIENCE, now: new Date(T0 + 1000) }).then(
+  const quiet = (await verifyWithKeys(transport, KEYS, token(known, 1000), { issuer: other, audience: AUDIENCE, now: new Date(start + 1000) }).then(
     () => assert.fail('verified while quiet'),
     (error: unknown) => error,
   )) as IssuerUnavailable;
@@ -402,7 +404,7 @@ test('each failed fetch logs, the one a retry then answers included (review r2 o
   assert.deepEqual(await verify(known), { outcome: VERIFIED, fetches: 2 });
   assert.deepEqual(
     logged.map((line) => {
-      const { event, attempt, transient, retrying } = line as Record<string, unknown>;
+      const { event, attempt, transient, retrying } = line as JsonObject;
       return { event, attempt, transient, retrying };
     }),
     [{ event: 'workload_keys_unfetched', attempt: 1, transient: true, retrying: true }],

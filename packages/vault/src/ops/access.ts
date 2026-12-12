@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -10,8 +12,8 @@ import { environments, grants, identities, policy, principals, projects, roles }
 import { and, eq, sql } from 'drizzle-orm';
 
 import { callerParts, refusedTo, type Asking, type Shown } from '../caller.ts';
-import { amended, drop, part, put, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
-import type { Said } from '../entry.ts';
+import { amended, drop, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { managing, NOWHERE, ownsAllAsking, said } from './asking.ts';
@@ -32,7 +34,7 @@ function filterOf(value: unknown): Filter | undefined {
   if (value === 'all') return 'all';
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const [kind, ...more] = Object.keys(value);
-  const list: unknown = (value as Record<string, unknown>)[kind!];
+  const list: unknown = (value as JsonObject)[kind!];
   if (more.length > 0 || (kind !== 'only' && kind !== 'except') || !Array.isArray(list) || list.length > MOST_SLUGS) return undefined;
   const items = [...list];
   if (!items.every((item) => typeof item === 'string' && SLUG.test(item))) return undefined;
@@ -88,14 +90,14 @@ function scopeWritten(asked: ScopeInput | null, found: readonly Row<typeof proje
 
 function scopeAsked(value: unknown): ScopeInput | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value) || Object.keys(value).length !== 2) return undefined;
-  const { projects: inProjects, environments: inEnvironments } = value as Record<string, unknown>;
+  const { projects: inProjects, environments: inEnvironments } = value as JsonObject;
   const asked = { projects: filterOf(inProjects), environments: filterOf(inEnvironments) };
   return asked.projects === undefined || asked.environments === undefined ? undefined : (asked as ScopeInput);
 }
 
 const projectsIn = (scope: ScopeInput | null) => part(projects, sql`${projects.slug} = ANY(${sql.param(scope === null ? [] : listOf(scope.projects))}::text[])`);
 
-const standing = (role: InstanceRole, scope: string | null): Standing => ({ role, scope: scope === null ? null : (JSON.parse(scope) as Scope) });
+const standing = (role: InstanceRole, scope: string | null): Standing => ({ role, scope: scope === null ? null : (parseJson(scope) as Scope) });
 
 const owners = () => part(principals, sql`${principals.status} = 'active' AND ${principals.role} = 'owner'`);
 
@@ -233,7 +235,7 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
 }
 
 function ending(counted: unknown): { sessions: number; tokens: number; apps: number } {
-  const { sessions, tokens, apps } = (counted ?? {}) as Record<string, unknown>;
+  const { sessions, tokens, apps } = (counted ?? {}) as JsonObject;
   if (![sessions, tokens, apps].every((count) => typeof count === 'number' && Number.isSafeInteger(count))) throw new Error('a removal reads what it ends beside its rows, as one row of counts');
   return { sessions: sessions as number, tokens: tokens as number, apps: apps as number };
 }
@@ -246,8 +248,8 @@ type Asked = AccessGrant['changes'][number];
 
 function asked(value: unknown): value is Asked {
   if (typeof value !== 'object' || value === null) return false;
-  const { project, environment, role, expiresAt, was } = value as Record<string, unknown>;
-  const held = was as Record<string, unknown> | null | undefined;
+  const { project, environment, role, expiresAt, was } = value as JsonObject;
+  const held = was as JsonObject | null | undefined;
   return (held == null || (typeof held === 'object' && typeof held.role === 'string' && ROLE_ID.test(held.role) && (held.expiresAt === null || (typeof held.expiresAt === 'string' && Number.isFinite(Date.parse(held.expiresAt))))))
     && typeof project === 'string' && SLUG.test(project) && (environment === null || (typeof environment === 'string' && SLUG.test(environment)))
     && (role === null || (typeof role === 'string' && ROLE_ID.test(role)))
@@ -356,7 +358,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
           : { ...withoutMac(member), status: 'active', role: 'member', scope: null, statusChangedAt: now, statusChangedBy: caller.principal };
         writes.push(put(principals, row, member ?? null));
       }
-      const lines: Record<string, unknown>[] = [];
+      const lines: JsonObject[] = [];
       const rows = places.map(({ project, environment }) => seen.held.find((row) => row.principal === principal && (environment == null ? row.projectId === project!.id : row.environmentId === environment.id)));
       const holding = rows.map((row) => (row !== undefined && row.generation === generation && (row.expiresAt === null || row.expiresAt.getTime() > at) ? row : undefined));
       const asShown = ({ was }: Asked, i: number) =>
@@ -394,7 +396,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
 
 function definitionAsked(value: unknown): RoleDefinition | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const { name, description, permissions, protected: guarded } = value as Record<string, unknown>;
+  const { name, description, permissions, protected: guarded } = value as JsonObject;
   if (!text(name) || !text(description) || !Array.isArray(permissions) || !Array.isArray(guarded)) return undefined;
   const definition = { name, description, permissions: [...permissions], protected: [...guarded] } as RoleDefinition;
   return definitionProblem(definition) === null ? normalDefinition(definition) : undefined;

@@ -221,5 +221,5 @@ test("a sensitive value's data key opens only as sensitive, and its ciphertext b
   await assert.rejects(kek.unwrap(wrapped, dev), KekBadClaimError);
   const sealed = encrypt(Buffer.from('v', 'utf8'), dev, dek);
   assert.equal(decrypt(sealed, sensitive, dek).toString('utf8'), 'v');
-  assert.throws(() => encodeAad({ ...dev, sensitive: false as unknown as true }), /sensitive is true or absent/);
+  assert.throws(() => encodeAad({ ...dev, sensitive: false as true }), /sensitive is true or absent/);
 });

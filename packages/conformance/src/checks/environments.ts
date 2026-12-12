@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { randomUUID } from 'node:crypto';
 
 import { CoffreError, type AuditEntryView } from '@coffre/client';
@@ -215,7 +217,7 @@ export async function loosening({ admin, reader, leaver }: People): Promise<stri
     const text = await answer.text();
     expect(answer.ok, `the admin's loosening answered ${answer.status}`, text);
     expect(!text.includes(value), "the admin's loosening answered the value", text);
-    const marked = JSON.parse(text) as { keys: Record<string, unknown> };
+    const marked = parseJson(text) as { keys: JsonObject };
     expect(JSON.stringify(marked.keys[LOOSE]) === JSON.stringify({ version: 2, sensitivity: 'secret' }), 'the loosening made no new secret version', marked.keys);
     const read = await reader.api.secrets.reveal(path);
     expect(read.values[LOOSE] === value, "the reader did not read the loosened value as dev's secret");

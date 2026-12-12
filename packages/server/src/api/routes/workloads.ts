@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { runsInstance } from '@coffre/core/access';
 import { BindingInvalid, checkFetchUrl, GITLAB_ISSUER, GitHubAppUnavailable, type GitHubAppRepositories } from '@coffre/core/identity';
 import { z } from 'zod';
@@ -45,9 +46,9 @@ export async function asApp<T>(ask: (signal: AbortSignal) => Promise<T>, ms = GI
 
 const idOf = (value: unknown) => (typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : null);
 const nameOf = (value: unknown, given: string) => (typeof value === 'string' && value.toLowerCase() === given.toLowerCase() ? value : given);
-const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {});
+const record = (value: unknown): JsonObject => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : {});
 
-async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound(`${url.hostname} did not find it: for a private one, type its IDs`)): Promise<Record<string, unknown>> {
+async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound(`${url.hostname} did not find it: for a private one, type its IDs`)): Promise<JsonObject> {
   try {
     return record(await ctx.transport.json(url));
   } catch (error) {

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createDecipheriv, createHash, createHmac, generateKeyPairSync, verify } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -97,7 +99,7 @@ async function cost(run: () => Promise<Response>): Promise<[Response, string[], 
 }
 
 const failed = async (response: Response) => [response.status, ((await response.clone().json()) as { reason?: string }).reason];
-const json = async <T = Record<string, unknown>>(response: Response): Promise<T> => {
+const json = async <T = JsonObject>(response: Response): Promise<T> => {
   assert.equal(response.status, 200, await response.clone().text());
   return (await response.json()) as T;
 };
@@ -115,7 +117,7 @@ async function asSession(who: Held, body: unknown, path = '/compute', options: {
 async function logged(): Promise<(string | undefined)[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.map(({ body }) => {
-    const { credential, host } = (JSON.parse(body) as { detail: { credential?: string; host?: string } }).detail;
+    const { credential, host } = (parseJson(body) as { detail: { credential?: string; host?: string } }).detail;
     return host === undefined ? credential : `${credential} ${host}`;
   });
 }
@@ -136,7 +138,7 @@ const ASKS = {
 };
 
 test("a session's ask: one statement routes it, its gate takes the proof once, then one use; each makes what a handle's does, logged under its name", async () => {
-  const made: Record<string, Record<string, unknown>> = {};
+  const made: Record<string, JsonObject> = {};
   for (const [name, body] of Object.entries(ASKS)) {
     for (const path of ['/compute', '/compute/market/prod']) {
       const [answer, calls, statements, gated] = await cost(() => asSession(deploy, body, path));

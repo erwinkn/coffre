@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
@@ -15,7 +16,7 @@ after(() => close());
 const UNAVAILABLE = { status: 503, body: { error: 'unavailable', message: 'coffre cannot reach what it depends on right now; try again in a moment' } };
 const INTERNAL = { status: 500, body: { error: 'internal_error', message: 'something went wrong; see the server log' } };
 
-function logs(t: { mock: { method: (object: Console, name: 'error', fn: (...args: unknown[]) => void) => unknown } }): unknown[][] {
+function logs(t: { mock: { method: (object: Console, name: 'error', fn: (...args: unknown[]) => void) => void } }): unknown[][] {
   const logged: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => void logged.push(args));
   return logged;
@@ -30,14 +31,14 @@ test("an unhandled database error is logged with its query and Postgres's code, 
   const logged = logs(t);
   assert.deepEqual(toErrorBody(error), INTERNAL);
   assert.equal(logged.length, 1);
-  const [label, line] = logged[0] as [string, Record<string, unknown>];
+  const [label, line] = logged[0] as [string, JsonObject];
   assert.equal(label, 'unhandled API error');
   assert.ok(!inspect(logged, { depth: null }).includes('coffre-canary'), 'a parameter in the log');
   assert.ok(!inspect(logged, { depth: null }).includes('private-request-value'), 'a parameter in the stack');
   assert.match(String(line.message), /^Failed query: select \$1 from no_such_table$/);
   assert.ok(typeof line.stack === 'string' && line.stack.includes('logged.test.ts'), 'no stack');
   assert.ok(!String(line.stack).includes('Failed query'), 'the stack repeats the message');
-  const cause = line.cause as Record<string, unknown>;
+  const cause = line.cause as JsonObject;
   assert.deepEqual([cause.code, cause.severity, typeof cause.routine], ['42P01', 'ERROR', 'string']);
   assert.equal(cause.message, "Postgres's words are left out: they may quote a value");
 });
@@ -55,8 +56,8 @@ test('a value Postgres quotes, a cast it could not make or a row a constraint re
   for (const error of [cast, twice, ...rebuilt]) assert.deepEqual(toErrorBody(error), INTERNAL);
   assert.equal(logged.length, 4);
   assert.ok(!inspect(logged, { depth: null }).includes(value), 'a value in the log');
-  const [castLine, twiceLine, rebuiltLine, drizzleLine] = logged.map(([, line]) => line as Record<string, unknown>);
-  assert.deepEqual([(castLine!.cause as Record<string, unknown>).code, (twiceLine!.cause as Record<string, unknown>).constraint, rebuiltLine!.code], ['22P02', 'kept_key_unique', '22P02']);
+  const [castLine, twiceLine, rebuiltLine, drizzleLine] = logged.map(([, line]) => line as JsonObject);
+  assert.deepEqual([(castLine!.cause as JsonObject).code, (twiceLine!.cause as JsonObject).constraint, rebuiltLine!.code], ['22P02', 'kept_key_unique', '22P02']);
   assert.equal(drizzleLine!.message, 'Failed query: select $1');
 });
 
@@ -69,9 +70,9 @@ test('a broken constraint is logged by its name and its table, and not the row t
   }));
   const logged = logs(t);
   assert.deepEqual(toErrorBody(error), INTERNAL);
-  const [label, line] = logged[0] as [string, Record<string, unknown>];
+  const [label, line] = logged[0] as [string, JsonObject];
   assert.equal(label, 'unhandled API error');
-  const cause = line.cause as Record<string, unknown>;
+  const cause = line.cause as JsonObject;
   assert.deepEqual([cause.code, cause.constraint, cause.table], ['23505', 'kept_key_unique', 'kept']);
   assert.ok(!JSON.stringify(logged).includes(value), 'the row in the log');
 });

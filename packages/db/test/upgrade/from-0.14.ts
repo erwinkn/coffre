@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonValue } from '@coffre/core/schemas';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +18,7 @@ import { postgresClient } from '../../src/postgres.ts';
 
 async function session(url: string) {
   const client = postgresClient(url, { max: 1 });
-  const query = async (text: string) => ({ rows: [...(await client.unsafe(text))] as Record<string, any>[] });
+  const query = async (text: string) => ({ rows: [...(await client.unsafe(text))] });
   await query('SELECT 1');
   return { query, client, end: () => client.end() };
 }
@@ -41,7 +43,7 @@ function before(dir: string): string {
   const from = migrationsFolder();
   const folder = join(dir, 'migrations');
   cpSync(from, folder, { recursive: true, filter: (path) => !path.includes('_snapshot.json') });
-  const journal = JSON.parse(readFileSync(join(folder, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+  const journal = parseJson(readFileSync(join(folder, 'meta/_journal.json'), 'utf8')) as { entries: { tag: string }[] };
   const at = journal.entries.findIndex((entry) => entry.tag === TAG);
   assert.ok(at > 0, `missing upgrade migration ${TAG}`);
   writeFileSync(join(folder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.slice(0, at) }));
@@ -241,10 +243,10 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
 
   const db = await session(urlOf(UPGRADED));
   t.after(() => db.end());
-  const rows = async <R = Record<string, unknown>>(text: string) => (await db.query(text)).rows as R[];
-  const one = async <R = Record<string, unknown>>(text: string) => (await rows<R>(text))[0]!;
+  const rows = async <R = Record<string, JsonValue | Buffer | Date>>(text: string) => (await db.query(text)).rows as R[];
+  const one = async <R = Record<string, JsonValue | Buffer | Date>>(text: string) => (await rows<R>(text))[0]!;
 
-  await migrate(createDatabase(db.client) as unknown as Parameters<typeof migrate>[0], { migrationsFolder: before(dir) });
+  await migrate(createDatabase(db.client) as Parameters<typeof migrate>[0], { migrationsFolder: before(dir) });
   await db.query(SEED);
   const count = async (table: string) => Number((await one<{ n: string }>(`SELECT count(*) AS n FROM ${table}`)).n);
 

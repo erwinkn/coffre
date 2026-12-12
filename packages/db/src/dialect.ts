@@ -4,7 +4,7 @@ import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { sentPrepared, type Queryable } from './database.ts';
 
 export async function rowsOf<Row>(db: Queryable, query: SQL, { prepare = false }: { prepare?: boolean } = {}): Promise<Row[]> {
-  const rows = async () => [...(await (db as unknown as { execute(query: SQL): Promise<Row[]> }).execute(query))];
+  const rows = async () => [...(await (db as { execute(query: SQL): Promise<Row[]> }).execute(query))];
   return prepare ? sentPrepared(rows) : rows();
 }
 
@@ -70,15 +70,15 @@ export function isUnavailable(error: unknown): boolean {
 
 export const SNAPSHOT = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
 
-export function clock(db: Queryable): SQL<string> {
+export function clock(_db: Queryable): SQL<string> {
   return sql<string>`CURRENT_TIMESTAMP`;
 }
 
-export function ahead(db: Queryable, column: SQLWrapper): SQL {
+export function ahead(_db: Queryable, column: SQLWrapper): SQL {
   return sql`${column} > clock_timestamp()`;
 }
 
-export function migrationLedger(db: Queryable): SQL {
+export function migrationLedger(_db: Queryable): SQL {
   return sql`${sql.identifier('drizzle')}.${sql.identifier('__drizzle_migrations')}`;
 }
 
@@ -117,12 +117,14 @@ const SQLSTATE = /^(?:[0-5][0-9A-Z]|F0|HV|P0|XX)[0-9A-Z]{3}$/;
 
 const DEPTH = 4;
 
-export function logged(error: unknown, depth = 0): unknown {
+type Logged = { name: string; message: string; stack?: string; cause?: unknown; failure?: string } & Partial<Record<(typeof POSTGRES_NAMES)[number][1], string>>;
+
+export function logged<T>(error: T, depth = 0): T | Logged {
   if (!(error instanceof Error)) return error;
-  const fields = error as Error & Record<string, unknown>;
+  const fields = error as Error & Partial<Record<(typeof POSTGRES_NAMES)[number][0], string>>;
   const postgres = typeof fields.severity === 'string' || (typeof fields.code === 'string' && SQLSTATE.test(fields.code));
   const message = postgres ? "Postgres's words are left out: they may quote a value" : error.message.split('\nparams: ')[0]!;
-  const out: Record<string, unknown> = { name: error.name, message };
+  const out: Logged = { name: error.name, message };
   for (const [field, name] of POSTGRES_NAMES) {
     if (fields[field] !== undefined) out[name] = fields[field];
   }

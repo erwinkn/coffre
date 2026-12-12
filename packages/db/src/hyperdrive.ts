@@ -57,7 +57,7 @@ export class HyperdrivePool implements Client {
       [Symbol.toStringTag]: 'Statement',
     } as Statement;
     return statement;
-  }) as unknown as PostgresClient['unsafe'];
+  }) as PostgresClient['unsafe'];
 
   readonly begin = ((...args: unknown[]) =>
     this.#turn(() => (this.#connected().begin as (...beginArgs: unknown[]) => Promise<unknown>)(...args))) as PostgresClient['begin'];

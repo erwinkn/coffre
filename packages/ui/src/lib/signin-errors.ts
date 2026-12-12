@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 const MESSAGES: Record<string, string> = {
   provider_denied: 'The sign-in was cancelled, or the provider refused it.',
   state_mismatch:
@@ -31,7 +32,7 @@ export function signinErrorMessage(code: string | undefined): string | null {
 
 export type LoginSearch = { next?: string; error?: string };
 
-export function loginSearch(search: Record<string, unknown>): LoginSearch {
+export function loginSearch(search: JsonObject): LoginSearch {
   const out: LoginSearch = {};
   const { next, error } = search;
   if (typeof next === 'string' && next.startsWith('/') && !next.startsWith('//')) out.next = next;

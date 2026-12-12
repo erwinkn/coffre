@@ -17,7 +17,7 @@ export function DeletePlaceDialog({
   path: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onDeleted: (deletion: Deletion) => unknown;
+  onDeleted: (deletion: Deletion) => void;
 }) {
   const coffre = useCoffre();
   const plan = useQuery({ ...queries.deletion(coffre, path), enabled: open });

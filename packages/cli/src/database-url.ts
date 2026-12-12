@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import { readFileSync } from 'node:fs';
 
 import { hiddenLine, type Output, type Style } from './tty.ts';
@@ -41,5 +42,5 @@ export function databaseUrl(text: string, command: string): URL {
 
 export function urlSecrets(text: string, url: URL): string[] {
   const query = ['password', 'sslpassword'].map((name) => url.searchParams.get(name)).filter((value) => value !== null && value !== '');
-  return [text, ...(url.password === '' ? [] : [url.password, decodeURIComponent(url.password)]), ...(query as string[])];
+  return [text, ...(url.password === '' ? [] : [url.password, urlComponent(url.password)]), ...(query as string[])];
 }

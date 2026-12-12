@@ -142,7 +142,7 @@ async function workloadRefused(response: Response): Promise<WorkloadRefused> {
   return new WorkloadRefused(response.status, body.error ?? 'error', body.message ?? response.statusText, body.reason, response);
 }
 
-async function answered(response: Response): Promise<unknown> {
+async function answered(response: Response) {
   const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string; reason?: string };
   if (!response.ok) throw new CoffreError(response.status, body.error ?? 'error', body.message ?? response.statusText, body.reason);
   return body;

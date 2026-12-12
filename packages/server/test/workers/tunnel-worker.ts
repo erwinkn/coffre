@@ -1,8 +1,8 @@
+import { pluginContext } from '../plugin-context.ts';
 import { CoffreError } from '@coffre/client';
 
 import { forwardSocket, socketsObject, type SocketsNamespace } from '../../src/cloudflare-sockets.ts';
 import { inTime } from '../../src/socket-admission.ts';
-import type { PluginContext } from '../../src/plugins.ts';
 import type { WorkersSocket } from '../../src/workers-socket.ts';
 import { credentialProxy, postgres, type Network } from '../../src/plugins/credential-proxy.ts';
 
@@ -62,7 +62,7 @@ export const CoffreSockets = socketsObject<Env>((env) => {
   let reading: Promise<void> = Promise.resolve();
   const real = new URL(env.DATABASE_URL);
   const replica = `postgres://${real.username}:${real.password}@${REPLICA}:5432${real.pathname}?sslmode=disable`;
-  const coffre = {
+  const coffre = pluginContext({
     publicUrl: 'https://secrets.acme.example',
     workload: async () => null,
     handle: async (handle: string) => {
@@ -70,18 +70,20 @@ export const CoffreSockets = socketsObject<Env>((env) => {
       if (handle === REFUSED && (refusals += 1) <= 33) throw new CoffreError(401, 'unauthorized', 'not yet');
       return { expiresAt: new Date(Date.now() + 3_600_000).toISOString(), paths: ['market/dev'] };
     },
-    use: async (handle: string) => {
+    use: async (handle) => {
+      if (typeof handle !== 'string') throw new Error('expected a handle');
       if (handle === TURNS) await (reading = reading.then(() => new Promise((resolve) => setTimeout(resolve, 500))));
       if (asked(handle) > 3) throw new CoffreError(401, 'unauthorized', 'the handle was revoked');
       return {
         values: { DATABASE_URL: `${env.DATABASE_URL}?sslmode=disable`, REPLICA_URL: replica, STALL_URL: 'postgres://u:p@10.9.8.9:5432/d?sslmode=disable' },
         plain: [],
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
         environment: { path: 'market/dev', personal: false },
         workload: null,
       };
     },
-    stands: async (handle: string) => asked(handle) <= 3,
-  } as unknown as PluginContext;
+    stands: async (handle) => typeof handle === 'string' && asked(handle) <= 3,
+  });
   function asked(handle: string): number {
     if (handle !== REVOKED) return 0;
     const count = (uses.get(handle) ?? 0) + 1;

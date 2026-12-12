@@ -47,7 +47,7 @@ const STOPS: Record<string, (sourceIp: string | null) => ApiError> = {
   frozen: () => new ApiError('forbidden', 'frozen: a manager stopped this use; nothing passes until they lift it', 'frozen'),
 };
 
-export function sessionStopped(error: unknown, sourceIp: string | null): unknown {
+export function sessionStopped<E>(error: E, sourceIp: string | null): ApiError | E {
   if (!(error instanceof ApiError) || error.reason === undefined || !Object.hasOwn(STOPS, error.reason)) return error;
   return STOPS[error.reason]!(sourceIp);
 }

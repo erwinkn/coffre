@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { Edge, edgeOf, HASH_SIZE, leafHash, tileKey, tileMap, WIDTH } from '@coffre/core/log';
 import type { LogAction } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
@@ -6,7 +7,7 @@ import { is, sql, type SQL } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 
 import { bounded } from './change.ts';
-import { entryOf, leafSql, type Entry } from './entry.ts';
+import { entryOf, leafSql } from './entry.ts';
 import { checked, macOf, shapeOf, type Key, type Sealed } from './rows.ts';
 import { expire, pruned, recheck, type Walk } from './upkeep.ts';
 
@@ -326,7 +327,7 @@ export class Signer {
     if (!this.blank) throw new Error('only a signer whose storage is empty goes on from the database');
     const snapshot = await this.read(true, null);
     if (snapshot.head === null) return false;
-    const [size, keptSize, keptRoot, agingSize, agingRoot, agingFrom, signedAt, mac] = JSON.parse(snapshot.head) as [number, number, string, number, string, number, number | null, string];
+    const [size, keptSize, keptRoot, agingSize, agingRoot, agingFrom, signedAt, mac] = parseJson(snapshot.head) as [number, number, string, number, string, number, number | null, string];
     if (keptSize === 0) return false;
     const refused = (why: string) => new Error(`the database's log is begun, and its signer has signed none of it: ${why}`);
     if (checked(this.#on.keys, (key) => key.entries, `head\n${JSON.stringify([size, keptSize, keptRoot, agingSize, agingRoot, agingFrom, signedAt])}`, Buffer.from(mac, 'hex')) === undefined) throw refused('its head is not the vault\'s');

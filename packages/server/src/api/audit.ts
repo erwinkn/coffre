@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { readsWholeLog } from '@coffre/core/access';
 import { inclusionProof, leafHash, nodesFrom, tileKey, tilesFor, verifyInclusion, type Hash, type Nodes } from '@coffre/core/log';
 import { personalOf } from '@coffre/core/schemas';
@@ -31,7 +32,7 @@ export type AuditEntryView = {
   requestId: string | null;
   run: { exchangeSeq: number; claims: Record<string, string | number> } | null;
   token: { id: string; label: string } | null;
-  metadata: Record<string, unknown>;
+  metadata: JsonObject;
   proof: 'proven' | 'unproven' | 'failed';
 };
 
@@ -228,7 +229,7 @@ function parsed(text: string): Body {
 }
 
 const mentionsOf = (body: Body): string[] => (Array.isArray(body.objects) ? body.objects.filter((object): object is string => typeof object === 'string') : []);
-const detailOf = (body: Body): Record<string, unknown> => (typeof body.detail === 'object' && body.detail !== null && !Array.isArray(body.detail) ? (body.detail as Record<string, unknown>) : {});
+const detailOf = (body: Body): JsonObject => (typeof body.detail === 'object' && body.detail !== null && !Array.isArray(body.detail) ? (body.detail as JsonObject) : {});
 const actionOf = (body: Body): string => (typeof body.action === 'string' ? body.action : '');
 const actorOf = (body: Body): string | null => (typeof body.actor === 'string' ? body.actor : null);
 const decisionOf = (body: Body): 'allow' | 'deny' => (typeof detailOf(body).refused === 'string' ? 'deny' : 'allow');

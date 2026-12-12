@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -62,7 +63,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const json = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) });
 const as = (label: string, init: RequestInit = {}) => ({ ...init, headers: { authorization: `Bearer ${label}`, ...(init.headers as Record<string, string> | undefined) } });
 const answered = async (response: Promise<Response>): Promise<[number, Body]> => {
@@ -81,7 +82,7 @@ test("a reveal answers the values the vault opened, and the vault's entry names 
   const [status, body] = await reveal('ada-cli', 'market/prod/DATABASE_URL');
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual({ ...body, operationId: 'x' }, { operationId: 'x', values: { DATABASE_URL: 'postgres://märkt' }, versions: { DATABASE_URL: 1 }, secrets: body.secrets, sensitive: [], useOnly: [], version: null });
-  assert.match(String((body.secrets as Record<string, unknown>).DATABASE_URL), /^[0-9a-f-]{36}$/);
+  assert.match(String((body.secrets as JsonObject).DATABASE_URL), /^[0-9a-f-]{36}$/);
   assert.match(String(body.operationId), /^[0-9a-f-]{36}$/);
   const [entry] = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id DESC LIMIT 1`);
   assert.ok(entry!.body.includes(String(body.operationId)) && entry!.body.includes('192.0.2.7') && entry!.body.includes('"purpose":"reveal"'), entry!.body);
@@ -91,7 +92,7 @@ test("a reveal answers the values the vault opened, and the vault's entry names 
 });
 
 test("a reveal says the version each value opened, as the listing numbers and names its row: a reference's is its source's", async () => {
-  const write = async (patch: Record<string, unknown>) => (await answered(app.request('/api/secrets/market/prod', as('bo-cli', { method: 'PATCH', body: JSON.stringify(patch) }))))[0];
+  const write = async (patch: JsonObject) => (await answered(app.request('/api/secrets/market/prod', as('bo-cli', { method: 'PATCH', body: JSON.stringify(patch) }))))[0];
   assert.equal(await write({ LINK: { ref: 'market/prod/DATABASE_URL' } }), 200);
   assert.equal(await write({ DATABASE_URL: 'postgres://v2' }), 200);
   world.memory.reads.clear();
@@ -247,7 +248,7 @@ test('a value a client generated, and its regenerate, is one change each: Regene
   const after = Object.fromEntries((await listed()).map((item) => [item.key, item.generated]));
   assert.deepEqual([after.JWT_PRIVATE_KEY, after.JWT_PUBLIC_KEY, after.TOKEN], [null, null, { recipe: 'bytes:32:base62' }]);
   app.calls.length = 0;
-  const one = (generated: unknown, more: Record<string, unknown> = {}) => ({ TOKEN: { value: 'x', generated, ...more } });
+  const one = (generated: unknown, more: JsonObject = {}) => ({ TOKEN: { value: 'x', generated, ...more } });
   const shapes: unknown[] = [
     one({ recipe: 'nope' }), one({ recipe: 'bytes:32:hex', pair: names }), one({ recipe: 'ecdsa:p-256' }), one({ recipe: 'ecdsa:p-256', pair: names }),
     { JWT_PRIVATE_KEY: { value: 'x', generated: { recipe: 'ecdsa:p-256', pair: names } } }, { ...pair, JWT_PUBLIC_KEY: { value: 'y', generated: { recipe: 'ecdsa:p-384', pair: names } } },

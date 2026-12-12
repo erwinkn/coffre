@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -66,7 +68,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -77,9 +79,9 @@ async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {
   return [result, app.calls.slice(calls), app.statements - statements];
 }
 const refused = ([status, body]: [number, Body]) => [status, body.error, body.reason];
-const bind = (label: string, body: Record<string, unknown>, query = '') => cost(() => call(label, 'POST', `/members/${ci}/bindings${query}`, { profile: 'custom', issuer: KUBE, claims: POD, ...body }));
+const bind = (label: string, body: object, query = '') => cost(() => call(label, 'POST', `/members/${ci}/bindings${query}`, { profile: 'custom', issuer: KUBE, claims: POD, ...body }));
 const list = (label: string, member = ci) => cost(() => call(label, 'GET', `/members/${member}/bindings`));
-const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { action: string; detail: Record<string, unknown> }).filter((entry) => entry.action !== 'test.write');
+const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as { action: string; detail: JsonObject }).filter((entry) => entry.action !== 'test.write');
 
 type View = { id: string; profile: string; issuer: string; jwksUri: string; keys: unknown; claims: unknown; scope: unknown; policy: unknown; label: string | null; createdAt: string; createdBy: string; lastUsedAt: string | null };
 
@@ -141,7 +143,7 @@ test('the list names places and keys as they are named now, a key\'s reads by na
 });
 
 test('a binding is checked before anything is asked: its profile\'s rules, its keys, its issuer\'s discovery; each a 400 that says why', async () => {
-  const cases: [string, Record<string, unknown>][] = [
+  const cases: [string, JsonObject][] = [
     ['a claim its profile does not take', { profile: 'github', issuer: null, claims: { nope: 'x' } }],
     ['keys that are no JWKS', { jwks: { keys: [{ kty: 'oct', k: 'c2VjcmV0' }] } }],
     ['a policy its profile refuses', { policy: { sessionHours: 1_000 } }],

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -86,7 +87,7 @@ test('existing dotenv round-trips multiline and command-shaped values; shell exp
   assert.deepEqual(Object.fromEntries(parsed.entries.map(({ key, value }) => [key, value])), values);
   const code = `process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(Object.keys(values))}.map(key => [key, process.env[key]]))))`;
   const result = execFileSync('sh', ['-c', `${formatShellExports(entries)}\nexec "$1" -e '${code}'`, 'coffre-export-test', process.execPath], { encoding: 'utf8' });
-  assert.deepEqual(JSON.parse(result), values);
+  assert.deepEqual(parseJson(result), values);
   assert.equal(existsSync(marker), false, 'the shell executed secret text');
 });
 
@@ -107,8 +108,9 @@ async function fixture(t: test.TestContext, values: Record<string, string> = awk
     assert.equal(req.url, '/api/reveals');
     let body = '';
     for await (const chunk of req) body += String(chunk);
-    const { keys } = JSON.parse(body) as { keys?: string[] };
+    const { keys } = parseJson(body) as { keys?: string[] };
     send({ values: keys === undefined ? values : Object.fromEntries(Object.entries(values).filter(([key]) => keys.includes(key))) });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -214,7 +216,7 @@ test('CLI JSON, dotenv and shell exports preserve awkward values', async (t) => 
   for (const format of ['json', 'dotenv', 'shell']) {
     const run = await setup.run(format);
     assert.equal(run.code, 0, run.stderr);
-    if (format === 'json') assert.deepEqual(JSON.parse(run.stdout), awkward);
+    if (format === 'json') assert.deepEqual(parseJson(run.stdout), awkward);
     else if (format === 'dotenv') assert.deepEqual(Object.fromEntries(parseDotenv(run.stdout).entries.map(({ key, value }) => [key, value])), awkward);
     else assert.equal(run.stdout, formatShellExports(Object.entries(awkward).sort(([a], [b]) => a.localeCompare(b))));
   }

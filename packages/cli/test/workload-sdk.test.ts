@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -317,7 +319,7 @@ test("OpenAI's SDK, given coffre's fetch and URL, holds no key: coffre gets its 
   assert.equal(completion.choices[0]!.message.content, 'bonjour');
   const [sent] = coffre.forwarded;
   assert.equal(sent!.path, '/use/openai/chat/completions');
-  assert.deepEqual(JSON.parse(sent!.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hello' }] });
+  assert.deepEqual(parseJson(sent!.body), { model: 'gpt-x', messages: [{ role: 'user', content: 'hello' }] });
   assert.equal(sent!.headers['content-type'], 'application/json');
   assert.equal(sent!.headers.authorization, undefined);
 });
@@ -353,7 +355,7 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
     plan: { environment: 'market/prod', values: { TWILIO_SID: 'AC012' }, credentials: ['stripe'], tunnels: {} },
     upstream: (sent) => {
       if (sent.query === 'sign=sumsub-key') return { status: 200, body: { signature: 'cmF3' } };
-      const asked = JSON.parse(sent.body) as Record<string, unknown>;
+      const asked = parseJson(sent.body) as JsonObject;
       if ('sign' in asked) return { status: 200, body: { signature: 'c2ln' } };
       if ('verify' in asked) return { status: 200, body: { valid: true } };
       if ('presign' in asked) return { status: 200, body: { url: 'https://s3/x?X-Amz-Signature=1', expiresAt: '2026-10-24T03:00:00Z' } };
@@ -366,7 +368,7 @@ test('sign, verify, presign and mint go to the environment, and read returns onl
   const provider = fromCoffre(session, 'aws');
   assert.equal((await provider()).accessKeyId, 'ASIA1');
   await provider();
-  assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, JSON.parse(sent.body)]), [
+  assert.deepEqual(coffre.forwarded.map((sent) => [sent.path, parseJson(sent.body)]), [
     ['/compute', { sign: { credential: 'dfns-key', message: Buffer.from('challenge').toString('base64url') } }],
     ['/compute', { verify: { credential: 'stripe-webhook', message: 'AQI', signature: 't=1,v1=ab' } }],
     ['/compute', { presign: { credential: 's3', path: '/bucket/key', expiresIn: 60 } }],
@@ -601,7 +603,7 @@ test("narrow's body is signed with its proof: a copy of the request carrying ano
   await session.narrow({ credentials: ['stripe'] });
   const [asked] = seen;
   const { jwk } = await generateProofKey();
-  const forged = JSON.stringify({ ...JSON.parse(asked!.body), key: jwk, constraints: {} });
+  const forged = JSON.stringify({ ...parseJson(asked!.body), key: jwk, constraints: {} });
   const replayed = await fetch(asked!.url, { method: 'POST', headers: asked!.headers, body: forged });
   assert.equal(replayed.status, 401);
   assert.equal(((await replayed.json()) as { reason: string }).reason, 'req');
@@ -658,10 +660,10 @@ test("a session proved again waits at least the Retry-After coffre answers, not 
 });
 
 test('workload credential(name) supports purpose, version, details, and jwks while staying backwards compatible', async (t) => {
-  const bodies: Record<string, unknown>[] = [];
+  const bodies: JsonObject[] = [];
   const { session } = await signedIn(t, {
     upstream: (sent) => {
-      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      const body = parseJson(sent.body) as JsonObject;
       bodies.push(body);
       if (body.encrypt) return { status: 200, body: { iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'Y2lwaGVy', tag: 'AAAAAAAAAAAAAAAAAAAAAA', version: 2, alg: 'a256gcm' } };
       if (body.decrypt) return { status: 200, body: { plaintext: 'cGxhaW4', version: 1, stale: true } };
@@ -700,7 +702,7 @@ test('workload HMAC batches send one signed compute request and return per-item 
   const verified = [{ valid: true, version: 1, stale: true }, { valid: false }];
   const { session } = await signedIn(t, {
     upstream(sent) {
-      const body = JSON.parse(sent.body);
+      const body = parseJson(sent.body);
       bodies.push(body);
       return { status: 200, body: { items: body.sign ? signed : verified } };
     },
@@ -717,10 +719,10 @@ test('workload HMAC batches send one signed compute request and return per-item 
 });
 
 test('workload credential(name) supports sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch', async (t) => {
-  const bodies: Record<string, unknown>[] = [];
+  const bodies: JsonObject[] = [];
   const { session } = await signedIn(t, {
     upstream: (sent) => {
-      const body = JSON.parse(sent.body) as Record<string, unknown>;
+      const body = parseJson(sent.body) as JsonObject;
       bodies.push(body);
       if (body.sign) return { status: 200, body: { signature: 'p1363-sig', version: 1, alg: 'ES256', kid: 'v1-0123456789abcdef' } };
       if (body.encrypt && 'items' in (body.encrypt as object)) {

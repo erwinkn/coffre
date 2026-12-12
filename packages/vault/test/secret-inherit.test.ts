@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -57,7 +58,7 @@ const given = async (keys: string[], more: Partial<UseInput> = {}) => {
 };
 const lines = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
-  return ((entryOf(world.keys, row!)!.detail as { keys: Record<string, unknown>[] }).keys).map(({ secret: _, ...line }) => line);
+  return ((entryOf(world.keys, row!)!.detail as { keys: JsonObject[] }).keys).map(({ secret: _, ...line }) => line);
 };
 const dismissals = async () => rowsOf(world.owner, sql`SELECT key, restored_by AS by FROM dismissed_keys ORDER BY key`);
 

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -51,7 +52,7 @@ test('a vault ID is the day and six random characters, so that two made the same
 test('coffre keys --json prints the keys for a script, with a warning on stderr that they are secret', () => {
   const run = coffreKeys(['--json']);
   assert.equal(run.status, 0, run.stderr);
-  assertUsable(JSON.parse(run.stdout) as Record<string, string>);
+  assertUsable(parseJson(run.stdout) as Record<string, string>);
   assert.match(run.stderr, /--json prints the app key and the vault key to stdout/);
 });
 

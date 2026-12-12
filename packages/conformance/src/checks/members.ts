@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import { randomUUID } from 'node:crypto';
 
 import { Browser } from '../browser.ts';
@@ -38,7 +39,7 @@ async function readsNothing(person: Person, path: string, values: string[], what
     const text = await response.text();
     expect(!response.ok, `${what} was honoured`, text);
     expect(!values.some((value) => text.includes(value)), `${what} was refused with a value`, text);
-    const body = JSON.parse(text) as { error?: string; reason?: string };
+    const body = parseJson(text) as { error?: string; reason?: string };
     const as = 'error' in refusal ? body.error === refusal.error : body.reason === refusal.reason;
     if (response.status === refusal.status && as) return response.status;
     expect(Date.now() - started < 3000, `${what} was refused as ${response.status}, not ${refusal.status}`, text);

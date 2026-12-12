@@ -2,9 +2,9 @@ import { cloudflareSourceIp } from './auth.ts';
 import type { Connect, Pipe, SocketSession } from './plugins.ts';
 import { workersSocket, type WorkersSocket } from './workers-socket.ts';
 
-export type SocketsNamespace = {
-  idFromName(name: string): unknown;
-  get(id: unknown): { fetch(request: Request): Promise<Response> };
+export type SocketsNamespace<Id = unknown> = {
+  idFromName(name: string): Id;
+  get(id: Id): { fetch(request: Request): Promise<Response> };
 };
 
 type ObjectState = { waitUntil(promise: Promise<unknown>): void };
@@ -78,7 +78,7 @@ export function socketsObject<Env>(admission: (env: Env, state: ObjectState) => 
         const answer = await this.#admit(request, cloudflareSourceIp(request), (decided) => (deciding = decided));
         if (answer instanceof Response) return answer;
         this.#warm = true;
-        const pair = new (globalThis as unknown as { WebSocketPair: new () => Record<0 | 1, WorkersWebSocket> }).WebSocketPair();
+        const pair = new (globalThis as typeof globalThis & { WebSocketPair: new () => Record<0 | 1, WorkersWebSocket> }).WebSocketPair();
         const server = pair[1];
         server.accept();
         server.binaryType = 'arraybuffer';

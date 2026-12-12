@@ -38,7 +38,7 @@ export function parseDotenv(input: string): ParseResult {
       continue;
     }
 
-    let rest = withoutExport.slice(equals + 1).trim();
+    const rest = withoutExport.slice(equals + 1).trim();
     let value: string;
 
     if (rest.startsWith('"')) {

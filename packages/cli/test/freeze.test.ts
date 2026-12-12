@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -8,14 +9,14 @@ import { UsageError } from '../src/manage.ts';
 
 type Call = { method: string; path: string; body: unknown };
 
-function fixture(answer: (call: Call) => unknown) {
+function fixture(answer: (call: Call) => object | string | null) {
   const calls: Call[] = [];
   const api = createClient({
     url: 'https://coffre.test',
     transport: async (request) => {
       const url = new URL(request.url);
       const text = await request.text();
-      const call = { method: request.method, path: url.pathname.slice('/api'.length), body: text === '' ? undefined : JSON.parse(text) };
+      const call = { method: request.method, path: url.pathname.slice('/api'.length), body: text === '' ? undefined : parseJson(text) };
       calls.push(call);
       return Response.json(answer(call));
     },

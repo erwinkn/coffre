@@ -16,7 +16,7 @@ export function useAction() {
       onSuccess,
     }: {
       affects: QueryKey[] | ((result: T) => QueryKey[]);
-      onSuccess?: (result: T) => unknown;
+      onSuccess?: (result: T) => void;
     },
   ): Promise<void> {
     setPending(true);

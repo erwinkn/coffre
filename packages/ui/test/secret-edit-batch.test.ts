@@ -493,7 +493,7 @@ test('a save prepends only new names in reverse order, and lists only plain valu
   const client = { secrets: {
     rename: async () => {},
     set: async (_path: string, patch: unknown) => sent.push(JSON.stringify(patch)),
-  } } as unknown as CoffreClient;
+  } } as CoffreClient;
   const save = saveSecrets(client, { project: 'market', environment: 'dev' }, null);
   const shown = save.apply!(keys, vars);
   const pair = { recipe: 'ed25519', pair: { private: 'D', public: 'P' } };
@@ -531,7 +531,7 @@ test('after a rename and a refused patch the ledger reindexes the rolled back li
       preview = read().active.map((row) => row.key);
       throw new Error('refused');
     },
-  } } as unknown as CoffreClient;
+  } } as CoffreClient;
   const save = saveSecrets(client, { project: 'market', environment: 'dev' }, null);
   queryClient.setQueryData(save.list.queryKey, { ok: true, keys });
   const read = (pending: SecretDraft[] = []) => indexLedger(queryClient.getQueryData<{ keys: SecretKey[] }>(save.list.queryKey)!.keys, pending);

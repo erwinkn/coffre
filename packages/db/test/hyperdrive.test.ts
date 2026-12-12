@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { once } from 'node:events';
 import { connect, createServer } from 'node:net';
 import test, { after } from 'node:test';
@@ -20,7 +21,7 @@ async function counted() {
   return proxy;
 }
 
-const n = (rows: Record<string, unknown>[]) => Number(rows[0]!.n);
+const n = (rows: { n?: unknown }[]) => Number(rows[0]!.n);
 
 test('a call opens one connection, and its queries and transactions take turns on it', async () => {
   const proxy = await counted();
@@ -193,7 +194,7 @@ test('a statement of a group that fails: those before it answer, it fails with i
     ]);
   }), { code: '22P02' });
   assert.equal(settled[0]!.status, 'fulfilled');
-  assert.deepEqual([...(settled[0] as PromiseFulfilledResult<Record<string, unknown>[]>).value], [{ n: 1 }]);
+  assert.deepEqual([...(settled[0] as PromiseFulfilledResult<JsonObject[]>).value], [{ n: 1 }]);
   const causes = settled.slice(1).map((outcome) => ((outcome as PromiseRejectedResult).reason as { cause?: { code?: string } }).cause?.code);
   assert.deepEqual(causes, ['22P02', '25P02']);
   assert.equal(proxy.syncs - syncs, 2);
@@ -252,7 +253,7 @@ test('a query on the database from inside its own transaction is refused at once
   commit();
   await transaction;
   assert.equal(await elsewhere, 1);
-  assert.equal(n((await left) as Record<string, unknown>[]), 1);
+  assert.equal(n((await left) as JsonObject[]), 1);
   assert.equal(proxy.opened, 1);
   await pool.end();
 });
@@ -405,7 +406,7 @@ test("a statement asked of the pool is a statement as postgres.js's is: started 
       assert.ok(tries < 100, 'execute() sent nothing');
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.equal(n((await started) as Record<string, unknown>[]), 1);
+    assert.equal(n((await started) as JsonObject[]), 1);
     let finished = false;
     assert.match(String(await pool.unsafe('select nonsense').catch((error: Error) => error.message)), /nonsense/);
     await pool.unsafe('select 2').finally(() => (finished = true));

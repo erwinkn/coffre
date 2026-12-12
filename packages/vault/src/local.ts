@@ -12,16 +12,17 @@ export type LocalVault = Vault & { close(): Promise<void> };
 
 export function openLocalVault(db: Database, prepared: PreparedVault, options: VaultOptions, close: () => Promise<void> = async () => {}): LocalVault {
   const vault = openVault(db, prepared, options);
-  const local = Object.fromEntries(
-    METHODS.map((name) => [
-      name,
-      async (...args: unknown[]) =>
-        json(await (vault[name] as (...args: unknown[]) => Promise<unknown>)(...(json(args) as unknown[]))),
-    ]),
-  ) as unknown as Vault;
-  return Object.assign(local, { close });
+  return {
+    use: async (input) => json(await vault.use(json(input))),
+    peek: async (input) => json(await vault.peek(json(input))),
+    caller: async (input) => json(await vault.caller(json(input))),
+    change: async (input) => json(await vault.change(json(input))),
+    weigh: async (input) => json(await vault.weigh(json(input))),
+    about: async () => json(await vault.about()),
+    close,
+  };
 }
 
-function json(value: unknown): unknown {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+function json<T>(value: T): T {
+  return value === undefined ? value : JSON.parse(JSON.stringify(value));
 }

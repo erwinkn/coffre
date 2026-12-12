@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import type { CoffreBinding } from '@coffre/client/workload';
 import { github, signin } from '@coffre/core/identity';
 import { derivedSigningKey, KekUnavailableError, LocalKekProvider, type KekProvider } from '@coffre/core/kek';
@@ -87,7 +88,7 @@ export default {
     }
     const rpc = /^\/rpc\/([A-Z_]+)$/.exec(new URL(request.url).pathname);
     if (rpc !== null) {
-      const { method, args } = JSON.parse(await request.text(), (_, value: unknown) => {
+      const { method, args } = parseJson(await request.text(), (_, value: unknown) => {
         if (typeof value !== 'object' || value === null) return value;
         if ('bytes' in value) return new Uint8Array(Buffer.from(value.bytes as string, 'base64'));
         return 'number' in value ? Number(value.number) : value;

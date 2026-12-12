@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 
@@ -48,15 +50,15 @@ beforeEach(async () => {
 
 type Line = { label: string; value: string; warn?: true };
 type View = { digest: string; basis: string | null; status: string; summary: string; details: Line[] };
-type Decided = { status: string; outcome: { text: string; result?: Record<string, unknown> }; shown: Line[]; message?: string };
+type Decided = { status: string; outcome: { text: string; result?: JsonObject }; shown: Line[]; message?: string };
 
-async function asked(token: string, tool: string, args: Record<string, unknown>): Promise<string> {
+async function asked(token: string, tool: string, args: JsonObject): Promise<string> {
   const { body } = await callRaw(token, tool, args);
   assert.equal(body.result?.isError, undefined, JSON.stringify(body));
   return (body.result!.structuredContent!.approval as { id: string }).id;
 }
 
-async function refused(token: string, tool: string, args: Record<string, unknown>): Promise<string> {
+async function refused(token: string, tool: string, args: JsonObject): Promise<string> {
   const { body } = await callRaw(token, tool, args);
   assert.equal(body.result?.isError, true, JSON.stringify(body));
   return body.result!.content[0]!.text!;
@@ -90,7 +92,7 @@ const valueOf = async (key: string) => {
   world.memory.reads.clear();
   return (await api<{ values: Record<string, string> }>('root-web', 'POST', '/reveals', { path: `market/prod/${key}` })).values[key];
 };
-const entries = async (action: string) => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { action: string }).filter((entry) => entry.action === action);
+const entries = async (action: string) => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as { action: string }).filter((entry) => entry.action === action);
 
 test('generate_secret_value sets a value nobody saw, its recipe kept so that Regenerate makes the next alike; a length no recipe encodes exactly is drawn whole, and keeps none', async () => {
   const token = await connect('dev-web', ALL);

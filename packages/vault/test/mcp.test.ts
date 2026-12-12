@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -6,7 +7,7 @@ import { after, beforeEach, test } from 'node:test';
 import { MAX_CLIENTS, MAX_CONNECTIONS, type McpScope } from '@coffre/core/mcp';
 import type { Asked, McpClient, Presented } from '@coffre/core/vault';
 import { rowsOf } from '@coffre/db/dialect';
-import { credentials, principals } from '@coffre/db/schema';
+import {  principals } from '@coffre/db/schema';
 import { eq, sql } from 'drizzle-orm';
 
 import { commit, prepare, WRITE_MS } from '../src/change.ts';
@@ -118,7 +119,7 @@ test('Ada connects Claude: a code for a minute, then an access token that is Ada
   assert.equal(connected.expiresAt, new Date(world.now() + MINUTE).toISOString());
   assert.equal(await who('code-1'), 'unauthenticated');
   const row = await stored(connected.connection);
-  assert.deepEqual([row.token_hash, row.challenge, row.label, JSON.parse(row.client)], [hex('code-1'), challengeOf('code-1'), 'Claude',
+  assert.deepEqual([row.token_hash, row.challenge, row.label, parseJson(row.client)], [hex('code-1'), challengeOf('code-1'), 'Claude',
     { id: CLAUDE.id, host: 'claude.ai', registration: 'cimd', redirectUri: CLAUDE.redirectUri, scopes: 'read reveal' }]);
 
   world.tick(10_000);
@@ -127,7 +128,7 @@ test('Ada connects Claude: a code for a minute, then an access token that is Ada
   const redeemedRow = await stored(connected.connection);
   assert.deepEqual([redeemedRow.token_hash, redeemedRow.previous_token_hash, redeemedRow.code_hash, redeemedRow.challenge, redeemedRow.expires_at], [hex('ref-1'), null, hex('code-1'), null, world.now() + MONTH * MINUTE]);
   const access = await stored(first.credential);
-  assert.deepEqual([access.ancestors, access.label, JSON.parse(access.client).scopes], [JSON.stringify([connected.connection]), 'Claude', 'read reveal']);
+  assert.deepEqual([access.ancestors, access.label, parseJson(access.client).scopes], [JSON.stringify([connected.connection]), 'Claude', 'read reveal']);
 
   world.memory.callers.clear();
   const called = await vault.caller(shown('acc-1'));
@@ -451,7 +452,7 @@ test('an access token stands only under its own connection: redeemed, live, of i
   const { connection } = await made(connect('ada-web', 'code-1', ['read']));
   const first = await redeemed(byCode('code-1', 'acc-1', 'ref-1'));
   const client = (await stored(connection)).client;
-  const scoped = (scopes: string, id = CLAUDE.id) => JSON.stringify({ ...JSON.parse(client), id, scopes });
+  const scoped = (scopes: string, id = CLAUDE.id) => JSON.stringify({ ...parseJson(client), id, scopes });
   const token = (label: string, above: string[], more: Parameters<typeof credential>[2] = {}) =>
     credential(label, ada, { kind: 'mcp', ancestors: JSON.stringify(above), client, label: 'Claude', expiresAt: new Date(world.now() + HOUR), ...more });
   const live = async (code: string, more: Parameters<typeof amend>[3] = {}) => {

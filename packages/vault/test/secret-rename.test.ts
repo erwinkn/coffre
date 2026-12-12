@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -65,7 +66,7 @@ const nameOf = (id: string) => Object.entries(places).find(([, place]) => place.
 const entry = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   const said = entryOf(world.keys, row!)!;
-  const detail = said.detail as { key: string; to: string; changes: Record<string, unknown>[] };
+  const detail = said.detail as { key: string; to: string; changes: JsonObject[] };
   return { action: said.action, key: detail.key, to: detail.to, changes: detail.changes.map(({ secret: _, environment, ...line }) => ({ in: nameOf(environment as string), ...line })) };
 };
 const keys = async () => (await rowsOf<{ environment: string; key: string }>(world.owner, sql`SELECT environment_id AS environment, key FROM secrets ORDER BY key`))

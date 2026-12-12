@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { fetchMethod, METHOD_TOKEN } from '@coffre/client/dpop';
 
 import { CREDENTIAL_NAME } from './workloads.ts';
@@ -43,7 +44,7 @@ function under(path: string, prefix: string): boolean {
 
 export function checkConstraints(input: unknown): Constraints {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) throw new ConstraintsInvalid('constraints are an object');
-  const { places, credentials, methods, paths, ...rest } = input as Record<string, unknown>;
+  const { places, credentials, methods, paths, ...rest } = input as JsonObject;
   if (Object.keys(rest).length > 0) throw new ConstraintsInvalid(`constraints hold places, credentials, methods and paths, not ${Object.keys(rest).join(', ')}`);
   const checked: { -readonly [K in keyof Constraints]: Constraints[K] } = {};
   const placeList = list(places, 'places', (place) => PLACE.test(place));

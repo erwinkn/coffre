@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { compactVerify, createLocalJWKSet, errors, type JSONWebKeySet } from 'jose';
 
 import { expectedAudiences, PROFILE_RULES } from './profiles.ts';
@@ -77,7 +79,7 @@ export function timesRefusal(claims: DecodedToken['claims'], now: number, { maxA
   return null;
 }
 
-export function oldestMatching<B extends Pick<ProofBinding, 'id' | 'profile' | 'claims' | 'createdAt'>>(bindings: readonly B[], claims: Record<string, unknown>): B | null {
+export function oldestMatching<B extends Pick<ProofBinding, 'id' | 'profile' | 'claims' | 'createdAt'>>(bindings: readonly B[], claims: JsonObject): B | null {
   const ordered = [...bindings].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return ordered.find((binding) => {
     let expected: unknown;
@@ -90,10 +92,10 @@ export function oldestMatching<B extends Pick<ProofBinding, 'id' | 'profile' | '
   }) ?? null;
 }
 
-export function profileRefusal(binding: Pick<ProofBinding, 'profile' | 'issuer' | 'claims'>, policy: BindingPolicy, claims: Record<string, unknown>): 'malformed' | null {
+export function profileRefusal(binding: Pick<ProofBinding, 'profile' | 'issuer' | 'claims'>, policy: BindingPolicy, claims: JsonObject): 'malformed' | null {
   const rule = PROFILE_RULES[binding.profile as WorkloadProfile];
   if (rule === undefined) return null;
-  return rule.token(claims, { issuer: binding.issuer, claims: JSON.parse(binding.claims) as BindingClaims, policy }) === null ? null : 'malformed';
+  return rule.token(claims, { issuer: binding.issuer, claims: parseJson(binding.claims) as BindingClaims, policy }) === null ? null : 'malformed';
 }
 
 export function tokenLifetime(policy: BindingPolicy): number {
@@ -191,7 +193,7 @@ export const RUN_CLAIMS = [
 ] as const;
 export const MAX_RUN_CLAIM = 256;
 
-export function runClaims(claims: Record<string, unknown>): Record<string, string | number> {
+export function runClaims(claims: JsonObject): Record<string, string | number> {
   const run: Record<string, string | number> = {};
   for (const name of RUN_CLAIMS) {
     const value = claimAt(claims, name);

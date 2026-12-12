@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { after, before, test } from 'node:test';
@@ -151,7 +152,7 @@ const consent = () => {
   const challenge = createHash('sha256').update(oauth.verifier).digest('base64url');
   return { client_id: oauth.client, redirect_uri: MCP_REDIRECT, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 's', scope: 'read write reveal' };
 };
-const mcpCall = (method: string, params: Record<string, unknown> = {}) =>
+const mcpCall = (method: string, params: JsonObject = {}) =>
   app.request('/mcp', {
     method: 'POST',
     headers: { authorization: `Bearer ${oauth.access}`, 'content-type': 'application/json', 'mcp-protocol-version': '2026-07-28', 'mcp-method': method, ...(typeof params.name === 'string' ? { 'mcp-name': params.name } : {}) },

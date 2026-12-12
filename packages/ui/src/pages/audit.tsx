@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useCoffre } from '../lib/coffre';
-import { queries, type AuditSearch } from '../lib/queries';
+import { queries } from '../lib/queries';
 import { proofOf, remember, shownProofs, type Head, type Proof, type Proved } from '../lib/audit-proofs';
 import {
   decidedBy,

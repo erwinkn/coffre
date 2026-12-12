@@ -20,11 +20,11 @@ after(() => vault.close());
 
 let statements = 0;
 for (const name of ['execute', 'transaction'] as const) {
-  const run = (vault.db[name] as (...args: unknown[]) => unknown).bind(vault.db);
-  (vault.db as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+  const run = vault.db[name].bind(vault.db) as (...args: never[]) => PromiseLike<object>;
+  Object.assign(vault.db, { [name]: (...args: never[]) => {
     statements += 1;
     return run(...args);
-  };
+  } });
 }
 
 const [ada, bo, cy, dee, api] = [user('ada'), user('bo'), user('cy'), user('dee'), 'token:api'];

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 import { definitionProblem, EVERYWHERE, INSTANCE_ROLES, isInstanceRole, isScope, ROLES, type RoleDefinition } from '@coffre/core/access';
@@ -80,7 +82,7 @@ export async function adopted(db: Database, keys: readonly Key[]): Promise<boole
   return head !== undefined && checked(keys, (key) => key.entries, `head\n${JSON.stringify(head.signed)}`, head.mac) !== undefined;
 }
 
-type Amend = { columns: readonly string[]; row: (row: Record<string, unknown>) => Record<string, unknown> };
+type Amend = { columns: readonly string[]; row: (row: JsonObject) => JsonObject };
 
 async function sealAll(tx: Transaction, key: Running['keys'][number], table: (typeof MIRRORED)[number], amend?: Amend): Promise<number> {
   const shape = shapeOf(table);
@@ -91,7 +93,7 @@ async function sealAll(tx: Transaction, key: Running['keys'][number], table: (ty
   if (table === proxyRoutes) throw new Error('a database awaiting adoption already contains proxy routes');
   const macs = found.map(({ row: wire }) => {
     const read: object = fromWire(table, wire);
-    const row = amend === undefined ? read : amend.row(read as Record<string, unknown>);
+    const row = amend === undefined ? read : amend.row(read as JsonObject);
     return { ...toWire(table, row, [...shape.key, ...written]), mac: `\\x${seal(key, table, row).toString('hex')}` };
   });
   const onKey = sql.join(shape.key.map(({ name }) => sql`${table}.${sql.identifier(name)} = j.${sql.identifier(name)}`), sql` AND `);
@@ -153,7 +155,7 @@ function roleRows(instance: boolean, definitions: Readonly<Record<string, RoleDe
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-function editsOf(metadata: Record<string, unknown> | null): { roles: Record<string, RoleDefinition>; instanceRoles: Record<string, RoleDefinition>; protected: string[] } {
+function editsOf(metadata: JsonObject | null): { roles: Record<string, RoleDefinition>; instanceRoles: Record<string, RoleDefinition>; protected: string[] } {
   if (metadata === null) return { roles: {}, instanceRoles: {}, protected: [] };
   const { roles: edited, instanceRoles, protected: places } = (metadata.policy ?? {}) as { roles?: unknown; instanceRoles?: unknown; protected?: unknown };
   const definitions = (table: unknown): table is Record<string, RoleDefinition> => typeof table === 'object' && table !== null && Object.values(table).every((definition) => definitionProblem(definition as RoleDefinition) === null);
@@ -172,7 +174,7 @@ const FIELDS = ['seq', 'author', 'keyId', 'occurredAt', 'actor', 'action', 'deci
 
 export const LEGACY_ACTIONS = ['policy.change', 'settings.change'] as const;
 
-export type Archived = Record<(typeof FIELDS)[number], unknown> & { keyId: string; metadata: string; prevHash: Uint8Array; mac: Uint8Array };
+export type Archived = Record<(typeof FIELDS)[number], string | number | bigint | Date | null> & { keyId: string; metadata: string; prevHash: Uint8Array; mac: Uint8Array };
 
 export function legacyPolicy(signingKeys: readonly Uint8Array[], newest: { policy: Archived | null; settings: Archived | null }) {
   const keys = signingKeys.map(legacyKey);
@@ -183,7 +185,7 @@ export function legacyPolicy(signingKeys: readonly Uint8Array[], newest: { polic
   return { edits, settings };
 }
 
-function vouched(keys: { id: string; key: Buffer }[], action: string, entry: Archived | null): Record<string, unknown> | null {
+function vouched(keys: { id: string; key: Buffer }[], action: string, entry: Archived | null): JsonObject | null {
   if (entry === null) return null;
   const key = keys.find((candidate) => candidate.id === entry.keyId);
   const mac = createHmac('sha256', key?.key ?? Buffer.alloc(32)).update('coffre.audit.mac.v2').update(entry.prevHash);
@@ -197,5 +199,5 @@ function vouched(keys: { id: string; key: Buffer }[], action: string, entry: Arc
   if (key === undefined || entry.mac.length !== 32 || !timingSafeEqual(mac.digest(), entry.mac)) {
     throw new Error(`0.14's newest ${action}, entry ${String(entry.seq)} of audit_archive, does not carry its vault's MAC: it was written behind 0.14, or the vault is given another signing key than 0.14's`);
   }
-  return JSON.parse(entry.metadata) as Record<string, unknown>;
+  return parseJson(entry.metadata) as JsonObject;
 }

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { createHash } from 'node:crypto';
 
 import { KekRegistry } from '@coffre/core/kek';
@@ -70,7 +71,7 @@ export async function pruned(ask: Ask, { keepUsesDays, now }: Signing, trees: Re
     if (next.length === 0) break;
     for (const held of await read(ask, trees, next)) {
       if (held.lost.length > 0 || held.bodies.some((body) => {
-        const entry = JSON.parse(body) as Entry;
+        const entry = parseJson(body) as Entry;
         return entry.at >= (entry.databaseClock ? databaseBefore : before);
       })) return { to: block * WIDTH, tiles };
       tiles.push(createHash('sha256').update(held.tile!).digest('hex'));

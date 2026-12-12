@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, mock, test } from 'node:test';
 
@@ -310,7 +312,7 @@ test('the configuration is checked: HTTPS, no private address however written, r
 
 test('a shaped placeholder fills exactly its slot, a query\'s and a header\'s: the handle anywhere else is refused, a redirect gets the shape back, and the real token echoed is redacted', async () => {
   const { env } = (await (await planOf(handle)).json()) as { env: Record<string, string> };
-  assert.deepEqual([env.STRIPE_KEY, env.DFNS_TOKEN!.split('.')[2], JSON.parse(Buffer.from(env.DFNS_TOKEN!.split('.')[1]!, 'base64url').toString()).org], [`sk_test_${handle}`, handle, 'or-sandbox']);
+  assert.deepEqual([env.STRIPE_KEY, env.DFNS_TOKEN!.split('.')[2], parseJson(Buffer.from(env.DFNS_TOKEN!.split('.')[1]!, 'base64url').toString()).org], [`sk_test_${handle}`, handle, 'or-sandbox']);
   assert.equal((await app.request('/use/stripe/charges', { headers: { authorization: `Bearer ${env.STRIPE_KEY}` } })).status, 200);
   assert.equal(sent.at(-1)!.headers.get('authorization'), `Bearer ${STRIPE}`);
   for (const token of [env.DFNS_TOKEN!, `e30.e30.${handle}`]) {
@@ -358,7 +360,7 @@ test("a plain key stays a placeholder where the handle would go nowhere else, a 
 
 test("a use's log entry names the host the value went to and whether through the deployment's egress", async () => {
   assert.equal((await call('/companies')).status, 200);
-  const entries = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body) as { detail: Record<string, unknown> });
+  const entries = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body) as { detail: JsonObject });
   const used = entries.find((entry) => entry.detail.credential === 'schumann')!;
   assert.deepEqual([used.detail.host, used.detail.egress], ['api.schumann.example', true]);
 });

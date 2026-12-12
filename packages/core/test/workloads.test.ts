@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -92,7 +93,7 @@ test('a token matches when it carries every claim, one of a list; a pull request
     ref: 'refs/heads/main', base_ref: '', event_name: 'push', sub: 'repo:acme/api:ref:refs/heads/main',
   };
   const pr = { ...push, event_name: 'pull_request', ref: 'refs/pull/12/merge', base_ref: 'main', head_ref: 'feature', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/pull/12/merge' };
-  const match = (token: Record<string, unknown>, claims: BindingClaims = binding.claims) => differingClaims('github', claims, token);
+  const match = (token: JsonObject, claims: BindingClaims = binding.claims) => differingClaims('github', claims, token);
   assert.deepEqual(match(push), []);
   assert.deepEqual(match(pr), []);
   assert.deepEqual(match({ ...pr, ref: 'refs/heads/main', workflow_ref: 'acme/api/.github/workflows/ci.yml@refs/heads/main' }), []);
@@ -188,12 +189,12 @@ test('claims are bounded strings with names a binding may match, and never the e
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { ...many, sub: 'x' } }, /at most 16 claims/);
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'é'.repeat(129) } }, /longer than 256 bytes/);
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: '' } }, /nonempty string/);
-  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', groups: ['a'] as unknown as string } }, /nonempty string/);
+  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', groups: ['a'] } }, /nonempty string/);
   for (const name of ['aud', 'iss', 'exp', 'iat', 'nbf', 'jti']) {
     refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', [name]: 'y' } }, /never names/);
   }
   refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: { sub: 'x', 'kubernetes.io serviceaccount': 'y' } }, /not a claim name/);
-  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: JSON.parse('{"sub":"x","__proto__":"y"}') as Record<string, unknown> }, /not a claim name/);
+  refused({ profile: 'custom', issuer: 'https://idp.acme.example', claims: JSON.parse('{"sub":"x","__proto__":"y"}') as JsonObject }, /not a claim name/);
 });
 
 test('a custom binding matches a claim by its prefix, ending at a delimiter used by the issuer', () => {
@@ -219,7 +220,7 @@ test('a custom binding matches a claim by its prefix, ending at a delimiter used
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, workflow_ref: { prefix: 'acme/api/' } } }, /only a custom binding/);
   refused({ profile: 'github', issuer: null, claims: { ...GITHUB, event_name: { prefix: 'push/' } } }, /event_name must be/);
 
-  const thread = (sub: unknown, more: Record<string, unknown> = {}) => differingClaims('custom', made.claims, { iss: CAPY, sub, project: 'prj_42', ...more });
+  const thread = (sub: string | number | null, more: JsonObject = {}) => differingClaims('custom', made.claims, { iss: CAPY, sub, project: 'prj_42', ...more });
   assert.deepEqual(thread('org/org_7Q/project/prj_42/thread/t_1'), []);
   assert.deepEqual(thread('org/org_7Q/project/prj_42/x'), []);
   for (const sub of ['org/org_7Q/project/prj_423/thread/t_1', 'org/org_7Q/project/prj_42', 'org/org_7Q/project/prj_42/', 'org/org_7Q/project/prj_4/thread/t_1', 'ORG/org_7Q/project/prj_42/thread/t_1', 7, null]) {
@@ -228,9 +229,11 @@ test('a custom binding matches a claim by its prefix, ending at a delimiter used
   assert.deepEqual(thread('org/org_7Q/project/prj_42/thread/t_1', { project: 'prj_423' }), ['project']);
   assert.deepEqual(differingClaims('custom', made.claims, { sub: 'org/org_7Q/project/prj_42/thread/t_1' }), ['project']);
   assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/org_7Q/project/prj_42' } }, { sub: 'org/org_7Q/project/prj_42/thread/t_1' }), ['sub']);
-  assert.deepEqual(differingClaims('custom', { sub: { other: 'x' } } as unknown as BindingClaims, { sub: 'x' }), ['sub']);
+  const malformed: unknown = { sub: { other: 'x' } };
+  // Safety: Exercise malformed claims from storage before they have a valid shape.
+  assert.deepEqual(differingClaims('custom', malformed as BindingClaims, { sub: 'x' }), ['sub']);
   assert.deepEqual(differingClaims('kubernetes', { sub: { prefix: 'system/' } }, { sub: 'system/serviceaccount' }), ['sub']);
-  assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/', exact: 'x' } } as unknown as BindingClaims, { sub: 'org/1' }), ['sub']);
+  assert.deepEqual(differingClaims('custom', { sub: { prefix: 'org/', exact: 'x' } } as BindingClaims, { sub: 'org/1' }), ['sub']);
 });
 
 test('a URL coffre fetches is https on 443 at a public host name, with no credentials, and loopback only for a deployment that says so', () => {

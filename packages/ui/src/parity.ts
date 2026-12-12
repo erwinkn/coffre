@@ -1,7 +1,7 @@
 import type { CoffreClient, RouteKey } from '@coffre/client';
 
 export type ClientCall = {
-  [N in keyof CoffreClient & string]: CoffreClient[N] extends (...args: never[]) => unknown
+  [N in keyof CoffreClient & string]: CoffreClient[N] extends (...args: never[]) => void
     ? N
     : `${N}.${keyof CoffreClient[N] & string}`;
 }[keyof CoffreClient & string];

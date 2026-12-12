@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import { judgeProofs, type AuditEntryView, type CoffreClient, type ProofJudgment } from '@coffre/client';
 
 import { using } from '../database.ts';
@@ -171,7 +172,7 @@ export async function noAuditNoValue(deployment: Deployment, { admin }: People, 
     const response = await admin.browser.send('POST', '/api/reveals', { path: DEV });
     const text = await response.text();
     status = response.status;
-    const body = JSON.parse(text) as { error: string; message: string; reason?: string };
+    const body = parseJson(text) as { error: string; message: string; reason?: string };
     expect(status === 500 && body.error === 'internal_error' && body.reason === undefined,
       'the unlogged reveal did not fail as internal_error', { status, body });
     expect(body.message === 'something went wrong; see the server log', 'the audit failure exposed another reason', body);

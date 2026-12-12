@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/core/schemas';
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
 import { getTableColumns, getTableName, type InferSelectModel } from 'drizzle-orm';
@@ -11,7 +12,8 @@ export type Fresh<T extends PgTable> = Omit<Row<T>, 'mac' | Computed<T>>;
 
 type Computed<T extends PgTable> = { [K in keyof T['_']['columns']]: T['_']['columns'][K]['_']['generated'] extends undefined ? never : K }[keyof T['_']['columns']];
 
-export type Wire = Record<string, unknown>;
+export type Wire = JsonObject;
+type Stored = Record<string, JsonValue | Date | Buffer>;
 
 const LAST_SEEN: ReadonlySet<string> = new Set(['last_used_at', 'last_used_ip']);
 
@@ -70,7 +72,7 @@ export function shapeOf(table: PgTable): Shape {
 }
 
 export function fromWire<T extends PgTable>(table: T, wire: Wire): Row<T> {
-  const row: Record<string, unknown> = {};
+  const row: Stored = {};
   for (const column of shapeOf(table).columns) {
     const value = wire[column.name] ?? null;
     if (value === null) row[column.key] = null;
@@ -85,19 +87,19 @@ export function toWire(table: PgTable, row: object, only?: readonly Column[]): W
   const wire: Wire = {};
   for (const column of only ?? shapeOf(table).columns) {
     if (column.generated) continue;
-    const value: unknown = (row as Record<string, unknown>)[column.key] ?? null;
+    const value: unknown = (row as Stored)[column.key] ?? null;
     if (value === null) wire[column.name] = null;
     else if (!KINDS[column.kind](value)) throw new Error(`${shapeOf(table).name}.${column.name}: ${JSON.stringify(value)} is not a ${column.kind} as Postgres stores one`);
     else if (column.kind === 'time') wire[column.name] = (value as Date).toISOString();
     else if (column.kind === 'bytes') wire[column.name] = `\\x${(value as Buffer).toString('hex')}`;
-    else wire[column.name] = value;
+    else wire[column.name] = value as JsonValue;
   }
   return wire;
 }
 
 export function nameOf(table: PgTable, row: object): string {
   const shape = shapeOf(table);
-  return JSON.stringify([shape.name, ...shape.key.map((column) => (row as Record<string, unknown>)[column.key])]);
+  return JSON.stringify([shape.name, ...shape.key.map((column) => (row as Stored)[column.key])]);
 }
 
 export type Key = { id: Buffer; rows: Buffer; entries: Buffer };
@@ -122,7 +124,7 @@ function sealedText(table: PgTable, row: object): string {
   const shape = shapeOf(table);
   const fields: [string, unknown][] = [];
   for (const column of shape.sealed) {
-    const value: unknown = (row as Record<string, unknown>)[column.key] ?? null;
+    const value: unknown = (row as Stored)[column.key] ?? null;
     if (value === null) continue;
     fields.push([column.name, column.kind === 'time' ? (value as Date).getTime() : column.kind === 'bytes' ? (value as Buffer).toString('hex') : value]);
   }

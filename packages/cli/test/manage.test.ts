@@ -1,3 +1,5 @@
+import { parseJson, urlComponent } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -15,14 +17,14 @@ import { signedInWithToken } from './fakes.ts';
 
 type Call = { method: string; path: string; body: unknown };
 
-function fixture(answer: (call: Call) => unknown) {
+function fixture(answer: (call: Call) => object | string | null) {
   const calls: Call[] = [];
   const api = createClient({
     url: 'https://coffre.test',
     transport: async (request) => {
       const url = new URL(request.url);
       const text = await request.text();
-      const call = { method: request.method, path: decodeURIComponent(url.pathname.slice('/api'.length)) + url.search, body: text === '' ? undefined : JSON.parse(text) };
+      const call = { method: request.method, path: urlComponent(url.pathname.slice('/api'.length)) + url.search, body: text === '' ? undefined : parseJson(text) };
       calls.push(call);
       const body = answer(call);
       return body instanceof Response ? body : Response.json(body);
@@ -406,7 +408,7 @@ test("reset and remove, in a fork: back to the parent's value, or without its ke
   const { connect, calls, written, io } = fixture(({ method, path, body }) => {
     if (method === 'GET') return { permissions: [], keys: [], parents: path.includes('prod-eu') ? ['prod'] : [], rotateAfterDays: null };
     if (path.startsWith('/secrets/')) return { operationId: 'op', key: 'DATABASE_URL', inherit: (body as { inherit: boolean }).inherit };
-    return { operationId: 'op', keys: { SENTRY_DSN: (body as Record<string, unknown>).SENTRY_DSN === true ? 'dismissed' : 'restored' } };
+    return { operationId: 'op', keys: { SENTRY_DSN: (body as JsonObject).SENTRY_DSN === true ? 'dismissed' : 'restored' } };
   });
   await manage.resetSecret(connect, ['market/prod-eu/DATABASE_URL'], io);
   await manage.resetSecret(connect, ['market/prod-eu/DATABASE_URL', '--undo'], io);
@@ -460,7 +462,7 @@ test('missing --check is a gate: it lists what is missing and fails, passes when
   assert.match(written.out, /^SENTRY_DSN\s+in prod, staging\n$/, 'the key, and the advice once, in the error');
   written.out = '';
   await assert.rejects(manage.missing(connect, ['market/dev', '--check', '--json'], io), /lacks a key/);
-  assert.deepEqual(JSON.parse(written.out), listing.missing);
+  assert.deepEqual(parseJson(written.out), listing.missing);
 
   listing = { missing: [], dismissed: [{ key: 'SENTRY_DSN', in: ['prod'], folder: null, dismissedBy: 'ada@acme.example', dismissedAt: '2026-10-16T00:00:00.000Z' }] };
   written.out = '';
@@ -493,7 +495,7 @@ test('the CLI exits 1 on missing --check only once all it printed is out, throug
     const [code] = await once(child, 'close');
     assert.equal(code, 1, stderr);
     assert.match(stderr, /^coffre: market\/dev lacks 2000 keys its sibling environments have: /);
-    if (json) assert.deepEqual(JSON.parse(stdout), missing);
+    if (json) assert.deepEqual(parseJson(stdout), missing);
     else assert.equal(stdout.split('\n').length, missing.length + 1);
   }
 });
@@ -514,7 +516,7 @@ test("sessions revoke warns when it is this CLI's own, and identities unlink say
   await manage.sessionsRevoke(preview.connect, ['ses-1'], preview.io);
   assert.match(preview.written.out, /would sign out your cli session ses-1, "coffre CLI on laptop", last used 2026-10-04: the one this command runs with, so this CLI signs out too\.\nNothing changed/);
   await manage.sessions(preview.connect, ['--json'], preview.io);
-  assert.deepEqual(JSON.parse(preview.written.out.slice(preview.written.out.indexOf('['))), listed.sessions);
+  assert.deepEqual(parseJson(preview.written.out.slice(preview.written.out.indexOf('['))), listed.sessions);
 
   const identities = { identities: [{ id: 'idn-1', provider: 'github', email: 'ada@acme.example', createdAt: '2026-01-01T00:00:00Z', lastSignInAt: null }] };
   const unlink = fixture(({ method }) => (method === 'GET' ? identities : { unlinked: true }));
@@ -569,7 +571,7 @@ test('folders lists the projects\' folders, or an environment\'s with its path; 
   await manage.folders(list.connect, [], list.io);
   assert.equal(list.written.out, 'Clients/  acme, globex\n');
   await manage.folders(list.connect, ['market/prod', '--json'], list.io);
-  assert.deepEqual(JSON.parse(list.written.out.slice(list.written.out.indexOf('['))), [{ folder: 'database', keys: ['DATABASE_URL'] }]);
+  assert.deepEqual(parseJson(list.written.out.slice(list.written.out.indexOf('['))), [{ folder: 'database', keys: ['DATABASE_URL'] }]);
 
   const rename = fixture(answer);
   await manage.foldersRename(rename.connect, ['Clients', 'Customers'], rename.io);
@@ -648,7 +650,7 @@ test('version prints the version alone, or the JSON answer, and asks nothing els
   await assert.rejects(manage.version(connect, ['market/prod/KEY'], io), /expected <project>\/<environment>/);
 });
 
-function listedRole(id: string, definition: { name: string; permissions: string[]; protected: string[] }, more: Record<string, unknown> = {}) {
+function listedRole(id: string, definition: { name: string; permissions: string[]; protected: string[] }, more: JsonObject = {}) {
   const shipped = { ...definition, description: '' };
   return { id, ...shipped, builtin: true, edited: false, fixed: false, default: shipped, assignableToEnvironment: true, grants: 0, ...more };
 }
@@ -734,6 +736,6 @@ test('settings alone reads them, with --json as they came; service-accounts and 
   assert.deepEqual(calls[2]!.body, { serviceAccounts: { environments: { except: ['prod'] } } });
   const [plain, json] = written.out.split('\n{');
   assert.match(plain!, /^service accounts, set up by anyone who holds access in: /);
-  assert.deepEqual(JSON.parse(`{${json!.slice(0, json!.indexOf('\n}') + 2)}`), { serviceAccounts: EVERYWHERE });
+  assert.deepEqual(parseJson(`{${json!.slice(0, json!.indexOf('\n}') + 2)}`), { serviceAccounts: EVERYWHERE });
   await assert.rejects(manage.settings(connect, ['--except-environments', 'prod'], io), manage.UsageError);
 });

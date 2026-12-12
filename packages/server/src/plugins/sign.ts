@@ -1,3 +1,4 @@
+import { fromBase64 } from '@coffre/client';
 const ED25519 = '2b6570';
 const EC = '2a8648ce3d0201';
 const P256 = '2a8648ce3d030107';
@@ -117,7 +118,7 @@ function pkcs8(encoded: string): Uint8Array<ArrayBuffer> {
   const pem = /-----BEGIN PRIVATE KEY-----([A-Za-z0-9+/=\s]*?)-----END PRIVATE KEY-----/.exec(encoded.replace(/\\n/g, '\n'))?.[1];
   const compact = (pem ?? encoded).replace(/\s/g, '');
   if (compact.length > 0 && BASE64.test(compact)) {
-    return Uint8Array.from(atob(compact), (char) => char.charCodeAt(0));
+    return Uint8Array.from(fromBase64(compact), (char) => char.charCodeAt(0));
   }
   throw new SigningKeyError('is no PKCS#8 private key (PEM -----BEGIN PRIVATE KEY----- or raw base64 DER): an EC or RSA key in another form converts with `openssl pkcs8 -topk8 -nocrypt`');
 }

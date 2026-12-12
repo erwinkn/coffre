@@ -303,7 +303,7 @@ test("a custom binding names GitHub's claims as any others: matched by a prefix,
     [['sub', 'is', 'run'], ['workflow_ref', 'starts with', 'acme/api/']],
   );
   const removed: [string, string][] = [];
-  const client = { bindings: { remove: async (member: string, id: string) => void removed.push([member, id]) } } as unknown as CoffreClient;
+  const client = { bindings: { remove: async (member: string, id: string) => void removed.push([member, id]) } } as CoffreClient;
   const change = removeBinding(client, 'ci-deploy');
   assert.equal(change.label(binding), 'the binding');
   assert.deepEqual(change.targets(binding), [{ id: 'b1', kind: 'removing' }]);

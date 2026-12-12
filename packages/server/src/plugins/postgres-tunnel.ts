@@ -1,3 +1,4 @@
+import { fromBase64, urlComponent } from '@coffre/client';
 import type { Connect, Pipe, Socket } from '../plugins.ts';
 
 export type Database = { host: string; port: number; user: string; password: string; database: string; tls: 'require' | 'disable' };
@@ -16,9 +17,9 @@ export function database(url: string): Database {
   return {
     host: canonical.replace(/^\[|\]$/g, ''),
     port: Number(parsed.port || 5432),
-    user: decodeURIComponent(parsed.username),
-    password: decodeURIComponent(parsed.password),
-    database: decodeURIComponent(parsed.pathname.slice(1)) || decodeURIComponent(parsed.username),
+    user: urlComponent(parsed.username),
+    password: urlComponent(parsed.password),
+    database: urlComponent(parsed.pathname.slice(1)) || urlComponent(parsed.username),
     tls: parsed.searchParams.get('sslmode') === 'disable' ? 'disable' : 'require',
   };
 }
@@ -350,7 +351,7 @@ function fieldsOf(body: Uint8Array): Map<string, string> {
 }
 
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-const unbase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
+const unbase64 = (text: string) => Uint8Array.from(fromBase64(text), (char) => char.charCodeAt(0));
 async function hmac(key: Uint8Array<ArrayBuffer>, data: string): Promise<Uint8Array<ArrayBuffer>> {
   const imported = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', imported, encoder.encode(data)));

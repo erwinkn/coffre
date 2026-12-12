@@ -255,9 +255,9 @@ test('workloads take both their limits, each a limiter, and type-check every opt
   }
   assert.deepEqual(withWorkloads({ limits: LIMITS }), { allowLoopback: false, limits: LIMITS, github: null, useOnly: false, noReads: false, alert: null });
   assert.equal(defineSignin({ publicUrl: 'https://secrets.acme.example', providers: [github(CREDENTIALS)] }).workloads, null);
-  for (const flag of ['useOnly', 'noReads']) {
+  for (const flag of ['useOnly', 'noReads'] as const) {
     assert.throws(() => withWorkloads({ limits: LIMITS, [flag]: 'false' }), new RegExp(`workloads\\.${flag} is true or false`));
-    assert.equal((withWorkloads({ limits: LIMITS, [flag]: true }) as Record<string, unknown>)[flag], true);
+    assert.equal(withWorkloads({ limits: LIMITS, [flag]: true })![flag], true);
   }
   assert.throws(() => withWorkloads({ limits: LIMITS, alert: 'https://hooks.acme.example' }), /workloads\.alert is a function, given each alert/);
   const alert = () => {};

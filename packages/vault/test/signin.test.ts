@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -74,7 +75,7 @@ test('a new account is bound to the member its email names, who signs in: two ro
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.credential, entry.request, entry.ip], [true, 'sign_in', ada, done.answer.credential, 'req-1', '192.0.2.7']);
   assert.deepEqual({ ...entry.detail, identity: undefined }, { kind: 'browser', verified: 'app', provider: 'github', issuer: GITHUB, subject: 'gh-ada', emails: ['ada@acme.example', 'ada@home.example'], bound: 'ada@acme.example', identity: undefined });
   assert.ok(entry.objects.includes(`principal:${ada}`) && entry.objects.includes(`credential:${done.answer.credential}`), entry.objects.join());
-  const tables = entry.rows.map(({ row, was, now }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
+  const tables = entry.rows.map(({ row, was, now }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
   assert.deepEqual(tables, ['credentials made', 'identities made', 'policy read', 'principals read']);
   assert.equal(world.woken.length, 1);
   assert.deepEqual(await checked(), []);
@@ -150,7 +151,7 @@ test('an Owner the configuration names is a member whatever the rows say: made o
   assert.equal(await who('root-web', owned), 'user:root@acme.example owner browser');
   let entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.detail.owner, entry.detail.bound], [true, 'made', 'root@acme.example']);
-  assert.deepEqual(entry.rows.map(({ row, was, now }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort(), ['credentials made', 'identities made', 'policy read', 'principals made']);
+  assert.deepEqual(entry.rows.map(({ row, was, now }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort(), ['credentials made', 'identities made', 'policy read', 'principals made']);
   await owned.change(signin(github('gh-root', 'root@acme.example'), 'root-web-2'));
   entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.detail.owner], [false, undefined]);

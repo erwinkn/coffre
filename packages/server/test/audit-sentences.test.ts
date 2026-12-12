@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -46,7 +47,7 @@ const MAIN = { repository_owner_id: '9919', repository_id: '41532', ref: 'refs/h
 const REDIRECT = 'http://127.0.0.1/callback';
 const KEY = 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs';
 
-type Body = Record<string, unknown>;
+type Body = JsonObject;
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -60,7 +61,7 @@ const as = (label: string) => ({ token: tokenOf(label).toString('hex'), proof: n
 const made = async (asked: Promise<{ answer: unknown } | { refused: string }>) => {
   const got = await asked;
   assert.ok('answer' in got, JSON.stringify(got));
-  return got.answer as Record<string, unknown>;
+  return got.answer as JsonObject;
 };
 const asCy = { cookie: `${SESSION}=cy-web`, 'sec-fetch-site': 'same-origin' };
 const form = (path: string, fields: Record<string, string>) =>
@@ -390,7 +391,7 @@ test('what an entry says follows what its detail recorded, not what was asked', 
   assert.ok(!('refused' in liveRef));
   await made(app.vault.change({ ...as('cy-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'LIVE_KEY', minVersion: 2 }));
   assert.deepEqual(await app.vault.change({ ...as('cy-cli'), op: 'secret.prune', project: 'market', environment: 'dev', key: 'LIVE_KEY', minVersion: 1 }), { refused: 'looser' });
-  const bind = (profile: string, issuer: string, claims: Record<string, unknown>, policy: Record<string, unknown> | null) =>
+  const bind = (profile: string, issuer: string, claims: JsonObject, policy: JsonObject | null) =>
     made(app.vault.change({ ...as('cy-cli'), op: 'token.bind', member: 'token:ci', binding: { profile, issuer, claims, keys: { uri: `${issuer}/jwks` }, policy, scope: null, label: profile, replaces: [] } }));
   await bind('github', GITHUB, { ...MAIN, ref: 'refs/heads/release', workflow_ref: 'acme/api/.github/workflows/deploy.yml@refs/heads/release' }, null);
   await bind('kubernetes', 'https://kubernetes.acme.example', { sub: 'system:serviceaccount:ci:runner', 'kubernetes.io.serviceaccount.uid': '0c6a2b9e-4f1d-4e3a-9b7c-5d8e2f1a3b4c' }, { sessionHours: 2 });

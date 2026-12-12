@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -46,7 +47,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -65,7 +66,7 @@ type Roles = { roles: RoleView[]; instanceRoles: RoleView[]; editable: boolean }
 const roles = async (label: string): Promise<Roles> => {
   const [status, body] = await call(label, 'GET', '/roles');
   assert.equal(status, 200, JSON.stringify(body));
-  return body as unknown as Roles;
+  return body as Roles;
 };
 const stored = async () => JSON.stringify(await world.owner.execute(sql`SELECT instance, id, name, description, permissions, protected FROM roles ORDER BY instance, id`));
 

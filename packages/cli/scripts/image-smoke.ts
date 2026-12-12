@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -10,7 +11,7 @@ const [image, version] = process.argv.slice(2);
 if (!image || !version) throw new Error('usage: image-smoke.ts <image> <version>');
 const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
 
-const config = JSON.parse(docker('image', 'inspect', image, '--format', '{{json .Config}}')) as { User: string; Entrypoint: string[] };
+const config = parseJson(docker('image', 'inspect', image, '--format', '{{json .Config}}')) as { User: string; Entrypoint: string[] };
 assert.deepEqual(config.Entrypoint, ['coffre']);
 assert.equal(config.User, '65532:65532');
 assert.equal(docker('run', '--rm', image, '--version'), version);

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -149,7 +151,7 @@ async function planOf(path: string, handle: string): Promise<{ plan: Plan; calls
 }
 
 function counting(vault: TestVault, count: (what: string) => void): () => void {
-  const db = vault.db as unknown as Record<'execute' | 'transaction', (...args: unknown[]) => unknown>;
+  const db = vault.db as Record<'execute' | 'transaction', (...args: unknown[]) => unknown>;
   const was = { execute: db.execute, transaction: db.transaction };
   for (const name of ['execute', 'transaction'] as const) {
     db[name] = (...args: unknown[]) => {
@@ -164,7 +166,7 @@ function counting(vault: TestVault, count: (what: string) => void): () => void {
 async function logged(): Promise<{ purpose: string; credential?: string; keys: string[] }[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.map(({ body }) => {
-    const { detail } = JSON.parse(body) as { detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
+    const { detail } = parseJson(body) as { detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
     if (detail.purpose === undefined) return [];
     return [{ purpose: detail.purpose, ...(detail.credential === undefined ? {} : { credential: detail.credential }), keys: detail.keys!.map((key) => key.key) }];
   }).flat();
@@ -186,8 +188,8 @@ test('the plan: placeholders for what the proxy covers, and as they are the valu
   assert.equal(plan.env.SIGNING_KEY, handle, "a signer's key, which never leaves coffre");
   assert.equal(plan.env.HOOK_SECRET, handle, "a verifier's, plain or not");
   const [head, claims, tail] = plan.env.SUPA_KEY!.split('.');
-  assert.deepEqual([JSON.parse(Buffer.from(head!, 'base64url').toString()), tail], [{ alg: 'none', typ: 'JWT' }, handle]);
-  const { role: claimed, exp, ...rest } = JSON.parse(Buffer.from(claims!, 'base64url').toString()) as { role: string; exp: number };
+  assert.deepEqual([parseJson(Buffer.from(head!, 'base64url').toString()), tail], [{ alg: 'none', typ: 'JWT' }, handle]);
+  const { role: claimed, exp, ...rest } = parseJson(Buffer.from(claims!, 'base64url').toString()) as { role: string; exp: number };
   assert.deepEqual([claimed, rest], ['anon', {}], 'the named claims of the real token, and no other');
   assert.ok(Math.abs(exp * 1000 - (Date.now() + 3_600_000)) < 60_000, 'it ends with the handle');
   assert.equal(Object.hasOwn(plan.env, 'DATABASE_URL') || Object.hasOwn(plan.env, 'CACHE_URL'), false, "a tunnel's URL is coffre run's listener's to make, a plain one's too");
@@ -372,7 +374,7 @@ test("a workload's plan: after its gate, one use of every key, handing back the 
   const response = await app.request('/use/market/dev', { headers: { authorization: `DPoP ${deploy.token}`, dpop: proof } });
   assert.equal(response.status, 200, await response.clone().text());
   assert.ok(response.headers.get('dpop-nonce'));
-  const plan = (await response.json()) as { environment: string; values: Record<string, string>; credentials: string[]; tunnels: Record<string, unknown>; useOnly: string[] };
+  const plan = (await response.json()) as { environment: string; values: Record<string, string>; credentials: string[]; tunnels: JsonObject; useOnly: string[] };
   assert.deepEqual(plan.values, { APP_NAME, AWS_KEY_ID: KEY_ID, CACHE_URL: COVERED.CACHE_URL, HOOK_SECRET: COVERED.HOOK_SECRET, TWILIO_SID: SID, WEBHOOK_SECRET: WEBHOOK });
   assert.deepEqual(plan.credentials, ['twilio', 's3', 'stripe', 'supa', 'signer', 'hook']);
   const ws = PUBLIC_URL.replace(/^http/, 'ws');

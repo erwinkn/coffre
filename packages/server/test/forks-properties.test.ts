@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -110,7 +111,7 @@ async function written(envs: readonly Env[]): Promise<void> {
 
 const call = async (method: string, path: string, body?: unknown) => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: 'Bearer root-cli' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const answer = (await got.json()) as Record<string, unknown>;
+  const answer = (await got.json()) as JsonObject;
   assert.equal(got.status, 200, `${method} ${path}: ${JSON.stringify(answer)}`);
   return answer;
 };

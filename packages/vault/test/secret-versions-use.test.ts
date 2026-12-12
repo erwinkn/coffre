@@ -169,11 +169,14 @@ test('secret.prune advances min_version monotonically, refuses lowering or inval
 });
 
 test('secret.prune rejects invalid contract inputs with TypeError before reading the database', async () => {
-  for (const minVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, '2' as unknown as number]) {
-    await assert.rejects(vault.change(prune('ada-cli', 'KEK', minVersion)), TypeError, String(minVersion));
+  for (const minVersion of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, '2']) {
+    // Safety: Include a nonnumeric minimum in the refusal cases.
+    await assert.rejects(vault.change(prune('ada-cli', 'KEK', minVersion as number)), TypeError, String(minVersion));
   }
   await assert.rejects(vault.change(prune('ada-cli', 'bad key', 1)), TypeError);
-  await assert.rejects(vault.change(prune('ada-cli', 'KEK', 1, { mine: 'yes' as unknown as boolean })), TypeError);
+  const mine: unknown = 'yes';
+  // Safety: An untyped caller may send a string for this boolean.
+  await assert.rejects(vault.change(prune('ada-cli', 'KEK', 1, { mine: mine as boolean })), TypeError);
   assert.equal(world.woken.length, 0);
 });
 
@@ -340,7 +343,7 @@ test('versioned use input validation rejects invalid purpose, upstream, keys, ve
     { version: 1.5 },
     { version: Number.NaN },
     { version: 2 ** 31 },
-    { version: 'all' as unknown as 'live' },
+    { version: 'all' as 'live' },
     { version: undefined, includeVersions: [1] },
     { version: 1, includeVersions: [1] },
     { version: 'live', includeVersions: Array(257).fill(1) },

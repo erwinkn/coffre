@@ -103,7 +103,7 @@ function checkParams(params: Record<string, string>): void {
   }
 }
 
-async function runChecked(def: AnyRoute, params: Record<string, string>, raw: unknown, query: unknown, ctx: ApiContext): Promise<unknown> {
+async function runChecked(def: AnyRoute, params: Record<string, string>, raw: unknown, query: unknown, ctx: ApiContext) {
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw) && Object.keys(raw).length > MAX_BODY_KEYS) {
     throw badRequest(`the body names more than ${MAX_BODY_KEYS} entries`);
   }

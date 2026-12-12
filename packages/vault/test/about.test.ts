@@ -13,7 +13,7 @@ import { openVault, prepareVault } from '../src/vault.ts';
 const key = () => randomBytes(32);
 const b64 = (bytes: Buffer) => bytes.toString('base64');
 
-const untouchable = new Proxy({}, { get: (_, name) => { throw new Error(`about read the database (${String(name)})`); } }) as unknown as Database;
+const untouchable = new Proxy({}, { get: (_, name) => { throw new Error(`about read the database (${String(name)})`); } }) as Database;
 
 const owners = ['root@acme.example'];
 

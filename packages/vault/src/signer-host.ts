@@ -5,9 +5,9 @@ import { adopt, type Adopting } from './adopt.ts';
 import type { Key } from './rows.ts';
 import { Signer, type Finding, type Store } from './signer.ts';
 
-export type Storage = {
+export type Storage<Value = unknown> = {
   kv: {
-    get(key: string): unknown;
+    get(key: string): Value | undefined;
     list(): Iterable<[string, unknown]>;
     put(key: string, value: unknown): void;
     delete(key: string): boolean;

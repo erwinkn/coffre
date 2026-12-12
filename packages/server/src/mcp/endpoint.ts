@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { MCP_SCOPE_INFO, scopeString, type McpScope } from '@coffre/core/mcp';
 import { tokenKind } from '@coffre/core/identity';
 import { isUnavailable, logged } from '@coffre/db/dialect';
@@ -38,7 +39,7 @@ const CODE = {
 } as const;
 
 type JsonRpcId = string | number;
-type Message = { jsonrpc: '2.0'; id?: JsonRpcId; method: string; params?: Record<string, unknown> };
+type Message = { jsonrpc: '2.0'; id?: JsonRpcId; method: string; params?: JsonObject };
 type RpcError = { code: number; message: string; data?: unknown };
 
 const SERVER_INFO = { name: 'coffre', title: 'coffre', version: COFFRE_VERSION };
@@ -62,7 +63,7 @@ export function decodeHeaderValue(value: string): string | null {
 function parseMessage(body: unknown): Message | RpcError {
   if (Array.isArray(body)) return { code: CODE.invalidRequest, message: 'Batches are not supported: send one message per request' };
   if (typeof body !== 'object' || body === null) return { code: CODE.invalidRequest, message: 'Invalid Request: not a JSON-RPC message' };
-  const message = body as Record<string, unknown>;
+  const message = body as JsonObject;
   if (message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return { code: CODE.invalidRequest, message: 'Invalid Request: a JSON-RPC 2.0 request or notification, with a method' };
   }
@@ -93,7 +94,7 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
   const id = message.id ?? null;
   if (id === null) return new Response(null, { status: 202 });
 
-  const meta = (message.params?._meta ?? undefined) as Record<string, unknown> | undefined;
+  const meta = (message.params?._meta ?? undefined) as JsonObject | undefined;
   const header = request.headers.get('mcp-protocol-version');
   const claimed = meta?.[META.protocolVersion];
   try {
@@ -108,7 +109,7 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
 async function modern(
   request: Request,
   runtime: CoffreRuntime,
-  sourceIp: string | null,
+  _sourceIp: string | null,
   caller: Connection,
   message: Message,
   id: JsonRpcId,
@@ -136,13 +137,13 @@ async function modern(
       if (decodeHeaderValue(sent) !== name) return mismatch('Mcp-Name does not name the tool the body calls');
     }
   }
-  const meta = message.params!._meta as Record<string, unknown>;
+  const meta = message.params!._meta as JsonObject;
   const capabilities = meta[META.clientCapabilities];
   if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
     return failure(id, 400, { code: CODE.invalidParams, message: `Invalid params: _meta needs ${META.clientCapabilities}` });
   }
 
-  const complete = (result: Record<string, unknown>) =>
+  const complete = (result: object) =>
     rpc(id, { result: { resultType: 'complete', ...result, _meta: { [META.serverInfo]: SERVER_INFO } } });
   switch (message.method) {
     case 'server/discover':
@@ -156,16 +157,16 @@ async function modern(
     case 'tools/list':
       return complete({ tools: toolsFor(caller), ttlMs: LIST_TTL_MS, cacheScope: 'private' });
     case 'tools/call':
-      return call(runtime, caller, message, id, (result) => complete(result), { era: 'modern', elicitsUrl: elicitsUrl(capabilities as Record<string, unknown>) });
+      return call(runtime, caller, message, id, (result) => complete(result), { era: 'modern', elicitsUrl: elicitsUrl(capabilities as JsonObject) });
     default:
       return failure(id, 404, { code: CODE.methodNotFound, message: `Method not found: ${message.method}` });
   }
 }
 
 async function legacy(
-  request: Request,
+  _request: Request,
   runtime: CoffreRuntime,
-  sourceIp: string | null,
+  _sourceIp: string | null,
   caller: Connection,
   message: Message,
   id: JsonRpcId,
@@ -197,7 +198,7 @@ async function legacy(
   }
 }
 
-function toolsFor(connection: Connection): Record<string, unknown>[] {
+function toolsFor(connection: Connection) {
   return TOOLS.filter((tool) => usable(connection.called, tool)).map(listed);
 }
 
@@ -242,9 +243,9 @@ const CallParams = z
 
 type ClientSays = { era: 'modern' | 'legacy'; elicitsUrl: boolean };
 
-function elicitsUrl(capabilities: Record<string, unknown>): boolean {
+function elicitsUrl(capabilities: JsonObject): boolean {
   const elicitation = capabilities.elicitation;
-  return typeof elicitation === 'object' && elicitation !== null && typeof (elicitation as Record<string, unknown>).url === 'object';
+  return typeof elicitation === 'object' && elicitation !== null && typeof (elicitation as JsonObject).url === 'object';
 }
 
 async function admitCall(runtime: CoffreRuntime, connection: Connection): Promise<boolean> {
@@ -256,7 +257,7 @@ async function admitCall(runtime: CoffreRuntime, connection: Connection): Promis
   }
 }
 
-async function call(runtime: CoffreRuntime, connection: Connection, message: Message, id: JsonRpcId, answer: (result: Record<string, unknown>) => Response, client: ClientSays): Promise<Response> {
+async function call(runtime: CoffreRuntime, connection: Connection, message: Message, id: JsonRpcId, answer: (result: object) => Response, client: ClientSays): Promise<Response> {
   if (!(await admitCall(runtime, connection))) {
     return failure(id, 429, { code: CODE.internal, message: 'Too many calls: try again in a minute' }, { 'retry-after': '60' });
   }
@@ -302,9 +303,9 @@ async function change(
   tool: Tool,
   input: unknown,
   params: z.infer<typeof CallParams>,
-  { answer, client, id }: { answer: (result: Record<string, unknown>) => Response; client: ClientSays; id: JsonRpcId },
+  { answer, client, id }: { answer: (result: object) => Response; client: ClientSays; id: JsonRpcId },
 ): Promise<Response> {
-  const { approval: argued, ...args } = input as Record<string, unknown> & { approval?: string };
+  const { approval: argued, ...args } = input as JsonObject & { approval?: string };
   const url = (approval: string) => approvalUrl(runtime.publicUrl, approval);
   const prompt = (approval: string, ask: boolean) =>
     answer({
@@ -348,7 +349,7 @@ async function change(
   return answer({ content: [{ type: 'text', text: outcome.text }], structuredContent: structured, ...(status === 'approved' ? {} : { isError: true }) });
 }
 
-function pending(url: string, approval: { id: string; expiresAt: Date }, tool: Tool, state: 'asked' | 'waiting'): Record<string, unknown> {
+function pending(url: string, approval: { id: string; expiresAt: Date }, tool: Tool, state: 'asked' | 'waiting'): JsonObject {
   const shown = { id: approval.id, url, expiresAt: approval.expiresAt.toISOString() };
   const expires = approval.expiresAt.toISOString().replace(/\.\d+Z$/, 'Z');
   const lead = state === 'waiting' ? 'The person has not decided yet. Nothing has changed.' : 'Nothing has changed yet: coffre asks the person to approve this on its own page.';
@@ -366,7 +367,7 @@ function refusalOf(error: unknown): { message: string; reason: string | undefine
   return { message: body.message, reason: body.reason };
 }
 
-function toolError(text: string): Record<string, unknown> {
+function toolError(text: string): JsonObject {
   return { content: [{ type: 'text', text }], isError: true };
 }
 

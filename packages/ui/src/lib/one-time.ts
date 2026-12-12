@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 
@@ -9,7 +10,7 @@ export function useOneTime<T extends Record<string, unknown>, K extends keyof T 
     if (!present) return;
     void navigate({
       to: '.',
-      search: (previous: Record<string, unknown>) => Object.fromEntries(Object.entries(previous).filter(([name]) => !(names as readonly string[]).includes(name))),
+      search: (previous: JsonObject) => Object.fromEntries(Object.entries(previous).filter(([name]) => !(names as readonly string[]).includes(name))),
       replace: true,
     });
   }, []);

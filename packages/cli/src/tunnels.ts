@@ -60,7 +60,21 @@ export async function listen(
   };
 }
 
-export function carry(socket: Socket, ws: WebSocket, keepaliveMs: number): void {
+type Events = Pick<import('node:events').EventEmitter, 'on'>;
+type Stream = Events & {
+  destroyed: boolean;
+  pause(): void;
+  resume(): void;
+  destroy(): void;
+  write(data: Buffer, flushed: () => void): boolean;
+};
+type Peer = Events & Pick<WebSocket, 'bufferedAmount' | 'isPaused' | 'ping' | 'close' | 'terminate' | 'pause' | 'resume'> & {
+  readyState: number;
+  send(data: string, done: () => void): void;
+  send(data: Buffer, options: { binary: boolean }, done: () => void): void;
+};
+
+export function carry(socket: Stream, ws: Peer, keepaliveMs: number): void {
   socket.pause();
   let pacing: boolean | null = null;
   let uncounted = 0;

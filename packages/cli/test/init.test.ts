@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { init, KINDS, UNRELEASED } from '../src/init.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const main = join(root, 'packages/cli/src/main.ts');
-const { version } = JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8')) as { version: string };
+const { version } = parseJson(readFileSync(join(root, 'packages/cli/package.json'), 'utf8')) as { version: string };
 
 function exampleFiles(kind: string): string[] {
   const listed = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', `examples/${kind}`], {
@@ -63,7 +64,7 @@ test('coffre init names the project after its directory and pins coffre at its o
   const scratch = mkdtempSync(join(tmpdir(), 'coffre-init-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   coffre(['init', '--workers', 'Acme Secrets'], scratch, scratch);
-  const pkg = JSON.parse(readFileSync(join(scratch, 'Acme Secrets', 'package.json'), 'utf8')) as {
+  const pkg = parseJson(readFileSync(join(scratch, 'Acme Secrets', 'package.json'), 'utf8')) as {
     name: string;
     dependencies: Record<string, string>;
     devDependencies: Record<string, string>;
@@ -71,7 +72,7 @@ test('coffre init names the project after its directory and pins coffre at its o
   assert.equal(pkg.name, 'acme-secrets');
   const ours = Object.entries(pkg.dependencies).filter(([name]) => name.startsWith('@coffre/'));
   assert.deepEqual(Object.fromEntries(ours), { '@coffre/server': version, '@coffre/ui': version, '@coffre/vault': version });
-  const { peerDependencies } = JSON.parse(readFileSync(join(root, 'packages/ui/package.json'), 'utf8')) as { peerDependencies: Record<string, string> };
+  const { peerDependencies } = parseJson(readFileSync(join(root, 'packages/ui/package.json'), 'utf8')) as { peerDependencies: Record<string, string> };
   for (const [name, wanted] of Object.entries(peerDependencies)) {
     assert.equal(pkg.dependencies[name] ?? pkg.devDependencies[name], wanted, name);
   }

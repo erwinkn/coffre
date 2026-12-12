@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -25,7 +26,7 @@ type Vectors = {
   rejected?: { name: string; fields: VectorFields; error: string }[];
 };
 
-const vectors = JSON.parse(readFileSync(new URL('./vectors/audit-v2.json', import.meta.url), 'utf8')) as Vectors;
+const vectors = parseJson(readFileSync(new URL('./vectors/audit-v2.json', import.meta.url), 'utf8')) as Vectors;
 const fieldsOf = (fields: VectorFields): LogFields => ({
   ...fields,
   seq: BigInt(fields.seq),

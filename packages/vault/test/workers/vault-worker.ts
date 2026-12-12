@@ -18,7 +18,7 @@ export class CoffreSigner extends Signer {
   asked(): number {
     return this.#asked;
   }
-  async kept(): Promise<unknown> {
+  async kept() {
     return { storage: JSON.stringify([...this.ctx.storage.kv.list()]), alarm: await this.ctx.storage.getAlarm() };
   }
   ring(): Promise<void> {
@@ -72,7 +72,7 @@ export default {
     if (new URL(request.url).pathname === '/about') return Response.json(await env.VAULT.about());
     if (new URL(request.url).pathname === '/signer') {
       const { name, ask } = (await request.json()) as { name?: string; ask?: 'kept' | 'ring' };
-      const signer = signerOf(env.SIGNER, name ?? env.SIGNER_NAME ?? SIGNER) as unknown as CoffreSigner;
+      const signer = signerOf(env.SIGNER, name ?? env.SIGNER_NAME ?? SIGNER) as CoffreSigner;
       if (ask === 'kept') return Response.json(await signer.kept());
       if (ask === 'ring') {
         await signer.ring();

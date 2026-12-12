@@ -157,7 +157,7 @@ test('every message that sends someone to `coffre login` has the one-line agent 
   assert.equal(SIGN_IN_HINT, 'agents: run the command in the background and provide the link it prints to the user');
   assert.equal(signInError('not signed in: run `coffre login https://coffre.example.com`'), `not signed in: run \`coffre login https://coffre.example.com\`\n${SIGN_IN_HINT}`);
 
-  const sentTo = (call: () => unknown, line: string) =>
+  const sentTo = (call: () => void, line: string) =>
     assert.throws(call, (error: Error) => {
       assert.equal(error.message.split('\n')[0], line, 'the first line is the one grep finds');
       assert.equal(error.message, signInError(line));

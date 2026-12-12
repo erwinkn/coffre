@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -86,7 +87,7 @@ const who = async (label: string) => {
 };
 const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => ({ kept: row.kept, ...entryOf(world.keys, row)! }));
 const touched = (entry: Awaited<ReturnType<typeof entries>>[number]) =>
-  [...new Set(entry.rows.filter(({ was, now }) => was !== now).map(({ row, was }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : 'replaced'}`))].sort();
+  [...new Set(entry.rows.filter(({ was, now }) => was !== now).map(({ row, was }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : 'replaced'}`))].sort();
 const revoked = async () => (await rowsOf<{ label: string }>(world.owner, sql`SELECT label FROM credentials WHERE revoked_at IS NOT NULL ORDER BY label`)).map((row) => row.label);
 async function checked() {
   for (const hash of world.woken.splice(0)) await signer.wake(hash);
@@ -245,7 +246,7 @@ test("a service account's tokens are ended by whoever manages it: one who holds 
   assert.deepEqual(await vault.change(end('bo-cli', ids['ci-token']!, { member: ci })), { answer: { credential: ids['ci-token'] } });
   const entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.detail], [true, 'token.revoke', bo, { credential: ids['ci-token'], kind: 'service', principal: ci }]);
-  const read = entry.rows.map(({ row }) => (JSON.parse(row) as string[])[0]);
+  const read = entry.rows.map(({ row }) => (parseJson(row) as string[])[0]);
   for (const table of ['principals', 'grants', 'environments', 'policy']) assert.ok(read.includes(table), table);
   assert.deepEqual(await vault.change(end('bo-cli', ids['bare-token']!, { member: bare })), { refused: 'unknown_credential' });
   assert.ok(!('refused' in await vault.change(end('ada-cli', ids['bare-token']!, { member: bare }))));

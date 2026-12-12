@@ -1,3 +1,4 @@
+import { parseJson, urlComponent } from '@coffre/client';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -45,7 +46,7 @@ function setup(args: string[], how: { stdin?: string; workers?: boolean }): Run 
 function json(run: Run) {
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /--json prints .* to stdout/);
-  return JSON.parse(run.stdout) as {
+  return parseJson(run.stdout) as {
     app: { APP_KEY?: string; DATABASE_URL?: string };
     vault: { VAULT_KEY_ID?: string; VAULT_KEY?: string; DATABASE_URL?: string };
     backup: { DATABASE_URL?: string };
@@ -54,7 +55,7 @@ function json(run: Run) {
 }
 
 function assertNoAdministrator(run: Run, url: string): void {
-  const password = decodeURIComponent(new URL(url).password);
+  const password = urlComponent(new URL(url).password);
   for (const [stream, text] of [['stdout', run.stdout], ['stderr', run.stderr]] as const) {
     assert.ok(!text.includes(url), `the connection string is on ${stream}`);
     assert.ok(!text.includes(password), `the administrator's password is on ${stream}`);
@@ -278,7 +279,7 @@ test("a fresh clone of a Workers deployment: setup installs it as its lockfile s
       '--config.confirm-modules-purge=false',
       '--frozen-lockfile',
     ]);
-    const calls = readFileSync(join(clone.state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => (JSON.parse(line) as { args: string[] }).args.join(' '));
+    const calls = readFileSync(join(clone.state, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => (parseJson(line) as { args: string[] }).args.join(' '));
     assert.equal(calls[0], 'auth token --json', 'the deployment\'s wrangler, installed, ran');
   } finally {
     clone.remove();

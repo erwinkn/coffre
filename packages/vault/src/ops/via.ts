@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { credentials, mcpApprovals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
@@ -14,7 +15,7 @@ type ViaParts = {
 };
 
 export function through<P extends Parts, A, C>(operation: Operation<P, A, C>, via: unknown, token: Buffer): Operation<P & ViaParts, A, C> {
-  const { connection, approval, digest } = (typeof via === 'object' && via !== null ? via : {}) as Record<string, unknown>;
+  const { connection, approval, digest } = (typeof via === 'object' && via !== null ? via : {}) as JsonObject;
   if (typeof connection !== 'string' || !UUID.test(connection) || typeof approval !== 'string' || !UUID.test(approval) || typeof digest !== 'string' || !HASH.test(digest)) {
     throw new TypeError("a change names the connection and the approval it is made for by their ids, and the approval's digest");
   }
@@ -24,7 +25,7 @@ export function through<P extends Parts, A, C>(operation: Operation<P, A, C>, vi
     viaApproval: part(mcpApprovals, sql`${mcpApprovals.id} = ${approval}::uuid`),
     viaCaller: part(credentials, sql`${credentials.tokenHash} = decode(${token.toString('hex')}, 'hex')`),
   } as P & ViaParts;
-  const withVia = <T extends { detail: Readonly<Record<string, unknown>>; objects: readonly string[] }>(entry: T): T => ({
+  const withVia = <T extends { detail: Readonly<JsonObject>; objects: readonly string[] }>(entry: T): T => ({
     ...entry,
     objects: [...entry.objects, `credential:${connection}`, `mcp_approval:${approval}`],
     detail: { ...entry.detail, via: connection, approval },

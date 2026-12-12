@@ -100,7 +100,7 @@ export function row(out: Output, s: Style, label: string, text: string, indent =
 
 export type Key = { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
 
-export type Keyboard = NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?(raw: boolean): unknown; destroy?(): void };
+export type Keyboard = NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?(raw: boolean): void; destroy?(): void };
 
 export function keyboard(): Keyboard | null {
   if (process.stdin.isTTY) return process.stdin;

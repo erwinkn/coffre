@@ -1,10 +1,11 @@
+import type { JsonObject } from './json.ts';
 import type {
   BatchOptions, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, JwksKey,
   ProxiedCredential, Rewrapped, Sealed, Signed, SignOptions, VerifyOptions,
 } from './credential.ts';
 import { base64url, fromBase64url } from './dpop.ts';
 
-type Body = Record<string, unknown>;
+type Body = JsonObject;
 type Invalid = (detail?: string) => Error;
 type Action = 'signed' | 'verified' | 'encrypted' | 'decrypted' | 'rewrapped' | 'answered jwks for';
 type Compute = (asked: Body, what: Action) => Promise<{ body: Body; invalid: Invalid }>;
@@ -94,7 +95,7 @@ export function computeMethods(credential: string, compute: Compute): ComputeMet
     return decodePlaintext(body, opts.details, invalid);
   }
 
-  async function aesBatch(operation: 'encrypt' | 'decrypt' | 'rewrap', items: unknown[], { purpose }: BatchOptions) {
+  async function aesBatch(operation: 'encrypt' | 'decrypt' | 'rewrap', items: JsonObject[], { purpose }: BatchOptions) {
     const what = operation === 'rewrap' ? 'rewrapped' : operation === 'encrypt' ? 'encrypted' : 'decrypted';
     const { body, invalid } = await compute({ [operation]: { credential, purpose, items } }, what);
     if (!Array.isArray(body.items) || body.items.length !== items.length) throw invalid();
@@ -147,7 +148,7 @@ export function computeMethods(credential: string, compute: Compute): ComputeMet
 }
 
 function hmacBatches(credential: string, compute: Compute): Pick<ProxiedCredential, 'signBatch' | 'verifyBatch'> {
-  async function batch(operation: 'sign' | 'verify', items: unknown[], options: BatchOptions) {
+  async function batch(operation: 'sign' | 'verify', items: JsonObject[], options: BatchOptions) {
     if ('version' in options || Object.keys(options).some(field => field !== 'purpose')) throw new TypeError(`${operation}Batch options accept only purpose`);
     const { purpose } = options;
     const what = operation === 'sign' ? 'signed' : 'verified';

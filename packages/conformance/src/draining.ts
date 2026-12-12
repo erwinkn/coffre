@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -18,7 +20,7 @@ export function drainingConfig(server: string): string {
       '',
     ].join('\n'),
   );
-  const config = JSON.parse(readFileSync(join(server, 'wrangler.json'), 'utf8')) as Record<string, unknown>;
+  const config = parseJson(readFileSync(join(server, 'wrangler.json'), 'utf8')) as JsonObject;
   const path = join(server, 'conformance.json');
   writeFileSync(path, JSON.stringify({ ...config, main: 'conformance.js' }));
   return path;

@@ -1,3 +1,4 @@
+import type { JsonObject } from './json.ts';
 export type PlatformProof = { oidc: string } | { aws: { url: string; headers: Record<string, string>; body: string } } | { enrollment: string };
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -27,13 +28,13 @@ export function keyAudience(context: ProofContext): string {
 type Env = Record<string, string | undefined>;
 const env = (): Env => (globalThis as { process?: { env: Env } }).process?.env ?? {};
 
-async function json(response: Response, what: string): Promise<Record<string, unknown>> {
-  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+async function json(response: Response, what: string): Promise<JsonObject> {
+  const body = (await response.json().catch(() => null)) as JsonObject | null;
   if (!response.ok || body === null || typeof body !== 'object') throw new Error(`${what} answered ${response.status}`);
   return body;
 }
 
-function tokenOf(body: Record<string, unknown>, field: string, what: string): string {
+function tokenOf(body: JsonObject, field: string, what: string): string {
   const token = body[field];
   if (typeof token !== 'string' || token === '') throw new Error(`${what} gave no token`);
   return token;

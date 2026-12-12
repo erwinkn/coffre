@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { after, beforeEach, test, type TestContext } from 'node:test';
@@ -127,7 +129,7 @@ async function ask(env: Record<string, string>, body: unknown, path = '/use/mark
   return [answer.status, text];
 }
 
-const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map(({ body }) => JSON.parse(body) as { action: string; credential: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } });
+const pending = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map(({ body }) => parseJson(body) as { action: string; credential: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } });
 
 const b64u = (bytes: Uint8Array | string) => Buffer.from(bytes).toString('base64url');
 
@@ -149,7 +151,7 @@ function nodeDecrypt(key: Buffer, sealed: { iv: Uint8Array; ciphertext: Uint8Arr
 test("coffre encrypts as Node's createCipheriv('aes-256-gcm') does, and decrypts what it makes, with and without AAD; each IV is coffre's own", async () => {
   const env = await run();
   for (const key of Object.keys(KEYS)) assert.equal(env[key], env.COFFRE_HANDLE, key);
-  assert.deepEqual(Object.keys(JSON.parse(env.COFFRE_CREDENTIALS!) as object).sort(), ['billing-tokens', 'derived-a', 'derived-b', 'iframe-token', 'payer-session', 'policy-signatures', 'small', 'wide', 'yousign']);
+  assert.deepEqual(Object.keys(parseJson(env.COFFRE_CREDENTIALS!) as object).sort(), ['billing-tokens', 'derived-a', 'derived-b', 'iframe-token', 'payer-session', 'policy-signatures', 'small', 'wide', 'yousign']);
   const payer = used(env, 'payer-session');
   const binary = Buffer.from(Array.from({ length: 3000 }, (_, at) => (at * 37) % 256));
   for (const [plaintext, aad] of [['a pimlico refresh token', 'workspace-1'], ['no aad', undefined], ['', 'empty plaintext'], [binary, 'bytes']] as const) {
@@ -570,7 +572,7 @@ test('rewrap re-encrypts live ciphertexts under current version in one vault cal
   assert.equal((await ask(env, { rewrap: { credential: 'iframe-token', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
   assert.equal((await ask(env, { rewrap: { credential: 'yousign', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag), version: 1 } }))[0], 404);
   for (const badVersion of [undefined, 0, -1, 1.5, '1', 2 ** 31, null]) {
-    const req: Record<string, unknown> = { credential: 'billing-tokens', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag) };
+    const req: JsonObject = { credential: 'billing-tokens', iv: b64u(v1.iv), ciphertext: '', tag: b64u(v1.tag) };
     if (badVersion !== undefined) req.version = badVersion;
     assert.equal((await ask(env, { rewrap: req }))[0], 400, String(badVersion));
   }

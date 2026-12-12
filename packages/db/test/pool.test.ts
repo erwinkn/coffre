@@ -87,7 +87,7 @@ test('a session lost between statements refuses the next, rather than dial a con
   try {
     await session.unsafe("SET lock_timeout = '5s'");
     await session.unsafe('BEGIN');
-    const [{ pid }] = (await session.unsafe('select pg_backend_pid() as pid')) as unknown as [{ pid: number }];
+    const [{ pid }] = await session.unsafe<{ pid: number }[]>('select pg_backend_pid() as pid');
     await owner.unsafe('select pg_terminate_backend($1)', [pid]);
     for (let tries = 0; ; tries += 1) {
       const answer = await session.unsafe('select 1').then(() => 'answered', (error: Error) => error);
@@ -97,7 +97,7 @@ test('a session lost between statements refuses the next, rather than dial a con
     }
     await assert.rejects(session.unsafe('COMMIT'), SessionLost);
     await assert.rejects(session.begin(async (tx) => tx.unsafe('select 1')), SessionLost);
-    const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-session-test'")) as unknown as [{ n: number }];
+    const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-session-test'");
     assert.equal(n, 0);
   } finally {
     await session.end();
@@ -112,7 +112,7 @@ test('a connection lost under a query: the query fails, and the client closes wi
       const db = createDatabase(client);
       const running = db.execute(sql`select pg_sleep(5)`).then(() => 'answered', (error: Error) => error);
       for (let tries = 0; ; tries += 1) {
-        const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where query = 'select pg_sleep(5)' and state = 'active'")) as unknown as [{ n: number }];
+        const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where query = 'select pg_sleep(5)' and state = 'active'");
         if (n > 0) break;
         assert.ok(tries < 100, 'the query never ran');
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -186,7 +186,7 @@ test('a client ending when its connection is cut opens no other for what waited:
   try {
     const asked = ['select pg_sleep(5)', 'select 2', 'select 3'].map((text) => client.unsafe(text).execute().then(() => 'answered', (error: { code?: string }) => error.code));
     for (let tries = 0; ; tries += 1) {
-      const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-ending-test' and state = 'active'")) as unknown as [{ n: number }];
+      const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-ending-test' and state = 'active'");
       if (n > 0) break;
       assert.ok(tries < 100, 'the first statement never ran');
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -198,7 +198,7 @@ test('a client ending when its connection is cut opens no other for what waited:
     assert.equal(answers[0], 'CONNECTION_CLOSED');
     assert.ok(answers.slice(1).every((answer) => answer === 'CONNECTION_CLOSED' || answer === 'CONNECTION_ENDED'), answers.join());
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-ending-test'")) as unknown as [{ n: number }];
+    const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-ending-test'");
     assert.equal(n, 0);
   } finally {
     await owner.end();
@@ -207,7 +207,7 @@ test('a client ending when its connection is cut opens no other for what waited:
 
 test('an ending client reserves no connection; one reserved before, released after, ends with it', { timeout: 10_000 }, async () => {
   const owner = postgresClient(DATABASE, { max: 1 });
-  const backends = async () => ((await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-reserve-test'")) as unknown as [{ n: number }])[0].n;
+  const backends = async () => (await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-reserve-test'"))[0].n;
   try {
     const client = postgresClient(DATABASE, { max: 2, application_name: 'coffre-reserve-test' });
     await client.unsafe('select 1');
@@ -236,7 +236,7 @@ test("a connection cut while it answers leaves nothing of that answer to the nex
   try {
     const cut = client.unsafe('select n, pg_sleep(case when n = 3 then 5 else 0 end) from generate_series(1, 3) n').execute().then(() => null, (error: unknown) => error);
     for (let tries = 0; ; tries += 1) {
-      const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-cut-test' and wait_event = 'PgSleep'")) as unknown as [{ n: number }];
+      const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-cut-test' and wait_event = 'PgSleep'");
       if (n > 0) break;
       assert.ok(tries < 200, 'the statement never waited');
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -390,7 +390,7 @@ function sending(name: string) {
 
 async function cutWhileAsleep(owner: ReturnType<typeof postgresClient>, name: string): Promise<void> {
   for (let tries = 0; ; tries += 1) {
-    const [{ n }] = (await owner.unsafe("select count(*)::int as n from pg_stat_activity where application_name = $1 and datname = current_database() and wait_event = 'PgSleep'", [name])) as unknown as [{ n: number }];
+    const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = $1 and datname = current_database() and wait_event = 'PgSleep'", [name]);
     if (n > 0) break;
     assert.ok(tries < 300, 'the statement never slept');
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -691,7 +691,7 @@ test('a transaction\'s error says what failed: a first statement\'s syntax, the 
 });
 
 function laterOn(tx: TransactionSql, text: string, values: unknown[] = []): void {
-  const query = tx.unsafe(text, values) as unknown as { later: boolean; execute(): unknown };
+  const query = tx.unsafe(text, values);
   query.later = true;
   query.execute();
 }

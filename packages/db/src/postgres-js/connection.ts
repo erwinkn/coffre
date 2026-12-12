@@ -517,7 +517,7 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
     options.parameters[k!] = v!;
   }
 
-  function ReadyForQuery(x: Buffer): void {
+  function ReadyForQuery(_x: Buffer): void {
     if (query) {
       if (errorResponse && query.group !== null) query.answered = (results ?? []).slice(0, query.member);
       if (errorResponse) errored(errorResponse);
@@ -819,7 +819,7 @@ function xor(a: Buffer, b: Buffer): Buffer {
   return buffer;
 }
 
-function timer(fn: () => unknown, seconds: number | null | undefined | (() => number)): Timer {
+function timer(fn: () => void, seconds: number | null | undefined | (() => number)): Timer {
   const s = typeof seconds === 'function' ? seconds() : seconds;
   if (!s) return { cancel: noop, start: noop };
 
@@ -837,7 +837,7 @@ function timer(fn: () => unknown, seconds: number | null | undefined | (() => nu
         fn();
         handle = null;
       }, s * 1000);
-      if (unref) (handle as { unref?: () => unknown }).unref?.();
+      if (unref) (handle as { unref?: () => void }).unref?.();
     },
   };
 }

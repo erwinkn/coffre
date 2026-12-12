@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -32,7 +33,7 @@ after(() => upstreamFetch.mock.restore());
 const POOLS: Record<string, string[]> = { prod: ['192.168.255.240', '192.168.255.241'], dev: ['192.168.255.224'] };
 const NETWORK = '5b1c9e0a-3f2d-4c8b-9a7e-6d5c4b3a2f10';
 const onPool = (body: unknown, { environment }: Place) => {
-  const spec = (body as { endpoint_spec?: { private_network?: Record<string, unknown> } }).endpoint_spec;
+  const spec = (body as { endpoint_spec?: { private_network?: JsonObject } }).endpoint_spec;
   const network = spec?.private_network;
   return Object.keys(body as object).length === 1 && Object.keys(spec!).length === 1 && network !== undefined
     && Object.keys(network).sort().join() === 'private_network_id,service_ip' && network.private_network_id === NETWORK

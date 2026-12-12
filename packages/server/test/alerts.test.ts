@@ -11,13 +11,13 @@ const refusal = { service: SERVICE, binding: { id: 'binding-1', profile: 'github
 const HOUR = 60 * 60 * 1000;
 
 function alerting(alerts: WorkloadAlert[]): WorkloadsConfig {
-  return { alert: (alert: WorkloadAlert) => void alerts.push(alert) } as unknown as WorkloadsConfig;
+  return { alert: (alert: WorkloadAlert) => void alerts.push(alert) } as WorkloadsConfig;
 }
 
 test("a gate that fails a burst of refusals at once: the isolate's own cap says the alert once", async (t) => {
   t.mock.method(console, 'error', () => {});
   const alerts: WorkloadAlert[] = [];
-  const failing: Gates = () => ({ admit: async () => Promise.reject(new Error('the gate is down')) }) as unknown as ReturnType<Gates>;
+  const failing: Gates = () => ({ nonce: async () => assert.fail('unexpected nonce request'), admit: async () => Promise.reject(new Error('the gate is down')) });
   const workloads = alerting(alerts);
   await Promise.all(Array.from({ length: 5 }, () => unknownKeyAlert(workloads, failing, refusal, null, () => {})));
   assert.equal(alerts.length, 1);
@@ -27,7 +27,7 @@ test("a gate that admits the hour's alert: the isolate keeps quiet until the clo
   mock.timers.enable({ apis: ['Date'], now: 10 * HOUR + 59 * 60_000 });
   try {
     const alerts: WorkloadAlert[] = [];
-    const admitting: Gates = () => ({ admit: async () => ({ ok: true, nonce: 'n' }) }) as unknown as ReturnType<Gates>;
+    const admitting: Gates = () => ({ nonce: async () => assert.fail('unexpected nonce request'), admit: async () => ({ ok: true, nonce: 'n' }) });
     const workloads = alerting(alerts);
     await unknownKeyAlert(workloads, admitting, refusal, null, () => {});
     mock.timers.tick(30_000);
@@ -45,7 +45,7 @@ test("with no gate, or one that fails, the isolate caps each service on its own 
   t.mock.method(console, 'error', () => {});
   mock.timers.enable({ apis: ['Date'] });
   try {
-    const failing: Gates = () => ({ admit: async () => Promise.reject(new Error('the gate is down')) }) as unknown as ReturnType<Gates>;
+    const failing: Gates = () => ({ nonce: async () => assert.fail('unexpected nonce request'), admit: async () => Promise.reject(new Error('the gate is down')) });
     for (const gates of [null, failing]) {
       mock.timers.setTime(10 * HOUR + 30 * 60_000);
       const alerts: WorkloadAlert[] = [];

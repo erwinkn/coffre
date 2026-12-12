@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -39,7 +41,7 @@ async function instance(): Promise<{ id: string }> {
 const freshVault = (database: string, more?: { signer?: boolean; signerName?: string; ping?: true; state?: string }) => vaultWorker(database, { id: 'vault-workers-test', key: VAULT_KEY }, more);
 
 const count = async (table: 'log' | 'log_pending') => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM ${sql.identifier(table)}`))[0]!.n;
-const reads = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log WHERE NOT kept ORDER BY seq`)).map(({ body }) => JSON.parse(body) as { action: string; actor: string; detail: { keys: { key: string }[] } });
+const reads = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log WHERE NOT kept ORDER BY seq`)).map(({ body }) => parseJson(body) as { action: string; actor: string; detail: { keys: { key: string }[] } });
 
 async function until(ready: () => Promise<boolean>, ms: number, what: string): Promise<void> {
   for (const end = Date.now() + ms; !(await ready()); ) {
@@ -95,7 +97,7 @@ test('a value written through the app is sealed by the vault, signed into the lo
     assert.deepEqual(given(await vault.reveal('ada-cli', 'market/prod', ['KEY_0', 'KEY_NEW'])), [{ key: 'KEY_0', value: 'the next value' }, { key: 'KEY_NEW', value: 'a new këy' }]);
 
     await until(async () => (await count('log_pending')) === 0, 15_000, 'the signer has taken every entry');
-    const kept = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log WHERE kept ORDER BY seq DESC LIMIT 1`)).map(({ body }) => JSON.parse(body) as { action: string; actor: string });
+    const kept = (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log WHERE kept ORDER BY seq DESC LIMIT 1`)).map(({ body }) => parseJson(body) as { action: string; actor: string });
     assert.deepEqual(kept.map((entry) => [entry.action, entry.actor]), [['secret.write', bo]]);
     assert.deepEqual([await count('log'), (await reads()).map((entry) => [entry.action, entry.actor])], [written + 3, [['secret.write', ada], ['secret.read', ada]]]);
   } finally {
@@ -151,7 +153,9 @@ test("a database restored, deployed with a new `signerName`: the vault calls tha
       assert.deepEqual([named.adopted, named.standing, named.asked > 0], [true, [], true]);
       assert.match(named.took!.said, /a log begun that it did not sign, from its head/);
       assert.deepEqual(await vault.object('signer', 'kept'), { ...kept, alarm: null });
-      const { error } = (await vault.status('signer')) as unknown as { error: string };
+      const response = await vault.status('signer');
+      assert.ok('error' in response);
+      const { error } = response;
       assert.equal(error, 'this signer\'s object is "signer", and the deployment names "signer-restored-2026-11-14" (signerName): it touches nothing');
     } finally {
       await vault.stop();
@@ -168,7 +172,7 @@ test('a `signerName` of 1,024 bytes names the signer, whose object Cloudflare gi
     try {
       const done = await vault.write('bo-cli', 'market/prod', { KEY_0: signerName.length.toString() });
       if (fits) assert.deepEqual([done.status, (await vault.status()).adopted], [200, true]);
-      else assert.match((done.body as unknown as { error: string }).error, /^signerName names the signer's object, a text of 1 to 1,024 bytes/);
+      else assert.match((done.body as { error: string }).error, /^signerName names the signer's object, a text of 1 to 1,024 bytes/);
     } finally {
       await vault.stop();
     }
@@ -279,7 +283,7 @@ test("each call that reached the database logs one line of its time there, durat
     const lines = await logged();
     assert.equal(lines.length, 2, lines.join('\n'));
     for (const line of lines) {
-      const timing = JSON.parse(/^coffre: database (\{.*\})$/.exec(line)![1]!) as Record<string, unknown>;
+      const timing = parseJson(/^coffre: database (\{.*\})$/.exec(line)![1]!) as JsonObject;
       assert.deepEqual(Object.keys(timing), ['connect', 'statements', 'total', 'ping'], line);
       const statements = timing.statements as unknown[];
       assert.ok([timing.connect, timing.total, timing.ping, ...statements].every((ms) => Number.isInteger(ms) && (ms as number) >= 0), line);

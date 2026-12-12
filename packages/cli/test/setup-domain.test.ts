@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -97,13 +99,13 @@ function deploys(): { config: string; apiToken: string | null }[] {
   }
   rmSync(path, { force: true });
   return lines
-    .map((line) => JSON.parse(line) as { args: string[]; apiToken: string | null })
+    .map((line) => parseJson(line) as { args: string[]; apiToken: string | null })
     .filter(({ args }) => args[0] === 'deploy')
     .map(({ args, apiToken }) => ({ config: args[2]!, apiToken }));
 }
 
 const mainText = (output: string) => visible(screens(output).main).replace(/\r\n/g, '\n');
-const app = (where: string) => parse(readFileSync(join(dir, where, 'app', 'wrangler.jsonc'), 'utf8')) as Record<string, unknown> & { vars: Record<string, string> };
+const app = (where: string) => parse(readFileSync(join(dir, where, 'app', 'wrangler.jsonc'), 'utf8')) as JsonObject & { vars: Record<string, string> };
 
 async function start(terminal: Session, address: string, down: number | null = 0): Promise<void> {
   await terminal.waitFor('Set Cloudflare up too?');

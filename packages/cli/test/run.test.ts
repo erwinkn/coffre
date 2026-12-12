@@ -1,3 +1,4 @@
+import { parseJson, urlComponent } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -61,7 +62,7 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const missing = /^\/api\/projects\/([^/]+)\/([^/]+)\/missing$/.exec(req.url ?? '');
     const listing = missing ?? /^\/api\/secrets\/([^/]+)\/([^/]+)$/.exec(req.url ?? '');
-    const asked = listing === null ? (JSON.parse(body || '{}') as { path?: string; keys?: string[] }) : {};
+    const asked = listing === null ? (parseJson(body || '{}') as { path?: string; keys?: string[] }) : {};
     const path = listing === null ? asked.path : `${listing[1]}/${listing[2]}`;
     requests.push(`${missing !== null ? 'missing' : listing === null ? 'reveal' : 'list'} ${path}${asked.keys === undefined ? '' : `: ${asked.keys.join(' ')}`}`);
     const environment = path === undefined ? undefined : environments[path.split('/').slice(0, 2).join('/')];
@@ -91,6 +92,7 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
     if (conflict !== undefined) return send(409, { error: 'conflict', message: 'the access policy changed while this was answered: try again', reason: conflict });
     const { keys } = asked;
     send(200, { operationId: 'op', values: keys === undefined || environment.whole ? environment.values : Object.fromEntries(Object.entries(environment.values).filter(([key]) => keys.includes(key))) });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -130,7 +132,7 @@ test('run of several environments injects their union, each read once, after eac
   });
   const run = await coffre.coffre(['run', 'deploy/prod', 'auth/prod', '--', ...printing('CLOUDFLARE_API_TOKEN', 'DATABASE_URL', 'GITHUB_CLIENT_SECRET')]);
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout), { CLOUDFLARE_API_TOKEN: 'cf-secret', DATABASE_URL: 'postgres://x', GITHUB_CLIENT_SECRET: 'gh-secret' });
+  assert.deepEqual(parseJson(run.stdout), { CLOUDFLARE_API_TOKEN: 'cf-secret', DATABASE_URL: 'postgres://x', GITHUB_CLIENT_SECRET: 'gh-secret' });
   assert.deepEqual(coffre.requests, ['list deploy/prod', 'list auth/prod', 'reveal deploy/prod', 'reveal auth/prod']);
 });
 
@@ -142,20 +144,20 @@ test('run overwrites a variable the shell sets, unless --keep-existing keeps it,
 
   const overwriting = await coffre.coffre(['run', 'deploy/prod', '--', ...show], shell);
   assert.equal(overwriting.code, 0, overwriting.stderr);
-  assert.deepEqual(JSON.parse(overwriting.stdout), { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' });
+  assert.deepEqual(parseJson(overwriting.stdout), { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' });
   assert.equal(overwriting.stderr, '');
 
   for (const args of [['run', '--keep-existing', 'deploy/prod', '--', ...show], ['run', 'deploy/prod', '--keep-existing', '--', ...show]]) {
     const keeping = await coffre.coffre(args, shell);
     assert.equal(keeping.code, 0, keeping.stderr);
-    assert.deepEqual(JSON.parse(keeping.stdout), { STRIPE_KEY: 'sk_test_x', EMPTY_HERE: '', FRESH: 'coffre-fresh-value' });
+    assert.deepEqual(parseJson(keeping.stdout), { STRIPE_KEY: 'sk_test_x', EMPTY_HERE: '', FRESH: 'coffre-fresh-value' });
     assert.equal(keeping.stderr, "coffre: kept the value already set in your environment for EMPTY_HERE, STRIPE_KEY, not coffre's\n");
     assert.ok(!keeping.stderr.includes('sk_test_x') && !keeping.stderr.includes('coffre-stripe-value'), 'a value was printed');
   }
 
   const untouched = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', '--', ...show], unset);
   assert.equal(untouched.code, 0, untouched.stderr);
-  assert.deepEqual(JSON.parse(untouched.stdout), { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' });
+  assert.deepEqual(parseJson(untouched.stdout), { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' });
   assert.equal(untouched.stderr, '');
 });
 
@@ -168,7 +170,7 @@ test('--keep-existing across several environments keeps the union\'s shell-set k
   const unset = { TOKEN: undefined, URL: undefined, SECRET: undefined };
   const merged = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', 'auth/prod', '--', ...printing('TOKEN', 'URL', 'SECRET')], { ...unset, TOKEN: 'mine' });
   assert.equal(merged.code, 0, merged.stderr);
-  assert.deepEqual(JSON.parse(merged.stdout), { TOKEN: 'mine', URL: 'deploy-url-value', SECRET: 'auth-secret-value' });
+  assert.deepEqual(parseJson(merged.stdout), { TOKEN: 'mine', URL: 'deploy-url-value', SECRET: 'auth-secret-value' });
 
   const clashing = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', 'www/prod', '--', ...printing('TOKEN')], { ...unset, TOKEN: 'mine' });
   assert.equal(clashing.code, 1);
@@ -180,7 +182,7 @@ test('run of one environment reads it as it always did, without listing it first
   const coffre = await instance(t, { 'deploy/prod': { values: { TOKEN: 'one' } } });
   const run = await coffre.coffre(['run', 'deploy/prod', '--', ...printing('TOKEN')]);
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout), { TOKEN: 'one' });
+  assert.deepEqual(parseJson(run.stdout), { TOKEN: 'one' });
   assert.deepEqual(coffre.requests, ['reveal deploy/prod']);
 });
 
@@ -203,7 +205,7 @@ test('archived keys and keys without a value clash with nothing, as run reads ne
   });
   const run = await coffre.coffre(['run', 'deploy/prod', 'auth/prod', '--', ...printing('TOKEN', 'OLD', 'EMPTY')]);
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout), { TOKEN: 'deploy', OLD: 'auth', EMPTY: 'auth' });
+  assert.deepEqual(parseJson(run.stdout), { TOKEN: 'deploy', OLD: 'auth', EMPTY: 'auth' });
 });
 
 test('a change requiring a passkey directs the CLI user to the instance', async t => {
@@ -333,6 +335,7 @@ test("export --keys says a parent's key the caller cannot read is inherited, not
     const send = (value: unknown) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.method === 'GET') return send({ keys: ['TOKEN', 'SIGNER'].map((key) => ({ key, version: 1, archived: false, reference: null })) });
     send({ operationId: 'op', values: { TOKEN: 't' }, sensitive: [], useOnly: ['SIGNER'], version: 'v' });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -346,7 +349,7 @@ test("export --keys says a parent's key the caller cannot read is inherited, not
   child.stderr.setEncoding('utf8').on('data', (data: string) => (stderr += data));
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
-  assert.deepEqual(JSON.parse(stdout), { TOKEN: 't' });
+  assert.deepEqual(parseJson(stdout), { TOKEN: 't' });
   assert.equal(stderr, "coffre: left out, which this workload only uses through coffre: SIGNER (its binding's reads do not list them)\n");
 });
 
@@ -374,7 +377,7 @@ test('export --keys from an instance before 0.12, which reads every key, exports
   const coffre = await instance(t, { 'deploy/prod': { values: { TOKEN: 't', OTHER: 'o' }, whole: true } });
   const run = await coffre.coffre(['export', 'deploy/prod', '--keys', 'TOKEN', '--format', 'json']);
   assert.equal(run.code, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout), { TOKEN: 't' });
+  assert.deepEqual(parseJson(run.stdout), { TOKEN: 't' });
   assert.equal(run.stderr, 'coffre: deploy/prod was read whole, as an instance before 0.12 reads it: only the keys --keys names are exported, and the audit log has every one\n');
 });
 
@@ -388,8 +391,8 @@ test('export --keys stops on a key gone between listing and reading, its values 
 
 test('run, export and get read again, once, when the access policy changed under their read', async (t) => {
   const reads: [string[], (stdout: string) => void][] = [
-    [['run', 'deploy/prod', '--', ...printing('TOKEN')], (stdout) => assert.deepEqual(JSON.parse(stdout), { TOKEN: 'deploy-token-value' })],
-    [['export', 'deploy/prod', '--format', 'json'], (stdout) => assert.deepEqual(JSON.parse(stdout), { TOKEN: 'deploy-token-value' })],
+    [['run', 'deploy/prod', '--', ...printing('TOKEN')], (stdout) => assert.deepEqual(parseJson(stdout), { TOKEN: 'deploy-token-value' })],
+    [['export', 'deploy/prod', '--format', 'json'], (stdout) => assert.deepEqual(parseJson(stdout), { TOKEN: 'deploy-token-value' })],
     [['get', 'deploy/prod/TOKEN'], (stdout) => assert.equal(stdout, 'deploy-token-value')],
   ];
   for (const [args, check] of reads) {
@@ -432,7 +435,7 @@ test('a read the instance cannot answer yet is asked again, a second or so later
   const coffre = await instance(t, { 'deploy/prod': { values: { TOKEN: 'deploy-token-value' }, unavailable: [null] } });
   const read = await coffre.coffre(['--verbose', 'export', 'deploy/prod', '--format', 'json']);
   assert.equal(read.code, 0, read.stderr);
-  assert.deepEqual(JSON.parse(read.stdout), { TOKEN: 'deploy-token-value' });
+  assert.deepEqual(parseJson(read.stdout), { TOKEN: 'deploy-token-value' });
   assert.deepEqual(coffre.requests, ['reveal deploy/prod', 'reveal deploy/prod']);
   assert.deepEqual(read.stderr.replace(/ in \d+(\.\d)? m?s/g, ' in t').split('\n'), [
     'coffre: POST /api/reveals: 503 in t',
@@ -467,7 +470,7 @@ test('a read whose connection dropped is asked again, a second or so later, and 
   const coffre = await instance(t, { 'deploy/prod': { values: { TOKEN: 'deploy-token-value' }, dropped: 1 } });
   const read = await coffre.coffre(['--verbose', 'export', 'deploy/prod', '--format', 'json']);
   assert.equal(read.code, 0, read.stderr);
-  assert.deepEqual(JSON.parse(read.stdout), { TOKEN: 'deploy-token-value' });
+  assert.deepEqual(parseJson(read.stdout), { TOKEN: 'deploy-token-value' });
   assert.deepEqual(coffre.requests, ['reveal deploy/prod', 'reveal deploy/prod']);
   assert.deepEqual(read.stderr.replace(/ (in|after) \d+(\.\d)? m?s/g, ' $1 t').split('\n'), [
     'coffre: POST /api/reveals: failed after t (ECONNRESET)',
@@ -576,7 +579,7 @@ test("list says how old each value is, a reference's its source's, flags those p
 
   const stale = await coffre.coffre(['list', 'deploy/prod', '--stale', '--json']);
   assert.equal(stale.code, 0, stale.stderr);
-  assert.deepEqual((JSON.parse(stale.stdout) as Listed[]).map(({ key, updatedAt }) => [key, updatedAt !== null]), [['OLD', true], ['SHARED', true]]);
+  assert.deepEqual((parseJson(stale.stdout) as Listed[]).map(({ key, updatedAt }) => [key, updatedAt !== null]), [['OLD', true], ['SHARED', true]]);
   const older = await coffre.coffre(['list', 'deploy/prod', '--older-than', '365d']);
   assert.equal(older.stdout.split('\n').filter(Boolean).map((line) => line.split('\t')[0]).join(' '), 'SHARED');
 
@@ -644,6 +647,7 @@ test("a person's export --keys, on an instance with the credential proxy, is ref
     requests.push(`${req.method} ${req.url}`);
     if (req.url === '/use') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ proxy: 'coffre', credentials: [] }));
     res.writeHead(500).end();
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -670,7 +674,7 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
-    if (req.url === '/api/handles') labels.push((JSON.parse(body) as { label: string }).label);
+    if (req.url === '/api/handles') labels.push((parseJson(body) as { label: string }).label);
     requests.push(`${req.method} ${req.url} ${req.headers.authorization === `Bearer ${handle}` ? 'handle' : req.headers.authorization === `Bearer ${pat}` ? 'token' : 'none'}`);
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.url === '/use') return send(200, { proxy: 'coffre', credentials: ['schumann'] });
@@ -681,6 +685,7 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
       return send(200, { environment: 'market/dev', env: { SCHUMANN_API_KEY: handle, WEBHOOK_SECRET: 'whsec_local', DFNS_AUTH_TOKEN: `e30.e30.${handle}` }, credentials: { schumann: at }, left: ['DATABASE_URL'] });
     }
     send(404, { error: 'not_found', message: `no route for ${req.url}` });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -696,7 +701,7 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
   const at = `http://127.0.0.1:${port}/use/market/dev/schumann`;
-  assert.deepEqual(JSON.parse(stdout), {
+  assert.deepEqual(parseJson(stdout), {
     SCHUMANN_API_KEY: handle,
     SCHUMANN_BASE_URL: null,
     WEBHOOK_SECRET: 'whsec_local',
@@ -827,6 +832,7 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
     if (req.url === '/api/handles') return send(200, { id: 'h1', token: handle, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), scope: {} });
     if (req.url === '/use/market/dev') return send(200, { environment: 'market/dev', env: {}, credentials: {}, tunnels: { db: { key: 'DATABASE_URL', url: `ws://${req.headers.host}/use/market/dev/db` } }, left: [] });
     send(404, { error: 'not_found', message: req.url });
+    return undefined;
   });
   const sockets = new WebSocketServer({ noServer: true });
   const asked: string[] = [];
@@ -848,7 +854,7 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
   child.stderr.setEncoding('utf8').on('data', (data: string) => (stderr += data));
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
-  const { url, got } = JSON.parse(stdout) as { url: string; got: string };
+  const { url, got } = parseJson(stdout) as { url: string; got: string };
   assert.match(url, new RegExp(`^postgres://app:${handle}@127\\.0\\.0\\.1:\\d+/app\\?sslmode=disable$`));
   assert.equal(got, 'echo:ping');
   assert.deepEqual(asked, [`/use/market/dev/db Bearer ${handle}`]);
@@ -890,7 +896,7 @@ for (const raced of [false, true]) {
     const server = createServer(async (req, res) => {
       let body = '';
       for await (const chunk of req) body += String(chunk);
-      const url = decodeURIComponent(req.url ?? '');
+      const url = urlComponent(req.url ?? '');
       requests.push(`${req.method} ${url}`);
       const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
       if (url === '/use') return send(200, { proxy: 'coffre', credentials: [] });
@@ -902,7 +908,7 @@ for (const raced of [false, true]) {
           : send(200, { environment: 'market/local@me', env: { REGION: 'eu', SEAL_KEY: mine }, credentials: {}, left: ['TYPED'], generate: {} });
       }
       if (req.method === 'PATCH' && url === '/api/secrets/market/local@me') {
-        written.push(JSON.parse(body) as (typeof written)[number]);
+        written.push(parseJson(body) as (typeof written)[number]);
         if (raced) {
           mine = 'the-other-runs-value';
           return send(409, { error: 'conflict', reason: 'stale', message: 'SEAL_KEY changed since it was listed: it was written, rolled back or regenerated meanwhile. Nothing was written' });
@@ -911,6 +917,7 @@ for (const raced of [false, true]) {
         return send(200, { operationId: 'op', keys: { SEAL_KEY: { version: 1 } } });
       }
       send(404, { error: 'not_found', message: `no route for ${url}` });
+      return undefined;
     });
     t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
     server.listen(0, '127.0.0.1');
@@ -930,7 +937,7 @@ for (const raced of [false, true]) {
     assert.match(value, /^[0-9a-f]{64}$/);
     assert.deepEqual([generated, replaces], [{ recipe: 'bytes:32:hex' }, 'v-local-1']);
     assert.ok(!stderr.includes(value));
-    assert.deepEqual(JSON.parse(stdout), { SEAL_KEY: raced ? 'the-other-runs-value' : value, REGION: 'eu' });
+    assert.deepEqual(parseJson(stdout), { SEAL_KEY: raced ? 'the-other-runs-value' : value, REGION: 'eu' });
     assert.equal(/made your own SEAL_KEY in market\/local@me/.test(stderr), !raced);
     assert.deepEqual(requests, ['GET /use', 'POST /api/handles', 'GET /use/market/local', 'PATCH /api/secrets/market/local@me', 'GET /use/market/local', 'DELETE /api/handles/h1']);
   });
@@ -944,7 +951,7 @@ test("a person's run says why their own value could not be made, rather than ret
   let patches = 0;
   const server = createServer(async (req, res) => {
     for await (const chunk of req) void chunk;
-    const url = decodeURIComponent(req.url ?? '');
+    const url = urlComponent(req.url ?? '');
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (url === '/use') return send(200, { proxy: 'coffre', credentials: [] });
     if (url === '/api/handles') return send(200, { id: 'h1', token: handle, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), scope: {} });
@@ -954,6 +961,7 @@ test("a person's run says why their own value could not be made, rather than ret
       return send(409, { error: 'conflict', message: 'market/deep already inherits from 3 environments: it takes no personal config' });
     }
     send(404, { error: 'not_found', message: `no route for ${url}` });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');

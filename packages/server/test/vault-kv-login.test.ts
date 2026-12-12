@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -34,7 +35,7 @@ after(() => app.close());
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const seconds = () => Math.floor(Date.now() / 1000);
 
-function projected(claims: Record<string, unknown> = {}): string {
+function projected(claims: JsonObject = {}): string {
   const iat = seconds() - 5;
   const input = `${part({ alg: 'ES256', kid: 'cluster-1', typ: 'JWT' })}.${part({
     iss: CLUSTER,
@@ -84,14 +85,19 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Answer = { status: number; body: Record<string, any> | null };
+type VaultResponse = {
+  auth: { client_token: string; renewable: boolean; lease_duration: number; metadata: { role: string } };
+  data: { data: Record<string, string>; display_name: string; ttl: number };
+  errors: string[];
+};
+type Answer = { status: number; body: VaultResponse | null };
 async function vault(method: string, path: string, init: { token?: string; body?: unknown } = {}): Promise<Answer> {
   const headers: Record<string, string> = { 'x-vault-request': 'true' };
   if (init.token !== undefined) headers['x-vault-token'] = init.token;
   const body = init.body === undefined ? undefined : typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
   const response = await app.request(`/v1/${path}`, { method, headers, body });
   const text = await response.text();
-  return { status: response.status, body: text === '' ? null : (JSON.parse(text) as Record<string, any>) };
+  return { status: response.status, body: text === '' ? null : (JSON.parse(text) as VaultResponse) };
 }
 const login = (jwt: string, role = SERVICE, mount = 'kubernetes', method = 'PUT') => vault(method, `auth/${mount}/login`, { body: { role, jwt } });
 async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {

@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 
@@ -71,7 +72,7 @@ beforeEach(() => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 async function get(label: string, path: string): Promise<{ status: number; body: Body; calls: string[]; statements: number }> {
   const [calls, statements] = [app.calls.length, app.statements];
   const got = await app.request(`/api${path}`, { headers: { authorization: `Bearer ${label}` } });
@@ -141,7 +142,7 @@ test('what is asked is held first: a name of no shape, a GitLab URL a binding co
 test('the App lists the repositories it is installed on, private ones too, and resolves one of them by name, private or not', async () => {
   const listed = await get('root-cli', '/workloads/repositories');
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
-  const answer = listed.body as unknown as { app: unknown; installations: string[]; repositories: { github: string }[]; truncated: boolean };
+  const answer = listed.body as { app: unknown; installations: string[]; repositories: { github: string }[]; truncated: boolean };
   assert.deepEqual(answer.app, { name: 'Coffre (dev)', installUrl: `${idp.origin}/github/apps/coffre-dev/installations/new` });
   assert.deepEqual(answer.installations, ['acme', 'octo-dev']);
   assert.deepEqual(answer.repositories.find((each) => each.github === 'acme/infra'), { github: 'acme/infra', repositoryId: '41540', ownerId: '9919', private: true });

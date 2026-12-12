@@ -88,7 +88,7 @@ export class WorkerdSocket extends EventEmitter {
     return true;
   }
 
-  end(data?: Uint8Array): unknown {
+  end(data?: Uint8Array): boolean | Promise<void> {
     return data ? this.write(data, () => void this.raw!.close()) : this.raw!.close();
   }
 

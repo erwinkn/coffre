@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { CoffreError, type BindingPlan, type BindingView } from '@coffre/client';
 import { credentialScopeInWords } from '@coffre/core/access';
 import {
@@ -266,7 +267,7 @@ export function bindingOf(
   };
 }
 
-export type KeySet = { keys: Record<string, unknown>[] };
+export type KeySet = { keys: JsonObject[] };
 
 export function keySetOf(text: string): KeySet | undefined {
   if (text.trim() === '') return undefined;
@@ -278,7 +279,7 @@ export function keySetOf(text: string): KeySet | undefined {
   }
   const keys = (value as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(keys)) throw new Error('The keys are a key set, { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it');
-  return { keys: keys as Record<string, unknown>[] };
+  return { keys: keys as JsonObject[] };
 }
 
 export function repeatsInWords(policy: { tokenMinutes?: number }): string {

@@ -340,7 +340,8 @@ function routingConfig(plugins: readonly CoffrePlugin[] = []) {
 }
 
 function routingRuntime(db: { execute(): Promise<unknown[]> } | CoffreRuntime['db'], config = routingConfig()) {
-  return createRuntime(config, db as unknown as CoffreRuntime['db'], app.vault, {
+  // Safety: These request paths only execute the fixture’s routing query.
+  return createRuntime(config, db as CoffreRuntime['db'], app.vault, {
     transport: { json: async () => { throw new Error('unexpected fetch'); } }, gates: null,
   });
 }

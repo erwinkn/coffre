@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { versionDrift } from '../src/vite.ts';
 
 test('a deployment whose React, router, Start, Query or Vite is not the one the pages were built with is told which', () => {
-  const peers = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { peerDependencies: Record<string, string> })
+  const peers = (parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { peerDependencies: Record<string, string> })
     .peerDependencies;
   const dir = mkdtempSync(join(tmpdir(), 'coffre-ui-drift-'));
   try {

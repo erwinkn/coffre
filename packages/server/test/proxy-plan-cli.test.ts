@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -60,7 +61,7 @@ test("a person's `coffre run` gets the plan's placeholders and values, and its h
   const [code] = await once(child, 'close');
   assert.equal(code, 0, stderr);
 
-  const got = JSON.parse(stdout) as Record<string, string | null>;
+  const got = parseJson(stdout) as Record<string, string | null>;
   const handle = got.COFFRE_HANDLE!;
   assert.match(handle, /^coffre_use_[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(got, {
@@ -114,7 +115,7 @@ test("`coffre run` in an environment the deployment generates for makes the pers
     child.stderr.setEncoding('utf8').on('data', (data: string) => (stderr += data));
     const [code] = await once(child, 'close');
     assert.equal(code, 0, stderr);
-    return { got: JSON.parse(stdout) as Record<string, string | null>, stderr, calls: app.calls.slice(calls) };
+    return { got: parseJson(stdout) as Record<string, string | null>, stderr, calls: app.calls.slice(calls) };
   };
 
   const first = await run();

@@ -1,3 +1,4 @@
+import { pluginContext } from './plugin-context.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -10,26 +11,26 @@ import { credentialProxy, header, sigv4, type Credential } from '../src/plugins/
 const PUBLIC = 'https://coffre.example';
 const HANDLE = `coffre_use_${'h'.repeat(43)}`;
 const SESSION = `coffre_wl_${'w'.repeat(43)}`;
-const LATER = new Date(Date.now() + 3_600_000).toISOString();
+const later = () => new Date(Date.now() + 3_600_000).toISOString();
 const SECRET = 'sk_live_0123456789abcdef';
 
 function fake(opened: string[], constraints: Constraints | null, hdr: string[]): PluginContext {
   const workload: WorkloadUse = { principal: 'service:api', hdr, nonce: 'n', path: 'market/dev' };
-  return {
+  return pluginContext({
     publicUrl: PUBLIC,
     workload: async (request: Request) => (request.headers.get('authorization')?.startsWith('DPoP ') ? workload : null),
-    handle: async () => ({ expiresAt: LATER, paths: ['market/dev'] }),
+    handle: async () => ({ expiresAt: later(), paths: ['market/dev'] }),
     use: async (who: unknown, asked: UseAsked) => {
       opened.push(...asked.keys);
       return {
         values: Object.fromEntries(asked.keys.map((key) => [key, `${SECRET}${key}`])),
         plain: [],
-        expiresAt: LATER,
+        expiresAt: later(),
         environment: { path: 'market/dev', personal: false },
         workload: typeof who === 'string' ? null : { policy: {}, constraints },
       };
     },
-  } as unknown as PluginContext;
+  });
 }
 
 function proxy(credential: Partial<Credential>, constraints: Constraints | null = null, hdr = ['content-type', 'x-http-method-override']) {

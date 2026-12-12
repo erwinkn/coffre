@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -205,7 +206,7 @@ function parseTilePath(path: string): { level: number; index: number; width: num
 }
 
 test("Go's tlog computes the same heads, proofs and tiles", () => {
-  const go = JSON.parse(readFileSync(new URL('./vectors/log-tree-go.json', import.meta.url), 'utf8')) as Vectors;
+  const go = parseJson(readFileSync(new URL('./vectors/log-tree-go.json', import.meta.url), 'utf8')) as Vectors;
   const max = Math.max(...go.sizes);
   const { tiles } = grow(go.sizes);
   const nodes = nodesFrom(tiles);

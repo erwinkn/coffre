@@ -20,7 +20,6 @@ import {
   accessPatch,
   dateFromExpiry,
   environmentAccess,
-  expiryFromDate,
   planFromGrants,
   withEnvironment,
   withLevel,
@@ -39,7 +38,7 @@ import { PersonalTokensCard } from './personal-tokens';
 import { MemberPasskeys } from './passkeys';
 import { PrincipalAvatar } from './principal';
 import { Tile } from './tile';
-import { Activity, Archive, Clock, Folder, Key, Link as LinkIcon, Pencil, Users, X } from './icons';
+import { Activity, Archive, Clock, Folder, Key, Link as LinkIcon, Pencil, Users } from './icons';
 import { PageTabs } from './tabs';
 
 type PrincipalType = DirectoryPrincipal['principalType'];

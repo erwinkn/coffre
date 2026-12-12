@@ -49,7 +49,7 @@ function server(names: string[]) {
     },
     me: async () => null,
     projects: { list: async () => ({ projects: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, held };
 }
 
@@ -163,7 +163,7 @@ test('a dismissal refused as the connection drops still says why, though reading
       missing: () => (online ? Promise.resolve({ missing: [key('MAILGUN_KEY')], dismissed: [] }) : offline()),
       dismiss: () => offline(),
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   const stop = await onScreen(queryClient, client);
   const dismiss = new MutationObserver(queryClient, changeOptions(queryClient, dismissMissing(client, place)));

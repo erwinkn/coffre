@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -83,7 +85,7 @@ const written = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, row!)!;
 };
-const named = async () => (await written()).rows.map(({ row, was, now }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
+const named = async () => (await written()).rows.map(({ row, was, now }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
 const projectRow = async (id: string) => (await rowsOf<{ slug: string; archived: boolean; folder: string | null }>(world.owner, sql`SELECT slug, archived_at IS NOT NULL AS archived, folder FROM projects WHERE id = ${id}`))[0];
 const environmentRow = async (id: string) =>
   (await rowsOf<{ slug: string; archived: boolean; protected: boolean; frozen: string[] }>(world.owner, sql`SELECT slug, archived_at IS NOT NULL AS archived, protected, frozen_credentials AS frozen FROM environments WHERE id = ${id}`))[0];
@@ -445,7 +447,7 @@ test('an edit decided on the same rows as another change: whichever commits seco
 });
 
 test('an edit that is not what the contract says is a fault, before any read', async () => {
-  const faults: [Edit['op'], string, Record<string, unknown>][] = [
+  const faults: [Edit['op'], string, JsonObject][] = [
     ['project.update', 'market', { slug: 'a~1' }], ['project.update', 'market', { slug: '' }], ['project.update', 'market', { project: 7, slug: 'x' }],
     ['project.archive', 'market', { project: 'x'.repeat(257) }], ['environment.archive', 'market/prod', { environment: null }], ['environment.archive', 'market/prod', { environment: undefined }],
     ['environment.protect', 'market/prod', { environment: 'a\0' }],

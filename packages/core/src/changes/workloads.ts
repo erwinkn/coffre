@@ -40,9 +40,9 @@ export type Renewed = { expiresAt: string } & ({ enrollmentId: string; binding: 
 export type NewBinding = {
   profile: string;
   issuer: string | null;
-  claims: Record<string, unknown>;
+  claims: object;
   keys: { uri: string } | { jwks: unknown };
-  policy: Record<string, unknown> | null;
+  policy: object | null;
   scope: Record<string, string> | null;
   label: string | null;
   replaces: string[];

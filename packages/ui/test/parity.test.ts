@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -37,7 +38,7 @@ async function requestsOf(call: ClientCall, args: readonly unknown[] = ['acme/pr
     },
   });
   const [namespace, method] = call.split('.') as [keyof CoffreClient, string | undefined];
-  const target = (method === undefined ? client[namespace] : (client[namespace] as Record<string, unknown>)[method]) as (
+  const target = (method === undefined ? client[namespace] : (client[namespace] as JsonObject)[method]) as (
     ...args: unknown[]
   ) => Promise<unknown>;
   await target(...args).catch(() => undefined);

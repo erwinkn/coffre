@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { isScope, MAX_PERSONAL_TOKEN_MINUTES, MAX_SCOPE_PLACES, managesService, runsInstance, type Permission, type Place, type RoleDefinition, type Scope, type ServiceAccount } from '@coffre/core/access';
 import { generateToken, hashToken, tokenHint } from '@coffre/core/identity';
 import { roleId, slug } from '@coffre/core/schemas';
@@ -63,7 +64,7 @@ function drawn(kind: 'personal' | 'handle' | 'service', minutes: number, named: 
   return { token, credential: { token: hashToken(token).toString('hex'), minutes, label: named }, hint: tokenHint(token) };
 }
 
-function worded(error: unknown): unknown {
+function worded<E>(error: E): ApiError | E {
   if (error instanceof ApiError && error.reason === 'not_a_person') {
     return new ApiError('forbidden', 'only a person makes a personal token or a handle: a service account reads its values', 'not_a_person');
   }
@@ -107,7 +108,7 @@ export function scopePaths(grants: readonly unknown[], slugs: Record<string, str
   const shown: [string, string][] = [];
   for (const grant of grants) {
     if (typeof grant !== 'object' || grant === null) continue;
-    const { projectId, environmentId, role } = grant as Record<string, unknown>;
+    const { projectId, environmentId, role } = grant as JsonObject;
     if (typeof projectId !== 'string' || typeof role !== 'string' || !Object.hasOwn(slugs, projectId)) continue;
     if (environmentId == null) shown.push([slugs[projectId]!, role]);
     else if (typeof environmentId === 'string' && Object.hasOwn(slugs, environmentId)) shown.push([`${slugs[projectId]}/${slugs[environmentId]}`, role]);

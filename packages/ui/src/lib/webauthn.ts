@@ -1,3 +1,4 @@
+import { fromBase64 } from '@coffre/client';
 import { isPasskeyAlgorithm, passkeyDefaultName, type NewPasskey, type PasskeyAlgorithm, type Touch } from '@coffre/core/passkey-policy';
 
 import { Refusal } from './coffre.ts';
@@ -120,7 +121,7 @@ export function base64url(bytes: ArrayBuffer | Uint8Array): string {
 }
 
 export function bytesOf(text: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const binary = fromBase64(text.replace(/-/g, '+').replace(/_/g, '/'));
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;

@@ -121,7 +121,7 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   return `the report names ${exposed.length} values and their connected app, which removal disconnects; re-admission revives no old session, token or approval; a fresh provider callback works`;
 }
 
-export async function instanceRoles(deployment: Deployment, { admin, reader }: People, canaries: Canaries): Promise<string> {
+export async function instanceRoles(_deployment: Deployment, { admin, reader }: People, canaries: Canaries): Promise<string> {
   const scoped = 'token:conformance-scoped';
   await admin.api.members.add(scoped);
   await refused('a grant on every project was given', admin.api.access.set(scoped, { '*': 'viewer' }));
@@ -186,7 +186,7 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 }
 
-function sorted(value: unknown): unknown {
+function sorted<T>(value: T) {
   if (Array.isArray(value) || value === null || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
 }

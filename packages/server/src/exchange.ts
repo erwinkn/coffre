@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/client';
 import {
   audiencesOf,
   CARRIED,
@@ -56,7 +57,7 @@ export async function exchangeToken(request: Request, runtime: CoffreRuntime, so
   }
 }
 
-export type ExchangeAsked = (body: unknown) => unknown;
+export type ExchangeAsked = (body: JsonValue) => JsonValue | { service: unknown; token: unknown };
 
 const EXCHANGE_BODY_BYTES = 16 * 1024;
 const exchangeBody = z.object({ service: z.string().max(256), token: z.string().max(8 * 1024) }).strict();
@@ -123,7 +124,7 @@ async function exchanged(request: Request, runtime: CoffreRuntime, workloads: Wo
   const newest = taking.at(-1);
   if (newest === undefined) return unbound();
   const under: VerifiedUnder = { issuer, jwksUri: newest.jwksUri };
-  let claims: Record<string, unknown> | null = null;
+  let claims: JsonObject | null = null;
   if (!newest.jwksUri.startsWith(CARRIED)) {
     try {
       claims = await verifyWithKeys(runtime.transport, newest.jwksUri, body.token, { issuer, audience: runtime.publicUrl, now: new Date() });
@@ -351,7 +352,7 @@ export async function renewWorkload(request: Request, runtime: CoffreRuntime, so
   }
 }
 
-function closest(bindings: readonly IssuerBinding[], claims: Record<string, unknown>): string[] | null {
+function closest(bindings: readonly IssuerBinding[], claims: JsonObject): string[] | null {
   let best: string[] | null = null;
   for (const binding of bindings) {
     let expected: BindingClaims;
@@ -383,7 +384,7 @@ function logRefusal(what: typeof RUN | typeof SIGNIN, reason: string, service: s
   console.error({ event: 'workload_exchange_refused', reason, service, sourceIp, ...named }, `${what} for ${shownMember(service)} was refused: ${reason}`);
 }
 
-function shownKid(header: Record<string, unknown>): string | null {
+function shownKid(header: JsonObject): string | null {
   const kid = header.kid;
   return typeof kid === 'string' && /^[A-Za-z0-9._~+/=:-]{1,64}$/.test(kid) ? kid : null;
 }

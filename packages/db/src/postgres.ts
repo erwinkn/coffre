@@ -79,7 +79,7 @@ function asPgSends<T extends object>(client: T): T {
   });
 }
 
-function sent(value: unknown): unknown {
+function sent<T>(value: T): T | string | Uint8Array | null {
   if (value === undefined) return null;
   if (Array.isArray(value)) return arrayText(value);
   if (value instanceof Date) return value.toISOString();
@@ -128,7 +128,7 @@ function arrayTypes(client: PostgresClient): PostgresClient {
   return client;
 }
 
-export function arrayOf(text: string, parse?: (text: string) => unknown): unknown[] {
+export function arrayOf<T>(text: string, parse?: (text: string) => T): unknown[] {
   let at = text.startsWith('[') ? text.indexOf('=') + 1 : 0;
   const list = (): unknown[] => {
     const values: unknown[] = [];

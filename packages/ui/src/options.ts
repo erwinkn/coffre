@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { redirect, type ParsedLocation } from '@tanstack/react-router';
 import type { QueryClient } from '@tanstack/react-query';
 import type { CoffreClient, RouteInput } from '@coffre/client';
@@ -104,7 +105,7 @@ async function projectTab(context: unknown, slug: string, permission: Permission
 }
 
 export const environment = {
-  validateSearch: (search: Record<string, unknown>): { filter?: string } => ({
+  validateSearch: (search: JsonObject): { filter?: string } => ({
     filter: typeof search.filter === 'string' && search.filter !== '' ? search.filter : undefined,
   }),
   loader: ({ context, params }: Loader<{ project: string; environment: string }>) => {
@@ -114,7 +115,7 @@ export const environment = {
 };
 
 export const audit = {
-  validateSearch: (search: Record<string, unknown>): AuditSearch => ({
+  validateSearch: (search: JsonObject): AuditSearch => ({
     decision: search.decision === 'deny' ? 'deny' : undefined,
     actorId: typeof search.actorId === 'string' && search.actorId !== '' ? search.actorId : undefined,
     detail: search.detail === '1' || search.decision === 'deny' ? '1' : undefined,
@@ -208,7 +209,7 @@ export const account = {};
 type AccountSearch = { linked?: string; error?: string };
 
 export const accountProfile = {
-  validateSearch: (search: Record<string, unknown>): AccountSearch => {
+  validateSearch: (search: JsonObject): AccountSearch => {
     const out: AccountSearch = {};
     for (const name of ['linked', 'error'] as const) {
       const value = search[name];
@@ -281,7 +282,7 @@ export const unregistered = {
 };
 
 export const deviceLogin = {
-  validateSearch: (search: Record<string, unknown>): { code?: string } => {
+  validateSearch: (search: JsonObject): { code?: string } => {
     const code = search.code;
     return typeof code === 'string' && code.length <= 16 ? { code } : {};
   },
@@ -319,7 +320,7 @@ export const approval = {
 type AuthorizationSearch = RouteInput<'GET /oauth/authorizations'>;
 
 export const oauthAuthorize = {
-  validateSearch: (search: Record<string, unknown>): AuthorizationSearch => stringsOf(search),
+  validateSearch: (search: JsonObject): AuthorizationSearch => stringsOf(search),
   loaderDeps: ({ search }: { search: AuthorizationSearch }) => ({ request: search }),
   loader: async ({ context, deps, location }: Loader & { deps: { request: AuthorizationSearch } }) => {
     const { coffre, queryClient } = coffreOf(context);

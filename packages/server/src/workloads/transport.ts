@@ -1,7 +1,8 @@
+import type { JsonValue } from '@coffre/client';
 import type { StsTransport } from './aws.ts';
 
-export type WorkloadTransport = {
-  json(url: URL, cacheControl?: (value: string | null) => void): Promise<unknown>;
+export type WorkloadTransport<Payload = unknown> = {
+  json(url: URL, cacheControl?: (value: string | null) => void): Promise<Payload>;
   sts?: StsTransport;
 };
 
@@ -92,7 +93,7 @@ export function claimsJSON(url: URL, contentType: string | null): void {
   }
 }
 
-export function parsed(url: URL, body: Uint8Array): unknown {
+export function parsed(url: URL, body: Uint8Array): JsonValue {
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
   } catch {

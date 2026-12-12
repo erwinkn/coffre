@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -45,10 +47,11 @@ const BROWSER = `coffre_web_${'w'.repeat(43)}`;
 const HANDLE = `coffre_use_${'h'.repeat(43)}`;
 const MCP = `coffre_mcp_${'m'.repeat(43)}`;
 const WORKLOAD = `coffre_wl_${'k'.repeat(43)}`;
-const ENDS = new Date(Date.now() + 30 * 86_400_000);
+let expiresAt: Date;
 
 let stripe: ReturnType<typeof secret>;
 beforeEach(async () => {
+  expiresAt = new Date(Date.now() + 30 * 86_400_000);
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
   const market = project('market');
@@ -79,7 +82,7 @@ beforeEach(async () => {
     ...rows('identities', github),
     ...rows(
       'credentials',
-      credential('eso-token', ESO, { expiresAt: ENDS, ...scoped(prod, eu) }),
+      credential('eso-token', ESO, { expiresAt, ...scoped(prod, eu) }),
       credential('eu-token', EU, scoped(eu)),
       credential('old-token', OLD, scoped(prod)),
       credential('dev-cli', dev),
@@ -95,7 +98,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Vault = { data: (Record<string, unknown> & { data?: Record<string, string> }) | null; errors?: string[]; warnings?: string[] | null } & Record<string, unknown>;
+type Vault = { data: (JsonObject & { data?: Record<string, string> }) | null; errors?: string[]; warnings?: string[] | null } & JsonObject;
 
 function vault(path: string, token: string | null = 'eso-token', init: RequestInit & { headers?: Record<string, string> } = {}, through: TestApp = app) {
   return through.request(`/v1/${path}`, {
@@ -122,7 +125,7 @@ test("ESO's store check and reads: lookup-self, then an environment, the API's r
   assert.deepEqual(asked, ['caller']);
   assert.equal(self.data!.type, 'service');
   assert.equal(self.data!.display_name, ESO);
-  assert.equal(self.data!.expire_time, ENDS.toISOString());
+  assert.equal(self.data!.expire_time, expiresAt.toISOString());
   assert.ok(Math.abs((self.data!.ttl as number) - 30 * 86_400) < 60, String(self.data!.ttl));
   assert.equal('namespace_path' in self.data!, false, 'Terraform refuses a token in a namespace');
 
@@ -173,7 +176,7 @@ test("a person's read leaves the sensitive keys out, and Vault's warnings name t
   assert.equal(response.status, 200);
   const text = await response.text();
   assert.equal(text.includes(HIDDEN), false);
-  const { data, warnings } = JSON.parse(text) as Vault;
+  const { data, warnings } = parseJson(text) as Vault;
   assert.deepEqual(data!.data, STAGING);
   assert.deepEqual(warnings, ['left out, sensitive, which no person is handed: HIDDEN']);
   assert.equal((await vault('secret/data/market/staging/HIDDEN', 'dev-cli')).status, 403);
@@ -319,7 +322,7 @@ test('plugins are checked at configuration: names, prefixes, and paths coffre or
 });
 
 test("paths no plugin takes stay the pages'", () => {
-  const runtime = { plugins: checkPlugins(plugins) } as unknown as CoffreRuntime;
+  const runtime = { plugins: checkPlugins(plugins) } as CoffreRuntime;
   assert.equal(pluginRoute(new Request('https://secrets.acme.example/v10/x'), runtime, null), null);
   assert.equal(pluginRoute(new Request('https://secrets.acme.example/v1x'), runtime, null), null);
 });

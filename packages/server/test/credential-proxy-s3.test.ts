@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, type Hash, type Hmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -90,6 +92,7 @@ const s3: Server = createServer(async (request, response) => {
     return response.writeHead(200, { 'content-type': 'application/xml' }).end(xml);
   }
   response.writeHead(400).end();
+  return undefined;
 });
 await new Promise<void>((resolve) => s3.listen(0, '127.0.0.1', resolve));
 const s3Url = `http://127.0.0.1:${(s3.address() as AddressInfo).port}`;
@@ -160,7 +163,7 @@ async function handleFor(ms = 3_600_000): Promise<string> {
 async function uses(): Promise<{ credential?: string; keys: string[] }[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.flatMap(({ body }) => {
-    const { action, detail } = JSON.parse(body) as { action?: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
+    const { action, detail } = parseJson(body) as { action?: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
     return action === 'secret.read' && detail.purpose === 'use' ? [{ ...(detail.credential === undefined ? {} : { credential: detail.credential }), keys: detail.keys!.map((key) => key.key) }] : [];
   });
 }
@@ -280,7 +283,7 @@ test("coffre's presigned URLs are the AWS SDK's own, byte for byte", async () =>
 test('the app asks coffre to presign a GET: the URL is the upstream\'s, with the real key\'s id, for as long as asked, one use logged', async () => {
   const { handle } = await appClient();
   const from = app.calls.length;
-  const ask = (presign: Record<string, unknown>, token = handle) =>
+  const ask = (presign: JsonObject, token = handle) =>
     route('/use/market/dev', { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ presign }) });
   const answer = await ask({ credential: 's3', path: '/uploads/kyc/a%20b.pdf', expiresIn: 300, query: { 'response-content-disposition': 'attachment' } });
   assert.equal(answer.status, 200, await answer.clone().text());

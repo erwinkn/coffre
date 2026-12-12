@@ -19,7 +19,6 @@ import {
   loadSignIn,
   queries,
   refresh,
-  shellOf,
   tabOpens,
 } from '../src/lib/queries.ts';
 
@@ -61,7 +60,7 @@ function fakeClient() {
       },
     },
     secrets: { list: answer('GET /secrets/market/dev', { keys: [], permissions: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, calls };
 }
 
@@ -125,7 +124,7 @@ test('a tab opens from what its page read, however old, and refreshes it behind 
     me: answer('GET /me', me),
     projects: { list: answer('GET /projects', { projects: [market] }) },
     members: { get: answer('GET /members/token:ci-deploy', {}), access: answer('GET /members/token:ci-deploy/access', access) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   await loadPrincipal(queryClient, client, 'service', 'ci-deploy');
   calls.length = 0;
@@ -151,7 +150,7 @@ test('a tab sends nobody away on a stale no: a service account added back opens 
       access: async () => ({ member: 'token:ci-deploy', principalType: 'service', principalId: 'ci-deploy', status, instanceRole: 'member', scope: null, managed: true, grants: [] }),
     },
     tokens: { list: async () => ({ tokens: [] }) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const queryClient = createQueryClient();
   const shows = async (freshness: 'fresh' | 'cached') => (await loadSignIn(queryClient, client, 'token:ci-deploy', freshness)) !== null;
   assert.equal(await tabOpens(shows), false, 'removed: nothing to issue');
@@ -172,7 +171,7 @@ test('the audit log is read on every visit, with its proofs, in one call', async
         return { entries: [], more: false, next: null, head: null, holes: null };
       },
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const result = await loadAudit(createQueryClient(), coffre, {});
   assert.equal(result.ok, true);
   assert.deepEqual(calls, ['GET /audit']);
@@ -257,7 +256,7 @@ test('the directory keeps which Owners the deployment names, for the tag and the
         removed: [],
       }),
     },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   const result = await queries.directory(client, true).queryFn!({} as never);
   assert.ok(result.ok);
   assert.equal(result.principals[0]?.declared, true);
@@ -275,7 +274,7 @@ function environmentClient({ accessible, secrets, archivedAt = null }: { accessi
     secrets: { list: asked('GET /secrets/market/dev', secrets) },
     references: { list: asked('GET /references', async () => ({ references: [] })) },
     environments: { missing: asked('GET /missing', async () => ({ missing: [], dismissed: [] })) },
-  } as unknown as CoffreClient;
+  } as CoffreClient;
   return { client, calls };
 }
 

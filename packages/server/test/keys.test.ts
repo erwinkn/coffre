@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -63,7 +64,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [got.status, (await got.json()) as Body];
@@ -81,14 +82,14 @@ type List = { permissions: string[]; keys: Key[]; parents: string[]; personal: {
 const list = async (label: string, path: string) => {
   const [status, body] = await call(label, 'GET', `/secrets/${path}`);
   assert.equal(status, 200, JSON.stringify(body));
-  return body as unknown as List;
+  return body as List;
 };
 const brief = (keys: Key[]) => keys.map((key) => [key.key, key.version, key.sensitivity, key.readable, key.parent === null ? null : `${key.parent.state} ${key.parent.from}${key.parent.reset ? ' reset' : ''}${key.parent.held ? '' : ' unheld'}`]);
 
 test("an environment's keys: no value but a plain one's, each key readable as 0.14 said", async () => {
   const [status, body] = await call('ada-cli', 'GET', '/secrets/market/prod');
   assert.equal(status, 200, JSON.stringify(body));
-  const listed = body as unknown as List;
+  const listed = body as List;
   assert.deepEqual(brief(listed.keys), [
     ['A', 1, 'secret', true, null],
     ['B', 1, 'plain', true, null],
@@ -523,7 +524,7 @@ test("a version is each key's secret and version alone: what else a peek or a re
 });
 
 const reveal = (label: string, path: string) => call(label, 'POST', '/reveals', { path });
-const set = async (label: string, path: string, patch: Record<string, unknown>) => {
+const set = async (label: string, path: string, patch: JsonObject) => {
   const [status, body] = await call(label, 'PATCH', `/secrets/${path}`, patch);
   assert.equal(status, 200, JSON.stringify(body));
 };
@@ -678,9 +679,9 @@ test('cross-project sensitive reference creation gate, same-project exemption, p
     assert.match(body.message!, /a cross-project reference to a sensitive value takes an Owner of its source project/);
   }
   const sentence = plainAudit(describeAudit([{
-    seq: 1, at: '2026-12-09T00:00:00.000Z', action: 'secret.write', actor: destOwner, project: 'billing', environment: 'prod',
-    key: null, version: null, decision: 'deny', reason: 'reference_not_owner', ip: null, metadata: { refused: 'reference_not_owner' },
-  } as unknown as AuditEntry]).parts);
+    seq: 1, author: 'vault', action: 'secret.write', actorType: 'user', actorId: destOwner, project: 'billing', environment: 'prod',
+    key: null, version: null, decision: 'deny', reason: 'reference_not_owner', detail: false, subject: null, operationId: null, secrets: null, metadata: { refused: 'reference_not_owner' },
+  } satisfies AuditEntry]).parts);
   assert.match(sentence, /only an Owner of the source project can reference a sensitive value across projects/);
 
   assert.equal((await call('dest-owner-cli', 'PATCH', '/secrets/market/prod', { S: { value: 'tmp', sensitivity: 'secret' } }))[0], 200);

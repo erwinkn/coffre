@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, mock, beforeEach, test } from 'node:test';
 
@@ -103,7 +104,7 @@ async function asSession(name: Place, path: string): Promise<Response> {
 async function logged(): Promise<Set<string>> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return new Set(bodies.flatMap(({ body }) => {
-    const { credential, host } = (JSON.parse(body) as { detail: { credential?: string; host?: string } }).detail;
+    const { credential, host } = (parseJson(body) as { detail: { credential?: string; host?: string } }).detail;
     return host === undefined ? [] : [`${credential} ${host}`];
   }));
 }
@@ -185,7 +186,7 @@ test("a JWT placeholder copies its claims only for an environment a credential n
     return { token: env.DFNS_AUTH_TOKEN!, opened: app.calls.slice(calls).filter((call) => call === 'use').length };
   };
   const prod = await planned('prod');
-  assert.equal(JSON.parse(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
+  assert.equal(parseJson(Buffer.from(prod.token.split('.')[1]!, 'base64url').toString()).org, 'or-prod');
   assert.ok(prod.token.endsWith(`.${handles.prod}`));
   assert.equal(prod.opened, 1);
   assert.deepEqual(await planned('prod-copy'), { token: handles['prod-copy'], opened: 0 });

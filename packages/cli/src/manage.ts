@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { openSync, closeSync, writeSync, rmSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
@@ -7,8 +8,8 @@ import { apiMember, byFolder, CoffreError, serviceName, shownMember, type Coffre
 import { describeRemoval, reaches, scopeFrom, serviceMember } from './trust.ts';
 
 export type Io = {
-  out: { write(text: string): unknown };
-  err: { write(text: string): unknown; isTTY?: boolean };
+  out: { write(text: string): void };
+  err: { write(text: string): void; isTTY?: boolean };
 };
 
 const STDIO: Io = { out: process.stdout, err: process.stderr };
@@ -475,7 +476,7 @@ export function memberOf(name: string, service: boolean): string {
   return service ? serviceMember(name) : name.startsWith('user:') ? name : `user:${name}`;
 }
 
-function filterOf(values: Record<string, unknown>, what: 'projects' | 'environments'): Filter | undefined {
+function filterOf(values: JsonObject, what: 'projects' | 'environments'): Filter | undefined {
   const [only, except] = [values[what], values[`except-${what}`]] as (string | undefined)[];
   if (only !== undefined && except !== undefined) throw new UsageError(`--${what} or --except-${what}, not both`);
   const list = (text: string) => text.split(',').map((name) => name.trim()).filter((name) => name !== '');

@@ -1,3 +1,4 @@
+import { decodeJson } from '@coffre/core/schemas';
 import { chmodSync, existsSync, lstatSync, rmSync } from 'node:fs';
 import { Agent, createServer, request as httpRequest, type IncomingMessage } from 'node:http';
 
@@ -43,7 +44,7 @@ export async function serveVault(config: NodeVaultConfig & { socket: string }, o
     try {
       const args = argumentsOf(await readBody(req));
       if (args === undefined) return reply(400, { error: 'the arguments must be a JSON array' });
-      const result = await (vault[name as keyof Vault] as (...args: unknown[]) => Promise<unknown>)(...args);
+      const result = await (vault[name as keyof Vault] as (...args: unknown[]) => ReturnType<Vault[keyof Vault]>)(...args);
       reply(200, result === undefined ? {} : { result });
     } catch (error) {
       console.error(`vault ${name} failed`, logged(error));
@@ -76,8 +77,8 @@ export async function serveVault(config: NodeVaultConfig & { socket: string }, o
 
 export function connectVault(socket: string): Vault {
   const agent = new Agent({ keepAlive: true });
-  const call = (name: string) => (...args: unknown[]) =>
-    new Promise<unknown>((resolve, reject) => {
+  const call = <T>(name: keyof Vault, ...args: unknown[]) =>
+    new Promise<T>((resolve, reject) => {
       const body = JSON.stringify(args);
       const req = httpRequest(
         {
@@ -89,7 +90,10 @@ export function connectVault(socket: string): Vault {
         },
         (res) => {
           readBody(res).then((text) => {
-            const payload = JSON.parse(text) as { result?: unknown; error?: string; code?: string; name?: string };
+            const decoded = decodeJson(text);
+            if (!decoded.ok) return reject(decoded.error);
+            // Safety: The local vault serializes the result of the requested method.
+            const payload = decoded.value as { result: T; error?: string; code?: string; name?: string };
             if (res.statusCode === 200) return resolve(payload.result);
             const failed = new Error(`vault ${name}: ${payload.error ?? `status ${res.statusCode}`}`);
             if (payload.name !== undefined) failed.name = payload.name;
@@ -101,7 +105,14 @@ export function connectVault(socket: string): Vault {
         reject(new Error(`the vault at ${socket} is unreachable: ${error.message}`, { cause: error.code === 'ENOENT' ? Object.assign(error, { code: 'ECONNREFUSED' }) : error })));
       req.end(body);
     });
-  return Object.fromEntries(METHODS.map((name) => [name, call(name)])) as unknown as Vault;
+  return {
+    use: (input) => call('use', input),
+    peek: (input) => call('peek', input),
+    caller: (input) => call('caller', input),
+    change: (input) => call('change', input),
+    weigh: (input) => call('weigh', input),
+    about: () => call('about'),
+  };
 }
 
 function argumentsOf(body: string): unknown[] | undefined {

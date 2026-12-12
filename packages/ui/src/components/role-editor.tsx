@@ -201,6 +201,7 @@ function RoleEditor({
           if (JSON.stringify(latest.current) !== JSON.stringify(asked)) return ask(action, again);
           setPending({ action, ...asked, impact, again });
           setAsking(true);
+          return undefined;
         },
       },
     );
@@ -233,6 +234,7 @@ function RoleEditor({
                   : `Saved the ${name} role`,
           );
           onClose();
+          return undefined;
         },
       },
     );

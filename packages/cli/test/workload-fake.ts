@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from 'node:net';
@@ -18,11 +20,11 @@ export type FakeOptions = {
   places?: string[];
   lifetimeMs?: number;
   notAfterMs?: number;
-  exchange?: (proof: Record<string, unknown>, jkt: string, attempt: number) => Answer | null;
+  exchange?: (proof: JsonObject, jkt: string, attempt: number) => Answer | null;
   renew?: (session: Session) => Answer | null;
   upstream?: (forwarded: Forwarded) => Answer;
   sigv4?: string[];
-  plan?: Record<string, unknown> | ((place: string) => Record<string, unknown>);
+  plan?: JsonObject | ((place: string) => JsonObject);
   planStatus?: () => number;
   planDelayMs?: number;
   paced?: boolean;
@@ -121,7 +123,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const proof = req.headers.dpop;
       const verified = typeof proof === 'string' ? await verifyProof(proof, { method: 'POST', url: url.href, skewSeconds: 60 }) : null;
       if (verified === null || !verified.ok) return record('dpop'), refuse(res, 'dpop');
-      const asked = JSON.parse(body.toString()) as { service: string; proof: Record<string, unknown> };
+      const asked = parseJson(body.toString()) as { service: string; proof: JsonObject };
       const own = options.exchange?.(asked.proof, verified.jkt, ++exchanges) ?? null;
       if (own !== null) return record(String(own.status)), answer(res, own);
       const session = issue(verified.jkt, places, Date.now() + notAfterMs);
@@ -148,7 +150,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
         return record('200'), answer(res, { status: 200, body: { revoked: true } });
       }
       if (url.pathname === '/api/auth/workload/narrow') {
-        const { key, constraints } = JSON.parse(body.toString()) as { key: PublicJwk; constraints: { places?: string[] } };
+        const { key, constraints } = parseJson(body.toString()) as { key: PublicJwk; constraints: { places?: string[] } };
         const child = issue(await thumbprint(key), constraints.places ?? session.places, session.notAfter, session.id);
         return record('200'), answer(res, { status: 200, body: { token: child.token, expiresAt: new Date(child.expiresAt).toISOString() } });
       }
@@ -162,7 +164,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       if (session === 'use_dpop_nonce') return record('use_dpop_nonce');
       if (typeof session === 'string') return record(session), refuse(res, session);
       const place = url.pathname.split('/').slice(3).map(decodeURIComponent).join('/');
-      const keys = JSON.parse(body.toString()) as Record<string, string | null>;
+      const keys = parseJson(body.toString()) as Record<string, string | null>;
       if (options.writes?.(place, keys) === false) return record('403'), answer(res, { status: 403, body: { error: 'forbidden', message: `this session writes nothing in ${place}` } });
       written.push({ place, keys });
       return record('200'), answer(res, { status: 200, body: { keys: Object.fromEntries(Object.entries(keys).map(([key, value]) => [key, value === null ? { archived: true } : { version: 1, sensitivity: 'secret' }])) } });
@@ -181,7 +183,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       const session = await authenticate(req, res, { headers, body: line });
       if (session === 'use_dpop_nonce') return record('use_dpop_nonce');
       if (typeof session === 'string') return record(session), refuse(res, session);
-      const hdr = JSON.parse(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
+      const hdr = parseJson(Buffer.from(String(req.headers.dpop).split('.')[1]!, 'base64url').toString()).hdr as string;
       const sent: Forwarded = {
         method: req.method!,
         path: url.pathname,
@@ -205,7 +207,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
         }
         record('200');
         forwarded.push(sent);
-        return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: JSON.parse(sent.body) } });
+        return answer(res, options.upstream?.(sent) ?? { status: 200, body: { computed: parseJson(sent.body) } });
       }
       record('200');
       forwarded.push(sent);

@@ -1,3 +1,4 @@
+import type { JsonValue, JsonObject } from '@coffre/client';
 import { ApiError, badRequest, toErrorBody, UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
 
 export function jsonResponse(
@@ -56,15 +57,15 @@ export async function readLimitedBytes(request: Request, max: number): Promise<U
 
 const MAX_BODY_NODES = 20000;
 
-function parseJsonBody(text: string): unknown {
-  let body: unknown;
+function parseJsonBody(text: string): JsonValue {
+  let body: JsonValue;
   try {
     body = JSON.parse(text);
   } catch {
     throw badRequest('the body is not JSON');
   }
   let nodes = 1;
-  const stack: unknown[] = [body];
+  const stack: (JsonValue | undefined)[] = [body];
   while (stack.length > 0) {
     const value = stack.pop();
     if (value === null || typeof value !== 'object') continue;
@@ -77,17 +78,17 @@ function parseJsonBody(text: string): unknown {
       const keys = Object.keys(value);
       nodes += keys.length;
       if (nodes > MAX_BODY_NODES) throw badRequest(`the body holds more than ${MAX_BODY_NODES} values`);
-      for (const key of keys) stack.push((value as Record<string, unknown>)[key]);
+      for (const key of keys) stack.push((value as JsonObject)[key]);
     }
   }
   return body;
 }
 
-export async function readLimitedJson(request: Request, max: number): Promise<unknown> {
+export async function readLimitedJson(request: Request, max: number): Promise<JsonValue> {
   return parseJsonBody(await readLimitedText(request, max));
 }
 
-export async function readJson(request: Request, max: number, fallback?: unknown): Promise<unknown> {
+export async function readJson<F = never>(request: Request, max: number, fallback?: F): Promise<JsonValue | F> {
   const text = await readLimitedText(request, max);
   if (text.length === 0 && fallback !== undefined) return fallback;
   return parseJsonBody(text);

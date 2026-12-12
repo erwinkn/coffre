@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -22,7 +23,7 @@ const DEPLOY = {
 
 const sent: string[] = [];
 
-async function mint(deployment: Deployment, claims: Record<string, unknown> = {}, options: { alg?: 'RS256' | 'ES256'; audience?: string } = {}): Promise<string> {
+async function mint(deployment: Deployment, claims: JsonObject = {}, options: { alg?: 'RS256' | 'ES256'; audience?: string } = {}): Promise<string> {
   const token = await deployment.idp.workloads.mint(options.audience ?? deployment.origin, claims, options.alg);
   sent.push(token);
   return token;
@@ -163,7 +164,7 @@ const POD_ACCOUNT = { sub: 'system:serviceaccount:ci:deploy', uid: '4f1c8d2a-7b3
 export async function keysUploaded(deployment: Deployment, admin: Person, canaries: Canaries): Promise<string> {
   await admin.api.members.add(POD);
   await admin.api.access.set(POD, { [DEV]: 'viewer' });
-  const { keys } = (await (await fetch(deployment.idp.workloads.jwksUrl)).json()) as { keys: Record<string, unknown>[] };
+  const { keys } = (await (await fetch(deployment.idp.workloads.jwksUrl)).json()) as { keys: JsonObject[] };
   const claims = { sub: POD_ACCOUNT.sub, 'kubernetes.io.serviceaccount.uid': POD_ACCOUNT.uid };
   const made = await admin.api.bindings.create(POD, { profile: 'custom', issuer: CLUSTER, claims, jwks: { keys }, label: 'conformance pod' });
   const listed = (await admin.api.bindings.list(POD)).bindings.find((binding) => binding.id === made.binding.id);

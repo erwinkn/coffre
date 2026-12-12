@@ -1,3 +1,6 @@
+import { parseJson } from '@coffre/client';
+import { pluginContext } from './plugin-context.ts';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -121,7 +124,7 @@ function used(env: Record<string, string>, name: string) {
 async function logged(): Promise<{ action: string; purpose?: string; credential?: string; keys: string[] }[]> {
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`);
   return bodies.map(({ body }) => {
-    const { action, detail } = JSON.parse(body) as { action: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
+    const { action, detail } = parseJson(body) as { action: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } };
     return { action, ...(detail.purpose === undefined ? {} : { purpose: detail.purpose }), ...(detail.credential === undefined ? {} : { credential: detail.credential }), keys: (detail.keys ?? []).map((key) => key.key) };
   });
 }
@@ -147,7 +150,7 @@ test("each provider's signature verifies as the provider made it, over the raw b
   assert.equal(await yousign.verify(YOUSIGN_BODY, header), true);
   assert.equal(await yousign.verify(new TextEncoder().encode(YOUSIGN_BODY), header), true, 'the same bytes, given as bytes');
   assert.equal(await yousign.verify(YOUSIGN_BODY, header.toUpperCase().replace('SHA256=', 'sha256=')), true, 'hex read in either case');
-  assert.equal(await yousign.verify(JSON.stringify(JSON.parse(YOUSIGN_BODY), null, 1), header), false);
+  assert.equal(await yousign.verify(JSON.stringify(parseJson(YOUSIGN_BODY), null, 1), header), false);
   for (const wrong of [
     hmacOf(SECRETS.YOUSIGN_WEBHOOK_SECRET, YOUSIGN_BODY),
     `sha256=${hmacOf(SECRETS.DFNS_WEBHOOK_SECRET, YOUSIGN_BODY)}`,
@@ -255,6 +258,7 @@ function stalled(first: number): { body: ReadableStream<Uint8Array>; pulled: () 
         if (pulled > 0) return new Promise(() => undefined);
         pulled += first;
         out.enqueue(new Uint8Array(first).fill(1));
+        return undefined;
       },
     }, { highWaterMark: 0 }),
     pulled: () => pulled,
@@ -296,7 +300,7 @@ test('a raw sign is refused before its body is read: the handle, the signer, its
     const answer = await signRaw(who, name, body.body, { 'content-length': String(SUMSUB_BYTES), ...headers }, place);
     const text = await answer.text();
     assert.equal(body.pulled(), 0, `${name}: its body read`);
-    return [answer.status, (JSON.parse(text) as { message?: string }).message ?? text] as const;
+    return [answer.status, (parseJson(text) as { message?: string }).message ?? text] as const;
   };
   assert.deepEqual(await callsOf(async () => assert.deepEqual(await asked('sumsub-key', {}, 'market/dev', `coffre_use_${'x'.repeat(43)}`).then(([status]) => status), 401)), ['use']);
   const before = app.calls.length;
@@ -363,7 +367,7 @@ test('a raw message whose body comes 60 s after its use is signed by nothing: 50
   try {
     const late = await ask(slow(async () => void (ahead = 61_000)));
     const text = await late.text();
-    assert.deepEqual([late.status, (JSON.parse(text) as { reason: string }).reason], [503, 'late'], text);
+    assert.deepEqual([late.status, (parseJson(text) as { reason: string }).reason], [503, 'late'], text);
     assert.ok(!text.includes('signature'), text);
   } finally {
     Date.now = now;
@@ -380,7 +384,7 @@ test('a raw message longer or shorter than it declares, or other than its Conten
     const text = await answer.text();
     assert.equal(answer.status, 400, text);
     assert.ok(!text.includes('signature'), text);
-    return (JSON.parse(text) as { message: string }).message;
+    return (parseJson(text) as { message: string }).message;
   };
   assert.equal(await refused(message, { 'content-length': String(message.length - 1) }), 'the body ran past the length it declared');
   assert.equal(await refused(new Blob([message]).stream(), { 'content-length': String(message.length + 1) }), 'the body ended short of the length it declared');
@@ -468,12 +472,12 @@ function fake(key: string, secret: string): PluginContext {
     throw new Error('the proxy does not call this here');
   };
   const later = new Date(Date.now() + 3_600_000).toISOString();
-  return {
-    publicUrl: 'https://coffre.example', api: unused, exchange: unused, signOut: unused, recheck: unused,
+  return pluginContext({
+    publicUrl: 'https://coffre.example', api: unused, exchange: unused, signOut: unused,
     workload: async () => null,
     handle: async () => ({ expiresAt: later, paths: ['market/dev'] }),
     use: async (_handle: unknown, _asked: UseAsked) => ({ values: { [key]: secret }, plain: [], environment: { path: 'market/dev', personal: false }, expiresAt: later, workload: null }),
-  } as unknown as PluginContext;
+  });
 }
 
 const settings = propertySettings(100);
@@ -507,7 +511,7 @@ test(`whatever the secret, message and scheme, coffre signs as Node's createHmac
   const encoding = tc.draw(gs.sampledFrom(['hex', 'base64', 'base64url'] as const));
   const prefix = tc.draw(gs.sampledFrom(['', 'sha256=', 'v1:', 'v1=']));
   const proxy = testProxy({ credentials: {}, signers: { mac: hmac('SECRET', { encoding, ...(prefix === '' ? {} : { prefix }), ...(keyEncoding === undefined ? {} : { keyEncoding }) }) } });
-  const ask = async (body: unknown) => (await (await proxy.routes!.fetch(new Request('https://coffre.example/use/market/dev', { method: 'POST', headers: { authorization: `Bearer coffre_use_${'h'.repeat(43)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), fake('SECRET', value))).json()) as Record<string, unknown>;
+  const ask = async (body: unknown) => (await (await proxy.routes!.fetch(new Request('https://coffre.example/use/market/dev', { method: 'POST', headers: { authorization: `Bearer coffre_use_${'h'.repeat(43)}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), fake('SECRET', value))).json()) as JsonObject;
   const signed = await ask({ sign: { credential: 'mac', message: message.toString('base64url') } });
   assert.equal(signed.signature, `${prefix}${createHmac('sha256', secret).update(message).digest(encoding)}`);
   const verified = await ask({ verify: { credential: 'mac', message: message.toString('base64url'), signature: signed.signature } });
@@ -733,7 +737,7 @@ test('default and multiVersion unversioned verify tolerate malformed historical 
   await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
   const api = (method: string, path: string, body: unknown) =>
     app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const postVerify = (place: keyof typeof PLACES, handle: string, verify: Record<string, unknown>) =>
+  const postVerify = (place: keyof typeof PLACES, handle: string, verify: JsonObject) =>
     route(`/use/market/${place}`, { method: 'POST', headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' }, body: JSON.stringify({ verify }) });
 
   const garbled = await run('garbled');
@@ -932,7 +936,7 @@ test('HMAC batches validate all items and the total decoded size before opening 
     for (const extra of [{ version: 1 }, { presign: {} }]) {
       assert.equal((await post({ [operation]: { credential: 'iframe-token', items: [item] }, ...extra })).status, 400);
     }
-    const ask = (fields: Record<string, unknown>, credential = 'iframe-token') => post({ [operation]: { credential, ...fields } });
+    const ask = (fields: JsonObject, credential = 'iframe-token') => post({ [operation]: { credential, ...fields } });
     for (const items of [[], Array(257).fill(item), null, {}, [null], [[]], [item, { ...item, typo: 1 }], [{ ...item, message: 'A' }], [{ ...item, message: '+' }]]) {
       assert.equal((await ask({ items })).status, 400);
     }

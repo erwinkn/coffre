@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { apiMember } from '@coffre/client';
 import { makesProjects, PERMISSIONS, runsInstance, type Permission } from '@coffre/core/access';
 import type { McpScope } from '@coffre/core/mcp';
@@ -12,7 +13,7 @@ import { SECRET_TOOLS, type Change } from './changes.ts';
 import { MEMBER_TOOLS } from './members.ts';
 import { SERVICE_TOOLS } from './services.ts';
 
-export type ToolResult = { structured: Record<string, unknown>; text?: string };
+export type ToolResult = { structured: object; text?: string };
 
 export type Connection = { called: Called; id: string; scopes: McpScope[]; shown: Presented };
 
@@ -28,7 +29,7 @@ export type Tool<I extends z.ZodObject = z.ZodObject> = {
   idempotent: boolean;
   destructive: boolean;
   input: I;
-  output: Record<string, unknown>;
+  output: JsonObject;
   run?: (tool: ToolContext, args: z.infer<I>) => Promise<ToolResult>;
   change?: Change<I>;
 };
@@ -37,11 +38,12 @@ const environment = z.string().min(1).max(200).describe('An environment, as proj
 const secret = z.string().min(1).max(300).describe('A secret, as project/environment/KEY: market/prod/STRIPE_KEY');
 const member = z.string().min(1).max(320).describe('A member: user:ada@acme.example, or service:ci-deploy for a service account');
 
-const object = (properties: Record<string, unknown>, required = Object.keys(properties)) => ({ type: 'object', properties, required });
+const object = (properties: JsonObject, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const list = { type: 'array' };
 
 function tool<I extends z.ZodObject>(definition: Tool<I>): Tool {
-  return definition as unknown as Tool;
+  // Safety: The dispatcher validates the arguments with definition.input before calling run.
+  return definition as Tool;
 }
 
 function split(path: string, count: 2 | 3, shape: string): string[] {
@@ -207,7 +209,7 @@ export function usable(called: Called, tool: Tool): boolean {
   return canAnywhere(called, needs) || (needs === 'secret.read' && person && canAnywhere(called, 'secret.use'));
 }
 
-export function listed(entry: Tool): Record<string, unknown> {
+export function listed(entry: Tool) {
   return {
     name: entry.name,
     title: entry.title,

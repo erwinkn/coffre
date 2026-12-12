@@ -1,3 +1,4 @@
+import type { JsonObject } from './json.ts';
 import { computeFailure, computeMethods, decodeSignature, signRequest } from './compute.ts';
 import {
   credentialPath,
@@ -182,7 +183,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
         redirect: 'error',
       });
       note(nonces, response, sent);
-      const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      const body = (await response.json().catch(() => null)) as JsonObject | null;
       const [expiresAt, notAfter] = [Date.parse(String(body?.expiresAt)), Date.parse(String(body?.notAfter))];
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
@@ -220,7 +221,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
   let tries = 0;
   const renewals = new WeakMap<Session, Promise<void>>();
   const timers = { renew: undefined as Timer | undefined, prove: undefined as Timer | undefined, retry: undefined as Timer | undefined };
-  const at = (which: keyof typeof timers, when: number, run: () => unknown) => {
+  const at = (which: keyof typeof timers, when: number, run: () => void) => {
     clearTimeout(timers[which]);
     if (closed) return;
     timers[which] = setTimeout(() => void run(), Math.max(0, when - Date.now()));
@@ -444,11 +445,11 @@ function surface(core: Core): Workload {
   };
   const encoded = (place: string) => place.split('/').map(encodeURIComponent).join('/');
   const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${origin}/use/${encoded(placeOf())}/${encodeURIComponent(name)}`);
-  const compute = (asked: Record<string, unknown>, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
-  const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<Record<string, unknown>> => {
+  const compute = (asked: JsonObject, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
+  const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<JsonObject> => {
     const place = core.place === undefined && core.places().length === 1 ? '' : `/${encoded(placeOf())}`;
     const response = await signed(`${origin}/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    const body = (await response.json().catch(() => null)) as JsonObject | null;
     if (!response.ok || body === null) throw refusal(response.status, body, `coffre ${what} nothing`);
     return body;
   };
@@ -502,10 +503,10 @@ function surface(core: Core): Workload {
       if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
       const unanswered = new Error(`coffre answered no plan for ${place}`);
       let response: Response;
-      let body: Record<string, unknown> | null;
+      let body: JsonObject | null;
       try {
         response = await signed(`${origin}/use/${encoded(place)}`, { headers: { accept: 'application/json' }, redirect: 'error' });
-        body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+        body = (await response.json().catch(() => null)) as JsonObject | null;
       } catch (error) {
         if (!(error instanceof CoffreError) || error.status < 400) throw unanswered;
         throw refused(error.status, error.code, error.reason, `${core.service} could not sign in to read in ${place}`);
@@ -604,7 +605,7 @@ function note(nonces: Nonces, response: { headers: { get(name: string): string |
   }
 }
 
-type Api = (path: string, token: string, body?: unknown, signal?: AbortSignal, method?: 'POST' | 'PATCH') => Promise<{ response: Response; body: Record<string, unknown> | null }>;
+type Api = (path: string, token: string, body?: unknown, signal?: AbortSignal, method?: 'POST' | 'PATCH') => Promise<{ response: Response; body: JsonObject | null }>;
 
 function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
   return async (path, token, body, signal, method = 'POST') => {
@@ -613,7 +614,7 @@ function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
     const request = new Request(core.origin + path, { method, headers, signal });
     const content = json === undefined || method === 'PATCH' ? undefined : { headers, body: await bodyDigest(json) };
     const response = await signedApiRequest(core, token, request, json, content);
-    return { response, body: (await response.json().catch(() => null)) as Record<string, unknown> | null };
+    return { response, body: (await response.json().catch(() => null)) as JsonObject | null };
   };
 }
 
@@ -646,7 +647,7 @@ export function askedNonce(response: Response): boolean {
   return response.status === 401 && /error="?use_dpop_nonce/.test(response.headers.get('www-authenticate') ?? '') && response.headers.has('dpop-nonce');
 }
 
-function refusal(status: number, body: Record<string, unknown> | null, what: string): CoffreError {
+function refusal(status: number, body: JsonObject | null, what: string): CoffreError {
   const reason = typeof body?.reason === 'string' ? body.reason : undefined;
   const message = typeof body?.message === 'string' ? body.message : `status ${status}`;
   return new CoffreError(status, typeof body?.error === 'string' ? body.error : 'refused', `${what}${reason === undefined ? '' : ` (${reason})`}: ${message}`, reason);

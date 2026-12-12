@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -38,7 +39,7 @@ test('the ID token is the one login asked for, or a fresh one from GitHub for th
 test('the exchange answers a credential, or says why the instance refused', async () => {
   let sent: unknown = null;
   const ok = async (url: string, init?: RequestInit) => {
-    sent = { url, body: JSON.parse(String(init?.body)) };
+    sent = { url, body: parseJson(String(init?.body)) };
     return Response.json({ token: 'coffre_svc_x', expiresAt: '2026-10-04T00:05:00.000Z' });
   };
   assert.deepEqual(await exchange(ORIGIN, 'token:api-deploy', 'a.b.c', ok), { token: 'coffre_svc_x', expiresAt: '2026-10-04T00:05:00.000Z' });

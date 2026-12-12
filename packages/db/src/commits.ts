@@ -1,6 +1,6 @@
 type Pending = (() => void)[];
 
-type Transactional = { transaction: (...args: never[]) => Promise<unknown> };
+type Transactional = { transaction: (...args: never[]) => PromiseLike<unknown> };
 
 const pending = new WeakMap<object, Pending>();
 
@@ -12,8 +12,8 @@ export function afterCommit(tx: object, then: () => void): boolean {
 }
 
 export function trackCommits<T extends Transactional>(db: T, outer: Pending | null = null): T {
-  const run = db.transaction.bind(db) as (work: (tx: Transactional) => Promise<unknown>, ...rest: unknown[]) => Promise<unknown>;
-  const transaction = async (work: (tx: Transactional) => Promise<unknown>, ...rest: unknown[]) => {
+  const run = db.transaction.bind(db) as <R>(work: (tx: Transactional) => Promise<R>, ...rest: unknown[]) => Promise<R>;
+  const transaction = async <R>(work: (tx: Transactional) => Promise<R>, ...rest: unknown[]) => {
     const list: Pending = [];
     const result = await run((tx) => {
       pending.set(tx, list);

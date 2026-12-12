@@ -62,7 +62,7 @@ function fakeKms(canned: Canned[] = []) {
     assert.equal(init?.method, 'POST');
     const headers = new Headers(init?.headers);
     assert.equal(headers.get('content-type'), 'application/x-amz-json-1.1');
-    const body = JSON.parse(String(init?.body)) as Record<string, any>;
+    const body = JSON.parse(String(init?.body)) as { KeyId: string; EncryptionContext: object; Plaintext: string; CiphertextBlob: string };
     calls.push({
       target: headers.get('x-amz-target') ?? '',
       context: body.EncryptionContext,

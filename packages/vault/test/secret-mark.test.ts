@@ -287,7 +287,7 @@ test(`marks open and seal again ${MOST_COPIED / 2 ** 20} MiB of values at most i
   assert.deepEqual(await counts(), before);
   const operation = OPERATIONS[all.op](all as never, world);
   const read = await readParts(world, operation.read, operation.beside);
-  assert.deepEqual([(read.seen as unknown as { marked: unknown[] }).marked.length, (read.beside.weighed![0] as { bytes: number }).bytes > MOST_COPIED], [0, true]);
+  assert.deepEqual([(read.seen as { marked: unknown[] }).marked.length, (read.beside.weighed![0] as { bytes: number }).bytes > MOST_COPIED], [0, true]);
   const fewer = marking('ada-cli', Object.fromEntries(keys.slice(1).map((key) => [key, 'sensitive'])), { environment: 'big' });
   const done = await vault.change(fewer);
   assert.ok('answer' in done && Object.values(done.answer.outcomes).every((outcome) => outcome === 'changed'));

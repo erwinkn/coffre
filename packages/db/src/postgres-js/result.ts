@@ -31,7 +31,7 @@ export class Result extends Array<unknown> {
     });
   }
 
-  static get [Symbol.species](): ArrayConstructor {
+  static override get [Symbol.species](): ArrayConstructor {
     return Array;
   }
 }

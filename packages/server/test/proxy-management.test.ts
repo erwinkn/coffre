@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
@@ -72,7 +73,7 @@ test('each kind can be created, updated and removed with the digest of the liste
     const row = listing.routes.find((route) => route.name === name)!;
     assert.deepEqual(row, { definition, name, kind: definition.kind, source: 'database', digest: saved.routeDigest, savedAt: saved.savedAt, savedBy: owner });
     assert.equal(hash(JSON.stringify(row.definition)), saved.routeDigest);
-    const edited = JSON.parse(JSON.stringify(definition).replace('one.example', 'two.example').replace('"DB"', '"OTHER_DB"').replace('"TOKEN"', '"OTHER_TOKEN"').replace('"KEY"', '"OTHER_KEY"')) as Definition;
+    const edited = parseJson(JSON.stringify(definition).replace('one.example', 'two.example').replace('"DB"', '"OTHER_DB"').replace('"TOKEN"', '"OTHER_TOKEN"').replace('"KEY"', '"OTHER_KEY"')) as Definition;
     const updated = await cli.save(name, { definition: edited, digest: saved.digest });
     assert.notEqual(updated.digest, saved.digest);
     await assert.rejects(cli.save(name, { definition, digest: saved.digest }), refused(409, 'stale'));

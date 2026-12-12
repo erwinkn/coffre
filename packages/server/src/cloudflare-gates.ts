@@ -2,9 +2,9 @@ import type { GateAdmission, GateCount } from '@coffre/core/identity';
 
 import { FLUSH_MS, GateState, type Count, type Gates } from './gate.ts';
 
-export type GatesNamespace = {
-  idFromName(name: string): unknown;
-  get(id: unknown): { fetch(request: Request): Promise<Response> };
+export type GatesNamespace<Id = unknown> = {
+  idFromName(name: string): Id;
+  get(id: Id): { fetch(request: Request): Promise<Response> };
 };
 
 type GateObjectState = {

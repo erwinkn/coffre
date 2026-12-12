@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -81,14 +83,14 @@ async function refusal(promise: Promise<unknown>, code: SigninErrorCode): Promis
   });
 }
 
-function editIdToken(edit: (claims: Record<string, unknown>) => void): typeof fetch {
+function editIdToken(edit: (claims: JsonObject) => void): typeof fetch {
   return async (input, init) => {
     const response = await fetch(input, init);
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname !== '/oauth/token' || !response.ok) return response;
     const body = (await response.json()) as { id_token: string };
     const [header, payload, signature] = body.id_token.split('.');
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    const claims = parseJson(Buffer.from(payload, 'base64url').toString('utf8'));
     edit(claims);
     body.id_token = [header, Buffer.from(JSON.stringify(claims)).toString('base64url'), signature].join('.');
     return new Response(JSON.stringify(body), { status: 200, headers: response.headers });
@@ -338,7 +340,7 @@ test('GitHub: the name falls back to the login', async () => {
       fetch: async (input, init) => {
         const response = await fetch(input, init);
         if (!String(input).endsWith('/github/api/user')) return response;
-        const body = (await response.json()) as Record<string, unknown>;
+        const body = (await response.json()) as JsonObject;
         return Response.json({ ...body, name: null });
       },
     },
@@ -359,13 +361,13 @@ test('GitHub: an organization admits its members only, and asks for read:org', a
 
 test("GitHub App: one app signs people in with its user tokens, and its organization check follows the app's permissions and installations", async () => {
   const app = githubApp(idp.githubApp.options);
-  const tokens: Record<string, unknown>[] = [];
+  const tokens: JsonObject[] = [];
   const provider = (organization: string) =>
     new GitHubSigninProvider(github({ app, id: 'dev-github', organization }).config, {
       fetch: async (input, init) => {
         const response = await fetch(input, init);
         if (!String(input).endsWith('/login/oauth/access_token')) return response;
-        tokens.push((await response.clone().json()) as Record<string, unknown>);
+        tokens.push((await response.clone().json()) as JsonObject);
         return response;
       },
     });

@@ -170,7 +170,7 @@ export class FakeGitHubApp {
     return [200, { id: installation.id, account: { login: installation.account.login, id: installation.account.id }, suspended_at: installation.suspended ? '2026-01-01T00:00:00Z' : null }];
   }
 
-  #page(installation: FakeInstallation, url: URL): unknown {
+  #page(installation: FakeInstallation, url: URL) {
     const perPage = Math.min(Number(url.searchParams.get('per_page') ?? 30), 100);
     const page = Math.max(Number(url.searchParams.get('page') ?? 1), 1);
     return {
@@ -180,7 +180,7 @@ export class FakeGitHubApp {
     };
   }
 
-  #repository(installation: FakeInstallation, repository: FakeRepository): unknown {
+  #repository(installation: FakeInstallation, repository: FakeRepository) {
     const { login, id, type } = installation.account;
     return {
       id: repository.id,

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -23,12 +24,12 @@ async function template(): Promise<{ head: string; tail: string }> {
 
 export async function journal(): Promise<{ idx: number; tag: string }[]> {
   const text = await readFile(`${migrationsFolder()}/meta/_journal.json`, 'utf8');
-  return (JSON.parse(text) as { entries: { idx: number; tag: string }[] }).entries;
+  return (parseJson(text) as { entries: { idx: number; tag: string }[] }).entries;
 }
 
 async function pending(): Promise<string[]> {
   const last = String((await journal()).at(-1)!.idx).padStart(4, '0');
-  const snapshot = JSON.parse(
+  const snapshot = parseJson(
     await readFile(`${migrationsFolder()}/meta/${last}_snapshot.json`, 'utf8'),
   ) as never;
   return generateMigration(snapshot, generateDrizzleJson(schema) as never);

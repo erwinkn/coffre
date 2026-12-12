@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
@@ -36,7 +37,7 @@ export type ChainRead = {
   dismissed: { environmentId: string; key: string }[];
 };
 
-type Wire = Record<string, unknown>;
+type Wire = JsonObject;
 
 const iso = (value: unknown): string => new Date(value as string).toISOString();
 

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -73,7 +74,7 @@ const written = async () => {
   return entryOf(world.keys, found!)!;
 };
 const named = (entry: Awaited<ReturnType<typeof written>>) =>
-  entry.rows.map(({ row: name, was, now }) => `${(JSON.parse(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
+  entry.rows.map(({ row: name, was, now }) => `${(parseJson(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await state()];
   await run();
@@ -237,7 +238,7 @@ test('a change with no revision is made from the role as it is: a grant naming o
 });
 
 test('a role\'s change that is not what the contract says is a fault, before any read', () => {
-  const fault = (ask: Record<string, unknown>) => assert.throws(() => OPERATIONS['policy.change']({ ...asked('ada-cli', { role: 'developer', definition: narrowed, was: developer }), ...ask } as never, deciding), TypeError, JSON.stringify(ask));
+  const fault = (ask: object) => assert.throws(() => OPERATIONS['policy.change']({ ...asked('ada-cli', { role: 'developer', definition: narrowed, was: developer }), ...ask } as never, deciding), TypeError, JSON.stringify(ask));
   fault({ role: 'owner' });
   fault({ role: 'owner', instance: true });
   fault({ role: 'member', instance: true });
@@ -264,7 +265,7 @@ test('whoever runs the instance sets where people set up service accounts, proje
   await amend(world, 'policy', sql`true`, { workloadsFrozenAt: frozenAt });
   assert.deepEqual(await setting('fay-cli', { projects: { only: ['market'] }, environments: { except: ['prod'] } }), { answer: { serviceAccounts: { projects: { only: [market.id] }, environments: { except: ['prod'] } } } });
   const row = await policyRow();
-  assert.deepEqual([JSON.parse(row!.service_accounts), new Date(row!.workloads_frozen_at!).getTime(), row!.changed_by], [{ projects: { only: [market.id] }, environments: { except: ['prod'] } }, frozenAt.getTime(), fay], 'the freeze the row held, kept');
+  assert.deepEqual([parseJson(row!.service_accounts), new Date(row!.workloads_frozen_at!).getTime(), row!.changed_by], [{ projects: { only: [market.id] }, environments: { except: ['prod'] } }, frozenAt.getTime(), fay], 'the freeze the row held, kept');
   const entry = await written();
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['settings.change', fay, { serviceAccounts: { projects: { only: [market.id] }, environments: { except: ['prod'] } }, was: { projects: 'all', environments: 'all' } }]);
   assert.ok(entry.objects.includes(`project:${market.id}`));

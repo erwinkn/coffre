@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { allows, useOnly, withinCredential, type Permission } from '@coffre/core/access';
@@ -273,7 +274,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       const writes: Write[] = [];
       const sealed: Value[] = [];
       const vouched: Row<typeof secretVersions>[] = [];
-      const lines: Record<string, unknown>[] = [];
+      const lines: JsonObject[] = [];
       const leaves = new Map<string, Fresh<typeof secrets>>();
       const answered: [string, { version: number; nature: Nature }][] = [];
       const outcomes: [string, KeyOutcome][] = [];
@@ -331,7 +332,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         const ids = fresh.get(key)!;
         const { mac: _, ...kept } = was ?? { mac: null, id: ids.secret, projectId: place.id, environmentId: environment.id, key, createdAt: now, updatedAt: now, versions: 0, currentVersion: null, minVersion: null, archivedAt: null, folder: null, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature: null, recipe: null, pairId: null, pairHalf: null };
         let secret: Fresh<typeof secrets> = { ...kept, archivedAt: archiving === undefined ? kept.archivedAt : archiving ? (kept.archivedAt ?? now) : null, folder: folder === undefined ? kept.folder : folder };
-        const line: Record<string, unknown> = { key, secret: secret.id };
+        const line: JsonObject = { key, secret: secret.id };
         if (value !== undefined || restore !== undefined) {
           const from = restore === undefined ? undefined : versions.get(`${kept.id} ${restore}`);
           const newest = restore === undefined ? undefined : versions.get(`${kept.id} ${kept.versions}`);
@@ -508,7 +509,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       if (row === undefined) return { refused: 'unknown_key' };
       if (replaces !== undefined && stale(replaces, row.archivedAt === null ? row : null, firstBy(seen.replaced, (version) => version.id))) return { refused: 'stale' };
       if (row.archivedAt !== null) return { refused: 'archived' };
-      const entry = (lines: Record<string, unknown>[], forks: string[]): Said => ({
+      const entry = (lines: JsonObject[], forks: string[]): Said => ({
         kept: true,
         action: 'secret.rename',
         actor: caller.principal,
@@ -540,7 +541,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
       }
       const layers = new Map([environment, ...forks].map((layer) => [layer.id, layer]));
       const writes: Write[] = [amended(secrets, row, { key: to, updatedAt: now })];
-      const lines: Record<string, unknown>[] = [{ secret: row.id, environment: environment.id, key, to }];
+      const lines: JsonObject[] = [{ secret: row.id, environment: environment.id, key, to }];
       const dismissals = firstBy(seen.dismissed, byName);
       const dismissal = (where: string, name: string) => dismissals.get(`${where} ${name}`);
       const revive = (where: string, name: string) => {

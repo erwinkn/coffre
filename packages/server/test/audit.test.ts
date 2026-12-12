@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -22,7 +23,7 @@ const [ada, al, aud, bo, cy, ed] = ['ada', 'al', 'aud', 'bo', 'cy', 'ed'].map(us
 
 type Entry = { seq: number; action: string; decision: string; reason: string | null; actorId: string; project: string | null; environment: string | null; key: string | null; version: number | null; detail: boolean; proof: string; token: { id: string; label: string } | null; operationId: string | null; requestId: string | null; secrets: { key: string | null; version: number | null }[] | null };
 type Page = { entries: Entry[]; more: boolean; next: number | null; hidden?: { action: string; count: number }[]; head: { size: number; signedAt: string } | null; holes: { above: number | null; below: number | null; kept: number; aging: number }[] | null };
-type Body = { error?: string; reason?: string; message?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string; message?: string } & JsonObject;
 
 const call = async (label: string, method: string, path: string, body?: unknown): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${label}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -32,7 +33,7 @@ async function page(label: string, query = ''): Promise<[Page, string[], number]
   const [calls, statements] = [app.calls.length, app.statements];
   const [status, body] = await call(label, 'GET', `/audit${query}`);
   assert.equal(status, 200, JSON.stringify(body));
-  return [body as unknown as Page, app.calls.slice(calls), app.statements - statements];
+  return [body as Page, app.calls.slice(calls), app.statements - statements];
 }
 const brief = (listed: Page) => listed.entries.map((entry) => `${entry.action} ${[entry.project, entry.environment, entry.key].filter((part) => part !== null).join('/')} ${entry.proof}`.replace('  ', ' '));
 const log = async () => rowsOf<{ seq: number; kept: boolean; leaf: number; action: string }>(world.owner, sql`SELECT seq::float8 AS seq, kept, leaf::float8 AS leaf, body::jsonb ->> 'action' AS action FROM log ORDER BY seq DESC`);
@@ -110,7 +111,7 @@ test('the whole log, newest first, each entry proven against the head the vault 
 });
 
 test('an entry past the head is not proven: an older head put back leaves the newest outside it, and no head leaves every one', async () => {
-  const [old] = await rowsOf<Record<string, unknown>>(world.owner, sql`SELECT * FROM log_head`);
+  const [old] = await rowsOf<JsonObject>(world.owner, sql`SELECT * FROM log_head`);
   assert.equal((await call('cy-cli', 'PATCH', '/secrets/market/prod', { LATE: 'l1' }))[0], 200);
   await sign();
   assert.deepEqual(brief((await page('aud-cli'))[0]).slice(0, 2), ['secret.write market/prod/LATE proven', 'project.create proven']);
@@ -170,11 +171,11 @@ test('a deleted entry is a hole on a page of the whole log, by tree; a filtered 
 
 test("the judgment `coffre verify instance` and conformance share holds these pages as they are: an edit failed, a deletion missing, an entry past the head no fault", async () => {
   const judged = async (query = '') => {
-    const { head, numbered, proven, failed, misplaced, missing, racing } = judgeProofs((await page('aud-cli', query))[0] as unknown as Parameters<typeof judgeProofs>[0]);
+    const { head, numbered, proven, failed, misplaced, missing, racing } = judgeProofs((await page('aud-cli', query))[0] as Parameters<typeof judgeProofs>[0]);
     return { size: head?.size ?? null, numbered, proven, failed: failed.length, misplaced: misplaced.length, missing: missing?.length ?? null, racing };
   };
   assert.deepEqual(await judged('?detail=1&limit=200'), { size: 10, numbered: 10, proven: 10, failed: 0, misplaced: 0, missing: 0, racing: false });
-  const [old] = await rowsOf<Record<string, unknown>>(world.owner, sql`SELECT * FROM log_head`);
+  const [old] = await rowsOf<JsonObject>(world.owner, sql`SELECT * FROM log_head`);
   assert.equal((await call('cy-cli', 'PATCH', '/secrets/market/prod', { LATE: 'l1' }))[0], 200);
   await sign();
   await world.owner.execute(sql`UPDATE log_head SET size = ${old!.size}, kept_size = ${old!.kept_size}, kept_root = ${old!.kept_root}, aging_size = ${old!.aging_size}, aging_root = ${old!.aging_root}, aging_from = ${old!.aging_from}, signed_at = ${old!.signed_at}, mac = ${old!.mac}`);
@@ -316,7 +317,7 @@ test("an entry's operation is the request that wrote it, the one the read's or t
 test("an entry a personal token wrote names the token, by its id and label, a read's and a change's; its person's own session names none", async () => {
   const [made, issued] = await call('bo-cli', 'POST', `/members/${encodeURIComponent(bo)}/tokens`, { label: 'laptop', expiresInMinutes: 60, scope: { market: 'lead' } });
   assert.equal(made, 200, JSON.stringify(issued));
-  const { id, token } = issued as unknown as { id: string; token: string };
+  const { id, token } = issued as { id: string; token: string };
   assert.equal((await call(token, 'PATCH', '/secrets/market/dev', { API_KEY: 'v2' }))[0], 200);
   assert.equal((await call(token, 'POST', '/reveals', { path: 'market/dev/API_KEY' }))[0], 200);
   await sign();

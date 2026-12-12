@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { BindingInvalid, checkFetchUrl } from '@coffre/core/identity';
 
 import { FetchRefused, type WorkloadTransport } from './transport.ts';
@@ -11,7 +12,7 @@ export async function discoverKeys(transport: WorkloadTransport, issuer: string,
     if (error instanceof FetchRefused) throw new DiscoveryFailed(`the issuer's discovery document: ${error.message}`, { cause: error });
     throw error;
   }
-  const { issuer: named, jwks_uri: keys } = (typeof document === 'object' && document !== null ? document : {}) as Record<string, unknown>;
+  const { issuer: named, jwks_uri: keys } = (typeof document === 'object' && document !== null ? document : {}) as JsonObject;
   if (named !== issuer) {
     throw new DiscoveryFailed(`the issuer's discovery document names ${typeof named === 'string' ? `"${named}"` : 'no issuer'}, not "${issuer}"`);
   }

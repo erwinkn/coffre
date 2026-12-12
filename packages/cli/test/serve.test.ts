@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -107,7 +109,7 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   assert.deepEqual(coffre.log.filter((line) => line.startsWith('GET /use/')), ['GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/prod 200', 'GET /use/market/staging 200']);
 
   const refused = await got('/read/market/prod/STRIPE_SECRET_KEY');
-  assert.deepEqual([refused.status, refused.cache, JSON.parse(refused.body)], [403, 'no-store', {
+  assert.deepEqual([refused.status, refused.cache, parseJson(refused.body)], [403, 'no-store', {
     error: 'forbidden',
     reason: 'use_only',
     message: 'api-prod reads no STRIPE_SECRET_KEY in market/prod: it reads plain values and those its binding lists in reads, and uses every other through coffre',
@@ -115,7 +117,7 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
   assert.equal((await got('/read/market/staging/TWILIO_SID')).status, 403);
   const calls = coffre.log.length;
   const outside = await got('/read/market/dev/TWILIO_SID');
-  assert.deepEqual([outside.status, JSON.parse(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
+  assert.deepEqual([outside.status, parseJson(outside.body).message], [404, 'api-prod reaches market/prod, market/staging, not market/dev']);
   for (const path of ['/read/', '/read/market/TWILIO_SID', '/read/a/b/c/KEY', '/read/market/prod/%2F', '/read/market/prod/']) assert.equal((await got(path)).status, 404, path);
   assert.equal((await got('/read/%E0%A4%A')).status, 400);
   const posted = await fetch(`${listener}/read/TWILIO_SID`, { method: 'POST', body: 'x' });
@@ -138,7 +140,7 @@ test("coffre serve's /read/ answers what read does, the value alone and no-store
 
 test("coffre serve's /read/<key> reads in a session's one environment; a plan that is none, or for another place, gets a 502 in the sidecar's words, never use_only; a refusal keeps no word of coffre's answer", async (t) => {
   const [SID, ODD, CUT, SHAPED] = ['AC_canary_0193', 'canary-odd-91c2', 'canary-cut-4a7e', 'canary_shaped_5d1e'];
-  let plan: Record<string, unknown> = { environment: 'market/prod', values: { TWILIO_SID: SID }, credentials: [], tunnels: {} };
+  let plan: JsonObject = { environment: 'market/prod', values: { TWILIO_SID: SID }, credentials: [], tunnels: {} };
   let status = 200;
   const coffre = await fakeCoffre({ places: ['market/prod'], plan: () => plan, planStatus: () => status });
   t.after(() => coffre.close());
@@ -164,29 +166,29 @@ test("coffre serve's /read/<key> reads in a session's one environment; a plan th
   for (const { status, body } of broken) {
     assert.equal(status, 502, body);
     assert.ok(!body.includes(ODD) && !body.includes(CUT) && !body.includes(SID) && !body.includes('use_only'), body);
-    assert.equal(JSON.parse(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
+    assert.equal(parseJson(body).message, 'coffre gave no answer to read TWILIO_SID in market/prod');
   }
   status = 429;
   plan = { error: 'too_many_requests', reason: 'limit', message: `past the limit, says ${CUT}` };
   const limited = await got('/read/TWILIO_SID');
-  assert.deepEqual([limited.status, JSON.parse(limited.body)], [429, { error: 'too_many_requests', reason: 'limit', message: 'coffre refused api-prod its plan for market/prod (limit): status 429' }]);
+  assert.deepEqual([limited.status, parseJson(limited.body)], [429, { error: 'too_many_requests', reason: 'limit', message: 'coffre refused api-prod its plan for market/prod (limit): status 429' }]);
   status = 502;
   plan = { error: `bad ${CUT}`, reason: CUT.toUpperCase(), message: CUT };
   const upstream = await got('/read/TWILIO_SID');
-  assert.deepEqual([upstream.status, JSON.parse(upstream.body)], [502, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 502' }]);
+  assert.deepEqual([upstream.status, parseJson(upstream.body)], [502, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 502' }]);
   status = 403;
   plan = { error: SHAPED, reason: SHAPED, message: SHAPED };
   const shaped = await got('/read/TWILIO_SID');
-  assert.deepEqual([shaped.status, JSON.parse(shaped.body)], [403, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 403' }]);
+  assert.deepEqual([shaped.status, parseJson(shaped.body)], [403, { error: 'refused', message: 'coffre refused api-prod its plan for market/prod: status 403' }]);
   status = 302;
   plan = { environment: 'market/prod', values: { TWILIO_SID: CUT }, credentials: [], tunnels: {} };
   const asked = coffre.log.length;
   const redirected = await got('/read/TWILIO_SID');
-  assert.deepEqual([redirected.status, JSON.parse(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([redirected.status, parseJson(redirected.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.deepEqual(coffre.log.slice(asked), ['GET /use/market/prod 302']);
   status = 206;
   const partial = await got('/read/TWILIO_SID');
-  assert.deepEqual([partial.status, JSON.parse(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([partial.status, parseJson(partial.body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   run.child.kill('SIGTERM');
   assert.equal((await once(run.child, 'exit'))[0], 0, run.stderr());
   const output = run.stdout() + run.stderr();
@@ -248,7 +250,7 @@ test("a service's run, key-bound: the values it may read, its credentials and da
   const run = cli(t, ['--url', coffre.url, '--service', 'api-prod', 'run', '--proof', 'enrollment', '--', process.execPath, '--conditions=coffre:source', '--input-type=module', '-e', app]);
   const [code] = await once(run.child, 'exit');
   assert.equal(code, 0, run.stderr());
-  const printed = JSON.parse(run.stdout()) as { sid: string; credentials: Record<string, string>; models: number; rows: unknown };
+  const printed = parseJson(run.stdout()) as { sid: string; credentials: Record<string, string>; models: number; rows: unknown };
   assert.equal(printed.sid, 'AC012');
   assert.match(printed.credentials.openai!, /^http:\/\/127\.0\.0\.1:\d+\/use\/market\/prod\/openai$/);
   assert.equal(printed.models, 200);
@@ -267,7 +269,7 @@ test("a service's run, key-bound: the values it may read, its credentials and da
 });
 
 test('--proof oidc:<file> sends the ID token the file holds, read at the sign-in, as a platform that keeps it fresh writes it; no file, and it says so', async (t) => {
-  const proofs: Record<string, unknown>[] = [];
+  const proofs: JsonObject[] = [];
   const coffre = await fakeCoffre({ exchange: (proof) => (proofs.push(proof), null) });
   t.after(() => coffre.close());
   const dir = mkdtempSync(join(tmpdir(), 'coffre-oidc-'));
@@ -385,7 +387,7 @@ test("coffre serve's /read/ while its session is proved again: a 200 with no ses
   await new Promise((resolve) => setTimeout(resolve, 600));
   const read = await fetch(`${listener}/read/TWILIO_SID`);
   const body = await read.text();
-  assert.deepEqual([read.status, JSON.parse(body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
+  assert.deepEqual([read.status, parseJson(body).message], [502, 'coffre gave no answer to read TWILIO_SID in market/prod']);
   assert.ok(!body.includes(CUT), body);
   run.child.kill('SIGTERM');
   await once(run.child, 'exit');

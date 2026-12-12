@@ -180,7 +180,7 @@ export default function postgres(given: Options): Sql {
     let closing = false;
     let failure: unknown;
     let stopped: Error | null = null;
-    let gathered: Query[] = [];
+    const gathered: Query[] = [];
     let sending: unknown = null;
     const unanswered = new Set<Query>();
     let holding = false;
@@ -243,7 +243,7 @@ export default function postgres(given: Options): Sql {
       }
 
       if (!name && first !== null) {
-        committed ??= (await last('commit')) as unknown as ResultMeta;
+        committed ??= (await last('commit')) as ResultMeta;
         if (committed.command === 'ROLLBACK') {
           throw failure ?? Errors.generic('TRANSACTION_ROLLED_BACK', 'Postgres rolled the transaction back at its COMMIT');
         }
@@ -291,7 +291,7 @@ export default function postgres(given: Options): Sql {
         gather(commit);
         await Promise.allSettled(asked);
         try {
-          committed = (await commit) as unknown as ResultMeta;
+          committed = (await commit) as ResultMeta;
           if (committed.command === 'COMMIT') {
             uncaughtError = undefined;
             failure = undefined;
@@ -337,7 +337,7 @@ export default function postgres(given: Options): Sql {
       group.executed = true;
       group.group = members.map((q) => ({ text: q.text, args: q.args, arrays: q.arrays, parameters: [], statement: null }));
       group.unread = new Map();
-      const unreadOf = (q: Query, i: number): unknown => (q.text === 'commit' && q.executed && !q.options.simple ? undefined : group.unread!.get(i));
+      const unreadOf = (q: Query, i: number) => (q.text === 'commit' && q.executed && !q.options.simple ? undefined : group.unread!.get(i));
       Promise.prototype.then.call(
         group,
         (answers) => members.forEach((q, i) => (unreadOf(q, i) === undefined ? q.resolve((answers as unknown[])[i]) : q.reject(unreadOf(q, i)))),

@@ -1,5 +1,5 @@
 import type { CoffreClient, ConnectedApp, IdentityRow, MissingKey, OffboardingReport, SecretKey, SessionRow, TokenRow } from '@coffre/client';
-import { EVERYWHERE, unscoped, type InstanceRole, type Role, type Scope } from '@coffre/core/access';
+import { EVERYWHERE, unscoped, type InstanceRole, type Scope } from '@coffre/core/access';
 import type { QueryKey } from '@tanstack/react-query';
 
 import { failureMessage, memberRef, Refusal } from './coffre.ts';
@@ -13,14 +13,14 @@ import type { DirectoryPrincipal, GrantRow, ProjectSummary } from '../shared/mod
 
 type Failure = { ok: false; error: string };
 
-function listOf<TItem, TData extends { ok: boolean } | null>(
+function listOf<TItem, K extends string, TData extends ({ ok: true } & Record<K, TItem[]>) | Failure | null>(
   queryKey: QueryKey,
-  field: string,
+  field: K,
   id: (item: TItem) => string,
 ): ListShape<TData, TItem> {
   return {
     queryKey,
-    items: (data) => (data?.ok === true ? ((data as unknown as Record<string, TItem[]>)[field] ?? []) : []),
+    items: (data) => (data?.ok === true ? (data[field] ?? []) : []),
     withItems: (data, items) => (data?.ok === true ? { ...data, [field]: items } : data),
     id,
   };
@@ -43,7 +43,7 @@ export function grantId(grant: Pick<GrantRow, 'principalType' | 'principalId' | 
 }
 
 export function grantsList(project: string) {
-  return listOf<GrantRow, Grants>(keys.grants(project), 'grants', grantId);
+  return listOf<GrantRow, 'grants', Grants>(keys.grants(project), 'grants', grantId);
 }
 
 export function grantPlace(project: string, environmentSlug: string | null): string {
@@ -117,7 +117,7 @@ type Directory = ({ ok: true; principals: DirectoryPrincipal[] } | Failure);
 const principalId = (principal: Pick<DirectoryPrincipal, 'principalType' | 'principalId'>) =>
   memberRef(principal.principalType, principal.principalId);
 
-export const directoryList = listOf<DirectoryPrincipal, Directory>([...keys.directory, { owner: true }], 'principals', principalId);
+export const directoryList = listOf<DirectoryPrincipal, 'principals', Directory>([...keys.directory, { owner: true }], 'principals', principalId);
 
 export type RoleVars = { role: InstanceRole; scope: Scope };
 
@@ -181,7 +181,7 @@ type Credentials = ({ ok: true; tokens: TokenRow[] } | Failure) | null;
 
 export function revokeCredential(client: CoffreClient, member: string): Change<Credentials, TokenRow, TokenRow, unknown> {
   return {
-    list: listOf<TokenRow, Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
+    list: listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
     label: (token) => `token ${token.hint}`,
     targets: (token) => [removing(token.id)],
     removing: REVOKING,
@@ -196,7 +196,7 @@ type Bindings = ({ ok: true; bindings: Binding[] } | Failure) | null;
 export function removeBinding(client: CoffreClient, serviceId: string): Change<Bindings, Binding, Binding, unknown> {
   const member = memberRef('service', serviceId);
   return {
-    list: listOf<Binding, Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
+    list: listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
     label: (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`),
     targets: (binding) => [removing(binding.id)],
     removing: { pending: 'Removing…', done: 'removed', failed: 'Not removed.' },
@@ -209,7 +209,7 @@ type Sessions = ({ ok: true; sessions: SessionRow[] } | Failure);
 
 export function endSession(client: CoffreClient): Change<Sessions, SessionRow, SessionRow, unknown> {
   return {
-    list: listOf<SessionRow, Sessions>(keys.sessions, 'sessions', (session) => session.id),
+    list: listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', (session) => session.id),
     label: () => 'the session',
     targets: (session) => [removing(session.id)],
     removing: { pending: 'Ending…', done: 'ended', failed: 'Not ended.' },
@@ -222,7 +222,7 @@ type Apps = ({ ok: true; apps: ConnectedApp[] } | Failure);
 
 export function disconnectApp(client: CoffreClient): Change<Apps, ConnectedApp, ConnectedApp, unknown> {
   return {
-    list: listOf<ConnectedApp, Apps>(keys.apps, 'apps', (app) => app.id),
+    list: listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', (app) => app.id),
     label: (app) => app.name,
     targets: (app) => [removing(app.id)],
     removing: DISCONNECTING,
@@ -269,7 +269,7 @@ type Identities = ({ ok: true; identities: IdentityRow[] } | Failure);
 
 export function unlinkIdentity(client: CoffreClient): Change<Identities, IdentityRow, IdentityRow & { label: string }, unknown> {
   return {
-    list: listOf<IdentityRow, Identities>(keys.identities, 'identities', (identity) => identity.id),
+    list: listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', (identity) => identity.id),
     label: (identity) => `the ${identity.label} account`,
     targets: (identity) => [removing(identity.id)],
     removing: { pending: 'Unlinking…', done: 'unlinked', failed: 'Not unlinked.' },
@@ -280,7 +280,7 @@ export function unlinkIdentity(client: CoffreClient): Change<Identities, Identit
 
 type Projects = ({ ok: true; projects: ProjectSummary[] } | Failure);
 
-export const projectsList = listOf<ProjectSummary, Projects>(keys.projects, 'projects', (project) => project.slug);
+export const projectsList = listOf<ProjectSummary, 'projects', Projects>(keys.projects, 'projects', (project) => project.slug);
 
 export function createProject(client: CoffreClient): Change<Projects, ProjectSummary, { slug: string }, void> {
   return {
@@ -428,7 +428,7 @@ export function archiveEnvironment(client: CoffreClient, project: string): Chang
 type Secrets = ({ ok: true; keys: SecretKey[] } | Failure);
 
 export function secretsList(place: { project: string; environment: string }) {
-  return listOf<SecretKey, Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
+  return listOf<SecretKey, 'keys', Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
 }
 
 export class UnsavedEdits extends Refusal {
@@ -689,7 +689,7 @@ export function forkKey(
 type Missing = ({ ok: true; missing: MissingKey[] } | Failure);
 
 export function missingList(place: { project: string; environment: string }) {
-  return listOf<MissingKey, Missing>(keys.missing(place), 'missing', (entry) => entry.key);
+  return listOf<MissingKey, 'missing', Missing>(keys.missing(place), 'missing', (entry) => entry.key);
 }
 
 const DISMISSING: Words = { pending: 'Dismissing…', done: 'dismissed', failed: 'Not dismissed.' };

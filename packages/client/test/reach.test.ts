@@ -1,3 +1,4 @@
+import type { JsonObject } from '../src/json.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -5,7 +6,7 @@ import { createClient, Unreachable, unreachable } from '../src/index.ts';
 
 const ORIGIN = 'https://secrets.acme.example';
 
-const failed = (message: string, fields: Record<string, unknown> = {}) => new TypeError('fetch failed', { cause: Object.assign(new Error(message), fields) });
+const failed = (message: string, fields: JsonObject = {}) => new TypeError('fetch failed', { cause: Object.assign(new Error(message), fields) });
 
 const CASES: [what: string, thrown: unknown, said: string][] = [
   [

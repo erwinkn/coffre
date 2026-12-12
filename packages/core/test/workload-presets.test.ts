@@ -73,7 +73,7 @@ test('the lists make one binding for several events', () => {
 });
 
 test('naming both the single value and the list, or neither, is refused, and the types say so', () => {
-  const refuses = (call: () => unknown, pattern: RegExp) => assert.throws(call, (error) => error instanceof BindingInvalid && pattern.test(error.message));
+  const refuses = (call: () => void, pattern: RegExp) => assert.throws(call, (error) => error instanceof BindingInvalid && pattern.test(error.message));
   // @ts-expect-error both
   refuses(() => githubWorkflow({ ...workflow, event: 'push', events: ['push'] }), /event or events, not both/);
   // @ts-expect-error both

@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/client';
 export type GitHubAppOptions = {
   appId: string | number;
   privateKey: string;
@@ -142,11 +143,11 @@ export class GitHubApp {
     return { installations: installations.sort((a, b) => a.account.localeCompare(b.account)), more: items.length >= PAGE };
   }
 
-  async #asApp(path: string, options: Asked = {}): Promise<unknown> {
+  async #asApp(path: string, options: Asked = {}): Promise<JsonValue> {
     return this.#call(path, { method: 'GET', token: await this.#jwt(), ...options });
   }
 
-  async #asInstallation(id: number, path: string, options: Asked = {}): Promise<unknown> {
+  async #asInstallation(id: number, path: string, options: Asked = {}): Promise<JsonValue> {
     const kept = this.#kept(id);
     const fresh = kept === null;
     const token = kept ?? (await this.#issueToken(id, options));
@@ -177,7 +178,9 @@ export class GitHubApp {
     return `${input}.${base64url(new Uint8Array(signature))}`;
   }
 
-  async #call(path: string, request: Asked & { method: 'GET' | 'POST'; token: string; refused?: boolean }): Promise<unknown> {
+  #call(path: string, request: Asked & { method: 'GET' | 'POST'; token: string }): Promise<JsonValue>;
+  #call(path: string, request: Asked & { method: 'GET' | 'POST'; token: string; refused: boolean }): Promise<JsonValue | typeof REFUSED>;
+  async #call(path: string, request: Asked & { method: 'GET' | 'POST'; token: string; refused?: boolean }): Promise<JsonValue | typeof REFUSED> {
     if (request.budget !== undefined && !spend(request.budget)) throw SPENT;
     let response: Response;
     try {
@@ -262,8 +265,8 @@ function base64url(value: string | Uint8Array): string {
   return Buffer.from(value).toString('base64url');
 }
 
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+function record(value: unknown): JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : {};
 }
 
 function repository(value: unknown): GitHubRepository | null {

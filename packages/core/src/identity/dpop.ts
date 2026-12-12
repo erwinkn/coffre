@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import {
   canonicalHtu,
   fetchMethod,
@@ -50,18 +51,18 @@ const ENCODER = new TextEncoder();
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
 const CLAIMS = new Set(['jti', 'htm', 'htu', 'iat', 'ath', 'nonce', 'hdr', 'req']);
 
-function jsonPart(part: string): Record<string, unknown> | null {
+function jsonPart(part: string): JsonObject | null {
   const bytes = fromBase64url(part);
   if (bytes === null) return null;
   try {
     const value: unknown = JSON.parse(DECODER.decode(bytes));
-    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : null;
   } catch {
     return null;
   }
 }
 
-function exactly(value: Record<string, unknown>, keys: readonly string[]): boolean {
+function exactly(value: JsonObject, keys: readonly string[]): boolean {
   const own = Object.keys(value);
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
@@ -77,7 +78,7 @@ export function parseProof(proof: string): ParsedProof | ProofRefusal {
   if (header === null || !exactly(header, ['typ', 'alg', 'jwk']) || header.typ !== 'dpop+jwt' || header.alg !== 'ES256') {
     return refuse('malformed', 'a proof\'s header is exactly { typ: "dpop+jwt", alg: "ES256", jwk }');
   }
-  const jwk = header.jwk as Record<string, unknown>;
+  const jwk = header.jwk as JsonObject;
   if (
     typeof jwk !== 'object' || jwk === null || Array.isArray(jwk) || !exactly(jwk, ['kty', 'crv', 'x', 'y'])
     || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !isCoordinate(jwk.x) || !isCoordinate(jwk.y)

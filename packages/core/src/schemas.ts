@@ -1,3 +1,4 @@
+export { decodeJson, parseJson, type JsonObject, type JsonValue } from '@coffre/client';
 import { z } from 'zod';
 
 import { INSTANCE_ROLE_NAMES, ROLE_ID, type InstanceRole } from './access.ts';

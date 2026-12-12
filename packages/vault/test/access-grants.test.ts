@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -73,7 +74,7 @@ const written = async () => {
   return entryOf(world.keys, found!)!;
 };
 const named = (entry: Awaited<ReturnType<typeof written>>) =>
-  entry.rows.map(({ row: name, was, now }) => `${(JSON.parse(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
+  entry.rows.map(({ row: name, was, now }) => `${(parseJson(name) as string[])[0]} ${was === null ? 'made' : now === null ? 'dropped' : was === now ? 'read' : 'replaced'}`).sort();
 async function nothingWritten(run: () => Promise<void>) {
   const before = [await kept(), await allGrants()];
   await run();

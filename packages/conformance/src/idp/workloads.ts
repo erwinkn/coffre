@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from 'jose';
@@ -35,7 +36,7 @@ export class WorkloadIssuer {
     );
   }
 
-  async mint(audience: string, claims: Record<string, unknown> = {}, alg: 'RS256' | 'ES256' = 'RS256'): Promise<string> {
+  async mint(audience: string, claims: JsonObject = {}, alg: 'RS256' | 'ES256' = 'RS256'): Promise<string> {
     const key = this.#keys.find((candidate) => candidate.alg === alg);
     if (key === undefined) throw new Error('the workload issuer is not started');
     const now = Math.floor(Date.now() / 1000);

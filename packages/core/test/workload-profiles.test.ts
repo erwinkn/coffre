@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID, sign as signWith } from 'node:crypto';
@@ -29,7 +30,7 @@ const KEYS: JSONWebKeySet = { keys: [{ ...publicKey.export({ format: 'jwk' }), k
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const seconds = () => Math.floor(Date.now() / 1000);
 
-function jwt(claims: Record<string, unknown>): string {
+function jwt(claims: JsonObject): string {
   const input = `${part({ alg: 'RS256', kid: 'k1', typ: 'JWT' })}.${part(claims)}`;
   return `${input}.${signWith('sha256', Buffer.from(input), privateKey).toString('base64url')}`;
 }
@@ -38,8 +39,8 @@ type Platform = {
   profile: WorkloadProfile;
   issuer: string | null;
   claims: BindingClaims;
-  policy?: Record<string, unknown>;
-  token: Record<string, unknown>;
+  policy?: JsonObject;
+  token: JsonObject;
   lifetime: number;
   another: Record<string, string>;
 };
@@ -147,10 +148,10 @@ function bindingOf(platform: Platform) {
   return { ...binding, policy };
 }
 
-async function refusal(platform: Platform, token: Record<string, unknown>, jkt = JKT): Promise<string | null> {
+async function refusal(platform: Platform, token: JsonObject, jkt = JKT): Promise<string | null> {
   const binding = bindingOf(platform);
   const [audience] = expectedAudiences(binding.profile, binding.policy, { publicUrl: ORIGIN, jkt });
-  let claims: Record<string, unknown>;
+  let claims: JsonObject;
   try {
     claims = await verifyWorkloadToken(jwt(token), KEYS, { issuer: binding.issuer, audience: audience!, now: new Date() });
   } catch (error) {
@@ -162,23 +163,23 @@ async function refusal(platform: Platform, token: Record<string, unknown>, jkt =
   return PROFILE_RULES[binding.profile]!.token(claims, binding);
 }
 
-function issued(platform: Platform, extra: Record<string, unknown> = {}): Record<string, unknown> {
+function issued(platform: Platform, extra: JsonObject = {}): JsonObject {
   const binding = bindingOf(platform);
   const [aud] = expectedAudiences(binding.profile, binding.policy, { publicUrl: ORIGIN, jkt: JKT });
   const iat = seconds() - 5;
   return { ...platform.token, aud: platform.profile === 'kubernetes' ? [aud] : aud, iat, nbf: iat, exp: iat + platform.lifetime, ...extra };
 }
 
-function without(token: Record<string, unknown>, name: string): Record<string, unknown> {
+function without(token: JsonObject, name: string): JsonObject {
   const copy = structuredClone(token);
   if (name in copy) {
     delete copy[name];
     return copy;
   }
   const at = name.indexOf('.', name.indexOf('kubernetes.io') === 0 ? 'kubernetes.io'.length : 0);
-  let node = copy[name.slice(0, at)] as Record<string, unknown>;
+  let node = copy[name.slice(0, at)] as JsonObject;
   const path = name.slice(at + 1).split('.');
-  for (const step of path.slice(0, -1)) node = node[step] as Record<string, unknown>;
+  for (const step of path.slice(0, -1)) node = node[step] as JsonObject;
   delete node[path.at(-1)!];
   return copy;
 }
@@ -219,7 +220,7 @@ test("a token is refused where its platform's own facts disagree with it", async
   assert.match(String(await refusal(v2, issued(v2, { iss: v2.issuer }))), /version "1.0"/);
   const kubernetes = PLATFORMS.kubernetes;
   const moved = issued(kubernetes);
-  (moved['kubernetes.io'] as Record<string, unknown>).namespace = 'other';
+  (moved['kubernetes.io'] as JsonObject).namespace = 'other';
   assert.match(String(await refusal(kubernetes, moved)), /another service account/);
 });
 

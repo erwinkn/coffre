@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -79,7 +80,7 @@ const jwksOf = (kid: string) => ({ keys: [{ ...generateKeyPairSync('ec', { named
 type BindingRow = { id: string; generation: number; profile: string; issuer: string; jwks_uri: string; jwks: string | null; claims: string; scope: string; policy: string | null; label: string | null; created_at: Date; created_by: string; revoked_at: Date | null; revoked_by: string | null };
 const bindingsOf = async (member: string) => (await rowsOf<BindingRow>(world.owner, sql`SELECT id, generation, profile, issuer, jwks_uri, jwks, claims, scope, policy, label, created_at, created_by, revoked_at, revoked_by FROM bindings WHERE principal = ${member} ORDER BY created_at, id`))
   .map((row) => ({ ...row, created_at: new Date(row.created_at), revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at) }));
-const scopeOf = (row: BindingRow | undefined) => JSON.parse(row!.scope) as unknown[];
+const scopeOf = (row: BindingRow | undefined) => parseJson(row!.scope) as unknown[];
 const entries = async () => (await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`)).map((row) => ({ kept: row.kept, ...entryOf(world.keys, row)! }));
 const last = async (action: string) => (await entries()).filter((entry) => entry.action === action).at(-1)!;
 async function checked() {
@@ -264,7 +265,7 @@ test("a binding's reads: each environment and key found and sealed by id, within
   const done = await vault.change(bind('root-cli', ci, { policy: { reads: { 'market/prod': ['STRIPE', 'DATABASE_URL'], 'market/dev': '*' } } }));
   assert.ok(!('refused' in done), JSON.stringify(done));
   const [row] = await bindingsOf(ci);
-  const policy = JSON.parse(row!.policy!) as { reads: Record<string, { keys: string[] | '*' }> };
+  const policy = parseJson(row!.policy!) as { reads: Record<string, { keys: string[] | '*' }> };
   assert.deepEqual(policy.reads, { [ids.dev!]: { keys: '*' }, [ids.prod!]: { keys: [ids.prodUrl!, ids.stripe!].sort() } });
   assert.ok(scopeOf(row).every((grant) => !Object.hasOwn(grant as object, 'reads')));
 
@@ -291,7 +292,7 @@ test('under useOnly every binding is a workload\'s, with a policy; a binding wit
   assert.ok(!('refused' in done), JSON.stringify(done));
   const [row] = await bindingsOf(ci);
   assert.ok(row!.jwks_uri.startsWith(CARRIED));
-  assert.deepEqual(JSON.parse(row!.jwks!).keys.map((key: { kid: string }) => key.kid), ['k1']);
+  assert.deepEqual(parseJson(row!.jwks!).keys.map((key: { kid: string }) => key.kid), ['k1']);
   assert.deepEqual(((await last('token.bind')).detail.keys as { kid: string }[]).map((key) => key.kid), ['k1']);
   assert.equal(await made(bind('root-cli', ci, { keys: { jwks: { keys: [] } }, claims: { sub: 'b' } })), 'invalid');
   const { d: _, ...pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }) as Record<string, string>;
@@ -387,7 +388,7 @@ test('two at once: two that replace one binding, and two that would pass the mos
 
 test('malformed asks throw before anything is read', () => {
   const ok = bind('root-cli', ci);
-  const wrong: Record<string, unknown>[] = [
+  const wrong: object[] = [
     { member: 'user:ada@acme.example' }, { member: 'token:' }, { keys: { issuer: KUBE, jwks: {} } },
     { binding: asked({ profile: 'nope' }) }, { binding: asked({ claims: { aud: 'x' } }) }, { binding: asked({ keys: { uri: 7 } as never }) },
     { binding: asked({ issuer: 'http://kubernetes.acme.example' }) }, { binding: asked({ scope: { 'market/dev/x': 'viewer' } }) }, { binding: asked({ scope: {} }) },

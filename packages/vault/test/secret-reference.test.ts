@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -83,7 +85,7 @@ const kept = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT co
 type Held = { key: string; source_id: string | null; versions: number; current_version: number | null; nature: string | null; archived: boolean };
 const held = async (key: string, environmentId = prod.id) =>
   (await rowsOf<Held>(world.owner, sql`SELECT key, source_id, versions, current_version, nature, archived_at IS NOT NULL AS archived FROM secrets WHERE environment_id = ${environmentId} AND key = ${key}`))[0];
-const lines = async () => ((await written()).detail as { keys: Record<string, unknown>[] }).keys.map(({ secret: _, ...line }) => line);
+const lines = async () => ((await written()).detail as { keys: JsonObject[] }).keys.map(({ secret: _, ...line }) => line);
 
 test('a key made a reference reads its source\'s value, as it changes, and its entry names both ends', async () => {
   assert.deepEqual(await vault.change(writing('ada-cli', { NEW: 'billing/prod/STRIPE_KEY' })), { answer: { keys: {}, outcomes: { NEW: 'added' } } });
@@ -227,14 +229,14 @@ test('one hop: a key others read is made no reference, and each is decided on wh
 test('a workload refers only to a value it is handed back where it is held', async () => {
   const scope = JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }, { projectId: billing.id, environmentId: null, role: 'developer' }]);
   const bound = binding(api, { profile: 'kubernetes', scope, policy: '{}' });
-  const listing = binding(api, { profile: 'kubernetes', scope: JSON.stringify([...JSON.parse(scope) as object[], { projectId: billing.id, environmentId: there.id, role: 'developer' }]), policy: JSON.stringify({ reads: { [there.id]: { keys: [stripe.id] } } }) });
+  const listing = binding(api, { profile: 'kubernetes', scope: JSON.stringify([...parseJson(scope) as object[], { projectId: billing.id, environmentId: there.id, role: 'developer' }]), policy: JSON.stringify({ reads: { [there.id]: { keys: [stripe.id] } } }) });
   await write(world, ...rows('grants', grant(api, 'developer', { project: market }), grant(api, 'operator', { project: billing })), ...rows('bindings', bound, listing), ...rows('credentials', session('pod', bound), session('lister', listing)));
   const by = (label: string, source: string) => vault.change({ ...writing(label, { NEW: source }), proof: label });
   assert.deepEqual(await by('pod', 'billing/prod/STRIPE_KEY'), { refused: 'use_only' });
   assert.deepEqual(await by('pod', 'billing/prod/SIGNING'), { refused: 'use_only' });
   assert.ok('answer' in await by('pod', 'billing/prod/FLAG'), 'a plain value, which is no secret');
   assert.ok('answer' in await by('lister', 'billing/prod/STRIPE_KEY'), 'one its binding lists');
-  const sensLister = binding(api, { profile: 'kubernetes', scope: JSON.stringify([...JSON.parse(scope) as object[], { projectId: billing.id, environmentId: there.id, role: 'developer', sensitive: true }]), policy: JSON.stringify({ reads: { [there.id]: { keys: [signing.id] } } }) });
+  const sensLister = binding(api, { profile: 'kubernetes', scope: JSON.stringify([...parseJson(scope) as object[], { projectId: billing.id, environmentId: there.id, role: 'developer', sensitive: true }]), policy: JSON.stringify({ reads: { [there.id]: { keys: [signing.id] } } }) });
   await write(world, ...rows('bindings', sensLister), ...rows('credentials', session('sens-lister', sensLister)));
   assert.deepEqual(await by('sens-lister', 'billing/prod/SIGNING'), { refused: 'reference_not_owner' });
 });

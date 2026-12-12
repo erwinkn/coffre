@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/client';
 import { isServiceMember, shownMember } from '../schemas.ts';
 import type { Constraints } from './constraints.ts';
 
@@ -151,7 +152,7 @@ export function defaultIssuer(profile: WorkloadProfile): string | null {
 export const MAX_ISSUER_BYTES = 400;
 
 export function checkBinding(
-  input: { profile: string; issuer: string | null; claims: Record<string, unknown> },
+  input: { profile: string; issuer: string | null; claims: object },
   options: { allowLoopback?: boolean; uploaded?: boolean } = {},
 ): CheckedBinding {
   const profile = input.profile as WorkloadProfile;
@@ -290,11 +291,11 @@ function checkGitLab(claims: BindingClaims): void {
   if ((claims.ref as string).startsWith('refs/')) throw new BindingInvalid('GitLab\'s ref is the branch or tag name, without refs/');
 }
 
-export function claimAt(claims: Record<string, unknown>, name: string): unknown {
+export function claimAt(claims: JsonObject, name: string): JsonValue | undefined {
   const parts = name.split('.');
-  let found: unknown;
+  let found: JsonValue | undefined;
   let readings = 0;
-  const walk = (at: unknown, from: number): void => {
+  const walk = (at: JsonValue | undefined, from: number): void => {
     if (readings > 1) return;
     if (from === parts.length) {
       found = at;
@@ -304,14 +305,14 @@ export function claimAt(claims: Record<string, unknown>, name: string): unknown 
     if (typeof at !== 'object' || at === null || Array.isArray(at)) return;
     for (let to = from + 1; to <= parts.length; to++) {
       const key = parts.slice(from, to).join('.');
-      if (Object.hasOwn(at, key)) walk((at as Record<string, unknown>)[key], to);
+      if (Object.hasOwn(at, key)) walk((at as JsonObject)[key], to);
     }
   };
   walk(claims, 0);
   return readings === 1 ? found : undefined;
 }
 
-export function differingClaims(profile: WorkloadProfile, expected: BindingClaims, token: Record<string, unknown>): string[] {
+export function differingClaims(profile: WorkloadProfile, expected: BindingClaims, token: JsonObject): string[] {
   const github = profile.startsWith('github');
   const claims = github ? atBaseBranch(token) : token;
   return Object.entries(expected)
@@ -329,7 +330,7 @@ export function differingClaims(profile: WorkloadProfile, expected: BindingClaim
     .map(([name]) => name);
 }
 
-function atBaseBranch(claims: Record<string, unknown>): Record<string, unknown> {
+function atBaseBranch(claims: JsonObject): JsonObject {
   const { event_name: event, ref, base_ref: base, workflow_ref: workflow } = claims;
   if (event !== 'pull_request' || typeof ref !== 'string' || typeof base !== 'string' || base === '') return claims;
   const at = `refs/heads/${base}`;
@@ -384,7 +385,7 @@ export type Starts<One extends string, Many extends string> =
   | ({ [K in One]: string } & { [K in Many]?: never })
   | ({ [K in Many]: string[] } & { [K in One]?: never });
 
-function started(input: Record<string, unknown>, one: string, many: string): ClaimValue {
+function started(input: JsonObject, one: string, many: string): ClaimValue {
   const single = input[one];
   const list = input[many];
   if (single !== undefined && list !== undefined) throw new BindingInvalid(`name ${one} or ${many}, not both`);
@@ -542,7 +543,7 @@ function uuidList(value: unknown, what: string, max: number): string[] {
 
 function checkReads(value: unknown): BindingReads | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new BindingInvalid('reads maps environment IDs to { keys }');
-  const entries = Object.entries(value as Record<string, unknown>);
+  const entries = Object.entries(value as JsonObject);
   if (entries.length > MAX_READ_PLACES) throw new BindingInvalid(`reads names at most ${MAX_READ_PLACES} environments`);
   const reads: Record<string, { keys?: readonly string[] | '*' }> = {};
   const seen = new Set<string>();
@@ -552,7 +553,7 @@ function checkReads(value: unknown): BindingReads | undefined {
     if (seen.has(id)) throw new BindingInvalid(`reads names ${id} twice`);
     seen.add(id);
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) throw new BindingInvalid('each environment of reads is { keys }');
-    const { keys, ...rest } = entry as Record<string, unknown>;
+    const { keys, ...rest } = entry as JsonObject;
     if (Object.keys(rest).length > 0) throw new BindingInvalid(`each environment of reads holds keys, not ${Object.keys(rest).join(', ')}`);
     if (keys !== undefined) {
       const listed = keys === '*' ? '*' : uuidList(keys, 'reads.keys', MAX_READ_KEYS);
@@ -565,7 +566,7 @@ function checkReads(value: unknown): BindingReads | undefined {
 export function checkPolicy(profile: WorkloadProfile, input: unknown, options: { service: string; uploaded?: boolean }): BindingPolicy {
   if (input === undefined || input === null) input = {};
   if (typeof input !== 'object' || Array.isArray(input)) throw new BindingInvalid('a policy is an object');
-  const given = input as Record<string, unknown>;
+  const given = input as JsonObject;
   const allowed = POLICY_FIELDS[profile];
   const extra = Object.keys(given).filter((name) => given[name] !== undefined && !allowed.includes(name as PolicyField));
   if (extra.length > 0) throw new BindingInvalid(`a ${profile} binding's policy holds ${allowed.join(', ') || 'nothing'}, not ${extra.join(', ')}`);

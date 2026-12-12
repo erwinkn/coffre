@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -74,7 +75,7 @@ test("a person's first value in their config of an environment makes it, in the 
   const [config] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE owner = ${bo} AND parent_id = ${prod.id}`);
   assert.deepEqual([entry.action, entry.actor, (entry.detail as { personal: string }).personal, (entry.detail as { made: string }).made], ['secret.write', bo, 'prod', made!.slug]);
   assert.deepEqual(entry.objects, [`project:${prod.projectId}`, `environment:${config!.id}`, `environment:${prod.id}`, `principal:${bo}`, `credential:${entry.credential}`, `secret:${await idOf('LOCAL')}`, `secret:${await idOf('DATABASE_URL')}`]);
-  assert.ok(entry.rows.some(({ row, was }) => (JSON.parse(row) as string[])[0] === 'environments' && was === null), 'the config is a row the change made');
+  assert.ok(entry.rows.some(({ row, was }) => (parseJson(row) as string[])[0] === 'environments' && was === null), 'the config is a row the change made');
   assert.deepEqual(await given('bo-cli', ['LOCAL', 'DATABASE_URL', 'FLAG']), ['mine', 'postgres://bo', 'on']);
   assert.deepEqual(await given('ada-cli', ['LOCAL', 'DATABASE_URL']), ['unknown_key', 'postgres://prod']);
   assert.deepEqual(await given('bo-cli', ['DATABASE_URL'], { mine: false }), ['postgres://prod']);

@@ -42,7 +42,7 @@ export type Watch = {
   intervalMs: number;
   onChange: string | null;
   say: (line: string) => void;
-  wait?: (ms: number) => Promise<unknown>;
+  wait?: (ms: number) => Promise<void>;
 };
 
 export async function watch({ version, read, file, intervalMs, onChange, say, wait = sleep }: Watch): Promise<never> {

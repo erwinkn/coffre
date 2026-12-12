@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -120,7 +121,7 @@ test('a fork copies each key its source reads now, as it is kept, in one change:
 
   const entry = await written();
   assert.equal(entry.action, 'environment.create');
-  const detail = entry.detail as { keys: Record<string, unknown>[] };
+  const detail = entry.detail as { keys: JsonObject[] };
   assert.deepEqual({ ...detail, keys: undefined }, { slug: 'qa', protected: false, from: 'prod', references: false, keys: undefined });
   assert.deepEqual(detail.keys.map(({ secret: _, ...line }) => line), [
     { key: 'ACCOUNT', version: 1, nature: 'plain', copied: ids.ACCOUNT },
@@ -265,7 +266,7 @@ test('a fork decided on values written over before its write starts again, and c
 });
 
 test('a fork that copies is asked as the contract says, or it is a fault, before any read', async () => {
-  const bad: Record<string, unknown>[] = [
+  const bad: JsonObject[] = [
     { parent: 'prod' }, { copy: { from: 7, references: false } }, { copy: { from: 'prod' } }, { copy: { from: 'prod', references: 'yes' } }, { copy: null }, { copy: 'prod' },
   ];
   for (const more of bad) await assert.rejects(vault.change({ ...forking('ada-cli', 'qa', 'prod'), ...more } as never), TypeError, JSON.stringify(more));

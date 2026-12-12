@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { shownMember, type AuditEntryView } from '@coffre/client';
 import { INSTANCE_ROLES, isBuiltinRole, isInstanceRole, isScope, normalDefinition, ROLES, scopeInWords, type Scope } from '@coffre/core/access';
 import type { LogAction } from '@coffre/core/vault';
@@ -43,8 +44,8 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 const number = (value: unknown): number | null => (typeof value === 'number' ? value : null);
 const list = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => text(item) !== null) : []);
 
-function record(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+function record(value: unknown): JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as JsonObject) : {};
 }
 
 function place(entry: Pick<AuditEntry, 'project' | 'environment' | 'key'>): Part[] {
@@ -466,7 +467,7 @@ function reaching(entry: AuditEntry, none = ''): Part[] {
 }
 
 function inGitHubEnvironment(entry: AuditEntry): Part[] {
-  const environment = text((entry.metadata.claims as Record<string, unknown> | undefined)?.environment);
+  const environment = text((entry.metadata.claims as JsonObject | undefined)?.environment);
   return environment === null || !String(entry.metadata.profile).startsWith('github') ? [] : [`, in GitHub environment ${environment}`];
 }
 

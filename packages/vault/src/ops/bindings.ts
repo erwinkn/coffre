@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -16,7 +17,6 @@ import {
   type Place,
   type Policy,
   type ScopeGrant,
-  type ServiceAccount,
 } from '@coffre/core/access';
 import {
   BindingInvalid,
@@ -63,7 +63,7 @@ type ReadAsked = { project: string; environment: string; keys: string[] | '*' };
 
 function readsAsked(value: unknown): ReadAsked[] | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value as Record<string, unknown>);
+  const entries = Object.entries(value as JsonObject);
   if (entries.length > MAX_READ_PLACES) return undefined;
   const asked: ReadAsked[] = [];
   for (const [path, keys] of entries) {
@@ -108,7 +108,7 @@ function bindingAsked(given: NewBinding, member: string, useOnly: boolean): Chec
     let rules: BindingPolicy | null = null;
     let reads: ReadAsked[] = [];
     if (!isBearerProfile(binding.profile) || given.policy !== null || useOnly) {
-      const { reads: listed, ...rest } = { ...(given.policy ?? {}) } as Record<string, unknown>;
+      const { reads: listed, ...rest } = { ...(given.policy ?? {}) } as JsonObject;
       rules = checkPolicy(binding.profile, rest, { service: member, uploaded });
       PROFILE_RULES[binding.profile]?.binding(binding, rules);
       if (listed !== undefined) {
@@ -137,8 +137,8 @@ function scopeOf(row: Row<typeof bindings>): ScopeGrant[] {
 function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Parts, Answers['token.bind'], UploadedKeys | 'invalid' | null> {
   const shown = presented(input);
   const { member } = input;
-  const asked = Object.hasOwn(input, 'binding') ? bindingAsked((input as { binding: NewBinding }).binding, member, vault.workloads?.useOnly === true) : undefined;
-  const rekeyed = Object.hasOwn(input, 'keys') ? (input as { keys: { issuer: unknown; jwks: unknown } }).keys : undefined;
+  const asked = Object.hasOwn(input, 'binding') && 'binding' in input ? bindingAsked(input.binding, member, vault.workloads?.useOnly === true) : undefined;
+  const rekeyed = Object.hasOwn(input, 'keys') && 'keys' in input ? input.keys : undefined;
   if (!(text(member) && SERVICE.test(member))
     || (Object.hasOwn(input, 'binding') === Object.hasOwn(input, 'keys'))
     || (rekeyed === undefined ? asked === undefined : typeof rekeyed !== 'object' || rekeyed === null || !url(rekeyed.issuer))) {

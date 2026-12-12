@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
@@ -1055,7 +1056,7 @@ test('a workload\'s session is its key\'s: it uses what its service does, and is
   const result = await use(vault, ask('pod', 'market/prod', ['DATABASE_URL', 'STRIPE_KEY', 'FLAG'], keyed));
   assert.ok('values' in result);
   assert.deepEqual(given(result.values), { DATABASE_URL: 'postgres://prod', STRIPE_KEY: 'refused: use_only', FLAG: 'on' });
-  assert.deepEqual([result.principal, result.credential, result.workload], [api, pod.id, { binding: bound.id, profile: 'kubernetes', policy: JSON.parse(bound.policy!), constraints: null }]);
+  assert.deepEqual([result.principal, result.credential, result.workload], [api, pod.id, { binding: bound.id, profile: 'kubernetes', policy: parseJson(bound.policy!), constraints: null }]);
   assert.deepEqual(await got(ask('pod', 'market/prod', ['STRIPE_KEY'], { ...keyed, purpose: 'use', upstream: { credential: 'stripe' } })), { STRIPE_KEY: 'sk_live' });
   assert.equal((await logged()).at(-1)!.detail.credential, 'stripe');
   assert.deepEqual(await got(ask('pod', 'market/staging', ['DATABASE_URL', 'STRIPE_KEY'], keyed)), { DATABASE_URL: 'refused: use_only', STRIPE_KEY: 'refused: use_only' });
@@ -1072,7 +1073,7 @@ test('a binding that lists "*" where a reference lives is not handed its source\
   const { bound } = await workload({ reads: { [w.prod.id]: { keys: '*' } } });
   assert.deepEqual(await got(ask('pod', 'market/prod', ['LINK', 'DATABASE_URL', 'FLAG'], keyed)), { LINK: 'refused: use_only', DATABASE_URL: 'postgres://prod', FLAG: 'on' });
   await write(vault, ...rows('grants', grant(bound.principal, 'viewer', { environment: w.billed })));
-  const scope = JSON.stringify([...JSON.parse(bound.scope!), { projectId: w.billing.id, environmentId: w.billed.id, role: 'viewer' }]);
+  const scope = JSON.stringify([...parseJson(bound.scope!), { projectId: w.billing.id, environmentId: w.billed.id, role: 'viewer' }]);
   const listing = binding(bound.principal, { profile: 'kubernetes', scope, policy: JSON.stringify({ reads: { [w.prod.id]: { keys: '*' }, [w.billed.id]: { keys: [w.token.id] } } }) });
   await write(vault, ...rows('bindings', listing), ...rows('credentials', session('pod-2', listing)));
   assert.deepEqual(await got(ask('pod-2', 'market/prod', ['LINK'], { proof: 'pod-2' })), { LINK: 'billing-token' });

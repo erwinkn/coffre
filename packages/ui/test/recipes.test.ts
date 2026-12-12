@@ -71,7 +71,7 @@ test("a pair's Regenerate waits while a save of either half is on its way, its r
 
 test("Regenerate is a save of every key it writes: both halves are pending until it lands, so neither is renamed meanwhile", async () => {
   const sent: unknown[] = [];
-  const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as unknown as CoffreClient;
+  const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as CoffreClient;
   const change = regenerateSecret(client, { project: 'market', environment: 'dev' }, 'ada@acme.example');
   const vars = { key: 'JWT_PUBLIC_KEY', generated: PAIR, versions: { JWT_PRIVATE_KEY: 'private-v1', JWT_PUBLIC_KEY: 'public-v1' } };
   assert.deepEqual(change.targets(vars).map(({ id, kind }) => [id, kind]), [['JWT_PRIVATE_KEY', 'saving'], ['JWT_PUBLIC_KEY', 'saving']]);
@@ -102,7 +102,7 @@ test('an ed25519 key pair regenerates both halves as one write', async () => {
   const entries = [listed('AUTH_PRIVATE_KEY', edPair), listed('AUTH_PUBLIC_KEY', edPair)];
   assert.deepEqual(regenerable(entries), { AUTH_PRIVATE_KEY: edPair, AUTH_PUBLIC_KEY: edPair });
   const sent: unknown[] = [];
-  const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as unknown as CoffreClient;
+  const client = { secrets: { set: async (path: string, patch: unknown) => (sent.push([path, patch]), { operationId: 'op', keys: {} }) } } as CoffreClient;
   const change = regenerateSecret(client, { project: 'market', environment: 'dev' }, 'ada@acme.example');
   await change.run({ key: 'AUTH_PRIVATE_KEY', generated: edPair, versions: { AUTH_PRIVATE_KEY: 'priv-v1', AUTH_PUBLIC_KEY: 'pub-v1' } });
   const [[, patch]] = sent as [[string, Record<string, { value: string; generated: unknown; replaces: string }>]];

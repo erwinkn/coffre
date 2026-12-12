@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import { createLocalJWKSet, errors, importJWK, jwtVerify, type JSONWebKeySet, type JWK, type JWTPayload } from 'jose';
@@ -30,8 +32,8 @@ export class WorkloadTokenRefused extends Error {
 }
 
 export type DecodedToken = {
-  header: Record<string, unknown>;
-  claims: Record<string, unknown> & { iss: string; sub: string; exp: number; iat: number };
+  header: JsonObject;
+  claims: JsonObject & { iss: string; sub: string; exp: number; iat: number };
   signingInputHash: Buffer;
 };
 
@@ -43,7 +45,7 @@ export function decodeWorkloadToken(token: string): DecodedToken {
   if (token.length > MAX_TOKEN_BYTES) throw malformed(`is longer than ${MAX_TOKEN_BYTES} bytes`);
   const parts = token.split('.');
   if (parts.length !== 3 || !parts.every((part) => PART.test(part))) throw malformed('is not a compact JWS');
-  const json = (part: string): Record<string, unknown> => {
+  const json = (part: string): JsonObject => {
     let value: unknown;
     try {
       value = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
@@ -51,7 +53,7 @@ export function decodeWorkloadToken(token: string): DecodedToken {
       throw malformed('has a part that is not JSON');
     }
     if (typeof value !== 'object' || value === null || Array.isArray(value)) throw malformed('has a part that is not an object');
-    return value as Record<string, unknown>;
+    return value as JsonObject;
   };
   const [header, claims] = [json(parts[0]!), json(parts[1]!)];
   if (header.crit !== undefined) throw malformed('names a critical header extension');
@@ -165,7 +167,7 @@ export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
   const keys: JWK[] = [];
   for (const [i, given] of listed.entries()) {
     if (typeof given !== 'object' || given === null || Array.isArray(given)) throw new KeysInvalid(`key ${i + 1} is not a JWK`);
-    const jwk = given as Record<string, unknown>;
+    const jwk = given as JsonObject;
     const named = typeof jwk.kid === 'string' ? `key ${jwk.kid}` : `key ${i + 1}`;
     if (PRIVATE_MEMBERS.some((member) => member in jwk)) {
       throw new KeysInvalid(`${named} is a private or a secret key: upload the issuer's public keys only`);
@@ -205,7 +207,7 @@ export async function uploadedKeys(value: unknown): Promise<UploadedKeys> {
 }
 
 export function keySummaries(jwks: string): KeySummary[] {
-  return (JSON.parse(jwks) as JSONWebKeySet).keys.map((key) => ({
+  return (parseJson(jwks) as JSONWebKeySet).keys.map((key) => ({
     kid: key.kid ?? null,
     alg: key.kty === 'RSA' ? 'RS256' : 'ES256',
     thumbprint: thumbprint(key),
@@ -232,6 +234,6 @@ function integer(value: unknown): bigint | null {
   return BigInt(`0x${bytes.toString('hex')}`);
 }
 
-function kidAndUse(jwk: Record<string, unknown>): Pick<JWK, 'kid' | 'use'> {
+function kidAndUse(jwk: JsonObject): Pick<JWK, 'kid' | 'use'> {
   return { ...(jwk.kid === undefined ? {} : { kid: jwk.kid as string }), ...(jwk.use === undefined ? {} : { use: 'sig' }) };
 }

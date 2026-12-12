@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import type { Place } from '@coffre/core/access';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
@@ -250,7 +251,7 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
     own: ListedCredential[] | null;
     connected: AppRow[] | null;
     slugs: Record<string, string> | null;
-    made: Record<string, unknown>[] | null;
+    made: JsonObject[] | null;
     issued_total: number | string | null; own_total: number | string | null; made_total: number | string | null;
   }>(
     db,
@@ -379,10 +380,10 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
     apps: (row.connected ?? []).flatMap(appOf),
     slugs: row.slugs ?? {},
     made: (row.made ?? []).map((item) => ({
-      holder: secretOf(item.holder as Record<string, unknown>),
-      source: item.source === null ? undefined : secretOf(item.source as Record<string, unknown>),
-      projects: ((item.projects ?? []) as Record<string, unknown>[]).map(projectOf),
-      environments: ((item.environments ?? []) as Record<string, unknown>[]).map(environmentOf),
+      holder: secretOf(item.holder as JsonObject),
+      source: item.source === null ? undefined : secretOf(item.source as JsonObject),
+      projects: ((item.projects ?? []) as JsonObject[]).map(projectOf),
+      environments: ((item.environments ?? []) as JsonObject[]).map(environmentOf),
     })),
     totals: { issued: Number(row.issued_total ?? 0), tokens: Number(row.own_total ?? 0), made: Number(row.made_total ?? 0) },
   };

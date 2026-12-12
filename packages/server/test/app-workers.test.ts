@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, randomBytes, verify as verifySignature } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -90,10 +92,10 @@ after(async () => {
   await Promise.all([app?.close(), vault?.close(), world.close()]);
 });
 
-type Answer = { status: number; body: Record<string, unknown>; headers: Headers };
+type Answer = { status: number; body: JsonObject; headers: Pick<Headers, 'get' | 'has'> };
 async function ask(path: string, init: RequestInit = {}): Promise<Answer> {
   const response = await worker.fetch(path, { ...init, signal: AbortSignal.timeout(20_000) } as never);
-  return { status: response.status, body: (await response.json()) as Record<string, unknown>, headers: response.headers as unknown as Headers };
+  return { status: response.status, body: (await response.json()) as JsonObject, headers: response.headers };
 }
 const bearer = (label: string, init: RequestInit = {}) => ({ ...init, headers: { authorization: `Bearer ${label}`, ...(init.headers as Record<string, string> | undefined) } });
 async function opened<T>(run: () => Promise<T>): Promise<[T, number, number]> {
@@ -142,7 +144,7 @@ test('a reveal and a write go all the way: the app opens no connection, the vaul
     assert.ok(waited < 15_000, 'the signer has taken every entry');
     await sleep(250);
   }
-  const entries = (await rowsOf<{ kept: boolean; body: string }>(world.owner, sql`SELECT kept, body FROM log ORDER BY seq`)).map(({ kept, body }) => [kept, (JSON.parse(body) as { action: string }).action, (JSON.parse(body) as { actor: string | null }).actor]);
+  const entries = (await rowsOf<{ kept: boolean; body: string }>(world.owner, sql`SELECT kept, body FROM log ORDER BY seq`)).map(({ kept, body }) => [kept, (parseJson(body) as { action: string }).action, (parseJson(body) as { actor: string | null }).actor]);
   assert.deepEqual(entries.slice(-4), [[false, 'secret.read', ada], [false, 'secret.write', ada], [true, 'secret.write', bo], [false, 'secret.read', ada]]);
 });
 
@@ -255,7 +257,7 @@ test("a Worker bound to coffre: its props name its service, which uses a credent
   assert.equal((await ask(`/as/COFFRE_EDGE/use/echo/ping?token=${HANDLE}`)).status, 400);
 
   const entries = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending UNION ALL SELECT body FROM log`);
-  const mine = entries.map((row) => JSON.parse(row.body) as { action: string; actor: string; credential: string | null; objects: string[] }).filter((entry) => entry.actor === EDGE);
+  const mine = entries.map((row) => parseJson(row.body) as { action: string; actor: string; credential: string | null; objects: string[] }).filter((entry) => entry.actor === EDGE);
   assert.ok(mine.length > 0);
   for (const entry of mine) assert.deepEqual([entry.action, entry.credential, entry.objects.includes(`binding:${edgeBindingId}`)], ['secret.read', null, true]);
 
@@ -293,7 +295,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   assert.equal(typeof byKey.value, 'string', JSON.stringify(byKey));
   assert.ok(verifySignature(null, Buffer.from(challenge), SIGNING.publicKey, Buffer.from(byKey.value as string, 'base64url')));
   const jwks = await call('COFFRE_KEYS', 'jwks', 'ed25519');
-  const keys = (jwks.value as { keys: Record<string, unknown>[] }).keys;
+  const keys = (jwks.value as { keys: JsonObject[] }).keys;
   assert.equal(keys.length, 1, JSON.stringify(jwks));
   assert.equal(keys[0]!.alg, 'EdDSA');
   assert.equal(keys[0]!.active, true);
@@ -325,7 +327,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   const p1363 = await call('COFFRE_KEYS', 'sign', 'es256', challenge, { format: 'p1363' });
   const p1363Bytes = Buffer.from(p1363.value as string, 'base64url');
   assert.equal(p1363Bytes.byteLength, 64);
-  const p256Jwks = (await call('COFFRE_KEYS', 'jwks', 'es256')).value as { keys: Record<string, unknown>[] };
+  const p256Jwks = (await call('COFFRE_KEYS', 'jwks', 'es256')).value as { keys: JsonObject[] };
   const p256Pub = await crypto.subtle.importKey('jwk', p256Jwks.keys[0]!, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
   assert.equal(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, p256Pub, p1363Bytes, Buffer.from(challenge)), true);
 
@@ -397,7 +399,7 @@ test("a Worker bound to coffre calls sign, verify and presign over RPC: each the
   await refused('COFFRE_KEYS', 'sign', ['mac-once', 'm'], 429, 'limit');
 
   const entries = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending UNION ALL SELECT body FROM log`);
-  const mine = entries.map((row) => JSON.parse(row.body) as { action: string; credential: string | null; actor: string; objects: string[] }).filter((entry) => entry.actor === KEYS);
+  const mine = entries.map((row) => parseJson(row.body) as { action: string; credential: string | null; actor: string; objects: string[] }).filter((entry) => entry.actor === KEYS);
   assert.ok(mine.length > 0);
   for (const entry of mine) assert.deepEqual([entry.action, entry.credential, entry.objects.includes(`binding:${keysBindingId}`)], ['secret.read', null, true]);
 

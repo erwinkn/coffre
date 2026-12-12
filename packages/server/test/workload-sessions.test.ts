@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -5,7 +7,7 @@ import { after, beforeEach, test } from 'node:test';
 import { createProof, generateProofKey, thumbprint, type ProofKey } from '@coffre/client/dpop';
 import { generateToken, github, signin } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
-import { amend, binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
+import {  binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, secret, session, value, write } from '@coffre/vault/testing';
 import { sql } from 'drizzle-orm';
 
 import '../src/api/router.ts';
@@ -78,7 +80,7 @@ beforeEach(async () => {
 type Answer = { status: number; body: { error?: string; reason?: string; message?: string; caller?: string | null; principal?: { id: string } } };
 const read = async (response: Response): Promise<Answer> => {
   const text = await response.text();
-  return { status: response.status, body: text === '' ? {} : (JSON.parse(text) as Answer['body']) };
+  return { status: response.status, body: text === '' ? {} : (parseJson(text) as Answer['body']) };
 };
 
 async function asSession(method: string, url: string, options: { body?: string; signed?: string } = {}): Promise<Answer> {
@@ -103,7 +105,7 @@ const PERSON_ONLY = [
 ];
 
 const ROLE = { name: 'Viewer', description: '', permissions: ['secret.read', 'secret.use'], protected: [] };
-const BODIES: Record<string, unknown> = {
+const BODIES: JsonObject = {
   'PATCH /access/:member': { 'market/prod': 'viewer' },
   'PUT /roles/:role': ROLE,
   'PUT /instance-roles/:role': ROLE,

@@ -217,8 +217,7 @@ export async function showSecrets(terminal: Terminal, screen: Screen, clipboard?
     return () => process.off(signal, handler);
   });
   process.on('exit', leave);
-  const resize = () => draw();
-  out.on('resize', resize);
+  out.on('resize', draw);
 
   out.write('\x1b[?1049h\x1b[?25l\x1b[2J');
   try {
@@ -231,7 +230,7 @@ export async function showSecrets(terminal: Terminal, screen: Screen, clipboard?
   } finally {
     await board.settle();
     leave();
-    out.off('resize', resize);
+    out.off('resize', draw);
     process.off('exit', leave);
     for (const off of signals) off();
   }

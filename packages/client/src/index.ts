@@ -1,3 +1,5 @@
+import type { JsonValue } from './json.ts';
+export { fromBase64, urlComponent, decodeJson, parseJson, type JsonObject, type JsonValue } from './json.ts';
 import type { Api, AuthInfo, PendingPasskeyInfo, BindingPlan, DeletionResult, DryRunOutcome, DryRunResult, KeysPlan, RoleImpact, SetResult, TokenPlan } from './api.ts';
 import { Unreachable } from './reach.ts';
 
@@ -118,7 +120,7 @@ export function createClient(options: ClientOptions) {
       }
     });
 
-  async function send(method: string, path: string, input: unknown): Promise<unknown> {
+  async function send(method: string, path: string, input: unknown): Promise<JsonValue> {
     const url = new URL(`${origin}/api${path}`);
     const headers = new Headers(await options.headers?.());
     let body: string | undefined;

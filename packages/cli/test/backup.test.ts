@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
@@ -191,7 +192,7 @@ after(async () => {
 });
 
 test('backup dumps as the backup login, and its manifest says what the snapshot held, the signed head whole', postgres, async () => {
-  const manifest = JSON.parse(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
+  const manifest = parseJson(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
   assert.equal(manifest.format, 'coffre.backup.v2');
   assert.equal(manifest.login, 'coffre_backup_login');
   assert.equal(manifest.database, `127.0.0.1/${source}`);
@@ -350,7 +351,7 @@ test('a dump that is not the one described, or a manifest that disagrees or is n
   assert.equal(of014.code, 1);
   assert.match(of014.stderr, /old\.manifest\.json is 0\.14's \(coffre\.backup\.v1\).*@coffre\/cli@0\.14\.7 restores and checks it/);
 
-  const manifest = JSON.parse(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
+  const manifest = parseJson(readFileSync(manifestPath(dump), 'utf8')) as Manifest;
   const newer = join(work, 'newer.dump');
   writeFileSync(newer, readFileSync(dump));
   writeFileSync(manifestPath(newer), JSON.stringify({ ...manifest, coffre: '9.0.0', migrations: { ...manifest.migrations, applied: KNOWN_MIGRATIONS.length + 1 } }));

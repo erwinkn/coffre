@@ -1,9 +1,10 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { gaveUp, gaveUpCode, isUnavailable, isUnreachable } from '../src/dialect.ts';
 
-const coded = (message: string, code: string, more: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...more });
+const coded = (message: string, code: string, more: JsonObject = {}) => Object.assign(new Error(message), { code, ...more });
 const failedQuery = (cause: unknown) => new Error('Failed query: select 1\nparams: ', { cause });
 
 test('a database that cannot be reached, or that dropped the connection, is unreachable: by its code, or by the words of what says none', () => {

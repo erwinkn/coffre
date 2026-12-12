@@ -51,8 +51,10 @@ test('conflicts between definitions are rejected in either order', () => {
 
 test('malformed deployment rules and misplaced definition fields fail at startup', () => {
   const credential = { upstream: row.upstream, inject: basic('api', '{PASSWORD}') };
-  for (const rule of [null, undefined, 'allow GET /']) {
-    assert.throws(() => credentialProxy({ credentials: { a: { ...credential, rules: [rule as unknown as Rule] } } }), /credentialProxy: a rules\.0: .*object/);
+  const malformed: unknown[] = [null, undefined, 'allow GET /'];
+  for (const rule of malformed) {
+    // Safety: These invalid rules must be refused at startup.
+    assert.throws(() => credentialProxy({ credentials: { a: { ...credential, rules: [rule as Rule] } } }), /credentialProxy: a rules\.0: .*object/);
   }
   for (const extra of [{ name: 'b' }, { kind: 'credential' }]) {
     assert.throws(() => credentialProxy({ credentials: { a: { ...credential, ...extra } } }), /credentials\.a specifies its name and kind/);

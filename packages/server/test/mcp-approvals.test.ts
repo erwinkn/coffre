@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { beforeEach, test } from 'node:test';
@@ -41,7 +43,7 @@ beforeEach(async () => {
 });
 
 type View = { digest: string; basis: string | null; status: string; summary: string; kind: string; details: { label: string; value: string }[]; asks: unknown; ready: boolean; outcome: { text: string } | null };
-type Decided = { status: string; outcome: { text: string; result?: Record<string, unknown> }; shown: { label: string; value: string }[]; message?: string; error?: string };
+type Decided = { status: string; outcome: { text: string; result?: JsonObject }; shown: { label: string; value: string }[]; message?: string; error?: string };
 
 async function view(id: string, session = 'dev-web', headers = fromPage(session)) {
   const response = await app.request(`/api/approvals/${id}`, { headers });
@@ -64,8 +66,8 @@ async function valueOf(key: string): Promise<string | null> {
   return response.status === 200 ? ((await response.json()) as { values: Record<string, string> }).values[key]! : null;
 }
 
-async function entries(action: string): Promise<{ actor: string; credential: string; detail: Record<string, unknown>; objects: string[] }[]> {
-  return (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => JSON.parse(row.body)).filter((entry) => entry.action === action);
+async function entries(action: string): Promise<{ actor: string; credential: string; detail: JsonObject; objects: string[] }[]> {
+  return (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => parseJson(row.body)).filter((entry) => entry.action === action);
 }
 
 const approvals = () => rowsOf<{ id: string; status: string; outcome: string | null; arguments: string }>(world.owner, sql`SELECT id::text, status, outcome, arguments FROM mcp_approvals ORDER BY created_at`);
@@ -311,7 +313,7 @@ test("a value written between Approve's read and its change refuses the change i
 
 test("a reference made, or pointed elsewhere, between Approve's read and its change refuses it in the vault too: the page showed none, or another", async () => {
   const token = await connect('dev-web', 'read write');
-  const patch = async (body: Record<string, unknown>) => (await app.request('/api/secrets/market/prod', { method: 'PATCH', headers: asRoot, body: JSON.stringify(body) })).status;
+  const patch = async (body: JsonObject) => (await app.request('/api/secrets/market/prod', { method: 'PATCH', headers: asRoot, body: JSON.stringify(body) })).status;
   assert.equal(await patch({ OTHER: 'other', LINK: { ref: 'market/prod/API_KEY' } }), 200);
   for (const [key, between, reads] of [['NEW_KEY', { NEW_KEY: { ref: 'market/prod/API_KEY' } }, VALUE], ['LINK', { LINK: { ref: 'market/prod/OTHER' } }, 'other']] as const) {
     const id = idOf(await callRaw(token, 'request_secret_value', { secret: `market/prod/${key}` }));

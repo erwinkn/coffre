@@ -25,7 +25,7 @@ export function managing(seen: Seen<ReturnType<typeof callerParts>>, shown: Show
   return caller;
 }
 
-export function said(action: LogAction, caller: Asking, shown: { request: string | null; ip: string | null }, objects: string[], detail: Record<string, unknown>): Said {
+export function said(action: LogAction, caller: Asking, shown: { request: string | null; ip: string | null }, objects: string[], detail: Said['detail']): Said {
   return {
     kept: true,
     action,

@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { apiMember, shownMember } from '@coffre/client';
 import { credentialScopeInWords, MAX_SCOPE_PLACES } from '@coffre/core/access';
 import { BEARER_PROFILES, claimValues, defaultIssuer, EVENT_EXPOSURE, GITHUB_ISSUER, GITLAB_ISSUER, shownClaim, type BindingClaims, type WorkloadProfile } from '@coffre/core/identity';
@@ -82,19 +83,19 @@ async function namesOf(transport: WorkloadTransport, profile: WorkloadProfile, i
     for (const claim of Object.keys(claims)) if (ID_CLAIMS.has(claim)) notes[claim] = UNCHECKED;
     return notes;
   }
-  const ask = async (url: string): Promise<Record<string, unknown> | null> => {
+  const ask = async (url: string): Promise<JsonObject | null> => {
     try {
       const answer = await transport.json(new URL(url));
-      return typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>) : null;
+      return typeof answer === 'object' && answer !== null ? (answer as JsonObject) : null;
     } catch (error) {
       if (error instanceof FetchRefused) return null;
       throw error;
     }
   };
   const text = (value: unknown) => (typeof value === 'string' && value.length > 0 ? value.slice(0, 200) : null);
-  const field = (object: Record<string, unknown> | null, key: string) => {
+  const field = (object: JsonObject | null, key: string) => {
     const value = object?.[key];
-    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+    return typeof value === 'object' && value !== null ? (value as JsonObject) : null;
   };
   const id = (claim: string) => {
     const value = claims[claim];

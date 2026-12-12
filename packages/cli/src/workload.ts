@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 import { chmodSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -237,11 +238,14 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       res.writeHead(response.status, back);
       if (response.body === null) res.end();
       else await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>), res);
+      return undefined;
     })().catch((error: unknown) => {
       if (gone.signal.aborted) return;
       if (res.headersSent) return res.destroy();
       answer(502, 'bad_gateway', `coffre did not answer: ${error instanceof Error ? error.message : String(error)}`);
+      return undefined;
     });
+    return undefined;
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -258,7 +262,7 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
   return { url, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-type Planned = { environment: string; values?: Record<string, unknown>; credentials?: unknown; tunnels?: Record<string, { key?: unknown; url?: unknown }>; left?: unknown; useOnly?: unknown };
+type Planned = { environment: string; values?: JsonObject; credentials?: unknown; tunnels?: Record<string, { key?: unknown; url?: unknown }>; left?: unknown; useOnly?: unknown };
 
 export type KeyBound = { places: string[]; env: Record<string, string>; close: () => Promise<void> };
 

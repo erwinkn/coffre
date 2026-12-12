@@ -1,3 +1,4 @@
+import type { JsonObject } from './json.ts';
 import { computeFailure, computeMethods, decodeSignature, signRequest } from './compute.ts';
 import { JSON_MESSAGE_BYTES } from './dpop.ts';
 
@@ -84,9 +85,9 @@ export function credential(
   env: Env = (globalThis as { process?: { env: Env } }).process?.env ?? {},
   fetcher: (input: string, init?: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
 ): ProxiedCredential {
-  let urls: Record<string, unknown>;
+  let urls: JsonObject;
   try {
-    urls = JSON.parse(env.COFFRE_CREDENTIALS ?? '{}') as Record<string, unknown>;
+    urls = JSON.parse(env.COFFRE_CREDENTIALS ?? '{}') as JsonObject;
   } catch {
     throw new Error('COFFRE_CREDENTIALS is not what `coffre run` sets: run the app with `coffre run <project>/<environment> -- …`');
   }

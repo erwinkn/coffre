@@ -1,3 +1,6 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonValue } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -32,11 +35,11 @@ const from = { request: 'req-1', ip: '192.0.2.7' };
 const seconds = (offset: number) => Math.floor(world.now() / 1000) + offset;
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 let drawn = 0;
-const idToken = (claims: Record<string, unknown> = {}, header: Record<string, unknown> = { alg: 'RS256', kid: 'k1' }) => {
+const idToken = (claims: JsonObject = {}, header: JsonObject = { alg: 'RS256', kid: 'k1' }) => {
   drawn += 1;
   return `${b64(header)}.${b64({ iss: GITHUB, sub: 'repo:acme/api:ref:refs/heads/main', aud: ORIGIN, iat: seconds(-10), exp: seconds(290), jti: `run-${drawn}`, run_id: '7001', sha: 'abc123', ...MAIN, ...claims })}.c2ln`;
 };
-const signed = (key: KeyObject, kid: string, claims: Record<string, unknown> = {}) => {
+const signed = (key: KeyObject, kid: string, claims: JsonObject = {}) => {
   drawn += 1;
   const input = `${b64({ alg: 'ES256', kid })}.${b64({ iss: KUBE, sub: 'system:serviceaccount:ci:runner', aud: ORIGIN, iat: seconds(-10), exp: seconds(290), jti: `pod-${drawn}`, ...claims })}`;
   return `${input}.${sign('sha256', Buffer.from(input), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
@@ -106,11 +109,11 @@ test("a CI run's token is traded at the oldest binding whose claims it carries, 
   const expiresAt = new Date(world.now() + 5 * 60_000).toISOString();
   assert.deepEqual({ ...done.answer, credential: undefined }, { principal: DEPLOY, credential: undefined, expiresAt, binding: main.id });
   const [row] = await issued();
-  assert.deepEqual({ ...row, expires_at: new Date(row!.expires_at).toISOString(), run: JSON.parse(row!.run!) }, {
+  assert.deepEqual({ ...row, expires_at: new Date(row!.expires_at).toISOString(), run: parseJson(row!.run!) }, {
     principal: DEPLOY, kind: 'service', created_by: `binding:${main.id}`, scope: VIEWER, label: 'main', expires_at: expiresAt, generation: 0,
     run: { sub: 'repo:acme/api:ref:refs/heads/main', jti: `run-${drawn}`, event_name: 'push', ref: 'refs/heads/main', sha: 'abc123', repository_id: '41532', run_id: '7001' },
   });
-  assert.deepEqual(await who('run-1'), { principal: DEPLOY, kind: 'service', scope: JSON.parse(VIEWER) });
+  assert.deepEqual(await who('run-1'), { principal: DEPLOY, kind: 'service', scope: parseJson(VIEWER) });
   const [entry] = (await entries()).filter((one) => one.action === 'token.exchange');
   assert.equal(entry!.kept, false);
   assert.deepEqual([entry!.actor, entry!.credential, entry!.objects], [DEPLOY, done.answer.credential, [`principal:${DEPLOY}`, `credential:${done.answer.credential}`, `binding:${main.id}`]]);
@@ -266,7 +269,7 @@ test('keys a binding carries: the vault verifies the signature itself, under the
   await write(world, ...rows('bindings', kube));
   const under = { issuer: KUBE, jwksUri: kube.jwksUri };
   assert.equal(await refusal(exchange(signed(known.privateKey, 'k1'), 'k-1', { under })), 'made');
-  assert.deepEqual(await who('k-1'), { principal: DEPLOY, kind: 'service', scope: JSON.parse(VIEWER) });
+  assert.deepEqual(await who('k-1'), { principal: DEPLOY, kind: 'service', scope: parseJson(VIEWER) });
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k2'), 'k-2', { under })), 'unknown_signer');
   assert.equal(await refusal(exchange(signed(stranger.privateKey, 'k1'), 'k-2', { under })), 'malformed');
   const forged = signed(known.privateKey, 'k1', { sub: 'system:serviceaccount:ci:other' });
@@ -289,7 +292,7 @@ test('keys a binding carries: the vault verifies the signature itself, under the
 test('what the contract takes is checked before anything is read: a fault, never a refusal', () => {
   const deciding = world;
   const ok = exchange(idToken(), 'x');
-  const wrong: Partial<Record<keyof Asked<'token.exchange'>, unknown>>[] = [
+  const wrong: Partial<Record<keyof Asked<'token.exchange'>, JsonValue>>[] = [
     { service: 7 }, { service: 'x'.repeat(257) }, { service: 'token:\ud800' },
     { token: null }, { token: 42 },
     { under: null }, { under: { issuer: GITHUB } }, { under: { issuer: 7, jwksUri: FETCHED.jwksUri } }, { under: { ...FETCHED, jwksUri: 'x'.repeat(2049) } }, { under: { ...FETCHED, issuer: 'a\0b' } },
@@ -304,7 +307,7 @@ const KEY = 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs';
 const OTHER_KEY = 'oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U';
 const POD = { iss: KUBE, sub: 'system:serviceaccount:ci:runner' };
 const KUBE_FETCHED = { issuer: KUBE, jwksUri: `${KUBE}/openid/v1/jwks` };
-const podToken = (claims: Record<string, unknown> = {}) => idToken({ ...POD, ...claims });
+const podToken = (claims: JsonObject = {}) => idToken({ ...POD, ...claims });
 const AWS_ANSWER = { account: '123456789012', arn: 'arn:aws:sts::123456789012:assumed-role/deployer/i-0abc', userId: 'AROAEXAMPLEROLEID01:i-0abc' };
 
 const signin = (proof: Asked<'workload.signin'>['proof'], label: string, more: Partial<Asked<'workload.signin'>> = {}): Asked<'workload.signin'> =>
@@ -344,11 +347,11 @@ test("a workload's ID token is traded at the oldest binding with a policy that t
   const notAfter = new Date(seconds(290) * 1000).toISOString();
   assert.deepEqual({ ...done.answer, credential: undefined }, { principal: DEPLOY, credential: undefined, expiresAt: notAfter, notAfter, places: [prod.id, staging.id], binding: pods.id });
   const [row] = await sessions();
-  assert.deepEqual({ ...row, id: undefined, expires_at: iso(row!.expires_at), not_after: iso(row!.not_after), places: JSON.parse(row!.places!) }, {
+  assert.deepEqual({ ...row, id: undefined, expires_at: iso(row!.expires_at), not_after: iso(row!.not_after), places: parseJson(row!.places!) }, {
     id: undefined, kind: 'workload', created_by: `binding:${pods.id}`, scope: VIEWER, jkt: KEY, label: 'pods', expires_at: notAfter, not_after: notAfter,
     places: [{ environmentId: prod.id, personal: false }, { environmentId: staging.id, personal: false }],
   });
-  assert.deepEqual(await session('s-1'), { principal: DEPLOY, kind: 'workload', scope: JSON.parse(VIEWER) });
+  assert.deepEqual(await session('s-1'), { principal: DEPLOY, kind: 'workload', scope: parseJson(VIEWER) });
   assert.equal(await session('s-1', null), 'unauthenticated');
   assert.equal(await session('s-1', OTHER_KEY), 'unauthenticated');
   const [entry] = (await entries()).filter((one) => one.action === 'token.exchange');
@@ -503,7 +506,7 @@ test("keys a binding carries: a session's token is verified by the vault, under 
 test('what a sign-in takes is checked before anything is read: a fault, never a refusal', () => {
   const deciding = world;
   const ok = signin(oidc(podToken()), 'x');
-  const wrong: Partial<Record<keyof Asked<'workload.signin'>, unknown>>[] = [
+  const wrong: Partial<Record<keyof Asked<'workload.signin'>, JsonValue>>[] = [
     { service: 7 }, { proof: null }, { proof: {} }, { proof: { oidc: { token: 'x', under: KUBE_FETCHED }, aws: AWS_ANSWER } }, { proof: { enrollment: 'code' } },
     { proof: { oidc: { token: 7, under: KUBE_FETCHED } } }, { proof: { oidc: { token: 'x', under: null } } }, { proof: { oidc: null } },
     { proof: { aws: null } }, { proof: { aws: { ...AWS_ANSWER, arn: 7 } } }, { proof: { aws: { account: AWS_ANSWER.account, arn: AWS_ANSWER.arn } } },

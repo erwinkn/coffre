@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, hkdfSync } from 'node:crypto';
@@ -108,7 +110,7 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
 
   const jwksResp = await post({ jwks: { credential: 'auth-key' } });
   assert.equal(jwksResp.status, 200, await jwksResp.clone().text());
-  const jwks = (await jwksResp.json()) as { keys: Record<string, unknown>[] };
+  const jwks = (await jwksResp.json()) as { keys: JsonObject[] };
   assert.deepEqual(jwks.keys.map((k) => [k.version, k.alg, k.active]), [[2, 'EdDSA', true], [1, 'ES256', false]]);
   assert.equal(jwks.keys[0]!.kid, signed.kid);
   for (const k of jwks.keys) {
@@ -140,7 +142,7 @@ test('WebCrypto privateKey sign, jwks, and HKDF-SHA256 aesGcm & hmac work identi
   assert.deepEqual(await verify512Resp.json(), { valid: true, version: 1, stale: false });
 
   const p256JwksResp = await post({ jwks: { credential: 'p256-key' } });
-  const p256Jwks = (await p256JwksResp.json()) as { keys: Record<string, unknown>[] };
+  const p256Jwks = (await p256JwksResp.json()) as { keys: JsonObject[] };
   const p1363Resp = await post({ sign: { credential: 'p256-key', message: Buffer.from(msg).toString('base64url'), format: 'p1363' } });
   assert.equal(p1363Resp.status, 200);
   const p1363 = (await p1363Resp.json()) as { signature: string; version: number; alg: string; kid: string };
@@ -194,7 +196,7 @@ async function heapHeld(): Promise<number> {
     new Promise<{ result?: Usage }>((resolve) => {
       const mine = ++id;
       cdp.on('message', (data: Buffer) => {
-        const answer = JSON.parse(data.toString()) as { id?: number; result?: Usage };
+        const answer = parseJson(data.toString()) as { id?: number; result?: Usage };
         if (answer.id === mine) resolve(answer);
       });
       cdp.send(JSON.stringify({ id: mine, method, params: {} }));

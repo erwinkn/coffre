@@ -25,7 +25,7 @@ const FRAME = 64 * 1024;
 const KEEPALIVE_MS = 30_000;
 
 export function connect(coffre: Workload, name: string, options: { WebSocket?: WebSocketClass } = {}): TunnelStream {
-  const WebSocketImpl = options.WebSocket ?? (globalThis as unknown as { WebSocket?: WebSocketClass }).WebSocket;
+  const WebSocketImpl = options.WebSocket ?? (globalThis as typeof globalThis & { WebSocket?: WebSocketClass }).WebSocket;
   if (WebSocketImpl === undefined) throw new Error("this runtime has no WebSocket of its own (Node 20): connect(coffre, name, { WebSocket }) with the ws package's");
   return new TunnelStream(coffre, tunnelUrl(coffre, name), WebSocketImpl);
 }

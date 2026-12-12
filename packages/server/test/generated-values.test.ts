@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -72,7 +74,7 @@ beforeEach(async () => {
   await app.request('/use');
 });
 
-type Body = { reason?: string; message?: string } & Record<string, unknown>;
+type Body = { reason?: string; message?: string } & JsonObject;
 async function api(token: string, method: string, path: string, body?: unknown): Promise<[number, Body]> {
   const response = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   return [response.status, (await response.json()) as Body];
@@ -129,7 +131,7 @@ test('the plan names what a recipe made and the app would go without; a run writ
   assert.equal(second.env.REGION, 'eu-west-3');
   assert.deepEqual(second.left, ['TYPED']);
   const bodies = await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending UNION ALL SELECT body FROM log`);
-  const writes = bodies.map(({ body }) => JSON.parse(body) as { action: string; actor: string; decision?: string; detail: { keys?: { key: string; recipe?: string }[] } })
+  const writes = bodies.map(({ body }) => parseJson(body) as { action: string; actor: string; decision?: string; detail: { keys?: { key: string; recipe?: string }[] } })
     .filter((entry) => entry.action === 'secret.write' && entry.actor === DEV && entry.detail.keys !== undefined);
   assert.deepEqual(writes.flatMap((entry) => entry.detail.keys!.map((line) => [line.key, line.recipe])).sort(), [['SEAL_KEY', 'bytes:32:hex'], ['WEBHOOK_SECRET', 'bytes:24:base62']]);
 });

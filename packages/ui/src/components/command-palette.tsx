@@ -65,7 +65,7 @@ export function CommandPalette({
   }, []);
 
   const active = projects.filter((project) => project.archivedAt === null);
-  const closing = (action: () => unknown) => () => {
+  const closing = (action: () => void) => () => {
     setOpen(false);
     action();
   };

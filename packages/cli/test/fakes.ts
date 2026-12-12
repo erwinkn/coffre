@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
@@ -79,7 +81,7 @@ export async function fakeCloudflare(token: string) {
       if (!state.tokenMakers.has(bearer)) return forbidden();
       if (path === '/user/tokens/permission_groups') return send(200, PERMISSION_GROUPS);
       if (path === '/user/tokens' && request.method === 'POST') {
-        const { name, policies } = JSON.parse(text) as (typeof state.tokens)[number];
+        const { name, policies } = parseJson(text) as (typeof state.tokens)[number];
         const made = { id: `tok-${randomBytes(4).toString('hex')}`, name, policies, value: `cf-made-${randomBytes(20).toString('hex')}` };
         state.tokens.push(made);
         const may = new Set<string>();
@@ -121,7 +123,7 @@ export async function fakeCloudflare(token: string) {
     if (path === '/user') return state.email === null ? send(403, null, [{ code: 9109, message: 'Unauthorized' }]) : send(200, { email: state.email });
     if (path === '/zones' && request.method === 'POST') {
       if (refused('zone')) return send(403, null, [{ code: 10000, message: 'Authentication error' }]);
-      const { account, name } = JSON.parse(text) as { account: { id: string }; name: string };
+      const { account, name } = parseJson(text) as { account: { id: string }; name: string };
       const zone = { id: `zone-${randomBytes(4).toString('hex')}`, name, status: 'pending', name_servers: ['ada.ns.cloudflare.com', 'bob.ns.cloudflare.com'] };
       (state.zones[account.id] ??= []).push(zone);
       return send(200, zone);
@@ -136,7 +138,7 @@ export async function fakeCloudflare(token: string) {
       const records = state.dns.get(match[1]!) ?? [];
       state.dns.set(match[1]!, records);
       if (request.method === 'POST') {
-        const record = JSON.parse(text) as { type: string; name: string; content: string; proxied: boolean };
+        const record = parseJson(text) as { type: string; name: string; content: string; proxied: boolean };
         records.push(record);
         return send(200, record);
       }
@@ -150,7 +152,7 @@ export async function fakeCloudflare(token: string) {
       state.hostnames.set(zone!, hostnames);
       if (part === 'fallback_origin') {
         if (request.method === 'PUT') {
-          const { origin } = JSON.parse(text) as { origin: string };
+          const { origin } = parseJson(text) as { origin: string };
           if (!(state.dns.get(zone!) ?? []).some(({ name, proxied }) => name === origin && proxied)) {
             return send(400, null, [{ code: 1551, message: 'Origin should be a proxied A/AAAA/CNAME dns record' }]);
           }
@@ -169,7 +171,7 @@ export async function fakeCloudflare(token: string) {
         return hostname;
       };
       if (part === undefined && request.method === 'POST') {
-        const { hostname, ssl } = JSON.parse(text) as { hostname: string; ssl: { method: string; type: string } };
+        const { hostname, ssl } = parseJson(text) as { hostname: string; ssl: { method: string; type: string } };
         if (hostnames.some((each) => each.hostname === hostname)) return send(409, null, [{ code: 1406, message: 'Duplicate custom hostname found.' }]);
         const made: FakeHostname = {
           id: `ch-${randomBytes(4).toString('hex')}`,
@@ -199,14 +201,14 @@ export async function fakeCloudflare(token: string) {
         return send(200, listed);
       }
       if (id === undefined && request.method === 'POST') {
-        const made = { id: `hd-${randomBytes(4).toString('hex')}`, caching: { disabled: false }, origin_connection_limit: 60, ...JSON.parse(text) } as FakeConfig;
+        const made = { id: `hd-${randomBytes(4).toString('hex')}`, caching: { disabled: false }, origin_connection_limit: 60, ...parseJson(text) } as FakeConfig;
         configs.push(made);
         return send(200, visible(made));
       }
       const config = configs.find((each) => each.id === id);
       if (config === undefined) return send(404, null, [{ code: 2008, message: 'Hyperdrive config not found' }]);
-      if (request.method === 'PUT') Object.assign(config, JSON.parse(text));
-      else if (request.method === 'PATCH') Object.assign(config, JSON.parse(text));
+      if (request.method === 'PUT') Object.assign(config, parseJson(text));
+      else if (request.method === 'PATCH') Object.assign(config, parseJson(text));
       return send(200, visible(config));
     }
     if ((match = /^\/accounts\/([^/]+)\/workers\/scripts\/([^/]+)(\/secrets|\/settings)?$/.exec(path)) !== null) {
@@ -219,7 +221,7 @@ export async function fakeCloudflare(token: string) {
         return send(200, [...script.secrets].map((each) => ({ name: each, type: 'secret_text' })));
       }
       if (part === undefined && request.method === 'PUT') {
-        const deployed = JSON.parse(text) as { secrets: string[]; bindings: unknown[] };
+        const deployed = parseJson(text) as { secrets: string[]; bindings: unknown[] };
         const secrets = script?.secrets ?? new Set<string>();
         for (const each of deployed.secrets) secrets.add(each);
         state.scripts.set(key, { secrets, bindings: deployed.bindings });
@@ -227,6 +229,7 @@ export async function fakeCloudflare(token: string) {
       }
     }
     send(404, null, [{ code: 7003, message: 'No route for that URI' }]);
+    return undefined;
   });
   const url = `${await listen(server)}/client/v4`;
   return { url, state, close: () => (server.closeAllConnections(), server.close()) };
@@ -247,7 +250,7 @@ export async function fakeGitHub() {
   await sodium.ready;
   const keys = sodium.crypto_box_keypair();
   const state = {
-    manifests: [] as Record<string, unknown>[],
+    manifests: [] as JsonObject[],
     codes: new Map<string, { client_id: string; client_secret: string; slug: string }>(),
     tokens: new Map<string, Set<string>>(),
     secrets: new Map<string, Map<string, string>>(),
@@ -270,7 +273,7 @@ export async function fakeGitHub() {
       if (name === 'public-key') return json(200, { key_id: 'key-1', key: Buffer.from(keys.publicKey).toString('base64') });
       if (request.method === 'GET') return stored.has(name!) ? json(200, { name, created_at: '2026-10-06T00:00:00Z' }) : json(404, { message: 'Not Found' });
       if (request.method === 'PUT') {
-        const { encrypted_value: sealed, key_id: id } = JSON.parse(await body(request)) as { encrypted_value: string; key_id: string };
+        const { encrypted_value: sealed, key_id: id } = parseJson(await body(request)) as { encrypted_value: string; key_id: string };
         if (id !== 'key-1') return json(422, { message: 'Bad key_id' });
         const existed = stored.has(name!);
         stored.set(name!, Buffer.from(sodium.crypto_box_seal_open(Buffer.from(sealed, 'base64'), keys.publicKey, keys.privateKey)).toString('utf8'));
@@ -278,7 +281,7 @@ export async function fakeGitHub() {
       }
     }
     if (request.method === 'POST' && url.pathname === '/settings/apps/new') {
-      const manifest = JSON.parse(new URLSearchParams(await body(request)).get('manifest')!) as Record<string, unknown>;
+      const manifest = parseJson(new URLSearchParams(await body(request)).get('manifest')!) as JsonObject;
       const unknown = Object.keys((manifest.default_permissions ?? {}) as object).filter((name) => !['emails', 'members', 'metadata'].includes(name));
       if (unknown.length > 0) return response.writeHead(422).end('Default permission records resource is not included in the list');
       state.manifests.push(manifest);
@@ -299,6 +302,7 @@ export async function fakeGitHub() {
       );
     }
     response.writeHead(404).end();
+    return undefined;
   });
   const web = await listen(server);
   return { github: { web, api: `${web}/api/v3` }, state, close: () => (server.closeAllConnections(), server.close()) };

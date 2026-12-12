@@ -67,7 +67,7 @@ export async function coffreRoute(request: Request, runtime: CoffreRuntime, sour
   const provider = PROVIDER_PATH.exec(pathname);
   if (provider !== null) {
     if (request.method !== 'GET') return methodNotAllowed(['GET']);
-    const [, step, id] = provider as unknown as [string, 'signin' | 'callback', string];
+    const [, step, id] = provider;
     return step === 'signin' ? startSignin(request, runtime, id) : finishSignin(request, runtime, sourceIp, id);
   }
   return pluginRoute(request, runtime, sourceIp, track);

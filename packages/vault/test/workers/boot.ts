@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/core/schemas';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import type { Account, Peeked, Used } from '@coffre/core/vault';
 import { unstable_dev, type Unstable_DevWorker } from 'wrangler';
 
 export type Answer = { status: number; body: Used & { refused?: string; error?: string } };
-type Written = { status: number; body: { answer?: { keys: Record<string, { version: number; nature: string }>; outcomes: Record<string, unknown> }; refused?: string; error?: string } };
+type Written = { status: number; body: { answer?: { keys: Record<string, { version: number; nature: string }>; outcomes: JsonObject }; refused?: string; error?: string } };
 type SignerStatus = { checked: number; standing: unknown[]; adopted: boolean; adoption: { at: number; error: string } | null; took: { at: number; said: string } | null; asked: number };
 
 export type WorkerKeys = { id: string; key: string; signingKey?: string };
@@ -20,9 +21,9 @@ export type VaultWorker = {
   write(bearer: string, path: string, values: Record<string, string>): Promise<Written>;
   signin(account: Account, bearer: string): Promise<{ status: number; body: { answer?: { principal: string }; refused?: string; error?: string } }>;
   status(name?: string): Promise<SignerStatus>;
-  object(name: string, ask: 'kept' | 'ring'): Promise<unknown>;
+  object(name: string, ask: 'kept' | 'ring'): Promise<JsonValue>;
   post(path: string, body?: unknown): Promise<{ error?: string }>;
-  get(path: string): Promise<unknown>;
+  get(path: string): Promise<JsonValue>;
   stop(): Promise<void>;
 };
 
@@ -64,9 +65,9 @@ export async function vaultWorker(database: string, keys: WorkerKeys, { signer =
     write: (bearer, path, values) => call('/secrets', 'PATCH', { path, values }, bearer),
     signin: (account, bearer) => call('/signin', 'POST', { account }, bearer),
     status: async (name) => (await call<SignerStatus>('/signer', 'POST', { name })).body,
-    object: async (name, ask) => (await call('/signer', 'POST', { name, ask })).body,
+    object: async (name, ask) => (await call<JsonValue>('/signer', 'POST', { name, ask })).body,
     post: async (path, body = {}) => (await call<{ error?: string }>(path, 'POST', body)).body,
-    get: async (path) => (await worker.fetch(path, { signal: AbortSignal.timeout(20_000) })).json(),
+    get: async (path) => (await worker.fetch(path, { signal: AbortSignal.timeout(20_000) })).json<JsonValue>(),
     async stop() {
       await worker.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { CoffreError } from '@coffre/client';
 import { isServiceMember, slug } from '@coffre/core/schemas';
 import { fromBase64url, JSON_MESSAGE_BYTES } from '@coffre/client/dpop';
@@ -228,7 +229,7 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       };
       const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
       if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre encrypted nothing');
-      return made.items.map((entry) => decodeRewrapped((typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>, 'encrypted'));
+      return made.items.map((entry) => decodeRewrapped((typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject, 'encrypted'));
     }
 
     decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options?: BatchOptions & { place?: string; details?: false }): Promise<(Uint8Array | null)[]>;
@@ -260,7 +261,7 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       };
       const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
       if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre decrypted nothing');
-      return made.items.map((entry) => decodeDecrypted((typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>, details === true));
+      return made.items.map((entry) => decodeDecrypted((typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject, details === true));
     }
 
     async rewrapBatch(cipher: string, items: readonly RewrapBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<(Rewrapped | null)[]> {
@@ -290,16 +291,16 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
       if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre rewrapped nothing');
       return made.items.map((entry) => {
-        const record = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+        const record = (typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject;
         if (record.ciphertext === null) return null;
         return decodeRewrapped(record, 'rewrapped');
       });
     }
 
-    async #made(place: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer>, query = ''): Promise<Record<string, unknown>> {
+    async #made(place: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer>, query = ''): Promise<JsonObject> {
       const request = new Request(`https://coffre/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body });
       const response = await served(request, this.env, this.ctx, open);
-      const answer = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      const answer = (await response.json().catch(() => null)) as JsonObject | null;
       if (response.ok && typeof answer === 'object' && answer !== null) return answer;
       const said = (key: string) => (typeof answer?.[key] === 'string' ? (answer[key] as string) : undefined);
       throw new CoffreError(response.ok ? 502 : response.status, said('error') ?? 'refused', said('message') ?? `coffre answered ${response.status}`, said('reason'));
@@ -354,9 +355,9 @@ function named(name: unknown, what: string): string {
   return name;
 }
 
-function plain(value: unknown, what: string): Record<string, unknown> {
+function plain(value: unknown, what: string): JsonObject {
   if (typeof value !== 'object' || value === null || Object.getPrototypeOf(value) !== Object.prototype) throw argument(`${what} takes its options as a plain object`);
-  return value as Record<string, unknown>;
+  return value as JsonObject;
 }
 
 function bytesOf(message: unknown, what: string): Uint8Array<ArrayBuffer> {
@@ -370,13 +371,13 @@ function uint8Of(value: unknown, what: string, field: string): Uint8Array<ArrayB
   throw argument(`${what} takes ${field} as a Uint8Array`);
 }
 
-function decodeRewrapped(made: Record<string, unknown>, what: string): Rewrapped {
+function decodeRewrapped(made: JsonObject, what: string): Rewrapped {
   const [iv, ciphertext, tag] = [made.iv, made.ciphertext, made.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
   if (!iv || !ciphertext || !tag || typeof made.version !== 'number' || made.alg !== 'a256gcm') throw new Error(`coffre ${what} nothing`);
   return { iv, ciphertext, tag, version: made.version, alg: 'a256gcm' };
 }
 
-function decodeDecrypted(made: Record<string, unknown>, details: boolean): Uint8Array | Decrypted | null {
+function decodeDecrypted(made: JsonObject, details: boolean): Uint8Array | Decrypted | null {
   if (made.plaintext === null) return null;
   if (typeof made.plaintext !== 'string') throw new Error('coffre decrypted nothing');
   const plaintext = fromBase64url(made.plaintext);

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -160,7 +161,7 @@ test("a pool's 32 connections opened at once are all let in, though each admissi
   const [, response] = (await once(asked, 'unexpected-response')) as [unknown, NodeJS.ReadableStream];
   let body = '';
   for await (const chunk of response) body += String(chunk);
-  assert.deepEqual(JSON.parse(body), { cold: 1, warm: 4 });
+  assert.deepEqual(parseJson(body), { cold: 1, warm: 4 });
 });
 
 test('an admission that takes 20 s, as under a burst of runs at once, is let in', { timeout: 60_000 }, async () => {
@@ -257,7 +258,7 @@ test("a large result goes no faster than the app counts it: uncounted, the objec
     return Buffer.concat([head, body]);
   };
   counting = true;
-  let login = idle();
+  const login = idle();
   ws.send(Buffer.concat([startup, params]));
   await new Promise((resolve) => setTimeout(resolve, 200));
   ws.send(message('p', Buffer.from(`${HANDLE}\0`)));
@@ -288,7 +289,7 @@ async function heapUsed(): Promise<number> {
     new Promise<{ result?: { usedSize: number } }>((resolve) => {
       const mine = ++id;
       cdp.on('message', (data: Buffer) => {
-        const answer = JSON.parse(data.toString()) as { id?: number; result?: { usedSize: number } };
+        const answer = parseJson(data.toString()) as { id?: number; result?: { usedSize: number } };
         if (answer.id === mine) resolve(answer);
       });
       cdp.send(JSON.stringify({ id: mine, method }));

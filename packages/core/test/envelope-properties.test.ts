@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -86,7 +88,7 @@ function fakeKms() {
   const contexts: Record<string, string>[] = [];
   const canonical = (context: Record<string, string>) => JSON.stringify(Object.entries(context).sort(([a], [b]) => (a < b ? -1 : 1)));
   const fetch = async (_: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const body = JSON.parse(String(init?.body)) as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
+    const body = parseJson(String(init?.body)) as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
     contexts.push(body.EncryptionContext);
     if (new Headers(init?.headers).get('x-amz-target') === 'TrentService.Encrypt') {
       const blob = Buffer.from(String(blobs.size)).toString('base64');
@@ -210,7 +212,7 @@ const nearOwner = gs.oneOf<unknown>(near(member.map(ownerKey)), member, gs.sampl
 
 const validation = propertySettings(128);
 test(`a context is refused unless its ids are lowercase UUIDs, its owner a lowercase SHA-256, sensitive and plain true or absent and never both, and its version a number from 1 or absent, seed ${validation.seed}`, () => hegel.testAsync(async (tc) => {
-  const ctx = tc.draw(context) as Record<string, unknown>;
+  const ctx = tc.draw(context) as JsonObject;
   const field = tc.draw(gs.sampledFrom(['projectId', 'environmentId', 'secretId', 'owner', 'sensitive', 'plain', 'version'] as const));
   const candidate = tc.draw(
     field === 'owner' ? nearOwner
@@ -219,7 +221,7 @@ test(`a context is refused unless its ids are lowercase UUIDs, its owner a lower
           : nearUuid,
   );
   if (candidate === undefined) delete ctx[field];
-  else ctx[field] = candidate;
+  else Object.assign(ctx, { [field]: candidate });
   tc.note(`${field} = ${JSON.stringify(candidate)}`);
   const valid = field === 'owner' ? candidate === undefined || isOwner(candidate)
     : field === 'sensitive' ? candidate === undefined || (candidate === true && ctx.plain !== true)

@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
@@ -332,8 +334,8 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   const failed = !ok(ran) && (ok(written) || stopped || brokenPipe) ? ran.stderr || failure('psql', ran) : failure('pg_restore', written);
   const found = /coffre: not empty: (\[.*\])/.exec(failed)?.[1];
   if (found !== undefined) {
-    const names = (JSON.parse(found) as string[]).slice(0, 3);
-    const more = (JSON.parse(found) as string[]).length - names.length;
+    const names = (parseJson(found) as string[]).slice(0, 3);
+    const more = (parseJson(found) as string[]).length - names.length;
     throw new BackupError(`${libpq.database} is not empty: it holds ${listed(more > 0 ? [...names, `${more} more`] : names, 'and')}. Restore into a new database: createdb, as the owner`);
   }
   if (!ok(written) && /(?:unrecognized|unknown|illegal) option.*restrict-key/i.test(written.stderr)) {
@@ -688,7 +690,7 @@ async function sealedVerdict(client: PostgresClient, keys: VaultKeys, facts: Fac
   for (const [name, table] of SEALED) {
     if (facts.tables[`public.${name}`] === undefined) continue;
     tables += 1;
-    for await (const batch of batches<{ row: Record<string, unknown> }>(client, `SELECT to_jsonb(t) AS row FROM public."${name}" t`)) {
+    for await (const batch of batches<{ row: JsonObject }>(client, `SELECT to_jsonb(t) AS row FROM public."${name}" t`)) {
       for (const { row } of batch) {
         rows += 1;
         const found = sealedRow(keys, table, row);

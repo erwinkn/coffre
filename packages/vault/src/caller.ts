@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/core/schemas';
 import { browserSessionStands, nonBrowserCredentialStands, type PasskeyPolicy } from '@coffre/core/passkeys';
 import { allows, commonCredentialScope, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
 import { addressWithin, checkConstraints, type BindingPolicy, type Constraints } from '@coffre/core/identity';
@@ -61,7 +62,7 @@ export type Caller = {
 const ISSUED = 'binding:';
 const MAX_ANCESTORS = 4;
 
-function parsed(json: string | null): unknown {
+function parsed(json: string | null): JsonValue | undefined {
   if (json === null) return null;
   try {
     return JSON.parse(json);
@@ -73,7 +74,7 @@ function parsed(json: string | null): unknown {
 export function mcpClientOf(stored: string | null): { id: string; host: string | null; registration: 'cimd' | 'dcr'; redirectUri: string; scopes: McpScope[] } | undefined {
   const client = parsed(stored);
   if (typeof client !== 'object' || client === null || Array.isArray(client)) return undefined;
-  const { id, host, registration, redirectUri, scopes } = client as Record<string, unknown>;
+  const { id, host, registration, redirectUri, scopes } = client as JsonObject;
   if (typeof id !== 'string' || !(host === null || typeof host === 'string') || (registration !== 'cimd' && registration !== 'dcr') || typeof redirectUri !== 'string' || typeof scopes !== 'string') return undefined;
   const read = parseScopes(scopes);
   return read.unknown.length > 0 ? undefined : { id, host, registration, redirectUri, scopes: read.scopes };

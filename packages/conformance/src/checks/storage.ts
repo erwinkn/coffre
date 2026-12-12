@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject, JsonValue } from '@coffre/client';
 import type { Sql } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, until } from '../report.ts';
@@ -30,17 +32,17 @@ export async function scanTables(sql: Sql, names: string[], look: (where: string
   }
 }
 
-export function query<Row = Record<string, unknown>>(sql: Sql, statement: string, params: unknown[] = []): Promise<Row[]> {
+export function query<Row = Record<string, JsonValue | Uint8Array | Date>>(sql: Sql, statement: string, params: unknown[] = []): Promise<Row[]> {
   return sql.query<Row>(statement, params);
 }
 
-export async function insertRow(sql: Sql, table: string, row: Record<string, unknown>): Promise<void> {
+export async function insertRow(sql: Sql, table: string, row: Record<string, JsonValue | Uint8Array | Date>): Promise<void> {
   const fields = Object.keys(row).filter((field) => field !== 'active_subject');
   await query(sql, `INSERT INTO ${quoted(table)} (${fields.map(quoted).join(', ')}) VALUES (${fields.map((_, i) => `$${i + 1}`).join(', ')})`,
     fields.map((field) => row[field]));
 }
 
-export async function restoreRow(sql: Sql, table: string, row: Record<string, unknown>, key: string): Promise<void> {
+export async function restoreRow(sql: Sql, table: string, row: Record<string, JsonValue | Uint8Array | Date>, key: string): Promise<void> {
   const fields = Object.keys(row).filter((field) => field !== key && field !== 'active_subject');
   await query(sql, `UPDATE ${quoted(table)} SET ${fields.map((field, i) => `${quoted(field)} = $${i + 1}`).join(', ')} WHERE ${quoted(key)} = $${fields.length + 1}`,
     [...fields.map((field) => row[field]), row[key]]);
@@ -77,12 +79,12 @@ export type Body = {
   actor: string | null;
   request: string | null;
   objects: string[];
-  detail: Record<string, unknown>;
+  detail: JsonObject;
 };
 
 export async function logBodies(sql: Sql): Promise<Body[]> {
   const rows = await sql.query<{ body: string }>('SELECT body FROM (SELECT seq, 0 AS waiting, body FROM log UNION ALL SELECT id, 1, body FROM log_pending) entries ORDER BY waiting, seq');
-  return rows.map((row) => JSON.parse(row.body) as Body);
+  return rows.map((row) => parseJson(row.body) as Body);
 }
 
 export async function alerted(deployment: Deployment, table: string, ...key: unknown[]): Promise<void> {

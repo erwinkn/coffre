@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -61,7 +62,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = Record<string, unknown>;
+type Body = JsonObject;
 async function call(bearer: string, method: string, path: string, body?: unknown): Promise<[number, Body, string[], number]> {
   const [calls, statements] = [app.calls.length, app.statements];
   const got = await app.request(`/api${path}`, { method, headers: { authorization: `Bearer ${bearer}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

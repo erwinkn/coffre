@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { keyCounts, personalConfigs, places, type PlaceRow } from '../../db/queries/places.ts';
 import { can, permissionsAt, placeOf, projectsReached } from '../caller.ts';
 import { changed, weighed } from '../change.ts';
-import { ApiError, badRequest, refusal } from '../errors.ts';
+import {  badRequest, refusal } from '../errors.ts';
 import type { ApiContext } from '../context.ts';
 import { route } from '../route.ts';
 

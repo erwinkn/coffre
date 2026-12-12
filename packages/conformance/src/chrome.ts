@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -15,7 +17,7 @@ export type Loaded = {
   errors: string[];
 };
 
-export type VirtualCredential = Record<string, unknown> & { credentialId: string; rpId?: string };
+export type VirtualCredential = JsonObject & { credentialId: string; rpId?: string };
 
 const ANSWER_MS = 60_000;
 
@@ -39,14 +41,14 @@ export function findChrome(): string | null {
   return null;
 }
 
-type Message = { id?: number; method?: string; params?: Record<string, unknown>; result?: Record<string, unknown>; error?: { message: string }; sessionId?: string };
+type Message = { id?: number; method?: string; params?: JsonObject; result?: JsonObject; error?: { message: string }; sessionId?: string };
 
 export class Chrome {
   readonly #process: ChildProcess;
   readonly #socket: WebSocket;
   readonly #profile: string;
   #next = 0;
-  readonly #pending = new Map<number, { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }>();
+  readonly #pending = new Map<number, { resolve: (result: JsonObject) => void; reject: (error: Error) => void }>();
   readonly #listeners = new Set<(message: Message) => void>();
 
   private constructor(process: ChildProcess, socket: WebSocket, profile: string) {
@@ -54,7 +56,7 @@ export class Chrome {
     this.#socket = socket;
     this.#profile = profile;
     socket.addEventListener('message', (event) => {
-      const message = JSON.parse(String(event.data)) as Message;
+      const message = parseJson(String(event.data)) as Message;
       if (message.id !== undefined) {
         const pending = this.#pending.get(message.id);
         this.#pending.delete(message.id);
@@ -110,7 +112,7 @@ export class Chrome {
     return new Chrome(child, socket, profile);
   }
 
-  #send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<Record<string, unknown>> {
+  #send(method: string, params: JsonObject = {}, sessionId?: string): Promise<JsonObject> {
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

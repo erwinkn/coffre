@@ -131,6 +131,7 @@ before(async () => {
       }
       await answer(pipeOf(socket), connect).catch(() => undefined);
       socket.destroy();
+      return undefined;
     })();
   });
   listener.listen(0, '127.0.0.1');
@@ -664,7 +665,7 @@ test('a database that asks for more SCRAM iterations than any needs is refused b
 });
 
 test('a connection the app drops while the database has not answered leaves no socket open to it', async () => {
-  const silent = await fakeDatabase((socket, _, stage) => stage, '');
+  const silent = await fakeDatabase((_socket, _, stage) => stage, '');
   try {
     const raw = tcp({ host: '127.0.0.1', port });
     await once(raw, 'connect');

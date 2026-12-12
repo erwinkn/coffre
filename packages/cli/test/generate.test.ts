@@ -1,3 +1,4 @@
+import { parseJson, urlComponent } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -36,12 +37,12 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const pruned = /^\/api\/secrets\/app\/prod(?:%40me|@me)?\/([^/]+)\/prune$/.exec(req.url!);
     if (pruned !== null && req.method === 'POST') {
-      const key = decodeURIComponent(pruned[1]!);
-      const { minVersion } = JSON.parse(body) as { minVersion: number };
+      const key = urlComponent(pruned[1]!);
+      const { minVersion } = parseJson(body) as { minVersion: number };
       prunes.push({ key, minVersion });
       return send(200, { operationId: 'op', key, minVersion, currentVersion: held[key]?.version ?? minVersion });
     }
-    if (decodeURIComponent(req.url!).replace(/@me$/, '') !== '/api/secrets/app/prod') return send(404, { error: 'not_found', message: 'unknown project or environment' });
+    if (urlComponent(req.url!).replace(/@me$/, '') !== '/api/secrets/app/prod') return send(404, { error: 'not_found', message: 'unknown project or environment' });
     if (req.method === 'GET') {
       return send(200, {
         permissions: ['secret.read', 'secret.write'],
@@ -55,7 +56,7 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
         rotateAfterDays: null,
       });
     }
-    const patch = JSON.parse(body) as Record<string, Written>;
+    const patch = parseJson(body) as Record<string, Written>;
     writes.push(patch);
     const keys: Record<string, { version: number; sensitivity: string }> = {};
     for (const [key, written] of Object.entries(patch)) {
@@ -66,6 +67,7 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
       keys[key] = { version: held[key].version!, sensitivity };
     }
     send(200, { operationId: 'op', keys });
+    return undefined;
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');

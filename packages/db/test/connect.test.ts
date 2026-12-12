@@ -172,7 +172,7 @@ test("a URL's other parts are read as node-postgres reads them, and no query par
   assert.equal((postgresOptions('postgresql://u@db/coffre?sslmode=verify-full&sslpassword=key-pass').ssl as ConnectionOptions).passphrase, 'key-pass');
   assert.throws(() => postgresOptions('postgresql:///coffre?host=/var/run/postgresql'), /names its user/);
   assert.throws(() => postgresOptions('postgresql://u@db/coffre?query_timeout=5000'), /query_timeout is not supported/);
-  const direct = postgresClient('postgresql://u:p@db.example.com/coffre?sslnegotiation=direct') as unknown as { options: { sslnegotiation: unknown }; end(): Promise<void> };
+  const direct = postgresClient('postgresql://u:p@db.example.com/coffre?sslnegotiation=direct') as { options: { sslnegotiation: unknown }; end(): Promise<void> };
   assert.equal(direct.options.sslnegotiation, 'direct');
   void direct.end();
   assert.deepEqual(postgresOptions('postgresql://u@db/coffre?statement_timeout=2000&lock_timeout=1000&idle_in_transaction_session_timeout=60000').connection, {

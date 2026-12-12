@@ -73,7 +73,7 @@ export class Query<T = unknown> extends Promise<T> {
     return this.#origin?.stack ?? '';
   }
 
-  static get [Symbol.species](): PromiseConstructor {
+  static override get [Symbol.species](): PromiseConstructor {
     return Promise;
   }
 

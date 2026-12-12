@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/core/schemas';
+import type { JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -72,7 +74,7 @@ const written = async () => {
   const [row] = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending WHERE kept ORDER BY id DESC LIMIT 1`);
   return entryOf(world.keys, row!)!;
 };
-const named = async () => (await written()).rows.map(({ row, was, now }) => `${(JSON.parse(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
+const named = async () => (await written()).rows.map(({ row, was, now }) => `${(parseJson(row) as string[])[0]} ${was === null ? 'made' : was === now ? 'read' : 'replaced'}`).sort();
 const environmentRow = async (id: string) => (await rowsOf<{ slug: string; parent_id: string | null; owner: string | null; protected: boolean; project_id: string }>(world.owner, sql`SELECT slug, parent_id, owner, protected, project_id FROM environments WHERE id = ${id}`))[0];
 const reveal = (label: string, place: string, keys: string[], more: Partial<UseInput> = {}): UseInput => {
   const [projectSlug, environmentSlug] = place.split('/') as [string, string];
@@ -278,7 +280,7 @@ test("a workload's session makes an environment as its service may, with its key
 test('a making that is not what the contract says is a fault, before any read', async () => {
   const projectSlugs: unknown[] = ['', 'A', '-a', 'a_b', 'a~1', 'a'.repeat(64), 7, null];
   for (const slug of projectSlugs) await assert.rejects(vault.change({ ...making('dee-cli', 'x'), project: slug as string }), TypeError, String(slug));
-  const bad: Record<string, unknown>[] = [
+  const bad: JsonObject[] = [
     { environment: 'settings' }, { environment: 'users' }, { environment: 'Dev' }, { environment: 'dev~1' }, { environment: 'x'.repeat(64) },
     { parent: 7 }, { parent: 'x'.repeat(257) }, { protected: 'yes' }, { protected: undefined }, { mine: 'no' }, { project: null },
   ];

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -96,7 +97,7 @@ test('enrollment reaches use and compute, retries a full code, renews and drains
   const [binding] = (await ci.bindings.list(target)).bindings;
   assert.ok(binding);
   const id = binding.id;
-  const first = JSON.parse((await cli('enroll', 'app', '--expires', '1h', '--json')).stdout) as { id: string; code: string; hint: string; expiresAt: string };
+  const first = parseJson((await cli('enroll', 'app', '--expires', '1h', '--json')).stdout) as { id: string; code: string; hint: string; expiresAt: string };
   assert.match(first.code, /^coffre_enr_[\w-]{43}$/);
   assert.equal(first.hint, 'coffre_enr_…' + first.code.slice(-4));
   const options = { url: PUBLIC_URL, service: target, proof: enrollment(first.code), fetch: fetchApp, sigterm: false };
@@ -217,7 +218,6 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
   const issuer = 'https://token.actions.githubusercontent.com';
   const claims = { repository_id: '41532', repository_owner_id: '9919', ref: 'refs/heads/main', event_name: 'push' };
   const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  let strict: typeof app;
   const served = await listening({ request: async (path, init) => {
     const url = new URL(path, PUBLIC_URL);
     if (url.pathname === '/api/auth/logout') return new Response(null, { status: 503 });
@@ -228,7 +228,7 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
     return Response.json({ value: input + '.' + sign('sha256', Buffer.from(input), { key: keys.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url') });
   } });
   t.after(served.close);
-  strict = await openApp({ publicUrl: served.origin, gates, workloads: { useOnly: true },
+  const strict = await openApp({ publicUrl: served.origin, gates, workloads: { useOnly: true },
     auth: signin({ providers: [github({ clientId: 'gh', clientSecret: 'secret' })], workloads: { limits: processLimits(), useOnly: true } }),
     transport: { json: async () => ({ keys: [{ ...keys.publicKey.export({ format: 'jwk' }), kid: 'job', alg: 'ES256' }] }) },
   });
@@ -244,7 +244,7 @@ test('a useOnly deployment lets the designated GitHub job enroll over its key-bo
   });
   const result = await cli('--json');
   assert.match(result.stderr, /could not confirm logout/);
-  const minted = JSON.parse(result.stdout) as { id: string };
+  const minted = parseJson(result.stdout) as { id: string };
   assert.deepEqual((await manager.enrollments.list(target, id)).enrollments.map(row => [row.id, row.createdBy]), [[minted.id, deploy]]);
   assert.match((await cli('--promote', minted.id)).stdout, /Promoted/);
   await amend(world, 'enrollmentCodes', sql`id = ${minted.id}`, { expiresAt: new Date(Date.now() - 1) });

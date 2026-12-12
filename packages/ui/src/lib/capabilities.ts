@@ -22,7 +22,7 @@ const NONE: UiCapabilities = {
 
 export function deriveUiCapabilities(
   me: Me | null,
-  projects: readonly ProjectSummary[],
+  _projects: readonly ProjectSummary[],
 ): UiCapabilities {
   if (me === null) return NONE;
 

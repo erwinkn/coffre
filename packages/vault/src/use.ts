@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import type { PasskeyPolicy } from '@coffre/core/passkeys';
 import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Place } from '@coffre/core/access';
@@ -212,7 +213,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'secret', to_jsonb(t) FROM held t
     UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE t.environment_id IN (SELECT id FROM chain) AND t.restored_at IS NULL AND ${keyed(sql`t.key`)}
     UNION ALL ${versionPart}) parts`, { prepare: true });
-  const seen = Object.fromEntries(Object.keys(READ).map((part) => [part, []])) as unknown as Seen;
+  const seen: Seen = { credential: [], principal: [], identity: [], grant: [], role: [], binding: [], ancestor: [], policy: [], project: [], environment: [], secret: [], dismissed: [], version: [] };
   const routes: { name: string; digest: string }[] = [];
   let invalidRoute = false;
   for (const { part, row: wire } of found) {
@@ -398,7 +399,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
     const loggedAt = vault.now();
     const written = found.databaseTime ? databaseNow(found.databaseTime) : loggedAt;
     const unlogged = ask.purpose === 'use' ? memory.unlogged.get(as) : undefined;
-    const said = (objects: string[], items: readonly Given[], name: (item: Given) => string, more: Record<string, unknown> = {}) => pending(vault.keys[0]!, {
+    const said = (objects: string[], items: readonly Given[], name: (item: Given) => string, more: JsonObject = {}) => pending(vault.keys[0]!, {
       kept: false,
       action: 'secret.read',
       actor: caller.principal,

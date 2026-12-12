@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -294,7 +295,7 @@ test(`coffre export --format json prints, as UTF-8, JSON that parses back to exa
   const home = mkdtempSync(join(tmpdir(), 'coffre-export-properties-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   let answer = '';
-  const server = createServer((req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(answer));
+  const server = createServer((_req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(answer));
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -313,7 +314,7 @@ test(`coffre export --format json prints, as UTF-8, JSON that parses back to exa
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
     const [code] = await once(child, 'close');
     assert.equal(code, 0, stderr);
-    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(stdout))) as Record<string, string>;
+    const parsed = parseJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(stdout))) as Record<string, string>;
     const sorted = entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     assert.deepEqual(Object.entries(parsed), sorted);
   }, cliSettings);

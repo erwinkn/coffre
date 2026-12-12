@@ -1,3 +1,5 @@
+import { parseJson, urlComponent } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -83,7 +85,7 @@ let held: Session;
 let strict: ReturnType<typeof binding>;
 let handle: string;
 
-async function sessionOf(more: { by?: ReturnType<typeof binding>; constraints?: Record<string, unknown> } = {}): Promise<Session> {
+async function sessionOf(more: { by?: ReturnType<typeof binding>; constraints?: JsonObject } = {}): Promise<Session> {
   const key = await generateProofKey();
   const token = generateToken('workload');
   const row = session(token, more.by ?? strict, { jkt: await thumbprint(key.jwk), scope: ON_PROD, places: JSON.stringify([{ environmentId: prod.id }]), expiresAt: new Date(Date.now() + 3_600_000), ...(more.constraints === undefined ? {} : { constraints: JSON.stringify(more.constraints) }) });
@@ -115,11 +117,11 @@ beforeEach(async () => {
   held = await sessionOf();
 });
 
-type Sent = { status: number; body: Record<string, unknown>; headers: Headers };
+type Sent = { status: number; body: JsonObject; headers: Headers };
 
 async function read(response: Response): Promise<Sent> {
   const text = await response.text();
-  return { status: response.status, body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>), headers: response.headers };
+  return { status: response.status, body: text === '' ? {} : (parseJson(text) as JsonObject), headers: response.headers };
 }
 
 const proofOf = async (who: Session, method: string, url: string, headers: Record<string, string>, body: string) =>
@@ -353,7 +355,7 @@ test("a query rule's relative redirect to `#top` or `\"\"` gives a workload its 
     assert.equal(reached.at(-1)!.url, `/keyed/v1/${to}?page=2&api_key=${STRIPE_KEY}`);
     const location = moved.headers.get('location')!;
     assert.ok(location.endsWith(`/use/keyed/v1/${to}?page=2`), location);
-    assert.ok(!location.includes(STRIPE_KEY) && !decodeURIComponent(location).includes(STRIPE_KEY), location);
+    assert.ok(!location.includes(STRIPE_KEY) && !urlComponent(location).includes(STRIPE_KEY), location);
   }
 });
 

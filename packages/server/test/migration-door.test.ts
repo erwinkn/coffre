@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -49,7 +51,7 @@ async function ask(runtime: CoffreRuntime, path: string, init: RequestInit & { a
 
 async function migratedBefore(work: () => Promise<void>): Promise<void> {
   const ledger = migrationLedger(owner.db);
-  const entries = [...(await owner.db.execute<Record<string, unknown>>(sql`SELECT * FROM ${ledger}`))];
+  const entries = [...(await owner.db.execute<JsonObject>(sql`SELECT * FROM ${ledger}`))];
   assert.ok(entries.length > 0, 'the suite database is migrated');
   await owner.db.execute(sql`DELETE FROM ${ledger} WHERE id = (SELECT max(id) FROM ${ledger})`);
   try {
@@ -69,7 +71,7 @@ test("on a database an earlier release migrated, the app serves nothing but its 
   const runtime = freshRuntime();
   await migratedBefore(async () => {
     const api = await ask(runtime, '/api/me', { headers: { authorization: 'Bearer coffre_cli_x' } });
-    assert.deepEqual([api.status, api.rendered, (JSON.parse(api.body) as { error: string }).error, api.retry], [503, false, 'migrating', '30']);
+    assert.deepEqual([api.status, api.rendered, (parseJson(api.body) as { error: string }).error, api.retry], [503, false, 'migrating', '30']);
     assert.match(api.body, /an owner runs `coffre migrate`, as every deploy does first/);
     for (const [path, method] of [['/auth/signin/github', 'GET'], ['/mcp', 'POST'], ['/api/auth/oidc', 'POST'], ['/api/auth', 'GET'], ['/api/auth/device', 'POST'], ['/api/oauth/token', 'POST'], ['/.well-known/oauth-authorization-server', 'GET']] as const) {
       const answer = await ask(runtime, path, { method });
@@ -80,7 +82,7 @@ test("on a database an earlier release migrated, the app serves nothing but its 
     assert.match(page.body, /coffre's database lacks this version's migrations/);
     assert.equal((await ask(runtime, '/livez')).status, 200);
     const ready = await ask(runtime, '/readyz');
-    assert.deepEqual([ready.status, JSON.parse(ready.body)], [503, { ok: false }]);
+    assert.deepEqual([ready.status, parseJson(ready.body)], [503, { ok: false }]);
     assert.equal(runtime.schema.migrated, false);
   });
   assert.deepEqual(asked, []);
@@ -99,7 +101,12 @@ test('once the app has seen its database migrated, it asks no more', async () =>
 
 test('a database that cannot be reached is let through the door, to meet its outage; any other failure of the question fails the request', async (t) => {
   t.mock.method(console, 'error', () => undefined);
-  const failing = (error: unknown) => ({ execute: () => Promise.reject(error), select: () => { throw error; } }) as unknown as Database;
+  const failing = (error: unknown) => {
+    const fail = (): never => { throw error; };
+    const failed: object = { execute: () => Promise.reject(error), select: fail };
+    // Safety: Both entry points fail before the query can use a result or another method.
+    return failed as Database;
+  };
   const coded = (message: string, code: string) => Object.assign(new Error(message), { code });
   for (const error of [coded('connect ECONNREFUSED 127.0.0.1:1', 'ECONNREFUSED'), new Error('Server connection attempt failed: destination_unavailable')]) {
     const runtime = freshRuntime(failing(error));

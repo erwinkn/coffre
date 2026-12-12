@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import type { Client } from '@coffre/db';
 import { postgresClient, type PostgresClient } from '@coffre/db/connect';
 
@@ -103,7 +104,7 @@ export function watched<C extends Client>(client: C, heard: (sent: Sent) => void
   return watch(client, false);
 }
 
-export function answering(answer: (text: string, values: unknown[]) => Record<string, unknown>[] = () => []): Client {
+export function answering(answer: (text: string, values: unknown[]) => JsonObject[] = () => []): Client {
   const unsafe = (text: string, values: unknown[] = []) => {
     let asArrays = false;
     const statement = {
@@ -124,5 +125,6 @@ export function answering(answer: (text: string, values: unknown[]) => Record<st
   const begin = async () => {
     throw new Error('no transaction here');
   };
-  return { unsafe, begin } as unknown as Client;
+  // Safety: This fixture supports only the thenable and values operations Drizzle uses for reads.
+  return { unsafe: unsafe as Client['unsafe'], begin };
 }

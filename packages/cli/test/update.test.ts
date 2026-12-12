@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -41,9 +43,9 @@ test('update moves every @coffre/* pin of a deployment, and nothing else', () =>
     const dir = mkdtempSync(join(tmpdir(), `coffre-update-${kind}-`));
     try {
       cpSync(join(examples, kind, 'package.json'), join(dir, 'package.json'));
-      const before = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+      const before = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
       bumpPins(dir, '9.9.9');
-      const after = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+      const after = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
       assert.ok(Object.keys(coffrePins(dir)).length >= 3, `${kind} pins coffre's packages`);
       assert.ok(Object.values(coffrePins(dir)).every((version) => version === '9.9.9'));
       for (const field of ['dependencies', 'devDependencies']) {
@@ -242,7 +244,7 @@ test("a deployment pins coffre's pnpm, beside \"private\", whatever it had", () 
   try {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'secrets', private: true, type: 'module' }));
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), undefined);
-    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
+    assert.deepEqual(Object.keys(parseJson(readFileSync(join(dir, 'package.json'), 'utf8'))), ['name', 'private', 'packageManager', 'type']);
     assert.equal(pinPackageManager(dir, 'pnpm@12.18.0'), null, 'right already');
     assert.equal(pinPackageManager(dir, 'pnpm@11.8.0'), 'pnpm@12.18.0');
   } finally {
@@ -330,7 +332,7 @@ test("a lockfile is read by its project's document: pnpm 12's own, first, names 
 });
 
 test("the Start app's packages update moves are @coffre/ui's peers, Vite's plugins for them, and what Cloudflare's peers on", () => {
-  const { peerDependencies } = JSON.parse(readFileSync(join(examples, '..', 'packages', 'ui', 'package.json'), 'utf8')) as {
+  const { peerDependencies } = parseJson(readFileSync(join(examples, '..', 'packages', 'ui', 'package.json'), 'utf8')) as {
     peerDependencies: Record<string, string>;
   };
   assert.deepEqual(
@@ -343,15 +345,15 @@ test("a deployment's Start app packages move to the template's versions, and not
   const dir = mkdtempSync(join(tmpdir(), 'coffre-start-pins-'));
   try {
     const template = join(examples, 'workers');
-    const manifest = JSON.parse(readFileSync(join(template, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
+    const manifest = parseJson(readFileSync(join(template, 'package.json'), 'utf8')) as Record<string, Record<string, string>>;
     manifest.dependencies!.react = '19.0.0';
     manifest.devDependencies!.typescript = '5.0.0';
     writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest));
     const moves = startPinMoves(dir, template);
-    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: JSON.parse(readFileSync(join(template, 'package.json'), 'utf8')).dependencies.react }]);
+    assert.deepEqual(moves, [{ name: 'react', from: '19.0.0', to: parseJson(readFileSync(join(template, 'package.json'), 'utf8')).dependencies.react }]);
     movePins(dir, moves);
     assert.deepEqual(startPinMoves(dir, template), []);
-    assert.equal((JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>).devDependencies!.typescript, '5.0.0');
+    assert.equal((parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string>>).devDependencies!.typescript, '5.0.0');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -417,7 +419,7 @@ async function heldDeployment(latest = '9.9.9') {
     cpSync(join(examples, 'workers', file), join(dir, file));
   }
   bumpPins(dir, CLEAN_BREAK);
-  const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, unknown>;
+  const manifest = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as JsonObject;
   delete manifest.packageManager;
   writeFileSync(join(dir, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const bin = join(dir, '.bin');
@@ -531,7 +533,7 @@ test('held back, update on a terminal lets them through by name, until each is o
     assert.equal(run.code, 0, run.output);
     const pins = coffrePins(dir);
     assert.ok(Object.values(pins).every((version) => version === '9.9.9'));
-    assert.equal((JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager: string }).packageManager, 'pnpm@12.18.0');
+    assert.equal((parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager: string }).packageManager, 'pnpm@12.18.0');
     assert.match(readFileSync(join(dir, 'pnpm-workspace.yaml'), 'utf8'), /  - 'pg-protocol@1\.16\.1' # coffre update: until \S+, for coffre 9\.9\.9/);
   } finally {
     close();
@@ -584,7 +586,7 @@ test("an earlier release's CLI moves a deployment with the pages and pins the re
     assert.equal(readFileSync(join(dir, 'planner-ran'), 'utf8'), `update --plan ${dir}\n`);
     assert.equal(existsSync(join(dir, later)) && readFileSync(join(dir, later), 'utf8'), '// a page coffre 9.9.9 adds\n', run.stderr);
     assert.match(run.stderr, /Changed coffre's page files: app\/src\/routes\/_coffre\/later\.tsx/);
-    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    const manifest = parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
     assert.equal(manifest.dependencies.react, '19.9.0');
     assert.ok(Object.values(coffrePins(dir)).every((version) => version === '9.9.9'));
   } finally {
@@ -606,14 +608,14 @@ test("a release's CLI names the pages a deployment gains since its pins, its Sta
       const ran = spawnSync(process.execPath, ['--conditions=coffre:source', main, 'update', '--plan', dir], { cwd: tmpdir(), encoding: 'utf8' });
       assert.equal(ran.status, 0, ran.stderr);
       assert.equal(ran.stdout.trim().split('\n').length, 1);
-      return JSON.parse(ran.stdout) as Plan;
+      return parseJson(ran.stdout) as Plan;
     };
     bumpPins(dir, '0.4.6');
     movePins(dir, [{ name: 'react', from: '', to: '19.0.0' }]);
     const plan = ask();
     assert.deepEqual(plan.pages, { changes: [{ path: apps, was: null, becomes: readFileSync(join(templateDir('node'), apps), 'utf8') }] });
     assert.deepEqual(plan.start.map(({ name, from }) => [name, from]), [['react', '19.0.0']]);
-    assert.equal(plan.packageManager, JSON.parse(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
+    assert.equal(plan.packageManager, parseJson(readFileSync(join(templateDir('node'), 'package.json'), 'utf8')).packageManager);
     bumpPins(dir, '0.5.0');
     assert.deepEqual(ask().pages, { changes: [] });
   } finally {
@@ -758,7 +760,7 @@ test("the release's own CLI is the registry's, as the deployment's .npmrc names 
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
     assert.equal(await new Promise((resolve) => child.on('close', resolve)), 0, stderr);
-    assert.equal((JSON.parse(stdout) as Plan).packageManager, 'pnpm@9.9.9');
+    assert.equal((parseJson(stdout) as Plan).packageManager, 'pnpm@9.9.9');
     assert.ok(existsSync(join(work, 'registry-ran')));
     assert.ok(!existsSync(join(work, 'home-ran')) && !existsSync(join(work, 'global-ran')));
   } finally {

@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { ACCESS_TOKEN_MINUTES, APPROVAL_SECONDS, CODE_SECONDS, isMcpScope, MAX_ASK_ARGUMENTS, MAX_CLIENTS, MAX_CONNECTIONS, MAX_PENDING, MCP_SCOPES, MCP_SHOWS, redirectKind, redirectMatches, scopeString, supersedes, type McpScope } from '@coffre/core/mcp';
@@ -205,7 +206,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
       const expiresAt = new Date(Math.min(at + ACCESS_TOKEN_MINUTES * 60_000, ends.getTime()));
       writes.push(put(credentials, mcpRow({
         id: access, tokenHash: Buffer.from(tokens.access, 'hex'), generation: row.generation, principal: row.principal, label: row.label, createdAt: now, createdBy: row.principal,
-        codeHash: null, expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...(JSON.parse(row.client!) as object), scopes: scopeString(scopes) }), challenge: null,
+        codeHash: null, expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...(parseJson(row.client!) as object), scopes: scopeString(scopes) }), challenge: null,
       })));
       return {
         writes,

@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
@@ -50,7 +51,7 @@ export class FakeGitHub {
       {
         method: 'GET',
         path: new RegExp(`^${API}/user/memberships/orgs/[^/]+$`),
-        handler: async (req, res, url) => this.#membership(req, res, decodeURIComponent(url.pathname.split('/').pop()!)),
+        handler: async (req, res, url) => this.#membership(req, res, urlComponent(url.pathname.split('/').pop()!)),
       },
     ];
   }

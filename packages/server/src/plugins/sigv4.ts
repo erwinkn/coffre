@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 export type AwsKeys = { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
 const encoder = new TextEncoder();
@@ -13,7 +14,7 @@ function strict(text: string): string {
 }
 
 function canonicalPath(pathname: string, service: string): string {
-  if (service === 's3') return pathname.split('/').map((segment) => strict(decodeURIComponent(segment))).join('/');
+  if (service === 's3') return pathname.split('/').map((segment) => strict(urlComponent(segment))).join('/');
   const segments: string[] = [];
   for (const segment of pathname.split('/')) {
     if (segment === '' || segment === '.') continue;

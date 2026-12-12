@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parseJson } from '@coffre/client';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
@@ -356,7 +357,6 @@ async function send(request: Request, to: Target, hint?: Hint, handled: readonly
     fail(unreachable(to.origin, error));
   }
 
-  const relogin = `run \`coffre login ${to.origin}\``;
   if (response.status >= 300 && response.status < 400) {
     fail(`${to.origin} redirected to ${response.headers.get('location') ?? 'elsewhere'}; is that the right address?`);
   }
@@ -1741,7 +1741,7 @@ function initProject(args: string[]): void {
   const unreleased = UNRELEASED[kind];
   if (unreleased !== undefined) fail(unreleased);
   const dir = resolve(positionals[0] ?? '.');
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  const { version } = parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   const files = attempt(() => init(kind, dir, version));
   for (const file of files) process.stdout.write(`  ${file}\n`);
   const at = dir === process.cwd() ? null : (positionals[0] ?? null);
@@ -1760,7 +1760,7 @@ const sessionFlags = attempt(() => readSession(line.session));
 const connect = () => client();
 const making = () => client(target(), undefined, [409]);
 
-const COMMANDS: Record<Command, (args: string[]) => unknown> = {
+const COMMANDS: Record<Command, (args: string[]) => void | Promise<void>> = {
   init: initProject,
   keys,
   setup: async (args) => (await import('./setup.ts')).setup(args),

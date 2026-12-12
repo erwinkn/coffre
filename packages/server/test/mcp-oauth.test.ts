@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -99,7 +100,7 @@ async function describeAs(label: string, ask: Partial<Ask>): Promise<Response> {
 async function describe(ask: Partial<Ask>, label = 'ada-web') {
   const response = await describeAs(label, ask);
   assert.equal(response.status, 200, await response.clone().text());
-  return response.json() as Promise<Record<string, unknown>>;
+  return response.json() as Promise<JsonObject>;
 }
 
 function decideAs(label: string, ask: Partial<Ask>, answer: { approve: boolean; scopes?: string[] }): Promise<Response> {
@@ -120,10 +121,10 @@ function form(path: string, fields: Record<string, string>): Promise<Response> {
   return app.request(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields).toString() });
 }
 
-async function token(fields: Record<string, string>): Promise<[number, Record<string, unknown>]> {
+async function token(fields: Record<string, string>): Promise<[number, JsonObject]> {
   const response = await form('/api/oauth/token', fields);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  return [response.status, (await response.json()) as Record<string, unknown>];
+  return [response.status, (await response.json()) as JsonObject];
 }
 
 type Tokens = { access_token: string; refresh_token: string; expires_in: number; scope: string; token_type: string };
@@ -154,7 +155,7 @@ test('the metadata documents say where the authorization server is, and what it 
     assert.deepEqual([response.status, calls, statements], [200, [], 0]);
     assert.deepEqual(await response.json(), { resource: RESOURCE, authorization_servers: [PUBLIC_URL], scopes_supported: ['read'], bearer_methods_supported: ['header'], resource_name: 'coffre at secrets.acme.example' });
   }
-  const server = (await (await app.request('/.well-known/oauth-authorization-server')).json()) as Record<string, unknown>;
+  const server = (await (await app.request('/.well-known/oauth-authorization-server')).json()) as JsonObject;
   assert.deepEqual([server.issuer, server.authorization_endpoint, server.token_endpoint, server.registration_endpoint, server.revocation_endpoint], [
     PUBLIC_URL, `${PUBLIC_URL}/oauth/authorize`, `${PUBLIC_URL}/api/oauth/token`, `${PUBLIC_URL}/api/oauth/register`, `${PUBLIC_URL}/api/oauth/revoke`]);
   assert.deepEqual(server.code_challenge_methods_supported, ['S256']);
@@ -372,7 +373,7 @@ test('registration keeps the redirects coffre accepts and leaves out the rest, a
   const register = (body: unknown) => app.request('/api/oauth/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const [response, calls, statements] = await cost(() => register({ client_name: 'Cursor', redirect_uris: ['cursor://anysphere.cursor-retrieval/oauth/callback', 'http://127.0.0.1/callback', 'https://cursor.example/cb'], token_endpoint_auth_method: 'none' }));
   assert.deepEqual([response.status, calls, statements], [201, ['change'], 0]);
-  const registered = (await response.json()) as Record<string, unknown>;
+  const registered = (await response.json()) as JsonObject;
   assert.match(String(registered.client_id), /^[0-9a-f-]{36}$/);
   assert.deepEqual([registered.client_name, registered.redirect_uris, registered.token_endpoint_auth_method], ['Cursor', ['http://127.0.0.1/callback', 'https://cursor.example/cb'], 'none']);
   assert.equal(typeof registered.client_id_issued_at, 'number');
@@ -397,11 +398,11 @@ test('registration keeps the redirects coffre accepts and leaves out the rest, a
     const refused = await register(body);
     assert.deepEqual([refused.status, ((await refused.json()) as { error: string }).error], [400, error]);
   }
-  const unnamed = (await (await register({ client_name: '\u0007​', redirect_uris: ['https://x.example/cb'] })).json()) as Record<string, unknown>;
+  const unnamed = (await (await register({ client_name: '\u0007​', redirect_uris: ['https://x.example/cb'] })).json()) as JsonObject;
   assert.equal(unnamed.client_name, 'Unnamed app');
-  const half = (await (await register({ client_name: '\udc00', redirect_uris: ['https://x.example/cb'] })).json()) as Record<string, unknown>;
+  const half = (await (await register({ client_name: '\udc00', redirect_uris: ['https://x.example/cb'] })).json()) as JsonObject;
   assert.equal(half.client_name, 'Unnamed app', 'half of a surrogate pair is no text');
-  const long = (await (await register({ client_name: `${'a'.repeat(99)} b`, redirect_uris: ['https://x.example/cb'] })).json()) as Record<string, unknown>;
+  const long = (await (await register({ client_name: `${'a'.repeat(99)} b`, redirect_uris: ['https://x.example/cb'] })).json()) as JsonObject;
   assert.equal(long.client_name, 'a'.repeat(99), 'cut, then trimmed');
 });
 
@@ -431,7 +432,7 @@ test("Connected apps lists a person's redeemed connections, and Disconnect ends 
   const list = async (label: string) => {
     const response = await app.request('/api/apps', { headers: as(label) });
     assert.equal(response.status, 200);
-    return ((await response.json()) as { apps: Record<string, unknown>[] }).apps;
+    return ((await response.json()) as { apps: JsonObject[] }).apps;
   };
   const [apps, calls, statements] = await cost(() => list('ada-web'));
   assert.deepEqual([calls, statements], [['caller'], 1]);

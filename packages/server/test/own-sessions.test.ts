@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -59,7 +60,7 @@ beforeEach(async () => {
   app.calls.length = 0;
 });
 
-type Body = { error?: string; reason?: string } & Record<string, unknown>;
+type Body = { error?: string; reason?: string } & JsonObject;
 const call = async (bearer: string, path: string): Promise<[number, Body]> => {
   const got = await app.request(`/api${path}`, { headers: { authorization: `Bearer ${bearer}` } });
   return [got.status, (await got.json()) as Body];
@@ -74,7 +75,7 @@ test("a person's live sessions, the one last used first, the request's own marke
   const [[status, body], calls, statements] = await cost(() => call('bo-cli2', '/sessions'));
   assert.equal(status, 200, JSON.stringify(body));
   assert.deepEqual([calls, statements], [['caller'], 1]);
-  const sessions = body.sessions as Record<string, unknown>[];
+  const sessions = body.sessions as JsonObject[];
   assert.deepEqual(sessions.map((session) => session.id), [ids.cli2, ids.browser, ids.cli]);
   assert.equal(body.more, false);
   assert.deepEqual(sessions[1], {
@@ -83,7 +84,7 @@ test("a person's live sessions, the one last used first, the request's own marke
   });
   assert.deepEqual(sessions.map((session) => [session.kind, session.provider, session.hint, session.current]), [['cli', 'acme', '', true], ['browser', 'github', 'coffre_brw_…b001', false], ['cli', null, 'coffre_cli_…c001', false]]);
   const [, again] = await call('bo-cli', '/sessions');
-  assert.deepEqual((again.sessions as Record<string, unknown>[]).filter((session) => session.current).map((session) => session.id), [ids.cli]);
+  assert.deepEqual((again.sessions as JsonObject[]).filter((session) => session.current).map((session) => session.id), [ids.cli]);
 });
 
 test("a person's linked accounts, the oldest first: one `caller` and one statement", async () => {
@@ -140,9 +141,11 @@ test('only a person on a session of theirs lists them: a personal token and a se
 
 test("behind Cloudflare Access there are no sessions or accounts of coffre's to list: 404, before the vault is asked", async () => {
   const asked: string[] = [];
-  const ctx = { auth: { mode: 'cloudflare' }, vault: new Proxy({}, { get: (_, name) => () => asked.push(String(name)) }), caller: async () => asked.push('caller') } as unknown as ApiContext;
+  const vault = new Proxy({}, { get: (_, name) => () => asked.push(String(name)) });
+  const ctx: Pick<ApiContext, 'caller'> & { auth: { mode: 'cloudflare' }; vault: object } = { auth: { mode: 'cloudflare' }, vault, caller: async () => { asked.push('caller'); throw new Error('unexpected caller'); } };
   for (const key of ['GET /sessions', 'GET /identities'] as const) {
-    await assert.rejects((routes[key].run as (ctx: ApiContext, call: unknown) => Promise<unknown>)(ctx, { params: {}, query: {} }), (error: ApiError) => error.code === 'not_found', key);
+    // Safety: Cloudflare mode must refuse the route before the rest of the context is read.
+    await assert.rejects((routes[key].run as (ctx: ApiContext, call: unknown) => Promise<object>)(ctx as ApiContext, { params: {}, query: {} }), (error: ApiError) => error.code === 'not_found', key);
   }
   assert.deepEqual(asked, []);
 });

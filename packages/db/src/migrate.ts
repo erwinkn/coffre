@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/core/schemas';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -125,7 +126,7 @@ export function migrationsFolder(): string {
 
 async function expectedMigrations(): Promise<ExpectedMigration[]> {
   const folder = migrationsFolder();
-  const journal = JSON.parse(await readFile(`${folder}/meta/_journal.json`, 'utf8')) as { entries?: JournalEntry[] };
+  const journal = parseJson(await readFile(`${folder}/meta/_journal.json`, 'utf8')) as { entries?: JournalEntry[] };
   if (!Array.isArray(journal.entries)) {
     throw new Error('invalid Drizzle migration journal');
   }
@@ -224,7 +225,7 @@ async function postgresMigrator(url: string): Promise<Migrator> {
     async unlock() {
       await client.unsafe('SELECT pg_advisory_unlock($1::bigint)', [MIGRATION_LOCK_KEY]);
     },
-    migrate: (migrationsFolder) => migrate(createDatabase(client) as unknown as Parameters<typeof migrate>[0], { migrationsFolder }),
+    migrate: (migrationsFolder) => migrate(createDatabase(client) as Parameters<typeof migrate>[0], { migrationsFolder }),
     async restrict(backupLogin) {
       await restrictDatabase(client);
       if (backupLogin !== undefined) {

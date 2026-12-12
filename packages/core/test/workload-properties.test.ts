@@ -1,3 +1,5 @@
+import { parseJson, urlComponent } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as hegel from '@hegeldev/hegel';
@@ -94,7 +96,7 @@ test(`a proof verifies for its request, its signature twin with the same jti, an
       changed.token = `${r.token.slice(0, -1)}${r.token.endsWith('A') ? 'B' : 'A'}`;
       break;
     case 'claim': {
-      const claims = { ...parsed.claims } as Record<string, unknown>;
+      const claims = { ...parsed.claims } as JsonObject;
       const name = tc.draw(gs.sampledFrom(Object.keys(claims)));
       claims[name] = typeof claims[name] === 'number' ? (claims[name] as number) + 1 : `${String(claims[name]).slice(0, -1)}${String(claims[name]).endsWith('A') ? 'B' : 'A'}`;
       sent = `${parsed.signingInput.split('.')[0]}.${base64url(ENCODER.encode(JSON.stringify(claims)))}.${proof.split('.')[2]}`;
@@ -173,9 +175,9 @@ const KEY_NAMING_PROFILES: readonly WorkloadProfile[] = ['github', 'github-reusa
 const ENVIRONMENTS = ['6b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3', 'a0b1c2d3-e4f5-4061-8273-8495a6b7c8d9'];
 const KEYS = ['0f0e0d0c-0b0a-4908-8706-050403020100', 'ffeeddcc-bbaa-4998-8776-554433221100', '12345678-9abc-4def-8123-456789abcdef'];
 
-function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, unknown> {
+function spelled(tc: hegel.TestCase, profile: WorkloadProfile): JsonObject {
   const allowed = POLICY_FIELDS[profile];
-  const policy: Record<string, unknown> = {};
+  const policy: JsonObject = {};
   const caseOf = (id: string) => (tc.draw(gs.booleans()) ? id.toUpperCase() : id);
   const some = <T>(items: readonly T[]) => tc.draw(gs.arrays(gs.sampledFrom(items), { maxSize: 4 }));
   for (const field of allowed) {
@@ -200,7 +202,7 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): Record<string, u
   return Object.fromEntries(Object.entries(policy).sort(() => (tc.draw(gs.booleans()) ? 1 : -1)));
 }
 
-function meaning(profile: WorkloadProfile, policy: Record<string, unknown>) {
+function meaning(profile: WorkloadProfile, policy: JsonObject) {
   const reads = policy.reads === undefined ? {} : Object.fromEntries(Object.entries(policy.reads as Record<string, { keys?: string[] | '*' }>).map(([id, read]) => [id.toLowerCase(), {
     keys: read.keys === '*' ? '*' : [...new Set((read.keys ?? []).map((key) => key.toLowerCase()))].sort(),
   }]).filter(([, read]) => (read as { keys: unknown }).keys === '*' || ((read as { keys: string[] }).keys.length > 0))
@@ -226,10 +228,10 @@ test(`a policy has one spelling: two that mean the same are the same text, and t
   const profile = tc.draw(gs.sampledFrom(Object.keys(POLICY_FIELDS) as WorkloadProfile[]));
   const a = spelled(tc, profile);
   const b = spelled(tc, profile);
-  const text = (policy: Record<string, unknown>) => policyText(checkPolicy(profile, policy, { service: 'token:api-prod' }));
+  const text = (policy: JsonObject) => policyText(checkPolicy(profile, policy, { service: 'token:api-prod' }));
   const [ta, tb] = [text(a), text(b)];
   assert.equal(ta === tb, JSON.stringify(meaning(profile, a)) === JSON.stringify(meaning(profile, b)), `${ta} / ${tb}`);
-  assert.equal(text(JSON.parse(ta) as Record<string, unknown>), ta);
+  assert.equal(text(parseJson(ta) as JsonObject), ta);
 }, propertySettings(256)));
 
 const CREDENTIALS = ['stripe', 'openai', 'dfns-key'];
@@ -278,7 +280,7 @@ function reference(paths: readonly string[], url: string): boolean {
 }
 
 function upstreamReads(url: string): string {
-  const decoded = new URL(url).pathname.split('/').map((part) => decodeURIComponent(part).split(';')[0]).join('/');
+  const decoded = new URL(url).pathname.split('/').map((part) => urlComponent(part).split(';')[0]).join('/');
   return new URL(decoded, 'https://api.stripe.com').pathname;
 }
 

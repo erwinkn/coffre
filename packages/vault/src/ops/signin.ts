@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { challengeFreshAt } from '@coffre/core/passkeys';
 import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
 import { randomUUID } from 'node:crypto';
@@ -10,10 +11,8 @@ import {
   DEVICE_TTL_SECONDS,
   heldColumns,
   holds as holdsAt,
-  isScope,
   issuedGrant,
   issuesCredential,
-  managesService,
   MAX_PERSONAL_TOKEN_MINUTES,
   MAX_SCOPE_PLACES,
   ownsProject,
@@ -21,20 +20,16 @@ import {
   protectedWithin,
   ROLE_ID,
   ROLES,
-  runsInstance,
   scopeDefinition,
   USER_CODE,
   type Holdings,
-  type Permission,
   type Place,
   type Policy,
   type RoleDefinition,
-  type Scope,
   type ScopeGrant,
-  type ServiceAccount,
 } from '@coffre/core/access';
 import type { Account, AccountLink, AccountUnlink, Answers, Asked, CredentialEnd, DeviceDecide, Presented, SigninChanges, TokenCreate } from '@coffre/core/vault';
-import { credentials, deviceLogins, environments, grants, identities, passkeys, policy, principals, projects, roles } from '@coffre/db/schema';
+import { credentials, deviceLogins, environments, identities, passkeys, policy, principals, projects, roles } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
@@ -102,7 +97,7 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
       if (unsealed.account + unsealed.holder > 0) return { refused: 'tampered' };
       const now = new Date(at);
       const writes: Write[] = [];
-      const detail: Record<string, unknown> = { kind: 'browser', verified: 'app', provider, issuer, subject, emails };
+      const detail: JsonObject = { kind: 'browser', verified: 'app', provider, issuer, subject, emails };
       const members = [...seen.holder, ...seen.named];
       const memberOf = (id: string): Fresh<typeof principals> | undefined => {
         const row = members.find((other) => other.id === id);
@@ -340,7 +335,7 @@ export type Wanted = { project: string; environment: string | null; role: string
 
 export function scopeAsked(value: unknown): Wanted[] | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value as Record<string, unknown>);
+  const entries = Object.entries(value as JsonObject);
   if (entries.length === 0 || entries.length > MAX_SCOPE_PLACES) return undefined;
   const wanted: Wanted[] = [];
   for (const [path, role] of entries) {

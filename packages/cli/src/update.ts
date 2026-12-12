@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import { spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -107,7 +109,7 @@ export function deploymentMigrations(dir: string): string[] | null {
 }
 
 function journalTags(folder: string): string[] {
-  const journal = JSON.parse(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+  const journal = parseJson(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
   return journal.entries.map((entry) => entry.tag);
 }
 
@@ -223,7 +225,7 @@ const PNPM = /^pnpm@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+sha(?:1|224|256|384|51
 const ROUTES = 'app/src/routes/';
 
 export function parsePlan(said: unknown, dir: string): Plan {
-  const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const object = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
   const nullable = (value: unknown) => value === null || typeof value === 'string';
   if (!object(said)) throw new Error('not a plan');
   const { pages, start, packageManager } = said;
@@ -276,7 +278,7 @@ export async function planOf(version: string, dir: string, env: NodeJS.ProcessEn
     if (existsSync(join(dir, '.npmrc'))) copyFileSync(join(dir, '.npmrc'), join(scratch, '.npmrc'));
     await output('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', `${PACKAGE}@${version}`], scratch, env);
     const root = join(scratch, 'node_modules', PACKAGE);
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: Record<string, unknown> };
+    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: JsonObject };
     if (manifest.version !== version) throw new Error(`npm installed ${String(manifest.version)}`);
     const bin = manifest.bin?.coffre;
     if (typeof bin !== 'string') throw new Error('it has no coffre command');
@@ -571,7 +573,7 @@ function templatePackageManager(kind: Kind): string | null {
 }
 
 function coffrePackageManager(dir: string): string | undefined {
-  return (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager;
+  return (parseJson(readFileSync(join(dir, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager;
 }
 
 export function movedLines(moved: Moved[], held: Held[]): string[] {

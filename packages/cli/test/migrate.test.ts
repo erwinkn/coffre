@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -14,7 +15,7 @@ import { cliVersion } from '../src/version.ts';
 import { asSuperuser, database, emptyCluster, needsCluster } from './cluster.ts';
 
 const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
-const journal = JSON.parse(readFileSync(join(migrationsFolder(), 'meta', '_journal.json'), 'utf8')) as {
+const journal = parseJson(readFileSync(join(migrationsFolder(), 'meta', '_journal.json'), 'utf8')) as {
   entries: { tag: string; when: number }[];
 };
 const KNOWN = journal.entries.map((entry) => entry.tag);

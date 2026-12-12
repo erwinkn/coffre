@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,7 +12,7 @@ import { signedInWithToken } from './fakes.ts';
 
 const TOKEN = `coffre_cli_${'s'.repeat(43)}`;
 
-function entry(seq: number, fields: Record<string, unknown>) {
+function entry(seq: number, fields: JsonObject) {
   return {
     seq, author: 'vault', occurredAt: '2026-10-17T10:00:00.000Z', actorType: 'user', actorId: 'ada@acme.example',
     action: 'secret.read', decision: 'allow', reason: null, detail: false, subject: null, project: 'market', environment: 'prod',

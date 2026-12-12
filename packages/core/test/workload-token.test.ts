@@ -1,3 +1,5 @@
+import { parseJson } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -12,7 +14,7 @@ const at = (seconds: number) => Math.floor(NOW.getTime() / 1000) + seconds;
 async function signer(alg: 'RS256' | 'ES256', kid: string) {
   const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
   const jwk: JWK = { ...(await exportJWK(publicKey)), kid, alg, use: 'sig' };
-  const sign = (claims: Record<string, unknown>, header: Record<string, unknown> = {}) =>
+  const sign = (claims: JsonObject, header: { crit?: string[]; jwk?: JWK; kid?: string; 'x-nope'?: boolean } = {}) =>
     new SignJWT({ iss: ISSUER, sub: 'repo:acme/api:ref:refs/heads/main', aud: AUDIENCE, iat: at(-10), exp: at(290), ...claims })
       .setProtectedHeader({ alg, kid, ...header })
       .sign(privateKey, header.crit === undefined ? {} : { crit: { 'x-nope': true } });
@@ -113,12 +115,12 @@ test('an uploaded key set keeps the public keys that sign, written one way, and 
   assert.deepEqual(set.keys.map(({ thumbprint }) => thumbprint), set.keys.map(({ thumbprint }) => thumbprint).sort(), 'kept in the order of their thumbprints');
   assert.match(set.digest, /^[0-9a-f]{64}$/);
   assert.deepEqual(keySummaries(set.jwks), set.keys);
-  assert.ok((JSON.parse(set.jwks) as { keys: Record<string, unknown>[] }).keys.every((key) => key.x5c === undefined));
+  assert.ok((parseJson(set.jwks) as { keys: JsonObject[] }).keys.every((key) => key.x5c === undefined));
   const reordered = await uploadedKeys({ keys: [Object.fromEntries(Object.entries(rsa.jwk).reverse()), ec.jwk] });
   assert.equal(reordered.digest, set.digest);
   const { calculateJwkThumbprint } = await import('jose');
   assert.equal(set.keys.find(({ kid }) => kid === 'rs')!.thumbprint, await calculateJwkThumbprint(rsa.jwk));
-  await verify(await rsa.sign({}), JSON.parse(set.jwks).keys);
+  await verify(await rsa.sign({}), parseJson(set.jwks).keys);
 
   const invalid = (value: unknown, message: RegExp) => assert.rejects(uploadedKeys(value), (error: unknown) => error instanceof KeysInvalid && message.test(error.message));
   await invalid([rsa.jwk], /a JWKS/);

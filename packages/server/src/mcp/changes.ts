@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/client';
 import { shownMember } from '@coffre/client';
 import type { Permission } from '@coffre/core/access';
 import type { KeyWrite, Replaces } from '@coffre/core/vault';
@@ -25,7 +26,7 @@ export type Ask = { value: { label: string; note: string } };
 export type Change<I extends z.ZodObject = z.ZodObject> = {
   summary: (args: z.infer<I>) => string;
   place: (args: z.infer<I>) => string | null;
-  done: (args: z.infer<I>, at: Date) => { text: string; result: Record<string, unknown> };
+  done: (args: z.infer<I>, at: Date) => { text: string; result: JsonObject };
   check?: (tool: ToolContext, args: z.infer<I>) => Promise<void>;
   replaces?: (ctx: ApiContext, args: z.infer<I>) => Promise<Replaced>;
   preview: (ctx: ApiContext, args: z.infer<I>, viewing: Viewing, replaced: Detail[]) => Promise<Detail[]>;
@@ -101,7 +102,8 @@ const APPROVAL = z
   .describe("The approval's id from this tool's earlier answer, to hear what became of it: call again with the same arguments and this. Leave it out to ask anew.");
 
 export function changeTool<I extends z.ZodObject>(definition: ChangeTool<I>): Tool {
-  return { readOnly: false, ...definition, input: definition.input.extend({ approval: APPROVAL }), output: CHANGE_OUTPUT } as unknown as Tool;
+  // Safety: Each call validates the arguments against this tool’s own extended input schema.
+  return { readOnly: false, ...definition, input: definition.input.extend({ approval: APPROVAL }), output: CHANGE_OUTPUT } as Tool;
 }
 
 export const approved = 'Nothing changes until the person approves it on coffre.';

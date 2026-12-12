@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { get } from 'node:http';
 import { join } from 'node:path';
@@ -436,9 +437,9 @@ export function originOf(url: string): Origin {
   return {
     host: parsed.hostname,
     port: Number(parsed.port || 5432),
-    database: decodeURIComponent(parsed.pathname.slice(1)),
-    user: decodeURIComponent(parsed.username),
-    password: decodeURIComponent(parsed.password),
+    database: urlComponent(parsed.pathname.slice(1)),
+    user: urlComponent(parsed.username),
+    password: urlComponent(parsed.password),
   };
 }
 

@@ -1,3 +1,4 @@
+import { urlComponent } from '@coffre/client';
 import {
   type Account,
   type Binding,
@@ -67,7 +68,7 @@ export function isOurs(component: Component, bindings: readonly Binding[], recor
 }
 
 export function sameDatabase(origin: HyperdriveConfig['origin'], administrator: URL): boolean {
-  return origin.host === administrator.hostname && origin.database === decodeURIComponent(administrator.pathname.slice(1));
+  return origin.host === administrator.hostname && origin.database === urlComponent(administrator.pathname.slice(1));
 }
 
 export function ourConfig(configs: readonly HyperdriveConfig[], name: string, recorded: string | null, administrator: URL): HyperdriveConfig | undefined {

@@ -1,3 +1,4 @@
+import type { JsonObject, JsonValue } from '@coffre/client';
 import { execFile } from 'node:child_process';
 
 import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type KeysPlan, type WorkloadIds } from '@coffre/client';
@@ -472,7 +473,7 @@ async function platformBinding(platform: Platform, flags: TrustFlags, lookup: Pl
       if (Object.keys(extra).length > 0) throw new Error('an aws binding names the role alone: its proof carries no other claim');
       const arn = ROLE_ARN.exec(flags.aws!);
       if (arn === null) throw new Error(`--aws takes a role's ARN, arn:aws:iam::<account>:role/<name>, not ${flags.aws}`);
-      const [, account, name] = arn as unknown as [string, string, string];
+      const [, account, name] = arn;
       let roleId = flags['role-id'];
       if (roleId === undefined) {
         const found = await lookup.awsRole(name);
@@ -553,7 +554,7 @@ export function platformLookup(): PlatformLookup {
   };
 }
 
-function parsed(out: string, what: string, instead: string): unknown {
+function parsed(out: string, what: string, instead: string): JsonValue {
   try {
     return JSON.parse(out);
   } catch {
@@ -661,7 +662,7 @@ function custom(flags: TrustFlags): BindingRequest {
   return { profile: 'custom', issuer: flags.issuer!, claims: claimsFrom(flags) };
 }
 
-export function keySetFrom(text: string, path: string): { keys: Record<string, unknown>[] } {
+export function keySetFrom(text: string, path: string): { keys: JsonObject[] } {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -670,7 +671,7 @@ export function keySetFrom(text: string, path: string): { keys: Record<string, u
   }
   const keys = (value as { keys?: unknown } | null)?.keys;
   if (!Array.isArray(keys)) throw new Error(`${path} is no key set: --jwks-file takes { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it`);
-  return { keys: keys as Record<string, unknown>[] };
+  return { keys: keys as JsonObject[] };
 }
 
 export function keysLine(binding: Pick<BindingPlan, 'jwksUri' | 'keys'>): string {

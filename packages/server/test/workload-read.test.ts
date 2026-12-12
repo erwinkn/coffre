@@ -1,3 +1,4 @@
+import { parseJson } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -116,7 +117,7 @@ test("a session reads its plain values and those its binding lists in reads, by 
   }
   const planned = await session.fetch(`${PUBLIC_URL}/use/market/prod`, { headers: { accept: 'application/json' } });
   const body = await planned.text();
-  assert.deepEqual([planned.status, (JSON.parse(body) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
+  assert.deepEqual([planned.status, (parseJson(body) as { values: unknown }).values], [200, { TWILIO_SID: SID, STRIPE_WEBHOOK_SECRET: WEBHOOK }]);
   for (const held of [STRIPE, ROOT, HMAC]) assert.ok(!body.includes(held), body);
 });
 

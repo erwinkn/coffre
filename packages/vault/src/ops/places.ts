@@ -1,3 +1,4 @@
+import type { JsonObject } from '@coffre/core/schemas';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { allows, makesProjects, ownsProject, runsInstance, useOnly } from '@coffre/core/access';
@@ -189,7 +190,7 @@ function copied(
   seen: Seen<CopyParts>,
   unsealed: Unsealed<CopyParts>,
   { caller, place, from, made, copy, seed, at, heavy }: { caller: Asking; place: Row<typeof projects>; from: Row<typeof environments>; made: Fresh<typeof environments>; copy: EnvironmentCopy; seed: Buffer; at: number; heavy: boolean },
-): Refusal | { writes: Write[]; values: Value[]; lines: Record<string, unknown>[]; objects: string[]; forked: Forked } {
+): Refusal | { writes: Write[]; values: Value[]; lines: JsonObject[]; objects: string[]; forked: Forked } {
   if (unsealed.chain + unsealed.held + unsealed.dismissed + unsealed.source + unsealed.sourcePlace + unsealed.sourceProject > 0) return { refused: 'unreadable' };
   const layers = [from];
   for (let last = from; last.parentId !== null; ) {
@@ -206,7 +207,7 @@ function copied(
   const now = new Date(at);
   const writes: Write[] = [];
   const values: Value[] = [];
-  const lines: Record<string, unknown>[] = [];
+  const lines: JsonObject[] = [];
   const objects = new Set<string>();
   const forked: Forked = { keys: 0, references: 0, copied: [] };
   for (const key of names) {
@@ -311,7 +312,7 @@ type Asked<E extends Parts> = {
   seen: Seen<EditRead & E>;
   unsealed: Unsealed<EditRead & E>;
   at: number;
-  entry(detail: Record<string, unknown>, objects?: readonly string[]): Said;
+  entry(detail: JsonObject, objects?: readonly string[]): Said;
 };
 
 function editing<E extends Parts, A>(
@@ -350,7 +351,7 @@ function editing<E extends Parts, A>(
       if ('refused' in caller) return caller;
       const { place, there } = placed(seen as Seen<EditRead>);
       if (place === undefined || (environmentSlug !== undefined && there === undefined)) return NO_ACCESS;
-      const entry = (detail: Record<string, unknown>, objects: readonly string[] = []): Said => ({
+      const entry = (detail: JsonObject, objects: readonly string[] = []): Said => ({
         ...by(caller, shown),
         action,
         objects: [`project:${place.id}`, ...(there === undefined ? [] : [`environment:${there.id}`]), ...objects, `principal:${caller.principal}`, `credential:${caller.credential.id}`],

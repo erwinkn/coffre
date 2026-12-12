@@ -1,8 +1,9 @@
+import type { JsonObject } from '@coffre/client';
 import { BindingInvalid, claimAt, KEY_NAMING_PROFILES, type BindingClaims, type BindingPolicy, type CheckedBinding, type WorkloadProfile } from './workloads.ts';
 
 export type ProfileRules = {
   binding(binding: CheckedBinding, policy: BindingPolicy): void;
-  token(claims: Record<string, unknown>, binding: { issuer: string; claims: BindingClaims; policy: BindingPolicy }): string | null;
+  token(claims: JsonObject, binding: { issuer: string; claims: BindingClaims; policy: BindingPolicy }): string | null;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

@@ -1,10 +1,11 @@
+import { parseJson } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import { allows, covers, heldColumns, isCredentialScope, ownsProject, PROJECT_ONLY_PERMISSIONS, scopeDefinition, type CredentialScope, type Place, type ScopeGrant } from '@coffre/core/access';
 import { enrollmentContended, MAX_REPLICAS, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
 import { ROW_ID, SERVICE_MEMBER } from '@coffre/core/schemas';
 import type { Answers, Asked, EnrollmentChanges } from '@coffre/core/vault';
-import { bindings, credentials, enrollmentCodes, environments } from '@coffre/db/schema';
+import { bindings, enrollmentCodes, environments } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
@@ -17,7 +18,7 @@ import { HASH, presented, text, traced } from './input.ts';
 import { managesSealed, onSession, projectsOf, runs, serviceParts } from './services.ts';
 
 function mintedScope(binding: Row<typeof bindings>, policy: BindingPolicy, caller: Asking, places: readonly Row<typeof environments>[]): CredentialScope {
-  const scope: unknown = JSON.parse(binding.scope ?? '[]');
+  const scope: unknown = parseJson(binding.scope ?? '[]');
   if (!isCredentialScope(scope)) return [];
   const result: ScopeGrant[] = [];
   const projects = new Map<string, ScopeGrant>();
@@ -83,7 +84,7 @@ function management(input: Manage, vault: Deciding) {
     const [target] = seen.target;
     const [account] = seen.account;
     if (!account || account.status !== 'active' || !target || target.generation !== account.generation || target.principal !== member || target.profile !== 'enrollment' || target.revokedAt !== null || target.policy === null) return { refused: 'unknown_binding' };
-    const policy = JSON.parse(target.policy) as BindingPolicy;
+    const policy = parseJson(target.policy) as BindingPolicy;
     const mayManage = caller.holds.service ? caller.principal === policy.mintedBy : onSession(caller) && managesSealed(caller, seen, member, at);
     if (!mayManage) return { refused: 'no_access' };
     const needsManagementGrants = !caller.holds.service && !runs(caller);
@@ -184,7 +185,7 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     const [code] = seen.code;
     const [binding] = seen.binding;
     if (!code || !binding || binding.id !== code.bindingId || binding.profile !== 'enrollment' || !binding.policy || binding.revokedAt !== null) return { refused: 'unknown_code' };
-    const policy = JSON.parse(binding.policy) as BindingPolicy;
+    const policy = parseJson(binding.policy) as BindingPolicy;
     const fence = beside?.fence?.[0];
     const id = fence ? String(fence.id) : null;
     if (first === undefined) first = id;

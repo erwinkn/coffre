@@ -24,12 +24,12 @@ export class AccessKeysUnavailable extends Error {
   }
 }
 
-export type AccessVerifierIo = {
-  json?: (url: URL) => Promise<unknown>;
+export type AccessVerifierIo<Payload = unknown> = {
+  json?: (url: URL) => Promise<Payload>;
   now?: () => number;
 };
 
-async function fetchJson(url: URL): Promise<unknown> {
+async function fetchJson(url: URL): Promise<import('@coffre/client').JsonValue> {
   const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5_000), headers: { accept: 'application/json' } });
   if (response.status !== 200) {
     await response.body?.cancel();
@@ -41,7 +41,7 @@ async function fetchJson(url: URL): Promise<unknown> {
 export class AccessIdentityVerifier implements IdentityVerifier {
   readonly #config: AccessVerifierConfig;
   readonly #url: URL;
-  readonly #json: (url: URL) => Promise<unknown>;
+  readonly #json: NonNullable<AccessVerifierIo['json']>;
   readonly #now: () => number;
   #keys: { set: ReturnType<typeof createLocalJWKSet>; at: number } | null = null;
   #refreshed = Number.NEGATIVE_INFINITY;
