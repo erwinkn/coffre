@@ -699,6 +699,19 @@ test('roles set says what the change would do and saves it only with --apply, ke
   await assert.rejects(manage.rolesSet(() => assert.fail('no session is asked for'), ['developer'], made.io), /say what changes/);
 });
 
+test('a stale preview stops the change without retrying or claiming it was saved', async () => {
+  const { connect, calls, io, written } = fixture(({ method, path }) => {
+    if (method === 'GET') return LISTED_ROLES;
+    if (path.endsWith('dryRun=1')) return { impact: [], sentence: 'Changes what nobody holds', revision: '57.3f9a0c2e81b4d7a6' };
+    return Response.json({ error: 'conflict', reason: 'stale' }, { status: 409 });
+  });
+  await assert.rejects(manage.rolesSet(connect, ['developer', '--permissions', 'use', '--apply'], io), { status: 409 });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2]!.path, '/roles/developer?revision=57.3f9a0c2e81b4d7a6');
+  assert.deepEqual(calls[2]!.body, calls[1]!.body);
+  assert.equal(written.out, '');
+});
+
 test('roles reset puts an edited role back, shown first; roles remove deletes one an Owner made, and neither the other kind', async () => {
   const impact = { impact: [], sentence: 'Changes what nobody holds', revision: 'none.b20e94d1c6a8f305' };
   const reset = fixture(({ method, path }) => (method === 'GET' ? LISTED_ROLES : path.endsWith('dryRun=1') ? impact : { role: LISTED_ROLES.roles[0] }));

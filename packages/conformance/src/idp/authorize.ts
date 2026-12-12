@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 
-import { readParams, redirect, repeatedParam, sendHtml, type Route } from './http.ts';
+import { get, post, readParams, redirect, repeatedParam, sendHtml, type Route } from './http.ts';
 import type { DevIdp, RegisteredClient } from './idp.ts';
 import { consentPage, errorPage } from './pages.ts';
 import { isEmail, normalizeEmail } from './people.ts';
@@ -87,53 +87,28 @@ export class AuthorizationServer {
   }
 
   routes(flavor: Flavor): Route[] {
+    const authorize = (res: ServerResponse, params: URLSearchParams, decision?: { email: string; deny: boolean }) => {
+      const parsed = this.#parse(flavor, params);
+      if (parsed.kind !== 'ok') return this.#fail(flavor, res, parsed);
+      if (decision === undefined) {
+        const { hint } = parsed.request;
+        if (this.#idp.autoApprove && hint !== undefined && isEmail(hint)) return redirect(res, this.#approve(flavor, parsed, normalizeEmail(hint)));
+        return this.#page(flavor, res, 200, parsed, params);
+      }
+      if (decision.deny) return redirect(res, this.#location(flavor, parsed.redirectUri, { error: 'access_denied', ...flavor.denied, state: parsed.state }));
+      if (!isEmail(decision.email)) return this.#page(flavor, res, 400, parsed, params, 'Pick a persona or enter an email address.');
+      redirect(res, this.#approve(flavor, parsed, decision.email));
+    };
     return [
-      {
-        method: 'GET',
-        path: flavor.path,
-        handler: async (_req, res, url) => {
-          const parsed = this.#parse(flavor, url.searchParams);
-          if (parsed.kind !== 'ok') return this.#fail(flavor, res, parsed);
-
-          const hint = parsed.request.hint;
-          if (this.#idp.autoApprove && hint !== undefined && isEmail(hint)) {
-            return redirect(res, this.#approve(flavor, parsed, normalizeEmail(hint)));
-          }
-          this.#page(flavor, res, 200, parsed, url.searchParams);
-        },
-      },
-      {
-        method: 'POST',
-        path: flavor.path,
-        handler: async (req, res) => {
-          const params = await readParams(req);
-          if (params === null) {
-            return sendHtml(res, 400, errorPage(flavor.label, 'The form could not be read.'));
-          }
-          const email = normalizeEmail(params.get('email') ?? '');
-          const deny = params.has('deny');
-          params.delete('email');
-          params.delete('deny');
-
-          const parsed = this.#parse(flavor, params);
-          if (parsed.kind !== 'ok') return this.#fail(flavor, res, parsed);
-
-          if (deny) {
-            return redirect(
-              res,
-              this.#location(flavor, parsed.redirectUri, {
-                error: 'access_denied',
-                ...flavor.denied,
-                state: parsed.state,
-              }),
-            );
-          }
-          if (!isEmail(email)) {
-            return this.#page(flavor, res, 400, parsed, params, 'Pick a persona or enter an email address.');
-          }
-          redirect(res, this.#approve(flavor, parsed, email));
-        },
-      },
+      get(flavor.path, async (_req, res, url) => authorize(res, url.searchParams)),
+      post(flavor.path, async (req, res) => {
+        const params = await readParams(req);
+        if (params === null) return sendHtml(res, 400, errorPage(flavor.label, 'The form could not be read.'));
+        const decision = { email: normalizeEmail(params.get('email') ?? ''), deny: params.has('deny') };
+        params.delete('email');
+        params.delete('deny');
+        authorize(res, params, decision);
+      }),
     ];
   }
 

@@ -47,15 +47,20 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   return `${read.length} values read by the vault for ${purpose}, in one entry under ${operationId}`;
 }
 
-export async function auditProven({ admin }: People): Promise<string> {
-  let judged: ProofJudgment | undefined;
+async function provenPage(api: CoffreClient) {
+  let latest: { judged: ProofJudgment; listed: AuditEntryView[] } | undefined;
   await until('a page past the race between its head and its log', async () => {
-    judged = judgeProofs(await admin.api.audit.list({ detail: '1', limit: 200 }));
-    return !judged.racing;
+    const page = await api.audit.list({ detail: '1', limit: 200 });
+    latest = { judged: judgeProofs(page), listed: page.entries };
+    return !latest.judged.racing;
   }, PUBLISHED_SECONDS).catch((error: unknown) => {
-    if (judged === undefined) throw error;
+    if (latest === undefined) throw error;
   });
-  const { head, proven, failed, misplaced, missing } = judged!;
+  return latest!;
+}
+
+export async function auditProven({ admin }: People): Promise<string> {
+  const { judged: { head, proven, failed, misplaced, missing } } = await provenPage(admin.api);
   expect(head !== null, 'the audit page has no head');
   expect(failed.length === 0, 'entries the head numbers do not prove against it', failed.slice(0, 5));
   expect(misplaced.length === 0, 'an entry the head numbers is not proven, or one past it is', { head, misplaced: misplaced.slice(0, 5) });
@@ -117,16 +122,7 @@ export async function logCut(deployment: Deployment, { admin }: People): Promise
       for (const row of [...out]) await putBack(row);
     }
   });
-  let judged: ProofJudgment | undefined;
-  let listed: AuditEntryView[] = [];
-  await until('a page past the race between its head and its log', async () => {
-    const page = await admin.api.audit.list({ detail: '1', limit: 200 });
-    [judged, listed] = [judgeProofs(page), page.entries];
-    return !judged.racing;
-  }, PUBLISHED_SECONDS).catch((error: unknown) => {
-    if (judged === undefined) throw error;
-  });
-  const { failed, misplaced, missing } = judged!;
+  const { judged: { failed, misplaced, missing }, listed } = await provenPage(admin.api);
   const unproven = [...seqs].filter((seq) => !listed.some((entry) => entry.seq === seq && entry.proof === 'proven'));
   expect(unproven.length === 0 && failed.length === 0 && misplaced.length === 0 && missing !== null && missing.length === 0, 'the entries put back are not proven again', { unproven, failed: failed.slice(0, 5), misplaced: misplaced.slice(0, 5), missing });
   return "the newest change and use cut out of the log, each named in the signer's alert and proven nowhere on the audit page; put back, proven again";

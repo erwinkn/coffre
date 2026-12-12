@@ -43,6 +43,8 @@ export const DEFAULT_CLIENT = Object.freeze({
   clientSecret: 'coffre-local-secret',
 });
 
+type Signing = { audience: string; issuer?: string; expiresIn?: number; key?: CryptoKey };
+
 export class DevIdp {
   #server: Server | null = null;
   #port = 0;
@@ -203,60 +205,26 @@ export class DevIdp {
     return PERSONAS.find((p) => this.gitHubUserFor(p.email).login.toLowerCase() === wanted)?.email;
   }
 
-  async mintIdToken(opts: {
-    clientId: string;
-    email: string;
-    nonce?: string;
-    authTime?: number;
-    expiresIn?: number;
-  }): Promise<string> {
-    const email = normalizeEmail(opts.email);
-    return this.#sign(
-      {
-        sub: this.subjectFor(email),
-        auth_time: opts.authTime ?? Math.floor(Date.now() / 1000),
-        ...(opts.nonce !== undefined && { nonce: opts.nonce }),
-        email,
-        email_verified: true,
-        name: displayName(email),
-      },
-      { audience: opts.clientId, expiresIn: opts.expiresIn ?? 600 },
-    );
+  userInfo(email: string) {
+    return { sub: this.subjectFor(email), email, email_verified: true, name: displayName(email) };
   }
 
-  async mintUserToken(opts: {
-    audience: string;
-    email?: string;
-    sub?: string;
-    issuer?: string;
-    expiresIn?: number;
-    notBefore?: number;
-    key?: CryptoKey;
-  }): Promise<string> {
-    return this.#sign(
-      {
-        email: opts.email ?? 'admin@acme.example',
-        sub: opts.sub ?? '0f9a1c2e-1111-2222-3333-444455556666',
-        identity_nonce: 'devnonce',
-      },
-      opts,
-    );
+  async mintIdToken(opts: { clientId: string; email: string; nonce?: string; authTime?: number; expiresIn?: number }): Promise<string> {
+    return this.#sign({
+      ...this.userInfo(normalizeEmail(opts.email)),
+      auth_time: opts.authTime ?? Math.floor(Date.now() / 1000),
+      ...(opts.nonce !== undefined && { nonce: opts.nonce }),
+    }, { audience: opts.clientId, expiresIn: opts.expiresIn ?? 600 });
   }
 
-  async mintServiceToken(opts: {
-    audience: string;
-    commonName?: string;
-    issuer?: string;
-    expiresIn?: number;
-    key?: CryptoKey;
-  }): Promise<string> {
-    return this.#sign(
-      {
-        sub: '',
-        common_name: opts.commonName ?? 'e367826f93b8d71185e03fe518aff3b4.access',
-      },
-      opts,
-    );
+  async mintUserToken(opts: Signing & { email?: string; sub?: string; notBefore?: number }): Promise<string> {
+    return this.#sign({
+      email: opts.email ?? 'admin@acme.example', sub: opts.sub ?? '0f9a1c2e-1111-2222-3333-444455556666', identity_nonce: 'devnonce',
+    }, opts);
+  }
+
+  async mintServiceToken(opts: Signing & { commonName?: string }): Promise<string> {
+    return this.#sign({ sub: '', common_name: opts.commonName ?? 'e367826f93b8d71185e03fe518aff3b4.access' }, opts);
   }
 
   #dispatch(req: IncomingMessage, res: ServerResponse): void {
@@ -280,16 +248,7 @@ export class DevIdp {
     });
   }
 
-  async #sign(
-    claims: JsonObject,
-    opts: {
-      audience: string;
-      issuer?: string;
-      expiresIn?: number;
-      notBefore?: number;
-      key?: CryptoKey;
-    },
-  ): Promise<string> {
+  async #sign(claims: JsonObject, opts: Signing & { notBefore?: number }): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const expiresIn = opts.expiresIn ?? 900;
 

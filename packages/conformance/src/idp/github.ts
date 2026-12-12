@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { AuthorizationServer, Flavor, Grant } from './authorize.ts';
-import { authorizationToken, readParams, sendJson, type Route } from './http.ts';
+import { authorizationToken, basicCredentials, get, post, readParams, sendJson, type Route } from './http.ts';
 import type { DevIdp } from './idp.ts';
 import { isEmail, normalizeEmail, sha256Hex, type GitHubAccount } from './people.ts';
 
@@ -45,14 +45,10 @@ export class FakeGitHub {
   routes(): Route[] {
     return [
       ...this.#authz.routes(this.flavor),
-      { method: 'POST', path: `${WEB}/login/oauth/access_token`, handler: (req, res) => this.#accessToken(req, res) },
-      { method: 'GET', path: `${API}/user`, handler: async (req, res) => this.#user(req, res) },
-      { method: 'GET', path: `${API}/user/emails`, handler: async (req, res) => this.#emails(req, res) },
-      {
-        method: 'GET',
-        path: new RegExp(`^${API}/user/memberships/orgs/[^/]+$`),
-        handler: async (req, res, url) => this.#membership(req, res, urlComponent(url.pathname.split('/').pop()!)),
-      },
+      post(`${WEB}/login/oauth/access_token`, (req, res) => this.#accessToken(req, res)),
+      get(`${API}/user`, async (req, res) => this.#user(req, res)),
+      get(`${API}/user/emails`, async (req, res) => this.#emails(req, res)),
+      get(new RegExp(`^${API}/user/memberships/orgs/[^/]+$`), async (req, res, url) => this.#membership(req, res, urlComponent(url.pathname.split('/').pop()!))),
     ];
   }
 
@@ -68,12 +64,10 @@ export class FakeGitHub {
     const params = (await readParams(req)) ?? new URLSearchParams();
     let clientId = params.get('client_id');
     let clientSecret = params.get('client_secret');
-    const basic = authorizationToken(req, ['basic']);
+    const basic = basicCredentials(req);
     if (basic !== undefined && clientSecret === null) {
-      const decoded = Buffer.from(basic, 'base64').toString('utf8');
-      const colon = decoded.indexOf(':');
-      clientId = decoded.slice(0, colon);
-      clientSecret = decoded.slice(colon + 1);
+      clientId = basic.id;
+      clientSecret = basic.secret;
     }
     const client = clientId ? this.#idp.client(clientId) : undefined;
     if (!client || client.clientSecret !== clientSecret) {

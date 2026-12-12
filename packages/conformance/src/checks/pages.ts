@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { Browser } from '../browser.ts';
+import { Browser, jsonRequest } from '../browser.ts';
 import { Chrome, findChrome } from '../chrome.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, Skip } from '../report.ts';
@@ -45,11 +45,7 @@ const CONSENT_CLIENT = 'Conformance pages client';
 
 async function consentUrl(deployment: Deployment): Promise<string> {
   const redirect = 'http://127.0.0.1:33419/callback';
-  const registered = await fetch(`${deployment.origin}/api/oauth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: CONSENT_CLIENT, redirect_uris: [redirect] }),
-  });
+  const registered = await fetch(`${deployment.origin}/api/oauth/register`, jsonRequest('POST', { client_name: CONSENT_CLIENT, redirect_uris: [redirect] }));
   const { client_id: clientId } = (await registered.json()) as { client_id?: string };
   expect(registered.status === 201 && clientId !== undefined, `registering an MCP client answered ${registered.status}`);
   const request = new URLSearchParams({
@@ -92,8 +88,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     ['/account/appearance', 'Account', 'Appearance'],
   ] as const;
   const mcp = `${deployment.origin}/mcp`;
-  const chrome = await Chrome.open(executable);
-  try {
+  await Chrome.using(executable, async (chrome) => {
     for (const [path, heading, tab] of pages) {
       const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : undefined;
       const loaded = await chrome.load(new URL(path, deployment.origin).href, admin.browser.cookies(), undefined, then);
@@ -137,9 +132,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     for (const shown of ['Unverified', 'localhost', admin.email, 'Read', 'Reveal values', 'Manage access', 'Approve', 'Deny']) {
       expect(loaded.text.includes(shown), `/oauth/authorize does not show "${shown}"`, loaded.text);
     }
-  } finally {
-    await chrome.close();
-  }
+  });
   return `${pages.map(([path]) => path).join(', ')}, signed in, in Chrome: each rendered, on its tab, no error from their scripts; a project's tabs by their links, back and forward; a service account shown as service:${name}, OIDC then bearer tokens, its removal previewed; the keys' checks in Settings; its grant on dev, project by project; the account's Connected apps tab, with this instance's MCP URL and Claude Code's command; the MCP consent page, a registered client shown as unverified`;
 }
 
@@ -150,41 +143,13 @@ function pem(): string {
   return `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
 }
 
-const pasteInto = (steps: { open: string; name?: string; field: string; select?: [number, number]; text: string; save: string }) => `(async () => {
-  const { open, name, field, select, text, save } = ${JSON.stringify(steps)};
-  const wait = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
-  // What the page shows once it has it: an edit first reads the value it starts from.
-  const shown = async (label) => {
-    for (let tries = 0; tries < 50; tries++, await wait()) {
-      const found = document.querySelector(\`[aria-label="\${label}"]\`);
-      if (found !== null) return found;
-    }
-    return null;
-  };
-  const button = (words) => [...document.querySelectorAll('button')].find((each) => each.getAttribute('aria-label') === words || each.textContent.trim() === words);
-  button(open)?.click();
-  if (name !== undefined) {
-    const named = await shown('Name of the new secret');
-    if (named === null) return { field: null };
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(named, name);
-    named.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  const input = await shown(field);
-  if (input === null) return { field: null };
-  input.focus();
-  if (select !== undefined) input.setSelectionRange(...select);
-  const clipboard = new DataTransfer();
-  clipboard.setData('text/plain', text);
-  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
-  await wait(300);
-  const focused = document.activeElement;
-  const answer = { field: focused.tagName.toLowerCase(), label: focused.getAttribute('aria-label'), caret: [focused.selectionStart, focused.selectionEnd] };
-  button(save)?.click();
-  return answer;
-})()`;
+type Edit = { field: string; save: string } & (
+  | { open: string; name?: string; select?: [number, number]; text: string }
+  | { name: string; first: string; second: string }
+);
 
-const typeLines = (steps: { name: string; field: string; first: string; second: string; save: string }) => `(async () => {
-  const { name, field, first, second, save } = ${JSON.stringify(steps)};
+const editValue = (steps: Edit) => `(async () => {
+  const { open, name, field, select, text, save, first, second } = ${JSON.stringify(steps)};
   const wait = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
   const shown = async (label) => {
     for (let tries = 0; tries < 50; tries++, await wait()) {
@@ -199,24 +164,39 @@ const typeLines = (steps: { name: string; field: string; first: string; second: 
     node.dispatchEvent(new Event('input', { bubbles: true }));
     node.setSelectionRange(text.length, text.length);
   };
-  button('Add secret')?.click();
-  const named = await shown('Name of the new secret');
-  if (named === null) return { field: null };
-  typed(named, name);
+  button(open ?? 'Add secret')?.click();
+  if (name !== undefined) {
+    const named = await shown('Name of the new secret');
+    if (named === null) return { field: null };
+    if (first !== undefined) typed(named, name);
+    else {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(named, name);
+      named.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
   const input = await shown(field);
   if (input === null) return { field: null };
   input.focus();
-  typed(input, first);
-  // Shift+Enter that confirms an input method's composition is not a line break.
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, isComposing: true, bubbles: true, cancelable: true }));
-  await wait(300);
-  if (document.activeElement !== input || input.value !== first) return { field: 'composing', value: document.activeElement.value };
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+  if (first === undefined) {
+    if (select !== undefined) input.setSelectionRange(...select);
+    const clipboard = new DataTransfer();
+    clipboard.setData('text/plain', text);
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  } else {
+    typed(input, first);
+    const enter = { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true };
+    input.dispatchEvent(new KeyboardEvent('keydown', { ...enter, isComposing: true }));
+    await wait(300);
+    if (document.activeElement !== input || input.value !== first) return { field: 'composing', value: document.activeElement.value };
+    input.dispatchEvent(new KeyboardEvent('keydown', enter));
+  }
   await wait(300);
   const focused = document.activeElement;
-  const answer = { field: focused.tagName.toLowerCase(), label: focused.getAttribute('aria-label'), value: focused.value, caret: [focused.selectionStart, focused.selectionEnd] };
-  typed(focused, focused.value + second);
-  await wait(100);
+  const answer = { field: focused.tagName.toLowerCase(), label: focused.getAttribute('aria-label'), value: first === undefined ? undefined : focused.value, caret: [focused.selectionStart, focused.selectionEnd] };
+  if (first !== undefined) {
+    typed(focused, focused.value + second);
+    await wait(100);
+  }
   button(save)?.click();
   return answer;
 })()`;
@@ -230,35 +210,20 @@ export async function pastedValues(deployment: Deployment, admin: Person, browse
   const added = pem();
   const edit = pem();
   const shape = (value: string | undefined) => (value === undefined ? 'nothing' : `${value.length} characters, ${value.split('\n').length} lines`);
-  const chrome = await Chrome.open(executable);
-  try {
-    const caret = added.length;
-    const adding = await chrome.load(page, admin.browser.cookies(), undefined, pasteInto({ open: 'Add secret', name: 'PASTED_KEY', field: 'Value for PASTED_KEY', text: added, save: 'Save PASTED_KEY now' }));
-    expect(adding.errors.length === 0, `${page} reported errors in the browser`, adding.errors.join('\n'));
-    expect(
-      JSON.stringify(adding.answer) === JSON.stringify({ field: 'textarea', label: 'Value for PASTED_KEY', caret: [caret, caret] }),
-      "a PEM key pasted into a new secret's value did not leave a textarea focused, its caret after the paste",
-      adding.answer,
-    );
-    const at = [8, 20] as const;
-    const editing = await chrome.load(page, admin.browser.cookies(), undefined, pasteInto({ open: 'Edit EDITED_KEY', field: 'New value for EDITED_KEY', select: [...at], text: edit.replaceAll('\n', '\r\n'), save: 'Save EDITED_KEY now' }));
-    expect(editing.errors.length === 0, `${page} reported errors in the browser`, editing.errors.join('\n'));
-    const after = at[0] + edit.length;
-    expect(
-      JSON.stringify(editing.answer) === JSON.stringify({ field: 'textarea', label: 'New value for EDITED_KEY', caret: [after, after] }),
-      "a PEM key pasted into an edited value did not leave a textarea focused, its caret after the paste",
-      editing.answer,
-    );
-    const typing = await chrome.load(page, admin.browser.cookies(), undefined, typeLines({ name: 'TYPED_KEY', field: 'Value for TYPED_KEY', first: 'abc', second: 'def', save: 'Save TYPED_KEY now' }));
-    expect(typing.errors.length === 0, `${page} reported errors in the browser`, typing.errors.join('\n'));
-    expect(
-      JSON.stringify(typing.answer) === JSON.stringify({ field: 'textarea', label: 'Value for TYPED_KEY', value: 'abc\n', caret: [4, 4] }),
-      "Shift+Enter typed in a new secret's value did not leave a textarea focused holding the line break, its caret after it",
-      typing.answer,
-    );
-  } finally {
-    await chrome.close();
-  }
+  await Chrome.using(executable, async (chrome) => {
+    const check = async (edit: Edit, caret: number, message: string, value?: string) => {
+      const loaded = await chrome.load(page, admin.browser.cookies(), undefined, editValue(edit));
+      expect(loaded.errors.length === 0, `${page} reported errors in the browser`, loaded.errors.join('\n'));
+      const expected = { field: 'textarea', label: edit.field, value, caret: [caret, caret] };
+      expect(JSON.stringify(loaded.answer) === JSON.stringify(expected), message, loaded.answer);
+    };
+    await check({ open: 'Add secret', name: 'PASTED_KEY', field: 'Value for PASTED_KEY', text: added, save: 'Save PASTED_KEY now' }, added.length,
+      "a PEM key pasted into a new secret's value did not leave a textarea focused, its caret after the paste");
+    await check({ open: 'Edit EDITED_KEY', field: 'New value for EDITED_KEY', select: [8, 20], text: edit.replaceAll('\n', '\r\n'), save: 'Save EDITED_KEY now' }, 8 + edit.length,
+      "a PEM key pasted into an edited value did not leave a textarea focused, its caret after the paste");
+    await check({ name: 'TYPED_KEY', field: 'Value for TYPED_KEY', first: 'abc', second: 'def', save: 'Save TYPED_KEY now' }, 4,
+      "Shift+Enter typed in a new secret's value did not leave a textarea focused holding the line break, its caret after it", 'abc\n');
+  });
   const { values } = await admin.api.secrets.reveal(PASTED);
   expect(values.TYPED_KEY === 'abc\ndef', `the typed secret saved ${shape(values.TYPED_KEY)}, not two lines, abc and def`);
   expect(values.PASTED_KEY === added, `the new secret saved ${shape(values.PASTED_KEY)}, not the ${shape(added)} pasted`);
@@ -283,20 +248,17 @@ export async function signinErrorOnce(deployment: Deployment, admin: Person, bro
   const said = 'already signs in with a different account';
   const html = await visitor.fetch(refused.location);
   expect(html.status === 200 && (await html.text()).includes(said), `${refused.location}, without scripts, does not say the address ${said}`, html.status);
-  const chrome = await Chrome.open(executable);
-  let clean: string;
-  try {
+  const clean = await Chrome.using(executable, async (chrome) => {
     const shown = await chrome.load(back.href, visitor.cookies());
     expect(shown.errors.length === 0, `${refused.location} reported errors in the browser`, shown.errors.join('\n'));
     expect(shown.text.includes(said), `${refused.location} does not say the address ${said}`, shown.text);
     const after = new URL(shown.href);
-    clean = `${after.pathname}${after.search}`;
+    const clean = `${after.pathname}${after.search}`;
     expect(['error', 'with', 'via'].every((name) => !after.searchParams.has(name)), `${refused.location} kept the refusal in its address`, shown.href);
     const reloaded = await chrome.load(shown.href, visitor.cookies());
     expect(!reloaded.text.includes(said), `${clean}, reloaded, still says the address ${said}`, reloaded.text);
     expect(reloaded.heading !== null, `${clean}, reloaded, rendered no heading`);
-  } finally {
-    await chrome.close();
-  }
+    return clean;
+  });
   return `${refused.location}: said by the server, once: Chrome then shows ${clean}, and a reload shows no error`;
 }

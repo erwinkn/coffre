@@ -228,6 +228,10 @@ export function denied(error: unknown): boolean {
 
 export type Binding = { type: string; name: string; id?: string; text?: string };
 
+function hyperdrive(name: string, origin: Origin, limit: number) {
+  return { name, origin: { scheme: 'postgres', ...origin }, caching: { disabled: true }, origin_connection_limit: limit };
+}
+
 export class CloudflareApi {
   #token: string;
   readonly #base: string;
@@ -298,12 +302,7 @@ export class CloudflareApi {
   }
 
   async createHyperdrive(account: string, name: string, origin: Origin, limit: number): Promise<string> {
-    const made = await this.#call<{ id: string }>('POST', `/accounts/${account}/hyperdrive/configs`, {
-      name,
-      origin: { scheme: 'postgres', ...origin },
-      caching: { disabled: true },
-      origin_connection_limit: limit,
-    });
+    const made = await this.#call<{ id: string }>('POST', `/accounts/${account}/hyperdrive/configs`, hyperdrive(name, origin, limit));
     return made.id;
   }
 
@@ -313,12 +312,7 @@ export class CloudflareApi {
 
   async updateHyperdrive(account: string, id: string, name: string, origin: Origin, limit: number): Promise<boolean> {
     try {
-      await this.#call('PUT', `/accounts/${account}/hyperdrive/configs/${id}`, {
-        name,
-        origin: { scheme: 'postgres', ...origin },
-        caching: { disabled: true },
-        origin_connection_limit: limit,
-      });
+      await this.#call('PUT', `/accounts/${account}/hyperdrive/configs/${id}`, hyperdrive(name, origin, limit));
       return true;
     } catch (error) {
       if (error instanceof CloudflareError && error.status === 404) return false;

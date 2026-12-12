@@ -70,6 +70,12 @@ export class Checks {
     return this.#results.filter(({ status }) => status === 'fail').map(({ name }) => name);
   }
 
+  verdict(ok: boolean, message: string, detail = ''): void {
+    const s = style(this.#out);
+    this.#out.write(`\n${ok ? s.green('✓') : s.red('✗')} ${s.bold(message)}${detail}\n`);
+    process.exitCode = ok ? 0 : 1;
+  }
+
   async check<N extends Record<string, unknown>, T = undefined>(
     name: string,
     needs: N,

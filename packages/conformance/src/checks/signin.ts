@@ -6,7 +6,7 @@ import type { Deployment } from '../harness.ts';
 import { defaultGitHubAccount } from '../idp/people.ts';
 import { expect } from '../report.ts';
 import { member } from './members.ts';
-import { signIn, type People } from './people.ts';
+import { admit, pollDevice, startDevice, signIn, type People } from './people.ts';
 import { alerted, insertRow, query, restoreRow } from './storage.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest();
@@ -53,16 +53,6 @@ export async function forgedIdentity(deployment: Deployment, people: People): Pr
   return 'an owner-inserted account binding cannot mint a session, and is reported';
 }
 
-export async function startDevice(deployment: Deployment): Promise<{ device_code: string; user_code: string }> {
-  const response = await fetch(`${deployment.origin}/api/auth/device`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-  expect(response.ok, 'the device fixture did not start', await response.clone().text());
-  return response.json();
-}
-
-export function pollDevice(deployment: Deployment, code: string): Promise<Response> {
-  return fetch(`${deployment.origin}/api/auth/device/token`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_code: code }) });
-}
-
 export async function forgedApproval(deployment: Deployment, people: People): Promise<string> {
   const person = await member(deployment, people, 'forged-approval');
   const device = await startDevice(deployment);
@@ -89,15 +79,13 @@ export async function forgedApproval(deployment: Deployment, people: People): Pr
 export async function editedGeneration(deployment: Deployment, people: People): Promise<string> {
   const principal = 'token:generation-mac';
   const { admin } = people;
-  await admin.api.members.add(principal);
-  await admin.api.access.set(principal, { 'conformance/dev': 'viewer' });
+  await admit(admin, principal, { 'conformance/dev': 'viewer' });
   const issued = await admin.api.tokens.issue(principal, { expiresInDays: 1 });
   await using(deployment.database(), async (sql) => {
     const [old] = await query(sql, 'SELECT * FROM credentials WHERE token_hash = $1', [hash(issued.token)]);
     expect(old !== undefined, 'no old token row to save');
     await admin.api.members.remove(principal);
-    await admin.api.members.add(principal);
-    await admin.api.access.set(principal, { 'conformance/dev': 'viewer' });
+    await admit(admin, principal, { 'conformance/dev': 'viewer' });
     const [current] = await query(sql, 'SELECT * FROM credentials WHERE id = $1', [old.id]);
     const [standing] = await query<{ generation: number }>(sql, 'SELECT generation FROM principals WHERE id = $1', [principal]);
     await restoreRow(sql, 'credentials', { ...old, generation: standing.generation }, 'id');

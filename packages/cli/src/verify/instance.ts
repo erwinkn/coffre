@@ -104,7 +104,7 @@ export async function verifyInstance(
     out.write(s.dim("  The token's reads add a few entries to the instance's audit log, kept as long as it keeps uses.\n\n"));
     if (await anonymousChecks(report, origin, send)) stop(1, `coffre: ${browsersOnly(origin)}`);
     await tokenChecks(report, origin, { token, canary }, send);
-    return finish(out, report);
+    return finish(report);
   }
   if (values.canary !== undefined) {
     stop(2, 'coffre: --canary goes with a bearer token, `coffre login <url> --token`; as an owner, the run writes a canary of its own');
@@ -126,7 +126,7 @@ export async function verifyInstance(
   );
   if (await anonymousChecks(report, origin, send)) stop(1, `coffre: ${browsersOnly(origin)}`);
   await ownerChecks(report, origin, headers, send);
-  finish(out, report);
+  finish(report);
 }
 
 export async function ownerChecks(report: Checks, origin: string, headers: () => Record<string, string>, send: typeof fetch): Promise<void> {
@@ -240,9 +240,8 @@ async function cleanUp(api: CoffreClient, issued: Issued[]): Promise<string> {
   );
 }
 
-function finish(out: Output, report: Checks): void {
-  const s = style(out);
+function finish(report: Checks): void {
   const failed = report.failed();
-  out.write(failed.length === 0 ? `\n${s.green('✓')} ${s.bold('Conformant')}\n` : `\n${s.red('✗')} ${s.bold('Not conformant:')} ${failed.join(', ')}\n`);
-  process.exitCode = failed.length === 0 ? 0 : 1;
+  if (failed.length === 0) report.verdict(true, 'Conformant');
+  else report.verdict(false, 'Not conformant:', ` ${failed.join(', ')}`);
 }

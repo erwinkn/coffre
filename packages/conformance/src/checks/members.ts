@@ -1,21 +1,14 @@
 import { parseJson } from '@coffre/client';
 import { randomUUID } from 'node:crypto';
 
-import { Browser } from '../browser.ts';
 import { using, type Sql } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, until } from '../report.ts';
-import { DEV, PROD, signIn, type People, type Person } from './people.ts';
+import { DEV, PROD, personaOn, type People, type Person } from './people.ts';
 import { alerted, insertRow, logBodies, logRefuses, query, restoreRow } from './storage.ts';
 
-export async function member(deployment: Deployment, { admin }: People, name: string): Promise<Person> {
-  const email = `${name}@conformance.example`;
-  const principal = `user:${email}`;
-  await admin.api.members.add(principal);
-  await admin.api.access.set(principal, { [DEV]: 'viewer' });
-  const browser = new Browser(deployment.origin);
-  expect((await signIn(deployment, browser, email)).ok, 'the fixture member could not sign in');
-  return { email, member: principal, browser, api: browser.client() };
+export function member(deployment: Deployment, { admin }: People, name: string): Promise<Person> {
+  return personaOn(deployment, admin, name, { [DEV]: 'viewer' }, 'the fixture member could not sign in');
 }
 
 async function prodId(sql: Sql): Promise<string> {

@@ -1,15 +1,16 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, createReadStream, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, createReadStream, openSync, rmSync, readFileSync, createWriteStream, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
+import { finished, pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
 import { postgresSession, type PostgresClient } from '@coffre/db/connect';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
 import { HEAD_SIGNED_SQL, headOf, type Head } from '@coffre/vault/offline';
 
-import { readDatabaseUrl } from './database-url.ts';
+import { readDatabaseUrl, fail, redact } from './database-url.ts';
 import { failure, libpqOf, pgTool, unfinished, unixOnly } from './libpq.ts';
-import { Cancelled, type Output, style } from './tty.ts';
+import { Cancelled, listed, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 
 export const MANIFEST_FORMAT = 'coffre.backup.v2';
@@ -87,10 +88,49 @@ export function migrationName(applied: number): string {
 
 export class BackupError extends Error {}
 
-export async function sha256(path: string): Promise<string> {
+export function readManifest(dump: string): Manifest {
+  const path = manifestPath(dump);
+  let manifest: Manifest;
+  try {
+    manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new BackupError(
+        `no ${path} beside the dump: coffre holds a dump to the manifest \`coffre backup\` wrote with it. --no-manifest checks one it did not take, such as a pg_dump of your own, ` +
+          'for what the database proves of itself alone',
+      );
+    }
+    throw new BackupError(`${path} is not a manifest: ${(error as Error).message}`);
+  }
+  if ((manifest as { format?: unknown } | null)?.format === MANIFEST_014) {
+    throw new BackupError(`${path} is 0.14's (${MANIFEST_014}): its dump holds 0.14's audit chain, which 0.16 has no more. @coffre/cli@0.14.7 restores and checks it (docs/restore.md)`);
+  }
+  if (manifest?.format !== MANIFEST_FORMAT) throw new BackupError(`${path} is not a manifest this CLI reads: its format is ${String(manifest?.format)}, not ${MANIFEST_FORMAT}`);
+  const { dump: file, tables, migrations, log } = manifest;
+  const isHead = (head: unknown) =>
+    typeof head === 'object' &&
+    head !== null &&
+    HEAD_FIELDS.every((field) => (field === 'signedAt' ? (head as Head).signedAt === null || typeof (head as Head).signedAt === 'number' : typeof (head as Head)[field] === (TEXT.has(field) ? 'string' : 'number')));
+  const missing = [
+    typeof file?.bytes === 'number' && typeof file.sha256 === 'string' ? null : 'dump',
+    typeof tables === 'object' && tables !== null && Object.values(tables).every((table) => typeof table?.rows === 'number' && typeof table.digest === 'string') ? null : 'tables',
+    typeof migrations?.applied === 'number' && (migrations.last === null || typeof migrations.last === 'string') ? null : 'migrations',
+    log === null || isHead(log) ? null : 'log',
+  ].filter((field) => field !== null);
+  if (missing.length > 0) throw new BackupError(`${path} is not a whole manifest: it lacks ${listed(missing, 'and')}`);
+  return manifest;
+}
+
+export const HEAD_FIELDS = ['size', 'keptSize', 'keptRoot', 'agingSize', 'agingRoot', 'agingFrom', 'signedAt', 'mac'] as const satisfies readonly (keyof Head)[];
+const TEXT: ReadonlySet<keyof Head> = new Set(['keptRoot', 'agingRoot', 'mac']);
+
+export async function measureDump(path: string, copy?: string): Promise<{ bytes: number; sha256: string }> {
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest('hex');
+  const input = createReadStream(path);
+  input.on('data', (chunk) => hash.update(chunk));
+  if (copy === undefined) await finished(input);
+  else await pipeline(input, createWriteStream(copy, { flags: 'wx', mode: 0o600 }));
+  return { bytes: input.bytesRead, sha256: hash.digest('hex') };
 }
 
 export function counted(n: number | bigint | string): string {
@@ -169,14 +209,14 @@ export async function backup(args: string[]): Promise<void> {
       libpq.close();
     }
     chmodSync(file, 0o600);
-    const bytes = statSync(file).size;
+    const { bytes, sha256 } = await measureDump(file);
     const manifest: Manifest = {
       format: MANIFEST_FORMAT,
       coffre: cliVersion(),
       takenAt,
       database,
       login,
-      dump: { file: basename(file), bytes, sha256: await sha256(file) },
+      dump: { file: basename(file), bytes, sha256 },
       ...facts,
     };
     writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
@@ -191,12 +231,6 @@ export async function backup(args: string[]): Promise<void> {
   } catch (error) {
     for (const path of made) rmSync(path, { force: true });
     if (error instanceof Cancelled) return fail(out, 'cancelled; nothing was written', 130);
-    const message = error instanceof Error ? error.message : String(error);
-    return fail(out, secrets.filter((secret) => secret.length > 0).reduce((shown, secret) => shown.split(secret).join('…'), message));
+    return fail(out, redact(error, secrets));
   }
-}
-
-function fail(out: Output, message: string, code = 1): never {
-  out.write(`${style(out).red('✗')} ${message}\n`);
-  process.exit(code);
 }

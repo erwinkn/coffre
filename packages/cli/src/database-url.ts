@@ -1,7 +1,8 @@
 import { urlComponent } from '@coffre/client';
 import { readFileSync } from 'node:fs';
 
-import { hiddenLine, type Output, type Style } from './tty.ts';
+import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
+import { hiddenLine, style, type Output, type Style } from './tty.ts';
 
 export class DatabaseUrlError extends Error {}
 
@@ -43,4 +44,26 @@ export function databaseUrl(text: string, command: string): URL {
 export function urlSecrets(text: string, url: URL): string[] {
   const query = ['password', 'sslpassword'].map((name) => url.searchParams.get(name)).filter((value) => value !== null && value !== '');
   return [text, ...(url.password === '' ? [] : [url.password, urlComponent(url.password)]), ...(query as string[])];
+}
+
+export function databaseOptions<O extends ParseArgsOptionsConfig>(args: string[], options: O, usage: string) {
+  try {
+    return parseArgs({ args, options, strict: true }).values;
+  } catch {
+    const leaked = args.some((arg) => /postgres(ql)?:|@/i.test(arg));
+    throw new DatabaseUrlError(
+      `${usage} connection string, at a hidden prompt or on stdin, never from the command line, where the shell's history and other users can read it.` +
+        (leaked ? ' One of the arguments looks like one: change that password, which is in your shell history now.' : ''),
+    );
+  }
+}
+
+export function redact(error: unknown, secrets: readonly string[], minimum = 1): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return secrets.filter((secret) => secret.length >= minimum).reduce((shown, secret) => shown.split(secret).join('…'), message);
+}
+
+export function fail(out: Output, message: string, code = 1): never {
+  out.write(`${style(out).red('✗')} ${message}\n`);
+  process.exit(code);
 }

@@ -8,6 +8,17 @@ export interface Route {
   handler: Handler;
 }
 
+export const get = (path: Route['path'], handler: Handler): Route => ({ method: 'GET', path, handler });
+export const post = (path: Route['path'], handler: Handler): Route => ({ method: 'POST', path, handler });
+
+export function basicCredentials(req: IncomingMessage) {
+  const basic = authorizationToken(req, ['basic']);
+  if (basic === undefined) return undefined;
+  const decoded = Buffer.from(basic, 'base64').toString('utf8');
+  const colon = decoded.indexOf(':');
+  return { id: decoded.slice(0, colon), secret: decoded.slice(colon + 1), malformed: colon < 0 };
+}
+
 export function sendJson(
   res: ServerResponse,
   status: number,

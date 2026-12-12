@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import type { CoffreClient } from '@coffre/client';
 
-import { bearer, Browser } from '../browser.ts';
+import { bearer, Browser, jsonRequest } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
 import { expect } from '../report.ts';
 
@@ -93,8 +93,7 @@ export async function setUpLive(admin: Person, canaries: Canaries) {
   const value = canary();
   await admin.api.secrets.set(LIVE, { CANARY: value });
   canaries[`${LIVE}/CANARY`] = value;
-  await admin.api.members.add(LIVE_SERVICE);
-  await admin.api.access.set(LIVE_SERVICE, { [LIVE]: 'viewer', [PROJECT]: 'auditor' });
+  await admit(admin, LIVE_SERVICE, { [LIVE]: 'viewer', [PROJECT]: 'auditor' });
   const { token } = await admin.api.tokens.issue(LIVE_SERVICE, { label: 'conformance live', expiresInDays: 1 });
   return {
     detail: `${LIVE}/CANARY, and ${LIVE_SERVICE}: viewer there, auditor on ${PROJECT}`,
@@ -116,14 +115,20 @@ export function valuesIn(canaries: Canaries, environment: string): Record<string
   );
 }
 
-export async function personaOn(deployment: Deployment, admin: Person, name: string, access: Record<string, 'viewer' | 'developer' | 'maintainer'>): Promise<Person> {
-  const email = `${name}@conformance.example`;
-  const member = `user:${email}`;
+type Grants = Record<string, 'viewer' | 'developer' | 'maintainer' | 'auditor'>;
+
+export async function admit(admin: Person, member: string, access: Grants): Promise<void> {
   await admin.api.members.add(member);
   await admin.api.access.set(member, access);
+}
+
+export async function personaOn(deployment: Deployment, admin: Person, name: string, access: Grants, refusal?: string): Promise<Person> {
+  const email = `${name}@conformance.example`;
+  const member = `user:${email}`;
+  await admit(admin, member, access);
   const browser = new Browser(deployment.origin);
   const signed = await signIn(deployment, browser, email);
-  expect(signed.ok, `${email} was refused: ${'error' in signed ? signed.error : ''}`);
+  expect(signed.ok, refusal ?? `${email} was refused: ${'error' in signed ? signed.error : ''}`);
   return { email, member, browser, api: browser.client() };
 }
 
@@ -134,8 +139,7 @@ export async function personas(deployment: Deployment, admin: Person) {
   const leaver = await person('leaver', { [DEV]: 'developer' });
   const bulk = await person('bulk', { [BULK]: 'viewer' });
 
-  await admin.api.members.add(SERVICE);
-  await admin.api.access.set(SERVICE, { [DEV]: 'viewer' });
+  await admit(admin, SERVICE, { [DEV]: 'viewer' });
   const issued = await admin.api.tokens.issue(SERVICE, { label: 'conformance', expiresInDays: 1 });
   const cliToken = await deviceLogin(deployment, leaver.browser);
 
@@ -153,21 +157,20 @@ export async function personas(deployment: Deployment, admin: Person) {
   };
 }
 
+export async function startDevice({ origin }: Deployment, label?: string): Promise<{ device_code: string; user_code: string }> {
+  const response = await fetch(`${origin}/api/auth/device`, jsonRequest('POST', { client_label: label }));
+  expect(response.ok, label === undefined ? 'the device fixture did not start' : `the device login did not start: ${response.status}`, await response.clone().text());
+  return response.json();
+}
+
+export function pollDevice({ origin }: Deployment, code: string): Promise<Response> {
+  return fetch(`${origin}/api/auth/device/token`, jsonRequest('POST', { device_code: code }));
+}
+
 export async function deviceLogin(deployment: Deployment, browser: Browser): Promise<string> {
-  const json = { 'content-type': 'application/json' };
-  const started = await fetch(`${deployment.origin}/api/auth/device`, {
-    method: 'POST',
-    headers: json,
-    body: JSON.stringify({ client_label: 'coffre-conformance' }),
-  });
-  expect(started.ok, `the device login did not start: ${started.status}`, await started.clone().text());
-  const device = (await started.json()) as { device_code: string; user_code: string };
+  const device = await startDevice(deployment, 'coffre-conformance');
   await browser.client().deviceLogins.decide(device.user_code, true);
-  const polled = await fetch(`${deployment.origin}/api/auth/device/token`, {
-    method: 'POST',
-    headers: json,
-    body: JSON.stringify({ device_code: device.device_code }),
-  });
+  const polled = await pollDevice(deployment, device.device_code);
   const session = (await polled.json()) as { access_token?: string };
   expect(polled.ok && session.access_token, `the approved device login gave no token: ${polled.status}`, session);
   return session.access_token;
