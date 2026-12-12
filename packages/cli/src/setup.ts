@@ -2,18 +2,18 @@ import { urlComponent } from '@coffre/client';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseArgs } from 'node:util';
 
 import { postgresClient, postgresSession, quoteIdentifier, quoteLiteral, type PostgresClient } from '@coffre/db/connect';
 import { migrateDatabase, type MigrationPlan } from '@coffre/db/migrate';
 
 import { cappedLimit, type Connections, connectionsOf, hyperdriveLimit, limitReason, tooFewConnections } from './connections.ts';
-import { readDatabaseUrl } from './database-url.ts';
+import { flag } from './flags.ts';
+import { databaseOptions, fail, readDatabaseUrl, redact } from './database-url.ts';
 import { deploymentKind, install, installAsLocked, installed } from './deployment.ts';
 import { init, KINDS, UNRELEASED, type Kind } from './init.ts';
 import { generateKeys, jsonWarning, keyGuide, keyValues, needsTerminal, type Keys } from './keys.ts';
 import { type GuideBlock, type Screen, showSecrets, type Value } from './secrets.ts';
-import { StepFailed, Steps } from './steps.ts';
+import { StepFailed, runSteps } from './steps.ts';
 import { Cancelled, type Keyboard, listed, openTerminal, type Output, paragraph, release, row, select, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 import { Cloudflare, type Database, deployedSummary, Later } from './workers.ts';
@@ -56,6 +56,12 @@ export function loginUrl(administrator: URL, login: string, password: string): s
   return url.href;
 }
 
+function requiredLimit(connections: Connections): number {
+  const limit = hyperdriveLimit(connections);
+  if (limit === null) throw new SetupError(tooFewConnections(connections));
+  return limit;
+}
+
 export function hyperdriveCommand(target: string, limit: number | null): string {
   const connections = limit === null ? '' : ` --origin-connection-limit=${limit}`;
   return `read -rs COFFRE_DB_URL && pnpm exec wrangler hyperdrive ${target}${connections} --connection-string="\${COFFRE_DB_URL%%[?]*}"; unset COFFRE_DB_URL`;
@@ -74,7 +80,7 @@ function newPassword(): string {
 
 export async function setup(args: string[]): Promise<void> {
   const secrets: string[] = [];
-  const clean = (error: unknown) => redact(error instanceof Error ? error.message : String(error), secrets);
+  const clean = (error: unknown) => redact(error, secrets, 4);
   let options: Options;
   try {
     options = parseOptions(args);
@@ -141,35 +147,12 @@ export async function setup(args: string[]): Promise<void> {
   }
 }
 
-function fail(out: Output, message: string, code = 1): never {
-  const s = style(out);
-  out.write(`${s.red('✗')} ${message}\n`);
-  process.exit(code);
-}
-
 type Options = { resetPasswords: boolean; rotateDeployToken: boolean; json: boolean };
 
 function parseOptions(args: string[]): Options {
-  try {
-    const { values } = parseArgs({
-      args,
-      options: {
-        'reset-passwords': { type: 'boolean', default: false },
-        'rotate-deploy-token': { type: 'boolean', default: false },
-        json: { type: 'boolean', default: false },
-      },
-      allowPositionals: false,
-      strict: true,
-    });
-    return { resetPasswords: values['reset-passwords'], rotateDeployToken: values['rotate-deploy-token'], json: values.json };
-  } catch {
-    const leaked = args.some((arg) => /postgres(ql)?:|@/i.test(arg));
-    throw new SetupError(
-      `coffre setup takes only --reset-passwords, --rotate-deploy-token and --json. It asks for the administrator's connection string, at a hidden prompt or on stdin, ` +
-        `never from the command line, where the shell's history and other users can read it.` +
-        (leaked ? ' One of the arguments looks like one: change that password, which is in your shell history now.' : ''),
-    );
-  }
+  const values = databaseOptions(args, { 'reset-passwords': flag, 'rotate-deploy-token': flag, json: flag },
+    "coffre setup takes only --reset-passwords, --rotate-deploy-token and --json. It asks for the administrator's");
+  return { resetPasswords: values['reset-passwords'], rotateDeployToken: values['rotate-deploy-token'], json: values.json };
 }
 
 async function scaffold(dir: string, keys: Keyboard, out: Output, clean: (error: unknown) => string): Promise<Kind | 'empty'> {
@@ -183,16 +166,13 @@ async function scaffold(dir: string, keys: Keyboard, out: Output, clean: (error:
   ]);
   const kind = kinds[choice];
   if (kind === undefined) return 'empty';
-  const steps = new Steps(out, [`Write a ${names[kind]} deployment`, 'Install its packages'], () => null, clean);
-  try {
-    await steps.run(0, async () => `Wrote a ${names[kind]} deployment: ${init(kind, dir, cliVersion()).length} files`);
-    await steps.run(1, async () => {
+  await runSteps(out, () => null, clean,
+    [`Write a ${names[kind]} deployment`, async () => `Wrote a ${names[kind]} deployment: ${init(kind, dir, cliVersion()).length} files`],
+    ['Install its packages', async () => {
       await install(dir);
       return 'Installed its packages, with pnpm';
-    });
-  } finally {
-    steps.end();
-  }
+    }],
+  );
   out.write('\n');
   return kind;
 }
@@ -202,37 +182,29 @@ type Inspected = { connections: Connections; used: boolean; existing: ReadonlyMa
 async function inspect(administrator: URL, workers: boolean, out: Output, clean: (error: unknown) => string): Promise<Inspected> {
   const user = urlComponent(administrator.username);
   const where = whereOf(administrator);
-  const steps = new Steps(
-    out,
-    [`Connect to ${where}`, `Check ${user} can create roles`, ...(workers ? [`Check ${where} has room for Hyperdrive`] : [])],
-    () => null,
-    clean,
-  );
   const client = postgresClient(administrator.href, { max: 1, application_name: 'coffre-setup' });
   let inspected!: Inspected;
   try {
-    await steps.run(0, async () => {
-      inspected = { connections: await connectionsOf(client), used: await holdsData(client), existing: await existingLogins(client) };
-      return `Connected to ${where} as ${user}`;
-    });
-    await steps.run(1, async () => {
-      const [self] = await client.unsafe<{ rolsuper: boolean; rolcreaterole: boolean }[]>(
-        'SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user',
-      );
-      if (!self?.rolsuper && !self?.rolcreaterole) {
-        throw new SetupError(`${user} cannot create roles: connect as the database's administrator, which has CREATEROLE`);
-      }
-      return `${user} can create roles`;
-    });
-    if (workers) {
-      await steps.run(2, async () => {
-        const limit = hyperdriveLimit(inspected.connections);
-        if (limit === null) throw new SetupError(tooFewConnections(inspected.connections));
+    await runSteps(out, () => null, clean,
+      [`Connect to ${where}`, async () => {
+        inspected = { connections: await connectionsOf(client), used: await holdsData(client), existing: await existingLogins(client) };
+        return `Connected to ${where} as ${user}`;
+      }],
+      [`Check ${user} can create roles`, async () => {
+        const [self] = await client.unsafe<{ rolsuper: boolean; rolcreaterole: boolean }[]>(
+          'SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user',
+        );
+        if (!self?.rolsuper && !self?.rolcreaterole) {
+          throw new SetupError(`${user} cannot create roles: connect as the database's administrator, which has CREATEROLE`);
+        }
+        return `${user} can create roles`;
+      }],
+      workers && [`Check ${where} has room for Hyperdrive`, async () => {
+        const limit = requiredLimit(inspected.connections);
         return `${where} has room for both Hyperdrive configs, with a connection limit of ${limit} each`;
-      });
-    }
+      }],
+    );
   } finally {
-    steps.end();
     await Promise.allSettled([client.end()]);
   }
   return inspected;
@@ -244,15 +216,10 @@ function whereOf(administrator: URL): string {
 
 async function installFirst(dir: string, out: Output, clean: (error: unknown) => string): Promise<void> {
   if (installed(dir)) return;
-  const steps = new Steps(out, ['Install its packages'], () => null, clean);
-  try {
-    await steps.run(0, async () => {
-      await installAsLocked(dir);
-      return existsSync(join(dir, 'pnpm-lock.yaml')) ? 'Installed its packages, as pnpm-lock.yaml says' : 'Installed its packages, with pnpm';
-    });
-  } finally {
-    steps.end();
-  }
+  await runSteps(out, () => null, clean, ['Install its packages', async () => {
+    await installAsLocked(dir);
+    return existsSync(join(dir, 'pnpm-lock.yaml')) ? 'Installed its packages, as pnpm-lock.yaml says' : 'Installed its packages, with pnpm';
+  }]);
 }
 
 async function run(
@@ -266,81 +233,68 @@ async function run(
   const { cloudflare, connections } = options;
   const user = urlComponent(administrator.username);
   const version = cliVersion();
-  const steps = new Steps(
-    out,
-    [
-      'Make the three logins',
-      'Migrate the database',
-      "Check each login's rights",
-      ...(cloudflare === null ? [] : Cloudflare.TITLES),
-    ],
-    questions,
-    clean,
-  );
-  const step = (i: number, work: Parameters<Steps['run']>[1]) => steps.run(i, work);
-
   const client = postgresClient(administrator.href, { max: 1, application_name: 'coffre-setup' });
   try {
     let logins!: Record<Component, Login>;
-    await step(0, async (progress) => {
-      const reset =
-        cloudflare === null
-          ? async (existing: ReadonlyMap<string, boolean>) => {
-              const asked = COMPONENTS.map((component) => ROLES[component]).filter((role) => existing.has(role) && !(role === ROLES.backup && !existing.get(role)));
-              const all =
-                options.resetPasswords ||
-                (asked.length > 0 && (await progress.ask(`${listed(asked, 'and')} ${asked.length === 1 ? 'exists' : 'exist'} already. Set new passwords?`)));
-              return () => all;
-            }
-          : async (existing: ReadonlyMap<string, boolean>) => {
-              cloudflare.recheck(asRead(administrator, await holdsData(client), existing));
-              return (component: Component) => (component === 'backup' ? options.resetPasswords : cloudflare.newPasswords[component]);
-            };
-      logins = await provision(client, administrator, user, reset, secrets, cloudflare !== null);
-      return described(logins, cloudflare !== null);
-    });
-    await step(1, async (progress) => {
-      let plan: MigrationPlan = { applied: 0, total: 0, pending: [] };
-      await migrateDatabase(administrator.href, {
-        backupLogin: ROLES.backup,
-        onPlan(planned) {
-          plan = planned;
-          const pending = planned.total - planned.applied;
-          progress.note(pending === 0 ? 'Checking the database is up to date' : `Migrating the database: ${count(pending, 'migration')} to apply`);
-        },
-      });
-      const pending = plan.total - plan.applied;
-      return {
-        text:
-          pending === 0
-            ? `The database is up to date, at coffre ${version}'s schema`
-            : `Migrated the database to coffre ${version}'s schema: ${count(pending, 'migration')} applied`,
-        details: [`${ROLES.backup} is a member of coffre_backup, which reads every row and writes none`],
-      };
-    });
     let used = false;
-    await step(2, async () => {
-      const details: string[] = [];
-      for (const component of COMPONENTS) {
-        const login = logins[component];
-        const allowed = login.url === null ? await granted(client, login.role) : await probed(login.url);
-        details.push(checked(component, login, allowed));
-      }
-      const kept = COMPONENTS.map((component) => logins[component]).filter((login) => login.url === null && login.password === 'kept');
-      if (kept.length > 0) details.push(`${listed(kept.map(({ role }) => role), 'and')}: from the catalog, with no new password to log in with`);
-      if (logins.backup.url === null && logins.backup.password !== 'kept') details.push(`${logins.backup.role}: from the catalog, its password still to come`);
-      used = await holdsData(client);
-      return { text: 'Each login holds only its rights', details };
-    });
-    if (cloudflare !== null) {
-      const limit = hyperdriveLimit(connections)!;
-      let low: Awaited<ReturnType<Cloudflare['hyperdrive']>>['low'] = [];
-      await step(3, async () => {
+    const limit = cloudflare === null ? null : requiredLimit(connections);
+    let low: Awaited<ReturnType<Cloudflare['hyperdrive']>>['low'] = [];
+    await runSteps(out, questions, clean,
+      ['Make the three logins', async (progress) => {
+        const reset =
+          cloudflare === null
+            ? async (existing: ReadonlyMap<string, boolean>) => {
+                const asked = COMPONENTS.map((component) => ROLES[component]).filter((role) => existing.has(role) && !(role === ROLES.backup && !existing.get(role)));
+                const all =
+                  options.resetPasswords ||
+                  (asked.length > 0 && (await progress.ask(`${listed(asked, 'and')} ${asked.length === 1 ? 'exists' : 'exist'} already. Set new passwords?`)));
+                return () => all;
+              }
+            : async (existing: ReadonlyMap<string, boolean>) => {
+                cloudflare.recheck(asRead(administrator, await holdsData(client), existing));
+                return (component: Component) => (component === 'backup' ? options.resetPasswords : cloudflare.newPasswords[component]);
+              };
+        logins = await provision(client, administrator, user, reset, secrets, cloudflare !== null);
+        return described(logins, cloudflare !== null);
+      }],
+      ['Migrate the database', async (progress) => {
+        let plan: MigrationPlan = { applied: 0, total: 0, pending: [] };
+        await migrateDatabase(administrator.href, {
+          backupLogin: ROLES.backup,
+          onPlan(planned) {
+            plan = planned;
+            const pending = planned.total - planned.applied;
+            progress.note(pending === 0 ? 'Checking the database is up to date' : `Migrating the database: ${count(pending, 'migration')} to apply`);
+          },
+        });
+        const pending = plan.total - plan.applied;
+        return {
+          text:
+            pending === 0
+              ? `The database is up to date, at coffre ${version}'s schema`
+              : `Migrated the database to coffre ${version}'s schema: ${count(pending, 'migration')} applied`,
+          details: [`${ROLES.backup} is a member of coffre_backup, which reads every row and writes none`],
+        };
+      }],
+      ["Check each login's rights", async () => {
+        const details: string[] = [];
+        for (const component of COMPONENTS) {
+          const login = logins[component];
+          const allowed = login.url === null ? await granted(client, login.role) : await probed(login.url);
+          details.push(checked(component, login, allowed));
+        }
+        const kept = COMPONENTS.map((component) => logins[component]).filter((login) => login.url === null && login.password === 'kept');
+        if (kept.length > 0) details.push(`${listed(kept.map(({ role }) => role), 'and')}: from the catalog, with no new password to log in with`);
+        if (logins.backup.url === null && logins.backup.password !== 'kept') details.push(`${logins.backup.role}: from the catalog, its password still to come`);
+        used = await holdsData(client);
+        return { text: 'Each login holds only its rights', details };
+      }],
+      cloudflare !== null && limit !== null && ['Point Hyperdrive at the database', async () => {
         const made = await cloudflare.hyperdrive(logins, limit);
         low = made.low;
         return { text: made.text, details: [...made.details, limitReason(connections, limit)] };
-      });
-      if (low.length > 0) {
+      }, (steps) => {
+        if (low.length === 0) return;
         const [one, other] = low;
         const below = other === undefined
           ? `${one!.name} is at ${one!.limit} connections, below its share of ${limit}`
@@ -351,9 +305,11 @@ async function run(
             `database serves more than coffre, raise ${other === undefined ? 'it' : 'them'}:`,
         );
         for (const { id } of low) steps.print(`  pnpm exec wrangler hyperdrive update ${id} --origin-connection-limit=${limit}`);
-      }
-      await step(4, (progress) => cloudflare.github(progress, { aside: (text) => steps.aside(text), link: (label, address) => steps.link(label, address) }));
-      await step(5, async () => cloudflare.write());
+      }],
+      cloudflare !== null && ["Make coffre's GitHub App", (progress, steps) => cloudflare.github(progress, steps)],
+      cloudflare !== null && ['Fill in app/ and vault/wrangler.jsonc', async () => cloudflare.write()],
+    );
+    if (cloudflare !== null) {
       if (logins.backup.password !== 'kept') {
         const password = newPassword();
         secrets.push(password);
@@ -364,7 +320,6 @@ async function run(
     const fresh = !used && (logins.app.url !== null || logins.vault.url !== null);
     return { keys: fresh ? generateKeys() : null, ...logins, version, connections };
   } finally {
-    steps.end();
     await Promise.allSettled([client.end()]);
   }
 }
@@ -437,10 +392,9 @@ async function changeRole(client: PostgresClient, user: string, role: string, sq
 
 async function activate(administrator: URL, backup: Login, out: Output, clean: (error: unknown) => string): Promise<void> {
   const user = urlComponent(administrator.username);
-  const steps = new Steps(out, [`Give ${backup.role} the password shown`], () => null, clean);
   const client = postgresClient(administrator.href, { max: 1, application_name: 'coffre-setup' });
   try {
-    await steps.run(0, async () => {
+    await runSteps(out, () => null, clean, [`Give ${backup.role} the password shown`, async () => {
       try {
         const verifier = quoteLiteral(scramVerifier(decodeURIComponent(new URL(backup.url!).password)));
         await changeRole(client, user, backup.role, `ALTER ROLE ${quoteIdentifier(backup.role)} LOGIN PASSWORD ${verifier}`);
@@ -453,9 +407,8 @@ async function activate(administrator: URL, backup: Login, out: Output, clean: (
       const allowed = await probed(backup.url!);
       checked('backup', backup, allowed);
       return `${backup.role} logs in with the password shown, and reads the log`;
-    });
+    }]);
   } finally {
-    steps.end();
     await Promise.allSettled([client.end()]);
   }
 }
@@ -710,10 +663,6 @@ function nothingToSave(out: Output): string {
     '',
     '',
   ].join('\n');
-}
-
-function redact(text: string, secrets: readonly string[]): string {
-  return secrets.filter((secret) => secret.length >= 4).reduce((out, secret) => out.split(secret).join('…'), text);
 }
 
 function count(n: number, noun: string): string {

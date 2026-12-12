@@ -20,9 +20,38 @@ export type Step = {
   paste(prompt: string, accept: (text: string) => Promise<string | null>, signal: AbortSignal): Promise<string | null>;
 };
 
+export async function pasteSecret(
+  step: Step, secrets: string[], label: string, invalid: string, check?: (text: string) => Promise<string | null>,
+): Promise<string> {
+  const pasted = await step.paste(`Paste ${label}, hidden as you paste it:`, async (text) => {
+    if (!/^\S{20,}$/.test(text)) return invalid;
+    secrets.push(text);
+    return check ? check(text) : null;
+  }, new AbortController().signal);
+  if (pasted === null) throw new Cancelled();
+  return pasted;
+}
+
 export class StepFailed extends Error {}
 
 export type Outcome = string | { text: string; details: string[] };
+
+type Task = [title: string, work: (step: Step, progress: Steps) => Promise<Outcome>, report?: (progress: Steps) => void];
+
+export async function runSteps(
+  out: Output, keys: () => Keyboard | null, describe: (error: unknown) => string, ...tasks: (Task | false)[]
+): Promise<void> {
+  const active = tasks.filter((task) => task !== false);
+  const steps = new Steps(out, active.map(([title]) => title), keys, describe);
+  try {
+    for (const [index, [, work, report]] of active.entries()) {
+      await steps.run(index, (step) => work(step, steps));
+      report?.(steps);
+    }
+  } finally {
+    steps.end();
+  }
+}
 
 export class Steps {
   readonly #out: Output;
@@ -129,16 +158,20 @@ export class Steps {
   async #ask(state: State, question: string): Promise<boolean> {
     const keys = this.#keys();
     if (keys === null) return false;
+    return this.#question(state, `${question} ${this.#s.dim('y/N')}`, () => {
+      this.#draw();
+      return yes(keys);
+    });
+  }
+
+  async #question<T>(state: State, text: string, read: () => Promise<T>): Promise<T> {
     this.#stop();
     const before = state.text;
-    state.text = `${question} ${this.#s.dim('y/N')}`;
-    state.status = 'asking';
-    this.#draw();
+    Object.assign(state, { text, status: 'asking' });
     try {
-      return await yes(keys);
+      return await read();
     } finally {
-      state.text = before;
-      state.status = 'running';
+      Object.assign(state, { text: before, status: 'running', choice: null });
       this.#tick();
     }
   }
@@ -146,11 +179,9 @@ export class Steps {
   async #choose(state: State, question: string, options: readonly string[]): Promise<number> {
     const keys = this.#keys();
     if (keys === null) return 0;
-    this.#stop();
-    const before = state.text;
-    Object.assign(state, { text: `${question} ${this.#s.dim('↑↓ then Enter')}`, status: 'asking', choice: { options, at: 0 } });
-    let cancelled = false;
-    try {
+    return this.#question(state, `${question} ${this.#s.dim('↑↓ then Enter')}`, async () => {
+      state.choice = { options, at: 0 };
+      let cancelled = false;
       const chosen = readKeys(keys, (key) => {
         const choice = state.choice!;
         if (key.ctrl && key.name === 'c') cancelled = true;
@@ -164,11 +195,8 @@ export class Steps {
       this.#draw();
       await chosen;
       if (cancelled) throw new Cancelled();
-      return state.choice!.at;
-    } finally {
-      Object.assign(state, { text: before, status: 'running', choice: null });
-      this.#tick();
-    }
+      return state.choice.at;
+    });
   }
 
   async #paste(state: State, prompt: string, accept: (text: string) => Promise<string | null>, signal: AbortSignal): Promise<string | null> {

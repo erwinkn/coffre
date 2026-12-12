@@ -1,13 +1,14 @@
 import { shownMember, type CoffreClient } from '@coffre/client';
 
-import { parse, UsageError, type Io } from './manage.ts';
+import type { Io } from './manage.ts';
+import { parse, text, UsageError } from './flags.ts';
 
 const STDIO: Io = { out: process.stdout, err: process.stderr };
 
 const shown = (target: string) => (target.startsWith('token:') ? shownMember(target) : target);
 
 export async function freeze(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { reason: { type: 'string' } }, ['<target>'], 1);
+  const { values, positionals } = parse(args, { reason: text }, { min: 0, names: ['<target>'] });
   const target = positionals[0];
   if (target === undefined) {
     if (values.reason !== undefined) throw new UsageError('--reason goes with a target: coffre freeze <target> --reason <text>');

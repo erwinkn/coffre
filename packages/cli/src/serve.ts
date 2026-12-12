@@ -2,7 +2,7 @@ import { workload, type Workload } from '@coffre/client/workload';
 import { tunnelUrl } from '@coffre/client/workload/postgres';
 
 import { instanceOrigin } from './instance.ts';
-import { parse, UsageError } from './manage.ts';
+import { many, parse, text, UsageError } from './flags.ts';
 import { listen } from './tunnels.ts';
 import { addressOf, forwarder, proofOf, PROOFS } from './workload.ts';
 
@@ -14,7 +14,7 @@ export async function serve(
 ): Promise<void> {
   const { values } = parse(
     args,
-    { url: { type: 'string' }, service: { type: 'string' }, proof: { type: 'string' }, place: { type: 'string' }, listen: { type: 'string' }, tunnel: { type: 'string', multiple: true } },
+    { url: text, service: text, proof: text, place: text, listen: text, tunnel: many },
     [],
   );
   const given = values.url ?? sessionUrl;

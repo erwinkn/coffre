@@ -15,13 +15,13 @@ import {
 } from './cloudflare.ts';
 import { cappedLimit } from './connections.ts';
 import { deployOnPush, gitRemote, repositoryOf, SECRETS, WORKFLOW } from './deploy-on-push.ts';
-import { BUILT_APP, buildApp, editWorker, placeholder, readWorker, type Change, type WorkerConfig } from './deployment.ts';
+import { BUILT_APP, WORKER_CONFIG, buildApp, editWorker, placeholder, readWorker, type Change, type WorkerConfig } from './deployment.ts';
 import { createGitHubApp, GITHUB, type GitHub, logoPath } from './github-app.ts';
 import { recordLines, recordsToAdd, Refused, saasZone, type Served, serveThrough, standing, tokenNeeded, waitForRecords, zoneOf } from './hostname.ts';
 import { generateKeys, keyValues, type Keys } from './keys.ts';
 import type { GuideBlock, Screen, Value } from './secrets.ts';
 import type { Login } from './setup.ts';
-import { type Outcome, type Step, Steps } from './steps.ts';
+import { type Outcome, type Step, pasteSecret, runSteps } from './steps.ts';
 import { hiddenLine, type Keyboard, listed, type Output, paragraph, row, select, style, textLine } from './tty.ts';
 
 export type Component = 'app' | 'vault';
@@ -236,13 +236,12 @@ export class Cloudflare {
   ): Promise<Cloudflare> {
     const s = style(out);
     const { administrator } = database;
-    const workers = { app: readWorker(dir, 'app/wrangler.jsonc'), vault: readWorker(dir, 'vault/wrangler.jsonc') };
+    const workers = { app: readWorker(dir, WORKER_CONFIG.app), vault: readWorker(dir, WORKER_CONFIG.vault) };
     const records = recordsOf(workers);
     const wrangler = deploymentWrangler(dir);
-    const steps = new Steps(out, ['Sign in to Cloudflare'], () => keys, describe);
     let found!: Found;
-    try {
-      await steps.run(0, async (step) => {
+    await runSteps(out, () => keys, describe,
+      ['Sign in to Cloudflare', async (step, steps) => {
         const token = await cloudflareToken(wrangler, step, (label, address) => steps.link(label, address));
         secrets.push(token);
         const api = new CloudflareApi(token);
@@ -257,10 +256,8 @@ export class Cloudflare {
         const others = await othersUnder(api, account.id, configs, names, records, administrator);
         found = { api, account, zones, configs, others, secrets: { app: new Set(), vault: new Set() }, email };
         return `Signed in to Cloudflare${email === null ? '' : ` as ${email}`}, account ${account.name}`;
-      });
-    } finally {
-      steps.end();
-    }
+      }],
+    );
 
     const { api, account } = found;
     const active = found.zones.filter(({ status }) => status === undefined || status === 'active');
@@ -344,8 +341,6 @@ export class Cloudflare {
     return ourConfig(this.#found.configs, worker.name, worker.hyperdrive, this.#administrator);
   }
 
-  static readonly TITLES = ['Point Hyperdrive at the database', "Make coffre's GitHub App", 'Fill in app/ and vault/wrangler.jsonc'];
-
   #edit(component: Component, changes: (Change & { what: string })[]): void {
     const worker = this.workers[component];
     const all = [
@@ -426,16 +421,7 @@ export class Cloudflare {
       say.aside(`coffre's GitHub App, client ID ${id}, has no client secret on Cloudflare yet.`);
       say.link('Generate a new one on its page, under', `${this.#github.web}/settings/apps`);
       step.note("GitHub: a new client secret for coffre's app");
-      await step.paste(
-        'Paste the new client secret, hidden as you paste it:',
-        async (text) => {
-          if (!/^\S{20,}$/.test(text)) return "that is not a client secret: copy it whole, from the app's page";
-          this.#clientSecret = text;
-          this.#secrets.push(text);
-          return null;
-        },
-        new AbortController().signal,
-      );
+      this.#clientSecret = await pasteSecret(step, this.#secrets, 'the new client secret', "that is not a client secret: copy it whole, from the app's page");
       return { text: `Took a new client secret for coffre's GitHub App, client ID ${id}`, details: [] };
     }
     const app = await createGitHubApp(step, say, this.#github, url);
@@ -455,17 +441,12 @@ export class Cloudflare {
       serving.kind === 'saas'
         ? [{ pattern: `${this.address}/*`, zone_id: serving.zone.id }, `its route through ${serving.zone.name}`]
         : [{ pattern: this.address, custom_domain: true }, 'its custom domain'];
+    const dev = serving.kind === 'workers.dev';
+    const target = dev ? 'its workers.dev address' : what;
     this.#edit('app', [
       { path: ['vars', 'PUBLIC_URL'], value: url, what: 'the address' },
-      ...(serving.kind === 'workers.dev'
-        ? [
-            { path: ['workers_dev'], value: true, what: 'its workers.dev address' },
-            { path: ['routes'], value: [], after: 'workers_dev', what: 'its workers.dev address' },
-          ]
-        : [
-            { path: ['workers_dev'], value: false, what },
-            app.route === null ? { path: ['routes'], value: [route], after: 'workers_dev', what } : { path: ['routes', 0], value: route, what },
-          ]),
+      { path: ['workers_dev'], value: dev, what: target },
+      dev || app.route === null ? { path: ['routes'], value: dev ? [] : [route], after: 'workers_dev', what: target } : { path: ['routes', 0], value: route, what },
     ]);
     this.#edit('vault', [
       { path: ['vars', this.owners.name], value: this.owners.value, what: 'the first Owner' },
@@ -491,7 +472,7 @@ export class Cloudflare {
       ...(this.#missing.app ? ['APP_KEY goes in the app Worker'] : []),
       ...(this.#missing.vault ? [`VAULT_KEY ${this.#missing.app ? '' : 'goes '}in the vault Worker`] : []),
     ];
-    const before = this.#missing.app !== this.#missing.vault || (this.#missing.vault && /^vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}$/.test(this.workers.vault.vars.VAULT_KEY_ID ?? ''));
+    const before = this.#missing.app !== this.#missing.vault || (this.#missing.vault && MADE_VAULT_ID.test(this.workers.vault.vars.VAULT_KEY_ID ?? ''));
     return {
       title: 'coffre setup',
       intro:
@@ -516,23 +497,15 @@ export class Cloudflare {
     const url = `https://${this.address}`;
     const serving = this.serving;
     const repository = this.repository;
-    const titles = [
-      'Deploy the vault',
-      'Deploy the app',
-      ...(repository === null ? [] : [`Have ${repository} deploy on every push`]),
-      ...(serving.kind === 'saas' ? [`Wait for ${this.address}'s DNS records`] : []),
-      `Wait for ${url} to answer`,
-    ];
-    const steps = new Steps(out, titles, () => keys, describe);
     const account = this.#found.account.id;
     let answered = false;
-    try {
-      await steps.run(0, async () => {
+    await runSteps(out, () => keys, describe,
+      ['Deploy the vault', async () => {
         const secrets: Record<string, string> = this.#missing.vault ? { VAULT_KEY: this.keys!.VAULT_KEY } : {};
         await deployWorker(this.#wrangler, this.workers.vault.path, account, secrets, this.#token);
         return `Deployed the vault, ${this.workers.vault.name}${this.#missing.vault ? ', with its key' : ''}`;
-      });
-      await steps.run(1, async (step) => {
+      }],
+      ['Deploy the app', async (step) => {
         step.note('Build the app, with Vite');
         await buildApp(this.#dir);
         step.note('Deploy the app');
@@ -543,53 +516,47 @@ export class Cloudflare {
         await deployWorker(this.#wrangler, BUILT_APP, account, secrets, this.#token);
         const what = [...(this.#missing.app ? ['its key'] : []), ...(this.#clientSecret === null ? [] : ["GitHub's secret"])];
         return `Deployed the app, ${this.workers.app.name}${what.length === 0 ? '' : `, with ${listed(what, 'and')}`}`;
-      });
-      if (repository !== null) {
-        await steps.run(2, async (step) => {
-          const zone = serving.kind === 'saas' ? serving.zone : serving.kind === 'domain' ? (zoneOf(this.address, this.#found.zones) ?? null) : null;
-          const done = await deployOnPush(
-            {
-              dir: this.#dir,
-              repository,
-              github: this.#github,
-              api: this.#found.api,
-              account: this.#found.account,
-              zone,
-              owner: this.#administrator,
-              rotate: options.rotateDeployToken,
-              secrets: this.#secrets,
-            },
-            step,
-            { aside: (text) => steps.aside(text), link: (label, address) => steps.link(label, address) },
-          );
-          this.pushes = done !== null;
-          return done ?? { text: `${repository} does not deploy on push yet`, details: [`Its Actions secrets, ${listed([...SECRETS], 'and')}, aren't set: setup sets them when run again`] };
+      }],
+      repository !== null && [`Have ${repository} deploy on every push`, async (step, steps) => {
+        const zone = serving.kind === 'saas' ? serving.zone : serving.kind === 'domain' ? (zoneOf(this.address, this.#found.zones) ?? null) : null;
+        const done = await deployOnPush(
+          {
+            dir: this.#dir,
+            repository,
+            github: this.#github,
+            api: this.#found.api,
+            account: this.#found.account,
+            zone,
+            owner: this.#administrator,
+            rotate: options.rotateDeployToken,
+            secrets: this.#secrets,
+          },
+          step,
+          steps,
+        );
+        this.pushes = done !== null;
+        return done ?? { text: `${repository} does not deploy on push yet`, details: [`Its Actions secrets, ${listed([...SECRETS], 'and')}, aren't set: setup sets them when run again`] };
+      }],
+      serving.kind === 'saas' && [`Wait for ${this.address}'s DNS records`, async (step, steps) => {
+        await waitForRecords(this.#found.api, serving, {
+          records: (lines) => {
+            steps.print(records(out, this.address, lines));
+            steps.aside('Setup asks Cloudflare every 10 seconds. You can stop it with Ctrl-C, and run setup again once the records are in: it picks up here.');
+          },
+          note: (text) => step.note(text),
+          under: (lines) => step.under(lines),
         });
-      }
-      if (serving.kind === 'saas') {
-        await steps.run(titles.length - 2, async (step) => {
-          await waitForRecords(this.#found.api, serving, {
-            records: (lines) => {
-              steps.print(records(out, this.address, lines));
-              steps.aside('Setup asks Cloudflare every 10 seconds. You can stop it with Ctrl-C, and run setup again once the records are in: it picks up here.');
-            },
-            note: (text) => step.note(text),
-            under: (lines) => step.under(lines),
-          });
-          return `Cloudflare has seen ${this.address}'s records, and its certificate is out`;
-        });
-      }
-      await steps.run(titles.length - 1, async (step) => {
+        return `Cloudflare has seen ${this.address}'s records, and its certificate is out`;
+      }],
+      [`Wait for ${url} to answer`, async (step) => {
         answered = await answers(`${url}/livez`, (seconds) => step.note(`Wait for ${url} to answer: its certificate can take a minute (${seconds}s)`));
         const why =
           serving.kind === 'saas'
             ? `Check the CNAME: ${this.address} must point to ${serving.target}, where its DNS is.`
             : "A new domain's certificate can take a few minutes more. Nothing else is left to do.";
         return answered ? `coffre answers at ${url}` : { text: `${url} does not answer yet`, details: [why] };
-      });
-    } finally {
-      steps.end();
-    }
+      }],
+    );
     return url;
   }
 }
@@ -677,11 +644,10 @@ async function serveElsewhere(
   describe: (error: unknown) => string,
   secrets: string[],
 ): Promise<{ serving: Serving; token: string | null }> {
-  const steps = new Steps(out, [`Serve ${address} through ${zones.length === 1 ? zones[0]!.name : 'one of your domains'}`], () => keys, describe);
   let served!: Served;
   let token: string | null = null;
-  try {
-    await steps.run(0, async (step) => {
+  await runSteps(out, () => keys, describe,
+    [`Serve ${address} through ${zones.length === 1 ? zones[0]!.name : 'one of your domains'}`, async (step, steps) => {
       let zone: Zone | undefined;
       for (;;) {
         try {
@@ -693,26 +659,15 @@ async function serveElsewhere(
           if (!(error instanceof Refused)) throw error;
           steps.aside(token === null ? tokenNeeded(error.zones) : 'Cloudflare refused that token as well: it needs the permissions above.');
         }
-        await step.paste(
-          'Paste a Cloudflare API token, hidden as you paste it:',
-          async (text) => {
-            if (!/^\S{20,}$/.test(text)) return 'that is not a Cloudflare API token: copy it whole';
-            token = text;
-            secrets.push(text);
-            found.api.use(text);
-            return null;
-          },
-          new AbortController().signal,
-        );
+        token = await pasteSecret(step, secrets, 'a Cloudflare API token', 'that is not a Cloudflare API token: copy it whole');
+        found.api.use(token);
       }
-    });
-    if (!standing(served.hostname).done) {
+    }, (steps) => {
+      if (standing(served.hostname).done) return;
       steps.print(records(out, address, recordLines(recordsToAdd(served.hostname, served.target))));
       steps.aside('Setup carries on meanwhile, and waits for Cloudflare to see them once coffre is deployed.');
-    }
-  } finally {
-    steps.end();
-  }
+    }],
+  );
   out.write('\n');
   return { serving: { kind: 'saas', ...served }, token };
 }

@@ -27,111 +27,25 @@ import {
   type WorkloadProfile,
 } from '@coffre/core/workloads';
 
-export type TrustFlags = {
-  github?: string;
-  workflow?: string;
-  reusable?: string;
-  sha?: string;
-  'any-repository'?: boolean;
-  'github-environment'?: string;
-  gitlab?: string;
-  'gitlab-url'?: string;
-  source?: string[];
-  issuer?: string;
-  claim?: string[];
-  'claim-prefix'?: string[];
-  branch?: string;
-  tag?: string;
-  event?: string[];
-  'repository-id'?: string;
-  'owner-id'?: string;
-  'project-id'?: string;
-  'namespace-id'?: string;
-  aws?: string;
-  'role-id'?: string;
-  kubernetes?: string;
-  uid?: string;
-  gcp?: string;
-  azure?: boolean;
-  tenant?: string;
-  object?: string;
-  audience?: string;
-  fly?: string;
-  'org-id'?: string;
-  'app-id'?: string;
-  vercel?: string;
-  'vercel-environment'?: string;
-  enrollment?: boolean;
-  cloudflare?: boolean;
-  workload?: boolean;
-  reads?: string[];
-  'session-hours'?: string;
-  'unsigned-uploads'?: boolean;
-  repeats?: boolean;
-  'token-minutes'?: string;
-  replicas?: string;
-  'minted-by'?: string;
-  approve?: boolean;
-  'session-days'?: string;
-  'overlap-minutes'?: string;
-  'on-contention'?: string;
+import { flag, many, optionalFlag, text, UsageError, type Values } from './flags.ts';
+
+const bindingOptions = {
+  github: text, workflow: text, reusable: text, sha: text, 'any-repository': optionalFlag, 'github-environment': text,
+  gitlab: text, 'gitlab-url': text, source: many, issuer: text, claim: many, 'claim-prefix': many,
+  branch: text, tag: text, event: many, 'repository-id': text, 'owner-id': text, 'project-id': text, 'namespace-id': text,
+  aws: text, 'role-id': text, kubernetes: text, uid: text, gcp: text,
+  azure: optionalFlag, tenant: text, object: text, audience: text,
+  fly: text, 'org-id': text, 'app-id': text, vercel: text, 'vercel-environment': text,
+  enrollment: optionalFlag, cloudflare: optionalFlag, workload: optionalFlag,
+  reads: many, 'session-hours': text, 'unsigned-uploads': optionalFlag, repeats: optionalFlag, 'token-minutes': text,
+  replicas: text, 'minted-by': text, approve: optionalFlag, 'session-days': text, 'overlap-minutes': text, 'on-contention': text,
 };
 
+export type TrustFlags = Values<typeof bindingOptions>;
+
 export const TRUST_OPTIONS = {
-  github: { type: 'string' },
-  workflow: { type: 'string' },
-  reusable: { type: 'string' },
-  sha: { type: 'string' },
-  'any-repository': { type: 'boolean' },
-  'github-environment': { type: 'string' },
-  gitlab: { type: 'string' },
-  'gitlab-url': { type: 'string' },
-  source: { type: 'string', multiple: true },
-  issuer: { type: 'string' },
-  claim: { type: 'string', multiple: true },
-  'claim-prefix': { type: 'string', multiple: true },
-  branch: { type: 'string' },
-  tag: { type: 'string' },
-  event: { type: 'string', multiple: true },
-  'repository-id': { type: 'string' },
-  'owner-id': { type: 'string' },
-  'project-id': { type: 'string' },
-  'namespace-id': { type: 'string' },
-  aws: { type: 'string' },
-  'role-id': { type: 'string' },
-  kubernetes: { type: 'string' },
-  uid: { type: 'string' },
-  gcp: { type: 'string' },
-  azure: { type: 'boolean' },
-  tenant: { type: 'string' },
-  object: { type: 'string' },
-  audience: { type: 'string' },
-  fly: { type: 'string' },
-  'org-id': { type: 'string' },
-  'app-id': { type: 'string' },
-  vercel: { type: 'string' },
-  'vercel-environment': { type: 'string' },
-  enrollment: { type: 'boolean' },
-  cloudflare: { type: 'boolean' },
-  workload: { type: 'boolean' },
-  reads: { type: 'string', multiple: true },
-  'session-hours': { type: 'string' },
-  'unsigned-uploads': { type: 'boolean' },
-  repeats: { type: 'boolean' },
-  'token-minutes': { type: 'string' },
-  replicas: { type: 'string' },
-  'minted-by': { type: 'string' },
-  approve: { type: 'boolean' },
-  'session-days': { type: 'string' },
-  'overlap-minutes': { type: 'string' },
-  'on-contention': { type: 'string' },
-  scope: { type: 'string', multiple: true },
-  label: { type: 'string' },
-  replace: { type: 'string', multiple: true },
-  'jwks-file': { type: 'string' },
-  'replace-keys': { type: 'boolean' },
-  apply: { type: 'boolean', default: false },
-} as const;
+  ...bindingOptions, scope: many, label: text, replace: many, 'jwks-file': text, 'replace-keys': optionalFlag, apply: flag,
+};
 
 export type PolicyRequest = {
   audience?: string;
@@ -239,7 +153,7 @@ export function scopeFrom(values: string[] | undefined, flag = '--scope'): Recor
   return Object.fromEntries(pairs.map((pair) => {
     const [path, role, ...rest] = pair.split('=');
     if (!path || role === undefined || rest.length > 0 || !ROLE_ID.test(role)) {
-      throw new Error(`${flag} takes <project>[/<environment>]=<role>, a role \`coffre roles\` lists, such as viewer or developer; not "${pair}"`);
+      throw new UsageError(`${flag} takes <project>[/<environment>]=<role>, a role \`coffre roles\` lists, such as viewer or developer; not "${pair}"`);
     }
     return [path, role];
   }));

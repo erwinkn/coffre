@@ -1,10 +1,8 @@
 import { parseJson, type JsonObject } from '@coffre/client';
 import type { ChildProcess } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
 import { ENVELOPE_VERSION, open, type Envelope } from '@coffre/core/envelope';
@@ -37,14 +35,14 @@ import {
   type Facts,
   logInWords,
   type Manifest,
-  MANIFEST_014,
-  MANIFEST_FORMAT,
-  manifestPath,
+  HEAD_FIELDS,
+  measureDump,
+  readManifest,
   migrationName,
   readFacts,
   size,
 } from './backup.ts';
-import { databaseUrl, DatabaseUrlError, readDatabaseUrl, urlSecrets } from './database-url.ts';
+import { databaseUrl, DatabaseUrlError, fail, redact, readDatabaseUrl, urlSecrets } from './database-url.ts';
 import { failure, guard, type Libpq, libpqOf, type Outcome, pgTool, privateDir, stopTool, unixOnly } from './libpq.ts';
 import { Cancelled, hiddenLine, listed, type Output, style } from './tty.ts';
 import { Checks, Failure, Skip } from './verify/checks.ts';
@@ -106,8 +104,7 @@ async function run(mode: Mode, args: string[]): Promise<void> {
 
     if (report.failed().length > 0) {
       const stays = mode === 'restore' ? ` What was restored stays in ${database}: drop it, and create it again, to restore once more.` : '';
-      out.write(`\n${s.red('✗')} ${s.bold(`The backup does not hold up: ${listed(report.failed(), 'and')} failed.`)}${stays}\n`);
-      process.exitCode = 1;
+      report.verdict(false, `The backup does not hold up: ${listed(report.failed(), 'and')} failed.`, stays);
       return;
     }
     const proven =
@@ -121,21 +118,15 @@ async function run(mode: Mode, args: string[]): Promise<void> {
             ? ' Under the keys given, its rows and the entry that waits are the vault’s: a vault deployed with them signs that entry, its first, and goes on.'
             : ' Under the keys given, it is the vault’s: a vault deployed with them goes on from its head.';
     if (mode === 'verify') {
-      out.write(`\n${s.green('✓')} ${s.bold('The backup restores whole.')}${proven} ${s.dim(`The copy stays in ${database}: drop it when done.`)}\n`);
+      report.verdict(true, 'The backup restores whole.', `${proven} ${s.dim(`The copy stays in ${database}: drop it when done.`)}`);
       return;
     }
-    out.write(`\n${s.green('✓')} ${s.bold(`${database} holds what the backup does.`)}${proven} Left to do before traffic, in the deployment's folder:\n`);
+    report.verdict(true, `${database} holds what the backup does.`, `${proven} Left to do before traffic, in the deployment's folder:`);
     for (const [i, step] of leftToDo(new Date()).entries()) out.write(`  ${i + 1}. ${step}\n`);
   } catch (error) {
     keys?.wipe();
-    if (error instanceof Cancelled) {
-      out.write(`${s.red('✗')} cancelled\n`);
-      process.exit(130);
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    const shown = secrets.filter((secret) => secret.length > 0).reduce((text, secret) => text.split(secret).join('…'), message);
-    out.write(`${s.red('✗')} ${shown}\n`);
-    process.exit(1);
+    if (error instanceof Cancelled) return fail(out, 'cancelled', 130);
+    return fail(out, redact(error, secrets));
   } finally {
     keys?.wipe();
     libpq?.close();
@@ -156,42 +147,6 @@ export function leftToDo(now: Date): string[] {
   ];
 }
 
-export function readManifest(dump: string): Manifest {
-  const path = manifestPath(dump);
-  let manifest: Manifest;
-  try {
-    manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new BackupError(
-        `no ${path} beside the dump: coffre holds a dump to the manifest \`coffre backup\` wrote with it. --no-manifest checks one it did not take, such as a pg_dump of your own, ` +
-          'for what the database proves of itself alone',
-      );
-    }
-    throw new BackupError(`${path} is not a manifest: ${(error as Error).message}`);
-  }
-  if ((manifest as { format?: unknown } | null)?.format === MANIFEST_014) {
-    throw new BackupError(`${path} is 0.14's (${MANIFEST_014}): its dump holds 0.14's audit chain, which 0.16 has no more. @coffre/cli@0.14.7 restores and checks it (docs/restore.md)`);
-  }
-  if (manifest?.format !== MANIFEST_FORMAT) throw new BackupError(`${path} is not a manifest this CLI reads: its format is ${String(manifest?.format)}, not ${MANIFEST_FORMAT}`);
-  const { dump: file, tables, migrations, log } = manifest;
-  const isHead = (head: unknown) =>
-    typeof head === 'object' &&
-    head !== null &&
-    HEAD_FIELDS.every((field) => (field === 'signedAt' ? (head as Head).signedAt === null || typeof (head as Head).signedAt === 'number' : typeof (head as Head)[field] === (TEXT.has(field) ? 'string' : 'number')));
-  const missing = [
-    typeof file?.bytes === 'number' && typeof file.sha256 === 'string' ? null : 'dump',
-    typeof tables === 'object' && tables !== null && Object.values(tables).every((table) => typeof table?.rows === 'number' && typeof table.digest === 'string') ? null : 'tables',
-    typeof migrations?.applied === 'number' && (migrations.last === null || typeof migrations.last === 'string') ? null : 'migrations',
-    log === null || isHead(log) ? null : 'log',
-  ].filter((field) => field !== null);
-  if (missing.length > 0) throw new BackupError(`${path} is not a whole manifest: it lacks ${listed(missing, 'and')}`);
-  return manifest;
-}
-
-const HEAD_FIELDS = ['size', 'keptSize', 'keptRoot', 'agingSize', 'agingRoot', 'agingFrom', 'signedAt', 'mac'] as const satisfies readonly (keyof Head)[];
-const TEXT: ReadonlySet<keyof Head> = new Set(['keptRoot', 'agingRoot', 'mac']);
-
 function knownSchema(applied: number, takenBy: string | null): void {
   if (applied <= KNOWN_MIGRATIONS.length) return;
   throw new BackupError(
@@ -204,22 +159,12 @@ type Copy = { path: string; bytes: number; sha256: string; remove(): void };
 async function copied(dump: string): Promise<Copy> {
   const dir = privateDir();
   const path = join(dir.path, basename(dump));
-  const hash = createHash('sha256');
-  let bytes = 0;
-  const hashing = new Transform({
-    transform(chunk: Buffer, _encoding, next) {
-      hash.update(chunk);
-      bytes += chunk.length;
-      next(null, chunk);
-    },
-  });
   try {
-    await pipeline(createReadStream(dump), hashing, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+    return { path, ...await measureDump(dump, path), remove: dir.remove };
   } catch (error) {
     dir.remove();
     throw new BackupError(`could not copy ${dump} to restore it from a copy no one else can change, in ${dir.path}: ${(error as Error).message}`);
   }
-  return { path, bytes, sha256: hash.digest('hex'), remove: dir.remove };
 }
 
 function checkDump(dump: string, copy: Copy, manifest: Manifest): void {

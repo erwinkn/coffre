@@ -1,5 +1,5 @@
 import { parseJson, type JsonObject } from '@coffre/client';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
 
 import {
   bumpPins,
+  capture,
   coffrePins,
   deploymentKind,
   excludeUntil,
@@ -34,7 +35,7 @@ import {
 import { WORKFLOW } from './deploy-on-push.ts';
 import { templateDir, type Kind } from './init.ts';
 import { after as later, applyChanges, CLEAN_BREAK, type Move, pageMove, shownChange } from './layout.ts';
-import { StepFailed, Steps } from './steps.ts';
+import { StepFailed, runSteps } from './steps.ts';
 import { Cancelled, listed, openTerminal, type Output, release, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 
@@ -195,26 +196,20 @@ function realOr(path: string): string {
   }
 }
 
-function command(name: string, args: string[], cwd: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(name, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.on('error', () => reject(new Error(`${name} is not installed`)));
-    child.on('close', (code) => {
-      if (code === 0) return resolve();
-      if (/minimumReleaseAge|minimum-release-age/i.test(output)) {
-        return reject(
-          new Error(
-            `${name} holds back releases newer than its minimumReleaseAge, and this one is new: wait, or allow @coffre/* ` +
-              '(minimumReleaseAgeExclude), as a deployment coffre init writes does',
-          ),
-        );
-      }
-      reject(new Error(`${name} ${args.join(' ')} failed: ${output.trim().split('\n').slice(-3).join(' ')}`));
-    });
+async function command(name: string, args: string[], cwd: string, plan?: { env: NodeJS.ProcessEnv }): Promise<string> {
+  const env = { ...(plan?.env ?? process.env), COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' };
+  const { code, stderr, output } = await capture(cwd, name, args, env, plan ? 'separate' : 'merged').catch(() => {
+    throw new Error(`${name} is not installed`);
   });
+  if (code === 0) return output;
+  if (plan !== undefined) throw new Error(stderr.trim().split('\n').at(-1) || `${name} exited with ${code}`);
+  if (/minimumReleaseAge|minimum-release-age/i.test(output)) {
+    throw new Error(
+      `${name} holds back releases newer than its minimumReleaseAge, and this one is new: wait, or allow @coffre/* ` +
+        '(minimumReleaseAgeExclude), as a deployment coffre init writes does',
+    );
+  }
+  throw new Error(`${name} ${args.join(' ')} failed: ${output.trim().split('\n').slice(-3).join(' ')}`);
 }
 
 export type Plan = { pages: Move; start: PinMove[]; packageManager: string | null };
@@ -275,30 +270,19 @@ export async function planOf(version: string, dir: string, env: NodeJS.ProcessEn
   try {
     writeFileSync(join(scratch, 'package.json'), '{ "private": true }\n');
     if (existsSync(join(dir, '.npmrc'))) copyFileSync(join(dir, '.npmrc'), join(scratch, '.npmrc'));
-    await output('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', `${PACKAGE}@${version}`], scratch, env);
+    await command('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', `${PACKAGE}@${version}`], scratch, { env });
     const root = join(scratch, 'node_modules', PACKAGE);
     const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: JsonObject };
     if (manifest.version !== version) throw new Error(`npm installed ${String(manifest.version)}`);
     const bin = manifest.bin?.coffre;
     if (typeof bin !== 'string') throw new Error('it has no coffre command');
-    const said = (await output(process.execPath, [join(root, bin), 'update', '--plan', dir], scratch, env)).trim().split('\n').at(-1) ?? '';
+    const said = (await command(process.execPath, [join(root, bin), 'update', '--plan', dir], scratch, { env })).trim().split('\n').at(-1) ?? '';
     return parsePlan(JSON.parse(said), dir);
   } catch (error) {
     throw new Error(`coffre ${version}'s own CLI could not say what it changes (${error instanceof Error ? error.message : String(error)})`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-}
-
-function output(name: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(name, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
-    let [stdout, stderr] = ['', ''];
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-    child.on('error', () => reject(new Error(`${name} is not installed`)));
-    child.on('close', (code) => (code === 0 ? resolve(stdout) : reject(new Error(stderr.trim().split('\n').at(-1) || `${name} exited with ${code}`))));
-  });
 }
 
 function writePlan(dir: string): void {
@@ -340,40 +324,34 @@ export async function update(args: string[]): Promise<void> {
   const pinned = [...new Set(Object.values(pins))];
 
   if (s.ansi) out.write(`\n  ${s.bold('coffre update')}  ${s.dim(`this CLI${deployment === null ? '' : ', and this deployment'}`)}\n\n`);
-  const steps = new Steps(
-    out,
-    ["Look up coffre's latest release", 'Update this CLI', ...(deployment === null ? [] : ["Update this deployment's coffre packages"])],
-    keys,
-    (error) => (error instanceof Error ? error.message : String(error)),
-  );
   let before: readonly string[] = (deployment === null ? null : deploymentMigrations(deployment)) ?? KNOWN_MIGRATIONS;
   const from = deployment !== null && pinned.length === 1 ? pinned[0]! : current;
   let after: readonly string[] | null = null;
   let latest = current;
   try {
-    await steps.run(0, async () => {
-      latest = await latestVersion();
-      return `coffre ${latest} is the latest release${current === latest ? '' : `; this CLI is ${current}`}`;
-    });
-    await steps.run(1, async (step) => {
-      if (current === latest) return `This CLI is up to date, at ${current}`;
-      if (how.kind !== 'npm' && how.kind !== 'pnpm') return notUpdated(how, latest, deployment);
-      const run = updateCommand(how, latest);
-      if (!(await ask(`Update this CLI from ${current} to ${latest}, with ${run[0]} ${run[1].join(' ')}?`, step))) {
-        return { text: `This CLI stays at ${current}`, details: [] };
-      }
-      step.note(`Updating this CLI, with ${run[0]}`);
-      await command(run[0], [...run[1]], homedir());
-      const updated = how.kind === 'npm' && how.dir !== undefined ? how.dir : globalCli(how.kind);
-      try {
-        if (updated) after ??= journalTags(join(updated, 'dist', 'migrations', 'postgres'));
-      } catch {
-        after = null;
-      }
-      return `Updated this CLI from ${current} to ${latest}, with ${run[0]}`;
-    });
-    if (deployment !== null) {
-      await steps.run(2, async (step) => {
+    await runSteps(out, keys, (error) => error instanceof Error ? error.message : String(error),
+      ["Look up coffre's latest release", async () => {
+        latest = await latestVersion();
+        return `coffre ${latest} is the latest release${current === latest ? '' : `; this CLI is ${current}`}`;
+      }],
+      ['Update this CLI', async (step) => {
+        if (current === latest) return `This CLI is up to date, at ${current}`;
+        if (how.kind !== 'npm' && how.kind !== 'pnpm') return notUpdated(how, latest, deployment);
+        const run = updateCommand(how, latest);
+        if (!(await ask(`Update this CLI from ${current} to ${latest}, with ${run[0]} ${run[1].join(' ')}?`, step))) {
+          return { text: `This CLI stays at ${current}`, details: [] };
+        }
+        step.note(`Updating this CLI, with ${run[0]}`);
+        await command(run[0], [...run[1]], homedir());
+        const updated = how.kind === 'npm' && how.dir !== undefined ? how.dir : globalCli(how.kind);
+        try {
+          if (updated) after ??= journalTags(join(updated, 'dist', 'migrations', 'postgres'));
+        } catch {
+          after = null;
+        }
+        return `Updated this CLI from ${current} to ${latest}, with ${run[0]}`;
+      }],
+      deployment !== null && ["Update this deployment's coffre packages", async (step) => {
         const was = pinned.length === 1 ? pinned[0]! : listed(pinned, 'and');
         if (pinned.some((version) => later(CLEAN_BREAK, version))) {
           after = null;
@@ -537,14 +515,13 @@ export async function update(args: string[]): Promise<void> {
           text: atLatest ? `Pinned ${pnpm}, and installed it` : `Moved this deployment from ${was} to ${latest}, and installed it`,
           details,
         };
-      });
-    }
+      }],
+    );
   } catch (error) {
     if (error instanceof Cancelled) finish(out, `${s.red('✗')} cancelled; nothing after the last step done was changed`, 130);
     if (error instanceof StepFailed) finish(out, '', 1);
     finish(out, `${s.red('✗')} ${error instanceof Error ? error.message : String(error)}`, 1);
   } finally {
-    steps.end();
     if (terminal !== null) release(terminal.keys);
   }
 

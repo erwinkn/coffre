@@ -1,6 +1,7 @@
 import type { CoffreClient } from '@coffre/client';
 
-import { parse, UsageError, type Io } from './manage.ts';
+import type { Io } from './manage.ts';
+import { optionalFlag, parse, text, UsageError } from './flags.ts';
 import { serviceMember } from './trust.ts';
 
 function seconds(text: string): number {
@@ -13,7 +14,7 @@ function seconds(text: string): number {
 
 export async function enroll(connect: () => CoffreClient | Promise<CoffreClient>, args: string[], io: Io = { out: process.stdout, err: process.stderr }): Promise<void> {
   const { values, positionals } = parse(args, {
-    binding: { type: 'string' }, expires: { type: 'string' }, promote: { type: 'string' }, list: { type: 'boolean' }, json: { type: 'boolean' },
+    binding: text, expires: text, promote: text, list: optionalFlag, json: optionalFlag,
   }, ['<service>']);
   if (values.list && values.promote !== undefined) throw new UsageError('choose --list or --promote');
   if (values.expires !== undefined && (values.list || values.promote !== undefined)) throw new UsageError('--expires applies when minting a code');

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { parseJson } from '@coffre/client';
-import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -12,7 +10,7 @@ import { hiddenLine, style } from './tty.ts';
 import { githubEnvironment, githubMasks, runsCode } from './github-env.ts';
 import { bindingFrom, describeBindings, describeEvents, describeKeys, describePlan, keySetFrom, reaches, scopeFrom, serviceMember, TRUST_OPTIONS, TRUST_USAGE } from './trust.ts';
 import { exchange, ExchangeFailed, idToken, keyBound, proofOf } from './workload.ts';
-import { commandLine, readSession, talksToInstance } from './flags.ts';
+import { flag, json, many, optionalFlag, parse, text, UsageError, withArgs, commandLine, readSession, talksToInstance } from './flags.ts';
 import { requestLine, stderr, timed, took } from './timings.ts';
 import { readSecret } from './secret.ts';
 import { generatedLines, generatedPatch, recipeFlag, regeneratedPatch } from './generate.ts';
@@ -24,7 +22,7 @@ import { enroll } from './enroll.ts';
 import { freeze, unfreeze } from './freeze.ts';
 import * as manage from './manage.ts';
 import { serve } from './serve.ts';
-import { CheckFailed, memberOf, parse, UsageError } from './manage.ts';
+import { asJson, review, CheckFailed, memberOf } from './manage.ts';
 import { cliVersion } from './version.ts';
 import { interval, replaceFile, watch } from './watch.ts';
 import { KEYS_USAGE, INSTANCE_USAGE, pickCheck, verifyInstance, verifyKeys, VERIFY_USAGE } from './verify/index.ts';
@@ -432,17 +430,7 @@ function printMe(me: Me): void {
 }
 
 async function login(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: {
-      'no-browser': { type: 'boolean', default: false },
-      token: { type: 'boolean', default: false },
-      'access-client-id': { type: 'string' },
-      service: { type: 'string' },
-      'id-token': { type: 'boolean', default: false },
-    },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { 'no-browser': flag, token: flag, 'access-client-id': text, service: text, 'id-token': flag });
   if (positionals.length > 1) fail(`too many arguments: ${positionals.slice(1).join(' ')}`);
   if (values['access-client-id'] !== undefined) fail(browsersOnly());
   const machine = (['token', 'service'] as const).filter((name) => values[name] !== undefined && values[name] !== false);
@@ -684,7 +672,7 @@ async function runLogin(origin: string, service: string, ask: boolean): Promise<
 }
 
 async function logout(args: string[]): Promise<void> {
-  parse(args, {}, ['<url>'], 1);
+  parse(args, {}, { min: 0, names: ['<url>'] });
   const store = readStore();
   const requested = attempt(() => oneUrl(args[0], 'logout')) ?? localHere()?.origin ?? store.current;
   if (!requested) fail('not signed in anywhere');
@@ -724,14 +712,10 @@ async function logout(args: string[]): Promise<void> {
   if (session.kind === 'token') process.stdout.write('  The bearer token is forgotten here, and works elsewhere until it is revoked.\n');
 }
 
-async function whoami(args: string[]): Promise<void> {
-  const { values } = parse(args, { json: { type: 'boolean', default: false } }, []);
+const whoami = withArgs(json, [], async (values) => {
   const to = target();
   const me = await client(to).me();
-  if (values.json) {
-    process.stdout.write(`${JSON.stringify({ origin: to.origin, ...me }, null, 2)}\n`);
-    return;
-  }
+  if (values.json) return asJson({ origin: to.origin, ...me });
   const store = readStore();
   const session = store.instances[to.origin];
   const choice = attempt(() => choose(sessionFlags, store, localHere()));
@@ -756,10 +740,10 @@ async function whoami(args: string[]): Promise<void> {
     process.stdout.write(`  MCP clients: ${mcp}\n  CI sign-in by ID token: ${me.features.workloads ? 'on' : 'off'}\n`);
   }
   printMe(me);
-}
+});
 
 function use(args: string[]): void {
-  parse(args, {}, ['<url>'], 1);
+  parse(args, {}, { min: 0, names: ['<url>'] });
   const store = readStore();
   const local = localHere();
   const file = local?.by === 'file' ? local : null;
@@ -790,26 +774,19 @@ function use(args: string[]): void {
   }
 }
 
-async function get(args: string[]): Promise<void> {
-  const [target] = parse(args, {}, ['<project>/<environment>/<KEY>']).positionals as [string];
-
+const get = withArgs({}, ['<project>/<environment>/<KEY>'], async (_values, [target]) => {
   const { project, environment, key } = parsePath(target);
   if (!key) fail('usage: coffre get <project>/<environment>/<KEY>');
 
   const { values } = await reader().secrets.reveal(`${project}/${environment}/${key}`);
 
   process.stdout.write(process.stdout.isTTY ? `${values[key]}\n` : values[key]!);
-}
+});
 
-async function list(args: string[]): Promise<void> {
-  const { values, positionals } = parse(args, {
-    json: { type: 'boolean', default: false },
-    'older-than': { type: 'string' },
-    stale: { type: 'boolean', default: false },
-  }, ['<project>/<environment>']);
+const list = withArgs({ json: flag, 'older-than': text, stale: flag }, ['<project>/<environment>'], async (values, [target]) => {
   if (values.stale && values['older-than'] !== undefined) throw new UsageError('--stale or --older-than, not both');
   const olderThanDays = values['older-than'] === undefined ? null : days(values['older-than']);
-  const { project, environment } = parsePath(positionals[0]!);
+  const { project, environment } = parsePath(target);
   const result = await client().secrets.list(`${project}/${environment}`);
   if (result.personal?.fallback === true) {
     process.stderr.write(`coffre: you have no personal config of ${project}/${result.personal.of}: these are its own keys; a write to ${project}/${environment} makes one\n`);
@@ -825,10 +802,7 @@ async function list(args: string[]): Promise<void> {
   const over = values.stale ? rotateAfterDays : olderThanDays;
   const now = Date.now();
   const keys = over === null ? result.keys : result.keys.filter((entry) => olderThan(entry, over, now));
-  if (values.json) {
-    process.stdout.write(`${JSON.stringify(keys, null, 2)}\n`);
-    return;
-  }
+  if (values.json) return asJson(keys);
 
   for (const [folder, inFolder] of byFolder(keys)) {
     const indent = folder === null ? '' : '  ';
@@ -860,7 +834,7 @@ async function list(args: string[]): Promise<void> {
       process.stdout.write(`${indent}${entry.key}\tv${entry.version ?? '-'}\t${entry.updatedBy ?? '-'}\t${written}${made}${plain}${due}${archived}${standing}\n`);
     }
   }
-}
+});
 
 function days(text: string): number {
   const match = /^(\d+)d$/.exec(text);
@@ -868,16 +842,7 @@ function days(text: string): number {
   return Number(match[1]);
 }
 
-async function set(args: string[]): Promise<void> {
-  const { values, positionals } = parse(args, {
-    ref: { type: 'string' },
-    generate: { type: 'string' },
-    'public-key': { type: 'string' },
-    plain: { type: 'boolean' },
-    secret: { type: 'boolean' },
-    sensitive: { type: 'boolean' },
-  }, ['<project>/<environment>/<KEY>', '[value]'], 1);
-  const [target, given] = positionals as [string, string | undefined];
+const set = withArgs({ ref: text, generate: text, 'public-key': text, plain: optionalFlag, secret: optionalFlag, sensitive: optionalFlag }, { min: 1, names: ['<project>/<environment>/<KEY>', '[value]'] }, async (values, [target, given]) => {
   if (given !== undefined && values.plain !== true) fail('coffre set asks for the value: paste it, or pipe it in, never as an argument; a value that is no secret may be one, with --plain');
 
   const { project, environment, key } = parsePath(target);
@@ -915,11 +880,9 @@ async function set(args: string[]): Promise<void> {
   const said = level === 'plain' ? `, plain: shown to ${personal ? 'you alone' : `whoever lists ${project}/${environment}`}`
     : level === 'sensitive' ? `, sensitive: shown to nobody, Owners included; apps use it through the credential proxy, and services read it${kept}` : '';
   process.stdout.write(`${key} written as version ${'version' in outcome ? outcome.version : '?'}${said}\n`);
-}
+});
 
-async function mark(args: string[]): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>[/<KEY>]', '<plain|secret|sensitive>']);
-  const [target, level] = positionals as [string, string];
+const mark = withArgs({}, ['<project>/<environment>[/<KEY>]', '<plain|secret|sensitive>'], async (_values, [target, level]) => {
   if (level !== 'plain' && level !== 'secret' && level !== 'sensitive') fail(`coffre mark makes keys plain, secret or sensitive, not "${level}"`);
   const { project, environment, key } = parsePath(target);
   const path = `${project}/${environment}`;
@@ -950,21 +913,19 @@ async function mark(args: string[]): Promise<void> {
     }
   }
   if (left.length > 0) process.stderr.write(`coffre: left as they are: ${left.join('; ')}\n`);
-}
+});
 
-async function regenerate(args: string[]): Promise<void> {
-  const parsed = parse(args, { recipe: { type: 'string' } }, ['<project>/<environment>/<KEY>']);
-  const [target] = parsed.positionals as [string];
+const regenerate = withArgs({ recipe: text }, ['<project>/<environment>/<KEY>'], async (values, [target]) => {
   const { project, environment, key } = parsePath(target);
   if (!key) fail('usage: coffre regenerate <project>/<environment>/<KEY> [--recipe <recipe>]');
-  const nextRecipe = parsed.values.recipe === undefined ? undefined : recipeFlag(parsed.values.recipe as string, '--recipe');
+  const nextRecipe = values.recipe === undefined ? undefined : recipeFlag(values.recipe, '--recipe');
   const path = `${project}/${environment}`;
   const coffre = client();
   const listed = (await coffre.secrets.list(path)).keys;
   const patch = await regeneratedPatch(path, key, listed, nextRecipe).catch((error: unknown) => fail((error as Error).message));
   const result = await coffre.secrets.set(path, patch);
   process.stdout.write(`${generatedLines(patch, versionsOf(result.keys), 'regenerated').join('\n')}\n`);
-}
+});
 
 function versionsOf(keys: Record<string, { version: number } | { archived: true } | { reference: string }>): Record<string, number | null> {
   return Object.fromEntries(Object.entries(keys).map(([key, outcome]) => [key, 'version' in outcome ? outcome.version : null]));
@@ -1148,12 +1109,7 @@ async function run(args: string[]): Promise<void> {
     fail('usage: coffre run [--keep-existing] <project>/<environment> [<project>/<environment> ...] -- <command> [args...]');
   }
 
-  const { values: flags, positionals } = parseArgs({
-    args: args.slice(0, separator),
-    options: { 'keep-existing': { type: 'boolean', default: false }, proof: { type: 'string' } },
-    allowPositionals: true,
-    strict: true,
-  });
+  const { values: flags, positionals } = parse(args.slice(0, separator), { 'keep-existing': flag, proof: text });
   const command = args.slice(separator + 1);
 
   const to = target();
@@ -1209,18 +1165,7 @@ async function run(args: string[]): Promise<void> {
 }
 
 async function exportEnv(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: {
-      format: { type: 'string', default: 'dotenv' },
-      'output-file': { type: 'string' },
-      watch: { type: 'boolean', default: false },
-      interval: { type: 'string' },
-      'on-change': { type: 'string' },
-      keys: { type: 'string', multiple: true },
-    },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { format: { type: 'string', default: 'dotenv' }, 'output-file': text, watch: flag, interval: text, 'on-change': text, keys: many });
   const usage = 'usage: coffre export <project>/<environment> [<project>/<environment> ...] [--keys <KEY | PREFIX_*>...] [--format dotenv|json|shell|github] [--output-file <file> [--watch [--interval 60s] [--on-change <command>]]]';
   const format = values.format;
   if (format !== 'dotenv' && format !== 'json' && format !== 'shell' && format !== 'github') fail(usage);
@@ -1241,7 +1186,7 @@ async function exportEnv(args: string[]): Promise<void> {
   if (values.watch && file === undefined) fail('--watch keeps a file current: name it, --output-file <file>');
   if (values.watch && patterns !== null) fail('--watch keeps every key of its environments current: leave --keys out');
   if (!values.watch && (values.interval !== undefined || values['on-change'] !== undefined)) fail('--interval and --on-change are for --watch');
-  const text = (entries: [string, string][]) =>
+  const formatEntries = (entries: [string, string][]) =>
     format === 'json' ? `${JSON.stringify(Object.fromEntries(entries), null, 2)}\n` : format === 'shell' ? formatShellExports(entries) : formatDotenv(entries);
   const byKey = (entries: [string, string][]) => entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 
@@ -1259,7 +1204,7 @@ async function exportEnv(args: string[]): Promise<void> {
         const { entries, version, sensitive } = await readEnvironments(paths, { read: api, list: api });
         if (sensitive.join(' ') !== said) sayLeftOut(sensitive);
         said = sensitive.join(' ');
-        return { text: text(byKey(entries)), version };
+        return { text: formatEntries(byKey(entries)), version };
       },
       file: file!,
       intervalMs,
@@ -1282,8 +1227,8 @@ async function exportEnv(args: string[]): Promise<void> {
   if (format === 'github') {
     process.stdout.write(githubMasks([...(await workloadSecrets()), ...entries]));
     attempt(() => appendFileSync(githubEnv!, githubEnvironment(entries), { encoding: 'utf8', mode: 0o600 }));
-  } else if (file !== undefined) attempt(() => replaceFile(file, text(entries)));
-  else process.stdout.write(attempt(() => text(entries)));
+  } else if (file !== undefined) attempt(() => replaceFile(file, formatEntries(entries)));
+  else process.stdout.write(attempt(() => formatEntries(entries)));
   if (process.stderr.isTTY && placed === null) {
     const count = entries.length;
     process.stderr.write(
@@ -1292,27 +1237,21 @@ async function exportEnv(args: string[]): Promise<void> {
   }
 }
 
-async function history(args: string[]): Promise<void> {
-  const { values, positionals } = parse(args, { json: { type: 'boolean', default: false } }, ['<project>/<environment>/<KEY>']);
-  const { project, environment, key } = parsePath(positionals[0]!);
+const history = withArgs(json, ['<project>/<environment>/<KEY>'], async (values, [target]) => {
+  const { project, environment, key } = parsePath(target);
   if (!key) throw new UsageError('name a secret: <project>/<environment>/<KEY>');
 
   const result = await client().secrets.history(`${project}/${environment}/${key}`);
-  if (values.json) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    return;
-  }
+  if (values.json) return asJson(result);
 
   for (const version of result.versions) {
     process.stdout.write(
       `v${String(version.version).padEnd(4)} ${version.createdAt.slice(0, 19).replace('T', ' ')}  ${version.createdBy.padEnd(24)}${version.current ? ' (current)' : ''}${version.recipe == null ? '' : `  (generated, ${version.recipe})`}\n`,
     );
   }
-}
+});
 
-async function rollback(args: string[]): Promise<void> {
-  const [target, version] = parse(args, {}, ['<project>/<environment>/<KEY>', '<version>']).positionals as [string, string];
-
+const rollback = withArgs({}, ['<project>/<environment>/<KEY>', '<version>'], async (_values, [target, version]) => {
   const { project, environment, key } = parsePath(target);
   if (!key) fail('usage: coffre rollback <project>/<environment>/<KEY> <version>');
 
@@ -1321,13 +1260,11 @@ async function rollback(args: string[]): Promise<void> {
   await client().secrets.restore(`${project}/${environment}/${key}`, wanted);
 
   process.stdout.write(`${key} rolled back to version ${version}\n`);
-}
+});
 
-async function prune(args: string[]): Promise<void> {
-  const parsed = parse(args, { before: { type: 'string' } }, ['<project>/<environment>/<KEY>']);
-  const [target] = parsed.positionals as [string];
+const prune = withArgs({ before: text }, ['<project>/<environment>/<KEY>'], async (values, [target]) => {
   const { project, environment, key } = parsePath(target);
-  const before = parsed.values.before as string | undefined;
+  const before = values.before;
   if (!key || before === undefined) fail('usage: coffre prune <project>/<environment>/<KEY> --before <version>');
 
   if (!/^[1-9]\d*$/.test(before)) fail(`"${before}" is not a version number`);
@@ -1336,14 +1273,10 @@ async function prune(args: string[]): Promise<void> {
 
   const result = await client().secrets.prune(`${project}/${environment}/${key}`, minVersion);
   process.stdout.write(`${result.key}: versions below v${result.minVersion} pruned (active: v${result.minVersion}..v${result.currentVersion})\n`);
-}
+});
 
 async function importEnv(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: { file: { type: 'string' }, apply: { type: 'boolean', default: false } },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { file: text, apply: flag });
 
   const target = positionals[0];
   if (!target) fail('usage: coffre import <project>/<environment> [--file .env] [--apply]');
@@ -1360,75 +1293,51 @@ async function importEnv(args: string[]): Promise<void> {
   const coffre = client();
   const path = `${project}/${environment}`;
   const { plan, changes } = await planImport(coffre, path, parsed.entries);
-  if (values.apply && Object.keys(changes).length > 0) await coffre.secrets.set(path, changes);
-
-  for (const entry of plan) {
-    process.stdout.write(`${entry.action.padEnd(10)} ${entry.key}\n`);
-  }
-
-  if (!values.apply) {
-    const pending = Object.keys(changes).length;
-    process.stdout.write(
-      `\n${pending} change${pending === 1 ? '' : 's'} pending. Re-run with --apply to write.\n`,
-    );
-  }
+  const pending = Object.keys(changes).length;
+  const lines = plan.map((entry) => `${entry.action.padEnd(10)} ${entry.key}\n`).join('');
+  await review(values.apply, async () => {
+    if (pending > 0) await coffre.secrets.set(path, changes);
+  }, () => `${lines}\n${plural(pending, 'change')} pending. Re-run with --apply to write.\n`, () => lines);
 }
 
-async function whoHasAccess(args: string[]): Promise<void> {
-  const { values, positionals } = parse(args, { json: { type: 'boolean', default: false }, service: { type: 'boolean', default: false } }, ['<project>[/<environment>] | <member>'], 1);
-  const asked = positionals[0];
+const whoHasAccess = withArgs({ json: flag, service: flag }, { min: 0, names: ['<project>[/<environment>] | <member>'] }, async (values, [asked]) => {
   if (asked !== undefined && (values.service || /[@:]/.test(asked))) return memberAccess(memberOf(asked, values.service), values.json);
-  const result = await client().members.list(positionals[0]);
-  if (values.json) {
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    return;
-  }
+  const result = await client().members.list(asked);
+  if (values.json) return asJson(result);
 
   for (const member of result.members) {
     const role = member.instanceRole === 'member' ? '' : `  ${manage.roleInWords(member)}`;
     const tampered = member.tampered ? '  [record failed its integrity check: remove to start over]' : '';
     process.stdout.write(`${named(member.principalType, member.principalId)}${role}${tampered}\n`);
-    for (const g of member.grants) {
-      const place = g.environment === null ? g.project : `${g.project}/${g.environment}`;
-      const until = g.expiresAt === null ? '' : ` until ${g.expiresAt.slice(0, 10)}`;
-      process.stdout.write(`  ${place.padEnd(24)} ${g.role}${until}\n`);
-    }
+    printGrants(member.grants);
   }
-  if (positionals[0] === undefined) return;
-  const into = (await client().references.list(positionals[0])).references
-    .filter((reference) => reference.source.startsWith(`${positionals[0]}/`) && reference.readers !== null);
+  if (asked === undefined) return;
+  const into = (await client().references.list(asked)).references
+    .filter((reference) => reference.source.startsWith(`${asked}/`) && reference.readers !== null);
   if (into.length === 0) return;
   process.stdout.write(`\nAlso readable through references\n`);
   for (const reference of into) {
     process.stdout.write(`  ${reference.source} through ${reference.holder}${reference.createdBy === null ? '' : `, made by ${shownMember(reference.createdBy).replace(/^user:/, '')}`}\n`);
     for (const reader of reference.readers!) process.stdout.write(`    ${shownMember(reader).replace(/^user:/, '')}\n`);
   }
-}
+});
 
 async function memberAccess(member: string, json: boolean): Promise<void> {
   const access = await client().members.access(member);
-  if (json) return void process.stdout.write(`${JSON.stringify(access, null, 2)}\n`);
+  if (json) return asJson(access);
   const tampered = access.status === 'tampered' ? '  [record failed its integrity check: remove to start over]' : access.status === 'removed' ? '  [removed]' : '';
   process.stdout.write(`${named(access.principalType, access.principalId)}  ${manage.roleInWords(access)}${tampered}\n`);
-  for (const g of access.grants) {
+  printGrants(access.grants);
+}
+
+function printGrants(grants: Awaited<ReturnType<CoffreClient['members']['access']>>['grants']): void {
+  for (const g of grants) {
     const place = g.environment === null ? g.project : `${g.project}/${g.environment}`;
     process.stdout.write(`  ${place.padEnd(24)} ${g.role}${g.expiresAt === null ? '' : ` until ${g.expiresAt.slice(0, 10)}`}\n`);
   }
 }
 
-async function grantAccess(args: string[]): Promise<void> {
-  const { values, positionals } = parse(
-    args,
-    {
-      role: { type: 'string' },
-      env: { type: 'string' },
-      service: { type: 'boolean', default: false },
-      expires: { type: 'string' },
-    },
-    ['<project>', '<principal>'],
-  );
-
-  const [project, principalId] = positionals as [string, string];
+const grantAccess = withArgs({ role: text, env: text, service: flag, expires: text }, ['<project>', '<principal>'], async (values, [project, principalId]) => {
   if (!values.role) throw new UsageError('name the role: --role <role>');
   manage.onAProject(project);
 
@@ -1443,7 +1352,7 @@ async function grantAccess(args: string[]): Promise<void> {
   });
 
   process.stdout.write(`granted ${values.role} on ${scope} to ${shownMember(who).replace(/^user:/, '')}\n`);
-}
+});
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -1487,11 +1396,7 @@ async function enrollCommand(args: string[]): Promise<void> {
 }
 
 async function trust(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: TRUST_OPTIONS,
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, TRUST_OPTIONS);
   const [service] = positionals;
   if (positionals.length === 0 && Object.values(values).every((value) => value === undefined || value === false)) {
     process.stdout.write(`${TRUST_USAGE}\n`);
@@ -1519,61 +1424,36 @@ async function trust(args: string[]): Promise<void> {
     if (issuer === undefined || jwks === undefined) throw new UsageError('--replace-keys takes --issuer <iss> and --jwks-file <path>: whose bindings get which keys');
     const extra = [...Object.keys(others), ...(scopeFlags === undefined ? [] : ['scope']), ...(label === undefined ? [] : ['label']), ...(replace === undefined ? [] : ['replace'])];
     if (extra.length > 0) throw new UsageError(`--replace-keys changes only the keys of the bindings on --issuer, not --${extra.join(', --')}`);
-    const plan = await coffre.bindings.previewKeys(member, { issuer, jwks });
-    if (!apply) {
-      process.stdout.write(`${describeKeys(member, plan, null)}Run it again with --apply to save it.\n`);
-      return;
-    }
-    const saved = await coffre.bindings.replaceKeys(member, { issuer, jwks });
-    process.stdout.write(describeKeys(member, plan, saved));
-    return;
+    const input = { issuer, jwks };
+    const plan = await coffre.bindings.previewKeys(member, input);
+    return review(apply, () => coffre.bindings.replaceKeys(member, input),
+      () => `${describeKeys(member, plan, null)}Run it again with --apply to save it.\n`,
+      (saved) => describeKeys(member, plan, saved));
   }
   const lookup = client(target(), undefined, [400, 404]);
   const binding = await bindingFrom(flags, (input) => lookup.bindings.lookup(input), { service: member, uploaded: jwks !== undefined }).catch((error: unknown) =>
     fail(error instanceof Error ? error.message : String(error)),
   );
-  const scope = (() => {
-    try {
-      return scopeFrom(scopeFlags);
-    } catch (error) {
-      throw new UsageError((error as Error).message);
-    }
-  })();
+  const scope = scopeFrom(scopeFlags);
   const input = { ...binding, ...(scope === undefined ? {} : { scope }), ...(jwks === undefined ? {} : { jwks }), label: label ?? null, replaces: replace ?? [] } as Parameters<CoffreClient['bindings']['preview']>[1];
   const plan = await coffre.bindings.preview(member, input);
   const events = describeEvents(plan);
-  if (!apply) {
-    process.stdout.write(describePlan(member, plan, null));
-    if (events !== null) process.stdout.write(`${events}\n`);
-    process.stdout.write('Run it again with --apply to save it.\n');
-    return;
-  }
-  const saved = await coffre.bindings.create(member, input);
-  process.stdout.write(describePlan(member, plan, saved.binding));
-  if (events !== null) process.stdout.write(`${events}\n`);
+  const describe = (binding: { id: string } | null) => describePlan(member, plan, binding) + (events === null ? '' : `${events}\n`);
+  await review(apply, () => coffre.bindings.create(member, input),
+    () => `${describe(null)}Run it again with --apply to save it.\n`, (saved) => describe(saved.binding));
 }
 
 async function offboardManaged(coffre: CoffreClient, member: string, apply: boolean): Promise<void> {
   const access = await coffre.members.access(member);
   const shown = shownMember(member);
   if (!access.managed) fail(`you do not manage ${shown}: it holds something you do not, or the instance keeps it to admins`);
-  if (!apply) {
-    process.stdout.write(`${shown} is active; removing it would revoke ${access.grants.length} grant${access.grants.length === 1 ? '' : 's'}, and every token and trust binding\nNothing changed. Re-run with --apply to remove it.\n`);
-    return;
-  }
-  const removed = await coffre.members.remove(member);
-  process.stdout.write(`removed ${shown}: revoked ${waysIn('service', removed.revoked)}\n`);
+  await review(apply, () => coffre.members.remove(member),
+    () => `${shown} is active; removing it would revoke ${plural(access.grants.length, 'grant')}, and every token and trust binding\nNothing changed. Re-run with --apply to remove it.\n`,
+    (removed) => `removed ${shown}: revoked ${waysIn('service', removed.revoked)}\n`);
 }
 
 async function offboard(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: {
-      service: { type: 'boolean', default: false },
-      apply: { type: 'boolean', default: false },
-    },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { service: flag, apply: flag });
 
   const principalId = positionals[0];
   if (!principalId) fail('usage: coffre offboard <principal> [--service] [--apply]');
@@ -1671,17 +1551,7 @@ async function offboard(args: string[]): Promise<void> {
 }
 
 async function audit(args: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
-    args,
-    options: {
-      limit: { type: 'string', default: '20' },
-      actor: { type: 'string' },
-      denied: { type: 'boolean', default: false },
-      detail: { type: 'boolean', default: false },
-      json: { type: 'boolean', default: false },
-    },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { limit: { type: 'string', default: '20' }, actor: text, denied: flag, detail: flag, json: flag });
 
   const limit = Number(values.limit);
   if (!Number.isInteger(limit) || limit < 1) fail(`--limit takes a positive number, not "${values.limit}"`);
@@ -1693,10 +1563,7 @@ async function audit(args: string[]): Promise<void> {
     decision: values.denied ? 'deny' : undefined,
     detail: values.detail ? '1' : undefined,
   });
-  if (values.json) {
-    process.stdout.write(`${JSON.stringify(result.entries, null, 2)}\n`);
-    return;
-  }
+  if (values.json) return asJson(result.entries);
 
   for (const entry of result.entries.reverse()) {
     const read = entry.secrets == null ? '' : ` (${entry.secrets.length} secrets)`;
@@ -1731,18 +1598,14 @@ async function verify(args: string[]): Promise<void> {
 }
 
 function initProject(args: string[]): void {
-  const { values, positionals } = parseArgs({
-    args,
-    options: { workers: { type: 'boolean' }, node: { type: 'boolean' } },
-    allowPositionals: true,
-  });
+  const { values, positionals } = parse(args, { workers: optionalFlag, node: optionalFlag });
   const kinds = KINDS.filter((kind) => values[kind]);
   if (kinds.length !== 1 || positionals.length > 1) fail('usage: coffre init --workers|--node [<dir>]');
   const kind: Kind = kinds[0];
   const unreleased = UNRELEASED[kind];
   if (unreleased !== undefined) fail(unreleased);
   const dir = resolve(positionals[0] ?? '.');
-  const { version } = parseJson(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  const version = cliVersion();
   const files = attempt(() => init(kind, dir, version));
   for (const file of files) process.stdout.write(`  ${file}\n`);
   const at = dir === process.cwd() ? null : (positionals[0] ?? null);
@@ -1759,6 +1622,10 @@ const { command, rest } = line;
 const sessionFlags = attempt(() => readSession(line.session));
 
 const connect = () => client();
+function online(run: (connect: () => CoffreClient, args: string[]) => Promise<void>, open = connect) {
+  return (args: string[]) => run(open, args);
+}
+
 const making = () => client(target(), undefined, [409]);
 
 const COMMANDS: Record<Command, (args: string[]) => void | Promise<void>> = {
@@ -1773,12 +1640,12 @@ const COMMANDS: Record<Command, (args: string[]) => void | Promise<void>> = {
   logout,
   whoami,
   use,
-  sessions: (args) => manage.sessions(connect, args),
-  'sessions revoke': (args) => manage.sessionsRevoke(connect, args),
-  apps: (args) => manage.apps(connect, args),
-  'apps revoke': (args) => manage.appsRevoke(connect, args),
-  identities: (args) => manage.identities(connect, args),
-  'identities unlink': (args) => manage.identitiesUnlink(connect, args),
+  sessions: online(manage.sessions),
+  'sessions revoke': online(manage.sessionsRevoke),
+  apps: online(manage.apps),
+  'apps revoke': online(manage.appsRevoke),
+  identities: online(manage.identities),
+  'identities unlink': online(manage.identitiesUnlink),
   list,
   get,
   set,
@@ -1786,58 +1653,58 @@ const COMMANDS: Record<Command, (args: string[]) => void | Promise<void>> = {
   regenerate,
   run,
   export: exportEnv,
-  version: (args) => manage.version(connect, args),
+  version: online(manage.version),
   history,
   rollback,
   prune,
   import: importEnv,
-  rename: (args) => manage.renameSecret(connect, args),
+  rename: online(manage.renameSecret),
   archive: (args) => manage.archiveSecret(connect, args, true),
   unarchive: (args) => manage.archiveSecret(connect, args, false),
-  reset: (args) => manage.resetSecret(connect, args),
-  remove: (args) => manage.removeSecret(connect, args),
-  move: (args) => manage.move(connect, args),
-  folders: (args) => manage.folders(connect, args),
-  'folders rename': (args) => manage.foldersRename(connect, args),
-  'folders remove': (args) => manage.foldersRemove(connect, args),
-  missing: (args) => manage.missing(() => client(target(), undefined, [], reading), args),
+  reset: online(manage.resetSecret),
+  remove: online(manage.removeSecret),
+  move: online(manage.move),
+  folders: online(manage.folders),
+  'folders rename': online(manage.foldersRename),
+  'folders remove': online(manage.foldersRemove),
+  missing: online(manage.missing, reader),
   'missing dismiss': (args) => manage.missingDismiss(connect, args, true),
   'missing restore': (args) => manage.missingDismiss(connect, args, false),
-  projects: (args) => manage.projects(connect, args),
-  'projects create': (args) => manage.projectsCreate(making, args),
-  'projects rename': (args) => manage.projectsRename(connect, args),
+  projects: online(manage.projects),
+  'projects create': online(manage.projectsCreate, making),
+  'projects rename': online(manage.projectsRename),
   'projects archive': (args) => manage.projectsArchive(connect, args, true),
   'projects unarchive': (args) => manage.projectsArchive(connect, args, false),
   'projects delete': (args) => manage.placeDelete(connect, args, false),
-  'environments create': (args) => manage.environmentsCreate(making, args),
-  references: (args) => manage.references(connect, args),
-  'references break': (args) => manage.referencesBreak(connect, args),
-  fork: (args) => manage.fork(making, args),
-  personal: (args) => manage.personal(connect, args),
-  'environments rename': (args) => manage.environmentsRename(connect, args),
+  'environments create': online(manage.environmentsCreate, making),
+  references: online(manage.references),
+  'references break': online(manage.referencesBreak),
+  fork: online(manage.fork, making),
+  personal: online(manage.personal),
+  'environments rename': online(manage.environmentsRename),
   'environments archive': (args) => manage.environmentsArchive(connect, args, true),
   'environments unarchive': (args) => manage.environmentsArchive(connect, args, false),
   'environments delete': (args) => manage.placeDelete(connect, args, true),
   'environments protect': (args) => manage.environmentsProtect(connect, args, true),
   'environments unprotect': (args) => manage.environmentsProtect(connect, args, false),
-  roles: (args) => manage.roles(connect, args),
-  'roles set': (args) => manage.rolesSet(connect, args),
-  'roles reset': (args) => manage.rolesReset(connect, args),
-  'roles remove': (args) => manage.rolesRemove(connect, args),
+  roles: online(manage.roles),
+  'roles set': online(manage.rolesSet),
+  'roles reset': online(manage.rolesReset),
+  'roles remove': online(manage.rolesRemove),
   access: whoHasAccess,
-  admit: (args) => manage.admit(connect, args),
+  admit: online(manage.admit),
   grant: grantAccess,
-  revoke: (args) => manage.revoke(connect, args),
+  revoke: online(manage.revoke),
   offboard,
-  settings: (args) => manage.settings(connect, args),
-  tokens: (args) => manage.tokens(connect, args),
-  'tokens issue': (args) => manage.tokensIssue(connect, args),
-  'tokens revoke': (args) => manage.tokensRevoke(connect, args),
+  settings: online(manage.settings),
+  tokens: online(manage.tokens),
+  'tokens issue': online(manage.tokensIssue),
+  'tokens revoke': online(manage.tokensRevoke),
   trust,
   enroll: enrollCommand,
-  untrust: (args) => manage.untrust(connect, args),
-  freeze: (args) => freeze(connect, args),
-  unfreeze: (args) => unfreeze(connect, args),
+  untrust: online(manage.untrust),
+  freeze: online(freeze),
+  unfreeze: online(unfreeze),
   serve: (args) =>
     serve(args, sessionFlags.url, fetching, (origin) => {
       const refusal = refusalBefore(origin);

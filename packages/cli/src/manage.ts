@@ -1,5 +1,5 @@
 import { openSync, closeSync, writeSync, rmSync } from 'node:fs';
-import { parseArgs } from 'node:util';
+import { apply, flag, json, many, parse, text, UsageError, withArgs, type Arity, type Options, type Values } from './flags.ts';
 
 import { INSTANCE_ROLES, isInstanceRole, MAX_PERSONAL_TOKEN_MINUTES, PROJECT_ONLY_PERMISSIONS, scopeInWords, unscoped, type Filter, type InstanceRole, type Scope } from '@coffre/core/access';
 import { apiMember, byFolder, CoffreError, serviceName, shownMember, type CoffreClient, type Deletion, type JsonObject, type RoleView, type RouteInput } from '@coffre/client';
@@ -13,27 +13,35 @@ export type Io = {
 
 const STDIO: Io = { out: process.stdout, err: process.stderr };
 
-export class UsageError extends Error {}
+export { UsageError };
 
 export class CheckFailed extends Error {}
 
-type Options = NonNullable<Parameters<typeof parseArgs>[0]>['options'];
+type Connect = () => CoffreClient;
 
-export function parse<O extends Options>(args: string[], options: O, names: readonly string[], optional = 0) {
-  const { values, positionals } = parseArgs({ args, options, allowPositionals: true, strict: true });
-  if (positionals.length > names.length) throw new UsageError(`too many arguments: ${positionals.slice(names.length).join(' ')}`);
-  if (positionals.length < names.length - optional) throw new UsageError(`name ${listOf(names.slice(positionals.length))}`);
-  return { values, positionals };
+function managed<O extends Options>(
+  options: O, arity: Arity, run: (connect: Connect, io: Io, values: Values<O>, args: string[]) => Promise<void>,
+) {
+  const execute = withArgs(options, arity, (values, args, connect: Connect, io: Io) => run(connect, io, values, args));
+  return (connect: Connect, args: string[], io = STDIO) => execute(args, connect, io);
 }
 
-function listOf(names: readonly string[]): string {
-  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-}
-
-const json = { json: { type: 'boolean', default: false } } as const;
-
-function asJson(io: Io, value: unknown): void {
+export function asJson(value: unknown, io = STDIO): void {
   io.out.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+
+export async function review<T>(apply: boolean, save: () => Promise<T>, preview: () => string, done: (saved: T) => string, io = STDIO): Promise<void> {
+  io.out.write(apply ? done(await save()) : preview());
+}
+
+function confirm<T>(io: Io, apply: boolean, preview: string, action: string, save: () => Promise<T>, done: string): Promise<void> {
+  return review(apply, save, () => `${preview}\nNothing changed. Re-run with --apply to ${action}.\n`, () => `${done}\n`, io);
+}
+
+function table<T>(io: Io, json: boolean, rows: readonly T[], line: (row: T) => string, empty?: string): void {
+  if (json) return asJson(rows, io);
+  if (!rows.length && empty !== undefined) io.out.write(`${empty}\n`);
+  for (const row of rows) io.out.write(`${line(row)}\n`);
 }
 
 function place(text: string, environment: boolean): { project: string; environment?: string } {
@@ -65,11 +73,10 @@ export function roleInWords(member: { instanceRole: InstanceRole; scope: Scope |
   return member.scope === null || unscoped(member.scope) ? name : `${name}, ${scopeInWords(member.scope)}`;
 }
 
-export async function projects(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values } = parse(args, json, []);
+export const projects = managed(json, [], async (connect, io, values) => {
   const api = connect();
   const { projects: list } = await api.projects.list();
-  if (values.json) return asJson(io, list);
+  if (values.json) return asJson(list, io);
   for (const [folder, inFolder] of byFolder(list)) {
     const indent = folder === null ? '' : '  ';
     if (folder !== null) io.out.write(`${folder}/\n`);
@@ -84,25 +91,30 @@ export async function projects(connect: () => CoffreClient, args: string[], io: 
       }
     }
   }
-}
+});
 
-const undo = { undo: { type: 'boolean', default: false } } as const;
+const undo = { undo: flag } as const;
 
-const naming = { name: { type: 'string' } } as const;
-const renaming = { name: { type: 'string' }, slug: { type: 'string' } } as const;
+const naming = { name: text } as const;
+const renaming = { ...naming, slug: text };
 
 function nameIgnored(values: { name?: string }, what: 'project' | 'environment', io: Io): void {
   if (values.name !== undefined) io.err.write(`coffre: --name is ignored: ${what === 'project' ? 'a' : 'an'} ${what} goes by its slug\n`);
 }
 
-export async function projectsCreate(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, naming, ['<project>']);
-  const { project } = place(positionals[0]!, false);
-  nameIgnored(values, 'project', io);
-  const api = connect();
-  const created = await api.projects.create(project, { name: project }).then(({ created }) => created, unlessThere);
-  io.out.write(created ? `created ${project}\n` : `${project} exists already: nothing changed\n`);
+function createPlace(kind: 'project' | 'environment') {
+  return managed(naming, [kind === 'project' ? '<project>' : '<project>/<environment>'], async (connect, io, values, [path]) => {
+    const { project, environment } = place(path, kind === 'environment');
+    nameIgnored(values, kind, io);
+    const api = connect();
+    const creating = environment === undefined ? api.projects.create(path, { name: project }) : api.environments.create(path, { name: environment });
+    const created = await creating.then(({ created }) => created, unlessThere);
+    io.out.write(created ? `created ${path}\n` : `${path} exists already: nothing changed\n`);
+  });
 }
+
+export const projectsCreate = createPlace('project');
+export const environmentsCreate = createPlace('environment');
 
 function isThere(error: unknown): boolean {
   return error instanceof CoffreError && error.status === 409 && error.reason === 'exists';
@@ -113,22 +125,7 @@ function unlessThere(error: unknown): false {
   throw error;
 }
 
-export async function environmentsCreate(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, naming, [`<project>/<environment>`]);
-  const { project, environment } = place(positionals[0]!, true);
-  nameIgnored(values, 'environment', io);
-  const api = connect();
-  const path = `${project}/${environment}`;
-  const created = await api.environments.create(path, { name: environment! }).then(({ created }) => created, unlessThere);
-  io.out.write(created ? `created ${path}\n` : `${path} exists already: nothing changed\n`);
-}
-
-export async function fork(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, {
-    ...naming,
-    reference: { type: 'boolean', default: false },
-    inherit: { type: 'boolean', default: false },
-  }, ['<project>/<environment>', '<new-environment>']);
+export const fork = managed({ ...naming, reference: flag, inherit: flag }, ['<project>/<environment>', '<new-environment>'], async (connect, io, values, positionals) => {
   const { project, environment: from } = place(positionals[0]!, true);
   const slug = positionals[1]!;
   if (slug.includes('/')) throw new UsageError(`name the new environment alone, as in staging, not "${slug}": it goes in ${project}`);
@@ -160,19 +157,16 @@ export async function fork(connect: () => CoffreClient, args: string[], io: Io =
     : 'values copied, no history';
   io.out.write(`${made.created ? 'created' : 'filled'} ${project}/${made.environment.slug} from ${project}/${from}: ${keys} key${keys === 1 ? '' : 's'}, ${what}\n`);
   if (values.reference && references > 0) io.out.write(`  whoever reads ${project}/${made.environment.slug} reads those values through them, as they change\n`);
-}
+});
 
-export async function personal(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, json, ['<project>']);
-  const { project } = place(positionals[0]!, false);
+export const personal = managed(json, ['<project>'], async (connect, io, values, [target]) => {
+  const { project } = place(target, false);
   const { configs } = await connect().environments.personal(project);
-  if (values.json) return asJson(io, configs);
-  if (configs.length === 0) return void io.out.write(`no personal config in ${project}\n`);
-  for (const config of configs) {
+  table(io, values.json, configs, (config) => {
     const keys = config.keys.length === 0 ? 'no keys' : config.keys.join(', ');
-    io.out.write(`${project}/${config.of}@${shownMember(config.owner).replace(/^user:/, '')}\t${project}/${config.slug}${config.archived ? '\t(archived)' : ''}\n  ${keys}\n`);
-  }
-}
+    return `${project}/${config.of}@${shownMember(config.owner).replace(/^user:/, '')}\t${project}/${config.slug}${config.archived ? '\t(archived)' : ''}\n  ${keys}`;
+  }, `no personal config in ${project}`);
+});
 
 function renamed(values: { name?: string; slug?: string }, what: 'project' | 'environment', io: Io): { slug: string } | null {
   nameIgnored(values, what, io);
@@ -181,55 +175,47 @@ function renamed(values: { name?: string; slug?: string }, what: 'project' | 'en
   throw new UsageError('give it a new --slug');
 }
 
-export async function projectsRename(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, renaming, ['<project>']);
-  const { project } = place(positionals[0]!, false);
+export const projectsRename = managed(renaming, ['<project>'], async (connect, io, values, [target]) => {
+  const { project } = place(target, false);
   const patch = renamed(values, 'project', io);
   if (patch === null) return;
   const api = connect();
   const { project: now } = await api.projects.update(project, patch);
   io.out.write(`${project} is now ${now.slug}\n`);
-}
+});
 
-export async function environmentsRename(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, renaming, ['<project>/<environment>']);
-  const { project, environment } = place(positionals[0]!, true);
+export const environmentsRename = managed(renaming, ['<project>/<environment>'], async (connect, io, values, [target]) => {
+  const { project, environment } = place(target, true);
   const patch = renamed(values, 'environment', io);
   if (patch === null) return;
   const api = connect();
   const { environment: now } = await api.environments.update(`${project}/${environment}`, patch);
   io.out.write(`${project}/${environment} is now ${project}/${now.slug}\n`);
   if (now.slug !== environment) io.out.write(`  instance roles scoped to ${environment} no longer reach it; those scoped to ${now.slug} do\n`);
+});
+
+function archive(kind: 'projects' | 'environments' | 'secrets', name: string) {
+  return async (connect: Connect, args: string[], archived: boolean, io = STDIO): Promise<void> => {
+    const { positionals: [path] } = parse(args, {}, [name]);
+    if (kind === 'secrets') secret(path);
+    else place(path, kind === 'environments');
+    await connect()[kind].update(path, { archived });
+    const prefix = kind === 'secrets' ? '' : `${kind} `;
+    io.out.write(archived ? `archived ${path}: \`coffre ${prefix}unarchive ${path}\` brings it back\n` : `unarchived ${path}\n`);
+  };
 }
 
-export async function projectsArchive(connect: () => CoffreClient, args: string[], archived: boolean, io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>']);
-  const { project } = place(positionals[0]!, false);
-  const api = connect();
-  await api.projects.update(project, { archived });
-  io.out.write(archived ? `archived ${project}: \`coffre projects unarchive ${project}\` brings it back\n` : `unarchived ${project}\n`);
-}
-
-export async function environmentsArchive(connect: () => CoffreClient, args: string[], archived: boolean, io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>']);
-  const { project, environment } = place(positionals[0]!, true);
-  const path = `${project}/${environment}`;
-  const api = connect();
-  await api.environments.update(path, { archived });
-  io.out.write(archived ? `archived ${path}: \`coffre environments unarchive ${path}\` brings it back\n` : `unarchived ${path}\n`);
-}
+export const projectsArchive = archive('projects', '<project>');
+export const environmentsArchive = archive('environments', '<project>/<environment>');
+export const archiveSecret = archive('secrets', '<project>/<environment>/<KEY>');
 
 export async function placeDelete(connect: () => CoffreClient, args: string[], environment: boolean, io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, [environment ? '<project>/<environment>' : '<project>']);
-  const where = place(positionals[0]!, environment);
-  const path = environment ? `${where.project}/${where.environment}` : where.project;
-  const api = connect();
-  const places = environment ? api.environments : api.projects;
-  if (!values.apply) {
-    io.out.write(describeDeletion((await places.previewDelete(path)).deletion, false));
-    return;
-  }
-  io.out.write(describeDeletion((await places.delete(path)).deletion, true));
+  const { values, positionals } = parse(args, apply, [environment ? '<project>/<environment>' : '<project>']);
+  const [path] = positionals;
+  place(path, environment);
+  const places = connect()[environment ? 'environments' : 'projects'];
+  const { deletion } = await (values.apply ? places.delete(path) : places.previewDelete(path));
+  io.out.write(describeDeletion(deletion, values.apply));
 }
 
 export function describeDeletion(deletion: Deletion, done: boolean): string {
@@ -255,35 +241,24 @@ export function describeDeletion(deletion: Deletion, done: boolean): string {
   return `${lines.join('\n')}\n`;
 }
 
-export async function renameSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>/<KEY>', '<NEW_KEY>']);
+export const renameSecret = managed({}, ['<project>/<environment>/<KEY>', '<NEW_KEY>'], async (connect, io, _values, positionals) => {
   const path = secret(positionals[0]!);
   const api = connect();
   const { key } = await api.secrets.rename(path, positionals[1]!);
   io.out.write(`${path} is now ${path.slice(0, path.lastIndexOf('/'))}/${key}, its versions with it\n`);
-}
+});
 
-export async function archiveSecret(connect: () => CoffreClient, args: string[], archived: boolean, io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>/<KEY>']);
-  const path = secret(positionals[0]!);
-  const api = connect();
-  await api.secrets.update(path, { archived });
-  io.out.write(archived ? `archived ${path}: \`coffre unarchive ${path}\` brings it back\n` : `unarchived ${path}\n`);
-}
-
-export async function resetSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, undo, ['<project>/<environment>/<KEY>']);
-  const path = secret(positionals[0]!);
+export const resetSecret = managed(undo, ['<project>/<environment>/<KEY>'], async (connect, io, values, [target]) => {
+  const path = secret(target);
   const api = connect();
   await api.secrets.inherit(path, !values.undo);
   io.out.write(values.undo
     ? `${path} overrides its parent again, with the value it had\n`
     : `${path} reads its parent's value again; its own is kept: \`coffre reset ${path} --undo\` serves it again\n`);
-}
+});
 
-export async function removeSecret(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, undo, ['<project>/<environment>/<KEY>']);
-  const path = secret(positionals[0]!);
+export const removeSecret = managed(undo, ['<project>/<environment>/<KEY>'], async (connect, io, values, [target]) => {
+  const path = secret(target);
   const environment = path.slice(0, path.lastIndexOf('/'));
   const key = path.slice(path.lastIndexOf('/') + 1);
   const api = connect();
@@ -296,14 +271,13 @@ export async function removeSecret(connect: () => CoffreClient, args: string[], 
   io.out.write(values.undo
     ? `${environment} inherits ${key} again, unless it holds its own\n`
     : `${environment} does without its parent's ${key}: \`coffre remove ${path} --undo\` inherits it again\n`);
-}
+});
 
-export async function references(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, json, ['<project>[/<environment>[/<KEY>]]']);
+export const references = managed(json, ['<project>[/<environment>[/<KEY>]]'], async (connect, io, values, [target]) => {
   const api = connect();
-  const { references: list } = await api.references.list(positionals[0]!);
-  if (values.json) return asJson(io, list);
-  if (list.length === 0) return void io.out.write(`no reference into or out of ${positionals[0]}\n`);
+  const { references: list } = await api.references.list(target);
+  if (values.json) return asJson(list, io);
+  if (list.length === 0) return void io.out.write(`no reference into or out of ${target}\n`);
   for (const reference of list) {
     const state = reference.state === 'live' ? '' : `  (${reference.state.replace('_', ' ')})`;
     io.out.write(`${reference.holder} → ${reference.source}${state}\n`);
@@ -312,11 +286,10 @@ export async function references(connect: () => CoffreClient, args: string[], io
       io.out.write(`  read through by ${reference.readers.length === 0 ? 'no one by a grant' : reference.readers.map((reader) => shownMember(reader).replace(/^user:/, '')).join(', ')}\n`);
     }
   }
-}
+});
 
-export async function referencesBreak(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<project>/<environment>/<KEY>']);
-  const path = secret(positionals[0]!);
+export const referencesBreak = managed(apply, ['<project>/<environment>/<KEY>'], async (connect, io, values, [target]) => {
+  const path = secret(target);
   const api = connect();
   if (!values.apply) {
     const [reference] = (await api.references.list(path)).references.filter((each) => each.holder === path);
@@ -330,12 +303,11 @@ export async function referencesBreak(connect: () => CoffreClient, args: string[
   }
   const { reference } = await api.references.break(path);
   io.out.write(`broke ${reference.holder}: it no longer reads ${reference.source}\n`);
-}
+});
 
-export async function missing(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { ...json, dismissed: { type: 'boolean', default: false }, check: { type: 'boolean', default: false } }, ['<project>/<environment>']);
+export const missing = managed({ ...json, dismissed: flag, check: flag }, ['<project>/<environment>'], async (connect, io, values, [target]) => {
   if (values.check && values.dismissed) throw new UsageError('--check fails on the missing keys, --dismissed lists the others: one or the other');
-  const { project, environment } = place(positionals[0]!, true);
+  const { project, environment } = place(target, true);
   const path = `${project}/${environment}`;
   const api = connect();
   const result = await api.environments.missing(path);
@@ -345,7 +317,7 @@ export async function missing(connect: () => CoffreClient, args: string[], io: I
     return new CheckFailed(`${path} lacks ${count === 1 ? 'a key' : `${count} keys`} its sibling environments have: ${hint}`);
   };
   if (values.json) {
-    asJson(io, values.dismissed ? result.dismissed : result.missing);
+    asJson(values.dismissed ? result.dismissed : result.missing, io);
     if (values.check && result.missing.length > 0) throw incomplete();
     return;
   }
@@ -363,10 +335,10 @@ export async function missing(connect: () => CoffreClient, args: string[], io: I
   for (const key of result.missing) io.out.write(`${key.key.padEnd(28)} in ${key.in.join(', ')}\n`);
   if (values.check) throw incomplete();
   io.out.write(`\n${hint}\n`);
-}
+});
 
 export async function missingDismiss(connect: () => CoffreClient, args: string[], dismiss: boolean, io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, dismiss ? { all: { type: 'boolean', default: false } } : {}, ['<project>/<environment>[/<KEY>]']);
+  const { values, positionals } = parse(args, dismiss ? { all: flag } : {}, ['<project>/<environment>[/<KEY>]']);
   const parts = positionals[0]!.split('/');
   const all = (values as { all?: boolean }).all === true;
   if (parts.length !== (all ? 2 : 3) || parts.some((part) => part === '')) {
@@ -383,30 +355,21 @@ export async function missingDismiss(connect: () => CoffreClient, args: string[]
   }
 }
 
-export async function version(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, json, ['<project>/<environment>']);
-  const { project, environment } = place(positionals[0]!, true);
+export const version = managed(json, ['<project>/<environment>'], async (connect, io, values, [target]) => {
+  const { project, environment } = place(target, true);
   const result = await connect().environments.version(`${project}/${environment}`);
-  if (values.json) return asJson(io, result);
+  if (values.json) return asJson(result, io);
   io.out.write(`${result.version}\n`);
-}
+});
 
-export async function move(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { none: { type: 'boolean', default: false } }, ['<project> | <project>/<environment>/<KEY>', '<folder>'], 1);
-  const [target, given] = positionals as [string, string | undefined];
+export const move = managed({ none: flag }, { min: 1, names: ['<project> | <project>/<environment>/<KEY>', '<folder>'] }, async (connect, io, values, [target, given]) => {
   if (values.none === (given !== undefined)) throw new UsageError(values.none ? 'a folder, or --none, not both' : 'name a folder, or --none for out of its folder');
   const folder = given ?? null;
   const api = connect();
-  if (target.includes('/')) {
-    const path = secret(target);
-    await api.secrets.update(path, { folder });
-    io.out.write(folder === null ? `${path} is in no folder now\n` : `${path} is in ${folder}/ now\n`);
-    return;
-  }
-  const { project } = place(target, false);
-  await api.projects.update(project, { folder });
-  io.out.write(folder === null ? `${project} is in no folder now\n` : `${project} is in ${folder}/ now\n`);
-}
+  if (target.includes('/')) await api.secrets.update(secret(target), { folder });
+  else await api.projects.update(place(target, false).project, { folder });
+  io.out.write(folder === null ? `${target} is in no folder now\n` : `${target} is in ${folder}/ now\n`);
+});
 
 function folderScope(positionals: string[], folders: number): { environment: string | null; names: string[] } {
   const environment = positionals.length > folders ? positionals[0]! : null;
@@ -429,11 +392,10 @@ async function foldersIn(api: CoffreClient, environment: string | null): Promise
   return [...folders].sort(([a], [b]) => a.localeCompare(b)).map(([folder, items]) => ({ folder, items }));
 }
 
-export async function folders(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, json, ['<project>/<environment>'], 1);
+export const folders = managed(json, { min: 0, names: ['<project>/<environment>'] }, async (connect, io, values, positionals) => {
   const { environment } = folderScope(positionals, 0);
   const listed = await foldersIn(connect(), environment);
-  if (values.json) return asJson(io, listed.map(({ folder, items }) => (environment === null ? { folder, projects: items } : { folder, keys: items })));
+  if (values.json) return asJson(listed.map(({ folder, items }) => (environment === null ? { folder, projects: items } : { folder, keys: items })), io);
   if (listed.length === 0) {
     io.out.write(environment === null
       ? 'No project is in a folder. `coffre move <project> <folder>` files one, and makes the folder.\n'
@@ -442,19 +404,17 @@ export async function folders(connect: () => CoffreClient, args: string[], io: I
   }
   const width = Math.max(...listed.map(({ folder }) => folder.length)) + 1;
   for (const { folder, items } of listed) io.out.write(`${`${folder}/`.padEnd(width)}  ${items.join(', ')}\n`);
-}
+});
 
-export async function foldersRename(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>', '<folder>', '<new-folder>'], 1);
+export const foldersRename = managed({}, { min: 2, names: ['<project>/<environment>', '<folder>', '<new-folder>'] }, async (connect, io, _values, positionals) => {
   const { environment, names } = folderScope(positionals, 2);
   const [folder, name] = names as [string, string];
   const api = connect();
   const { moved } = environment === null ? await api.folders.rename(folder, name) : await api.folders.renameKeys(environment, folder, name);
   io.out.write(`${folder}/ is ${name}/ now${environment === null ? '' : ` in ${environment}`}: ${moved.join(', ')}\n`);
-}
+});
 
-export async function foldersRemove(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<project>/<environment>', '<folder>'], 1);
+export const foldersRemove = managed(apply, { min: 1, names: ['<project>/<environment>', '<folder>'] }, async (connect, io, values, positionals) => {
   const { environment, names } = folderScope(positionals, 1);
   const folder = names[0]!;
   const api = connect();
@@ -466,7 +426,7 @@ export async function foldersRemove(connect: () => CoffreClient, args: string[],
   }
   const { moved } = environment === null ? await api.folders.remove(folder) : await api.folders.removeKeys(environment, folder);
   io.out.write(`${moved.join(', ')} ${moved.length === 1 ? 'is' : 'are'} in no folder now; ${folder}/ is gone\n`);
-}
+});
 
 const SERVICE = /^(?:service|token):/;
 
@@ -485,27 +445,16 @@ function filterOf(values: JsonObject, what: 'projects' | 'environments'): Filter
 }
 
 const SCOPE_FLAGS = {
-  projects: { type: 'string' },
-  'except-projects': { type: 'string' },
-  environments: { type: 'string' },
-  'except-environments': { type: 'string' },
+  projects: text,
+  'except-projects': text,
+  environments: text,
+  'except-environments': text,
 } as const;
 
-export async function admit(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(
-    args,
-    { service: { type: 'boolean', default: false }, role: { type: 'string' }, grant: { type: 'string', multiple: true }, ...SCOPE_FLAGS },
-    ['<principal>'],
-  );
-  const name = positionals[0]!;
+export const admit = managed({ service: flag, role: text, grant: many, ...SCOPE_FLAGS }, ['<principal>'], async (connect, io, values, [name]) => {
   const service = values.service || SERVICE.test(name);
   const role = values.role;
-  let access: ReturnType<typeof scopeFrom>;
-  try {
-    access = scopeFrom(values.grant, '--grant');
-  } catch (error) {
-    throw new UsageError((error as Error).message);
-  }
+  const access = scopeFrom(values.grant, '--grant');
   if (access !== undefined && (!service || role !== undefined)) throw new UsageError('--grant comes with a service account, and no --role: a person is granted once a member, coffre grant');
   if (role !== undefined && !isInstanceRole(role)) throw new UsageError(`no instance role "${role}": member, auditor, developer, admin or owner`);
   const [projects, environments] = [filterOf(values, 'projects'), filterOf(values, 'environments')];
@@ -532,33 +481,30 @@ export async function admit(connect: () => CoffreClient, args: string[], io: Io 
         `        or, for CI without OIDC, give it a bearer token, coffre tokens issue ${bare}\n`,
     );
   }
-}
+});
 
-export async function settings(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { ...json, ...SCOPE_FLAGS }, ['service-accounts'], 1);
+export const settings = managed({ ...json, ...SCOPE_FLAGS }, { min: 0, names: ['service-accounts'] }, async (connect, io, values, [target]) => {
   const api = connect();
   const [projects, environments] = [filterOf(values, 'projects'), filterOf(values, 'environments')];
-  if (positionals[0] === undefined && (projects !== undefined || environments !== undefined)) {
+  if (target === undefined && (projects !== undefined || environments !== undefined)) {
     throw new UsageError('the scope flags set one setting: coffre settings service-accounts --except-environments prod');
   }
-  if (positionals[0] !== undefined && positionals[0] !== 'service-accounts') throw new UsageError(`no setting "${positionals[0]}": service-accounts`);
-  const result = positionals[0] === undefined
+  if (target !== undefined && target !== 'service-accounts') throw new UsageError(`no setting "${target}": service-accounts`);
+  const result = target === undefined
     ? await api.settings.get()
     : await api.settings.set({ serviceAccounts: { ...(projects && { projects }), ...(environments && { environments }) } });
-  if (values.json) return asJson(io, result);
+  if (values.json) return asJson(result, io);
   io.out.write(`service accounts, set up by anyone who holds access in: ${scopeInWords(result.serviceAccounts)}\n`);
-}
+});
 
-export async function revoke(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { env: { type: 'string' }, service: { type: 'boolean', default: false } }, ['<project>', '<principal>']);
-  const [project, name] = positionals as [string, string];
+export const revoke = managed({ env: text, service: flag }, ['<project>', '<principal>'], async (connect, io, values, [project, name]) => {
   onAProject(project);
   const scope = values.env === undefined ? project : `${project}/${values.env}`;
   const who = memberOf(name, values.service);
   const api = connect();
   const { changes } = await api.access.set(who, { [scope]: null });
   io.out.write(changes[scope] === 'revoked' ? `revoked ${shownMember(who)}'s grant on ${scope}\n` : `${shownMember(who)} held no grant on ${scope}: nothing changed\n`);
-}
+});
 
 type RoleShown = RoleView;
 
@@ -571,12 +517,11 @@ function column(permissions: readonly string[]): string {
   return permissions.length === 0 ? 'nothing' : permissions.map((permission) => permission.replace(/^secret\./, '')).join(', ');
 }
 
-export async function roles(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { ...json, instance: { type: 'boolean', default: false } }, ['<role>'], 1);
+export const roles = managed({ ...json, instance: flag }, { min: 0, names: ['<role>'] }, async (connect, io, values, [target]) => {
   const listed = await connect().roles.list();
-  if (values.json) return asJson(io, positionals[0] === undefined ? listed : roleNamed(listed, positionals[0], values.instance));
-  if (positionals[0] !== undefined) {
-    const role = roleNamed(listed, positionals[0], values.instance);
+  if (values.json) return asJson(target === undefined ? listed : roleNamed(listed, target, values.instance), io);
+  if (target !== undefined) {
+    const role = roleNamed(listed, target, values.instance);
     io.out.write(`${role.id}  ${role.name}${marks(role)}${role.description === '' ? '' : `  ${role.description}`}\n`);
     const width = Math.max(...role.permissions.map((permission) => permission.length), 0) + 2;
     for (const permission of role.permissions) {
@@ -597,7 +542,7 @@ export async function roles(connect: () => CoffreClient, args: string[], io: Io 
   for (const role of listed.roles) io.out.write(line(role, true));
   io.out.write('\nIn a protected environment a person holds the protected column; a service account, the other.\n');
   if (listed.editable) io.out.write('You edit them: coffre roles set <role> …, coffre roles reset <role>.\n');
-}
+});
 
 function roleNamed(listed: { roles: RoleShown[]; instanceRoles: RoleShown[] }, id: string, instance: boolean): RoleShown {
   const found = (instance ? listed.instanceRoles : listed.roles).find((role) => role.id === id);
@@ -614,17 +559,15 @@ function permissionsFrom(text: string, flag: string): string[] {
 }
 
 const roleFlags = {
-  name: { type: 'string' },
-  description: { type: 'string' },
-  permissions: { type: 'string' },
-  protected: { type: 'string' },
-  instance: { type: 'boolean', default: false },
-  apply: { type: 'boolean', default: false },
+  name: text,
+  description: text,
+  permissions: text,
+  protected: text,
+  instance: flag,
+  apply: flag,
 } as const;
 
-export async function rolesSet(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, roleFlags, ['<role>']);
-  const id = positionals[0]!;
+export const rolesSet = managed(roleFlags, ['<role>'], async (connect, io, values, [id]) => {
   if (values.name === undefined && values.description === undefined && values.permissions === undefined && values.protected === undefined) {
     throw new UsageError('say what changes: --name, --description, --permissions or --protected');
   }
@@ -642,19 +585,13 @@ export async function rolesSet(connect: () => CoffreClient, args: string[], io: 
   const which = { instance: values.instance };
   const { sentence, revision } = await api.roles.preview(id, definition, which);
   const what = `${current === undefined ? 'a new role' : id}: ${column(definition.permissions)}, protected: ${column(definition.protected)}`;
-  if (!values.apply) {
-    io.out.write(`${what}\n  ${sentence}\nNothing changed. Re-run with --apply to save it.\n`);
-    return;
-  }
-  await api.roles.set(id, definition, { ...which, revision });
-  io.out.write(`saved ${what}\n  ${sentence}\n`);
-}
+  await confirm(io, values.apply, `${what}\n  ${sentence}`, 'save it',
+    () => api.roles.set(id, definition, { ...which, revision }), `saved ${what}\n  ${sentence}`);
+});
 
 type Permissions = RouteInput<'PUT /roles/:role'>['permissions'];
 
-export async function rolesReset(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { instance: roleFlags.instance, apply: roleFlags.apply }, ['<role>']);
-  const id = positionals[0]!;
+export const rolesReset = managed({ instance: roleFlags.instance, apply: roleFlags.apply }, ['<role>'], async (connect, io, values, [id]) => {
   const api = connect();
   const listed = await api.roles.list();
   const role = roleNamed(listed, id, values.instance);
@@ -662,23 +599,17 @@ export async function rolesReset(connect: () => CoffreClient, args: string[], io
   if (!role.edited) return void io.out.write(`${id} is as it ships: nothing to reset\n`);
   const which = { instance: values.instance };
   const { sentence, revision } = await api.roles.previewReset(id, which);
-  if (!values.apply) {
-    io.out.write(`${id} back as it ships: ${column(role.default?.permissions ?? [])}, protected: ${column(role.default?.protected ?? [])}\n  ${sentence}\nNothing changed. Re-run with --apply to reset it.\n`);
-    return;
-  }
-  await api.roles.reset(id, { ...which, revision });
-  io.out.write(`reset ${id}, as it ships\n  ${sentence}\n`);
-}
+  await confirm(io, values.apply, `${id} back as it ships: ${column(role.default?.permissions ?? [])}, protected: ${column(role.default?.protected ?? [])}\n  ${sentence}`, 'reset it',
+    () => api.roles.reset(id, { ...which, revision }), `reset ${id}, as it ships\n  ${sentence}`);
+});
 
-export async function rolesRemove(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<role>']);
-  const id = positionals[0]!;
+export const rolesRemove = managed({}, ['<role>'], async (connect, io, _values, [id]) => {
   const api = connect();
   const role = roleNamed(await api.roles.list(), id, false);
   if (role.builtin) throw new UsageError(`${id} ships with coffre, and stays: \`coffre roles reset ${id}\` puts it back as it ships`);
   await api.roles.reset(id);
   io.out.write(`removed ${id}\n`);
-}
+});
 
 export async function environmentsProtect(connect: () => CoffreClient, args: string[], on: boolean, io: Io = STDIO): Promise<void> {
   const { positionals } = parse(args, {}, ['<project>/<environment>']);
@@ -701,23 +632,15 @@ function ends(iso: string, personal: boolean): string {
   return personal ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : day(iso);
 }
 
-export async function tokens(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, json, ['<service>'], 1);
+export const tokens = managed(json, { min: 0, names: ['<service>'] }, async (connect, io, values, [target]) => {
   const api = connect();
-  const { member, personal } = await tokenHolder(api, positionals[0]);
+  const { member, personal } = await tokenHolder(api, target);
   const { tokens: list } = await api.tokens.list(member);
-  if (values.json) return asJson(io, list);
-  if (list.length === 0) {
-    io.out.write(personal
-      ? 'you hold no personal token: coffre tokens issue --label <label> --scope <project>/<environment>=<role>\n'
-      : `${shownMember(member)} holds no bearer token: coffre tokens issue ${serviceName(member)}\n`);
-  }
-  for (const token of list) {
-    io.out.write(
-      `${token.id}  …${token.hint}  ${(token.label ?? '-').padEnd(16)}  expires ${ends(token.expiresAt, personal)}  last used ${day(token.lastUsedAt)}  reaches ${reaches(token.scope)}\n`,
-    );
-  }
-}
+  table(io, values.json, list, (token) =>
+    `${token.id}  …${token.hint}  ${(token.label ?? '-').padEnd(16)}  expires ${ends(token.expiresAt, personal)}  last used ${day(token.lastUsedAt)}  reaches ${reaches(token.scope)}`,
+    personal ? 'you hold no personal token: coffre tokens issue --label <label> --scope <project>/<environment>=<role>'
+      : `${shownMember(member)} holds no bearer token: coffre tokens issue ${serviceName(member)}`);
+});
 
 const PERSONAL_MINUTES = 60;
 
@@ -737,21 +660,10 @@ export function lifetime(text: string | undefined, personal: boolean): number {
   return minutes;
 }
 
-export async function tokensIssue(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(
-    args,
-    { 'expires-in': { type: 'string' }, label: { type: 'string' }, scope: { type: 'string', multiple: true }, 'output-file': { type: 'string' } },
-    ['<service>'],
-    1,
-  );
-  const personal = positionals[0] === undefined;
+export const tokensIssue = managed({ 'expires-in': text, label: text, scope: many, 'output-file': text }, { min: 0, names: ['<service>'] }, async (connect, io, values, [target]) => {
+  const personal = target === undefined;
   const expiresIn = lifetime(values['expires-in'], personal);
-  let scope: ReturnType<typeof scopeFrom>;
-  try {
-    scope = scopeFrom(values.scope);
-  } catch (error) {
-    throw new UsageError((error as Error).message);
-  }
+  const scope = scopeFrom(values.scope);
   if (personal && (values.label === undefined || values.label.trim() === '')) {
     throw new UsageError('a personal token needs --label, which every entry it makes names: --label cursor-agent');
   }
@@ -760,7 +672,7 @@ export async function tokensIssue(connect: () => CoffreClient, args: string[], i
   }
   const path = values['output-file'];
   const api = connect();
-  const { member } = await tokenHolder(api, positionals[0]);
+  const { member } = await tokenHolder(api, target);
   let fd: number | null = null;
   if (path !== undefined) {
     try {
@@ -802,10 +714,9 @@ export async function tokensIssue(connect: () => CoffreClient, args: string[], i
     io.out.write(`${issued.token}\n`);
     if (io.err.isTTY) io.err.write(`coffre: ${about}. It is shown this once\n`);
   }
-}
+});
 
-export async function tokensRevoke(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<service>', '<id>'], 1);
+export const tokensRevoke = managed(apply, { min: 1, names: ['<service>', '<id>'] }, async (connect, io, values, positionals) => {
   const [named, id] = positionals.length === 1 ? [undefined, positionals[0]!] : [positionals[0]!, positionals[1]!];
   const api = connect();
   const { member, personal } = await tokenHolder(api, named);
@@ -817,115 +728,73 @@ export async function tokensRevoke(connect: () => CoffreClient, args: string[], 
   }
   const whose = personal ? 'your personal token' : `${shownMember(member)}'s bearer token`;
   const what = `${whose} ${id}, …${token.hint}${token.label === null ? '' : ` "${token.label}"`}, last used ${day(token.lastUsedAt)}`;
-  if (!values.apply) {
-    io.out.write(`would revoke ${what}: whatever uses it stops at once.\nNothing changed. Re-run with --apply to revoke it.\n`);
-    return;
-  }
-  await api.tokens.revoke(member, id);
-  io.out.write(`revoked ${what}\n`);
-}
+  await confirm(io, values.apply, `would revoke ${what}: whatever uses it stops at once.`, 'revoke it',
+    () => api.tokens.revoke(member, id), `revoked ${what}`);
+});
 
-export async function untrust(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<service>', '<binding-id>']);
+export const untrust = managed(apply, ['<service>', '<binding-id>'], async (connect, io, values, positionals) => {
   const service = serviceMember(positionals[0]!);
   const id = positionals[1]!;
   const api = connect();
   const binding = (await api.bindings.list(service)).bindings.find((entry) => entry.id === id);
   if (binding === undefined) throw new Error(`${shownMember(service)} has no trust binding ${id}: \`coffre trust ${serviceName(service)}\` lists them`);
-  if (!values.apply) {
-    io.out.write(describeRemoval(service, binding, false));
-    return;
-  }
-  await api.bindings.remove(service, id);
-  io.out.write(describeRemoval(service, binding, true));
-}
+  await review(values.apply, () => api.bindings.remove(service, id),
+    () => describeRemoval(service, binding, false), () => describeRemoval(service, binding, true), io);
+});
 
-export async function sessions(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values } = parse(args, json, []);
+export const sessions = managed(json, [], async (connect, io, values) => {
   const api = connect();
   const { sessions: list } = await api.sessions.list();
-  if (values.json) return asJson(io, list);
-  for (const session of list) {
-    const label = session.label ?? session.provider ?? '';
-    io.out.write(
-      `${session.current ? '*' : ' '} ${session.id}  ${session.kind.padEnd(7)}  …${session.hint}  ${label.padEnd(24)}  last used ${day(session.lastUsedAt)}  ends ${day(session.expiresAt)}\n`,
-    );
-  }
-}
+  table(io, values.json, list, (session) =>
+    `${session.current ? '*' : ' '} ${session.id}  ${session.kind.padEnd(7)}  …${session.hint}  ${(session.label ?? session.provider ?? '').padEnd(24)}  last used ${day(session.lastUsedAt)}  ends ${day(session.expiresAt)}`);
+});
 
-export async function sessionsRevoke(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<id>']);
-  const id = positionals[0]!;
+export const sessionsRevoke = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
   const session = (await api.sessions.list()).sessions.find((entry) => entry.id === id);
   if (session === undefined) throw new Error(`you have no session ${id}: \`coffre sessions\` lists them`);
   const what = `your ${session.kind} session ${id}${session.label === null ? '' : `, "${session.label}"`}, last used ${day(session.lastUsedAt)}`;
   const current = session.current ? ': the one this command runs with, so this CLI signs out too' : '';
-  if (!values.apply) {
-    io.out.write(`would sign out ${what}${current}.\nNothing changed. Re-run with --apply to sign it out.\n`);
-    return;
-  }
-  await api.sessions.revoke(id);
-  io.out.write(`signed out ${what}${current}\n`);
-}
+  await confirm(io, values.apply, `would sign out ${what}${current}.`, 'sign it out',
+    () => api.sessions.revoke(id), `signed out ${what}${current}`);
+});
 
 const MCP_OFF = "MCP is off on this instance: no app connects here. Its deployment's signin({ mcp }) turns it on (docs/mcp.md)";
 
-export async function apps(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values } = parse(args, json, []);
+export const apps = managed(json, [], async (connect, io, values) => {
   const api = connect();
   if (!(await api.me()).features.mcp) {
-    if (values.json) return asJson(io, []);
+    if (values.json) return asJson([], io);
     io.out.write(`${MCP_OFF}\n`);
     return;
   }
   const { apps: list } = await api.apps.list();
-  if (values.json) return asJson(io, list);
-  for (const app of list) {
-    const name = `${app.name}${app.registration === 'dcr' ? ' (unverified)' : ''}`;
-    io.out.write(
-      `${app.id}  ${name.padEnd(28)}  ${(app.host ?? '-').padEnd(24)}  ${app.scopes.join(' ').padEnd(16)}  last used ${day(app.lastUsedAt)}  ends ${day(app.expiresAt)}\n`,
-    );
-  }
-}
+  table(io, values.json, list, (app) =>
+    `${app.id}  ${(app.name + (app.registration === 'dcr' ? ' (unverified)' : '')).padEnd(28)}  ${(app.host ?? '-').padEnd(24)}  ${app.scopes.join(' ').padEnd(16)}  last used ${day(app.lastUsedAt)}  ends ${day(app.expiresAt)}`);
+});
 
-export async function appsRevoke(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<id>']);
-  const id = positionals[0]!;
+export const appsRevoke = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
   if (!(await api.me()).features.mcp) throw new Error(MCP_OFF);
   const app = (await api.apps.list()).apps.find((entry) => entry.id === id);
   if (app === undefined) throw new Error(`you have no connected app ${id}: \`coffre apps\` lists them`);
   const what = `${app.name}${app.host === null ? '' : ` (${app.host})`}, connected ${day(app.createdAt)}, last used ${day(app.lastUsedAt)}`;
-  if (!values.apply) {
-    io.out.write(`would disconnect ${what}: it would stop working at once.\nNothing changed. Re-run with --apply to disconnect it.\n`);
-    return;
-  }
-  await api.apps.disconnect(id);
-  io.out.write(`disconnected ${what}\n`);
-}
+  await confirm(io, values.apply, `would disconnect ${what}: it would stop working at once.`, 'disconnect it',
+    () => api.apps.disconnect(id), `disconnected ${what}`);
+});
 
-export async function identities(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values } = parse(args, json, []);
+export const identities = managed(json, [], async (connect, io, values) => {
   const api = connect();
   const { identities: list } = await api.identities.list();
-  if (values.json) return asJson(io, list);
-  for (const identity of list) {
-    io.out.write(`${identity.id}  ${identity.provider.padEnd(10)}  ${(identity.email ?? '-').padEnd(32)}  last sign-in ${day(identity.lastSignInAt)}\n`);
-  }
-}
+  table(io, values.json, list, (identity) =>
+    `${identity.id}  ${identity.provider.padEnd(10)}  ${(identity.email ?? '-').padEnd(32)}  last sign-in ${day(identity.lastSignInAt)}`);
+});
 
-export async function identitiesUnlink(connect: () => CoffreClient, args: string[], io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, { apply: { type: 'boolean', default: false } }, ['<id>']);
-  const id = positionals[0]!;
+export const identitiesUnlink = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
   const identity = (await api.identities.list()).identities.find((entry) => entry.id === id);
   if (identity === undefined) throw new Error(`you have no linked account ${id}: \`coffre identities\` lists them`);
   const what = `your ${identity.provider} account${identity.email === null ? '' : ` ${identity.email}`} (${id})`;
-  if (!values.apply) {
-    io.out.write(`would unlink ${what}: it would no longer sign you in, and its sessions would end.\nNothing changed. Re-run with --apply to unlink it.\n`);
-    return;
-  }
-  await api.identities.unlink(id);
-  io.out.write(`unlinked ${what}, and ended its sessions\n`);
-}
+  await confirm(io, values.apply, `would unlink ${what}: it would no longer sign you in, and its sessions would end.`, 'unlink it',
+    () => api.identities.unlink(id), `unlinked ${what}, and ended its sessions`);
+});

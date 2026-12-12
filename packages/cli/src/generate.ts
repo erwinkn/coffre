@@ -1,6 +1,6 @@
 import { describeRecipe, generateWrite, parseRecipe, publicKeyName, regenerateWrite, type Generation, type GeneratedWrite, type Recipe } from '@coffre/core/recipe';
 
-import { UsageError } from './manage.ts';
+import { UsageError } from './flags.ts';
 
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 

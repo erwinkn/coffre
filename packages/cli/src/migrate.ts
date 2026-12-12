@@ -1,11 +1,11 @@
 import { urlComponent } from '@coffre/client';
-import { parseArgs } from 'node:util';
 
 import { AfterMigrations, backupLoginProblem, DatabaseAhead, migrateDatabase, migrationStatus, NotOwner } from '@coffre/db/migrate';
 
-import { readDatabaseUrl } from './database-url.ts';
+import { flag, text } from './flags.ts';
+import { databaseOptions, fail, readDatabaseUrl, redact } from './database-url.ts';
 import { coffrePins, deploymentKind } from './deployment.ts';
-import { type Step, StepFailed, Steps } from './steps.ts';
+import { type Step, StepFailed, runSteps } from './steps.ts';
 import { Cancelled, type Keyboard, listed, openTerminal, type Output, release, style } from './tty.ts';
 import { cliVersion } from './version.ts';
 
@@ -48,7 +48,7 @@ type Options = { yes: boolean; backupLogin?: string };
 
 export async function migrate(args: string[]): Promise<void> {
   const secrets: string[] = [];
-  const clean = (error: unknown) => redact(error instanceof Error ? error.message : String(error), secrets);
+  const clean = (error: unknown) => redact(error, secrets);
   let options: Options;
   try {
     options = parseOptions(args);
@@ -127,12 +127,8 @@ async function migrateDeployment(
     throw new MigrateError('Not a terminal, so nothing to confirm on: pass --yes to migrate without asking.');
   }
   out.write(`  ${count(pending.length, 'migration')} to apply to ${where}, for coffre ${deployment.version}: ${listed(pending, 'and')}\n\n`);
-  const steps = new Steps(out, [`Apply ${listed(pending, 'and')}`], () => terminal?.keys ?? null, clean);
-  try {
-    await steps.run(0, (step) => apply(url, where, pending, step, options));
-  } finally {
-    steps.end();
-  }
+  await runSteps(out, () => terminal?.keys ?? null, clean,
+    [`Apply ${listed(pending, 'and')}`, (step) => apply(url, where, pending, step, options)]);
 }
 
 async function apply(url: URL, where: string, pending: string[], step: Step, options: Options): Promise<string> {
@@ -159,22 +155,8 @@ function reasserted({ backupLogin }: Options): string {
 }
 
 function parseOptions(args: string[]): Options {
-  let values;
-  try {
-    ({ values } = parseArgs({
-      args,
-      options: { yes: { type: 'boolean', default: false }, 'backup-login': { type: 'string' } },
-      strict: true,
-    }));
-  } catch {
-    const leaked = args.some((arg) => /postgres(ql)?:|@/i.test(arg));
-    throw new MigrateError(
-      'coffre migrate takes only --yes and --backup-login <role>. ' +
-        `It asks for the database owner's connection string, at a hidden prompt or on stdin, ` +
-        `never from the command line, where the shell's history and other users can read it.` +
-        (leaked ? ' One of the arguments looks like one: change that password, which is in your shell history now.' : ''),
-    );
-  }
+  const values = databaseOptions(args, { yes: flag, 'backup-login': text },
+    "coffre migrate takes only --yes and --backup-login <role>. It asks for the database owner's");
   const backupLogin = values['backup-login'];
   const problem = backupLogin === undefined ? null : backupLoginProblem(backupLogin);
   if (problem !== null) throw new MigrateError(problem);
@@ -183,14 +165,4 @@ function parseOptions(args: string[]): Options {
 
 function count(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
-}
-
-function redact(text: string, secrets: string[]): string {
-  return secrets.filter((secret) => secret.length > 0).reduce((shown, secret) => shown.split(secret).join('…'), text);
-}
-
-function fail(out: Output, message: string, code = 1): never {
-  const s = style(out);
-  out.write(`${s.red('✗')} ${message}\n`);
-  process.exit(code);
 }

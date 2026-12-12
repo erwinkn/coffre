@@ -10,7 +10,7 @@ import { contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_HEADERS } fr
 import { askedNonce, aws, azure, CoffreError, enrollment, fly, gcp, github, kubernetes, oidc, vercel, workload, type Proof, type Workload } from '@coffre/client/workload';
 
 import { clash, environmentPaths, listOf } from './environments.ts';
-import { UsageError } from './manage.ts';
+import { UsageError } from './flags.ts';
 import { readSecret } from './secret.ts';
 import { listen, type Tunnel } from './tunnels.ts';
 

@@ -1,18 +1,48 @@
-import { parseArgs } from 'node:util';
+import { parseArgs, type ParseArgsOptionsConfig as Options } from 'node:util';
 
 import type { SessionFlags } from './instance.ts';
 import { listed } from './tty.ts';
 
+export const text = { type: 'string' } as const;
+export const many = { type: 'string', multiple: true } as const;
+export const flag = { type: 'boolean', default: false } as const;
+export const optionalFlag = { type: 'boolean' } as const;
+export const json = { json: flag };
+export const apply = { apply: flag };
+
+export class UsageError extends Error {}
+
+export type { Options };
+export type Arity = string[] | { min: number; names: string[] };
+
+export function parse<O extends Options>(args: string[], options: O, arity?: Arity) {
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: true, strict: true });
+  if (arity !== undefined) {
+    const { names, min } = Array.isArray(arity) ? { names: arity, min: arity.length } : arity;
+    if (positionals.length > names.length) throw new UsageError(`too many arguments: ${positionals.slice(names.length).join(' ')}`);
+    if (positionals.length < min) throw new UsageError(`name ${listed(names.slice(positionals.length), 'and')}`);
+  }
+  return { values, positionals };
+}
+
+export type Values<O extends Options> = ReturnType<typeof parse<O>>['values'];
+
+export function withArgs<O extends Options, A extends unknown[]>(
+  options: O, arity: Arity, run: (values: Values<O>, args: string[], ...context: A) => Promise<void>,
+) {
+  return async (args: string[], ...context: A): Promise<void> => {
+    const { values, positionals } = parse(args, options, arity);
+    await run(values, positionals, ...context);
+  };
+}
+
 export const SESSION_OPTIONS = {
-  url: { type: 'string' },
-  service: { type: 'string' },
-  'auth-mode': { type: 'string' },
-  verbose: { type: 'boolean' },
+  url: text, service: text, 'auth-mode': text, verbose: optionalFlag,
 } as const;
 
 type SessionName = keyof typeof SESSION_OPTIONS;
 
-export type SessionArgs = { url?: string; service?: string; 'auth-mode'?: string; verbose?: boolean };
+export type SessionArgs = Values<typeof SESSION_OPTIONS>;
 
 const TAKES: Record<string, readonly SessionName[]> = {
   init: [],

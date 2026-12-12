@@ -7,7 +7,7 @@ import sodium from 'libsodium-wrappers';
 import { type Account, CloudflareApi, denied, type TokenPolicy, type Zone } from './cloudflare.ts';
 import type { GitHub } from './github-app.ts';
 import { templateDir } from './init.ts';
-import type { Step } from './steps.ts';
+import { pasteSecret, type Step } from './steps.ts';
 import { listed } from './tty.ts';
 
 export const WORKFLOW = '.github/workflows/deploy.yml';
@@ -243,22 +243,16 @@ async function signIn(context: Pushes, step: Step, say: Say): Promise<{ repo: Gi
   );
   say.link('Make it at', githubTokenForm(github, repository));
   let found: { repo: GitHubRepository; key: { id: string; key: Uint8Array } } | null = null;
-  await step.paste(
-    'Paste the GitHub token, hidden as you paste it:',
-    async (text) => {
-      if (!/^\S{20,}$/.test(text)) return 'that is not a GitHub token: copy it whole';
-      secrets.push(text);
-      const repo = new GitHubRepository(github, repository, text);
-      try {
-        found = { repo, key: await repo.publicKey() };
-        return null;
-      } catch (error) {
-        if (!refused(error)) throw error;
-        return `that token may not set ${repository}'s secrets: it needs Secrets: Read and write, on ${repository}`;
-      }
-    },
-    new AbortController().signal,
-  );
+  await pasteSecret(step, secrets, 'the GitHub token', 'that is not a GitHub token: copy it whole', async (text) => {
+    const repo = new GitHubRepository(github, repository, text);
+    try {
+      found = { repo, key: await repo.publicKey() };
+      return null;
+    } catch (error) {
+      if (!refused(error)) throw error;
+      return `that token may not set ${repository}'s secrets: it needs Secrets: Read and write, on ${repository}`;
+    }
+  });
   return { ...found!, how: 'signed in to GitHub with the token given' };
 }
 
@@ -279,21 +273,15 @@ async function deployToken(context: Pushes, step: Step, say: Say): Promise<Made>
       'The form has the permissions; choose the account and the zone there.',
   );
   say.link('Make it at', tokenForm(name, zone));
-  let taken: Made | null = null;
-  await step.paste(
-    'Paste the Cloudflare token, hidden as you paste it:',
-    async (text) => {
-      if (!/^\S{20,}$/.test(text)) return 'that is not a Cloudflare API token: copy it whole';
-      secrets.push(text);
-      const given = new CloudflareApi(text);
-      const missing = await missingPermissions(given, account.id, zone?.id ?? null);
-      if (missing.length > 0) return `that token lacks ${listed(missing, 'and')}, which the deploy needs`;
-      taken = { value: text, id: await given.tokenId(), made: 'the token you made' };
-      return null;
-    },
-    new AbortController().signal,
-  );
-  return taken!;
+  let id: string | null = null;
+  const value = await pasteSecret(step, secrets, 'the Cloudflare token', 'that is not a Cloudflare API token: copy it whole', async (text) => {
+    const given = new CloudflareApi(text);
+    const missing = await missingPermissions(given, account.id, zone?.id ?? null);
+    if (missing.length > 0) return `that token lacks ${listed(missing, 'and')}, which the deploy needs`;
+    id = await given.tokenId();
+    return null;
+  });
+  return { value, id, made: 'the token you made' };
 }
 
 async function retire(context: Pushes, token: Made): Promise<string[]> {

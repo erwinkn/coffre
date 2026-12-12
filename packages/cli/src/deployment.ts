@@ -7,6 +7,8 @@ import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseEr
 
 import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
+export const WORKER_CONFIG = { app: 'app/wrangler.jsonc', vault: 'vault/wrangler.jsonc' };
+
 export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   if (isEmpty(dir)) return 'empty';
   if (existsSync(join(dir, 'app', 'wrangler.jsonc')) && existsSync(join(dir, 'vault', 'wrangler.jsonc'))) return 'workers';
@@ -14,30 +16,28 @@ export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   return 'other';
 }
 
-export function install(dir: string, { purge = false, frozen = false }: { purge?: boolean; frozen?: boolean } = {}): Promise<void> {
-  const attempt = (command: string, args: string[]) =>
-    new Promise<{ code: number | null; output: string } | null>((resolve) => {
-      const child = spawn(command, args, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
-      let output = '';
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-      child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-      child.on('error', () => resolve(null));
-      child.on('close', (code) => resolve({ code, output }));
-    });
-  return (async () => {
-    const args = [
-      'install',
-      '--config.update-notifier=false',
-      ...(purge ? ['--config.confirm-modules-purge=false'] : []),
-      ...(frozen ? ['--frozen-lockfile'] : []),
-    ];
-    const ran = (await attempt('pnpm', args)) ?? (await attempt('corepack', ['pnpm', ...args]));
-    if (ran === null) throw new Error('pnpm is not installed: corepack enable, or npm install -g pnpm, then run setup again');
-    if (ran.code !== 0) {
-      const held = heldBack(ran.output);
-      throw held.length > 0 ? new HeldBack(held, installFailure(ran.output)) : new Error(installFailure(ran.output));
-    }
-  })();
+export function capture(cwd: string, command: string, args: string[], env: NodeJS.ProcessEnv, streams: 'merged' | 'separate' = 'merged') {
+  return new Promise<{ code: number | null; output: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env });
+    let output = '';
+    let stderr = '';
+    const append = (chunk: string) => { output += chunk; };
+    child.stdout.setEncoding('utf8').on('data', append);
+    child.stderr.setEncoding('utf8').on('data', streams === 'merged' ? append : (chunk: string) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, output, stderr }));
+  });
+}
+
+export async function install(dir: string, { purge = false, frozen = false }: { purge?: boolean; frozen?: boolean } = {}): Promise<void> {
+  const args = ['install', '--config.update-notifier=false', ...(purge ? ['--config.confirm-modules-purge=false'] : []), ...(frozen ? ['--frozen-lockfile'] : [])];
+  const env = { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' };
+  const ran = await capture(dir, 'pnpm', args, env).catch(() => capture(dir, 'corepack', ['pnpm', ...args], env)).catch(() => {
+    throw new Error('pnpm is not installed: corepack enable, or npm install -g pnpm, then run setup again');
+  });
+  if (ran.code === 0) return;
+  const held = heldBack(ran.output);
+  throw held.length > 0 ? new HeldBack(held, installFailure(ran.output)) : new Error(installFailure(ran.output));
 }
 
 export function installed(dir: string): boolean {
@@ -61,9 +61,9 @@ export const BUILT_APP = 'app/dist/server/wrangler.json';
 
 export const ROUTE_TREE = 'app/src/routeTree.gen.ts';
 
-export function generateRouteTree(dir: string): Promise<boolean> {
+export async function generateRouteTree(dir: string): Promise<boolean> {
   const tree = join(dir, ROUTE_TREE);
-  if (!existsSync(join(dir, 'app', 'vite.config.ts'))) return Promise.resolve(false);
+  if (!existsSync(join(dir, 'app', 'vite.config.ts'))) return false;
   const before = existsSync(tree) ? readFileSync(tree, 'utf8') : null;
   const script = `
     import { createRequire } from 'node:module';
@@ -71,43 +71,28 @@ export function generateRouteTree(dir: string): Promise<boolean> {
     const vite = await import(pathToFileURL(createRequire(process.cwd() + '/package.json').resolve('vite')).href);
     await vite.resolveConfig({ root: 'app' }, 'build');
   `;
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.on('error', reject);
-    child.on('close', (code) => {
-      if (code !== 0) return reject(new Error(`resolving the app's Vite config failed: ${output.trim().split('\n').slice(-4).join(' ')}`));
-      resolve((existsSync(tree) ? readFileSync(tree, 'utf8') : null) !== before);
-    });
-  });
+  await viteCommand(dir, process.execPath, ['--input-type=module', '-e', script], "resolving the app's Vite config");
+  return (existsSync(tree) ? readFileSync(tree, 'utf8') : null) !== before;
 }
 
-export function buildApp(dir: string): Promise<void> {
+async function viteCommand(dir: string, bin: string, args: string[], task: string): Promise<void> {
+  const { code, output } = await capture(dir, bin, args, { ...process.env, NO_COLOR: '1' });
+  if (code !== 0) throw new Error(`${task} failed: ${output.trim().split('\n').slice(-4).join(' ')}`);
+}
+
+export async function buildApp(dir: string): Promise<void> {
   const vite = join(dir, 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
-  return new Promise((resolve, reject) => {
-    if (!existsSync(vite)) return reject(new Error(`${vite} is missing: install the deployment first, with pnpm install`));
-    const child = spawn(vite, ['build', 'app'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
-    let output = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (output += chunk));
-    child.on('error', reject);
-    child.on('close', (code) =>
-      code === 0 ? resolve() : reject(new Error(`vite build app failed: ${output.trim().split('\n').slice(-4).join(' ')}`)),
-    );
-  });
+  if (!existsSync(vite)) throw new Error(`${vite} is missing: install the deployment first, with pnpm install`);
+  await viteCommand(dir, vite, ['build', 'app'], 'vite build app');
+}
+
+function pins(dir: string) {
+  const manifest = parseManifest(readFileSync(join(dir, 'package.json'), 'utf8'));
+  return { ...manifest.dependencies, ...manifest.devDependencies };
 }
 
 export function coffrePins(dir: string): Record<string, string> {
-  const manifest = parseManifest(readFileSync(join(dir, 'package.json'), 'utf8'));
-  const pins: Record<string, string> = {};
-  for (const deps of [manifest.dependencies, manifest.devDependencies]) {
-    for (const [name, version] of Object.entries(deps ?? {})) {
-      if (name.startsWith('@coffre/')) pins[name] = version;
-    }
-  }
-  return pins;
+  return Object.fromEntries(Object.entries(pins(dir)).filter(([name]) => name.startsWith('@coffre/')));
 }
 
 export function bumpPins(dir: string, version: string): void {
@@ -296,10 +281,6 @@ export const START_PACKAGES = [
 export type PinMove = { name: string; from: string; to: string };
 
 export function startPinMoves(dir: string, template: string): PinMove[] {
-  const pins = (path: string) => {
-    const manifest = parseManifest(readFileSync(join(path, 'package.json'), 'utf8'));
-    return { ...manifest.dependencies, ...manifest.devDependencies };
-  };
   const [have, wanted] = [pins(dir), pins(template)];
   return START_PACKAGES.filter((name) => have[name] !== undefined && wanted[name] !== undefined && have[name] !== wanted[name]).map((name) => ({
     name,

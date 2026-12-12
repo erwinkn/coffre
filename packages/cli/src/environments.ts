@@ -1,4 +1,4 @@
-import { UsageError } from './manage.ts';
+import { UsageError } from './flags.ts';
 
 export function environmentPaths(positionals: readonly string[]): string[] {
   if (positionals.length === 0) throw new UsageError('name an environment: <project>/<environment>');

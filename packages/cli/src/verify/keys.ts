@@ -86,14 +86,9 @@ export async function verifyKeys(args: string[], api: CoffreClient, origin: stri
   await report.check('key', {}, () => said(key, () => keyVerdict(key.text, material, vaultId)));
   if (key.more) out.write(s.dim("  stdin's other lines are not read: the app key has nothing to be checked against since 0.16, as it signs nothing.\n"));
   const [result] = report.results();
-  out.write(
-    report.failed().length > 0
-      ? `\n${s.red('✗')} ${s.bold(`The key is not the one ${origin} signs with.`)}\n`
-      : result?.status !== 'ok'
-        ? `\n${s.red('✗')} ${s.bold('No key given: nothing checked.')}\n`
-        : `\n${s.green('✓')} ${s.bold(`The key is ${origin}'s.`)}\n`,
-  );
-  process.exitCode = result?.status === 'ok' ? 0 : 1;
+  if (report.failed().length > 0) report.verdict(false, `The key is not the one ${origin} signs with.`);
+  else if (result?.status !== 'ok') report.verdict(false, 'No key given: nothing checked.');
+  else report.verdict(true, `The key is ${origin}'s.`);
 }
 
 async function said(source: Source, verdict: () => string | Promise<string>): Promise<string> {
