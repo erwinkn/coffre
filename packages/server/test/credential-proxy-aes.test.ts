@@ -11,7 +11,6 @@ import { credential, emptyDatabase, environment, grant, instance, principal, pro
 import { sql } from 'drizzle-orm';
 
 import { aesGcm, credentialProxy, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
-import { deriveHkdfKey } from '../src/plugins/hkdf.ts';
 import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 
@@ -478,7 +477,9 @@ test('AES decrypt and rewrap, scalar and batch, can still open v1 after 34 rotat
   assert.deepEqual(await cipher.decryptBatch([current, first, first]), [new TextEncoder().encode('today'), plaintext, plaintext]);
   const rewrapped = [await cipher.rewrap(first), ...await cipher.rewrapBatch([first])];
   assert.deepEqual((app.inputs.slice(before) as UseInput[]).map(input => [input.version, input.includeVersions]), [
-    ['live', [1]], [undefined, undefined], ['live', [1, 35]], ['live', [1]], ['live', [1]],
+    [{ kind: 'exact', current: false, versions: [1] }, undefined], [undefined, undefined],
+    [{ kind: 'exact', current: false, versions: [1, 35] }, undefined],
+    [{ kind: 'exact', current: true, versions: [1] }, undefined], [{ kind: 'exact', current: true, versions: [1] }, undefined],
   ]);
   for (const next of rewrapped) {
     assert.ok(next);
@@ -661,8 +662,9 @@ test('AES shares setup within one use, even for 256 distinct purposes', async t 
   const sealed = await derived.encryptBatch(distinct);
   check(1, distinct.map(() => ['encrypt']));
   assert.deepEqual(app.calls.slice(before), ['use', 'use', 'use']);
+  const salt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-a').digest();
   for (const [i, { purpose, plaintext, aad }] of distinct.entries()) {
-    const key = await deriveHkdfKey(KEYS.BILLING_TOKEN_KEY, 'market', 'dev', 'derived-a', purpose);
+    const key = hkdfSync('sha256', KEYS.BILLING_TOKEN_KEY, salt, purpose, 32);
     assert.deepEqual(nodeDecrypt(Buffer.from(key), sealed[i]!, aad), Buffer.from(plaintext));
   }
 });

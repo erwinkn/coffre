@@ -185,6 +185,22 @@ test('every form an honest upstream echoes a secret in is redacted: escapes, ent
   assert.equal((await app.request('/use/accented/x', { headers: { 'x-api-key': handle } })).headers.get('x-error-key'), REDACTED);
 });
 
+test('redaction preserves every octet around UTF-8 and Latin-1 echoes, and cancellation reaches the upstream', async () => {
+  const all = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  const parts = [all, Buffer.from(ACCENT, 'latin1'), all, Buffer.from(ACCENT), all];
+  answer = () => text(new ReadableStream({ start(out) {
+    for (const byte of Buffer.concat(parts)) out.enqueue(Uint8Array.of(byte));
+    out.close();
+  } }), 'text/plain');
+  const response = await app.request('/use/accented/x', { headers: { 'x-api-key': handle } });
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.concat([all, Buffer.from(REDACTED), all, Buffer.from(REDACTED), all]));
+  let stop!: () => void;
+  const stopped = new Promise<void>(resolve => { stop = resolve; });
+  answer = () => text(new ReadableStream({ cancel: stop }), 'text/plain');
+  await (await call('/cancel')).body!.cancel();
+  await stopped;
+});
+
 test("redaction is the same however the answer is split: a password that begins with the user name, cut anywhere, and an event stream's heartbeat at once", async () => {
   const said = `user ${P_USER} password ${P_PASS} end, ${P_USER.slice(0, 5)}`;
   for (let size = 1; size <= said.length; size += 1) {

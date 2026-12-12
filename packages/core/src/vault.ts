@@ -49,6 +49,8 @@ export type Bound = Trace & {
   bound: string;
 };
 
+export type VersionSelector = number | 'live' | { kind: 'exact'; current: boolean; versions: readonly number[] };
+
 export type UseInput = (Presented | Bound) & {
   project: string;
   environment: string;
@@ -58,7 +60,7 @@ export type UseInput = (Presented | Bound) & {
   route?: string;
   upstream: Upstream | null;
   fresh?: boolean;
-  version?: number | 'live';
+  version?: VersionSelector;
   includeVersions?: number[];
 };
 

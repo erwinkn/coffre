@@ -99,7 +99,7 @@ const prune = (label: string, key: string, minVersion: number, more: Partial<Sec
   ({ ...shown(label), op: 'secret.prune', project: 'market', environment: 'prod', key, minVersion, ...more });
 const writeKeys = (label: string, keys: SecretWrite['keys'], more: Partial<SecretWrite> = {}): Presented & SecretWrite =>
   ({ ...shown(label), op: 'secret.write', project: 'market', environment: 'prod', keys, ...more });
-const useVersion = (label: string, keys: string[] | null, version?: number | 'live', more: Partial<UseInput> = {}): UseInput =>
+const useVersion = (label: string, keys: string[] | null, version?: UseInput['version'], more: Partial<UseInput> = {}): UseInput =>
   ({ ...shown(label), project: 'market', environment: 'prod', mine: false, keys, purpose: 'use', upstream: UPSTREAM, ...(version === undefined ? {} : { version }), ...more });
 
 const lastKeptEntry = async () => {
@@ -326,8 +326,75 @@ test("version: 'live' returns all versions >= min_version newest-first, capped a
   );
 });
 
+const exact = (versions: number[], current = false) => ({ kind: 'exact' as const, current, versions });
+
+test('exact pins open only the requested rows, with a canonical cache key and separately selected current', async () => {
+  const versions = async (pins: number[], current = false) => {
+    const result = await vault.use(useVersion('bo-cli', ['SIGNING_KEY'], exact(pins, current)));
+    assert.ok('values' in result);
+    return result.values.map(item => 'refused' in item ? item.refused : [item.version, item.currentVersion]);
+  };
+  assert.deepEqual(await versions([2, 1, 99]), [[2, 3], [1, 3]]);
+  assert.deepEqual(await versions([99, 1, 2]), [[2, 3], [1, 3]]);
+  assert.equal(world.memory.reads.size, 1);
+  assert.deepEqual([...world.memory.reads.values()][0]!.seen.version.map(row => row.version).sort(), [1, 2]);
+  assert.deepEqual(await versions([1, 2, 99], true), [[3, 3], [2, 3], [1, 3]]);
+  assert.equal(world.memory.reads.size, 2);
+  assert.deepEqual(await versions([], true), [[3, 3]]);
+  assert.deepEqual(await versions([3], true), [[3, 3]]);
+  assert.ok('answer' in await vault.change(prune('ada-cli', 'SIGNING_KEY', 2)));
+  assert.deepEqual(await versions([1, 99]), []);
+  assert.deepEqual(await versions([1, 99], true), [[3, 3]]);
+  assert.deepEqual(await versions([1, 2, 99]), [[2, 3]]);
+});
+
+test('256 distinct pins can open alongside current, with a snapshot of the pins at the call', async () => {
+  for (let i = 3; i <= 257; i++) await rewrite(world, { id: kekId }, `kek-v${i}`);
+  const pins = Array.from({ length: 256 }, (_, i) => i + 1);
+  const pending = vault.use(useVersion('bo-cli', ['KEK'], exact(pins, true)));
+  pins.fill(257);
+  const result = await pending;
+  assert.ok('values' in result);
+  assert.deepEqual(result.values.map(item => 'refused' in item ? item.refused : item.version), Array.from({ length: 257 }, (_, i) => 257 - i));
+});
+
+test('missing pins still authorize, expose nothing and never hide an unreadable requested version', async () => {
+  assert.deepEqual(await vault.use(useVersion('nobody', ['KEK'], exact([99]))), { refused: 'unauthenticated' });
+  assert.deepEqual(await vault.use(useVersion('dee-cli', ['KEK'], exact([99]), { environment: 'missing' })), { refused: 'no_access' });
+  const selected = async (pins: number[], current = false) => {
+    const result = await vault.use(useVersion('bo-cli', ['KEK'], exact(pins, current), { fresh: true }));
+    assert.ok('values' in result);
+    return result.values.map(item => 'refused' in item ? item.refused : item.version);
+  };
+  assert.deepEqual(await selected([99]), []);
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT secret_id FROM exposures`), []);
+  await world.owner.execute(sql`UPDATE secret_versions SET sensitive = false WHERE secret_id = ${kekId} AND version = 1`);
+  assert.deepEqual(await selected([2]), [2]);
+  assert.deepEqual(await selected([1]), ['unreadable']);
+  assert.deepEqual(await selected([1], true), [2, 'unreadable']);
+  await world.owner.execute(sql`DELETE FROM secret_versions WHERE secret_id = ${kekId} AND version = 2`);
+  assert.deepEqual(await selected([99], true), ['unreadable']);
+  assert.deepEqual(await selected([99]), []);
+});
+
+test('an exact read through a reference marks the source and logs only opened versions in both environments', async () => {
+  const result = await vault.use(useVersion('bo-cli', ['LINK'], exact([1, 999])));
+  assert.ok('values' in result);
+  const [first] = result.values;
+  assert.ok(first && 'value' in first);
+  assert.equal(first.currentVersion, 2);
+  assert.deepEqual(await rowsOf(world.owner, sql`SELECT principal, secret_id FROM exposures`), [{ principal: bo, secret_id: first.secret }]);
+  const entries = await rowsOf<{ kept: boolean; body: string; mac: Buffer }>(world.owner, sql`SELECT kept, body, mac FROM log_pending ORDER BY id`);
+  const marks = entries.map(row => entryOf(world.keys, row)!).filter(entry => entry.action === 'secret.read');
+  const [link] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM secrets WHERE key = 'LINK'`);
+  assert.deepEqual(marks.map(entry => entry.detail.keys), ['LINK', 'SHARED_KEY'].map(key => [{ key, secret: first.secret, version: 1, through: link!.id }]));
+});
+
 test('versioned use input validation rejects invalid purpose, upstream, keys, version, and peek()', async () => {
   const bad: Partial<UseInput>[] = [
+    { version: exact([]) }, { version: exact([1, 1]) }, { version: exact([0]) }, { version: exact([2 ** 31]) },
+    { version: exact(Array.from({ length: 257 }, (_, i) => i + 1)) }, { version: exact([1]), includeVersions: [1] },
+    { version: exact([1]), upstream: null }, { version: exact([1]), keys: [] }, { version: exact([1]), purpose: 'expose' },
     { purpose: 'reveal', version: 1 },
     { purpose: 'run', version: 1 },
     { purpose: 'compare', version: 1 },
@@ -354,6 +421,7 @@ test('versioned use input validation rejects invalid purpose, upstream, keys, ve
   for (const overrides of bad) {
     await assert.rejects(vault.use(useVersion('bo-cli', ['KEK'], 1, overrides)), TypeError, JSON.stringify(overrides));
   }
+  await assert.rejects(vault.peek(useVersion('bo-cli', ['KEK'], exact([1]))), TypeError);
   await assert.rejects(vault.peek(useVersion('bo-cli', ['KEK'], 1)), TypeError);
   await assert.rejects(vault.peek(useVersion('bo-cli', ['KEK'], 'live')), TypeError);
   await assert.rejects(peek(world, { token: tokenOf('bo-cli'), bound: null, project: 'market', environment: 'prod', mine: false, keys: ['KEK'], purpose: 'use', upstream: UPSTREAM, proof: null, request: null, ip: null, version: 1 }), TypeError);

@@ -16,7 +16,6 @@ import { propertySettings } from '../../../scripts/property-settings.ts';
 import type { PluginContext, UseAsked } from '../src/plugins.ts';
 import { credentialProxy, form, hmac, privateKey, type CredentialProxyOptions, type Encoding } from '../src/plugins/credential-proxy.ts';
 import { keyBytes } from '../src/plugins/hmac.ts';
-import { deriveHkdfKey } from '../src/plugins/hkdf.ts';
 import { testProxy } from './proxy-source.ts';
 import { openApp, PUBLIC_URL } from './app-fixture.ts';
 const SECRETS = {
@@ -634,7 +633,7 @@ test('versioned hmac sign, rotate, verify (default currentVersion-only vs opt-in
   const mixed = [old, recent, { ...old, version: 1 }, { ...recent, version: 2 }, { ...recent, version: 99 }, { ...old, signature: '?' }];
   for (const [credential, items, expected, versions] of [
     [signer, [old, recent], [invalid, current], undefined],
-    [signer, mixed, [invalid, current, v1, v2, invalid, invalid], 'live'],
+    [signer, mixed, [invalid, current, v1, v2, invalid, invalid], { kind: 'exact', current: true, versions: [1, 2, 99] }],
     [multi, [old, recent], [v1, current], 'live'],
     [multi, mixed, [v1, current, v1, v2, invalid, invalid], 'live'],
   ] as const) {
@@ -642,7 +641,7 @@ test('versioned hmac sign, rotate, verify (default currentVersion-only vs opt-in
     assert.deepEqual(await callsOf(async () => {
       assert.deepEqual(await credential.verifyBatch([...items, ...items]), [...expected, ...expected]);
     }), ['use']);
-    assert.equal((app.inputs[before] as UseAsked).version, versions);
+    assert.deepEqual((app.inputs[before] as UseAsked).version, versions);
   }
 
   assert.equal((await api('POST', '/secrets/market/dev/IFRAME_TOKEN_SECRET/prune', { minVersion: 2 })).status, 200);
@@ -837,10 +836,11 @@ test('HMAC uses one salt and one base per request across 256 distinct purposes',
   const { env } = await run();
   const mac = used(env, 'derived-mac-a');
   const inputs = Array.from({ length: 256 }, (_, i) => ({ message: `event-${i}`, purpose: `purpose-${i}` }));
-  const expected = await Promise.all(inputs.map(async ({ message, purpose }) => {
-    const key = await deriveHkdfKey(Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), 'market', 'dev', 'derived-mac-a', purpose);
+  const salt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-mac-a').digest();
+  const expected = inputs.map(({ message, purpose }) => {
+    const key = hkdfSync('sha256', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), salt, purpose, 32);
     return { signature: createHmac('sha256', key).update(message).digest('hex'), version: 1, alg: 'hs256' };
-  }));
+  });
   const digest = t.mock.method(crypto.subtle, 'digest');
   const imported = t.mock.method(crypto.subtle, 'importKey');
   const derive = t.mock.method(crypto.subtle, 'deriveBits');
@@ -889,14 +889,14 @@ test('HMAC batches sign and verify 256 messages in one use, deriving once for ea
   assert.deepEqual(await plain.verifyBatch([{ message: binary, signature }]), [{ valid: true, version: 1, stale: false }]);
 });
 
-test('a batch can pin v1 after 32 rotations without widening an unversioned item’s search', async () => {
+test('a batch can pin v1 after 34 rotations without widening an unversioned item’s search', async t => {
   const token = generateToken('personal');
   await write(world, ...rows('credentials', credentialRow(token, ADA, { kind: 'personal', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'developer' }]) })));
   const { env } = await run();
   const mac = used(env, 'iframe-token-multi');
   const message = 'old webhook';
   const signature = await mac.sign(message);
-  for (let version = 2; version <= 33; version++) {
+  for (let version = 2; version <= 35; version++) {
     const response = await app.request('/api/secrets/market/dev', {
       method: 'PATCH', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ IFRAME_TOKEN_SECRET: `secret-v${version}` }),
@@ -905,6 +905,15 @@ test('a batch can pin v1 after 32 rotations without widening an unversioned item
   }
   world.memory.reads.clear();
   const item = { message, signature };
+  const checked = t.mock.method(crypto.subtle, 'verify');
+  const pinned = { ...item, version: 1 };
+  assert.deepEqual(await mac.verifyBatch([pinned, { ...item, version: 99 }]), [{ valid: true, version: 1, stale: true }, { valid: false }]);
+  assert.deepEqual((app.inputs.at(-1) as UseAsked).version, { kind: 'exact', current: false, versions: [1, 99] });
+  assert.equal(checked.mock.callCount(), 1);
+  checked.mock.resetCalls();
+  assert.deepEqual(await mac.verifyBatch([{ ...item, signature: await mac.sign(message) }]), [{ valid: true, version: 35, stale: false }]);
+  assert.equal(checked.mock.callCount(), 32);
+  assert.equal(new Set(checked.mock.calls.map(call => call.arguments[2])).size, 1);
   assert.deepEqual(await mac.verifyBatch([item]), [{ valid: false }]);
   assert.deepEqual(await callsOf(async () => {
     assert.deepEqual(await mac.verifyBatch([item, { ...item, version: 1 }]), [{ valid: false }, { valid: true, version: 1, stale: true }]);

@@ -26,7 +26,8 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 
 import { migrating, schemaReady } from './app.ts';
 import { errorResponse } from './http.ts';
-import { bindingRoute } from './plugins.ts';
+import type { ByteCall, Computed } from './proxy.ts';
+import { bindingCompute, bindingRoute } from './plugins.ts';
 import type { CoffreRuntime } from './runtime.ts';
 
 export type BoundContext = { readonly props?: unknown; waitUntil(promise: Promise<unknown>): void };
@@ -49,87 +50,45 @@ type Open<Env> = (env: Env) => { runtime: CoffreRuntime; end(): Promise<void> };
 export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env> {
   return class CoffreWorkload extends WorkerEntrypoint<Env> implements Omit<CoffreBinding, 'fetch'> {
     fetch(request: Request): Promise<Response> {
-      return served(request, this.env, this.ctx, open);
+      return served(request, this.env, this.ctx, open, bindingRoute);
     }
 
     async sign(signer: string, message: string | Uint8Array, options: { place?: string; purpose?: string; format?: SignatureFormat } = {}): Promise<string> {
       const bytes = bytesOf(message, 'sign');
-      const { purpose, format } = plain(options, 'sign') as { purpose?: unknown; format?: unknown };
+      const { purpose, format } = plain(options, 'sign');
       if (purpose !== undefined && typeof purpose !== 'string') throw argument('sign takes purpose as a string');
       if (format !== undefined && format !== 'der' && format !== 'p1363') throw argument("sign takes format as 'der' or 'p1363'");
-      const query = `?sign=${encodeURIComponent(named(signer, 'sign'))}${purpose === undefined ? '' : `&purpose=${encodeURIComponent(purpose)}`}${format === undefined ? '' : `&format=${encodeURIComponent(format)}`}`;
+      const credential = named(signer, 'sign');
+      const path = placed(options);
       const made = bytes.byteLength > JSON_MESSAGE_BYTES
-        ? await this.#made(placed(options), { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) }, bytes, query)
-        : await this.#made(placed(options), JSON_HEADERS, JSON.stringify({
-          sign: {
-            credential: named(signer, 'sign'),
-            message: base64url(bytes),
-            ...(purpose === undefined ? {} : { purpose }),
-            ...(format === undefined ? {} : { format }),
-          },
-        }));
-      if (typeof made.signature !== 'string') throw new Error('coffre signed nothing');
+        ? await this.#made(rawSign(path, credential, bytes, purpose, format))
+        : await this.#made({ path, operation: 'sign', given: { credential, message: bytes, purpose, format } });
+      if (!('signature' in made) || typeof made.signature !== 'string') throw new Error('coffre signed nothing');
       return made.signature;
     }
 
     async verify(verifier: string, message: string | Uint8Array, signature: string, options: { place?: string; purpose?: string; version?: number } = {}): Promise<boolean> {
       if (typeof signature !== 'string') throw argument('verify takes the signature as a string, as its header carried it');
-      const { purpose, version } = plain(options, 'verify') as { purpose?: unknown; version?: unknown };
+      const { purpose, version } = plain(options, 'verify');
       if (purpose !== undefined && typeof purpose !== 'string') throw argument('verify takes purpose as a string');
       if (version !== undefined && !isVersion(version)) throw argument('verify takes version as a positive integer');
-      const asked = {
-        verify: {
-          credential: named(verifier, 'verify'),
-          message: base64url(bytesOf(message, 'verify')),
-          signature,
-          ...(purpose === undefined ? {} : { purpose }),
-          ...(version === undefined ? {} : { version }),
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (typeof made.valid !== 'boolean') throw new Error('coffre verified nothing');
+      const given = { credential: named(verifier, 'verify'), message: bytesOf(message, 'verify'), signature, purpose, version };
+      const made = await this.#made({ path: placed(options), operation: 'verify', given });
+      if (!('valid' in made) || typeof made.valid !== 'boolean') throw new Error('coffre verified nothing');
       return made.valid;
     }
 
     async signBatch(signer: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Signed[]> {
-      return await this.#hmacBatch('sign', signer, items, options) as Signed[];
+      return (await this.#batch('sign', signer, items, options)).items as Signed[];
     }
 
     async verifyBatch(verifier: string, items: readonly VerifyBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Verified[]> {
-      return await this.#hmacBatch('verify', verifier, items, options) as Verified[];
-    }
-
-    async #hmacBatch(operation: 'sign' | 'verify', name: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string }): Promise<unknown[]> {
-      const method = `${operation}Batch`;
-      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument(`${method} takes an array of 1 to 256 items`);
-      const given = plain(options, method);
-      if (Object.keys(given).some(field => field !== 'purpose' && field !== 'place')) throw argument(`${method} options accept only purpose and place`);
-      const { purpose } = given;
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes purpose as a string`);
-      let totalBytes = 0;
-      const fields = operation === 'sign' ? ['message', 'purpose'] : ['message', 'signature', 'version', 'purpose'];
-      const wireItems = items.map(raw => {
-        const item = plain(raw, `${method} item`);
-        if (Object.keys(item).some(field => !fields.includes(field))) throw argument(`${method} item has an unrecognized field`);
-        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument(`${method} takes item purpose as a string`);
-        if (typeof item.message !== 'string' && !(item.message instanceof Uint8Array)) throw argument(`${method} takes the message as a string or a Uint8Array`);
-        totalBytes += typeof item.message === 'string' ? Buffer.byteLength(item.message) : item.message.byteLength;
-        if (totalBytes > JSON_MESSAGE_BYTES) throw new CoffreError(413, 'credential_proxy', `${method} accepts at most 1 MiB of messages per batch`);
-        const message = base64url(bytesOf(item.message, method));
-        if (operation === 'sign') return { message, purpose: item.purpose };
-        if (typeof item.signature !== 'string') throw argument(`${method} takes item signature as a string`);
-        if (item.version !== undefined && !isVersion(item.version)) throw argument(`${method} takes item version as a positive integer`);
-        return { message, purpose: item.purpose, signature: item.signature, version: item.version };
-      });
-      const asked = { [operation]: { credential: named(name, operation), purpose, items: wireItems } };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error(`coffre returned no ${operation} batch`);
-      return made.items;
+      return (await this.#batch('verify', verifier, items, options)).items as Verified[];
     }
 
     async jwks(signer: string, options: { place?: string } = {}): Promise<Jwks> {
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify({ jwks: { credential: named(signer, 'jwks') } }));
-      if (!Array.isArray(made.keys)) throw new Error('coffre answered no jwks');
+      const made = await this.#made({ path: placed(options), operation: 'jwks', given: { credential: named(signer, 'jwks') } });
+      if (!('keys' in made) || !Array.isArray(made.keys)) throw new Error('coffre answered no jwks');
       return { keys: made.keys as JwksKey[] };
     }
 
@@ -139,166 +98,83 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       if (expiresIn !== undefined && !Number.isFinite(expiresIn)) throw argument('presign takes expiresIn as a number of seconds');
       if (method !== undefined && typeof method !== 'string') throw argument('presign takes method as a string, GET or HEAD');
       if (query !== undefined && Object.values(plain(query, 'presign\'s query')).some((value) => typeof value !== 'string')) throw argument('presign takes query as an object of strings');
-      const asked = { presign: { credential: named(credential, 'presign'), path, ...(method === undefined ? {} : { method }), ...(expiresIn === undefined ? {} : { expiresIn }), ...(query === undefined ? {} : { query }) } };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (typeof made.url !== 'string' || typeof made.expiresAt !== 'string') throw new Error('coffre presigned nothing');
+      const given = { credential: named(credential, 'presign'), path, method, expiresIn, query: query && { ...query } };
+      const made = await this.#made({ path: placed(options), operation: 'presign', given });
+      if (!('url' in made) || typeof made.url !== 'string' || typeof made.expiresAt !== 'string') throw new Error('coffre presigned nothing');
       return { url: made.url, expiresAt: made.expiresAt };
     }
 
     async encrypt(cipher: string, plaintext: string | Uint8Array, options: EncryptOptions & { place?: string } = {}): Promise<Sealed> {
-      const { aad, purpose } = plain(options, 'encrypt') as { aad?: unknown; purpose?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('encrypt takes purpose as a string');
-      const asked = {
-        encrypt: {
-          credential: named(cipher, 'encrypt'),
-          plaintext: base64url(bytesOf(plaintext, 'encrypt')),
-          ...(aad === undefined ? {} : { aad: base64url(bytesOf(aad, 'encrypt')) }),
-          ...(purpose === undefined ? {} : { purpose }),
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      return decodeRewrapped(made, 'encrypted');
+      const { aad, purpose } = plain(options, 'encrypt');
+      const given = { credential: named(cipher, 'encrypt'), ...aesInput('encrypt', { plaintext, aad, purpose }) };
+      return decodeRewrapped(await this.#made({ path: placed(options), operation: 'encrypt', given }), 'encrypted');
     }
 
     decrypt(cipher: string, sealed: Sealed, options?: DecryptOptions & { place?: string; details?: false }): Promise<Uint8Array | null>;
     decrypt(cipher: string, sealed: Sealed, options: DecryptOptions & { place?: string; details: true }): Promise<Decrypted | null>;
     async decrypt(cipher: string, sealed: Sealed, options: DecryptOptions & { place?: string; details?: boolean } = {}): Promise<Uint8Array | Decrypted | null> {
-      const box = plain(sealed, 'decrypt') as { iv?: unknown; ciphertext?: unknown; tag?: unknown; version?: unknown };
-      const { aad, purpose, version: optVersion, details } = plain(options, 'decrypt') as { aad?: unknown; purpose?: unknown; version?: unknown; details?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('decrypt takes purpose as a string');
-      if (details !== undefined && typeof details !== 'boolean') throw argument('decrypt takes details as a boolean');
-      const version = optVersion ?? box.version;
-      if (version !== undefined && !isVersion(version)) throw argument('decrypt takes version as a positive integer');
-      const asked = {
-        decrypt: {
-          credential: named(cipher, 'decrypt'),
-          iv: base64url(uint8Of(box.iv, 'decrypt', 'iv')),
-          ciphertext: base64url(uint8Of(box.ciphertext, 'decrypt', 'ciphertext')),
-          tag: base64url(uint8Of(box.tag, 'decrypt', 'tag')),
-          ...(aad === undefined ? {} : { aad: base64url(bytesOf(aad, 'decrypt')) }),
-          ...(purpose === undefined ? {} : { purpose }),
-          ...(version === undefined ? {} : { version }),
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      return decodeDecrypted(made, details === true);
+      const { given, details } = sealedInput('decrypt', cipher, sealed, options);
+      return decodeDecrypted(await this.#made({ path: placed(options), operation: 'decrypt', given }), details);
     }
 
     async rewrap(cipher: string, sealed: Sealed, options: RewrapOptions & { place?: string } = {}): Promise<Rewrapped | null> {
-      const box = plain(sealed, 'rewrap') as { iv?: unknown; ciphertext?: unknown; tag?: unknown; version?: unknown };
-      const { aad, purpose, version: optVersion } = plain(options, 'rewrap') as { aad?: unknown; purpose?: unknown; version?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('rewrap takes purpose as a string');
-      const version = optVersion ?? box.version;
-      if (!isVersion(version)) throw argument('rewrap requires version as a positive integer');
-      const asked = {
-        rewrap: {
-          credential: named(cipher, 'rewrap'),
-          iv: base64url(uint8Of(box.iv, 'rewrap', 'iv')),
-          ciphertext: base64url(uint8Of(box.ciphertext, 'rewrap', 'ciphertext')),
-          tag: base64url(uint8Of(box.tag, 'rewrap', 'tag')),
-          version,
-          ...(aad === undefined ? {} : { aad: base64url(bytesOf(aad, 'rewrap')) }),
-          ...(purpose === undefined ? {} : { purpose }),
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (made.ciphertext === null) return null;
-      return decodeRewrapped(made, 'rewrapped');
+      const { given } = sealedInput('rewrap', cipher, sealed, options);
+      const made = await this.#made({ path: placed(options), operation: 'rewrap', given });
+      return 'ciphertext' in made && made.ciphertext === null ? null : decodeRewrapped(made, 'rewrapped');
     }
 
     async encryptBatch(cipher: string, items: readonly EncryptBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Rewrapped[]> {
-      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument('encryptBatch takes an array of 1 to 256 items');
-      const { purpose } = plain(options, 'encryptBatch') as { purpose?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('encryptBatch takes purpose as a string');
-      const wireItems = items.map((rawItem) => {
-        const item = plain(rawItem, 'encryptBatch item') as { plaintext?: unknown; aad?: unknown; purpose?: unknown };
-        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument('encryptBatch takes item purpose as a string');
-        return {
-          plaintext: base64url(bytesOf(item.plaintext, 'encryptBatch')),
-          ...(item.aad === undefined ? {} : { aad: base64url(bytesOf(item.aad, 'encryptBatch')) }),
-          ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-        };
-      });
-      const asked = {
-        encrypt: {
-          credential: named(cipher, 'encryptBatch'),
-          ...(purpose === undefined ? {} : { purpose }),
-          items: wireItems,
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre encrypted nothing');
-      return made.items.map((entry) => decodeRewrapped((typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject, 'encrypted'));
+      const batch = await this.#batch('encrypt', cipher, items, options);
+      return batch.items.map(item => decodeRewrapped(item, 'encrypted'));
     }
 
     decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options?: BatchOptions & { place?: string; details?: false }): Promise<(Uint8Array | null)[]>;
     decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options: BatchOptions & { place?: string; details: true }): Promise<(Decrypted | null)[]>;
     async decryptBatch(cipher: string, items: readonly DecryptBatchItem[], options: BatchOptions & { place?: string; details?: boolean } = {}): Promise<(Uint8Array | Decrypted | null)[]> {
-      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument('decryptBatch takes an array of 1 to 256 items');
-      const { purpose, details } = plain(options, 'decryptBatch') as { purpose?: unknown; details?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('decryptBatch takes purpose as a string');
-      if (details !== undefined && typeof details !== 'boolean') throw argument('decryptBatch takes details as a boolean');
-      const wireItems = items.map((rawItem) => {
-        const item = plain(rawItem, 'decryptBatch item') as { iv?: unknown; ciphertext?: unknown; tag?: unknown; version?: unknown; aad?: unknown; purpose?: unknown };
-        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument('decryptBatch takes item purpose as a string');
-        if (item.version !== undefined && !isVersion(item.version)) throw argument('decryptBatch takes item version as a positive integer');
-        return {
-          iv: base64url(uint8Of(item.iv, 'decryptBatch', 'iv')),
-          ciphertext: base64url(uint8Of(item.ciphertext, 'decryptBatch', 'ciphertext')),
-          tag: base64url(uint8Of(item.tag, 'decryptBatch', 'tag')),
-          ...(item.version === undefined ? {} : { version: item.version }),
-          ...(item.aad === undefined ? {} : { aad: base64url(bytesOf(item.aad, 'decryptBatch')) }),
-          ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-        };
-      });
-      const asked = {
-        decrypt: {
-          credential: named(cipher, 'decryptBatch'),
-          ...(purpose === undefined ? {} : { purpose }),
-          items: wireItems,
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre decrypted nothing');
-      return made.items.map((entry) => decodeDecrypted((typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject, details === true));
+      const batch = await this.#batch('decrypt', cipher, items, options);
+      return batch.items.map(item => decodeDecrypted(item, batch.details));
     }
 
     async rewrapBatch(cipher: string, items: readonly RewrapBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<(Rewrapped | null)[]> {
-      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument('rewrapBatch takes an array of 1 to 256 items');
-      const { purpose } = plain(options, 'rewrapBatch') as { purpose?: unknown };
-      if (purpose !== undefined && typeof purpose !== 'string') throw argument('rewrapBatch takes purpose as a string');
-      const wireItems = items.map((rawItem) => {
-        const item = plain(rawItem, 'rewrapBatch item') as { iv?: unknown; ciphertext?: unknown; tag?: unknown; version?: unknown; aad?: unknown; purpose?: unknown };
-        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument('rewrapBatch takes item purpose as a string');
-        if (!isVersion(item.version)) throw argument('rewrapBatch requires item version as a positive integer');
-        return {
-          iv: base64url(uint8Of(item.iv, 'rewrapBatch', 'iv')),
-          ciphertext: base64url(uint8Of(item.ciphertext, 'rewrapBatch', 'ciphertext')),
-          tag: base64url(uint8Of(item.tag, 'rewrapBatch', 'tag')),
-          version: item.version,
-          ...(item.aad === undefined ? {} : { aad: base64url(bytesOf(item.aad, 'rewrapBatch')) }),
-          ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
-        };
-      });
-      const asked = {
-        rewrap: {
-          credential: named(cipher, 'rewrapBatch'),
-          ...(purpose === undefined ? {} : { purpose }),
-          items: wireItems,
-        },
-      };
-      const made = await this.#made(placed(options), JSON_HEADERS, JSON.stringify(asked));
-      if (!Array.isArray(made.items) || made.items.length !== items.length) throw new Error('coffre rewrapped nothing');
-      return made.items.map((entry) => {
-        const record = (typeof entry === 'object' && entry !== null ? entry : {}) as JsonObject;
-        if (record.ciphertext === null) return null;
-        return decodeRewrapped(record, 'rewrapped');
-      });
+      const batch = await this.#batch('rewrap', cipher, items, options);
+      return batch.items.map(item => 'ciphertext' in item && item.ciphertext === null ? null : decodeRewrapped(item, 'rewrapped'));
     }
 
-    async #made(place: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer>, query = ''): Promise<JsonObject> {
-      const request = new Request(`https://coffre/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body });
-      const response = await served(request, this.env, this.ctx, open);
+    async #batch(operation: 'sign' | 'verify' | Aes, name: string, items: readonly unknown[], options: BatchOptions & { place?: string }): Promise<{ items: Fields[]; details: boolean }> {
+      const method = `${operation}Batch`;
+      if (!Array.isArray(items) || items.length < 1 || items.length > 256) throw argument(`${method} takes an array of 1 to 256 items`);
+      const opts = plain(options, method);
+      const mac = operation === 'sign' || operation === 'verify';
+      if (mac && Object.keys(opts).some(field => field !== 'purpose' && field !== 'place')) throw argument(`${method} options accept only purpose and place`);
+      const { purpose, details } = opts;
+      if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes purpose as a string`);
+      if (operation === 'decrypt' && details !== undefined && typeof details !== 'boolean') throw argument('decryptBatch takes details as a boolean');
+      let totalBytes = 0;
+      const fields = operation === 'sign' ? ['message', 'purpose'] : ['message', 'signature', 'version', 'purpose'];
+      const inputs = items.map(raw => {
+        const item = plain(raw, `${method} item`);
+        if (!mac) return aesInput(operation, item, true);
+        if (Object.keys(item).some(field => !fields.includes(field))) throw argument(`${method} item has an unrecognized field`);
+        if (item.purpose !== undefined && typeof item.purpose !== 'string') throw argument(`${method} takes item purpose as a string`);
+        if (typeof item.message !== 'string' && !(item.message instanceof Uint8Array)) throw argument(`${method} takes the message as a string or a Uint8Array`);
+        totalBytes += typeof item.message === 'string' ? Buffer.byteLength(item.message) : item.message.byteLength;
+        if (totalBytes > JSON_MESSAGE_BYTES) throw new CoffreError(413, 'credential_proxy', `${method} accepts at most 1 MiB of messages per batch`);
+        const message = bytesOf(item.message, method);
+        if (operation === 'sign') return { message, purpose: item.purpose };
+        if (typeof item.signature !== 'string') throw argument(`${method} takes item signature as a string`);
+        if (item.version !== undefined && !isVersion(item.version)) throw argument(`${method} takes item version as a positive integer`);
+        return { message, purpose: item.purpose, signature: item.signature, version: item.version };
+      });
+      const given = { credential: named(name, mac ? operation : method), purpose, items: inputs };
+      const made = await this.#made({ path: placed(options), operation, given });
+      if (!('items' in made) || !Array.isArray(made.items) || made.items.length !== inputs.length) throw new Error(`coffre returned no ${operation} batch`);
+      const result = made.items.map(item => typeof item === 'object' && item !== null && !Array.isArray(item) ? item : {});
+      return { items: result, details: details === true };
+    }
+
+    async #made(call: Request | ByteCall): Promise<Fields> {
+      const response = call instanceof Request ? await this.fetch(call) : await served(call, this.env, this.ctx, open, compute);
+      if (!(response instanceof Response)) return response;
       const answer = (await response.json().catch(() => null)) as JsonObject | null;
       if (response.ok && typeof answer === 'object' && answer !== null) return answer;
       const said = (key: string) => (typeof answer?.[key] === 'string' ? (answer[key] as string) : undefined);
@@ -307,16 +183,66 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
   };
 }
 
-async function served<Env>(request: Request, env: Env, ctx: BoundContext, open: Open<Env>): Promise<Response> {
+type Fields = JsonObject | Computed;
+type Aes = 'encrypt' | 'decrypt' | 'rewrap';
+
+function sealedInput(operation: 'decrypt' | 'rewrap', name: string, sealed: Sealed, options: unknown) {
+  const box = plain(sealed, operation);
+  const { aad, purpose, version, details } = plain(options, operation);
+  if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${operation} takes purpose as a string`);
+  if (operation === 'decrypt' && details !== undefined && typeof details !== 'boolean') throw argument('decrypt takes details as a boolean');
+  const input = aesInput(operation, { iv: box.iv, ciphertext: box.ciphertext, tag: box.tag, aad, purpose, version: version ?? box.version });
+  return { given: { credential: named(name, operation), ...input }, details: details === true };
+}
+
+function aesInput(operation: Aes, item: { purpose?: unknown; aad?: unknown; plaintext?: unknown; version?: unknown; iv?: unknown; tag?: unknown; ciphertext?: unknown }, batch = false) {
+  const method = batch ? `${operation}Batch` : operation;
+  const what = batch ? 'item ' : '';
+  const { purpose, version } = item;
+  if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes ${what}purpose as a string`);
+  if (operation === 'rewrap' && !isVersion(version)) throw argument(`${method} requires ${what}version as a positive integer`);
+  const aad = () => item.aad === undefined ? undefined : bytesOf(item.aad, method);
+  if (operation === 'encrypt') return { plaintext: bytesOf(item.plaintext, method), aad: aad(), purpose };
+  if (version !== undefined && !isVersion(version)) throw argument(`${method} takes ${what}version as a positive integer`);
+  return {
+    iv: uint8Of(item.iv, method, 'iv'), ciphertext: uint8Of(item.ciphertext, method, 'ciphertext'), tag: uint8Of(item.tag, method, 'tag'),
+    version, aad: aad(), purpose,
+  };
+}
+
+function rawSign(path: string | null, credential: string, body: Uint8Array<ArrayBuffer>, purpose?: string, format?: SignatureFormat) {
+  const query = `?sign=${encodeURIComponent(credential)}${purpose === undefined ? '' : `&purpose=${encodeURIComponent(purpose)}`}${format === undefined ? '' : `&format=${encodeURIComponent(format)}`}`;
+  return new Request(computeUrl(path) + query, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream', 'content-length': String(body.byteLength), accept: 'application/json' }, body,
+  });
+}
+
+const computeUrl = (path: string | null) => `https://coffre/compute${path ? `/${path}` : ''}`;
+
+function customRequest({ path, operation, given }: ByteCall) {
+  const body = JSON.stringify({ [operation]: given }, (_, field: unknown) => field instanceof Uint8Array ? Buffer.from(field.buffer, field.byteOffset, field.byteLength).toString('base64url') : field);
+  return new Request(computeUrl(path), { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body });
+}
+
+type Track = (work: Promise<unknown>) => void;
+
+function compute(call: ByteCall, runtime: CoffreRuntime, service: string, track: Track) {
+  return bindingCompute(call, runtime, service, track) ?? bindingRoute(customRequest(call), runtime, service, track);
+}
+
+async function served<Env, Call extends Request | ByteCall, Result>(
+  call: Call, env: Env, ctx: BoundContext, open: Open<Env>,
+  run: (call: Call, runtime: CoffreRuntime, service: string, track: Track) => Promise<Result> | null,
+): Promise<Response | Result> {
   const service = boundService(ctx.props);
   if (service === null) return refusal(403, 'this binding names no service: its props say { "service": "<name>" }, the service account coffre holds it to', 'props');
-  if (request.headers.get('upgrade') !== null) return refusal(403, 'a call over a service binding opens no WebSocket', 'bound');
+  if (call instanceof Request && call.headers.get('upgrade') !== null) return refusal(403, 'a call over a service binding opens no WebSocket', 'bound');
   const { runtime, end } = open(env);
   const left: Promise<unknown>[] = [];
   const track = (work: Promise<unknown>) => void left.push(work);
   try {
-    if (!(await schemaReady(runtime))) return migrating(request);
-    const answer = bindingRoute(request, runtime, service, track);
+    if (!(await schemaReady(runtime))) return migrating(call instanceof Request ? call : new Request(computeUrl(call.path)));
+    const answer = run(call, runtime, service, track);
     if (answer === null) return refusal(404, 'a Worker bound to coffre reaches its plugins alone: /use/<credential>/<path>', 'not_found');
     return await answer;
   } catch (error) {
@@ -330,20 +256,18 @@ async function served<Env>(request: Request, env: Env, ctx: BoundContext, open: 
   }
 }
 
-const JSON_HEADERS = { 'content-type': 'application/json' };
-
 const argument = (message: string) => new CoffreError(400, 'bad_request', message);
 
 function isVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2 ** 31 - 1;
 }
 
-function placed(options: unknown): string {
-  const { place } = plain(options, 'a call') as { place?: unknown };
-  if (place === undefined) return '';
+function placed(options: unknown): string | null {
+  const { place } = plain(options, 'a call');
+  if (place === undefined) return null;
   const [project, environment, ...more] = typeof place === 'string' ? place.split('/') : [];
   if (!slug.safeParse(project).success || !slug.safeParse(environment).success || more.length > 0) throw argument('place names an environment as project/environment, market/prod');
-  return `/${project}/${environment}`;
+  return `${project}/${environment}`;
 }
 
 function named(name: unknown, what: string): string {
@@ -370,20 +294,21 @@ function uint8Of(value: unknown, what: string, field: string): Uint8Array<ArrayB
   throw argument(`${what} takes ${field} as a Uint8Array`);
 }
 
-function decodeRewrapped(made: JsonObject, what: string): Rewrapped {
-  const [iv, ciphertext, tag] = [made.iv, made.ciphertext, made.tag].map((part) => (typeof part === 'string' ? fromBase64url(part) : null));
+function decodeRewrapped(made: Fields, what: string): Rewrapped {
+  if (!('iv' in made)) throw new Error(`coffre ${what} nothing`);
+  const [iv, ciphertext, tag] = [made.iv, made.ciphertext, made.tag].map(decoded);
   if (!iv || !ciphertext || !tag || typeof made.version !== 'number' || made.alg !== 'a256gcm') throw new Error(`coffre ${what} nothing`);
   return { iv, ciphertext, tag, version: made.version, alg: 'a256gcm' };
 }
 
-function decodeDecrypted(made: JsonObject, details: boolean): Uint8Array | Decrypted | null {
+function decodeDecrypted(made: Fields, details: boolean): Uint8Array | Decrypted | null {
+  if (!('plaintext' in made)) throw new Error('coffre decrypted nothing');
   if (made.plaintext === null) return null;
-  if (typeof made.plaintext !== 'string') throw new Error('coffre decrypted nothing');
-  const plaintext = fromBase64url(made.plaintext);
+  const plaintext = decoded(made.plaintext);
   if (plaintext === null) throw new Error('coffre decrypted nothing');
   if (!details) return plaintext;
   if (typeof made.version !== 'number' || typeof made.stale !== 'boolean') throw new Error('coffre decrypted nothing');
   return { plaintext, version: made.version, stale: made.stale };
 }
 
-const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+const decoded = (part: unknown) => part instanceof Uint8Array ? part : typeof part === 'string' ? fromBase64url(part) : null;
