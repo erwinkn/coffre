@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
 import { rowsOf } from '@coffre/db/dialect';
+import { roles } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { entryOf, type Entry } from '../src/entry.ts';
@@ -303,6 +304,43 @@ test('one permission check per decision for 1, 100 or 1,000 aliases on one layer
   assert.deepEqual(source.detail.keys, aliases.map(({ id }) => ({ key: 'API_TOKEN', secret: w.token.id, version: 1, through: id })));
 });
 
+test('only granted project roles cross the wire, with the same answers as the full catalogue', async () => {
+  await amend(vault, 'environments', sql`id = ${w.prod.id}`, { protected: true });
+  await write(vault,
+    ...rows('roles', role(false, 'source-reader', READS), ...Array.from({ length: 300 }, (_, i) => role(false, `other-${i}`, READS))),
+    ...rows('grants', grant(ada, 'source-reader', { environment: w.billed }), grant(bo, 'other-1', { project: w.billing })));
+  const all = await vault.owner.select().from(roles);
+  assert.equal(all.length, 304);
+  for (const purpose of ['use', 'expose']) {
+    const request = ask('ada', 'market/staging', ['DATABASE_URL', 'LINK'], { purpose });
+    const found = await read(vault, request);
+    assert.deepEqual(found.seen.role.map((row) => row.id).sort(), ['member', 'owner', 'source-reader', 'viewer']);
+    assert.deepEqual(found.seen.grant.map((row) => row.role).sort(), ['source-reader', 'viewer']);
+    const full = await answer({ ...vault, memory: memoryOf(0) }, request, { ...found, opened: new Map(), seen: { ...found.seen, role: all } });
+    const result = await answer(vault, request, found);
+    assert.deepEqual(result, full);
+    assert.ok('values' in result);
+    assert.deepEqual(given(result.values), { DATABASE_URL: 'postgres://staging', LINK: purpose === 'use' ? 'billing-token' : 'refused: use_only' });
+  }
+});
+
+test('a scope uses its issued permissions or the historical builtin, even when its role is absent from the read', async () => {
+  const scoped = (label: string, grant: object) => credential(label, cy, { kind: 'personal', scope: JSON.stringify([{ projectId: w.market.id, environmentId: null, ...grant }]) });
+  await write(vault, ...rows('roles', role(false, 'developer', []), role(false, 'custom', READS)),
+    ...rows('credentials', scoped('old', { role: 'developer' }), scoped('issued', { role: 'custom', permissions: { normal: ['secret.use'], protected: [] } })));
+  const old = ask('old', 'market/prod', ['DATABASE_URL']);
+  const issued = ask('issued', 'market/prod', ['DATABASE_URL']);
+  for (const request of [old, issued]) assert.deepEqual((await read(vault, request)).seen.role.map((row) => row.id).sort(), ['member', 'owner']);
+  assert.deepEqual(await got(old), { DATABASE_URL: 'postgres://prod' });
+  assert.equal(await got(issued), 'no_access');
+  assert.deepEqual(await got({ ...issued, purpose: 'use' }), { DATABASE_URL: 'postgres://prod' });
+  // Without the principal's own instance role its fallback is the instance's member row.
+  await vault.owner.execute(sql`DELETE FROM roles WHERE instance AND id = 'owner'`);
+  assert.equal(await got(old), 'no_access');
+  await amend(vault, 'roles', sql`instance AND id = 'member'`, { permissions: READS });
+  assert.deepEqual(await got(old), { DATABASE_URL: 'postgres://prod' });
+});
+
 test('a protected parent decides separately from its fork, even for repeated keys', async (t) => {
   await amend(vault, 'environments', sql`id = ${w.prod.id}`, { protected: true });
   const asked = ask('ada', 'market/staging', ['LINK', 'DATABASE_URL', 'LINK', 'DATABASE_URL'], { purpose: 'expose' });
@@ -418,6 +456,24 @@ test('a proxied use is logged once a minute for each upstream credential and hos
     ['stripe', 'api.stripe.com', undefined],
     ['stripe', 'api.stripe.com', true],
   ]);
+});
+
+test('a use serializes its keys once on a miss, a hit and an outage', async (t) => {
+  vault.memory = memoryOf(2, 60);
+  const toJSON = t.mock.fn(() => ['FLAG']);
+  const request = ask('ada', 'market/prod', Object.assign(['FLAG'], { toJSON }), { purpose: 'use' });
+  const once = async () => {
+    toJSON.mock.resetCalls();
+    assert.deepEqual(await got(request), { FLAG: 'on' });
+    assert.equal(toJSON.mock.callCount(), 1);
+  };
+  await once();
+  await once();
+  vault.tick(2000);
+  const down = unreachable();
+  await once();
+  assert.equal(down.tried, 1);
+  down.back();
 });
 
 test('within its memory a use reads nothing again, counted from the read; within a minute it logs nothing again, but for another purpose', async () => {
@@ -749,6 +805,21 @@ test('overlapping refreshes with only outage memory leave the newest successful 
     vault.tick(2000);
     current = next;
   }
+});
+
+test('a late read cannot restore an outage answer after a newer refresh hit the bulk cap', async () => {
+  vault.memory = memoryOf(0, 300);
+  const request = ask('ada', 'market/prod', ['LINK'], { purpose: 'use' });
+  assert.deepEqual(await got(request), { LINK: 'billing-token' });
+  vault.tick(60_000);
+  const older = await read(vault, request);
+  vault.cap.count = 0;
+  assert.equal(await got(request), 'bulk_limit');
+  vault.cap.count = 1000;
+  assert.ok('values' in await answer(vault, request, older));
+  const down = unreachable();
+  await assert.rejects(use(vault, request), REFUSED);
+  down.back();
 });
 
 test('an uncached personal read sweeps expired proxied values', async () => {

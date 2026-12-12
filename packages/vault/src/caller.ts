@@ -191,7 +191,6 @@ export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: 
     ? browserSessionStands({ policy, enrolled, createdAt: row.createdAt, confirmedAt: row.confirmedAt, passkeysResetAt: principal.passkeysResetAt })
     : nonBrowserCredentialStands({ policy, enrolled });
   if (['browser', 'cli', 'personal'].includes(credential.kind) && !stands(credential)) return null;
-  const service = principal.id.startsWith('token:');
   const scope = principal.scope === null ? EVERYWHERE : parsed(principal.scope);
   if (!isScope(scope)) return null;
 
@@ -268,30 +267,30 @@ export function callerOf(rows: CallerRows, shown: Shown, { workloads, passkeys: 
       return null;
   }
 
+  return { principal: principal.id, credential, workload, mcp, holds: holdingsOf(rows, principal, scope, credentialScope, workload, at) };
+}
+
+/** A credential and a service binding differ in how they establish their scope, but hold the same grants under it. */
+function holdingsOf(rows: Pick<CallerRows, 'grants' | 'roles' | 'environments'>, principal: Row<typeof principals>, scope: Holdings['scope'], credentialScope: CredentialScope | null, workload: Workload | null, at: number): Caller['holds'] {
+  const service = principal.id.startsWith('token:');
   const projectOf = new Map(rows.environments.map((environment) => [environment.id, environment.projectId]));
   const definitions = (instance: boolean) =>
     Object.fromEntries(rows.roles.filter((role) => role.instance === instance).map((role): [string, RoleDefinition] => [role.id, { name: role.name, description: role.description, permissions: role.permissions as Permission[], protected: role.protected as Permission[] }]));
   const instanceRoles = definitions(true) as Policy['instanceRoles'];
   return {
-    principal: principal.id,
-    credential,
-    workload,
-    mcp,
-    holds: {
-      // A role with no row, or one whose row is not the vault's, is no role: they hold what a member does, and run nothing.
-      role: !service && isInstanceRole(principal.role) && Object.hasOwn(instanceRoles, principal.role) ? principal.role : 'member',
-      scope,
-      // A grant on an environment names only it: its project is the environment's row's. One on a place this request is not about decides nothing here.
-      grants: rows.grants
-        // A removal moves the generation on: a grant made before it reaches nothing, though a writer hid it from the removal and put it back.
-        .filter((grant) => grant.principal === principal.id && grant.generation === principal.generation && (grant.expiresAt === null || grant.expiresAt.getTime() > at))
-        .map((grant) => ({ projectId: grant.projectId ?? projectOf.get(grant.environmentId!) ?? null, environmentId: grant.environmentId, role: grant.role })),
-      credentialScope,
-      // A role with no row is no role: the roles are the rows read, never the ones that ship.
-      policy: { roles: definitions(false), instanceRoles, protected: rows.environments.filter((environment) => environment.protected).map((environment) => environment.id), protectedIn: {} },
-      service,
-      kind: workload !== null ? 'workload' : service ? 'bearer' : 'person',
-    },
+    // A role with no row, or one whose row is not the vault's, is no role: they hold what a member does, and run nothing.
+    role: !service && isInstanceRole(principal.role) && Object.hasOwn(instanceRoles, principal.role) ? principal.role : 'member',
+    scope,
+    // A grant on an environment names only it: its project is the environment's row's. One on a place this request is not about decides nothing here.
+    grants: rows.grants
+      // A removal moves the generation on: a grant made before it reaches nothing, though a writer hid it from the removal and put it back.
+      .filter((grant) => grant.principal === principal.id && grant.generation === principal.generation && (grant.expiresAt === null || grant.expiresAt.getTime() > at))
+      .map((grant) => ({ projectId: grant.projectId ?? projectOf.get(grant.environmentId!) ?? null, environmentId: grant.environmentId, role: grant.role })),
+    credentialScope,
+    // A role with no row is no role: the roles are the rows read, never the ones that ship.
+    policy: { roles: definitions(false), instanceRoles, protected: rows.environments.filter((environment) => environment.protected).map((environment) => environment.id), protectedIn: {} },
+    service,
+    kind: workload !== null ? 'workload' : service ? 'bearer' : 'person',
   };
 }
 
@@ -338,28 +337,16 @@ export function boundCallerOf(rows: Pick<CallerRows, 'principal' | 'grants' | 'r
   const serving = live.filter(({ row, policy }) => row.frozenAt === null && !(workloads.noReads && policy.reads !== undefined));
   if (serving.length === 0) return { refused: live.some(({ row }) => row.frozenAt !== null) ? 'frozen' : 'no_reads' };
   const [first] = serving;
-  const projectOf = new Map(rows.environments.map((environment) => [environment.id, environment.projectId]));
-  const definitions = (instance: boolean) =>
-    Object.fromEntries(rows.roles.filter((role) => role.instance === instance).map((role): [string, RoleDefinition] => [role.id, { name: role.name, description: role.description, permissions: role.permissions as Permission[], protected: role.protected as Permission[] }]));
+  const workload = { binding: first!.row, policy: first!.policy, narrowed: false, constraints: null, stop: null };
+  // Every serving binding's scope: a grant of any of them covers. Nothing is handed back to this caller, so no `reads` either.
+  const credentialScope = serving.flatMap(({ row }) => capOf(row.scope));
   return {
     principal: principal.id,
     credential: null,
     mcp: null,
-    workload: { binding: first!.row, policy: first!.policy, narrowed: false, constraints: null, stop: null },
+    workload,
     bindings: serving.map(({ row }) => row),
-    holds: {
-      role: 'member',
-      scope,
-      // As `callerOf` reads them: a grant of the member's generation, unexpired, on a place this request is about.
-      grants: rows.grants
-        .filter((grant) => grant.principal === principal.id && grant.generation === principal.generation && (grant.expiresAt === null || grant.expiresAt.getTime() > at))
-        .map((grant) => ({ projectId: grant.projectId ?? projectOf.get(grant.environmentId!) ?? null, environmentId: grant.environmentId, role: grant.role })),
-      // Every serving binding's scope: a grant of any of them covers. Nothing is handed back to this caller, so no `reads` either.
-      credentialScope: serving.flatMap(({ row }) => capOf(row.scope)),
-      policy: { roles: definitions(false), instanceRoles: definitions(true) as Policy['instanceRoles'], protected: rows.environments.filter((environment) => environment.protected).map((environment) => environment.id), protectedIn: {} },
-      service: true,
-      kind: 'workload',
-    },
+    holds: holdingsOf(rows, principal, scope, credentialScope, workload, at),
   };
 }
 

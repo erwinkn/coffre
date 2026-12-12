@@ -209,20 +209,20 @@ const within = (read: Read, now: number, ms: number) => now >= read.at && now < 
 const keptMs = (memory: Memory, read: Read) => Math.max(memory.seconds, read.used === true ? memory.outageSeconds : 0) * 1000;
 
 /** The rows an outage may answer this ask from, as of `now`: those a proxied use of it was last answered from, for the outage's length from their read. */
-function spareOf(memory: Memory, ask: Ask, now: number): Read | undefined {
+function spareOf(memory: Memory, ask: Ask, shape: string, now: number): Read | undefined {
   if (ask.purpose !== 'use') return undefined;
-  const kept = memory.reads.get(shapeOfAsk(ask));
+  const kept = memory.reads.get(shape);
   return kept?.used === true && matchesRoute(ask, kept) && within(kept, now, memory.outageSeconds * 1000) ? kept : undefined;
 }
 
 /** The rows this ask read within the vault's memory, if any. */
-export function recall(vault: Serving, ask: Ask): Read | undefined {
+export function recall(vault: Serving, ask: Ask, shape = shapeOfAsk(ask)): Read | undefined {
   const { memory } = vault;
-  const read = memory.reads.get(shapeOfAsk(ask));
+  const read = memory.reads.get(shape);
   if (read === undefined) return undefined;
   const now = vault.now();
   // Past all they are kept for, the rows go now, with the values opened from them, not when the next read happens to push them out.
-  if (!within(read, now, keptMs(memory, read))) memory.reads.delete(shapeOfAsk(ask));
+  if (!within(read, now, keptMs(memory, read))) memory.reads.delete(shape);
   // Fresh for the memory's length alone: what is kept longer answers an outage, and nothing while the database does (`use`).
   // And for an ask they may answer: a person's proxied use keeps its rows, which their reveal of the same keys may not read back.
   return within(read, now, memory.seconds * 1000) && matchesRoute(ask, read) && remembered(ask, read) ? read : undefined;
@@ -252,8 +252,7 @@ function remembered(ask: Ask, found: Read): boolean {
  * (`refused`). What has outlasted its own length goes, and past `MOST`
  * reads the ones that came first.
  */
-function remember(memory: Memory, ask: Ask, found: Read, at: number): void {
-  const shape = shapeOfAsk(ask);
+function remember(memory: Memory, ask: Ask, shape: string, found: Read, at: number): void {
   const previous = memory.reads.get(shape);
   if ((previous?.order ?? 0) > found.order || (memory.retired.get(shape)?.order ?? 0) > found.order) return;
   if (found.generation !== memory.reads.generation) {
@@ -278,8 +277,7 @@ function remember(memory: Memory, ask: Ask, found: Read, at: number): void {
  * back, and an outage be answered from them. Whatever was refused, a token
  * that is no credential's too: a credential's row may be what is gone.
  */
-function refused(memory: Memory, ask: Ask, at: number): void {
-  const shape = shapeOfAsk(ask);
+function refused(memory: Memory, shape: string, at: number): void {
   memory.reads.delete(shape);
   if (memory.outageSeconds > 0) keep(memory.retired, shape, { at, order: memory.readOrder }, at - memory.outageSeconds * 1000);
 }
@@ -314,6 +312,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
     WITH RECURSIVE
       c AS (SELECT * FROM credentials WHERE ${ask.token === null ? sql`false` : sql`token_hash = decode(${ask.token.toString('hex')}, 'hex')`}),
+      caller_grants AS (SELECT t.* FROM ${of('grants', 'principal')}),
       p AS (SELECT * FROM projects WHERE slug = ${ask.project}),
       base AS (SELECT e.* FROM environments e, p WHERE e.project_id = p.id AND e.slug = ${ask.environment}),
       mine AS (SELECT e.* FROM environments e, base, c WHERE ${ask.mine} AND e.parent_id = base.id AND e.owner = c.principal AND strpos(e.slug, '~') = 0),
@@ -330,8 +329,9 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'principal', to_jsonb(t) FROM ${of('principals', 'id')}
     UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
     ${routePart}
-    UNION ALL SELECT 'grant', to_jsonb(t) FROM ${of('grants', 'principal')}
-    UNION ALL SELECT 'role', to_jsonb(t) FROM roles t
+    UNION ALL SELECT 'grant', to_jsonb(t) FROM caller_grants t
+    -- Scopes carry their issued permissions. Only grants need current project roles, including grants at a reference's source.
+    UNION ALL SELECT 'role', to_jsonb(t) FROM roles t WHERE t.instance OR t.id IN (SELECT role FROM caller_grants)
     -- What a trust binding issued names it, by its id, and only for a row that has one: cast only when shaped like one, as above.
     UNION ALL SELECT 'binding', to_jsonb(t) FROM ${service === null ? sql`bindings t, c WHERE t.id = CASE WHEN c.created_by ~ '^binding:${ID}$' THEN substr(c.created_by, 9)::uuid END` : sql`bindings t WHERE t.principal = ${service} AND t.profile = 'cloudflare' AND t.revoked_at IS NULL`}
     UNION ALL SELECT 'ancestor', to_jsonb(t) FROM lineage t
@@ -519,12 +519,12 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
  * write; a use that was due a log entry is counted instead (`unlogged`),
  * each one, where the log would say one a minute.
  */
-export async function answer(vault: Serving, ask: Ask, found: Read, down = false): Promise<Answer | Refusal> {
+export async function answer(vault: Serving, ask: Ask, found: Read, shape = shapeOfAsk(ask), down = false): Promise<Answer | Refusal> {
   const at = vault.now();
   const { memory } = vault;
   const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   if ('refused' in decided) {
-    refused(memory, ask, at);
+    refused(memory, shape, at);
     return decided;
   }
   const { caller, project, environment } = decided;
@@ -636,7 +636,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
   } else if (used !== null) await touch(vault, used, ask.ip, at);
   // Answered and logged as a proxied use: what an outage may be answered from.
   if (ask.purpose === 'use') found.used = true;
-  remember(memory, ask, found, at);
+  remember(memory, ask, shape, found, at);
   return answered;
 }
 
@@ -651,14 +651,15 @@ export async function answer(vault: Serving, ask: Ask, found: Read, down = false
 export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> {
   if (ask.version !== undefined) throw new TypeError('peek does not support versioned reads');
   if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
-  const found = (ask.fresh === true ? undefined : recall(vault, ask)) ?? (await read(vault, ask));
+  const shape = shapeOfAsk(ask);
+  const found = (ask.fresh === true ? undefined : recall(vault, ask, shape)) ?? (await read(vault, ask));
   const at = vault.now();
   const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
   if ('refused' in decided) {
-    refused(vault.memory, ask, at);
+    refused(vault.memory, shape, at);
     return decided;
   }
-  remember(vault.memory, ask, found, at);
+  remember(vault.memory, ask, shape, found, at);
   const items = decided.items.map((item) => ('refused' in item ? item : {
     key: item.key, secret: item.held.id, version: item.version.version, nature: natureOf(item.version),
     // A reference's own row has no recipe: its source's is no value written here.
@@ -695,24 +696,25 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
  */
 export async function use(vault: Serving, ask: Ask): Promise<Answer | Refusal> {
   const { memory } = vault;
-  const found = ask.fresh === true ? undefined : recall(vault, ask);
+  const shape = shapeOfAsk(ask);
+  const found = ask.fresh === true ? undefined : recall(vault, ask, shape);
   const now = vault.now();
-  const spare = spareOf(memory, ask, now);
-  if (spare !== undefined && now >= memory.downAt && now < memory.downAt + DOWN_MS) return answer(vault, ask, spare, true);
+  const spare = spareOf(memory, ask, shape, now);
+  if (spare !== undefined && now >= memory.downAt && now < memory.downAt + DOWN_MS) return answer(vault, ask, spare, shape, true);
   try {
-    if (found !== undefined) return await answer(vault, ask, found);
+    if (found !== undefined) return await answer(vault, ask, found, shape);
     const rows = await read(vault, ask);
     memory.downAt = -Infinity;
     // Ahead of its answer only where an outage could be answered from the older rows: else kept once answered, as ever.
-    if (memory.outageSeconds > 0) remember(memory, ask, rows, now);
-    return await answer(vault, ask, rows);
+    if (memory.outageSeconds > 0) remember(memory, ask, shape, rows, now);
+    return await answer(vault, ask, rows, shape);
   } catch (error) {
     if (error instanceof KekUnavailableError || !isUnreachable(error)) throw error;
     const failed = vault.now();
     memory.downAt = failed;
     // Looked for again, as of now: the failure took its time, and the rows may be gone, to a read that answered or a refusal.
-    const left = spareOf(memory, ask, failed);
+    const left = spareOf(memory, ask, shape, failed);
     if (left === undefined) throw error;
-    return answer(vault, ask, left, true);
+    return answer(vault, ask, left, shape, true);
   }
 }
