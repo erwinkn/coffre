@@ -50,3 +50,19 @@ test('a late partial failure restores only unsaved work beside newer edits and c
   assert.equal(final.saveError, 'another failure');
   assert.deepEqual(editor(final, { type: 'discard' }), emptyEditor);
 });
+
+test('typing in a draft or opening a surface preserves untouched row edit state references', () => {
+  const withDraft = editor(emptyEditor, { type: 'add', draft });
+  const typed = editor(withDraft, { type: 'draft', id: draft.id, patch: { value: 'hello' } });
+  assert.strictEqual(typed.changes, withDraft.changes);
+  assert.strictEqual(typed.editing, withDraft.editing);
+
+  const modal = editor(typed, { type: 'surface', surface: { kind: 'move', row: 'SECRET_001' } });
+  assert.strictEqual(modal.drafts, typed.drafts);
+  assert.strictEqual(modal.changes, typed.changes);
+  assert.strictEqual(modal.editing, typed.editing);
+
+  const editingOne = editor(modal, { type: 'patch', key: 'SECRET_001', patch: { value: 'next' } });
+  assert.equal(secretChangeFor(editingOne.changes, 'SECRET_001')?.value, 'next');
+  assert.equal(secretChangeFor(editingOne.changes, 'SECRET_999'), undefined);
+});

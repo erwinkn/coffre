@@ -1,21 +1,21 @@
 import type { SaveSecretsVars } from './changes.ts';
 import { secretChangeFor, type SecretChange, type SecretDraft } from './secret-edit-batch.ts';
 
-type Surface =
+export type Surface =
   | { kind: 'history' | 'lent' | 'move' | 'reference' | 'regenerate' | 'archive' | 'hide' | 'show'; row: string }
   | { kind: 'break'; row: string; path: string }
   | { kind: 'generate'; row: string | number }
   | { kind: 'sensitive'; keys: string[]; batch: SaveSecretsVars; row?: string | number }
   | { kind: 'folder' | 'import' };
 
-type Edits = Pick<SaveSecretsVars, 'drafts' | 'changes'>;
-type Editor = Edits & {
+export type Edits = Pick<SaveSecretsVars, 'drafts' | 'changes'>;
+export type Editor = Edits & {
   editing: ReadonlySet<string>;
   surface: Surface | null;
   saveError: string | null;
 };
 
-type Action =
+export type Action =
   | { type: 'surface'; surface: Surface | null }
   | { type: 'add'; draft: SecretDraft }
   | { type: 'draft'; id: number; patch: Partial<SecretDraft> }
@@ -34,7 +34,7 @@ export function editor(state: Editor, action: Action): Editor {
     case 'add':
       return { ...state, drafts: [...drafts, action.draft] };
     case 'draft':
-      return { ...state, drafts: drafts.map((draft) => draft.id === action.id ? { ...draft, ...action.patch } : draft) };
+      return { ...state, drafts: drafts.map((draft) => (draft.id === action.id ? { ...draft, ...action.patch } : draft)) };
     case 'edit':
       return { ...state, editing: new Set(editing).add(action.key) };
     case 'archive': {
@@ -61,7 +61,8 @@ export function editor(state: Editor, action: Action): Editor {
     }
     case 'recover':
       return {
-        ...state, saveError: action.error,
+        ...state,
+        saveError: action.error,
         drafts: [...action.left.drafts, ...drafts],
         changes: { ...action.left.changes, ...changes },
       };
