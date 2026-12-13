@@ -36,8 +36,13 @@ function pinned(replaced: Replaced | undefined): Scope {
 
 type TokenArgs = { service: string; label?: string | undefined; expiresInDays: number; scope?: Scope | undefined };
 
-async function tokenPlan(ctx: ApiContext, { service, label, expiresInDays, scope }: TokenArgs): Promise<Scope> {
-  const plan = await runRoute('POST /members/:member/tokens', { member: serviceMember(service) }, { label: label ?? null, expiresInDays, ...(scope === undefined ? {} : { scope }) }, ctx, { dryRun: '1' });
+function serviceToken(ctx: ApiContext, { service, label, expiresInDays }: TokenArgs, scope: Scope | undefined, dryRun: boolean) {
+  return runRoute('POST /members/:member/tokens', { member: serviceMember(service) },
+    { label: label ?? null, expiresInDays, ...(scope === undefined ? {} : { scope }) }, ctx, dryRun ? { dryRun: '1' } : {});
+}
+
+async function tokenPlan(ctx: ApiContext, args: TokenArgs): Promise<Scope> {
+  const plan = await serviceToken(ctx, args, args.scope, true);
   return plan.scope;
 }
 
@@ -123,10 +128,10 @@ async function namesOf(transport: WorkloadTransport, profile: WorkloadProfile, i
   return notes;
 }
 
-function claimLines(claims: BindingClaims, names: Record<string, string>): Detail[] {
+function claimLines(claims: BindingClaims, names?: Record<string, string>): Detail[] {
   return Object.entries(claims).map(([claim, value]) => {
-    const exposed = claim === 'event_name' ? claimValues(value).flatMap((event) => (EVENT_EXPOSURE[event] === undefined ? [] : [EVENT_EXPOSURE[event]])) : [];
-    const note = exposed.length > 0 ? exposed.join(' ') : names[claim];
+    const exposed = names && claim === 'event_name' ? claimValues(value).flatMap((event) => (EVENT_EXPOSURE[event] === undefined ? [] : [EVENT_EXPOSURE[event]])) : [];
+    const note = exposed.length > 0 ? exposed.join(' ') : names?.[claim];
     return { label: claim, value: shownClaim(value), kind: 'mono' as const, ...(note === undefined ? {} : { note }), ...(exposed.length > 0 ? { warn: true as const } : {}) };
   });
 }
@@ -156,8 +161,8 @@ const ISSUE_TOKEN = changeTool({
       { label: 'Good for', value: `${expiresInDays} days` },
       { label: 'The token', value: 'shown here once, after you approve; never to the app' },
     ],
-    apply: async (ctx, { service, label, expiresInDays }, { replaced }) => {
-      const issued = await runRoute('POST /members/:member/tokens', { member: serviceMember(service) }, { label: label ?? null, expiresInDays, scope: pinned(replaced) }, ctx);
+    apply: async (ctx, args, { replaced }) => {
+      const issued = await serviceToken(ctx, args, pinned(replaced), false);
       if (!('token' in issued)) throw new Error('a token asked for came back a plan');
       return { shown: [{ label: 'Token', value: issued.token, kind: 'mono' }] };
     },
@@ -259,7 +264,7 @@ const UNTRUST = changeTool({
         { label: 'Service account', value: shownService(service), kind: 'mono' },
         ...(binding === undefined
           ? [{ label: 'Binding', value: `${id}, which it does not hold` }]
-          : [{ label: 'Runs from', value: binding.issuer }, ...Object.entries(binding.claims).map(([claim, value]) => ({ label: claim, value: shownClaim(value), kind: 'mono' as const }))]),
+          : [{ label: 'Runs from', value: binding.issuer }, ...claimLines(binding.claims)]),
       ];
     },
     apply: async (ctx, { service, id }) => {

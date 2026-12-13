@@ -8,15 +8,16 @@ import { dismissedKeys, environments, projects, secrets, secretVersions } from '
 import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
-import { amended, aside, copying, drop, overweight, part, put, type Operation, type Parts, type Refusal, type Seen, type Value, type Write } from '../change.ts';
+import { amended, aside, copying, drop, overweight, part, put, type Operation, type Parts, type Plan, type Refusal, type Seen, type Unsealed, type Value, type Write } from '../change.ts';
 import type { Said } from '../entry.ts';
 import type { Fresh, Row } from '../rows.ts';
 import { natureOf } from '../value.ts';
 import type { Deciding } from '../vault.ts';
-import { asking } from './asking.ts';
+import { asking, by as attributed } from './asking.ts';
 import type { Operations } from './index.ts';
-import { KEY, MOST_KEYS, presented, text } from './input.ts';
+import { KEY, MOST_KEYS, presented, text, UUID } from './input.ts';
 import { chainOf, owns } from './places.ts';
+import { MAX_PARENTS } from './services.ts';
 
 const VALUE_LENGTH = 64 * 1024;
 const WRITE_BYTES = 1024 * 1024;
@@ -25,7 +26,6 @@ const NATURES = ['secret', 'sensitive', 'plain'];
 const STRICTNESS: readonly Nature[] = ['plain', 'secret', 'sensitive'];
 const stricterOf = (a: Nature, b: Nature) => (STRICTNESS.indexOf(a) >= STRICTNESS.indexOf(b) ? a : b);
 const MOST_VERSION = 2 ** 31 - 1;
-const MAX_PARENTS = 3;
 const ASIDE_SUFFIX = 6;
 
 const wellFormed = (value: string) => !value.includes('\0') && Buffer.from(value).toString() === value;
@@ -78,8 +78,6 @@ function deniedIn(caller: Asking, environment: Row<typeof environments>, mine: b
   return owns ? undefined : { refused: 'no_access' };
 }
 
-const VERSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 function generatedBy(key: string, generated: unknown): boolean {
   if (typeof generated !== 'object' || generated === null) return false;
   const { recipe, pair } = generated as { recipe: unknown; pair: unknown };
@@ -93,8 +91,8 @@ function generatedBy(key: string, generated: unknown): boolean {
 const located = (path: unknown): path is SecretPath =>
   typeof path === 'object' && path !== null && text((path as SecretPath).project) && text((path as SecretPath).environment) && typeof (path as SecretPath).key === 'string' && KEY.test((path as SecretPath).key);
 
-const replacing = (replaces: unknown): replaces is Replaces => replaces === null || (typeof replaces === 'string' && VERSION_ID.test(replaces))
-  || (typeof replaces === 'object' && Object.keys(replaces).length === 1 && typeof (replaces as { source: unknown }).source === 'string' && VERSION_ID.test((replaces as { source: string }).source));
+const replacing = (replaces: unknown): replaces is Replaces => replaces === null || (typeof replaces === 'string' && UUID.test(replaces))
+  || (typeof replaces === 'object' && Object.keys(replaces).length === 1 && typeof (replaces as { source: unknown }).source === 'string' && UUID.test((replaces as { source: string }).source));
 
 function stale(replaces: Replaces, now: Row<typeof secrets> | null, replaced: ReadonlyMap<string, Row<typeof secretVersions>>): boolean {
   if (replaces === null || typeof replaces === 'object') {
@@ -431,18 +429,73 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         values: sealed,
         vouched,
         entry: {
-          kept: true,
           action: loosened ? 'secret.loosen' : 'secret.write',
-          actor: caller.principal,
-          credential: caller.credential.id,
-          request: shown.request,
-          ip: shown.ip,
-          objects: [...new Set([`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`,
+          ...attributed(caller, shown),
+          objects: [...new Set([...keyObjects(caller, place, environment, mine ? named : undefined),
             ...lines.map((line) => `secret:${line.secret as string}`), ...also])],
           detail: { ...(mine ? { personal: named.slug } : {}), ...(made === undefined ? {} : { made: made.slug }), keys: lines },
         },
         answer: { keys: Object.fromEntries(answered), outcomes: Object.fromEntries(outcomes) },
       };
+    },
+  };
+}
+
+function keyObjects(caller: Asking, project: { id: string }, environment: { id: string }, personal?: { id: string }) {
+  return [
+    `project:${project.id}`, `environment:${environment.id}`, ...(personal ? [`environment:${personal.id}`] : []),
+    `principal:${caller.principal}`, `credential:${caller.credential.id}`,
+  ];
+}
+
+function keyReads(token: Buffer, slug: string, name: string, mine: boolean) {
+  const { project, here, environment } = keysPlace(token, slug, name, mine);
+  const base = { ...callerParts(token, project), project: part(projects, sql`${projects.slug} = ${slug}`), environment };
+  return { project, here, base };
+}
+
+type KeyBase = ReturnType<typeof keyReads>['base'];
+type KeyEdit = SecretRename | SecretPrune | SecretRefile | MissingDismiss;
+
+function editKeys<P extends KeyBase, A>(
+  input: KeyEdit, shown: ReturnType<typeof presented>, vault: Deciding, read: P,
+  decide: (context: {
+    caller: Asking; place: Row<typeof projects>; named: Row<typeof environments>; environment: Row<typeof environments>;
+    seen: Seen<P>; unsealed: Unsealed<P>; at: number;
+  }) => Plan<NoInfer<A>> | Refusal,
+): Operation<Parts, A> {
+  const { project, environment, mine = false, op } = input;
+  const placed = placeOf(project, environment);
+  const over = op === 'missing.dismiss' && input.keys.length > MOST_KEYS;
+  return {
+    read,
+    denied: refusedTo(op, shown, vault, {
+      where: { project, environment },
+      objects: (seen: Seen<KeyBase>) => {
+        const { place, environment: named, config } = placed(seen);
+        return [
+          ...(place === undefined ? [] : [`project:${place.id}`]),
+          ...(named === undefined ? [] : [`environment:${named.id}`]),
+          ...(mine && op !== 'secret.refile' && config !== undefined ? [`environment:${config.id}`] : []),
+        ];
+      },
+    }),
+    decide(seen: Seen<P> & Seen<KeyBase>, at, unsealed: Unsealed<P>) {
+      const caller = asking(seen, shown, vault, at);
+      if ('refused' in caller) return caller;
+      const { place, environment: named, config } = placed(seen);
+      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
+      const denied = deniedIn(caller, named, mine, ['secret.write']);
+      if (denied !== undefined) return denied;
+      if (over) return { refused: 'too_many_dismissals' };
+      if (!mine) return decide({ caller, place, named, environment: named, seen, unsealed, at });
+      if (config === undefined) {
+        if (unsealed.environment > 0) return { refused: 'unreadable' };
+        return { refused: op === 'secret.refile' ? 'no_folder' : op === 'missing.dismiss' ? 'no_config' : 'unknown_key' };
+      }
+      if (config.owner !== caller.principal) return { refused: 'unreadable' };
+      if (!live(config)) return { refused: 'no_access' };
+      return decide({ caller, place, named, environment: config, seen, unsealed, at });
     },
   };
 }
@@ -455,7 +508,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
     || !(replaces === undefined || replacing(replaces))) {
     throw new TypeError('a key is renamed by its place\'s slugs, or the caller\'s personal config of it, its name and the one it takes, each as a key is named, and what it replaces, as a write says it');
   }
-  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
+  const { project, here, base } = keyReads(shown.token, projectSlug, environmentSlug, mine);
   const stem = to.slice(0, 128 - ASIDE_SUFFIX);
   const named = (column: typeof secrets.key | typeof dismissedKeys.key) => sql`(${column} = ${key} OR starts_with(${column}, ${stem}))`;
   const below = sql`(WITH RECURSIVE below (id) AS (
@@ -467,9 +520,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
     UNION SELECT e.id, e.parent_id, above.depth + 1 FROM environments e JOIN above ON e.id = above.parent_id WHERE above.depth < ${MAX_PARENTS}
   ) SELECT id FROM above)`;
   const read = {
-    ...callerParts(shown.token, project),
-    project: part(projects, sql`${projects.slug} = ${projectSlug}`),
-    environment,
+    ...base,
     environments: part(environments, sql`${environments.projectId} = ${project}`),
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND (${secrets.environmentId} = ${here} OR ${secrets.environmentId} IN ${below}) AND ${named(secrets.key)}`),
     inherited: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} IN ${above} AND ${secrets.environmentId} IS DISTINCT FROM ${here} AND starts_with(${secrets.key}, ${stem})`),
@@ -477,122 +528,97 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
     reader: part(secrets, sql`${secrets.sourceId} IN (SELECT s.id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ${to})`),
     replaced: part(secretVersions, sql`${secretVersions.id} = ANY(${sql.param(typeof replaces === 'string' ? [replaces] : [])}::uuid[])`),
   };
-  const placed = placeOf(projectSlug, environmentSlug);
-  return {
-    read,
-    denied: refusedTo('secret.rename', shown, vault, {
-      where: { project: projectSlug, environment: environmentSlug },
-      objects: (seen: Seen<typeof read>) => {
-        const { place, environment, config } = placed(seen);
-        return [...(place === undefined ? [] : [`project:${place.id}`]), ...[environment, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
-      },
-    }),
-    decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      const { place, environment: named, config } = placed(seen);
-      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
-      const denied = deniedIn(caller, named, mine, ['secret.write']);
-      if (denied !== undefined) return denied;
-      if (mine && config !== undefined && config.owner !== caller.principal) return { refused: 'unreadable' };
-      if (mine && config !== undefined && !live(config)) return { refused: 'no_access' };
-      if (mine && config === undefined) return { refused: unsealed.environment > 0 ? 'unreadable' : 'unknown_key' };
-      const environment = mine ? config! : named;
-      if (unsealed.environments + unsealed.secret + unsealed.dismissed > 0) return { refused: 'unreadable' };
-      const keys = new Map<string, Map<string, Row<typeof secrets>>>();
-      for (const found of seen.secret) {
-        const layer = keys.get(found.environmentId);
-        if (layer === undefined) keys.set(found.environmentId, new Map([[found.key, found]]));
-        else if (!layer.has(found.key)) layer.set(found.key, found);
-      }
-      const row = keys.get(environment.id)?.get(key);
-      if (row === undefined) return { refused: 'unknown_key' };
-      if (replaces !== undefined && stale(replaces, row.archivedAt === null ? row : null, firstBy(seen.replaced, (version) => version.id))) return { refused: 'stale' };
-      if (row.archivedAt !== null) return { refused: 'archived' };
-      const entry = (lines: JsonObject[], forks: string[]): Said => ({
-        kept: true,
-        action: 'secret.rename',
-        actor: caller.principal,
-        credential: caller.credential.id,
-        request: shown.request,
-        ip: shown.ip,
-        objects: [...new Set([`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`,
-          ...lines.flatMap((line) => (line.secret === undefined ? [] : [`secret:${line.secret as string}`])), ...forks.map((id) => `environment:${id}`)])],
-        detail: { ...(mine ? { personal: named.slug } : {}), key, to, changes: lines },
-      });
-      if (to === key) return { writes: [], entry: entry([], []), answer: { id: row.id } };
-      const now = new Date(at);
-      const by = caller.principal;
-      const tree = seen.environments.filter((layer) => layer.projectId === place.id);
-      const under = new Set([environment.id]);
-      for (let size = 0; size < under.size; ) {
-        size = under.size;
-        for (const layer of tree) if (layer.parentId !== null && under.has(layer.parentId)) under.add(layer.id);
-      }
-      const forks = tree.filter((layer) => layer.id !== environment.id && under.has(layer.id)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  return editKeys(input, shown, vault, read, ({ caller, place, named, environment, seen, unsealed, at }) => {
+    if (unsealed.environments + unsealed.secret + unsealed.dismissed > 0) return { refused: 'unreadable' };
+    const keys = new Map<string, Map<string, Row<typeof secrets>>>();
+    for (const found of seen.secret) {
+      const layer = keys.get(found.environmentId);
+      if (layer === undefined) keys.set(found.environmentId, new Map([[found.key, found]]));
+      else if (!layer.has(found.key)) layer.set(found.key, found);
+    }
+    const row = keys.get(environment.id)?.get(key);
+    if (row === undefined) return { refused: 'unknown_key' };
+    if (replaces !== undefined && stale(replaces, row.archivedAt === null ? row : null, firstBy(seen.replaced, (version) => version.id))) return { refused: 'stale' };
+    if (row.archivedAt !== null) return { refused: 'archived' };
+    const entry = (lines: JsonObject[], forks: string[]): Said => ({
+      action: 'secret.rename',
+      ...attributed(caller, shown),
+      objects: [...new Set([...keyObjects(caller, place, environment, mine ? named : undefined),
+        ...lines.flatMap((line) => (line.secret === undefined ? [] : [`secret:${line.secret as string}`])), ...forks.map((id) => `environment:${id}`)])],
+      detail: { ...(mine ? { personal: named.slug } : {}), key, to, changes: lines },
+    });
+    if (to === key) return { writes: [], entry: entry([], []), answer: { id: row.id } };
+    const now = new Date(at);
+    const by = caller.principal;
+    const tree = seen.environments.filter((layer) => layer.projectId === place.id);
+    const under = new Set([environment.id]);
+    for (let size = 0; size < under.size; ) {
+      size = under.size;
+      for (const layer of tree) if (layer.parentId !== null && under.has(layer.parentId)) under.add(layer.id);
+    }
+    const forks = tree.filter((layer) => layer.id !== environment.id && under.has(layer.id)).sort((a, b) => (a.slug < b.slug ? -1 : 1));
 
-      const taken = keys.get(environment.id)?.get(to);
+    const taken = keys.get(environment.id)?.get(to);
+    if (taken !== undefined) {
+      if (taken.sourceId !== row.id || taken.archivedAt !== null || taken.versions > 0 || row.sourceId !== null) return { refused: 'duplicate_key' };
+      if (seen.reader.length > 0 || unsealed.reader > 0) return { refused: 'duplicate_key' };
+      if (seen.secret.some((found) => found.environmentId !== environment.id && under.has(found.environmentId) && found.key === key)) return { refused: 'duplicate_key_below' };
+      const lines = [{ secret: taken.id, environment: environment.id, key: to, replaced: true }, { secret: row.id, environment: environment.id, key, to }];
+      return { writes: [{ ...drop(secrets, taken), first: true }, amended(secrets, row, { key: to, updatedAt: now })], entry: entry(lines, []), answer: { id: row.id } };
+    }
+    const layers = new Map([environment, ...forks].map((layer) => [layer.id, layer]));
+    const writes: Write[] = [amended(secrets, row, { key: to, updatedAt: now })];
+    const lines: JsonObject[] = [{ secret: row.id, environment: environment.id, key, to }];
+    const dismissals = firstBy(seen.dismissed, byName);
+    const dismissal = (where: string, name: string) => dismissals.get(`${where} ${name}`);
+    const revive = (where: string, name: string) => {
+      const off = dismissal(where, name);
+      if (off === undefined || off.restoredAt !== null) return;
+      writes.push(amended(dismissedKeys, off, { restoredAt: now, restoredBy: by }));
+      lines.push({ environment: where, key: name, dismissed: false });
+    };
+    revive(environment.id, to);
+    const asideIn = (config: Row<typeof environments>): string | undefined => {
+      const taken = new Set([to, ...seen.inherited.map((found) => found.key)]);
+      for (let layer: Row<typeof environments> | undefined = config; layer !== undefined; layer = layer.id === environment.id || layer.parentId === null ? undefined : layers.get(layer.parentId)) {
+        for (const name of keys.get(layer.id)?.keys() ?? []) taken.add(name);
+      }
+      for (let n = 2; `_${n}`.length <= ASIDE_SUFFIX; n++) {
+        const name = `${to.slice(0, 128 - `_${n}`.length)}_${n}`;
+        if (!taken.has(name)) return name;
+      }
+      return undefined;
+    };
+    const touched: string[] = [];
+    for (const fork of forks) {
+      const own = keys.get(fork.id)?.get(key);
+      const taken = keys.get(fork.id)?.get(to);
+      const before = lines.length;
       if (taken !== undefined) {
-        if (taken.sourceId !== row.id || taken.archivedAt !== null || taken.versions > 0 || row.sourceId !== null) return { refused: 'duplicate_key' };
-        if (seen.reader.length > 0 || unsealed.reader > 0) return { refused: 'duplicate_key' };
-        if (seen.secret.some((found) => found.environmentId !== environment.id && under.has(found.environmentId) && found.key === key)) return { refused: 'duplicate_key_below' };
-        const lines = [{ secret: taken.id, environment: environment.id, key: to, replaced: true }, { secret: row.id, environment: environment.id, key, to }];
-        return { writes: [{ ...drop(secrets, taken), first: true }, amended(secrets, row, { key: to, updatedAt: now })], entry: entry(lines, []), answer: { id: row.id } };
+        if (fork.owner === null) return { refused: 'duplicate_key_below' };
+        const moved = asideIn(fork);
+        if (moved === undefined) return { refused: 'duplicate_key_below' };
+        writes.push(aside(secrets, taken, { key: moved, updatedAt: now }));
+        lines.push({ secret: taken.id, environment: fork.id, key: to, to: moved, aside: true });
+        if (taken.archivedAt === null) revive(fork.id, moved);
       }
-      const layers = new Map([environment, ...forks].map((layer) => [layer.id, layer]));
-      const writes: Write[] = [amended(secrets, row, { key: to, updatedAt: now })];
-      const lines: JsonObject[] = [{ secret: row.id, environment: environment.id, key, to }];
-      const dismissals = firstBy(seen.dismissed, byName);
-      const dismissal = (where: string, name: string) => dismissals.get(`${where} ${name}`);
-      const revive = (where: string, name: string) => {
-        const off = dismissal(where, name);
-        if (off === undefined || off.restoredAt !== null) return;
+      if (own !== undefined) {
+        writes.push(amended(secrets, own, { key: to, updatedAt: now }));
+        lines.push({ secret: own.id, environment: fork.id, key, to });
+      }
+      const off = dismissal(fork.id, key);
+      if (off !== undefined && off.restoredAt === null) {
+        const there = dismissal(fork.id, to);
+        const dismissed = { dismissedAt: now, dismissedBy: by, restoredAt: null, restoredBy: null };
         writes.push(amended(dismissedKeys, off, { restoredAt: now, restoredBy: by }));
-        lines.push({ environment: where, key: name, dismissed: false });
-      };
-      revive(environment.id, to);
-      const asideIn = (config: Row<typeof environments>): string | undefined => {
-        const taken = new Set([to, ...seen.inherited.map((found) => found.key)]);
-        for (let layer: Row<typeof environments> | undefined = config; layer !== undefined; layer = layer.id === environment.id || layer.parentId === null ? undefined : layers.get(layer.parentId)) {
-          for (const name of keys.get(layer.id)?.keys() ?? []) taken.add(name);
-        }
-        for (let n = 2; `_${n}`.length <= ASIDE_SUFFIX; n++) {
-          const name = `${to.slice(0, 128 - `_${n}`.length)}_${n}`;
-          if (!taken.has(name)) return name;
-        }
-        return undefined;
-      };
-      const touched: string[] = [];
-      for (const fork of forks) {
-        const own = keys.get(fork.id)?.get(key);
-        const taken = keys.get(fork.id)?.get(to);
-        const before = lines.length;
-        if (taken !== undefined) {
-          if (fork.owner === null) return { refused: 'duplicate_key_below' };
-          const moved = asideIn(fork);
-          if (moved === undefined) return { refused: 'duplicate_key_below' };
-          writes.push(aside(secrets, taken, { key: moved, updatedAt: now }));
-          lines.push({ secret: taken.id, environment: fork.id, key: to, to: moved, aside: true });
-          if (taken.archivedAt === null) revive(fork.id, moved);
-        }
-        if (own !== undefined) {
-          writes.push(amended(secrets, own, { key: to, updatedAt: now }));
-          lines.push({ secret: own.id, environment: fork.id, key, to });
-        }
-        const off = dismissal(fork.id, key);
-        if (off !== undefined && off.restoredAt === null) {
-          const there = dismissal(fork.id, to);
-          const dismissed = { dismissedAt: now, dismissedBy: by, restoredAt: null, restoredBy: null };
-          writes.push(amended(dismissedKeys, off, { restoredAt: now, restoredBy: by }));
-          writes.push(there === undefined ? put(dismissedKeys, { environmentId: fork.id, key: to, ...dismissed }) : amended(dismissedKeys, there, dismissed));
-          lines.push({ environment: fork.id, key, to, dismissed: true });
-        } else revive(fork.id, to);
-        if (lines.length > before) touched.push(fork.id);
-      }
-      if (unsealed.inherited > 0 && lines.some((line) => line.aside === true)) return { refused: 'unreadable' };
-      return { writes, entry: entry(lines, touched), answer: { id: row.id } };
-    },
-  };
+        writes.push(there === undefined ? put(dismissedKeys, { environmentId: fork.id, key: to, ...dismissed }) : amended(dismissedKeys, there, dismissed));
+        lines.push({ environment: fork.id, key, to, dismissed: true });
+      } else revive(fork.id, to);
+      if (lines.length > before) touched.push(fork.id);
+    }
+    if (unsealed.inherited > 0 && lines.some((line) => line.aside === true)) return { refused: 'unreadable' };
+    return { writes, entry: entry(lines, touched), answer: { id: row.id } };
+  });
 }
 
 function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operation<Parts, Answers['secret.refile']> {
@@ -602,70 +628,40 @@ function secretRefile(input: Presented & SecretRefile, vault: Deciding): Operati
   if (!text(projectSlug) || !text(environmentSlug) || typeof mine !== 'boolean' || from === null || !filed(from) || to === undefined || !filed(to)) {
     throw new TypeError('a folder of keys is named by its place\'s slugs, or the caller\'s personal config of it, and its name, and renamed to one of 1 to 64 characters, with no "/", no control character and no space at either end, or emptied');
   }
-  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
+  const { project, here, base } = keyReads(shown.token, projectSlug, environmentSlug, mine);
   const read = {
-    ...callerParts(shown.token, project),
-    project: part(projects, sql`${projects.slug} = ${projectSlug}`),
-    environment,
+    ...base,
     keys: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here}`),
   };
-  const placed = placeOf(projectSlug, environmentSlug);
-  return {
-    read,
-    denied: refusedTo('secret.refile', shown, vault, {
-      where: { project: projectSlug, environment: environmentSlug },
-      objects: (seen: Seen<typeof read>) => {
-        const { place, environment } = placed(seen);
-        return [...(place === undefined ? [] : [`project:${place.id}`]), ...(environment === undefined ? [] : [`environment:${environment.id}`])];
+  return editKeys(input, shown, vault, read, ({ caller, place, named, environment, seen, unsealed }) => {
+    if (unsealed.keys > 0) return { refused: 'unreadable' };
+    const there = seen.keys.filter((row) => row.environmentId === environment.id && row.folder === from);
+    if (there.length === 0) return { refused: 'no_folder' };
+    const moved = there.map((row) => row.key).sort();
+    return {
+      writes: to === from ? [] : there.map((row) => amended(secrets, row, { folder: to })),
+      entry: {
+        action: 'secret.refile',
+        ...attributed(caller, shown),
+        objects: [...keyObjects(caller, place, environment, mine ? named : undefined), ...there.map((row) => `secret:${row.id}`)],
+        detail: { ...(mine ? { personal: named.slug } : {}), folder: from, to, keys: moved },
       },
-    }),
-    decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      const { place, environment: named, config } = placed(seen);
-      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
-      const denied = deniedIn(caller, named, mine, ['secret.write']);
-      if (denied !== undefined) return denied;
-      const own = mine ? config : named;
-      if (own !== undefined && own.owner !== (mine ? caller.principal : null)) return { refused: 'unreadable' };
-      if (own === undefined && unsealed.environment > 0) return { refused: 'unreadable' };
-      if (own !== undefined && !live(own)) return { refused: 'no_access' };
-      if (own === undefined) return { refused: 'no_folder' };
-      const environment = own;
-      if (unsealed.keys > 0) return { refused: 'unreadable' };
-      const there = seen.keys.filter((row) => row.environmentId === environment.id && row.folder === from);
-      if (there.length === 0) return { refused: 'no_folder' };
-      const moved = there.map((row) => row.key).sort();
-      return {
-        writes: to === from ? [] : there.map((row) => amended(secrets, row, { folder: to })),
-        entry: {
-          kept: true,
-          action: 'secret.refile',
-          actor: caller.principal,
-          credential: caller.credential.id,
-          request: shown.request,
-          ip: shown.ip,
-          objects: [`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`, ...there.map((row) => `secret:${row.id}`)],
-          detail: { ...(mine ? { personal: named.slug } : {}), folder: from, to, keys: moved },
-        },
-        answer: { moved },
-      };
-    },
-  };
+      answer: { moved },
+    };
+  });
 }
 
 function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Operation<Parts, Answers['reference.break']> {
   const shown = presented(input);
   const { project: projectSlug, environment: environmentSlug, key } = input;
   if (!text(projectSlug) || !text(environmentSlug) || typeof key !== 'string' || !KEY.test(key)) throw new TypeError('a reference is broken by its key, named by its place\'s slugs and its name');
-  const project = sql`(SELECT p.id FROM projects p WHERE p.slug = ${projectSlug})`;
-  const here = sql`(SELECT e.id FROM environments e WHERE e.project_id = ${project} AND e.slug = ${environmentSlug})`;
+  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, false);
   const source = sql`(SELECT s.source_id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ${key})`;
   const sourceProject = sql`(SELECT s.project_id FROM secrets s WHERE s.id IN ${source})`;
   const read = {
     ...callerParts(shown.token, sql`(SELECT ${project} UNION SELECT * FROM ${sourceProject} AS source (project_id))`),
     project: part(projects, sql`${projects.slug} = ${projectSlug} OR ${projects.id} IN ${sourceProject}`),
-    environment: part(environments, sql`${environments.projectId} = ${project} AND ${environments.slug} = ${environmentSlug}`),
+    environment,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ${key}`),
     source: part(secrets, sql`${secrets.id} IN ${source}`),
     sourcePlace: part(environments, sql`${environments.id} IN (SELECT s.environment_id FROM secrets s WHERE s.id IN ${source})`),
@@ -697,12 +693,8 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
       return {
         writes: [amended(secrets, holder, { sourceId: null, sourceSetAt: null, sourceSetBy: null, updatedAt: new Date(at) })],
         entry: {
-          kept: true,
           action: 'reference.break',
-          actor: caller.principal,
-          credential: caller.credential.id,
-          request: shown.request,
-          ip: shown.ip,
+          ...attributed(caller, shown),
           objects: [...new Set([`project:${place.id}`, `environment:${environment.id}`, `principal:${caller.principal}`, `credential:${caller.credential.id}`, `secret:${holder.id}`,
             `secret:${holder.sourceId}`, ...(from === undefined ? [] : [`project:${from.projectId}`, `environment:${from.environmentId}`])])],
           detail: { key, secret: holder.id, source: holder.sourceId },
@@ -724,74 +716,43 @@ function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Ope
   }
   const over = keys.length > MOST_KEYS;
   const names = sql.param(over ? [] : keys.map((item) => item.key));
-  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
+  const { project, here, base } = keyReads(shown.token, projectSlug, environmentSlug, mine);
   const read = {
-    ...callerParts(shown.token, project),
-    project: part(projects, sql`${projects.slug} = ${projectSlug}`),
-    environment,
+    ...base,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ANY(${names}::text[])`),
     dismissed: part(dismissedKeys, sql`${dismissedKeys.environmentId} = ${here} AND ${dismissedKeys.key} = ANY(${names}::text[])`),
   };
-  const placed = placeOf(projectSlug, environmentSlug);
-  return {
-    read,
-    denied: refusedTo('missing.dismiss', shown, vault, {
-      where: { project: projectSlug, environment: environmentSlug },
-      objects: (seen: Seen<typeof read>) => {
-        const { place, environment: named, config } = placed(seen);
-        return [...(place === undefined ? [] : [`project:${place.id}`]), ...[named, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
+  return editKeys(input, shown, vault, read, ({ caller, place, named, environment, seen, unsealed, at }) => {
+    if (unsealed.secret + unsealed.dismissed > 0) return { refused: 'unreadable' };
+    const holds = new Set(seen.secret.filter((row) => row.environmentId === environment.id && row.archivedAt === null).map((row) => row.key));
+    if (environment.parentId !== null && keys.some((item) => item.dismissed && holds.has(item.key))) return { refused: 'held_here' };
+    const now = new Date(at);
+    const rows = new Map(seen.dismissed.filter((row) => row.environmentId === environment.id).map((row) => [row.key, row]));
+    const writes: Write[] = [];
+    const outcomes: [string, 'dismissed' | 'restored' | 'unchanged'][] = [];
+    for (const { key, dismissed } of keys) {
+      const row = rows.get(key);
+      if ((row !== undefined && row.restoredAt === null) === dismissed) {
+        outcomes.push([key, 'unchanged']);
+        continue;
+      }
+      const by = { dismissedAt: now, dismissedBy: caller.principal, restoredAt: null, restoredBy: null };
+      writes.push(!dismissed ? amended(dismissedKeys, row!, { restoredAt: now, restoredBy: caller.principal })
+        : row === undefined ? put(dismissedKeys, { environmentId: environment.id, key, ...by }) : amended(dismissedKeys, row, by));
+      outcomes.push([key, dismissed ? 'dismissed' : 'restored']);
+    }
+    const said = (outcome: string) => outcomes.flatMap(([key, was]) => (was === outcome ? [key] : []));
+    return {
+      writes,
+      entry: {
+        action: 'missing.dismiss',
+        ...attributed(caller, shown),
+        objects: keyObjects(caller, place, environment, mine ? named : undefined),
+        detail: { ...(mine ? { personal: named.slug } : {}), dismissed: said('dismissed'), restored: said('restored') },
       },
-    }),
-    decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      const { place, environment: named, config } = placed(seen);
-      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
-      const denied = deniedIn(caller, named, mine, ['secret.write']);
-      if (denied !== undefined) return denied;
-      if (over) return { refused: 'too_many_dismissals' };
-      let environment = named;
-      if (mine) {
-        if (config !== undefined && config.owner !== caller.principal) return { refused: 'unreadable' };
-        if (config === undefined) return { refused: unsealed.environment > 0 ? 'unreadable' : 'no_config' };
-        if (!live(config)) return { refused: 'no_access' };
-        environment = config;
-      }
-      if (unsealed.secret + unsealed.dismissed > 0) return { refused: 'unreadable' };
-      const holds = new Set(seen.secret.filter((row) => row.environmentId === environment.id && row.archivedAt === null).map((row) => row.key));
-      if (environment.parentId !== null && keys.some((item) => item.dismissed && holds.has(item.key))) return { refused: 'held_here' };
-      const now = new Date(at);
-      const rows = new Map(seen.dismissed.filter((row) => row.environmentId === environment.id).map((row) => [row.key, row]));
-      const writes: Write[] = [];
-      const outcomes: [string, 'dismissed' | 'restored' | 'unchanged'][] = [];
-      for (const { key, dismissed } of keys) {
-        const row = rows.get(key);
-        if ((row !== undefined && row.restoredAt === null) === dismissed) {
-          outcomes.push([key, 'unchanged']);
-          continue;
-        }
-        const by = { dismissedAt: now, dismissedBy: caller.principal, restoredAt: null, restoredBy: null };
-        writes.push(!dismissed ? amended(dismissedKeys, row!, { restoredAt: now, restoredBy: caller.principal })
-          : row === undefined ? put(dismissedKeys, { environmentId: environment.id, key, ...by }) : amended(dismissedKeys, row, by));
-        outcomes.push([key, dismissed ? 'dismissed' : 'restored']);
-      }
-      const said = (outcome: string) => outcomes.flatMap(([key, was]) => (was === outcome ? [key] : []));
-      return {
-        writes,
-        entry: {
-          kept: true,
-          action: 'missing.dismiss',
-          actor: caller.principal,
-          credential: caller.credential.id,
-          request: shown.request,
-          ip: shown.ip,
-          objects: [`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`],
-          detail: { ...(mine ? { personal: named.slug } : {}), dismissed: said('dismissed'), restored: said('restored') },
-        },
-        answer: { keys: Object.fromEntries(outcomes) },
-      };
-    },
-  };
+      answer: { keys: Object.fromEntries(outcomes) },
+    };
+  });
 }
 
 function secretPrune(input: Presented & SecretPrune, vault: Deciding): Operation<Parts, Answers['secret.prune']> {
@@ -802,60 +763,33 @@ function secretPrune(input: Presented & SecretPrune, vault: Deciding): Operation
     || !Number.isSafeInteger(minVersion) || minVersion < 1 || minVersion > MOST_VERSION) {
     throw new TypeError("a key's versions are pruned by its place's slugs, or the caller's personal config of it, its name, and a positive integer minVersion");
   }
-  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
+  const { project, here, base } = keyReads(shown.token, projectSlug, environmentSlug, mine);
   const read = {
-    ...callerParts(shown.token, project),
-    project: part(projects, sql`${projects.slug} = ${projectSlug}`),
-    environment,
+    ...base,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ${key}`),
   };
-  const placed = placeOf(projectSlug, environmentSlug);
-  return {
-    read,
-    denied: refusedTo('secret.prune', shown, vault, {
-      where: { project: projectSlug, environment: environmentSlug },
-      objects: (seen: Seen<typeof read>) => {
-        const { place, environment: named, config } = placed(seen);
-        return [...(place === undefined ? [] : [`project:${place.id}`]), ...[named, mine ? config : undefined].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
+  return editKeys(input, shown, vault, read, ({ caller, place, named, environment, seen, unsealed, at }) => {
+    if (unsealed.secret > 0) return { refused: 'unreadable' };
+    const row = seen.secret.find((found) => found.environmentId === environment.id && found.key === key);
+    if (row === undefined) return { refused: 'unknown_key' };
+    if (row.archivedAt !== null) return { refused: 'archived' };
+    if (row.sourceId !== null) return { refused: 'is_reference' };
+    if (row.currentVersion === null) return { refused: 'no_value' };
+    if (minVersion > row.currentVersion) return { refused: 'unknown_version' };
+    const from = row.minVersion ?? 1;
+    if (minVersion < from) return { refused: 'looser' };
+    const writes: Write[] = from === minVersion ? [] : [amended(secrets, row, { minVersion, updatedAt: new Date(at) })];
+    return {
+      writes,
+      entry: {
+        action: 'secret.prune',
+        ...attributed(caller, shown),
+        objects: [...new Set([...keyObjects(caller, place, environment, mine ? named : undefined), `secret:${row.id}`])],
+        detail: { ...(mine ? { personal: named.slug } : {}), key, from, minVersion },
       },
-    }),
-    decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      const { place, environment: named, config } = placed(seen);
-      if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
-      const denied = deniedIn(caller, named, mine, ['secret.write']);
-      if (denied !== undefined) return denied;
-      if (mine && config !== undefined && config.owner !== caller.principal) return { refused: 'unreadable' };
-      if (mine && config !== undefined && !live(config)) return { refused: 'no_access' };
-      if (mine && config === undefined) return { refused: unsealed.environment > 0 ? 'unreadable' : 'unknown_key' };
-      const environment = mine ? config! : named;
-      if (unsealed.secret > 0) return { refused: 'unreadable' };
-      const row = seen.secret.find((found) => found.environmentId === environment.id && found.key === key);
-      if (row === undefined) return { refused: 'unknown_key' };
-      if (row.archivedAt !== null) return { refused: 'archived' };
-      if (row.sourceId !== null) return { refused: 'is_reference' };
-      if (row.currentVersion === null) return { refused: 'no_value' };
-      if (minVersion > row.currentVersion) return { refused: 'unknown_version' };
-      const from = row.minVersion ?? 1;
-      if (minVersion < from) return { refused: 'looser' };
-      const writes: Write[] = from === minVersion ? [] : [amended(secrets, row, { minVersion, updatedAt: new Date(at) })];
-      return {
-        writes,
-        entry: {
-          kept: true,
-          action: 'secret.prune',
-          actor: caller.principal,
-          credential: caller.credential.id,
-          request: shown.request,
-          ip: shown.ip,
-          objects: [...new Set([`project:${place.id}`, `environment:${environment.id}`, ...(mine ? [`environment:${named.id}`] : []), `principal:${caller.principal}`, `credential:${caller.credential.id}`, `secret:${row.id}`])],
-          detail: { ...(mine ? { personal: named.slug } : {}), key, from, minVersion },
-        },
-        answer: { key, minVersion, currentVersion: row.currentVersion },
-      };
-    },
-  };
+      answer: { key, minVersion, currentVersion: row.currentVersion },
+    };
+  });
 }
 
 export const secretOperations: Operations<SecretsChanges> = { 'secret.write': secretWrite, 'secret.prune': secretPrune, 'secret.rename': secretRename, 'secret.refile': secretRefile, 'reference.break': referenceBreak, 'missing.dismiss': missingDismiss };

@@ -122,10 +122,9 @@ export const INSTANCE_ROLES = {
     protected: ['audit.read'],
   },
   developer: {
-    name: 'Developer',
-    description: 'Read, use and write secrets.',
-    permissions: ['secret.read', 'secret.use', 'secret.write'],
-    protected: ['secret.use', 'secret.write'],
+    ...ROLES.developer,
+    permissions: [...ROLES.developer.permissions],
+    protected: [...ROLES.developer.protected],
   },
   admin: {
     name: 'Admin',
@@ -539,6 +538,11 @@ export function managesService(holder: Holdings, setting: ServiceSetting | null,
   return account.grants.every((grant) => givesService(holder, setting, grant.role, grant.place));
 }
 
+export function serviceHoldings(account: ServiceAccount, policy: Policy): Holdings {
+  const grants = account.grants.map(({ role, place }) => ({ projectId: place.projectId, environmentId: place.environmentId ?? null, role }));
+  return { ...NOTHING, policy, service: true, grants };
+}
+
 export function issuesCredential(
   holder: Holdings,
   setting: ServiceSetting | null,
@@ -548,7 +552,7 @@ export function issuesCredential(
 ): boolean {
   if (!managesService(holder, setting, actor, account)) return false;
   const policy = holder.policy ?? DEFAULT_POLICY;
-  const held: Holdings = { ...NOTHING, policy, service: true, grants: account.grants.map(({ role, place }) => ({ projectId: place.projectId, environmentId: place.environmentId ?? null, role })) };
+  const held = serviceHoldings(account, policy);
   return scope.every(({ role, place, kept }) => givesService(holder, setting, role, place, kept)
     && ((kept ?? grantDefinition(policy, { projectId: place.projectId, environmentId: place.environmentId ?? null, role }))?.permissions.every((permission) => allows(held, permission, place)) ?? false));
 }

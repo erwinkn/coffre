@@ -7,7 +7,8 @@ import { PROJECT_PAGES } from './pages.ts';
 export const bindingFields = z.record(z.string(), z.unknown());
 export type BindingFields = z.output<typeof bindingFields>;
 
-export const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const slug = z.string().regex(SLUG);
 export const PERSONAL_SUFFIX = '@me';
 
 export function personalOf(environment: string): string | null {
@@ -36,7 +37,8 @@ export const displayName = z.string().trim().min(1).max(120);
 export const folderName = z.string().min(1).max(64)
   .refine((name) => name === name.trim(), 'a folder name cannot start or end with a space')
   .refine((name) => !/[/\p{Cc}\p{Cs}]/u.test(name), 'a folder name cannot hold "/", a control character or half of a surrogate pair');
-export const secretKey = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+export const SECRET_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const secretKey = z.string().regex(SECRET_KEY);
 export const SERVICE_MEMBER = /^token:[^\s:]\S*$/;
 export function isServiceMember(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 256 && !/[\0\p{Cs}]/u.test(value) && SERVICE_MEMBER.test(value);

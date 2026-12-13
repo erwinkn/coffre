@@ -36,7 +36,7 @@ export class SessionLost extends Error {
   }
 }
 
-const ASKED = new Set<PropertyKey>(['unsafe', 'begin', 'reserve']);
+export const asksDatabase = (key: PropertyKey) => key === 'unsafe' || key === 'begin' || key === 'reserve';
 
 export function postgresSession(url: string, options: Omit<ClientOptions, 'max'> = {}): PostgresClient {
   let lost = false;
@@ -49,7 +49,7 @@ export function postgresSession(url: string, options: Omit<ClientOptions, 'max'>
   return new Proxy(client, {
     get(target, key) {
       const value: unknown = target[key as keyof typeof target];
-      if (typeof value !== 'function' || !ASKED.has(key)) return value;
+      if (typeof value !== 'function' || !asksDatabase(key)) return value;
       return (...args: unknown[]) => (lost ? refused() : value.apply(target, args));
     },
   });
@@ -83,10 +83,12 @@ function asPgSends<T extends object>(client: T): T {
 function sent<T>(value: T): T | string | Uint8Array | null {
   if (value === undefined) return null;
   if (Array.isArray(value)) return arrayText(value);
+  return scalar(value) ?? (plain(value) ? JSON.stringify(value) : value);
+}
+
+function scalar(value: unknown): string | Uint8Array | null {
   if (value instanceof Date) return value.toISOString();
-  const bytes = bytesOf(value);
-  if (bytes !== null) return bytes;
-  return plain(value) ? JSON.stringify(value) : value;
+  return bytesOf(value);
 }
 
 function plain(value: unknown): value is object {
@@ -106,9 +108,9 @@ function arrayText(values: unknown[]): string {
   return `{${values.map((value) => {
     if (value === null || value === undefined) return 'NULL';
     if (Array.isArray(value)) return arrayText(value);
-    const bytes = bytesOf(value);
-    if (bytes !== null) return `\\\\x${Buffer.from(bytes).toString('hex')}`;
-    const text = value instanceof Date ? value.toISOString() : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const item = scalar(value);
+    if (item instanceof Uint8Array) return `\\\\x${Buffer.from(item).toString('hex')}`;
+    const text = item ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
     return `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
   }).join(',')}}`;
 }

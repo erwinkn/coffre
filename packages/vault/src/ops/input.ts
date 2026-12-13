@@ -1,6 +1,7 @@
-import { isServiceMember } from '@coffre/core/schemas';
+import { isServiceMember, ROW_ID, SECRET_KEY, SLUG } from '@coffre/core/schemas';
 import type { Bound, Presented, Trace } from '@coffre/core/vault';
 
+export { ROW_ID as UUID, SECRET_KEY as KEY, SLUG };
 export const HASH = /^[0-9a-f]{64}$/;
 
 export const long = (value: unknown, most: number): value is string => typeof value === 'string' && value.length <= most && !value.includes('\0') && Buffer.from(value).toString() === value;
@@ -26,6 +27,6 @@ export function bound(input: Bound): Trace & { bound: string } {
   return { ...traced(input), bound: service };
 }
 
-export const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-
 export const MOST_KEYS = 2000;
+
+export const labelled = (value: unknown): value is string => text(value) && value.length <= 120 && value !== '' && value === value.trim() && !/\p{Cc}/u.test(value);

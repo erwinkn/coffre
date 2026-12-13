@@ -1,14 +1,14 @@
-import type { Called, EnvironmentEdit, EnvironmentEdited, Forked, PlaceDelete, PlaceDeleted, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
+import type { Called, EnvironmentCreate, EnvironmentEdit, EnvironmentEdited, Forked, PlaceDelete, PlaceDeleted, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
 import { ownsProject, runsInstance, type Permission } from '@coffre/core/access';
 import { displayName, environmentSlug, folderName, personalOf, slug } from '@coffre/core/schemas';
 import { z } from 'zod';
 
 import { keyCounts, personalConfigs, places, type PlaceRow } from '../../db/queries/places.ts';
 import { can, permissionsAt, placeOf, projectsReached } from '../caller.ts';
-import { changed, weighed } from '../change.ts';
+import { changed, reviewed } from '../change.ts';
 import { badRequest, refusal } from '../errors.ts';
 import type { ApiContext } from '../context.ts';
-import { route } from '../route.ts';
+import { dryRunFlag, route } from '../route.ts';
 
 function oneChange<T>(asked: (T | null)[], noChange: T): T {
   const changes = asked.filter((change) => change !== null);
@@ -29,10 +29,8 @@ const environmentView = (left: EnvironmentEdited): EnvironmentView => ({ slug: l
 export type Deletion = PlaceDeleted;
 export type DeletionResult = { dryRun: boolean; deletion: Deletion };
 
-const dryRunFlag = z.object({ dryRun: z.enum(['1', 'true']).optional() }).strict();
-
-async function deletion(ctx: Parameters<typeof changed>[0], change: PlaceDelete, dryRun: boolean, what: string): Promise<DeletionResult> {
-  return { dryRun, deletion: dryRun ? await weighed(ctx, change, what) : await changed(ctx, change, what) };
+async function deletion(ctx: ApiContext, change: PlaceDelete, dryRun: boolean, what: string): Promise<DeletionResult> {
+  return { dryRun, deletion: await reviewed(ctx, change, what, dryRun) };
 }
 
 const lists = (who: Called, place: ReturnType<typeof placeOf>) => can(who, 'secret.read', place) || can(who, 'secret.use', place);
@@ -46,10 +44,27 @@ function checkProjectSlug(ctx: ApiContext, slug: string) {
 }
 
 type EnvironmentMade = {
-  environment: { slug: string; name: string; archivedAt: string | null; protected: boolean };
+  environment: EnvironmentView;
   created: boolean;
   forked: null | (Forked & { from: string; inherits: boolean });
 };
+
+const environmentInput = z.object({ name: displayName.optional(), from: slug.optional(), references: z.boolean().optional(), inherit: z.boolean().optional() });
+
+function createEnvironment(project: string, environment: string, input: z.output<typeof environmentInput>): EnvironmentCreate {
+  const personal = personalOf(environment);
+  const { from, inherit, references } = input;
+  if (personal !== null) {
+    if (from !== undefined || inherit !== undefined || references !== undefined) throw badRequest('a personal config inherits from the environment it is a config of: no `from`');
+    return { op: 'environment.create', project, environment: personal, mine: true };
+  }
+  const named = environmentSlug.safeParse(environment);
+  if (!named.success) throw badRequest(named.error.issues[0]?.message ?? `"${environment}" is not a valid environment`);
+  if (from === undefined && (inherit === true || references === true)) throw badRequest('a fork names the environment it forks: `from`');
+  if (inherit === true && references === true) throw badRequest('a fork inherits its parent, or holds references to it: not both');
+  const copy = from === undefined || inherit === true ? undefined : { from, references: references === true };
+  return { op: 'environment.create', project, environment, mine: false, parent: copy === undefined ? (from ?? null) : null, protected: false, ...(copy === undefined ? {} : { copy }) };
+}
 
 type Listed = {
   slug: string;
@@ -162,27 +177,15 @@ export const placeRoutes = {
   }),
 
   ...route('PUT /projects/:project/:environment', {
-    input: z.object({ name: displayName.optional(), from: slug.optional(), references: z.boolean().optional(), inherit: z.boolean().optional() }),
+    input: environmentInput,
     run: async (ctx, { params, input }): Promise<EnvironmentMade> => {
-      const { project } = params;
-      const of = personalOf(params.environment);
-      const path = `${project}/${params.environment}`;
-      if (of !== null) {
-        if (input.from !== undefined || input.inherit !== undefined || input.references !== undefined) throw badRequest('a personal config inherits from the environment it is a config of: no `from`');
-        const made = await changed(ctx, { op: 'environment.create', project, environment: of, mine: true }, path);
-        return { environment: { slug: params.environment, name: params.environment, archivedAt: null, protected: made.protected }, created: true, forked: null };
-      }
-      const named = environmentSlug.safeParse(params.environment);
-      if (!named.success) throw badRequest(named.error.issues[0]?.message ?? `"${params.environment}" is not a valid environment`);
-      const { from } = input;
-      if (from === undefined && (input.inherit === true || input.references === true)) throw badRequest('a fork names the environment it forks: `from`');
-      if (input.inherit === true && input.references === true) throw badRequest('a fork inherits its parent, or holds references to it: not both');
-      const copy = from === undefined || input.inherit === true ? undefined : { from, references: input.references === true };
-      const made = await changed(ctx, { op: 'environment.create', project, environment: params.environment, mine: false, parent: copy === undefined ? (from ?? null) : null, protected: false, ...(copy === undefined ? {} : { copy }) }, path);
+      const { project, environment } = params;
+      const change = createEnvironment(project, environment, input);
+      const made = await changed(ctx, change, `${project}/${environment}`);
       return {
-        environment: { slug: params.environment, name: params.environment, archivedAt: null, protected: made.protected },
+        environment: { slug: environment, name: environment, archivedAt: null, protected: made.protected },
         created: true,
-        forked: from === undefined ? null : { from, ...(made.forked ?? { keys: 0, references: 0, copied: [] }), inherits: copy === undefined },
+        forked: input.from === undefined ? null : { from: input.from, ...(made.forked ?? { keys: 0, references: 0, copied: [] }), inherits: input.inherit === true },
       };
     },
   }),

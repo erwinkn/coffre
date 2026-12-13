@@ -312,6 +312,11 @@ function accountOf(provider: SigninProvider, profile: SigninProfile): Account {
   return { provider: provider.id, issuer: hashed(provider.issuer), subject, emails: [...new Set(addresses)].slice(0, MAX_EMAILS) };
 }
 
+async function endSession(runtime: CoffreRuntime, shown: ReturnType<typeof presented>, route: string, cookies?: string[]): Promise<Response | null> {
+  const ended = await ask<'credential.end'>(runtime, { ...shown, op: 'credential.end', credential: null, of: null });
+  return 'refused' in ended && ended.refused !== 'unauthenticated' ? refused(route, shown.request, ended.refused, cookies) : null;
+}
+
 export const signOut: Path = async (request, runtime, sourceIp, _track, access) => {
   const { auth } = runtime;
   const behindAccess = auth.mode === 'cloudflare';
@@ -319,9 +324,8 @@ export const signOut: Path = async (request, runtime, sourceIp, _track, access) 
   const clear = behindAccess ? [] : [clearCookieHeader(auth, sessionCookieName(auth))];
   const session = behindAccess ? (access?.session ?? null) : sessionCookie(request, auth);
   if (session !== null) {
-    const shown = presented(session, sourceIp);
-    const ended = await ask<'credential.end'>(runtime, { ...shown, op: 'credential.end', credential: null, of: null });
-    if ('refused' in ended && ended.refused !== 'unauthenticated') return refused('POST /auth/signout', shown.request, ended.refused, clear);
+    const failure = await endSession(runtime, presented(session, sourceIp), 'POST /auth/signout', clear);
+    if (failure !== null) return failure;
   }
   return redirectResponse(behindAccess ? '/cdn-cgi/access/logout' : '/login', clear, 303);
 };
@@ -335,10 +339,7 @@ export const logout: Path = async (request, runtime, sourceIp, _track, access) =
     if (credential.ambient && !isSameOrigin(request, runtime.publicUrl)) throw new ApiError('cross_origin', 'a change sent with a browser session must come from coffre itself');
     if (tokenKind(credential.token) === 'workload') throw new ApiError('unauthenticated', "a workload's session signs out with its key's proof, Authorization: DPoP, never as a bearer token", 'workload');
     access?.ended();
-    const shown = presented(credential.token, sourceIp);
-    const ended = await ask<'credential.end'>(runtime, { ...shown, op: 'credential.end', credential: null, of: null });
-    if ('refused' in ended && ended.refused !== 'unauthenticated') return refused('POST /api/auth/logout', shown.request, ended.refused);
-    return jsonResponse({ signedOut: true });
+    return (await endSession(runtime, presented(credential.token, sourceIp), 'POST /api/auth/logout')) ?? jsonResponse({ signedOut: true });
   } catch (error) {
     return errorResponse(error);
   }
@@ -349,10 +350,8 @@ async function sessionLogout(request: Request, runtime: CoffreRuntime, session: 
   try {
     const proven = await provenSession(request, runtime, session);
     nonce = proven.nonce;
-    const shown = presented(session, sourceIp, proven.proof);
-    const ended = await ask<'credential.end'>(runtime, { ...shown, op: 'credential.end', credential: null, of: null });
-    const response = 'refused' in ended && ended.refused !== 'unauthenticated' ? refused('POST /api/auth/logout', shown.request, ended.refused) : jsonResponse({ signedOut: true });
-    return withNonce(response, nonce);
+    const failure = await endSession(runtime, presented(session, sourceIp, proven.proof), 'POST /api/auth/logout');
+    return withNonce(failure ?? jsonResponse({ signedOut: true }), nonce);
   } catch (error) {
     if (error instanceof SessionRefused) return error.response;
     const response = errorResponse(error);

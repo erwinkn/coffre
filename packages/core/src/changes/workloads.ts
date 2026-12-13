@@ -32,7 +32,7 @@ export type WorkloadProof = { oidc: { token: string; under: VerifiedUnder } } | 
 
 export type WorkloadSignin = { op: 'workload.signin'; service: string; proof: WorkloadProof; key: string; publicUrl: string; credential: string };
 
-export type Session = Issued & { binding: string; enrollmentId?: string; notAfter: string; places: string[] };
+export type Session = Exchanged & { enrollmentId?: string; notAfter: string; places: string[] };
 
 export type WorkloadRenew = { op: 'workload.renew' };
 

@@ -118,21 +118,20 @@ function oidcConfig(options: OidcOptions): OidcProviderConfig {
   };
 }
 
+function platform(options: Credentials & { id?: string; label?: string }, name: 'Google' | 'Microsoft', issuer: string, domain: string | null = null) {
+  return oidcConfig({
+    id: options.id ?? name.toLowerCase(), label: options.label ?? name, issuer,
+    clientId: options.clientId, clientSecret: options.clientSecret,
+    authorizationParams: domain ? { hd: domain, prompt: 'select_account' } : { prompt: 'select_account' },
+  });
+}
+
 export function google(
   options: Credentials & { id?: string; label?: string; domain?: string },
 ): OidcSigninProvider {
   const domain = options.domain?.trim().toLowerCase() || null;
   return new OidcSigninProvider({
-    ...oidcConfig({
-      id: options.id ?? 'google',
-      label: options.label ?? 'Google',
-      issuer: 'https://accounts.google.com',
-      clientId: options.clientId,
-      clientSecret: options.clientSecret,
-      authorizationParams: domain
-        ? { hd: domain, prompt: 'select_account' }
-        : { prompt: 'select_account' },
-    }),
+    ...platform(options, 'Google', 'https://accounts.google.com', domain),
     brand: 'google',
     hostedDomain: domain,
   });
@@ -150,14 +149,7 @@ export function microsoft(
     );
   }
   return new OidcSigninProvider({
-    ...oidcConfig({
-      id: options.id ?? 'microsoft',
-      label: options.label ?? 'Microsoft',
-      issuer: `https://login.microsoftonline.com/${tenant.toLowerCase()}/v2.0`,
-      clientId: options.clientId,
-      clientSecret: options.clientSecret,
-      authorizationParams: { prompt: 'select_account' },
-    }),
+    ...platform(options, 'Microsoft', `https://login.microsoftonline.com/${tenant.toLowerCase()}/v2.0`),
     brand: 'microsoft',
   });
 }

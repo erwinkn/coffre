@@ -4,21 +4,21 @@ import { randomUUID } from 'node:crypto';
 import {
   allows, definitionProblem, EVERYWHERE, FIXED_ROLES, givesService, INSTANCE_ROLES, isBuiltinRole, isInstanceRole, isScope, managesService, normalDefinition, normalScope, ownsInstance, PROJECT_ONLY_PERMISSIONS,
   ROLE_ID, ROLES, setsUpServices, unscoped,
-  type Filter, type Holdings, type InstanceRole, type Permission, type Place, type RoleDefinition, type Scope, type ServiceAccount,
+  type Filter, type InstanceRole, type Permission, type Place, type RoleDefinition, type Scope, type ServiceAccount,
 } from '@coffre/core/access';
 import { ROLE_REVISION, roleRevision, type AccessAnswers, type AccessChange, type AccessChanges, type AccessGrant, type LogAction, type MemberPut, type MemberRemove, type Presented, type RoleEdit, type ScopeInput, type SettingsEdit, type Standing } from '@coffre/core/vault';
 import { environments, grants, identities, policy, principals, projects, roles } from '@coffre/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { callerParts, refusedTo, type Asking, type Shown } from '../caller.ts';
+import { callerParts, refusedTo, type Shown } from '../caller.ts';
 import { amended, drop, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
 
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { managing, NOWHERE, ownsAllAsking, said } from './asking.ts';
 import type { Operations } from './index.ts';
-import { presented, text } from './input.ts';
-import { definitionsOf, managesSealed, onSession, projectsOf, runs, serviceOf, serviceParts, settingOf } from './services.ts';
+import { presented, text, SLUG } from './input.ts';
+import { definitionIn, withRoles, managesSealed, onSession, projectsOf, runs, serviceOf, serviceParts, settingOf } from './services.ts';
 
 const PRINCIPAL = /^(user|token):[^\s:]\S*$/;
 const isMember = (value: unknown): value is string => text(value) && PRINCIPAL.test(value) && (!value.startsWith('user:') || value === value.toLowerCase());
@@ -26,8 +26,6 @@ const isMember = (value: unknown): value is string => text(value) && PRINCIPAL.t
 const LIVE_PROJECTS = sql`(SELECT p.id FROM projects p WHERE strpos(p.slug, '~') = 0)`;
 
 const MOST_SLUGS = 1000;
-
-const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 function filterOf(value: unknown): Filter | undefined {
   if (value === 'all') return 'all';
@@ -104,6 +102,13 @@ const anotherOwner = (seen: readonly Row<typeof principals>[], principal: string
 
 const OWNERS_ONLY = { refused: 'not_allowed' };
 
+function admitted(was: Row<typeof principals> | undefined, id: string, by: string, now: Date, role: InstanceRole, scope: string | null): Fresh<typeof principals> {
+  const standing = { status: 'active', role, scope, statusChangedAt: now, statusChangedBy: by };
+  return was === undefined
+    ? { id, ...standing, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: by, frozenAt: null }
+    : { ...withoutMac(was), ...standing };
+}
+
 function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Parts, AccessAnswers['member.put']> {
   const shown = presented(input);
   const { principal, role, scope } = membership(input);
@@ -147,9 +152,7 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
         if (given === 'owner' && !ownsAllAsking(caller)) return OWNERS_ONLY;
         if (named(vault, principal) && !(given === 'owner' && written === null)) return { refused: 'configured_owner' };
         const now = new Date(at);
-        const row: Fresh<typeof principals> = was === undefined
-          ? { id: principal, status: 'active', role: given, scope: written, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
-          : { ...withoutMac(was), status: 'active', role: given, scope: written, statusChangedAt: now, statusChangedBy: caller.principal };
+        const row = admitted(was, principal, caller.principal, now, given, written);
         return {
           writes: [put(principals, row, was ?? null)],
           entry: said(was === undefined ? 'member.add' : 'member.restore', caller, shown, objects, { member: principal, role: given, scope: standing(given, written).scope, generation: row.generation }),
@@ -352,9 +355,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       const now = new Date(at);
       const writes: Write[] = [];
       if (admitting) {
-        const row: Fresh<typeof principals> = member === undefined
-          ? { id: principal, status: 'active', role: 'member', scope: null, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: caller.principal, statusChangedAt: now, statusChangedBy: caller.principal, frozenAt: null }
-          : { ...withoutMac(member), status: 'active', role: 'member', scope: null, statusChangedAt: now, statusChangedBy: caller.principal };
+        const row = admitted(member, principal, caller.principal, now, 'member', null);
         writes.push(put(principals, row, member ?? null));
       }
       const lines: JsonObject[] = [];
@@ -400,8 +401,6 @@ function definitionAsked(value: unknown): RoleDefinition | undefined {
   const definition = { name, description, permissions: [...permissions], protected: [...guarded] } as RoleDefinition;
   return definitionProblem(definition) === null ? normalDefinition(definition) : undefined;
 }
-
-const definitionIn = (row: Row<typeof roles>): RoleDefinition => ({ name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[] });
 
 function says(row: Row<typeof roles> | undefined, definition: RoleDefinition | null): boolean {
   if (row === undefined || definition === null) return row === undefined && definition === null;
@@ -501,11 +500,6 @@ function settingsEdit(input: Presented & SettingsEdit, vault: Deciding): Operati
       };
     },
   };
-}
-
-function withRoles(caller: Asking, defined: readonly Row<typeof roles>[]): Holdings {
-  const own = caller.holds;
-  return { ...own, policy: { ...own.policy, roles: { ...definitionsOf(defined), ...own.policy.roles } } };
 }
 
 function withoutMac<T extends { mac: unknown }>(row: T): Omit<T, 'mac'> {

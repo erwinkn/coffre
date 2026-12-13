@@ -36,15 +36,7 @@ export type ServiceBindings = {
   keys: Record<string, string>;
 };
 
-type Raw = {
-  status: string;
-  status_changed_by: string;
-  setting: string | null;
-  grants: RawGrant[];
-  bindings: { id: string; profile: string; issuer: string; jwks_uri: string; jwks: string | null; claims: string; scope: string | null; policy: string | null; label: string | null; created_at: string; created_by: string; last_used_at: string | null }[];
-  paths: Record<string, string>;
-  keys: Record<string, string>;
-};
+type Raw = Omit<ServiceBindings, 'admittedBy' | 'grants'> & { status_changed_by: string; grants: RawGrant[] };
 
 export type RawGrant = { project_id: string; environment_id: string | null; project: string | null; environment: string | null; role: string; name: string | null; permissions: string[] | null; protected: string[] | null };
 
@@ -87,9 +79,9 @@ export async function serviceBindings(db: Queryable, member: string, now: Date):
       (SELECT service_accounts FROM policy WHERE only_row) AS setting,
       ${liveGrants(now)} AS grants,
       (SELECT coalesce(json_agg(json_build_object(
-          'id', b.id, 'profile', b.profile, 'issuer', b.issuer, 'jwks_uri', b.jwks_uri, 'jwks', b.jwks, 'claims', b.claims,
-          'scope', b.scope, 'policy', b.policy, 'label', b.label, 'created_at', b.created_at, 'created_by', b.created_by,
-          'last_used_at', b.last_used_at) ORDER BY b.created_at, b.id), '[]')
+          'id', b.id, 'profile', b.profile, 'issuer', b.issuer, 'jwksUri', b.jwks_uri, 'jwks', b.jwks, 'claims', b.claims,
+          'scope', b.scope, 'policy', b.policy, 'label', b.label, 'createdAt', b.created_at, 'createdBy', b.created_by,
+          'lastUsedAt', b.last_used_at) ORDER BY b.created_at, b.id), '[]')
         FROM live b) AS bindings,
       (SELECT coalesce(json_object_agg(place.id, place.path), '{}') FROM (
         SELECT pr.id::text AS id, pr.slug AS path FROM projects pr WHERE pr.id IN (SELECT id FROM named) AND strpos(pr.slug, '~') = 0
@@ -107,18 +99,9 @@ export async function serviceBindings(db: Queryable, member: string, now: Date):
     setting: row.setting,
     grants: row.grants.map(grantRow),
     bindings: row.bindings.map((binding) => ({
-      id: binding.id,
-      profile: binding.profile,
-      issuer: binding.issuer,
-      jwksUri: binding.jwks_uri,
-      jwks: binding.jwks,
-      claims: binding.claims,
-      scope: binding.scope,
-      policy: binding.policy,
-      label: binding.label,
-      createdAt: new Date(binding.created_at).toISOString(),
-      createdBy: binding.created_by,
-      lastUsedAt: binding.last_used_at === null ? null : new Date(binding.last_used_at).toISOString(),
+      ...binding,
+      createdAt: new Date(binding.createdAt).toISOString(),
+      lastUsedAt: binding.lastUsedAt === null ? null : new Date(binding.lastUsedAt).toISOString(),
     })),
     paths: row.paths,
     keys: row.keys,

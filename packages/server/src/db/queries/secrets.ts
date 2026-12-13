@@ -50,13 +50,10 @@ export const SECRET = sql`jsonb_build_object('id', t.id, 'projectId', t.project_
 
 export const projectOf = (row: Wire): ProjectRow => ({ id: row.id as string, slug: row.slug as string, archived: row.archived as boolean, deleted: (row.slug as string).includes('~') });
 export const environmentOf = (row: Wire): EnvironmentRow => ({
-  id: row.id as string,
+  ...projectOf(row),
   projectId: row.projectId as string,
-  slug: row.slug as string,
   parentId: row.parentId as string | null,
   owner: row.owner as string | null,
-  archived: row.archived as boolean,
-  deleted: (row.slug as string).includes('~'),
   protected: row.protected as boolean,
 });
 export const secretOf = (row: Wire): SecretRow => {

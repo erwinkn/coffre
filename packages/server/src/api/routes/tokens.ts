@@ -1,12 +1,13 @@
 import type { JsonObject } from '@coffre/client';
-import { isScope, MAX_PERSONAL_TOKEN_MINUTES, MAX_SCOPE_PLACES, managesService, runsInstance, type Permission, type Place, type RoleDefinition, type Scope, type ServiceAccount } from '@coffre/core/access';
+import { MAX_PERSONAL_TOKEN_MINUTES, MAX_SCOPE_PLACES, managesService, runsInstance, type Place, type ServiceAccount } from '@coffre/core/access';
 import { generateToken, hashToken, tokenHint } from '@coffre/core/identity';
 import { roleId, slug } from '@coffre/core/schemas';
-import type { Answers, Called, TokenCreate } from '@coffre/core/vault';
+import type { Answers, Called, CredentialEnd, TokenCreate } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import { memberTokens, type MemberTokens, type TokenRow } from '../../db/queries/tokens.ts';
-import { changed, weighed } from '../change.ts';
+import { grantRoles, settingOf } from '../caller.ts';
+import { changed, reviewed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
 import { route } from '../route.ts';
@@ -64,33 +65,30 @@ function drawn(kind: 'personal' | 'handle' | 'service', minutes: number, named: 
   return { token, credential: { token: hashToken(token).toString('hex'), minutes, label: named }, hint: tokenHint(token) };
 }
 
-function worded<E>(error: E): ApiError | E {
-  if (error instanceof ApiError && error.reason === 'not_a_person') {
-    return new ApiError('forbidden', 'only a person makes a personal token or a handle: a service account reads its values', 'not_a_person');
-  }
-  if (error instanceof ApiError && error.reason === 'use_only') {
-    return new ApiError('forbidden', 'this instance issues no service token (useOnly): trust the workload with a binding, and it signs in with its key', 'use_only');
-  }
-  return error;
+const tokenErrors = {
+  not_a_person: () => new ApiError('forbidden', 'only a person makes a personal token or a handle: a service account reads its values', 'not_a_person'),
+  use_only: () => new ApiError('forbidden', "this instance issues no service token (useOnly): trust the workload with a binding, and it signs in with its key", 'use_only'),
+};
+
+function tokenPlan({ scope, withheld }: Answers['token.create']): TokenPlan {
+  return { scope, ...(withheld === undefined ? {} : { withheld }) };
 }
 
-async function made(ctx: ApiContext, change: TokenCreate, token: string, what: string): Promise<IssuedToken> {
-  let answer: Answers['token.create'];
-  try {
-    answer = await changed(ctx, change, what);
-  } catch (error) {
-    throw worded(error);
-  }
-  return { id: answer.credential, token, expiresAt: answer.expiresAt, scope: answer.scope, ...(answer.withheld === undefined ? {} : { withheld: answer.withheld }) };
+function issued(token: string, answer: Answers['token.create']): IssuedToken {
+  return { id: answer.credential, token, expiresAt: answer.expiresAt, ...tokenPlan(answer) };
 }
 
-async function planned(ctx: ApiContext, change: TokenCreate, what: string): Promise<TokenPlan> {
-  try {
-    const { scope: reached, withheld } = await weighed(ctx, change, what);
-    return { scope: reached, ...(withheld === undefined ? {} : { withheld }) };
-  } catch (error) {
-    throw worded(error);
+function memberToken(member: string, input: z.output<typeof tokenInput>): { change: TokenCreate; token: string } {
+  if (member.startsWith('user:')) {
+    if (input.label === null) throw badRequest('a personal token needs a label, which every entry it makes names');
+    if (input.expiresInMinutes === undefined || input.expiresInDays !== undefined) throw badRequest('a personal token lasts expiresInMinutes, not days');
+    if (input.scope === undefined) throw badRequest('a personal token needs a scope: what it reaches, by path');
+    const { token, credential, hint } = drawn('personal', input.expiresInMinutes, input.label);
+    return { token, change: { op: 'token.create', kind: 'personal', member, credential, hint, scope: input.scope } };
   }
+  if (input.expiresInDays === undefined || input.expiresInMinutes !== undefined) throw badRequest('a service token lasts expiresInDays');
+  const { token, credential, hint } = drawn('service', input.expiresInDays * 24 * 60, input.label);
+  return { token, change: { op: 'token.create', kind: 'service', member, credential, hint, scope: input.scope ?? null } };
 }
 
 export function tokenScope(stored: string | null, slugs: Record<string, string>): Record<string, string> | null {
@@ -136,21 +134,19 @@ export function tokenView(row: TokenRow, slugs: Record<string, string>): TokenVi
 function manages(who: Called, read: MemberTokens): boolean {
   if (runsInstance(who.holds)) return true;
   if (who.holds.credentialScope != null || read.member === null) return false;
-  let setting: Scope | null = null;
-  try {
-    const parsed: unknown = read.setting === null ? null : JSON.parse(read.setting);
-    if (isScope(parsed)) setting = parsed;
-  } catch {
-    return false;
-  }
+  const setting = settingOf(read.setting);
   if (setting === null || read.member.grants.some((grant) => !grant.found)) return false;
   const kept = read.member.grants.filter((grant) => !grant.tombstone);
   const account: ServiceAccount = {
     grants: kept.map(({ projectId, environmentId, environmentSlug, role }) => ({ role, place: (environmentId === null ? { projectId } : { projectId, environmentId, environmentSlug: environmentSlug! }) as Place })),
     admittedBy: read.member.admittedBy,
   };
-  const named = Object.fromEntries(kept.flatMap(({ role, definition }) => (definition === null ? [] : [[role, { name: definition.name, description: '', permissions: definition.permissions as Permission[], protected: definition.protected as Permission[] } satisfies RoleDefinition]])));
-  return managesService({ ...who.holds, policy: { ...who.holds.policy, roles: { ...named, ...who.holds.policy.roles } } }, setting, who.principal, account);
+  return managesService(grantRoles(who, kept), setting, who.principal, account);
+}
+
+async function revoke(ctx: ApiContext, id: string, of: CredentialEnd['of'], what: string): Promise<{ revoked: true }> {
+  await changed(ctx, { op: 'credential.end', credential: id, of }, what);
+  return { revoked: true };
 }
 
 export const tokenRoutes = {
@@ -176,17 +172,10 @@ export const tokenRoutes = {
     run: async (ctx, { params, input, query }): Promise<IssuedToken | TokenPlan> => {
       signsIn(ctx);
       const member = memberOf(params.member);
-      const make = (change: TokenCreate, token: string) => (query.dryRun !== undefined ? planned(ctx, change, member) : made(ctx, change, token, member));
-      if (member.startsWith('user:')) {
-        if (input.label === null) throw badRequest('a personal token needs a label, which every entry it makes names');
-        if (input.expiresInMinutes === undefined || input.expiresInDays !== undefined) throw badRequest('a personal token lasts expiresInMinutes, not days');
-        if (input.scope === undefined) throw badRequest('a personal token needs a scope: what it reaches, by path');
-        const { token, credential, hint } = drawn('personal', input.expiresInMinutes, input.label);
-        return make({ op: 'token.create', kind: 'personal', member, credential, hint, scope: input.scope }, token);
-      }
-      if (input.expiresInDays === undefined || input.expiresInMinutes !== undefined) throw badRequest('a service token lasts expiresInDays');
-      const { token, credential, hint } = drawn('service', input.expiresInDays * 24 * 60, input.label);
-      return make({ op: 'token.create', kind: 'service', member, credential, hint, scope: input.scope ?? null }, token);
+      const { token, change } = memberToken(member, input);
+      const dryRun = query.dryRun !== undefined;
+      const answer = await reviewed(ctx, change, member, dryRun, tokenErrors);
+      return dryRun ? tokenPlan(answer) : issued(token, answer);
     },
   }),
 
@@ -194,8 +183,7 @@ export const tokenRoutes = {
     run: async (ctx, { params }): Promise<{ revoked: true }> => {
       signsIn(ctx);
       const member = memberOf(params.member);
-      await changed(ctx, { op: 'credential.end', credential: params.id, of: { member } }, 'that token');
-      return { revoked: true };
+      return revoke(ctx, params.id, { member }, 'that token');
     },
   }),
 
@@ -208,23 +196,22 @@ export const tokenRoutes = {
     run: async (ctx, { input }): Promise<IssuedToken> => {
       signsIn(ctx);
       const { token, credential, hint } = drawn('handle', input.expiresInMinutes, input.label);
-      return made(ctx, { op: 'token.create', kind: 'handle', credential, hint, paths: input.paths }, token, 'that handle');
+      const answer = await changed(ctx, { op: 'token.create', kind: 'handle', credential, hint, paths: input.paths }, 'that handle', tokenErrors);
+      return issued(token, answer);
     },
   }),
 
   ...route('DELETE /handles/:id', {
     run: async (ctx, { params }): Promise<{ revoked: true }> => {
       signsIn(ctx);
-      await changed(ctx, { op: 'credential.end', credential: params.id, of: 'handle' }, 'that handle');
-      return { revoked: true };
+      return revoke(ctx, params.id, 'handle', 'that handle');
     },
   }),
 
   ...route('DELETE /sessions/:id', {
     run: async (ctx, { params }): Promise<{ revoked: true }> => {
       signsIn(ctx);
-      await changed(ctx, { op: 'credential.end', credential: params.id, of: null }, 'that session');
-      return { revoked: true };
+      return revoke(ctx, params.id, null, 'that session');
     },
   }),
 };

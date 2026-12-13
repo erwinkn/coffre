@@ -3,7 +3,7 @@ import type {
   BatchOptions, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, JwksKey,
   ProxiedCredential, Rewrapped, Sealed, Signed, SignOptions, VerifyOptions,
 } from './credential.ts';
-import { base64url, fromBase64url } from './dpop.ts';
+import { base64url, fromBase64url, JSON_MESSAGE_BYTES } from './dpop.ts';
 
 type Body = JsonObject;
 type Invalid = (detail?: string) => Error;
@@ -15,11 +15,27 @@ export function computeFailure(what: Action) {
   return what === 'answered jwks for' ? 'coffre answered no jwks' : `coffre ${what} nothing`;
 }
 
-export function signRequest(credential: string, bytes: Uint8Array, { purpose, format }: SignOptions) {
-  return { sign: { credential, message: base64url(bytes), purpose, format } };
+export function signMethod(
+  credential: string,
+  compute: (asked: Body) => Promise<Body>,
+  raw: (query: string, bytes: Uint8Array<ArrayBuffer>) => Promise<Body>,
+  signature: (body: Body) => string,
+): ProxiedCredential['sign'] {
+  const sign = async (message: string | Uint8Array, { purpose, format, details }: SignOptions & { details?: boolean } = {}) => {
+    const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
+    let body: Body;
+    if (bytes.length > JSON_MESSAGE_BYTES) {
+      const query = `?sign=${encodeURIComponent(credential)}${purpose === undefined ? '' : `&purpose=${encodeURIComponent(purpose)}`}${format === undefined ? '' : `&format=${encodeURIComponent(format)}`}`;
+      body = await raw(query, bytes as Uint8Array<ArrayBuffer>);
+    } else {
+      body = await compute({ sign: { credential, message: base64url(bytes), purpose, format } });
+    }
+    return decodeSignature(signature(body), body, details);
+  };
+  return sign as ProxiedCredential['sign'];
 }
 
-export function decodeSignature(signature: string, body: Body, details?: boolean): string | Signed {
+function decodeSignature(signature: string, body: Body, details?: boolean): string | Signed {
   if (details !== true) return signature;
   if (typeof body.version !== 'number' || typeof body.alg !== 'string') throw new Error('coffre signed nothing: missing version metadata');
   return { signature, version: body.version, alg: body.alg as Signed['alg'], ...(typeof body.kid === 'string' ? { kid: body.kid } : {}) };

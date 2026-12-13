@@ -8,7 +8,7 @@ import {
   issuedGrant,
   issuesCredential,
   narrowest,
-  NOTHING,
+  serviceHoldings,
   ownsProject,
   scopeDefinition,
   scopeWithReads,
@@ -46,11 +46,11 @@ import { callerParts, refusedTo } from '../caller.ts';
 import { amended, part, put, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { asking } from './asking.ts';
+import { asking, by } from './asking.ts';
 import type { Operations } from './index.ts';
-import { long, presented, text } from './input.ts';
-import { definitionsOf, manages, projectsOf, sensitiveIn, serviceOf, serviceParts, settingOf, withheldOf } from './services.ts';
-import { by, labelled, scopeAsked, sealedScope, SLUG, type Wanted } from './signin.ts';
+import { long, presented, text, labelled, SLUG } from './input.ts';
+import { issuancePolicy, manages, projectsOf, sensitiveIn, serviceOf, serviceParts, settingOf, withheldOf } from './services.ts';
+import { scopeAsked, sealedScope, type Wanted } from './signin.ts';
 
 const MOST_URL = 2048;
 const MOST_KEY = 256;
@@ -198,10 +198,10 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
       const live = seen.live.filter((binding) => binding.principal === member && binding.generation === row.generation && binding.revokedAt === null)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : 1));
       const holder = caller.holds;
-      const policy: Policy = { ...holder.policy, roles: { ...definitionsOf(seen.heldAs), ...definitionsOf(seen.asked), ...holder.policy.roles } };
+      const policy: Policy = issuancePolicy(holder, seen);
       const issuer: Holdings & { policy: Policy } = { ...holder, policy };
       const setting = settingOf(seen);
-      const holds: Holdings = { ...NOTHING, policy, service: true, grants: account.grants.map(({ role, place }) => ({ projectId: place.projectId, environmentId: place.environmentId ?? null, role })) };
+      const holds = serviceHoldings(account, policy);
 
       const found = (grant: { projectId: string | null; environmentId?: string | null }): { place: Place; path: string } | undefined => {
         const project = [...seen.holding, ...seen.project].find((other) => other.id === grant.projectId);
@@ -281,7 +281,6 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
           writes,
           entry: {
             ...by(caller, shown),
-            kept: true,
             action: 'token.bind',
             objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `principal:${member}`, ...made.flatMap((binding) => [`binding:${binding.id}`, `binding:${binding.replaces}`]), ...made.flatMap((binding) => objects(binding.scope))])],
             detail: { principal: member, reason: 'keys_replaced', issuer: rekeyed.issuer, jwksUri, keys: uploaded.keys, bindings: made.map(({ id, scope, replaces }) => ({ binding: id, scope, replaces: [replaces] })) },
@@ -364,7 +363,6 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
         ],
         entry: {
           ...by(caller, shown),
-          kept: true,
           action: 'token.bind',
           objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `principal:${member}`, `binding:${id}`, ...replaces.map(({ row: other }) => `binding:${other.id}`), ...objects(sealed)])],
           detail: {
@@ -404,7 +402,6 @@ function tokenUnbind(input: Presented & TokenUnbind, vault: Deciding): Operation
         writes: [amended(bindings, row, { revokedAt: new Date(at), revokedBy: caller.principal })],
         entry: {
           ...by(caller, shown),
-          kept: true,
           action: 'token.unbind',
           objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `principal:${member}`, `binding:${id}`],
           detail: { binding: id, principal: member, reason: 'removed' },

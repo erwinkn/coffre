@@ -62,6 +62,19 @@ type Raw = {
   }[] | null;
 };
 
+function standing(row: Pick<Raw, 'id' | 'status' | 'role' | 'scope' | 'scope_slugs' | 'status_changed_at' | 'passkeys' | 'status_changed_by'>) {
+  return {
+    id: row.id,
+    status: row.status,
+    role: row.role,
+    scope: row.scope,
+    scopeSlugs: row.scope_slugs ?? {},
+    statusChangedAt: iso(row.status_changed_at),
+    passkeyCount: row.passkeys ?? 0,
+    statusChangedBy: row.status_changed_by,
+  };
+}
+
 const iso = (value: Date | string): string => new Date(value).toISOString();
 
 export async function members(
@@ -127,17 +140,10 @@ export async function members(
       ORDER BY m.id${members}`,
   );
   return rows.map((row) => ({
-    id: row.id,
-    status: row.status,
-    role: row.role,
-    scope: row.scope,
+    ...standing(row),
     queriedPlace: row.queried_place,
     roleHolds: row.role_holds === true,
     roleDefinition: row.role_name === null ? null : { name: row.role_name, permissions: row.role_permissions ?? [], protected: row.role_protected ?? [] },
-    scopeSlugs: row.scope_slugs ?? {},
-    statusChangedAt: iso(row.status_changed_at),
-    passkeyCount: row.passkeys ?? 0,
-    statusChangedBy: row.status_changed_by,
     toRotate: row.to_rotate === null ? null : Number(row.to_rotate),
     account: row.account === null ? null : row.account.map(grantRow),
     setting: row.setting,
@@ -159,39 +165,7 @@ export async function members(
   }));
 }
 
-export async function projectNamed(db: Queryable, slug: string): Promise<PlaceRow | null> {
-  const rows = await rowsOf<{ project_id: string; project_archived_at: Date | string | null; folder: string | null; id: string | null; slug: string; archived_at: Date | string | null; protected: boolean; owner: string | null; parent_id: string | null; parent_slug: string | null; parent_archived: boolean | null; parent_protected: boolean | null }>(
-    db,
-    sql`
-      SELECT p.id AS project_id, p.archived_at AS project_archived_at, p.folder,
-        e.id, e.slug, e.archived_at, e.protected, e.owner,
-        parent.id AS parent_id, parent.slug AS parent_slug, parent.archived_at IS NOT NULL AS parent_archived, parent.protected AS parent_protected
-      FROM projects p
-      LEFT JOIN environments e ON e.project_id = p.id AND strpos(e.slug, '~') = 0
-      LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0
-      WHERE p.slug = ${slug} AND strpos(p.slug, '~') = 0
-      ORDER BY e.slug`,
-  );
-  const [first] = rows;
-  if (first === undefined) return null;
-  const at = (value: Date | string | null) => (value === null ? null : iso(value));
-  return {
-    id: first.project_id,
-    slug,
-    archived: first.project_archived_at !== null,
-    archivedAt: at(first.project_archived_at),
-    folder: first.folder,
-    environments: rows.flatMap((row) => (row.id === null ? [] : [{
-      id: row.id,
-      slug: row.slug,
-      archived: row.archived_at !== null,
-      archivedAt: at(row.archived_at),
-      protected: row.protected,
-      owner: row.owner,
-      parent: row.parent_id === null ? null : { id: row.parent_id, slug: row.parent_slug!, archived: row.parent_archived!, protected: row.parent_protected! },
-    }])),
-  };
-}
+export { projectNamed } from './places.ts';
 
 export async function projectSlugs(db: Queryable, ids: readonly string[]): Promise<Record<string, string>> {
   const rows = await rowsOf<{ id: string; slug: string }>(db, sql`SELECT id, slug FROM projects WHERE id = ANY(${sql.param([...ids])}::uuid[]) AND strpos(slug, '~') = 0`);
@@ -345,14 +319,7 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
   );
   if (row === undefined) return null;
   return {
-    id: row.id,
-    status: row.status,
-    role: row.role,
-    scope: row.scope,
-    scopeSlugs: row.scope_slugs ?? {},
-    statusChangedAt: iso(row.status_changed_at),
-    passkeyCount: row.passkeys ?? 0,
-    statusChangedBy: row.status_changed_by,
+    ...standing(row),
     live: { grants: Number(row.grants), sessions: Number(row.sessions), tokens: Number(row.tokens), identities: Number(row.identities), apps: Number(row.apps) },
     keys: (row.keys ?? []).map(({ principal: _, ...key }) => ({ ...key, at: key.at === null ? null : iso(key.at) })),
     personal: row.personal ?? [],

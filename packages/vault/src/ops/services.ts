@@ -1,4 +1,4 @@
-import { isScope, managesService, runsInstance, type Permission, type Place, type RoleDefinition, type Scope, type ScopeGrant, type ServiceAccount } from '@coffre/core/access';
+import { isScope, managesService, runsInstance, type Holdings, type Permission, type Place, type RoleDefinition, type Scope, type ScopeGrant, type ServiceAccount } from '@coffre/core/access';
 import { environments, grants, policy, principals, projects, roles } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
@@ -79,13 +79,24 @@ export function managesSealed(caller: Asking, seen: ServiceSeen, member: string,
   const account = serviceOf(seen, member, at);
   const setting = settingOf(seen);
   if (account === null || setting === null) return false;
-  const { holds } = caller;
-  const named = Object.fromEntries(seen.heldAs.filter((row) => !row.instance).map((row): [string, RoleDefinition] => [row.id, { name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[] }]));
-  return managesService({ ...holds, policy: { ...holds.policy, roles: { ...named, ...holds.policy.roles } } }, setting, caller.principal, account);
+  return managesService(withRoles(caller, seen.heldAs), setting, caller.principal, account);
+}
+
+export const definitionIn = (row: Row<typeof roles>): RoleDefinition => ({
+  name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[],
+});
+
+export function withRoles(caller: Asking, defined: readonly Row<typeof roles>[]): Holdings {
+  const own = caller.holds;
+  return { ...own, policy: { ...own.policy, roles: { ...definitionsOf(defined), ...own.policy.roles } } };
 }
 
 export const definitionsOf = (rows: readonly Row<typeof roles>[]) =>
-  Object.fromEntries(rows.filter((row) => !row.instance).map((row): [string, RoleDefinition] => [row.id, { name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[] }]));
+  Object.fromEntries(rows.filter((row) => !row.instance).map((row): [string, RoleDefinition] => [row.id, definitionIn(row)]));
+
+export function issuancePolicy(holder: Asking['holds'], seen: Pick<ServiceSeen, 'heldAs'> & { asked: Row<typeof roles>[] }) {
+  return { ...holder.policy, roles: { ...definitionsOf(seen.heldAs), ...definitionsOf(seen.asked), ...holder.policy.roles } };
+}
 
 export const MAX_PARENTS = 3;
 

@@ -2,11 +2,10 @@ import type { JsonObject } from '@coffre/core/schemas';
 import { credentials, mcpApprovals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { amended, part, WRITE_MS, type Operation, type Parts, type Seen } from '../change.ts';
+import { amended, part, type Operation, type Parts, type Seen } from '../change.ts';
+import { heldUntil } from '../credential-time.ts';
 import type { Row } from '../rows.ts';
-
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const HASH = /^[0-9a-f]{64}$/;
+import { HASH, UUID } from './input.ts';
 
 type ViaParts = {
   viaConnection: ReturnType<typeof part<typeof credentials>>;
@@ -82,5 +81,3 @@ export function liveConnection(connection: Row<typeof credentials>, principal: s
 export function waiting(row: Row<typeof mcpApprovals>, connection: string, digest: string, at: number): boolean {
   return row.connectionId === connection && row.status === 'pending' && row.digest.toString('hex') === digest && heldUntil(row) > at;
 }
-
-export const heldUntil = (row: { expiresAt: Date }) => row.expiresAt.getTime() - WRITE_MS;

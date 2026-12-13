@@ -1,3 +1,4 @@
+import { ROW_ID as UUID } from '../schemas.ts';
 import type { JsonObject } from '@coffre/client';
 import { BindingInvalid, claimAt, KEY_NAMING_PROFILES, type BindingClaims, type BindingPolicy, type CheckedBinding, type WorkloadProfile } from './workloads.ts';
 
@@ -6,7 +7,6 @@ export type ProfileRules = {
   token(claims: JsonObject, binding: { issuer: string; claims: BindingClaims; policy: BindingPolicy }): string | null;
 };
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SERVICE_ACCOUNT_SUB = /^system:serviceaccount:([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?):([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$/;
 const GOOGLE_ID = /^[1-9]\d{0,31}$/;
 const AZURE_V1 = /^https:\/\/sts\.windows\.net\/([0-9a-f-]{36})\/$/;

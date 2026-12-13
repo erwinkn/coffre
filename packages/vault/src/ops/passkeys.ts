@@ -8,11 +8,10 @@ import { callerParts, refusedTo } from '../caller.ts';
 import { amended, part, put, type Seen, type Write } from '../change.ts';
 import { verifyPasskeyAssertion, verifyPasskeyRegistration } from '../passkeys.ts';
 import type { Row } from '../rows.ts';
-import { asking, NOWHERE, ownsAllAsking, said } from './asking.ts';
+import { asking, NOWHERE, ownsAllAsking, said, revoke } from './asking.ts';
 import type { Operations } from './index.ts';
-import { HASH, presented, text } from './input.ts';
+import { HASH, presented, text, UUID } from './input.ts';
 
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const failed = { refused: 'touch_failed' };
 type KeyRow = Row<typeof passkeys>;
 export function keyPart(input: NewPasskey | Touch | undefined) {
@@ -159,7 +158,7 @@ export const passkeyOperations: Operations<PasskeyChanges> = {
       const writes: Write[] = removed.map(row => amended(passkeys, row, { removedAt: now, removedBy: caller.principal }));
       writes.push(amended(principals, target, { passkeys: remaining || null, passkeysResetAt: now }));
       if (session) {
-        writes.push(amended(credentials, caller.credential, { revokedAt: now, revokedBy: member }));
+        writes.push(revoke(caller.credential, now, member));
         const { mac: _, ...old } = caller.credential;
         const confirmedAt = !remaining ? null : vault.passkeys === 'off' ? old.confirmedAt : now;
         writes.push(put(credentials, { ...old, id, label: session.label, tokenHash: Buffer.from(session.token, 'hex'), createdAt: now, confirmedAt, lastUsedAt: null, lastUsedIp: null }));

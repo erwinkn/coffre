@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { ApiContext } from '../api/context.ts';
 import { changed } from '../api/change.ts';
 import { badRequest, conflict, forbidden } from '../api/errors.ts';
+import { renameKey, writeKeys } from '../api/routes/secrets.ts';
 import { runRoute } from '../api/router.ts';
 import type { WorkloadTransport } from '../workloads/transport.ts';
 import type { Tool, ToolContext } from './tools.ts';
@@ -77,8 +78,8 @@ function replacing(replaced: Replaced | undefined): Replaces {
 }
 
 async function written(ctx: ApiContext, secret: string, write: Omit<KeyWrite, 'key' | 'replaces' | 'inherit'>, replaced: Replaced | undefined): Promise<void> {
-  const { project, environment, key } = splitSecret(secret);
-  await changed(ctx, { op: 'secret.write', project, environment, mine: false, keys: [{ key, ...write, replaces: replacing(replaced) } as KeyWrite] }, secret);
+  const path = splitSecret(secret);
+  await changed(ctx, writeKeys(path, [{ key: path.key, ...write, replaces: replacing(replaced) } as KeyWrite]), secret);
 }
 
 const CHANGE_OUTPUT = {
@@ -239,8 +240,7 @@ const RENAME = secretTool({
       return [{ label: 'Secret', value: secret, kind: 'mono' }, { label: 'Becomes', value: `${project}/${environment}/${newKey}`, kind: 'mono' }, ...replaced];
     },
     apply: async (ctx, { secret, newKey }, { replaced }) => {
-      const { project, environment, key } = splitSecret(secret);
-      await changed(ctx, { op: 'secret.rename', project, environment, mine: false, key, to: newKey, replaces: replacing(replaced) }, secret);
+      await changed(ctx, renameKey(splitSecret(secret), newKey, replacing(replaced)), secret);
       return {};
     },
   },

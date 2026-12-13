@@ -37,14 +37,33 @@ const ROLE_ID = sql.raw(`'^[a-z][a-z0-9-]{1,31}$'`);
 const folderCheck = (name: string, column: AnyPgColumn) =>
   check(name, sql`${column} IS NULL OR (char_length(${column}) BETWEEN 1 AND 64 AND ${column} !~ '[/[:cntrl:]]' AND ${column} = btrim(${column}))`);
 
+const restrict = (name: string, column: AnyPgColumn, target: AnyPgColumn) =>
+  foreignKey({ name, columns: [column], foreignColumns: [target] }).onDelete('restrict');
+
+const created = () => ({
+  createdAt: at('created_at').notNull(),
+  createdBy: text('created_by').notNull(),
+});
+
+const revoked = () => ({
+  revokedAt: at('revoked_at'),
+  revokedBy: text('revoked_by'),
+});
+
+const placeColumns = () => ({
+  slug: text().notNull(),
+  name: text().notNull(),
+  createdAt: at('created_at').notNull(),
+  archivedAt: at('archived_at'),
+});
+
+const expiryIndex = (table: string, { expiresAt }: { expiresAt: AnyPgColumn }) => index(`${table}_expiry_idx`).on(expiresAt);
+
 export const projects = pgTable(
   'projects',
   {
     id: uuid().primaryKey(),
-    slug: text().notNull(),
-    name: text().notNull(),
-    createdAt: at('created_at').notNull(),
-    archivedAt: at('archived_at'),
+    ...placeColumns(),
     folder: text(),
     mac: mac(),
   },
@@ -61,10 +80,7 @@ export const environments = pgTable(
   {
     id: uuid().primaryKey(),
     projectId: uuid('project_id').notNull(),
-    slug: text().notNull(),
-    name: text().notNull(),
-    createdAt: at('created_at').notNull(),
-    archivedAt: at('archived_at'),
+    ...placeColumns(),
     parentId: uuid('parent_id'),
     owner: text(),
     protected: boolean().notNull(),
@@ -79,11 +95,7 @@ export const environments = pgTable(
     check('environments_owner_check', sql`${table.owner} IS NULL OR (${table.parentId} IS NOT NULL AND ${table.owner} LIKE 'user:_%')`),
     macCheck('environments_mac_check', table.mac),
     uniqueIndex('environments_parent_id_owner_key').on(table.parentId, table.owner).where(sql`strpos(${table.slug}, '~') = 0`),
-    foreignKey({
-      name: 'environments_project_id_fkey',
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-    }).onDelete('restrict'),
+    restrict('environments_project_id_fkey', table.projectId, projects.id),
     foreignKey({
       name: 'environments_parent_in_project',
       columns: [table.parentId, table.projectId],
@@ -128,26 +140,14 @@ export const secrets = pgTable(
     check('secrets_pair_check', sql`(${table.pairId} IS NULL) = (${table.pairHalf} IS NULL) AND (${table.pairHalf} IS NULL OR ${table.pairHalf} IN ('private', 'public'))`),
     folderCheck('secrets_folder_check', table.folder),
     macCheck('secrets_mac_check', table.mac),
-    foreignKey({
-      name: 'secrets_project_id_fkey',
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'secrets_environment_id_fkey',
-      columns: [table.environmentId],
-      foreignColumns: [environments.id],
-    }).onDelete('restrict'),
+    restrict('secrets_project_id_fkey', table.projectId, projects.id),
+    restrict('secrets_environment_id_fkey', table.environmentId, environments.id),
     foreignKey({
       name: 'secrets_environment_in_project',
       columns: [table.environmentId, table.projectId],
       foreignColumns: [environments.id, environments.projectId],
     }),
-    foreignKey({
-      name: 'secrets_source_id_fkey',
-      columns: [table.sourceId],
-      foreignColumns: [table.id],
-    }).onDelete('restrict'),
+    restrict('secrets_source_id_fkey', table.sourceId, table.id),
     index('secrets_source_idx').on(table.sourceId).where(sql`${table.sourceId} IS NOT NULL`),
   ],
 );
@@ -166,8 +166,7 @@ export const secretVersions = pgTable(
     kekProvider: text('kek_provider').notNull(),
     kekId: text('kek_id').notNull(),
     kekVersion: text('kek_version').notNull(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     firstWrittenAt: at('first_written_at').notNull(),
     plaintext: text(),
     sensitive: boolean().notNull(),
@@ -178,11 +177,7 @@ export const secretVersions = pgTable(
     check('secret_versions_iv_check', sql`octet_length(${table.iv}) = 12`),
     check('secret_versions_auth_tag_check', sql`octet_length(${table.authTag}) = 16`),
     check('secret_versions_plain_check', sql`${table.plaintext} IS NULL OR NOT ${table.sensitive}`),
-    foreignKey({
-      name: 'secret_versions_secret_id_fkey',
-      columns: [table.secretId],
-      foreignColumns: [secrets.id],
-    }).onDelete('restrict'),
+    restrict('secret_versions_secret_id_fkey', table.secretId, secrets.id),
     index('secret_versions_created_by_idx').on(table.createdBy, table.secretId),
   ],
 );
@@ -202,11 +197,7 @@ export const dismissedKeys = pgTable(
     primaryKey({ name: 'dismissed_keys_pkey', columns: [table.environmentId, table.key] }),
     macCheck('dismissed_keys_mac_check', table.mac),
     check('dismissed_keys_key_check', sql`${table.key} ~ '^[A-Za-z_][A-Za-z0-9_]{0,127}$'`),
-    foreignKey({
-      name: 'dismissed_keys_environment_id_fkey',
-      columns: [table.environmentId],
-      foreignColumns: [environments.id],
-    }).onDelete('restrict'),
+    restrict('dismissed_keys_environment_id_fkey', table.environmentId, environments.id),
   ],
 );
 
@@ -220,8 +211,7 @@ export const principals = pgTable(
     passkeys: integer(),
     passkeysResetAt: at('passkeys_reset_at'),
     generation: integer().notNull(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     statusChangedAt: at('status_changed_at').notNull(),
     statusChangedBy: text('status_changed_by').notNull(),
     frozenAt: at('frozen_at'),
@@ -260,21 +250,9 @@ export const grants = pgTable(
     macCheck('grants_mac_check', table.mac),
     unique('grants_on_project').on(table.principal, table.projectId),
     unique('grants_on_environment').on(table.principal, table.environmentId),
-    foreignKey({
-      name: 'grants_principal_fkey',
-      columns: [table.principal],
-      foreignColumns: [principals.id],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'grants_project_id_fkey',
-      columns: [table.projectId],
-      foreignColumns: [projects.id],
-    }).onDelete('restrict'),
-    foreignKey({
-      name: 'grants_environment_id_fkey',
-      columns: [table.environmentId],
-      foreignColumns: [environments.id],
-    }).onDelete('restrict'),
+    restrict('grants_principal_fkey', table.principal, principals.id),
+    restrict('grants_project_id_fkey', table.projectId, projects.id),
+    restrict('grants_environment_id_fkey', table.environmentId, environments.id),
     index('grants_project_idx').on(table.projectId),
     index('grants_environment_idx').on(table.environmentId),
   ],
@@ -325,11 +303,9 @@ export const identities = pgTable(
     generation: integer().notNull(),
     principal: text().notNull(),
     email: text(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     lastSignInAt: at('last_sign_in_at'),
-    revokedAt: at('revoked_at'),
-    revokedBy: text('revoked_by'),
+    ...revoked(),
     activeSubject: text('active_subject').generatedAlwaysAs(ACTIVE_SUBJECT),
     mac: mac(),
   },
@@ -338,11 +314,7 @@ export const identities = pgTable(
     check('identities_provider_check', sql`${table.provider} ~ '^[a-z0-9][a-z0-9-]{0,31}$'`),
     macCheck('identities_mac_check', table.mac),
     unique('identities_member_generation_key').on(table.id, table.principal, table.generation),
-    foreignKey({
-      name: 'identities_principal_fkey',
-      columns: [table.principal],
-      foreignColumns: [principals.id],
-    }).onDelete('restrict'),
+    restrict('identities_principal_fkey', table.principal, principals.id),
     uniqueIndex('identities_active_subject').on(table.provider, table.issuerHash, table.activeSubject),
     index('identities_principal_idx').on(table.principal, table.generation),
   ],
@@ -362,23 +334,17 @@ export const bindings = pgTable(
     scope: text(),
     policy: text(),
     label: text(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     lastUsedAt: at('last_used_at'),
     frozenAt: at('frozen_at'),
-    revokedAt: at('revoked_at'),
-    revokedBy: text('revoked_by'),
+    ...revoked(),
     mac: mac(),
   },
   (table) => [
     check('bindings_principal_check', sql`${table.principal} LIKE 'token:%'`),
     check('bindings_claims_check', sql`${table.claims}::jsonb IS NOT NULL`),
     macCheck('bindings_mac_check', table.mac),
-    foreignKey({
-      name: 'bindings_principal_fkey',
-      columns: [table.principal],
-      foreignColumns: [principals.id],
-    }).onDelete('restrict'),
+    restrict('bindings_principal_fkey', table.principal, principals.id),
     index('bindings_live_idx')
       .on(table.principal, table.issuer, table.generation, table.createdAt, table.id)
       .where(sql`${table.revokedAt} IS NULL`),
@@ -401,14 +367,12 @@ export const credentials = pgTable(
     scope: text(),
     places: text(),
     label: text(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     expiresAt: at('expires_at').notNull(),
     lastUsedAt: at('last_used_at'),
     lastUsedIp: text('last_used_ip'),
     frozenAt: at('frozen_at'),
-    revokedAt: at('revoked_at'),
-    revokedBy: text('revoked_by'),
+    ...revoked(),
     jkt: text(),
     notAfter: at('not_after'),
     ancestors: text(),
@@ -434,21 +398,13 @@ export const credentials = pgTable(
     unique('credentials_code_hash_key').on(table.codeHash),
     check('credentials_code_hash_check', sql`${table.codeHash} IS NULL OR (${table.kind} = 'mcp' AND octet_length(${table.codeHash}) = 32)`),
     macCheck('credentials_mac_check', table.mac),
-    foreignKey({
-      name: 'credentials_principal_fkey',
-      columns: [table.principal],
-      foreignColumns: [principals.id],
-    }).onDelete('restrict'),
+    restrict('credentials_principal_fkey', table.principal, principals.id),
     foreignKey({
       name: 'credentials_identity_id_fkey',
       columns: [table.identityId, table.principal, table.generation],
       foreignColumns: [identities.id, identities.principal, identities.generation],
     }).onDelete('restrict'),
-    foreignKey({
-      name: 'credentials_enrollment_id_fkey',
-      columns: [table.enrollmentId],
-      foreignColumns: [enrollmentCodes.id],
-    }).onDelete('restrict'),
+    restrict('credentials_enrollment_id_fkey', table.enrollmentId, enrollmentCodes.id),
     index('credentials_live_idx').on(table.principal, table.expiresAt).where(sql`${table.revokedAt} IS NULL`),
     index('credentials_issued_by_idx').on(table.principal, table.createdBy, table.createdAt),
     index('credentials_enrollment_roots_idx')
@@ -456,7 +412,7 @@ export const credentials = pgTable(
       .where(sql`${table.kind} = 'workload' AND ${table.ancestors} IS NULL`),
     index('credentials_previous_token_idx').on(table.previousTokenHash).where(sql`${table.previousTokenHash} IS NOT NULL`),
     index('credentials_client_idx').on(sql`(${table.client}::jsonb ->> 'id')`).where(sql`${table.client} IS NOT NULL`),
-    index('credentials_expiry_idx').on(table.expiresAt),
+    expiryIndex('credentials', table),
   ],
 );
 
@@ -490,12 +446,8 @@ export const deviceLogins = pgTable(
           OR (${table.decision} = 'approved' AND ${table.principal} IS NOT NULL AND ${table.principal} LIKE 'user:%')
         ))`,
     ),
-    foreignKey({
-      name: 'device_logins_principal_fkey',
-      columns: [table.principal],
-      foreignColumns: [principals.id],
-    }).onDelete('restrict'),
-    index('device_logins_expiry_idx').on(table.expiresAt),
+    restrict('device_logins_principal_fkey', table.principal, principals.id),
+    expiryIndex('device_logins', table),
   ],
 );
 
@@ -507,8 +459,7 @@ export const enrollmentCodes = pgTable(
     codeHash: bytea('code_hash').notNull(),
     codeHint: text('code_hint').notNull(),
     scope: text().notNull(),
-    createdAt: at('created_at').notNull(),
-    createdBy: text('created_by').notNull(),
+    ...created(),
     createdWith: uuid('created_with'),
     expiresAt: at('expires_at').notNull(),
     supersededAt: at('superseded_at'),
@@ -519,11 +470,7 @@ export const enrollmentCodes = pgTable(
     check('enrollment_codes_code_hash_check', sql`octet_length(${table.codeHash}) = 32`),
     check('enrollment_codes_scope_check', sql`${table.scope}::jsonb IS NOT NULL`),
     macCheck('enrollment_codes_mac_check', table.mac),
-    foreignKey({
-      name: 'enrollment_codes_binding_id_fkey',
-      columns: [table.bindingId],
-      foreignColumns: [bindings.id],
-    }).onDelete('restrict'),
+    restrict('enrollment_codes_binding_id_fkey', table.bindingId, bindings.id),
     index('enrollment_codes_binding_idx').on(table.bindingId, table.createdAt.desc()),
   ],
 );
@@ -722,8 +669,7 @@ export const passkeys = pgTable('passkeys', {
   publicKey: bytea('public_key').notNull(),
   algorithm: integer().notNull(),
   name: text().notNull(),
-  createdAt: at('created_at').notNull(),
-  createdBy: text('created_by').notNull(),
+  ...created(),
   lastTouchedAt: at('last_touched_at'),
   removedAt: at('removed_at'),
   removedBy: text('removed_by'),

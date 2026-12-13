@@ -7,13 +7,14 @@ import {
   type BindingPolicy, type CallerIdentity, type DecodedToken, type ExchangeRefused,
 } from '@coffre/core/identity';
 import type { Answers, Asked, Presented, WorkloadRenew } from '@coffre/core/vault';
-import { bindings, credentials, enrollmentCodes, environments, policy, principals, projects } from '@coffre/db/schema';
+import { bindings, credentials, enrollmentCodes, environments, principals, projects } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { callerFrom, callerParts, ID, live as standing, refusedTo } from '../caller.ts';
-import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { amended, part, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
 import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
+import { adopted, instancePart, issue, NOWHERE } from './asking.ts';
 import type { Operations } from './index.ts';
 import { HASH, long, presented, text, traced } from './input.ts';
 
@@ -22,7 +23,6 @@ const ENROLLMENT_MS = 90_000;
 const SESSION_MS = 60 * 60_000;
 const RENEW_MARGIN_MS = WRITE_MS;
 const THUMBPRINT = /^[A-Za-z0-9_-]{43}$/;
-const NO_PROJECT = sql`(SELECT NULL::uuid WHERE false)`;
 const MOST_URL = 2048;
 
 function scopeOf(stored: string | null): string {
@@ -34,7 +34,26 @@ function scopeOf(stored: string | null): string {
   }
 }
 
-function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operation<Parts, Answers['token.exchange'], Map<string, 'unknown_signer' | 'malformed' | null>> {
+type Signatures = Map<string, 'unknown_signer' | 'malformed' | null>;
+
+function carriedKeys(jwksUri: string, rows: readonly Row<typeof bindings>[]) {
+  return jwksUri.startsWith(CARRIED) ? rows.filter(row => row.jwksUri === jwksUri) : [];
+}
+
+async function signatures(token: string, jwksUri: string, rows: readonly Row<typeof bindings>[]): Promise<Signatures> {
+  const sets = new Set(carriedKeys(jwksUri, rows).flatMap(row => row.jwks === null ? [] : [row.jwks]));
+  return new Map(await Promise.all([...sets].map(async jwks => [jwks, await signatureRefusal(token, jwks)] as const)));
+}
+
+function signatureFailure(jwksUri: string, live: readonly Row<typeof bindings>[], signed: Signatures) {
+  for (const row of carriedKeys(jwksUri, live)) {
+    const refused = row.jwks === null ? 'malformed' : signed.get(row.jwks);
+    if (refused !== null) return { refused: refused ?? 'malformed' };
+  }
+  return null;
+}
+
+function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operation<Parts, Answers['token.exchange'], Signatures> {
   const from = traced(input);
   const { service, token, under, publicUrl, credential } = input;
   if (!text(service) || typeof token !== 'string' || typeof under !== 'object' || under === null || !long(under.issuer, MOST_URL) || !long(under.jwksUri, MOST_URL) || !long(publicUrl, MOST_URL) || !text(credential) || !HASH.test(credential)) {
@@ -48,30 +67,25 @@ function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operati
     service: part(principals, sql`${principals.id} = ${service}`),
     bindings: part(bindings, sql`${bindings.id} IN (SELECT b.id FROM bindings b WHERE b.principal = ${service} AND b.issuer = ${issuer} AND b.revoked_at IS NULL
       AND b.generation = (SELECT p.generation FROM principals p WHERE p.id = ${service}) ORDER BY b.created_at, b.id LIMIT ${MAX_BINDINGS + 1})`),
-    instance: part(policy, sql`${policy.onlyRow}`),
+    instance: instancePart(),
   };
   type Read = typeof read;
-  const carried = (seen: Seen<Read>) => (jwksUri.startsWith(CARRIED) ? seen.bindings.filter((row) => row.jwksUri === jwksUri) : []);
   return {
     read,
     async check(seen: Seen<Read>) {
-      const sets = new Set(carried(seen).flatMap((row) => (row.jwks === null ? [] : [row.jwks])));
-      return new Map(await Promise.all([...sets].map(async (jwks) => [jwks, await signatureRefusal(token, jwks)] as const)));
+      return signatures(token, jwksUri, seen.bindings);
     },
-    decide(seen: Seen<Read>, at: number, unsealed: Unsealed<Read>, signed: Map<string, 'unknown_signer' | 'malformed' | null>) {
-      if (seen.instance.length === 0) return { refused: unsealed.instance > 0 ? 'tampered' : 'adopting' };
+    decide(seen: Seen<Read>, at: number, unsealed: Unsealed<Read>, signed: Signatures) {
+      const before = adopted(seen.instance, unsealed.instance);
+      if (before !== undefined) return before;
       if (unsealed.service + unsealed.bindings > 0) return { refused: 'tampered' };
       if ('refused' in decoded) return decoded;
       const [account] = seen.service;
       if (vault.workloads === null || vault.workloads.useOnly || account === undefined || account.status !== 'active') return { refused: 'no_match' };
       const live = seen.bindings.filter((row) => row.principal === account.id && row.generation === account.generation && row.revokedAt === null);
       if (live.length > MAX_BINDINGS) return { refused: 'no_match' };
-      if (jwksUri.startsWith(CARRIED)) {
-        for (const row of carried({ ...seen, bindings: live })) {
-          const refused = row.jwks === null ? 'malformed' : signed.get(row.jwks);
-          if (refused !== null) return { refused: refused ?? 'malformed' };
-        }
-      }
+      const failure = signatureFailure(jwksUri, live, signed);
+      if (failure !== null) return failure;
       const found = matchIdToken(decoded, live, { under: { issuer, jwksUri }, publicUrl, wanted: { kind: 'run' }, now: at });
       if ('refused' in found) return found;
       const { binding } = found;
@@ -80,10 +94,10 @@ function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operati
       const run = runClaims(found.claims);
       const spent = found.spends!;
       return {
-        writes: [put(credentials, {
-          id, kind: 'service', tokenHash: Buffer.from(credential, 'hex'), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: binding.generation, principal: account.id, identityId: null,
-          scope: scopeOf(binding.scope), places: null, label: binding.label, createdAt: now, createdBy: `binding:${binding.id}`, expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-          jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: JSON.stringify(run), client: null, challenge: null,
+        writes: [issue({
+          id, kind: 'service', tokenHash: Buffer.from(credential, 'hex'), generation: binding.generation, principal: account.id,
+          scope: scopeOf(binding.scope), label: binding.label, createdAt: now, createdBy: `binding:${binding.id}`, expiresAt,
+          run: JSON.stringify(run),
         })],
         once: spent,
         used: binding,
@@ -134,7 +148,7 @@ function reachedBy(scope: CredentialScope, found: { places: readonly Row<typeof 
   return [...reached].sort(([, a], [, b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id]) => id);
 }
 
-function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Operation<Parts, Answers['workload.signin'], Map<string, 'unknown_signer' | 'malformed' | null>> {
+function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Operation<Parts, Answers['workload.signin'], Signatures> {
   const from = traced(input);
   const { service, key, publicUrl, credential } = input;
   const proof = proofOf(input.proof);
@@ -153,22 +167,21 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
     roots: rootTimes(hash === null ? sql`false` : sql`${credentials.enrollmentId} = ${code} AND kind = 'workload' AND ancestors IS NULL AND revoked_at IS NULL AND expires_at > statement_timestamp()`),
     service: part(principals, sql`${principals.id} = ${service}`),
     bindings: part(bindings, sql`${bindings.id} IN ${candidates}`),
-    instance: part(policy, sql`${policy.onlyRow}`),
+    instance: instancePart(),
     projects: part(projects, sql`${projects.id} = ANY(${projectsNamed(candidates)})`),
     places: part(environments, sql`${environments.projectId} = ANY(${projectsNamed(candidates)})`),
   };
   type Read = typeof read;
-  const carried = (seen: Seen<Read>) => (proof.kind === 'oidc' && proof.under.jwksUri.startsWith(CARRIED) ? seen.bindings.filter((row) => row.jwksUri === proof.under.jwksUri) : []);
   return {
     read,
     databaseClock: () => proof.kind === 'enrollment',
     async check(seen: Seen<Read>) {
       if (proof.kind !== 'oidc') return new Map();
-      const sets = new Set(carried(seen).flatMap((row) => (row.jwks === null ? [] : [row.jwks])));
-      return new Map(await Promise.all([...sets].map(async (jwks) => [jwks, await signatureRefusal(proof.token, jwks)] as const)));
+      return signatures(proof.token, proof.under.jwksUri, seen.bindings);
     },
-    decide(seen: Seen<Read>, at: number, unsealed: Unsealed<Read>, signed: Map<string, 'unknown_signer' | 'malformed' | null>) {
-      if (seen.instance.length === 0) return { refused: unsealed.instance > 0 ? 'tampered' : 'adopting' };
+    decide(seen: Seen<Read>, at: number, unsealed: Unsealed<Read>, signed: Signatures) {
+      const before = adopted(seen.instance, unsealed.instance);
+      if (before !== undefined) return before;
       if (Object.values(unsealed).some((n) => n > 0)) return { refused: 'tampered' };
       if (proof.kind === 'oidc' && 'refused' in proof.decoded) return proof.decoded;
       const [account] = seen.service;
@@ -178,12 +191,8 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       let found: { binding: Row<typeof bindings>; claims: JsonObject; spends: Buffer | null; token: Buffer | null; exp: number | null };
       const [enrollment] = seen.code;
       if (proof.kind === 'oidc') {
-        if (proof.under.jwksUri.startsWith(CARRIED)) {
-          for (const row of carried({ ...seen, bindings: live })) {
-            const refused = row.jwks === null ? 'malformed' : signed.get(row.jwks);
-            if (refused !== null) return { refused: refused ?? 'malformed' };
-          }
-        }
+        const failure = signatureFailure(proof.under.jwksUri, live, signed);
+        if (failure !== null) return failure;
         const decoded = proof.decoded as DecodedToken;
         const matched = matchIdToken(decoded, live, { under: proof.under, publicUrl, wanted: { kind: 'session', jkt: key }, now: at });
         if ('refused' in matched) return matched;
@@ -214,11 +223,11 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
       const run = runClaims(found.claims);
       const now = new Date(at);
       return {
-        writes: [put(credentials, {
-          id, kind: 'workload', tokenHash: Buffer.from(credential, 'hex'), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: binding.generation, principal: account.id, identityId: null,
+        writes: [issue({
+          id, kind: 'workload', tokenHash: Buffer.from(credential, 'hex'), generation: binding.generation, principal: account.id,
           scope, places: JSON.stringify(places.map((environmentId) => ({ environmentId, personal: false }))), label: binding.label, createdAt: now, createdBy: `binding:${binding.id}`,
-          expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-          jkt: key, notAfter: new Date(notAfter), ancestors: null, constraints: null, enrollmentId: enrollment?.id ?? null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
+          expiresAt,
+          jkt: key, notAfter: new Date(notAfter), enrollmentId: enrollment?.id ?? null,
         })],
         ...(found.spends === null ? {} : { once: found.spends }),
         ...(enrollment && { until: expiresAt.getTime() - WRITE_MS, finishBy: at + WRITE_MS }),
@@ -241,7 +250,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
 function workloadRenew(input: Presented & WorkloadRenew, vault: Deciding): Operation<Parts, Answers['workload.renew']> {
   const shown = presented(input);
   const read = {
-    ...callerParts(shown.token, NO_PROJECT),
+    ...callerParts(shown.token, NOWHERE),
     code: part(enrollmentCodes, sql`${enrollmentCodes.id} = (SELECT c.enrollment_id FROM credentials c WHERE c.token_hash = decode(${input.token}, 'hex'))`),
   };
   return {

@@ -3,6 +3,9 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import type { Row } from './rows.ts';
 
+export const WRITE_MS = 5000;
+export const heldUntil = (row: { expiresAt: Date }) => row.expiresAt.getTime() - WRITE_MS;
+
 export const ID = sql.raw('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}');
 
 export function endOf(own: Row<typeof credentials>, above: readonly Row<typeof credentials>[] = []): number {

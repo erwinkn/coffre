@@ -7,17 +7,17 @@ import { credentials, mcpApprovals, oauthClients, principals } from '@coffre/db/
 import { sql } from 'drizzle-orm';
 
 import { callerParts, ID, mcpCallerFrom, mcpClientOf, refusedTo } from '../caller.ts';
-import { amended, part, put, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
-import type { Fresh, Row } from '../rows.ts';
+import { amended, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { heldUntil } from '../credential-time.ts';
+import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { asking, NOWHERE, said } from './asking.ts';
+import { adopted, asking, by, instancePart, issue, NOWHERE, said, revoke } from './asking.ts';
 import type { Operations } from './index.ts';
-import { HASH, long, presented, text, traced } from './input.ts';
+import { HASH, long, presented, text, traced, UUID } from './input.ts';
 import { onSession } from './services.ts';
-import { adopted, by, instancePart, VAULT } from './signin.ts';
-import { heldUntil, liveConnection, waiting } from './via.ts';
+import { VAULT } from './signin.ts';
+import { liveConnection, waiting } from './via.ts';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 const CONNECTION_MINUTES = 365 * 24 * 60;
@@ -58,13 +58,6 @@ function clientAsked(value: McpClient | undefined): McpClient | undefined {
 const storedClient = (client: Pick<McpClient, 'id' | 'host' | 'registration' | 'redirectUri'>, scopes: readonly McpScope[]) =>
   JSON.stringify({ id: client.id, host: client.host, registration: client.registration, redirectUri: client.redirectUri, scopes: scopeString(scopes) });
 
-function mcpRow(fields: Pick<Fresh<typeof credentials>, 'id' | 'tokenHash' | 'codeHash' | 'generation' | 'principal' | 'label' | 'createdAt' | 'createdBy' | 'expiresAt' | 'ancestors' | 'client' | 'challenge'>): Fresh<typeof credentials> {
-  return {
-    kind: 'mcp', tokenHint: null, confirmedAt: null, previousTokenHash: null, identityId: null, scope: null, places: null, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-    jkt: null, notAfter: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, ...fields,
-  };
-}
-
 const isConnection = (row: Row<typeof credentials>) => row.kind === 'mcp' && row.ancestors === null;
 
 function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault: Deciding): Operation<Parts, Answers['mcp.connect']> {
@@ -101,13 +94,13 @@ function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault
       const now = new Date(at);
       const expiresAt = new Date(at + CODE_SECONDS * 1000);
       return {
-        writes: [put(credentials, mcpRow({
+        writes: [issue({
+          kind: 'mcp', scope: null,
           id, tokenHash: Buffer.from(code, 'hex'), codeHash: Buffer.from(code, 'hex'), generation: caller.credential.generation, principal: caller.principal, label: name, createdAt: now, createdBy: caller.principal,
-          expiresAt, ancestors: null, client: storedClient(client, scopes), challenge,
-        }))],
+          expiresAt, client: storedClient(client, scopes), challenge,
+        })],
         entry: {
           ...by(caller, shown),
-          kept: true,
           action: 'mcp.connect',
           objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, ...(client.registration === 'dcr' ? [`oauth_client:${client.id}`] : [])],
           detail: { connection: id, ...logged(client), scopes: scopeString(scopes) },
@@ -166,7 +159,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
       if (!row.tokenHash.equals(Buffer.from(held, 'hex'))) {
         if (row.expiresAt.getTime() <= at) return { refused: 'unknown_grant' };
         return {
-          writes: [amended(credentials, row, { revokedAt: now, revokedBy: VAULT })],
+          writes: [revoke(row, now, VAULT)],
           entry: {
             kept: true,
             action: 'mcp.disconnect', actor: null, credential: null, request: from.request, ip: from.ip,
@@ -178,7 +171,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
       }
 
       if ((row.challenge === null) === (code !== undefined)) return { refused: 'unknown_grant' };
-      if (row.expiresAt.getTime() - WRITE_MS <= at) return { refused: 'expired' };
+      if (heldUntil(row) <= at) return { refused: 'expired' };
       if (stored.id !== client) return { refused: 'wrong_client' };
       const who = seen.member.find((other) => other.id === row.principal);
       if (who === undefined || who.status !== 'active' || who.generation !== row.generation) return { refused: 'deactivated' };
@@ -196,7 +189,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
           const theirs = mcpClientOf(other.client);
           if (other.id === row.id || !isConnection(other) || other.challenge !== null || other.expiresAt.getTime() <= at || theirs?.id !== stored.id || !supersedes(scopes, theirs.scopes)) continue;
           superseded.push(other);
-          writes.push(amended(credentials, other, { revokedAt: now, revokedBy: row.principal }));
+          writes.push(revoke(other, now, row.principal));
         }
       } else {
         if (narrowed !== null && narrowed!.some((scope) => !stored.scopes.includes(scope))) return { refused: 'invalid_scope' };
@@ -204,13 +197,14 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
         writes.push(amended(credentials, row, { tokenHash: Buffer.from(tokens.refresh, 'hex'), previousTokenHash: Buffer.from(held, 'hex') }));
       }
       const expiresAt = new Date(Math.min(at + ACCESS_TOKEN_MINUTES * 60_000, ends.getTime()));
-      writes.push(put(credentials, mcpRow({
+      writes.push(issue({
+        kind: 'mcp', scope: null,
         id: access, tokenHash: Buffer.from(tokens.access, 'hex'), generation: row.generation, principal: row.principal, label: row.label, createdAt: now, createdBy: row.principal,
-        codeHash: null, expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...(parseJson(row.client!) as object), scopes: scopeString(scopes) }), challenge: null,
-      })));
+        expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...(parseJson(row.client!) as object), scopes: scopeString(scopes) }),
+      }));
       return {
         writes,
-        until: row.expiresAt.getTime() - WRITE_MS,
+        until: heldUntil(row),
         entry: {
           kept: superseded.length > 0,
           action: 'mcp.token', actor: row.principal, credential: row.id, request: from.request, ip: from.ip,
@@ -249,7 +243,7 @@ function mcpRevoke(input: Asked<'mcp.revoke'>): Operation<Parts, Answers['mcp.re
       const stored = row && mcpClientOf(row.client);
       if (row === undefined || stored === undefined || !live(row) || row.challenge !== null || (client !== null && client !== stored.id)) return { refused: 'unknown_grant' };
       return {
-        writes: [amended(credentials, row, { revokedAt: new Date(at), revokedBy: row.principal })],
+        writes: [revoke(row, new Date(at), row.principal)],
         entry: {
           kept: true,
           action: 'mcp.disconnect', actor: row.principal, credential: shown!.id, request: from.request, ip: from.ip,
