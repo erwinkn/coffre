@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { defineEnv, EnvError } from '@coffre/client/env';
 import { CoffreError, createClient } from '../src/index.ts';
+import { oidc, workload } from '../src/workload.ts';
 import { parseJson } from '../src/json.ts';
 
 const app = defineEnv({
@@ -134,4 +135,93 @@ test('a refused reveal stays a CoffreError', async () => {
     transport: async () => Response.json({ error: 'forbidden' }, { status: 403 }),
   });
   await assert.rejects(app.load(coffre, 'market/prod'), CoffreError);
+});
+
+test('a proxy credential uses the run configuration, never a same-named plaintext key', async (t) => {
+  const schema = defineEnv({
+    STRIPE: { type: 'credential', name: 'stripe' },
+    FILES: { type: 'credential', name: 'files', required: false },
+    HOOK: { type: 'string', secret: true },
+  });
+  const url = 'https://proxy.example/use/market/prod/stripe';
+  const source = { STRIPE: 'plain', COFFRE_CREDENTIALS: JSON.stringify({ stripe: url }), COFFRE_HANDLE: 'private-handle' };
+  const client = createClient({
+    url: 'https://coffre.example',
+    transport: async request => {
+      assert.deepEqual(parseJson(await request.text()), { path: 'market/prod', keys: ['HOOK'] });
+      return Response.json({ values: { HOOK: 'value', STRIPE: 'irrelevant' } });
+    },
+  });
+  const env = await schema.load(client, 'market/prod', source);
+  assert.equal(env.HOOK, 'value');
+  assert.equal(env.STRIPE.url, url);
+  assert.equal(env.FILES, undefined);
+  assert.doesNotMatch(JSON.stringify(env), /private-handle|plain|irrelevant/);
+  const sent = t.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
+    assert.equal(input, url + '/charges');
+    assert.equal(new Headers(init.headers).get('x-coffre-handle'), 'private-handle');
+    return new Response('ok');
+  });
+  assert.equal(await (await env.STRIPE.fetch('/charges')).text(), 'ok');
+  assert.equal(sent.mock.callCount(), 1);
+  // @ts-expect-error
+  const raw: string = env.STRIPE;
+  assert.equal(typeof raw, 'object');
+});
+
+test('missing, malformed and optional credentials never fall back to a secret or print proxy data', () => {
+  const schema = defineEnv({ PAYMENTS: { type: 'credential', name: 'stripe' }, REGION: { type: 'string' } });
+  assert.throws(() => schema.parse({ PAYMENTS: 'present' }), /PAYMENTS.*missing proxy credential stripe/);
+  for (const raw of ['private-data', 'null', '[]', '{"stripe":"private-data"}', '{"stripe":"https://proxy.example/use/p/dev/stripe"}']) {
+    assert.throws(() => schema.parse({ COFFRE_CREDENTIALS: raw }), error => {
+      assert.ok(error instanceof EnvError);
+      assert.deepEqual(error.issues.map(issue => issue.name), ['PAYMENTS', 'REGION']);
+      assert.doesNotMatch(error.message, /private-data|proxy.example/);
+      return true;
+    });
+  }
+  const optional = defineEnv({ PAYMENT: { type: 'credential', name: 'stripe', required: false } });
+  assert.equal(optional.parse({}).PAYMENT, undefined);
+  assert.throws(() => optional.parse({ COFFRE_CREDENTIALS: 'bad' }), EnvError);
+  const url = 'http://127.0.0.1:7300/use/p/dev/stripe';
+  assert.equal(optional.parse({ COFFRE_CREDENTIALS: JSON.stringify({ stripe: url }), COFFRE_HANDLE: '' }).PAYMENT?.url, url);
+  assert.throws(() => defineEnv({ X: { type: 'credential', name: 'not/a-name' } }), /credential name/);
+  // @ts-expect-error
+  assert.throws(() => defineEnv({ X: { type: 'credential', name: 'stripe', secret: true } }), /credential/);
+  // @ts-expect-error
+  assert.throws(() => defineEnv({ X: { type: 'credential', name: 'stripe', default: 'bad' } }), /credential/);
+});
+
+test('a workload loads only declared reads and supplies its own signed proxy in the selected place', async t => {
+  const url = 'https://coffre.example';
+  const calls: string[] = [];
+  const session = await workload({
+    url, service: 'app', place: 'market/prod', proof: oidc('test'),
+    fetch: async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/auth/workload') return Response.json({
+        token: 'session', expiresAt: new Date(Date.now() + 3600000), notAfter: new Date(Date.now() + 3600000),
+        places: ['market/dev', 'market/prod'],
+      }, { headers: { 'dpop-nonce': 'n1' } });
+      calls.push(path);
+      assert.ok(new Headers(init?.headers).get('dpop'));
+      if (path === '/api/reveals') {
+        assert.deepEqual(parseJson(String(init?.body)), { path: 'market/prod', keys: ['HOOK'] });
+        return Response.json({ values: { HOOK: 'in-process' } });
+      }
+      return Response.json({});
+    },
+  });
+  t.after(() => session.close());
+  const proxy = defineEnv({ STRIPE: { type: 'credential', name: 'stripe' } });
+  const only = await proxy.load(session);
+  assert.equal(only.STRIPE.url, url + '/use/market/prod/stripe');
+  assert.deepEqual(calls, []);
+  const env = await defineEnv({
+    ...proxy.fields, HOOK: { type: 'string', secret: true }, PORT: { type: 'integer' },
+  }).load(session, { PORT: '80', HOOK: 'local', COFFRE_CREDENTIALS: 'ignored' });
+  assert.equal(env.PORT, 80);
+  assert.equal(env.HOOK, 'in-process');
+  await env.STRIPE.fetch('/charges');
+  assert.deepEqual(calls, ['/api/reveals', '/use/market/prod/stripe/charges']);
 });

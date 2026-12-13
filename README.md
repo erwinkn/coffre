@@ -377,25 +377,29 @@ the rules behind them are in
 ### Typed application environments
 
 An app can [declare its environment in TypeScript](packages/client/README.md#typed-application-environments)
-and check it at startup. With `coffre run`, pass the child’s environment
-to the schema. The CLI keeps handling overrides, placeholders and tunnels.
+once and use the same code under `coffre run` or in a signed-in workload.
+For example, the app needs a webhook secret in memory and calls Stripe
+through coffre.
 
 ```ts
 import { defineEnv } from '@coffre/client/env';
 
 const schema = defineEnv({
-  DATABASE_URL: { type: 'url', secret: true, description: 'Primary database' },
+  WEBHOOK_SECRET: { type: 'string', secret: true },
+  STRIPE: { type: 'credential', name: 'stripe' },
   PORT: { type: 'integer', default: 3000 },
-  REGION: { type: 'string', required: false },
 });
 
-const env = schema.parse(process.env);
-server.listen(env.PORT); // number
+const env = schema.parse(process.env); // under coffre run
+const balance = await env.STRIPE.fetch('/v1/balance');
+server.listen(env.PORT);
 ```
 
-An app that already has an authenticated client can instead call
-`await schema.load(coffre, 'market/prod', process.env)`. It requests only
-`DATABASE_URL` in one audited reveal and reads `PORT` and `REGION` locally.
+With a [workload session](docs/workloads.md), use
+`const env = await schema.load(session, process.env)` instead. The session
+reads only `WEBHOOK_SECRET` and signs the Stripe requests. In both cases
+the app gets a typed proxy client for `STRIPE`. Its upstream key stays in
+coffre.
 
 ## Roles
 

@@ -1,4 +1,5 @@
 import { parseJson, type JsonObject } from '@coffre/client';
+import { defineEnv } from '@coffre/client/env';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
@@ -381,4 +382,18 @@ test("a workload's plan: after its gate, one use of every key, handing back the 
   assert.deepEqual(plan.useOnly, ['AWS_SECRET', 'DATABASE_URL', 'EMPTY', 'SIGNING_KEY', 'STRIPE_KEY', 'SUPA_KEY', 'TWILIO_TOKEN', 'U_PASS']);
   assert.equal(plan.environment, 'market/dev');
   assert.deepEqual([app.calls.slice(calls), app.statements - statements], [['use'], 1]);
+});
+
+test('a run supplies a shaped placeholder and the matching proxy URL alongside a readable secret', async () => {
+  const handle = handleOf(ADA, dev);
+  const { plan } = await planOf('market/dev', handle);
+  const env = defineEnv({
+    STRIPE_KEY: { type: 'string', secret: true },
+    STRIPE: { type: 'credential', name: 'stripe' },
+    WEBHOOK_SECRET: { type: 'string', secret: true },
+  }).parse({ ...plan.env, COFFRE_HANDLE: handle, COFFRE_CREDENTIALS: JSON.stringify(plan.credentials) });
+  assert.equal(env.STRIPE_KEY, `sk_test_${handle}`);
+  assert.equal(env.STRIPE.url, PUBLIC_URL + '/use/market/dev/stripe');
+  assert.equal(env.WEBHOOK_SECRET, WEBHOOK);
+  assert.ok(!JSON.stringify(env).includes(COVERED.STRIPE_KEY));
 });

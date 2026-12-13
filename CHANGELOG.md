@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Apps can use `defineEnv` from `@coffre/client/env` to validate the environment supplied by `coffre run` or load declared secrets through one selective reveal. TypeScript infers the result, and validation errors identify all affected variables without printing their values.
+- Apps can use `defineEnv` from `@coffre/client/env` to validate the environment supplied by `coffre run` or load it with an API client or workload session. Secret fields share one selective reveal and credential fields use the existing proxy SDK. TypeScript infers the result, and validation errors identify all affected variables without printing their values.
 
 ## 0.16.19 (2026-12-11)
 

@@ -1,4 +1,5 @@
 import { parseJson } from '@coffre/client';
+import { defineEnv, EnvError } from '@coffre/client/env';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
@@ -137,4 +138,28 @@ test("a session's computations reach its place by its explicit URL: a signature 
   assert.deepEqual(await cost(() => hooks.sign('payload')), [mac('payload'), ['use']]);
   const long = new Uint8Array(1024 * 1024 + 1).fill(7);
   assert.deepEqual(await cost(() => hooks.sign(long)), [mac(long), ['use']]);
+});
+
+test('the app loads only the named values and uses a proxy credential without reading its key', async t => {
+  const session = await signedIn(t, 'market/prod');
+  const schema = defineEnv({
+    STRIPE_WEBHOOK_SECRET: { type: 'string', secret: true },
+    TWILIO_SID: { type: 'string', secret: true },
+    HOOKS: { type: 'credential', name: 'hooks' },
+    PORT: { type: 'integer', default: 3000 },
+  });
+  const start = app.calls.length;
+  const env = await schema.load(session, { PORT: '8080', HOOKS_KEY: 'ignored' });
+  assert.equal(env.STRIPE_WEBHOOK_SECRET, WEBHOOK);
+  assert.equal(env.TWILIO_SID, SID);
+  assert.equal(env.PORT, 8080);
+  assert.equal(env.HOOKS.url, PUBLIC_URL + '/use/market/prod/hooks');
+  assert.deepEqual(app.calls.slice(start), ['use']);
+  assert.deepEqual((app.inputs.at(-1) as { keys: string[] }).keys, ['STRIPE_WEBHOOK_SECRET', 'TWILIO_SID']);
+  assert.ok(!JSON.stringify(env).includes(HMAC));
+  assert.deepEqual(await cost(() => env.HOOKS.sign('payload')), [createHmac('sha256', HMAC).update('payload').digest('hex'), ['use']]);
+  const raw = defineEnv({ HOOKS_KEY: { type: 'string', secret: true } });
+  await assert.rejects(raw.load(session, { HOOKS_KEY: 'ignored' }), error => error instanceof EnvError && /HOOKS_KEY.*use-only/.test(error.message));
+  const ambiguous = await signedIn(t);
+  await assert.rejects(schema.load(ambiguous), /name the one to use/);
 });

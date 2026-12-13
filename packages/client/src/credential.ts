@@ -1,4 +1,4 @@
-import type { JsonObject } from './json.ts';
+import { decodeJson, isJsonObject, type JsonObject } from './json.ts';
 import { computeFailure, computeMethods, signMethod } from './compute.ts';
 
 export type Sealed = { iv: Uint8Array; ciphertext: Uint8Array; tag: Uint8Array; version?: number; alg?: 'a256gcm' };
@@ -82,20 +82,35 @@ async function credentialAnswer(answer: Response) {
 export function credential(
   name: string,
   env: Env = (globalThis as { process?: { env: Env } }).process?.env ?? {},
-  fetcher: (input: string, init?: RequestInit) => Promise<Response> = (input, init) => fetch(input, init),
+  fetcher?: Fetcher,
 ): ProxiedCredential {
-  let urls: JsonObject;
-  try {
-    urls = JSON.parse(env.COFFRE_CREDENTIALS ?? '{}') as JsonObject;
-  } catch {
-    throw new Error('COFFRE_CREDENTIALS is not what `coffre run` sets: run the app with `coffre run <project>/<environment> -- …`');
-  }
-  const url = urls[name];
-  const handle = env.COFFRE_HANDLE;
-  if (typeof url !== 'string' || handle === undefined) {
-    throw new Error(`no credential ${name} here: \`coffre run\` gives the app the credentials its environment holds, which the deployment's proxy names`);
-  }
-  const place = new URL(url);
+  const found = credentials(env, fetcher)(name);
+  if (!found) throw new Error(`no credential ${name} here: \`coffre run\` gives the app the credentials its environment holds, which the deployment's proxy names`);
+  return found;
+}
+
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+
+export function credentials(env: Env, fetcher: Fetcher = (input, init) => fetch(input, init)) {
+  const raw = Object.hasOwn(env, 'COFFRE_CREDENTIALS') ? env.COFFRE_CREDENTIALS : undefined;
+  const decoded = decodeJson(raw ?? '{}');
+  const handle = Object.hasOwn(env, 'COFFRE_HANDLE') ? env.COFFRE_HANDLE : undefined;
+  return (name: string): ProxiedCredential | undefined => {
+    if (!decoded.ok || !isJsonObject(decoded.value)) throw new Error('invalid COFFRE_CREDENTIALS from `coffre run`');
+    if (!Object.hasOwn(decoded.value, name)) return undefined;
+    const url = decoded.value[name];
+    if (typeof url !== 'string' || !URL.canParse(url)) throw new Error(`invalid proxy URL for ${name}`);
+    const target = new URL(url);
+    if (!['https:', 'http:'].includes(target.protocol) || target.username || target.password || target.search || target.hash) {
+      throw new Error(`invalid proxy URL for ${name}`);
+    }
+    if (typeof handle !== 'string' || /[\r\n\0]/.test(handle)) throw new Error(`missing or invalid COFFRE_HANDLE for ${name}`);
+    return proxied(name, target, handle, fetcher);
+  };
+}
+
+function proxied(name: string, place: URL, handle: string, fetcher: Fetcher): ProxiedCredential {
+  const url = place.href;
   place.pathname = place.pathname.slice(0, place.pathname.lastIndexOf('/')).replace(/^\/use(?=\/|$)/, '/compute');
   const compute = async (asked: unknown) => {
     const answer = await fetcher(place.href, {

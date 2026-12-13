@@ -57,6 +57,29 @@ const coffre = await workload({ url: 'https://secrets.acme.example', service: 'a
 The error carries the status and the server's reason, as `superseded` or
 `source`.
 
+### Typed application environment
+
+Use [an application schema](../packages/client/README.md#proxy-credentials-and-workloads)
+to combine a secret this process must read with a proxy it can use.
+
+```ts
+import { defineEnv } from '@coffre/client/env';
+
+const schema = defineEnv({
+  WEBHOOK_SECRET: { type: 'string', secret: true },
+  STRIPE: { type: 'credential', name: 'stripe' },
+});
+const env = await schema.load(coffre);
+const response = await env.STRIPE.fetch('/v1/balance');
+```
+
+Here the binding must list `WEBHOOK_SECRET` in `reads`. Only that key
+is requested in the reveal. The Stripe call uses
+`coffre.credential('stripe')`, with the session’s proofs and renewal.
+`coffre.place()` returns the selected environment or asks you to choose
+one if the session reaches several. Under `coffre run`, use
+`schema.parse(process.env)` with the same schema.
+
 ### Any SDK that takes a base URL
 
 ```ts

@@ -52,7 +52,10 @@ async function main() {
     const routes = await import('@coffre/client/routes');
     assert.equal(typeof routes, 'object');
     const { credential } = await import('@coffre/client/credential');
-    const proxied = credential('api', { COFFRE_CREDENTIALS: JSON.stringify({ api: `${url}proxy/api` }), COFFRE_HANDLE: 'h' });
+    const run = { COFFRE_CREDENTIALS: JSON.stringify({ api: `${url}proxy/api` }), COFFRE_HANDLE: 'h' };
+    const proxy = defineEnv({ API: { type: 'credential', name: 'api' } });
+    const proxied = credential('api', run);
+    assert.equal(proxy.parse(run).API.url, proxied.url);
     assert.equal((await (await proxied.fetch('/auth', { headers: { 'x-test': 'yes' } })).json()).email, 'me@acme.example');
 
     // A workload's proof, with WebCrypto alone: a key that never exports, and a signature its own public key checks.
@@ -80,7 +83,9 @@ async function main() {
         return new Response('{}');
       },
     });
-    await coffre.fetch(`${coffre.url('openai')}/models`);
+    const env = await proxy.load(coffre);
+    assert.equal(env.API.url, coffre.url('api'));
+    await env.API.fetch('/models');
     assert.deepEqual(JSON.parse(made[0].body).proof, { oidc: 'id-token' });
     assert.equal(made[1].headers.get('authorization'), 'DPoP coffre_wl_x');
     assert.match(made[1].headers.get('dpop'), /^[\w-]+\.[\w-]+\.[\w-]+$/);

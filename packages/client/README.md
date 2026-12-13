@@ -71,6 +71,72 @@ withholds as sensitive or use-only raises an error even if optional. For
 apps using placeholders or tunnels, keep using `coffre run` and `parse`.
 A rejected request still throws the client’s original error.
 
+### Proxy credentials and workloads
+
+A key the app must hold and a credential it uses have different types.
+Here the app reads a webhook secret and sends requests through a proxy
+called `stripe`. The deployment owns the upstream, injection rules and
+permissions. The app only needs the credential’s name.
+
+```ts
+const payments = defineEnv({
+  WEBHOOK_SECRET: { type: 'string', secret: true },
+  STRIPE: { type: 'credential', name: 'stripe' },
+  PORT: { type: 'integer', default: 3000 },
+});
+```
+
+| How the app starts | How to load it | Where the proxy comes from |
+| --- | --- | --- |
+| `coffre run` | `payments.parse(process.env)` | The CLI’s credential URLs and handle |
+| Signed-in workload | `await payments.load(session, process.env)` | The session’s URL and signed requests |
+| API client with a CLI proxy | `await payments.load(client, 'market/prod', process.env)` | The supplied CLI environment, alongside one API reveal |
+
+The same code consumes all three results.
+
+```ts
+const response = await env.STRIPE.fetch('/v1/balance');
+```
+
+`env.STRIPE` is a `ProxiedCredential`. Its `url` is the proxy base URL and
+its `fetch` takes a path relative to it. A signer or verifier uses the same
+field type, for example `env.HOOKS.verify(body, signature)`. The field never
+requests a plaintext key or falls back to one. The client never writes
+values to the process environment.
+
+**Under `coffre run`**, credential fields use the same configuration as
+`credential('stripe')` from `@coffre/client/credential`. Pass the trusted
+environment supplied by the CLI. The schema reads `COFFRE_CREDENTIALS` and
+`COFFRE_HANDLE` itself, including the empty handle for a local workload
+forwarder. A missing optional credential yields `undefined`. Malformed
+configuration fails validation. A normal string field still gets exactly
+what the CLI injected, including a shaped placeholder. For a third-party
+SDK that takes an API key and a base URL, declare both fields explicitly.
+
+```ts
+const env = defineEnv({
+  STRIPE_KEY: { type: 'string', secret: true },
+  STRIPE: { type: 'credential', name: 'stripe' },
+}).parse(process.env);
+
+const options = { apiKey: env.STRIPE_KEY, baseURL: env.STRIPE.url };
+```
+
+Treat a placeholder as confidential. It can authorize requests for the
+life of the command. Reserve this example for a CLI run that supplies
+placeholders. With `load`, a string marked `secret: true` explicitly asks
+for the actual value.
+
+**In a workload**, pass the session returned by `workload()`. If the
+session reaches several environments, set `place` when signing in. The
+schema uses the session’s signed client to reveal just the declared
+secret fields in one call. The binding must allow those reads. A schema
+of credentials and local settings alone makes no request. As with
+`session.credential(name)`, the SDK constructs the credential locally and
+the server checks availability and permissions on first use, including
+for optional credentials. The app owns the session and closes it at
+shutdown.
+
 ### Field rules
 
 Names follow coffre’s key syntax, `[A-Za-z_][A-Za-z0-9_]{0,127}`. Fields

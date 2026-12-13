@@ -43,6 +43,7 @@ export interface Workload {
   readonly service: string;
   readonly places: readonly string[];
   readonly fetch: Fetch;
+  place(): string;
   url(name: string): string;
   credential(name: string): UsedCredential;
   read(key: string): Promise<string>;
@@ -52,7 +53,7 @@ export interface Workload {
   close(): Promise<void>;
 }
 
-export interface UsedCredential extends Omit<ProxiedCredential, 'url'> {
+export interface UsedCredential extends ProxiedCredential {
   mint<T = Record<string, string>>(): Promise<T & { expiresAt: string }>;
 }
 
@@ -425,9 +426,13 @@ function surface(core: Core): Workload {
       return core.places();
     },
     fetch: signed,
+    place: placeOf,
     url,
     credential: (name) => {
       return {
+        get url() {
+          return url(name);
+        },
         fetch: async (path, init) => {
           if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
           return signed(credentialPath(url(name), path, name), init);
