@@ -55,3 +55,10 @@ test('POST /workloads/token mints one by hand, for the audience in its form', as
   assert.equal(decodeProtectedHeader(token).alg, 'ES256');
   assert.equal((await verified(token, 'http://127.0.0.1:3100')).repository, GITHUB_RUN.repository);
 });
+
+test('the workload issuer preserves the requested lifetime across a second boundary', async () => {
+  const iat = Math.floor(Date.now() / 1000) - 2;
+  const times = { iat, nbf: iat, exp: iat + 3601 };
+  const { iat: issued, nbf, exp } = await verified(await idp.workloads.mint(AUDIENCE, times));
+  assert.deepEqual({ iat: issued, nbf, exp }, times);
+});

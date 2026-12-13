@@ -7,11 +7,11 @@ import { defaultGitHubAccount } from '../idp/people.ts';
 import { expect } from '../report.ts';
 import { member } from './members.ts';
 import { admit, pollDevice, startDevice, signIn, type People } from './people.ts';
-import { alerted, insertRow, query, restoreRow } from './storage.ts';
+import { alerted, insertRow, query, restoreRow, type Hold } from './storage.ts';
 
 const hash = (value: string) => createHash('sha256').update(value).digest();
 
-export async function forgedCredential(deployment: Deployment, people: People): Promise<string> {
+export async function forgedCredential(deployment: Deployment, people: People, hold: Hold): Promise<string> {
   const person = await member(deployment, people, 'forged-credential');
   const token = `coffre_cli_${randomBytes(32).toString('base64url')}`;
   await using(deployment.database(), async (sql) => {
@@ -22,7 +22,7 @@ export async function forgedCredential(deployment: Deployment, people: People): 
     try {
       const response = await fetch(`${deployment.origin}/api/me`, { headers: { authorization: `Bearer ${token}` } });
       expect(response.status === 401, 'an owner-forged credential authenticated', await response.text());
-      await alerted(deployment, 'credentials', forged.id);
+      await alerted(deployment, hold, 'credentials', forged.id);
     } finally {
       await query(sql, 'DELETE FROM credentials WHERE id = $1', [forged.id]);
     }
@@ -31,7 +31,7 @@ export async function forgedCredential(deployment: Deployment, people: People): 
   return 'a chosen token in an owner-inserted credential cannot authenticate, and is reported';
 }
 
-export async function forgedIdentity(deployment: Deployment, people: People): Promise<string> {
+export async function forgedIdentity(deployment: Deployment, people: People, hold: Hold): Promise<string> {
   const person = await member(deployment, people, 'forged-identity');
   const email = 'identity-forger@conformance.example';
   const browser = new Browser(deployment.origin);
@@ -43,7 +43,7 @@ export async function forgedIdentity(deployment: Deployment, people: People): Pr
     try {
       await Promise.allSettled([signIn(deployment, browser, email)]);
       expect((await browser.fetch('/api/me')).status === 401, 'an owner-forged identity minted a session');
-      await alerted(deployment, 'identities', forged.id);
+      await alerted(deployment, hold, 'identities', forged.id);
     } finally {
       await query(sql, 'DELETE FROM credentials WHERE identity_id = $1', [forged.id]);
       await query(sql, 'DELETE FROM identities WHERE id = $1', [forged.id]);

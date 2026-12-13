@@ -64,7 +64,7 @@ export const LOG_REFUSAL = 'coffre-conformance: the log refuses writes';
 export async function logRefuses<T>(sql: Sql, work: () => Promise<T>, action?: string): Promise<T> {
   const when = action === undefined ? '' : ` WHEN ((NEW.body::jsonb)->>'action' = '${action}')`;
   await sql.exec(`CREATE FUNCTION conformance_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN RAISE EXCEPTION '${LOG_REFUSAL}'; END $$;
+    BEGIN RAISE EXCEPTION '${LOG_REFUSAL}' USING CONSTRAINT = '${LOG_REFUSAL}'; END $$;
     CREATE TRIGGER conformance_refuse BEFORE INSERT ON log_pending FOR EACH ROW${when} EXECUTE FUNCTION conformance_refuse();`);
   try {
     return await work();
@@ -86,7 +86,40 @@ export async function logBodies(sql: Sql): Promise<Body[]> {
   return rows.map((row) => parseJson(row.body) as Body);
 }
 
-export async function alerted(deployment: Deployment, table: string, ...key: unknown[]): Promise<void> {
+function signal() {
+  let send!: () => void;
+  const received = new Promise<void>((resolve) => (send = resolve));
+  return { send, received };
+}
+
+export type Hold = () => Promise<void>;
+
+export async function duringAlerts(checks: ((hold: Hold) => Promise<void>)[], cut: () => Promise<void>): Promise<void> {
+  const restored = signal();
+  const pending: Promise<void>[] = [];
+  try {
+    for (const check of checks) {
+      const waiting = signal();
+      const done = check(() => {
+        waiting.send();
+        return restored.received;
+      });
+      pending.push(done);
+      await Promise.race([waiting.received, done]);
+    }
+    await cut();
+  } finally {
+    restored.send();
+    await Promise.all(pending);
+  }
+}
+
+export async function alerted(deployment: Deployment, hold: Hold | undefined, table: string, ...key: unknown[]): Promise<void> {
   const named = `- row ${JSON.stringify([table, ...key])}:`;
-  await until(`the signer's alert naming ${named}`, async () => deployment.output().includes(named), 150);
+  const restored = hold?.();
+  try {
+    await until(`the signer's alert naming ${named}`, async () => deployment.output().includes(named), 150);
+  } finally {
+    await restored;
+  }
 }

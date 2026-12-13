@@ -6,6 +6,7 @@ import { createClient } from '@coffre/client';
 import { bulkLimit } from '../src/checks/access.ts';
 import { noAuditNoValue } from '../src/checks/audit.ts';
 import { DEV, type People } from '../src/checks/people.ts';
+import { LOG_REFUSAL, logRefuses } from '../src/checks/storage.ts';
 import { using } from '../src/database.ts';
 import type { Deployment } from '../src/harness.ts';
 import { scratch } from './scratch.ts';
@@ -80,4 +81,16 @@ test('a failed reveal that carries the value it could not log fails conformance'
 test('the exact audit failure with its injected cause passes conformance', async (t) => {
   const { deployment, people, canaries } = await auditFixture(t, 500, 'internal_error');
   await noAuditNoValue(deployment, people, canaries);
+});
+
+test('the refusal identifies the failed append even when the API log omits Postgres messages', async (t) => {
+  const database = await scratch(t);
+  await using(database(), async (sql) => {
+    await sql.exec('CREATE TABLE log_pending (body TEXT)');
+    await logRefuses(sql, async () => {
+      await assert.rejects(sql.exec(`INSERT INTO log_pending VALUES ('{"action":"secret.read"}')`), {
+        message: LOG_REFUSAL, constraint_name: LOG_REFUSAL,
+      });
+    }, 'secret.read');
+  });
 });

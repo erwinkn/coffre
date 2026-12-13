@@ -5,7 +5,7 @@ import { using, type Sql } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, until } from '../report.ts';
 import { DEV, PROD, personaOn, type People, type Person } from './people.ts';
-import { alerted, insertRow, logBodies, logRefuses, query, restoreRow } from './storage.ts';
+import { alerted, insertRow, logBodies, logRefuses, query, restoreRow, type Hold } from './storage.ts';
 
 export function member(deployment: Deployment, { admin }: People, name: string): Promise<Person> {
   return personaOn(deployment, admin, name, { [DEV]: 'viewer' }, 'the fixture member could not sign in');
@@ -42,7 +42,7 @@ async function readsNothing(person: Person, path: string, values: string[], what
 
 const NO_ACCESS = { status: 403, reason: 'no_access' } as const;
 
-export async function memberTampering(deployment: Deployment, people: People, kind: 'grant' | 'member' | 'stale'): Promise<string> {
+export async function memberTampering(deployment: Deployment, people: People, kind: 'grant' | 'member' | 'stale', hold?: Hold): Promise<string> {
   const person = await member(deployment, people, `tamper-${kind}`);
   const { admin } = people;
   const protectedValues = Object.values((await admin.api.secrets.reveal(PROD)).values);
@@ -68,7 +68,7 @@ export async function memberTampering(deployment: Deployment, people: People, ki
         named = ['grants', await forgeGrant(sql, person.member)];
         refused = await readsNothing(person, PROD, protectedValues, 'a forged grant', NO_ACCESS);
       }
-      if (named !== undefined) await alerted(deployment, ...named);
+      if (named !== undefined) await alerted(deployment, hold, ...named);
     } finally {
       await restoreRow(sql, 'principals', before, 'id');
       await query(sql, 'DELETE FROM grants WHERE principal = $1', [person.member]);

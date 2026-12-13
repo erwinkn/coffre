@@ -48,10 +48,10 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   return `${read.length} values read by the vault for ${purpose}, in one entry under ${operationId}`;
 }
 
-async function provenPage(api: CoffreClient) {
+async function provenPage(api: CoffreClient, limit = 200) {
   let latest: { judged: ProofJudgment; listed: AuditEntryView[] } | undefined;
   await until('a page past the race between its head and its log', async () => {
-    const page = await api.audit.list({ detail: '1', limit: 200 });
+    const page = await api.audit.list({ detail: '1', limit });
     latest = { judged: judgeProofs(page), listed: page.entries };
     return !latest.judged.racing;
   }, PUBLISHED_SECONDS).catch((error: unknown) => {
@@ -91,40 +91,33 @@ export async function auditPageProofs({ admin }: People): Promise<string> {
 
 type LogRow = { seq: string; kept: boolean; leaf: string; body: string };
 
-export async function logCut(deployment: Deployment, { admin }: People): Promise<string> {
-  const said = (tree: string) => deployment.output().split(`- cut ${tree}:`).length - 1;
-  const out: LogRow[] = [];
-  const seqs = new Set<number>();
-  await using(deployment.database(), async (sql) => {
-    const cut = async (kept: boolean): Promise<LogRow> => {
-      await until('nothing waiting to be signed', async () => (await query(sql, 'SELECT 1 FROM log_pending LIMIT 1')).length === 0, PUBLISHED_SECONDS);
-      const tree = kept ? 'kept' : 'aging';
-      expect(said(tree) === 0, `the signer named a cut of the ${tree} tree before one was made`);
-      const [row] = await query<LogRow>(sql, 'DELETE FROM log WHERE kept = $1 AND leaf = (SELECT max(leaf) FROM log WHERE kept = $1) RETURNING seq::text, kept, leaf::text, body', [kept]);
-      expect(row !== undefined, `the log has no ${tree} entry to cut`);
-      out.push(row);
-      await until(`the signer's alert naming - cut ${tree}:`, async () => said(tree) > 0, PUBLISHED_SECONDS);
+export async function cutAndRestore(deployment: Deployment, { admin }: People, tree: 'kept' | 'aging'): Promise<number> {
+  const said = () => deployment.output().includes(`- cut ${tree}:`);
+  return using(deployment.database(), async (sql) => {
+    await until('nothing waiting to be signed', async () => (await query(sql, 'SELECT 1 FROM log_pending LIMIT 1')).length === 0, PUBLISHED_SECONDS);
+    expect(!said(), `the signer named a cut of the ${tree} tree before one was made`);
+    const [row] = await query<LogRow>(sql, 'DELETE FROM log WHERE kept = $1 AND leaf = (SELECT max(leaf) FROM log WHERE kept = $1) RETURNING seq::text, kept, leaf::text, body', [tree === 'kept']);
+    expect(row !== undefined, `the log has no ${tree} entry to cut`);
+    try {
+      await until(`the signer's alert naming - cut ${tree}:`, async () => said(), PUBLISHED_SECONDS);
       const page = await admin.api.audit.list({ detail: '1', limit: 200 });
       const seq = Number(row.seq);
-      seqs.add(seq);
       const hole = page.holes?.some((gap) => (gap.above === null || gap.above > seq) && (gap.below === null || gap.below < seq) && gap[tree] > 0);
       expect(page.entries.every((entry) => entry.seq !== seq || entry.proof !== 'proven'), 'the audit page proves an entry cut out of the log', { seq });
       expect(hole === true, "the audit page's stretch does not lack the entry cut out of the log", { seq, holes: page.holes });
-      return row;
-    };
-    const putBack = async (row: LogRow) => {
-      await query(sql, 'INSERT INTO log (seq, kept, leaf, body) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [row.seq, row.kept, row.leaf, row.body]);
-      out.splice(out.indexOf(row), 1);
-    };
-    try {
-      await putBack(await cut(true));
-      await putBack(await cut(false));
+      return seq;
     } finally {
-      for (const row of [...out]) await putBack(row);
+      await query(sql, 'INSERT INTO log (seq, kept, leaf, body) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [row.seq, row.kept, row.leaf, row.body]);
     }
   });
-  const { judged: { failed, misplaced, missing }, listed } = await provenPage(admin.api);
-  const unproven = [...seqs].filter((seq) => !listed.some((entry) => entry.seq === seq && entry.proof === 'proven'));
+}
+
+export async function finishLogCut(deployment: Deployment, people: People, kept: number | { error: unknown }): Promise<string> {
+  const aging = await cutAndRestore(deployment, people, 'aging');
+  if (typeof kept !== 'number') throw kept.error;
+  const seqs = [kept, aging];
+  const { judged: { failed, misplaced, missing }, listed } = await provenPage(people.admin.api, 500);
+  const unproven = seqs.filter((seq) => !listed.some((entry) => entry.seq === seq && entry.proof === 'proven'));
   expect(unproven.length === 0 && failed.length === 0 && misplaced.length === 0 && missing !== null && missing.length === 0, 'the entries put back are not proven again', { unproven, failed: failed.slice(0, 5), misplaced: misplaced.slice(0, 5), missing });
   return "the newest change and use cut out of the log, each named in the signer's alert and proven nowhere on the audit page; put back, proven again";
 }
