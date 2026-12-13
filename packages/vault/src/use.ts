@@ -10,7 +10,7 @@ import { bindings, credentials, dismissedKeys, environments, grants, identities,
 import { sql, type SQL } from 'drizzle-orm';
 
 import { databaseNow, endOf, hasEnrollment, type DatabaseTime } from './credential-time.ts';
-import { boundCallerOf, callerOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type Workloads } from './caller.ts';
+import { boundCallerOf, callerOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type CallerRows, type Workloads } from './caller.ts';
 import { bounded, keep, MOST, type Refusal, type Running } from './change.ts';
 import { pending } from './entry.ts';
 import { fromWire, sealedBy, type Row, type Sealed, type Wire } from './rows.ts';
@@ -57,7 +57,36 @@ export type Serving = Running & {
 const READ = { credential: credentials, principal: principals, identity: identities, grant: grants, role: roles, binding: bindings, ancestor: credentials, policy, project: projects, environment: environments, secret: secrets, dismissed: dismissedKeys, version: secretVersions };
 type Seen = { [K in keyof typeof READ]: Row<(typeof READ)[K]>[] };
 
-export type Read = { generation: number; order: number; databaseTime?: DatabaseTime; route?: string | null; routes?: string | null; at: number; seen: Seen; opened: Map<string, Buffer>; used?: boolean };
+type ReadIndex = {
+  callerRows: CallerRows;
+  environments: Map<string, Row<typeof environments>>;
+  projects: Map<string, Row<typeof projects>>;
+  secrets: Map<string, Row<typeof secrets>>;
+  keyed: Map<string, Row<typeof secrets>>;
+  versions: Map<string, Row<typeof secretVersions>>;
+  dismissed: Set<string>;
+};
+
+type CachedDecision = {
+  key: string;
+  from: number;
+  until: number;
+  result: Decided;
+};
+
+export type Read = {
+  generation: number;
+  order: number;
+  databaseTime?: DatabaseTime;
+  route?: string | null;
+  routes?: string | null;
+  at: number;
+  seen: Seen;
+  opened: Map<string, Buffer>;
+  used?: boolean;
+  index?: ReadIndex;
+  decision?: CachedDecision;
+};
 
 class Settled<V> extends Map<string, V> {
   generation = 0;
@@ -215,8 +244,9 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
     UNION ALL SELECT 'ancestor', to_jsonb(t) FROM lineage t` : sql``;
   const started = performance.now();
-  const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
+  const found = await rowsOf<{ part: keyof Seen | 'route' | 'clock'; row: Wire }>(vault.db, sql`
     WITH RECURSIVE
+      clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at),
       ${cCte}
       caller_grants AS (SELECT t.* FROM ${of('grants', 'principal')}),
       p AS (SELECT * FROM projects WHERE slug = ${ask.project}),
@@ -225,8 +255,8 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
       chain AS (SELECT * FROM base${mineArm} UNION SELECT e.* FROM environments e JOIN chain ON e.id = chain.parent_id),
       keyed AS (SELECT s.* FROM secrets s WHERE s.project_id = (SELECT id FROM p) AND s.environment_id IN (SELECT id FROM chain) AND ${keyed(sql`s.key`)}),
       held AS (SELECT * FROM keyed UNION SELECT s.* FROM secrets s WHERE s.id IN (SELECT source_id FROM keyed))${lineageCte}
-    SELECT part, row, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (
-    SELECT 'principal' AS part, to_jsonb(t) AS row FROM ${of('principals', 'id')}
+    SELECT 'clock' AS part, jsonb_build_object('read_at', read_at) AS row FROM clock
+    UNION ALL SELECT 'principal' AS part, to_jsonb(t) AS row FROM ${of('principals', 'id')}
     ${tokenParts}
     ${routePart}
     UNION ALL SELECT 'grant', to_jsonb(t) FROM caller_grants t
@@ -237,11 +267,17 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'environment', to_jsonb(t) FROM environments t WHERE t.id IN (SELECT environment_id FROM held UNION ALL SELECT id FROM chain)
     UNION ALL SELECT 'secret', to_jsonb(t) FROM held t
     UNION ALL SELECT 'dismissed', to_jsonb(t) FROM dismissed_keys t WHERE t.environment_id IN (SELECT id FROM chain) AND t.restored_at IS NULL AND ${keyed(sql`t.key`)}
-    UNION ALL ${versionRows(ask)}) parts`, { prepare: true });
+    UNION ALL ${versionRows(ask)}`, { prepare: true });
   const seen: Seen = { credential: [], principal: [], identity: [], grant: [], role: [], binding: [], ancestor: [], policy: [], project: [], environment: [], secret: [], dismissed: [], version: [] };
   const routes: { name: string; digest: string }[] = [];
   let invalidRoute = false;
+  let readAt: number | undefined;
   for (const { part, row: wire } of found) {
+    if (part === 'clock') {
+      const value = wire.read_at;
+      if (typeof value === 'number') readAt = value;
+      continue;
+    }
     if (part === 'route') {
       const row = fromWire(proxyRoutes, wire);
       if (sealedBy(vault.keys, proxyRoutes, row)) routes.push({ name: row.name, digest: row.digest });
@@ -253,7 +289,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     if (!('mac' in table) || sealedBy(vault.keys, table as Sealed, row as Row<Sealed>) !== undefined) (seen[part] as object[]).push(row);
   }
   return { generation, order, at, seen, opened: new Map(),
-    ...(hasEnrollment(seen.credential, seen.ancestor) && { databaseTime: { timestamp: Number(found[0]!.read_at), started } }),
+    ...(hasEnrollment(seen.credential, seen.ancestor) && readAt !== undefined && { databaseTime: { timestamp: readAt, started } }),
     ...(asksRoutes(ask) ? { routes: invalidRoute ? null : proxyRoutesDigest(routes) } : {}),
     ...(ask.route === undefined ? {} : { route: routes[0]?.digest ?? null }),
   };
@@ -264,10 +300,75 @@ type Decided = { caller: Caller | BoundCaller; project: Row<typeof projects>; en
 
 const NO_ACCESS: Refusal = { refused: 'no_access' };
 
-function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Refusal {
+function buildIndex(seen: Seen): ReadIndex {
+  const environmentsById = new Map<string, Row<typeof environments>>();
+  for (const row of seen.environment) environmentsById.set(row.id, row);
+  const projectsById = new Map<string, Row<typeof projects>>();
+  for (const row of seen.project) projectsById.set(row.id, row);
+  const secretsById = new Map<string, Row<typeof secrets>>();
+  const keyed = new Map<string, Row<typeof secrets>>();
+  for (const row of seen.secret) {
+    secretsById.set(row.id, row);
+    if (row.archivedAt === null) keyed.set(`${row.environmentId} ${row.key}`, row);
+  }
+  const versions = new Map<string, Row<typeof secretVersions>>();
+  for (const row of seen.version) versions.set(`${row.secretId} ${row.version}`, row);
+  const dismissed = new Set<string>();
+  for (const row of seen.dismissed) {
+    if (row.restoredAt === null) dismissed.add(`${row.environmentId} ${row.key}`);
+  }
+  return {
+    callerRows: {
+      credential: seen.credential,
+      principal: seen.principal,
+      identity: seen.identity,
+      grants: seen.grant,
+      roles: seen.role,
+      environments: seen.environment,
+      binding: seen.binding,
+      ancestors: seen.ancestor,
+      policy: seen.policy,
+    },
+    environments: environmentsById,
+    projects: projectsById,
+    secrets: secretsById,
+    keyed,
+    versions,
+    dismissed,
+  };
+}
+
+function nextExpiryAfter(seen: Seen, at: number): number {
+  let next = Infinity;
+  for (const row of seen.credential) {
+    const end = endOf(row);
+    if (end > at && end < next) next = end;
+  }
+  for (const row of seen.ancestor) {
+    const end = endOf(row);
+    if (end > at && end < next) next = end;
+  }
+  for (const row of seen.grant) {
+    if (row.expiresAt !== null) {
+      const end = row.expiresAt.getTime();
+      if (end > at && end < next) next = end;
+    }
+  }
+  return next;
+}
+
+function decisionKey(ask: Ask, vault: Serving, shape: string): string {
+  const workloads = vault.workloads === null ? 'n' : `${vault.workloads.noReads ? 1 : 0}${vault.workloads.useOnly ? 1 : 0}`;
+  return `${shape}\0${ask.purpose}\0${ask.upstream?.credential ?? ''}\0${ask.proof ?? ''}\0${ask.ip ?? ''}\0${ask.route ?? ''}\0${vault.passkeys}\0${workloads}`;
+}
+
+function decide(found: Read, ask: Ask, vault: Serving, at: number, shape: string): Decided | Refusal {
+  const key = decisionKey(ask, vault, shape);
+  const memo = found.decision;
+  if (memo !== undefined && memo.key === key && at >= memo.from && at < memo.until) return memo.result;
   const { seen } = found;
-  const rows = { credential: seen.credential, principal: seen.principal, identity: seen.identity, grants: seen.grant, roles: seen.role, environments: seen.environment, binding: seen.binding, ancestors: seen.ancestor, policy: seen.policy };
-  const caller = ask.bound === null ? callerOf(rows, ask, vault, at) : boundCallerOf(rows, ask.bound, vault.workloads, at);
+  const index = (found.index ??= buildIndex(seen));
+  const caller = ask.bound === null ? callerOf(index.callerRows, ask, vault, at) : boundCallerOf(index.callerRows, ask.bound, vault.workloads, at);
   if (caller === null) return { refused: 'unauthenticated' };
   if ('refused' in caller) return caller;
   if (caller.credential === null && ask.purpose !== 'use') return { refused: 'use_only' };
@@ -279,7 +380,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   const within = (list: readonly string[] | undefined, name: string | null) => list === undefined || (name !== null && list.includes(name));
   if (workload?.narrowed === true && (handed || !within(workload.constraints?.places, `${ask.project}/${ask.environment}${ask.mine ? '@me' : ''}`) || !within(workload.constraints?.credentials, ask.upstream?.credential ?? null))) return { refused: 'narrowed' };
   if (!matchesRoute(ask, found) || found.routes === null) return { refused: 'route_changed' };
-  const environment = new Map(seen.environment.map((row) => [row.id, row]));
+  const environment = index.environments;
   const place = (row: Row<typeof environments>): Place => ({ projectId: row.projectId, environmentId: row.id, environmentSlug: row.slug });
 
   const layerOf = (row: Row<typeof environments>) => {
@@ -307,9 +408,10 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   const base = project && seen.environment.find((row) => row.projectId === project.id && row.slug === ask.environment && live(row));
   if (project === undefined || base === undefined) return NO_ACCESS;
   const first = (ask.mine ? seen.environment.find((row) => row.parentId === base.id && row.owner === caller.principal && live(row)) : undefined) ?? base;
-  const layers = [layerOf(first)];
-  if (!layers[0]!.admits()) return NO_ACCESS;
+  const firstLayer = layerOf(first);
+  if (!firstLayer.admits()) return NO_ACCESS;
   if (ask.upstream !== null && base.frozenCredentials.includes(ask.upstream.credential)) return { refused: 'frozen' };
+  const layers = [firstLayer];
 
   for (let last = first; last.parentId !== null; layers.push(layerOf(last))) {
     const parent = environment.get(last.parentId);
@@ -317,11 +419,7 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
     last = parent;
   }
 
-  const projectsById = new Map(seen.project.map((row) => [row.id, row]));
-  const secret = new Map(seen.secret.map((row) => [row.id, row]));
-  const keyed = new Map(seen.secret.filter((row) => row.archivedAt === null).map((row) => [`${row.environmentId} ${row.key}`, row]));
-  const versions = new Map(seen.version.map((row) => [`${row.secretId} ${row.version}`, row]));
-  const dismissed = new Set(seen.dismissed.filter((row) => row.restoredAt === null).map((row) => `${row.environmentId} ${row.key}`));
+  const { projects: projectsById, secrets: secret, keyed, versions, dismissed } = index;
   const given = (key: string, asked: Row<typeof secrets>, layer: ReturnType<typeof layerOf>): Decided['items'] => {
     if (!layer.admits()) return [{ key, refused: 'parent_unreadable' }];
     let held = asked;
@@ -373,18 +471,46 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number): Decided | Re
   };
   const every = () => [...new Set(seen.secret.filter((row) => row.archivedAt === null && layers.some((layer) => layer.id === row.environmentId)).map((row) => row.key))].sort();
   const items = ask.keys === null ? every().flatMap(resolve).filter((item) => !('refused' in item) || item.refused !== 'unknown_key') : ask.keys.flatMap(resolve);
-  return { caller, project, environment: first, items };
+  const result: Decided = { caller, project, environment: first, items };
+  found.decision = { key, from: at, until: nextExpiryAfter(seen, at), result };
+  return result;
 }
 
 export async function answer(vault: Serving, ask: Ask, found: Read, shape = shapeOfAsk(ask), down = false): Promise<Answer | Refusal> {
   const at = vault.now();
   const { memory } = vault;
-  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
+  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at, shape);
   if ('refused' in decided) {
     refused(memory, shape, at);
     return decided;
   }
   const { caller, project, environment } = decided;
+
+  const toOpen = new Map<string, Given>();
+  for (const item of decided.items) {
+    if (!('refused' in item) && !found.opened.has(item.version.id) && !toOpen.has(item.version.id)) {
+      toOpen.set(item.version.id, item);
+    }
+  }
+  if (toOpen.size > 0) {
+    type Opened = { ok: true; id: string; value: Buffer } | { ok: false; id: string; error: unknown };
+    const opened = await Promise.all(
+      [...toOpen.values()].map(async (item): Promise<Opened> => {
+        try {
+          const value = await open(item.version, contextOf(item.held, item.version, item.owner), vault.keks);
+          return { ok: true, id: item.version.id, value };
+        } catch (error) {
+          return { ok: false, id: item.version.id, error };
+        }
+      }),
+    );
+    let unavailable: KekUnavailableError | undefined;
+    for (const result of opened) {
+      if (result.ok) found.opened.set(result.id, result.value);
+      else if (result.error instanceof KekUnavailableError && unavailable === undefined) unavailable = result.error;
+    }
+    if (unavailable !== undefined) throw unavailable;
+  }
 
   const values: Value[] = [];
   const read: Given[] = [];
@@ -394,21 +520,25 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
       continue;
     }
     const { held, version } = item;
-    let value = found.opened.get(version.id);
-    try {
-      value ??= await open(version, contextOf(held, version, item.owner), vault.keks);
-    } catch (error) {
-      if (error instanceof KekUnavailableError) throw error;
+    const value = found.opened.get(version.id);
+    if (value === undefined) {
       values.push({ key: item.key, refused: 'unreadable' });
       continue;
     }
-    found.opened.set(version.id, value);
-    values.push({ key: item.key, secret: held.id, version: version.version, ...(ask.version === undefined ? {} : { currentVersion: held.currentVersion! }), nature: natureOf(version), value: Buffer.from(value) });
+    values.push({
+      key: item.key,
+      secret: held.id,
+      version: version.version,
+      ...(ask.version === undefined || held.currentVersion === null ? {} : { currentVersion: held.currentVersion }),
+      nature: natureOf(version),
+      value: Buffer.from(value),
+    });
     read.push(item);
   }
 
   const as = caller.credential === null ? `binding:${caller.workload.binding.id}` : caller.credential.id;
-  const mark = ({ held, version }: Given) => JSON.stringify([as, ask.purpose, held.id, version.version, ask.upstream?.credential ?? null, ask.upstream?.host ?? null, ask.upstream?.egress === true]);
+  const markPrefix = JSON.stringify([as, ask.purpose, ask.upstream?.credential ?? null, ask.upstream?.host ?? null, ask.upstream?.egress === true]);
+  const mark = ({ held, version }: Given) => `${markPrefix}:${held.id}:${version.version}`;
   const fresh = read.filter((item) => (memory.logged.get(mark(item))?.at ?? -Infinity) + LOGGED_MS <= at);
   const { workload } = caller;
   const used = caller.mcp?.connection ?? caller.credential;
@@ -478,7 +608,7 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
   const shape = shapeOfAsk(ask);
   const found = (ask.fresh === true ? undefined : recall(vault, ask, shape)) ?? (await read(vault, ask));
   const at = vault.now();
-  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
+  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at, shape);
   if ('refused' in decided) {
     refused(vault.memory, shape, at);
     return decided;

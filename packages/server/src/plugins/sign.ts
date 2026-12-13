@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { fromBase64 } from '@coffre/client';
 const ED25519 = '2b6570';
 const EC = '2a8648ce3d0201';
 const P256 = '2a8648ce3d030107';
 const RSA = '2a864886f70d010101';
+const SIGNING_KEYS_MAX = 128;
 
 export class SigningKeyError extends Error {}
 
@@ -19,6 +21,55 @@ export type PublicSigningJwk =
 
 export type SigningKeyInfo = { alg: SigningAlgorithm; kid: string; jwk: PublicSigningJwk };
 
+type SigningAlgorithmParams = Algorithm | EcKeyImportParams | RsaHashedImportParams;
+
+type CachedSigningKey = {
+  key: CryptoKey;
+  algorithm: SigningAlgorithmParams;
+  alg: SigningAlgorithm;
+  jwk: PublicSigningJwk;
+  thumbprint: string;
+};
+
+const SIGNING_KEYS = new Map<string, CachedSigningKey>();
+
+function signingCacheKey(encoded: string, version: number | undefined, secretId: string | undefined): string {
+  const digest = createHash('sha256').update(encoded).digest('base64url');
+  return `${secretId ?? ''}\0${version ?? ''}\0${encoded.length}\0${digest}`;
+}
+
+function getSigningKey(cacheKey: string): CachedSigningKey | undefined {
+  const entry = SIGNING_KEYS.get(cacheKey);
+  if (entry === undefined) return undefined;
+  SIGNING_KEYS.delete(cacheKey);
+  SIGNING_KEYS.set(cacheKey, entry);
+  return entry;
+}
+
+function putSigningKey(cacheKey: string, entry: CachedSigningKey): void {
+  SIGNING_KEYS.delete(cacheKey);
+  if (SIGNING_KEYS.size >= SIGNING_KEYS_MAX) {
+    const oldest = SIGNING_KEYS.keys().next().value;
+    if (oldest !== undefined) SIGNING_KEYS.delete(oldest);
+  }
+  SIGNING_KEYS.set(cacheKey, entry);
+}
+
+async function loadSigningKey(
+  encoded: string,
+  version: number,
+  secretId?: string,
+): Promise<CachedSigningKey> {
+  const cacheKey = signingCacheKey(encoded, version, secretId);
+  const cached = getSigningKey(cacheKey);
+  if (cached !== undefined) return cached;
+  const { key, algorithm } = await importSigningKey(encoded, true);
+  const { alg, jwk, thumbprint } = await publicParamsFromImported(key, algorithm);
+  const settled: CachedSigningKey = { key, algorithm, alg, jwk, thumbprint };
+  putSigningKey(cacheKey, settled);
+  return settled;
+}
+
 export async function signWith(encoded: string, message: Uint8Array<ArrayBuffer>, format: SignatureFormat = 'der'): Promise<Uint8Array> {
   const { key, algorithm } = await importSigningKey(encoded, false);
   return signWithImported(key, algorithm, message, format);
@@ -29,27 +80,25 @@ export async function signWithInfo(
   version: number,
   message: Uint8Array<ArrayBuffer>,
   format: SignatureFormat = 'der',
+  secretId?: string,
 ): Promise<{ signature: Uint8Array; alg: SigningAlgorithm; kid: string }> {
-  const { key, algorithm } = await importSigningKey(encoded, true);
-  if (format === 'p1363' && algorithm.name !== 'ECDSA') {
+  const loaded = await loadSigningKey(encoded, version, secretId);
+  if (format === 'p1363' && loaded.algorithm.name !== 'ECDSA') {
     throw new SignatureFormatError("format 'p1363' is only supported for ECDSA P-256 keys");
   }
-  const [signature, info] = await Promise.all([
-    signWithImported(key, algorithm, message, format),
-    infoFromImported(key, algorithm, version),
-  ]);
-  return { signature, alg: info.alg, kid: info.kid };
+  const signature = await signWithImported(loaded.key, loaded.algorithm, message, format);
+  return { signature, alg: loaded.alg, kid: `v${version}-${loaded.thumbprint.slice(0, 16)}` };
 }
 
-export async function publicKeyFrom(encoded: string, version: number): Promise<SigningKeyInfo> {
-  const { key, algorithm } = await importSigningKey(encoded, true);
-  return infoFromImported(key, algorithm, version);
+export async function publicKeyFrom(encoded: string, version: number, secretId?: string): Promise<SigningKeyInfo> {
+  const loaded = await loadSigningKey(encoded, version, secretId);
+  return { alg: loaded.alg, kid: `v${version}-${loaded.thumbprint.slice(0, 16)}`, jwk: { ...loaded.jwk } };
 }
 
 async function importSigningKey(
   encoded: string,
   extractable: boolean,
-): Promise<{ key: CryptoKey; algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams }> {
+): Promise<{ key: CryptoKey; algorithm: SigningAlgorithmParams }> {
   const der = pkcs8(encoded);
   const algorithm = algorithmOf(der);
   const key = await crypto.subtle.importKey('pkcs8', der, algorithm, extractable, ['sign']).catch(() => {
@@ -60,7 +109,7 @@ async function importSigningKey(
 
 async function signWithImported(
   key: CryptoKey,
-  algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
+  algorithm: SigningAlgorithmParams,
   message: Uint8Array<ArrayBuffer>,
   format: SignatureFormat = 'der',
 ): Promise<Uint8Array> {
@@ -71,13 +120,10 @@ async function signWithImported(
   return algorithm.name === 'ECDSA' && format === 'der' ? derSignature(signature) : signature;
 }
 
-const ENCODER = new TextEncoder();
-
-async function infoFromImported(
+async function publicParamsFromImported(
   key: CryptoKey,
-  algorithm: Algorithm | EcKeyImportParams | RsaHashedImportParams,
-  version: number,
-): Promise<SigningKeyInfo> {
+  algorithm: SigningAlgorithmParams,
+): Promise<{ alg: SigningAlgorithm; jwk: PublicSigningJwk; thumbprint: string }> {
   const exported = await crypto.subtle.exportKey('jwk', key).catch(() => {
     throw new SigningKeyError('is a PKCS#8 key whose public parameters WebCrypto does not export');
   });
@@ -107,9 +153,8 @@ async function infoFromImported(
     jwk = { kty: 'RSA', n: exported.n, e: exported.e };
     canonical = JSON.stringify({ e: exported.e, kty: 'RSA', n: exported.n });
   }
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', ENCODER.encode(canonical)));
-  const thumbprint = btoa(String.fromCharCode(...digest)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  return { alg, kid: `v${version}-${thumbprint.slice(0, 16)}`, jwk };
+  const thumbprint = createHash('sha256').update(canonical).digest('base64url');
+  return { alg, jwk, thumbprint };
 }
 
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=|[A-Za-z0-9+/][AQgw]==)?$/;

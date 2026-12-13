@@ -537,11 +537,11 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       return next;
     };
     const now = Date.now();
-    if (cached && now - Math.max(cached.at, slot.refreshAt) >= 5000) {
+    if (cacheMs > 0 && cached && now - Math.max(cached.at, slot.refreshAt) >= cacheMs) {
       slot.refreshAt = now;
       reader.track(read().catch(() => { console.warn('proxy route refresh failed'); }));
     }
-    const snapshot = cached ?? (await read());
+    const snapshot = cacheMs === 0 || !cached ? await read() : cached;
     function confirm(routes: string | undefined) {
       if (routes !== snapshot.digest) {
         config.invalidate(scope);
@@ -1288,10 +1288,33 @@ function liveEntries(opened: Used, key: string): UsedVersion[] {
   return [{ value: opened.values[key]!, version: opened.versions?.[key]?.version ?? 1, currentVersion: opened.versions?.[key]?.currentVersion ?? 1, plain: opened.plain.includes(key) }];
 }
 
+const COMPUTE_KEYS_MAX = 512;
+const COMPUTE_KEYS = new Map<string, CryptoKey>();
+
+function computeKeyGet(cacheKey: string): CryptoKey | undefined {
+  const key = COMPUTE_KEYS.get(cacheKey);
+  if (key === undefined) return undefined;
+  COMPUTE_KEYS.delete(cacheKey);
+  COMPUTE_KEYS.set(cacheKey, key);
+  return key;
+}
+
+function computeKeySet(cacheKey: string, key: CryptoKey): void {
+  COMPUTE_KEYS.delete(cacheKey);
+  if (COMPUTE_KEYS.size >= COMPUTE_KEYS_MAX) {
+    const oldest = COMPUTE_KEYS.keys().next().value;
+    if (oldest !== undefined) COMPUTE_KEYS.delete(oldest);
+  }
+  COMPUTE_KEYS.set(cacheKey, key);
+}
+
 async function privateSign(opened: Used, name: string, signer: Signer, message: Bytes, format?: SignatureFormat): Promise<Signed | Response> {
-  const version = opened.versions?.[signer.key]?.version ?? 1;
+  const meta = opened.versions?.[signer.key];
+  const version = meta?.version ?? 1;
+  const raw = opened.values[signer.key];
+  if (raw === undefined) return failure(409, `${opened.environment.path}'s ${signer.key} signs nothing`);
   try {
-    const { signature, alg, kid } = await signWithInfo(opened.values[signer.key]!, version, message, format);
+    const { signature, alg, kid } = await signWithInfo(raw, version, message, format, meta?.secret);
     return { signature: base64url(signature), version, alg, kid };
   } catch (error) {
     if (error instanceof SignatureFormatError) return failure(400, `${name}: ${error.message}`);
@@ -1302,15 +1325,25 @@ async function privateSign(opened: Used, name: string, signer: Signer, message: 
 async function jwks(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: { version?: unknown; purpose?: unknown }): Promise<Jwks | Response> {
   if (asked.version !== undefined || asked.purpose !== undefined) return failure(400, 'jwks takes only { credential }');
   const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, { version: 'live' });
+  const entries = liveEntries(opened, signer.key);
+  type Loaded = { ok: true; entry: UsedVersion; info: Awaited<ReturnType<typeof publicKeyFrom>> } | { ok: false; entry: UsedVersion; error: unknown };
+  const loaded = await Promise.all(
+    entries.map(async (entry): Promise<Loaded> => {
+      try {
+        return { ok: true, entry, info: await publicKeyFrom(entry.value, entry.version, entry.secret) };
+      } catch (error) {
+        return { ok: false, entry, error };
+      }
+    }),
+  );
   const keys = [];
-  for (const entry of liveEntries(opened, signer.key)) {
-    try {
-      const info = await publicKeyFrom(entry.value, entry.version);
-      keys.push({ ...info.jwk, alg: info.alg, kid: info.kid, use: 'sig' as const, version: entry.version, active: entry.version === entry.currentVersion });
-    } catch (error) {
-      if (entry.version !== entry.currentVersion && error instanceof SigningKeyError) continue;
-      return failure(409, `${opened.environment.path}'s ${signer.key} ${error instanceof SigningKeyError ? error.message : 'signs nothing'}`);
+  for (const item of loaded) {
+    if (item.ok) {
+      keys.push({ ...item.info.jwk, alg: item.info.alg, kid: item.info.kid, use: 'sig' as const, version: item.entry.version, active: item.entry.version === item.entry.currentVersion });
+      continue;
     }
+    if (item.entry.version !== item.entry.currentVersion && item.error instanceof SigningKeyError) continue;
+    return failure(409, `${opened.environment.path}'s ${signer.key} ${item.error instanceof SigningKeyError ? item.error.message : 'signs nothing'}`);
   }
   return { keys };
 }
@@ -1319,19 +1352,41 @@ type MacItem = { message: Bytes; purpose?: string; version?: number; signature?:
 type AesItem = { text: Bytes; aad: Bytes; iv: Bytes; tag: Bytes; version?: number; purpose?: string };
 
 function keysFor(opened: Used, name: string, key: Hmac | Cipher, decode: (entry: UsedVersion) => Bytes | Response, usages: KeyUsage[]) {
-  const derive = key.hkdf ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
+  const place = placeOf(opened.environment.path);
+  const derive = key.hkdf ? hkdfDeriver(place, name) : undefined;
   const raw = new Map<number, Bytes | Response>();
+  const digests = new Map<number, string>();
   const keys = new Map<string, CryptoKey>();
+  const algKey = key.kind === 'aes-gcm' ? 'aes-gcm' : key.hash === 'sha512' ? 'hmac-sha512' : 'hmac-sha256';
+  const encodingKey = key.keyEncoding ?? '';
+  const hkdfScope = key.hkdf ? `${place.project}\0${place.environment}\0${name}` : '';
   const algorithm = key.kind === 'aes-gcm' ? 'AES-GCM' : { name: 'HMAC', hash: key.hash === 'sha512' ? 'SHA-512' : 'SHA-256' };
+  const defaultUsageKey = usages.join(',');
   return async (entry: UsedVersion, purpose: string | undefined, usage = usages) => {
-    const id = `${entry.version}\0${purpose ?? ''}`;
+    const usageKey = usage === usages ? defaultUsageKey : usage.join(',');
+    const id = `${entry.version}\0${purpose ?? ''}\0${usageKey}`;
     const cached = keys.get(id);
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
+    let digest = digests.get(entry.version);
+    if (digest === undefined) {
+      digest = createHash('sha256').update(entry.value).digest('base64url');
+      digests.set(entry.version, digest);
+    }
+    const cacheKey = `${algKey}\0${usageKey}\0${encodingKey}\0${entry.secret ?? ''}\0${entry.version}\0${entry.value.length}\0${digest}\0${hkdfScope}\0${purpose ?? ''}`;
+    const settled = computeKeyGet(cacheKey);
+    if (settled !== undefined) {
+      keys.set(id, settled);
+      return settled;
+    }
     let bytes = raw.get(entry.version);
-    if (!bytes) raw.set(entry.version, (bytes = decode(entry)));
+    if (bytes === undefined) {
+      bytes = decode(entry);
+      raw.set(entry.version, bytes);
+    }
     if (bytes instanceof Response) return bytes;
-    const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
+    const material = derive !== undefined && purpose !== undefined ? await derive(entry.version, bytes, purpose, entry.secret) : bytes;
     const imported = await crypto.subtle.importKey('raw', material, algorithm, false, usage);
+    computeKeySet(cacheKey, imported);
     keys.set(id, imported);
     return imported;
   };
@@ -1554,8 +1609,11 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
     const opened = await used(coffre, proxy, at, who, name, [signer.key]);
     const raw = decodeHmacSecret(opened.values[signer.key]!, at, name, signer);
     if (raw instanceof Response) return raw;
-    const version = opened.versions?.[signer.key]?.version ?? 1;
-    const secret = signer.hkdf ? await hkdfDeriver(placeOf(opened.environment.path), name)(version, raw, purpose.purpose!) : raw;
+    const meta = opened.versions?.[signer.key];
+    const version = meta?.version ?? 1;
+    const secret = signer.hkdf && purpose.purpose !== undefined
+      ? await hkdfDeriver(placeOf(opened.environment.path), name, meta?.secret)(version, raw, purpose.purpose)
+      : raw;
     const by = Math.min(Date.now() + RAW_LATE_MS, Date.parse(opened.expiresAt));
     const mac = hmacParts(secret, { encoding: signer.encoding, prefix: signer.prefix ?? '', hash: signer.hash });
     const refused = await fed(request.body, length, digest, (part) => mac.update(part));

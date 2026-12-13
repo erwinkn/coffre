@@ -67,12 +67,12 @@ export class WorkloadRefused extends CoffreError {
 
 export type UseAsked = { path: string; keys: readonly string[]; purpose: 'use' | 'expose'; route?: string; upstream: Upstream; version?: VersionSelector; includeVersions?: number[] };
 
-export type UsedVersion = { value: string; version: number; currentVersion: number; plain: boolean };
+export type UsedVersion = { value: string; version: number; currentVersion: number; plain: boolean; secret?: string };
 
 export type Used = {
   values: Record<string, string>;
   plain: string[];
-  versions?: Record<string, { version: number; currentVersion: number }>;
+  versions?: Record<string, { version: number; currentVersion: number; secret?: string }>;
   live?: Record<string, UsedVersion[]>;
   expiresAt: string;
   environment: { path: string; personal: boolean };
@@ -149,7 +149,8 @@ async function answered(response: Response) {
   return body;
 }
 
-type RouteCache<T> = Map<string, { row: T; until: number } | null>;
+type RouteEntry<T> = { row: T; until: number; warmUntil: number };
+type RouteCache<T> = Map<string, RouteEntry<T> | null>;
 const UNSEEN = Symbol('no successful read');
 type RouteReads = { pending: number; overlapped: boolean; first: unknown; conflict: boolean };
 export type Routes = {
@@ -158,10 +159,13 @@ export type Routes = {
   bindings: RouteCache<string | null>;
   downUntil: number;
   reading: Map<string, RouteReads>;
+  now?: () => number;
+  warmMs?: number;
 };
 
 const ROUTES_KEPT = 1000;
 const ROUTE_MS = 3_600_000;
+const ROUTE_WARM_MS = 2000;
 const DOWN_MS = 2000;
 
 export async function routed(runtime: CoffreRuntime, tokenHash: Buffer): Promise<RoutedCredential | null> {
@@ -181,13 +185,20 @@ function bindingPath(runtime: CoffreRuntime, principal: string) {
 }
 
 async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, kind: 'r' | 's' | 'b', key: string, read: () => Promise<T | undefined>, expires?: (row: T) => number): Promise<T | undefined> {
-  const kept = () => {
+  const clock = routes.now ?? Date.now;
+  const now = clock();
+  const kept = (at: number) => {
     const held = cache.get(key);
-    return held != null && held.until > Date.now() ? held.row : undefined;
+    return held != null && held.until > at ? held.row : undefined;
   };
-  if (Date.now() < routes.downUntil) {
-    const row = kept();
-    if (row !== undefined) return row;
+  const existing = cache.get(key);
+  if (existing != null) {
+    const limit = now < routes.downUntil ? existing.until : existing.warmUntil;
+    if (limit > now) {
+      cache.delete(key);
+      cache.set(key, existing);
+      return existing.row;
+    }
   }
   const readingKey = `${kind}:${key}`;
   const batch = routes.reading.get(readingKey) ?? { pending: 0, overlapped: false, first: UNSEEN, conflict: false };
@@ -198,18 +209,27 @@ async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, kind: 'r' | 
     if (batch.first === UNSEEN) batch.first = row;
     else if (!isDeepStrictEqual(batch.first, row)) batch.conflict = true;
     const cold = batch.conflict || (batch.overlapped && cache.get(key) === null);
-    const held = row === undefined ? undefined : { row, until: Math.min(Date.now() + ROUTE_MS, expires?.(row) ?? Infinity) };
+    const doneAt = clock();
+    const end = row === undefined ? -Infinity : (expires?.(row) ?? Infinity);
+    const warmMs = routes.warmMs ?? ROUTE_WARM_MS;
+    const held: RouteEntry<T> | undefined = row === undefined || end <= doneAt
+      ? undefined
+      : { row, until: Math.min(doneAt + ROUTE_MS, end), warmUntil: Math.min(doneAt + warmMs, end) };
     const entry = cold ? null : held;
     cache.delete(key);
     if (entry !== undefined) {
-      if (cache.size >= ROUTES_KEPT) cache.delete(cache.keys().next().value!);
+      if (cache.size >= ROUTES_KEPT) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
       cache.set(key, entry);
     }
     return row;
   } catch (error) {
     if (!isUnreachable(error)) throw error;
-    routes.downUntil = Date.now() + DOWN_MS;
-    const held = kept();
+    const failedAt = clock();
+    routes.downUntil = failedAt + DOWN_MS;
+    const held = kept(failedAt);
     if (held === undefined) throw error;
     return held;
   } finally {
@@ -278,6 +298,9 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
     signOut: unbound(async (token: string) => {
       const ending = new Request(`${runtime.publicUrl}/api/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
       await answered(await logout(ending, runtime, sourceIp, track, undefined));
+      const key = hashToken(token).toString('hex');
+      runtime.routes.rows.delete(key);
+      runtime.routes.sessions?.delete(key);
     }),
     handle: unbound(async (handle: string) => {
       const row = await routed(runtime, handleHash(handle));
@@ -323,20 +346,29 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
       const [place, shown] = askedAs(caller, asked.path);
       const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }), ...(asked.includeVersions === undefined ? {} : { includeVersions: asked.includeVersions }) });
       const word = wording(caller);
-      if ('refused' in answer) throw word(refusal(answer.refused, asked.path));
+      if ('refused' in answer) {
+        if (answer.refused === 'unauthenticated') evictRoute(caller);
+        throw word(refusal(answer.refused, asked.path));
+      }
       if (asked.route !== undefined && asked.route !== answer.route) throw word(refusal('route_changed'));
       return usedOf(answer, asked, place.mine, word);
     },
     held: async (caller, path) => {
       const [place, shown] = askedAs(caller, path);
       const answer = await runtime.vault.peek({ ...shown, ...place, keys: null, purpose: 'use', upstream: null, fresh: true });
-      if ('refused' in answer) throw wording(caller)(refusal(answer.refused, path));
+      if ('refused' in answer) {
+        if (answer.refused === 'unauthenticated') evictRoute(caller);
+        throw wording(caller)(refusal(answer.refused, path));
+      }
       return { personal: answer.personal, items: answer.items, routes: answer.routes };
     },
     expose: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
       const answer = await runtime.vault.use({ ...shown, ...place, keys: asked.keys === null ? null : [...asked.keys], purpose: 'expose', upstream: null, fresh: true });
-      if ('refused' in answer) throw wording(caller)(refusal(answer.refused, asked.path));
+      if ('refused' in answer) {
+        if (answer.refused === 'unauthenticated') evictRoute(caller);
+        throw wording(caller)(refusal(answer.refused, asked.path));
+      }
       const exposed: Exposed = { routes: answer.routes, values: Object.create(null), plain: [], refused: Object.create(null), environment: { path: asked.path.replace(/@me$/, ''), personal: place.mine } };
       for (const item of answer.values) {
         if ('refused' in item) exposed.refused[item.key] = item.refused;
@@ -350,12 +382,30 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
     stands: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
       const answer = await runtime.vault.peek({ ...shown, ...place, keys: [...asked.keys], purpose: 'use', upstream: { credential: asked.upstream }, route: asked.route, fresh: true });
+      if ('refused' in answer && answer.refused === 'unauthenticated') evictRoute(caller);
       if ('refused' in answer && answer.refused === 'route_changed') throw thrown(refusal(answer.refused));
       return !('refused' in answer) && asked.keys.every((key) => answer.items.some((item) => item.key === key && !('refused' in item)));
     },
   };
 
   return { coffre, caller };
+
+  function evictRoute(caller: string | WorkloadUse) {
+    const { routes } = runtime;
+    if (typeof caller === 'string') {
+      routes.rows.delete(handleHash(caller).toString('hex'));
+      return;
+    }
+    const standing = standings.get(caller);
+    if (standing === undefined) return;
+    if ('bound' in standing) {
+      routes.bindings.delete(standing.bound);
+      return;
+    }
+    const key = standing.tokenHash.toString('hex');
+    routes.rows.delete(key);
+    routes.sessions?.delete(key);
+  }
 
   function askedAs(caller: string | WorkloadUse, path: string): [NonNullable<ReturnType<typeof placeOf>>, Presented | Bound] {
     const place = placeOf(path);
@@ -377,9 +427,12 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
   const stop = stopOf(answer.values);
   if (stop !== undefined) throw word(refusal(stop.refused, `${asked.path}/${stop.key}`));
   const values: Record<string, string> = Object.create(null);
-  const versions: Record<string, { version: number; currentVersion: number }> = Object.create(null);
+  const versions: NonNullable<Used['versions']> = {};
   const live: Record<string, UsedVersion[]> = Object.create(null);
-  if (typeof asked.version === 'object') live[asked.keys[0]!] = [];
+  if (typeof asked.version === 'object') {
+    const firstKey = asked.keys[0];
+    if (firstKey !== undefined) live[firstKey] = [];
+  }
   const plain: string[] = [];
   const missing: string[] = [];
   for (const item of answer.values) {
@@ -392,10 +445,10 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
     const isPlain = item.nature === 'plain';
     if (values[item.key] === undefined) {
       values[item.key] = item.value;
-      versions[item.key] = { version: item.version, currentVersion };
+      versions[item.key] = { version: item.version, currentVersion, secret: item.secret };
       if (isPlain) plain.push(item.key);
     }
-    (live[item.key] ??= []).push({ value: item.value, version: item.version, currentVersion, plain: isPlain });
+    (live[item.key] ??= []).push({ value: item.value, version: item.version, currentVersion, plain: isPlain, secret: item.secret });
   }
   if (missing.length > 0) throw thrown(new ApiError('conflict', `${asked.path} holds no ${missing.join(', ')}, which ${asked.upstream.credential} needs`));
   return {

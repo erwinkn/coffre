@@ -136,13 +136,16 @@ const ASKS = {
   encrypt: { encrypt: { credential: 'tokens', plaintext: b64('pennylane-token'), aad: b64('workspace-1') } },
 };
 
-test("a session's ask: one statement routes it, its gate takes the proof once, then one use; each makes what a handle's does, logged under its name", async () => {
+test("a session's ask: one cold statement routes it, warm calls use zero, its gate takes the proof once, then one use; each makes what a handle's does, logged under its name", async () => {
   const made: Record<string, JsonObject> = {};
+  const seen = new Set<string>();
   for (const [name, body] of Object.entries(ASKS)) {
     for (const path of ['/compute', '/compute/market/prod']) {
       const [answer, calls, statements, gated] = await cost(() => asSession(deploy, body, path));
       made[name] = await json(answer);
-      assert.deepEqual([calls, statements, gated], [['use'], 1, [DEPLOY]], `${name} at ${path}`);
+      const expectedStatements = seen.has(path) ? 0 : 1;
+      seen.add(path);
+      assert.deepEqual([calls, statements, gated], [['use'], expectedStatements, [DEPLOY]], `${name} at ${path}`);
       assert.equal(answer.headers.get('dpop-nonce'), await held(DEPLOY).nonce());
     }
   }

@@ -9,7 +9,7 @@ import { sql } from 'drizzle-orm';
 
 import { entryOf, type Entry } from '../src/entry.ts';
 import { Busy } from '../src/change.ts';
-import { KekUnavailableError } from '@coffre/core/kek';
+import { KekRegistry, KekUnavailableError, type KekProvider } from '@coffre/core/kek';
 import { proxyRoutesDigest, type Upstream } from '@coffre/core/vault';
 
 import { memoryOf, peek, recall, read, answer, use, type Ask, type Value } from '../src/use.ts';
@@ -1342,6 +1342,87 @@ test('plan digests cover every verified route and a bad MAC prevents opening any
   assert.deepEqual(await peek(vault, plan), { refused: 'route_changed' });
   assert.equal(await got(expose), 'route_changed');
   assert.deepEqual(await got({ ...proxy, route: undefined }), { FLAG: 'on' });
+});
+
+test('warm vault.use memoizes ReadIndex and Decided until the earliest expiry and single-row clock CTE returns ms databaseTime', async () => {
+  Object.assign(vault, { memory: memoryOf(10) });
+  const shortEnd = new Date(vault.now() + 3000);
+  await write(vault, ...rows('credentials', credential('short-ci', ci, { kind: 'service', scope: JSON.stringify([{ projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }]), expiresAt: shortEnd })));
+  const asked = ask('short-ci', 'market/prod', ['FLAG']);
+
+  assert.deepEqual(await got(asked), { FLAG: 'on' });
+  const firstRead = recall(vault, asked);
+  assert.ok(firstRead !== undefined);
+  assert.ok(firstRead.index !== undefined, 'ReadIndex populated once on settled Read');
+  assert.ok(firstRead.decision !== undefined, 'CachedDecision populated once on settled Read');
+  const firstIndex = firstRead.index;
+  const firstDecision = firstRead.decision;
+
+  vault.tick(1000);
+  assert.deepEqual(await got(asked), { FLAG: 'on' });
+  assert.equal(firstRead.index, firstIndex, 'warm hit reuses memoized ReadIndex');
+  assert.equal(firstRead.decision, firstDecision, 'warm hit reuses memoized Decided');
+
+  vault.tick(2000);
+  assert.equal(await got(asked), 'unauthenticated', 'cached decision invalidates exactly at credential expiry');
+
+  const enrollBinding = binding(ci, { profile: 'enrollment', policy: '{}' });
+  const enrollCodeId = randomUUID();
+  const enrolled = session('enroll-tok', enrollBinding, { enrollmentId: enrollCodeId, scope: JSON.stringify([{ projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }]), jkt: 'proof-jkt', expiresAt: new Date(vault.now() + 60_000), notAfter: new Date(vault.now() + 60_000) });
+  await write(
+    vault,
+    ...rows('bindings', enrollBinding),
+    ...rows('enrollmentCodes', { id: enrollCodeId, bindingId: enrollBinding.id, codeHash: tokenOf('enroll-code'), codeHint: 'coffre_enr_ab', scope: '[]', createdAt: new Date(vault.now()), createdBy: cy, createdWith: null, expiresAt: new Date(vault.now() + 60_000), supersededAt: null }),
+    ...rows('credentials', enrolled),
+  );
+  const before = Date.now();
+  const enrolledRead = await read(vault, ask('enroll-tok', 'market/prod', ['FLAG'], { proof: 'proof-jkt' }));
+  const after = Date.now();
+  assert.ok(enrolledRead.databaseTime !== undefined, 'single-row clock_timestamp() CTE populates databaseTime');
+  assert.ok(Number.isFinite(enrolledRead.databaseTime.timestamp));
+  assert.ok(enrolledRead.databaseTime.timestamp >= before - 5000 && enrolledRead.databaseTime.timestamp <= after + 5000);
+});
+
+test('vault.use opens multiple distinct unopened secret versions in parallel with deterministic ordering and KekUnavailableError propagation', async () => {
+  Object.assign(vault, { memory: memoryOf(0) });
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let releaseBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+  let failKeyId: string | null = null;
+  const base = keks.primary;
+  const parallelKek: KekProvider = {
+    provider: base.provider,
+    keyId: base.keyId,
+    keyVersion: base.keyVersion,
+    wrap: (dek, ctx) => base.wrap(dek, ctx),
+    unwrap: async (wrapped, ctx) => {
+      if (failKeyId !== null && ctx.secretId === failKeyId) throw new KekUnavailableError('kms down', true);
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      if (inFlight >= 2) releaseBarrier();
+      await barrier;
+      try {
+        return await base.unwrap(wrapped, ctx);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  const parallelVault = { ...vault, keks: new KekRegistry(parallelKek, []) };
+  const extra = value(vault, secret(w.prod, 'PARALLEL_B'), 'beta-val');
+  await write(vault, ...rows('secrets', extra));
+
+  const res = await use(parallelVault, ask('ci', 'market/prod', ['FLAG', 'MISSING', 'PARALLEL_B']));
+  assert.ok('values' in res);
+  assert.equal(maxInFlight, 2, 'independent open() calls ran concurrently via Promise.all');
+  assert.deepEqual(
+    res.values.map((item) => ('refused' in item ? [item.key, item.refused] : [item.key, item.value.toString('utf8')])),
+    [['FLAG', 'on'], ['MISSING', 'unknown_key'], ['PARALLEL_B', 'beta-val']],
+  );
+
+  failKeyId = extra.id;
+  await assert.rejects(use(parallelVault, ask('ci', 'market/prod', ['FLAG', 'PARALLEL_B'])), KekUnavailableError);
 });
 
 function countStatements(db: typeof vault.db, count: () => void, transactions = false) {
