@@ -1,7 +1,7 @@
 import type { CredentialScope } from '../access.ts';
 import type { CallerIdentity } from '../identity/aws.ts';
 import type { VerifiedUnder } from '../identity/proofs.ts';
-import type { BindingFields } from '../schemas.ts';
+import type { BindingFields, ScopeByPath } from '../schemas.ts';
 import type { Issued } from './signin.ts';
 
 export type WorkloadChanges = EnrollmentChanges | TokenExchange | WorkloadSignin | WorkloadRenew | TokenBind | TokenUnbind;
@@ -44,7 +44,7 @@ export type NewBinding = {
   claims: BindingFields;
   keys: { uri: string } | { jwks: unknown };
   policy: BindingFields | null;
-  scope: Record<string, string> | null;
+  scope: ScopeByPath | null;
   label: string | null;
   replaces: string[];
   only?: boolean;
@@ -52,6 +52,6 @@ export type NewBinding = {
 
 export type TokenBind = { op: 'token.bind'; member: string } & ({ binding: NewBinding } | { keys: { issuer: string; jwks: unknown } });
 
-export type Bound = { bindings: { id: string; scope: Record<string, string>; withheld: string[] }[]; replaced: string[] };
+export type Bound = { bindings: { id: string; scope: ScopeByPath; withheld: string[] }[]; replaced: string[] };
 
 export type TokenUnbind = { op: 'token.unbind'; member: string; binding: string };

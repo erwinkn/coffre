@@ -7,6 +7,15 @@ import { gaveUp, gaveUpCode, isUnavailable, isUnreachable } from '../src/dialect
 const coded = (message: string, code: string, more: JsonObject = {}) => Object.assign(new Error(message), { code, ...more });
 const failedQuery = (cause: unknown) => new Error('Failed query: select 1\nparams: ', { cause });
 
+test('classification stops at a repeated cause and still sees a driver code inside a wrapper', () => {
+  const error = new Error('outer');
+  const inner = { cause: error, code: '42P01' };
+  error.cause = inner;
+  assert.equal(isUnavailable(error), false);
+  inner.code = '57014';
+  assert.equal(gaveUpCode(error), '57014');
+});
+
 test('a database that cannot be reached, or that dropped the connection, is unreachable: by its code, or by the words of what says none', () => {
   for (const error of [
     coded('connect ECONNREFUSED 127.0.0.1:1', 'ECONNREFUSED'),

@@ -1,6 +1,6 @@
 import type { JsonValue } from '@coffre/client';
-import * as oauth from 'oauth4webapi';
 
+import { oauthExchange, unavailable } from './oauth.ts';
 import type { GitHubProviderConfig } from './config.ts';
 import {
   SigninError,
@@ -32,20 +32,9 @@ export class GitHubSigninProvider implements SigninProvider {
   }
 
   async start(redirectUri: string, options: { loginHint?: string } = {}) {
-    const pending: PendingSignin = {
-      state: oauth.generateRandomState(),
-      codeVerifier: oauth.generateRandomCodeVerifier(),
-      nonce: null,
-    };
-
-    const url = new URL(`${this.config.webUrl}/login/oauth/authorize`);
+    const scope = this.config.organization ? 'read:user user:email read:org' : 'read:user user:email';
+    const { url, pending } = await oauthExchange(`${this.config.webUrl}/login/oauth/authorize`, this.config.clientId, redirectUri, scope, false);
     const params = url.searchParams;
-    params.set('client_id', this.config.clientId);
-    params.set('redirect_uri', redirectUri);
-    params.set('scope', this.config.organization ? 'read:user user:email read:org' : 'read:user user:email');
-    params.set('state', pending.state);
-    params.set('code_challenge', await oauth.calculatePKCECodeChallenge(pending.codeVerifier));
-    params.set('code_challenge_method', 'S256');
     params.set('allow_signup', 'false');
     if (options.loginHint !== undefined) params.set('login', options.loginHint);
 
@@ -156,9 +145,7 @@ export class GitHubSigninProvider implements SigninProvider {
     try {
       return await this.#fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     } catch (cause) {
-      const error = new SigninError('provider_unavailable', `${this.config.label} could not be reached`);
-      (error as Error & { cause?: unknown }).cause = cause;
-      throw error;
+      throw unavailable(this.config.label, cause);
     }
   }
 }

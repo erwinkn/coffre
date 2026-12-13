@@ -1,5 +1,6 @@
 import * as oauth from 'oauth4webapi';
 
+import { oauthExchange, unavailable } from './oauth.ts';
 import type { OidcProviderConfig } from './config.ts';
 import {
   SigninError,
@@ -75,22 +76,8 @@ export class OidcSigninProvider implements SigninProvider {
       );
     }
 
-    const pending: PendingSignin = {
-      state: oauth.generateRandomState(),
-      codeVerifier: oauth.generateRandomCodeVerifier(),
-      nonce: oauth.generateRandomNonce(),
-    };
-
-    const url = new URL(server.authorization_endpoint);
+    const { url, pending } = await oauthExchange(server.authorization_endpoint, this.config.clientId, redirectUri, this.config.scopes.join(' '), true);
     const params = url.searchParams;
-    params.set('client_id', this.config.clientId);
-    params.set('redirect_uri', redirectUri);
-    params.set('response_type', 'code');
-    params.set('scope', this.config.scopes.join(' '));
-    params.set('state', pending.state);
-    params.set('nonce', pending.nonce as string);
-    params.set('code_challenge', await oauth.calculatePKCECodeChallenge(pending.codeVerifier));
-    params.set('code_challenge_method', 'S256');
     for (const [name, value] of Object.entries(this.config.authorizationParams)) {
       params.set(name, value);
     }
@@ -171,10 +158,4 @@ function isNetworkError(error: unknown): boolean {
     error instanceof TypeError ||
     (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
   );
-}
-
-function unavailable(label: string, cause: unknown): SigninError {
-  const error = new SigninError('provider_unavailable', `${label} could not be reached`);
-  (error as Error & { cause?: unknown }).cause = cause;
-  return error;
 }

@@ -2,6 +2,7 @@ import { TOMBSTONE } from '@coffre/core/schemas';
 import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import { sentPrepared, type Queryable } from './database.ts';
+import { causes } from './postgres.ts';
 
 export async function rowsOf<Row>(db: Queryable, query: SQL, { prepare = false }: { prepare?: boolean } = {}): Promise<Row[]> {
   // Safety: The caller supplies the row shape for its SQL. Both database and transaction return an iterable row list.
@@ -23,11 +24,11 @@ const UNREACHABLE_WORDS = /connection terminated|network connection lost|connect
 
 const POOL_FULL_WORDS = /open slot in the pool|acquire a connection from the pool/i;
 
-type Failure = { code?: unknown; message?: unknown; cause?: unknown };
+type Failure = { code?: unknown; message?: unknown };
 
 function matching(error: unknown, matches: (code: string) => boolean, words?: RegExp): Failure | undefined {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as Failure).cause) {
-    const { code, message } = cause as Failure;
+  for (const cause of causes(error)) {
+    const { code, message } = cause;
     if (typeof code === 'string' && matches(code)) return cause;
     if (words && typeof message === 'string' && (typeof code !== 'string' || code === '58000') && !message.includes('Failed query: ') && words.test(message)) return cause;
   }
