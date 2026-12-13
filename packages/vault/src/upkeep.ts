@@ -128,7 +128,11 @@ export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now'>, ask: A
       return { writes, entry: { kept: false, action: 'upkeep.expire', actor: null, credential: null, request: null, ip: null, objects, detail: {} }, answer: null };
     },
   });
-  await committed.finally(() => telling);
+  try {
+    await committed;
+  } finally {
+    await telling;
+  }
   await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${new Date(at - SPENT_MS).toISOString()}::timestamptz LIMIT ${DELETE_MOST})),
     approvals AS (DELETE FROM mcp_approvals WHERE id IN (SELECT id FROM mcp_approvals WHERE expires_at < ${before} LIMIT ${DELETE_MOST}))
     SELECT 1`);

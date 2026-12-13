@@ -218,7 +218,7 @@ const passthroughWrapper = {
         (def.type === 'FunctionDeclaration' ||
           (node.type !== 'FunctionDeclaration' &&
             def.parent.kind === 'const' &&
-            def.range[1] < node.range[0] &&
+            (def.end ?? def.range[1]) < (node.start ?? node.range[0]) &&
             !def.id.typeAnnotation)) &&
         !binding.references.some((ref) => !ref.init && ref.isWrite()) &&
         !/\b(?:arguments|this)\b/.test(

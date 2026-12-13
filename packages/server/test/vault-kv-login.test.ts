@@ -64,7 +64,7 @@ beforeEach(async () => {
     ...rows('roles', role(true, 'owner', ['secret.read']), role(true, 'member', []), role(false, 'viewer', ['secret.read'], [])),
     ...rows('projects', market),
     ...rows('environments', prod, staging),
-    ...rows('secrets', await value(world, secret(prod, 'DATABASE_URL'), PROD.DATABASE_URL), await value(world, secret(staging, 'DATABASE_URL'), 'postgres://staging')),
+    ...rows('secrets', value(world, secret(prod, 'DATABASE_URL'), PROD.DATABASE_URL), value(world, secret(staging, 'DATABASE_URL'), 'postgres://staging')),
     ...rows('principals', principal(`token:${SERVICE}`), principal('token:other')),
     ...rows('grants', grant(`token:${SERVICE}`, 'viewer', { project: market })),
     ...rows(
@@ -171,7 +171,7 @@ test('limits come first: 429 before the body is read, malformed or not', async (
   assert.deepEqual([busy.status, calls, statements], [429, [], 0]);
   assert.equal((await vault('PUT', 'auth/kubernetes/login', { body: 'not json' })).status, 429);
   let pulls = 0;
-  const body = new ReadableStream<Uint8Array>({ pull: (sink) => void (pulls++, sink.enqueue(new TextEncoder().encode(JSON.stringify({ role: SERVICE, jwt: projected() }))), sink.close()) }, { highWaterMark: 0 });
+  const body = new ReadableStream<Uint8Array>({ pull: (sink) => { pulls++; sink.enqueue(new TextEncoder().encode(JSON.stringify({ role: SERVICE, jwt: projected() }))); sink.close(); } }, { highWaterMark: 0 });
   const refused = await app.request('/v1/auth/kubernetes/login', { method: 'PUT', headers: { 'x-vault-request': 'true' }, body, duplex: 'half' } as RequestInit);
   assert.deepEqual([refused.status, pulls], [429, 0]);
   open = true;

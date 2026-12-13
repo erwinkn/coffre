@@ -456,7 +456,7 @@ test('missing --check is a gate: it lists what is missing and fails, passes when
   let listing = { missing: [{ key: 'SENTRY_DSN', in: ['prod', 'staging'], folder: null }], dismissed: [] as unknown[] };
   const { connect, written, io } = fixture(() => listing);
   await assert.rejects(manage.missing(connect, ['market/dev', '--check'], io), (error: Error) =>
-    error instanceof manage.CheckFailed && /^market\/dev lacks a key its sibling environments have: `coffre set market\/dev\/<KEY>` adds one/.test(error.message));
+    error instanceof manage.CheckFailed && error.message.startsWith('market/dev lacks a key its sibling environments have: `coffre set market/dev/<KEY>` adds one'));
   assert.match(written.out, /^SENTRY_DSN\s+in prod, staging\n$/, 'the key, and the advice once, in the error');
   written.out = '';
   await assert.rejects(manage.missing(connect, ['market/dev', '--check', '--json'], io), /lacks a key/);

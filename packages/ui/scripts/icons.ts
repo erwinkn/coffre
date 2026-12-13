@@ -130,6 +130,6 @@ function chunk(type: string, data: Buffer): Buffer {
 }
 
 function rgb(hex: string): number[] {
-  const digits = hex.length === 4 ? [...hex.slice(1)].map((d) => d + d) : hex.slice(1).match(/../g)!;
+  const digits = hex.length === 4 ? Array.from(hex.slice(1), (d) => d + d) : hex.slice(1).match(/../g)!;
   return digits.map((pair) => parseInt(pair, 16));
 }

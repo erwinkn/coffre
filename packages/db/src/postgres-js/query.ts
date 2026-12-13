@@ -87,12 +87,12 @@ export class Query<T = unknown> extends Promise<T> {
     return this;
   }
 
-  override then<A = T, B = never>(onfulfilled?: ((value: T) => A | PromiseLike<A>) | null, onrejected?: ((reason: any) => B | PromiseLike<B>) | null): Promise<A | B> {
+  override then<A = T, B = never>(onfulfilled?: ((value: T) => A | PromiseLike<A>) | null, onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<A | B> {
     void this.#handle();
     return super.then(onfulfilled, onrejected);
   }
 
-  override catch<B = never>(onrejected?: ((reason: any) => B | PromiseLike<B>) | null): Promise<T | B> {
+  override catch<B = never>(onrejected?: ((reason: unknown) => B | PromiseLike<B>) | null): Promise<T | B> {
     void this.#handle();
     return super.catch(onrejected);
   }
@@ -106,7 +106,7 @@ export class Query<T = unknown> extends Promise<T> {
     if (this.executed) return;
     this.executed = true;
     this.made = started();
-    await null;
+    await Promise.resolve();
     this.#handler(this);
   }
 }

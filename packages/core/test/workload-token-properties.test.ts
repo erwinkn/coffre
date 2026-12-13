@@ -274,7 +274,7 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
       else payload.push([m.name, m.raw]);
     } else if (m.kind === 'alg') {
       header.alg = m.alg;
-      if (signing.kind === 'key') signing = { ...signing, as: m.alg };
+      if (signing.kind === 'key') signing = { kind: 'key', key: signing.key, as: m.alg };
     }
     else if (m.kind === 'kid') header.kid = m.kid;
     else if (m.kind === 'hmac') {
@@ -415,7 +415,11 @@ function coordinate(value: unknown): bigint | null {
 
 const thumbprint = (jwk: JsonObject) =>
   createHash('sha256')
-    .update(jwk.kty === 'RSA' ? `{"e":"${jwk.e}","kty":"RSA","n":"${jwk.n}"}` : `{"crv":"P-256","kty":"EC","x":"${jwk.x}","y":"${jwk.y}"}`)
+    .update(
+      jwk.kty === 'RSA'
+        ? JSON.stringify({ e: jwk.e, kty: 'RSA', n: jwk.n })
+        : JSON.stringify({ crv: 'P-256', kty: 'EC', x: jwk.x, y: jwk.y }),
+    )
     .digest('base64url');
 
 const PRIVATE = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k'];
@@ -494,12 +498,12 @@ const uploadedJwk = gs.composite((tc) => {
     case 'n-2048': if (rsa) jwk.n = leading(n, 0x80); break;
     case 'n-2041': if (rsa) jwk.n = leading(n, 0x01); break;
     case 'n-short': if (rsa) jwk.n = n.subarray(1).toString('base64url'); break;
-    case 'n-padded': if (rsa) jwk.n = `${jwk.n}=`; break;
+    case 'n-padded': if (rsa && typeof jwk.n === 'string') jwk.n = `${jwk.n}=`; break;
     case 'n-standard': if (rsa) jwk.n = n.toString('base64'); break;
     case 'n-number': if (rsa) jwk.n = 5; break;
     case 'e-leading-zero': if (rsa) jwk.e = asBase64url(65537n, true); break;
     case 'no-e': if (rsa) delete jwk.e; break;
-    case 'x-padded': if (!rsa) jwk.x = `${jwk.x}=`; break;
+    case 'x-padded': if (!rsa && typeof jwk.x === 'string') jwk.x = `${jwk.x}=`; break;
     case 'x-short': if (!rsa) jwk.x = x.subarray(1).toString('base64url'); break;
     case 'x-long': if (!rsa) jwk.x = Buffer.concat([Buffer.from([0]), x]).toString('base64url'); break;
     case 'x-respelled': if (!rsa) jwk.x = `${(jwk.x as string).slice(0, -1)}${BASE64URL[BASE64URL.indexOf((jwk.x as string).at(-1)!) | 1]}`; break;

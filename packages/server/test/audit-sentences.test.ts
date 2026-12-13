@@ -183,13 +183,15 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   await made(keys.change({ ...as('cy-web'), op: 'passkey.confirm', origin: PUBLIC_URL, touch: authenticator.assertion(PUBLIC_URL, draw('confirm:' + id)) }));
   await amend(world, 'credentials', eq(credentials.id, id), { confirmedAt: new Date(world.now() - 300000) });
   await made(keys.change({ ...as('cy-web'), op: 'passkey.extend' }));
-  await made(keys.change({ ...as('cy-web'), op: 'passkey.rename', passkey: String(added.id), name: 'Laptop' }));
+  const addedId = added.id;
+  assert.ok(typeof addedId === 'string');
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.rename', passkey: addedId, name: 'Laptop' }));
   const adas = identity(ada);
   const adaWeb = credential('ada-web-passkeys', ada, { kind: 'browser', identityId: adas.id });
   await write(world, ...rows('identities', adas), ...rows('credentials', adaWeb));
   await made(keys.change({ ...as('ada-web-passkeys'), op: 'passkey.add', origin: PUBLIC_URL, passkey: softwareAuthenticator().registration(PUBLIC_URL, draw('add:' + adaWeb.id)) }));
   await made(keys.change({ ...as('cy-web'), op: 'passkey.remove', member: ada, passkey: null }));
-  await made(keys.change({ ...as('cy-web'), op: 'passkey.remove', member: cy, passkey: String(added.id) }));
+  await made(keys.change({ ...as('cy-web'), op: 'passkey.remove', member: cy, passkey: addedId }));
 
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.freeze', project: 'market', environment: 'prod', upstream: 'stripe' }));
   await made(app.vault.change({ ...as('cy-cli'), op: 'upstream.thaw', project: 'market', environment: 'prod', upstream: 'stripe' }));
@@ -244,7 +246,9 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   await write(world, ...rows('bindings', enroll));
   const target = { ...as('cy-cli'), member: 'token:ci', binding: enroll.id };
   const code = await made(app.vault.change({ ...target, op: 'enrollment.mint', codeHash: tokenOf('code').toString('hex'), codeHint: 'coffre_enr_…1234' }));
-  await made(app.vault.change({ ...target, op: 'enrollment.promote', enrollment: String(code.id) }));
+  const codeId = code.id;
+  assert.ok(typeof codeId === 'string');
+  await made(app.vault.change({ ...target, op: 'enrollment.promote', enrollment: codeId }));
   await sign(true);
 
   const entries = (await logged()).reverse();

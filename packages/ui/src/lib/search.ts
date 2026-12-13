@@ -6,7 +6,8 @@ export function parseSearch(searchStr: string): Record<string, string> {
 export function stringifySearch(search: JsonObject): string {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(search)) {
-    if (value !== undefined) query.set(name, String(value));
+    if (value === undefined) continue;
+    query.set(name, typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value));
   }
   const text = query.toString();
   return text === '' ? '' : `?${text}`;

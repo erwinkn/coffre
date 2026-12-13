@@ -137,7 +137,10 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       });
       note(nonces, response, sent);
       const body = (await response.json().catch(() => null)) as JsonObject | null;
-      const [expiresAt, notAfter] = [Date.parse(String(body?.expiresAt)), Date.parse(String(body?.notAfter))];
+      const [expiresAt, notAfter] = [
+        typeof body?.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN,
+        typeof body?.notAfter === 'string' ? Date.parse(body.notAfter) : Number.NaN,
+      ];
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
         const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string' && PLACE.test(place)) : [];
@@ -185,9 +188,13 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     (timers[which] as { unref?: () => void }).unref?.();
   };
 
+  const scheduleRenew = () => {
+    void renew();
+  };
+
   const planRenewal = (held: Session) => {
     const now = Date.now();
-    at('renew', enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (held.expiresAt - now) / 2), renew);
+    at('renew', enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (held.expiresAt - now) / 2), scheduleRenew);
   };
 
   const reprove = () => void Promise.allSettled([prove()]);
@@ -246,7 +253,7 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       } catch {
         if (session !== held) return;
         if (Date.now() >= held.expiresAt) return lose();
-        at('renew', Math.min(Date.now() + (enrolled ? 5000 : 30_000), held.expiresAt), renew);
+        at('renew', Math.min(Date.now() + (enrolled ? 5000 : 30_000), held.expiresAt), scheduleRenew);
       }
     })().finally(() => renewals.delete(held));
     renewals.set(held, renewal);

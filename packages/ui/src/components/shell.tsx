@@ -52,11 +52,10 @@ export function Brand() {
 export function Shell({ projects, principal, instanceRole, capabilities, children }: ShellProps) {
   const { portal } = usePreferences();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerAt, setDrawerAt] = useState<string | null>(null);
+  const drawerOpen = drawerAt === pathname;
   const drawerClose = useRef<HTMLButtonElement>(null);
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
-
-  useEffect(() => setDrawerOpen(false), [pathname]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -90,7 +89,7 @@ export function Shell({ projects, principal, instanceRole, capabilities, childre
             </button>
           </Tip>
 
-          <Dialog.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
+          <Dialog.Root open={drawerOpen} onOpenChange={(open) => setDrawerAt(open ? pathname : null)}>
             <Dialog.Trigger className="btn btn-quiet btn-icon header-menu" aria-label="Open navigation">
               <MenuIcon size={18} />
             </Dialog.Trigger>

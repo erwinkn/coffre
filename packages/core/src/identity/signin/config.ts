@@ -46,7 +46,7 @@ export type WorkloadsOptions = {
   github?: GitHubApp;
   useOnly?: boolean;
   noReads?: boolean;
-  alert?: (alert: WorkloadAlert) => void;
+  alert?: ((alert: WorkloadAlert) => Promise<void>) | ((alert: WorkloadAlert) => void);
 };
 
 export type RateLimiter = { limit(options: { key: string }): Promise<{ success: boolean }> };
@@ -59,7 +59,7 @@ export type WorkloadsConfig = {
   github: GitHubApp | null;
   useOnly: boolean;
   noReads: boolean;
-  alert: ((alert: WorkloadAlert) => void) | null;
+  alert: (((alert: WorkloadAlert) => Promise<void>) | ((alert: WorkloadAlert) => void)) | null;
 };
 
 export type McpOptions = {

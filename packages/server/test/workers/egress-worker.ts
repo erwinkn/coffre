@@ -11,7 +11,7 @@ const session: WorkloadUse = { principal: 'token:api-prod', hdr: ['content-type'
 
 const coffre = pluginContext({
   publicUrl: 'https://secrets.acme.example',
-  workload: async (request: Request) => (/^DPoP coffre_wl_/.test(request.headers.get('authorization') ?? '') ? session : null),
+  workload: async (request: Request) => ((request.headers.get('authorization') ?? '').startsWith('DPoP coffre_wl_') ? session : null),
   handle: async () => ({ expiresAt: new Date(Date.now() + 3_600_000).toISOString(), paths: ['market/dev'] }),
   use: async (caller: string | WorkloadUse): Promise<Used> => ({
     values: { SCHUMANN_API_KEY: KEY, ...AWS },

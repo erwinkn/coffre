@@ -46,19 +46,19 @@ before(async () => {
   await emptyDatabase(world.owner);
   const market = project('market');
   const [prod, staging, apis, data] = [environment(market, 'prod'), environment(market, 'staging', { protected: true }), environment(market, 'apis'), environment(market, 'data')];
-  const url = await value(world, secret(prod, 'DATABASE_URL'), 'postgres://märkt');
-  const apiKey = await value(world, secret(apis, 'API_KEY'), API_KEY);
-  const region = await value(world, secret(apis, 'REGION'), 'eu-west-3', { plain: true });
-  const tunnelUrl = await value(world, secret(data, 'TUNNEL_URL'), `${APP_URL}?sslmode=disable`, { sensitive: true });
+  const url = value(world, secret(prod, 'DATABASE_URL'), 'postgres://märkt');
+  const apiKey = value(world, secret(apis, 'API_KEY'), API_KEY);
+  const region = value(world, secret(apis, 'REGION'), 'eu-west-3', { plain: true });
+  const tunnelUrl = value(world, secret(data, 'TUNNEL_URL'), `${APP_URL}?sslmode=disable`, { sensitive: true });
   const keysEnv = environment(market, 'keys');
-  const keyed = await Promise.all(Object.entries({
+  const keyed = Object.entries({
     MAC_KEY, HOOK_SECRET, SIGNING_KEY: SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, P256_KEY: P256.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, BOX_KEY, AWS_ACCESS_KEY_ID: 'AKIAKEYS', AWS_SECRET_ACCESS_KEY: AWS_SECRET,
-  }).map(([key, text]) => value(world, secret(keysEnv, key), text)));
+  }).map(([key, text]) => value(world, secret(keysEnv, key), text));
   const tunnelHandle = credential(TUNNEL_HANDLE, ada, { kind: 'handle', scope: JSON.stringify([{ projectId: market.id, environmentId: data.id, role: 'viewer' }]), places: JSON.stringify([{ environmentId: data.id, personal: false }]) });
   tunnelHandleId = tunnelHandle.id;
   const lab = project('lab');
   const labProd = environment(lab, 'prod');
-  const marked = await Promise.all(['K1', 'K2', 'K3'].map((key) => value(world, secret(labProd, key), key.toLowerCase())));
+  const marked = ['K1', 'K2', 'K3'].map((key) => value(world, secret(labProd, key), key.toLowerCase()));
   const used = { lastUsedAt: new Date() };
   const github = identity(bo);
   const deploy = binding(DEPLOY, { policy: '{}', scope: JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer' }]) });

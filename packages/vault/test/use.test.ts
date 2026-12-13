@@ -31,16 +31,16 @@ async function world() {
   const guarded = environment(market, 'vault', { protected: true });
   const billed = environment(billing, 'prod');
 
-  const token = await value(vault, secret(billed, 'API_TOKEN'), 'billing-token');
-  const first = await value(vault, secret(prod, 'DATABASE_URL'), 'postgres://old');
-  const stripe = await value(vault, secret(prod, 'STRIPE_KEY'), 'sk_live', { sensitive: true });
-  const flag = await value(vault, secret(prod, 'FLAG'), 'on', { plain: true });
-  const gone = await value(vault, secret(prod, 'OLD', { archivedAt: new Date(0) }), 'gone');
+  const token = value(vault, secret(billed, 'API_TOKEN'), 'billing-token');
+  const first = value(vault, secret(prod, 'DATABASE_URL'), 'postgres://old');
+  const stripe = value(vault, secret(prod, 'STRIPE_KEY'), 'sk_live', { sensitive: true });
+  const flag = value(vault, secret(prod, 'FLAG'), 'on', { plain: true });
+  const gone = value(vault, secret(prod, 'OLD', { archivedAt: new Date(0) }), 'gone');
   const link = secret(prod, 'LINK', { sourceId: token.id });
   const hollow = secret(prod, 'HOLLOW');
-  const forked = await value(vault, secret(staging, 'DATABASE_URL'), 'postgres://staging');
-  const own = await value(vault, secret(adas, 'DATABASE_URL'), 'postgres://ada');
-  const root = await value(vault, secret(guarded, 'ROOT'), 'root-key');
+  const forked = value(vault, secret(staging, 'DATABASE_URL'), 'postgres://staging');
+  const own = value(vault, secret(adas, 'DATABASE_URL'), 'postgres://ada');
+  const root = value(vault, secret(guarded, 'ROOT'), 'root-key');
 
   const scope = (more: object = {}) => JSON.stringify([{ projectId: market.id, environmentId: null, role: 'viewer', ...more }]);
   await write(
@@ -366,7 +366,7 @@ test('a reference is read where it lives and counted where its value is held; on
     [],
   ]);
 
-  const archived = await value(vault, secret(w.billed, 'RETIRED', { archivedAt: new Date(0) }), 'x');
+  const archived = value(vault, secret(w.billed, 'RETIRED', { archivedAt: new Date(0) }), 'x');
   const chained = secret(w.billed, 'CHAINED', { sourceId: w.token.id });
   await write(vault, ...rows('secrets', archived, chained, secret(w.prod, 'TO_ARCHIVED', { sourceId: archived.id }), secret(w.prod, 'TO_REFERENCE', { sourceId: chained.id }), secret(w.prod, 'INTO_PERSONAL', { sourceId: w.own.id })));
   assert.deepEqual(await got(ask('ada', 'market/prod', ['TO_ARCHIVED', 'TO_REFERENCE', 'INTO_PERSONAL'])), { TO_ARCHIVED: 'refused: unreadable', TO_REFERENCE: 'refused: unreadable', INTO_PERSONAL: 'refused: unreadable' });
@@ -1003,7 +1003,7 @@ const keyed = { proof: 'pod' };
 const USES = () => role(false, 'contributor', ['secret.use'], ['secret.use']);
 
 test("for their own app (`expose`), whoever only uses a place is handed its plain values alone: every other is use_only, unopened and unlogged; every other purpose refuses them the place, as before", async () => {
-  const region = await value(vault, secret(w.guarded, 'REGION'), 'eu-west-3', { plain: true });
+  const region = value(vault, secret(w.guarded, 'REGION'), 'eu-west-3', { plain: true });
   await write(vault, ...rows('secrets', region));
   await vault.owner.execute(sql`DELETE FROM log_pending`);
   assert.deepEqual(await got(ask('ada', 'market/vault', ['ROOT', 'REGION'], { purpose: 'expose' })), { ROOT: 'refused: use_only', REGION: 'eu-west-3' });
@@ -1019,7 +1019,7 @@ test("for their own app (`expose`), whoever only uses a place is handed its plai
 
 test("for their own app, a key is read where it lives: a parent's plain value goes to whoever uses the parent, its secrets only to who reads there; a reference counts where it is, not where its source is", async () => {
   const eve = user('eve');
-  const region = await value(vault, secret(w.prod, 'REGION'), 'eu-west-3', { plain: true });
+  const region = value(vault, secret(w.prod, 'REGION'), 'eu-west-3', { plain: true });
   const toProd = secret(w.staging, 'TO_PROD', { sourceId: w.database.id });
   await write(vault, ...rows('roles', USES()), ...rows('principals', principal(eve)), ...rows('grants', grant(eve, 'viewer', { environment: w.staging }), grant(eve, 'contributor', { environment: w.prod }), grant(eve, 'viewer', { environment: w.billed })), ...rows('secrets', region, toProd), ...rows('credentials', credential('eve', eve)));
   const expose = { purpose: 'expose' } as const;

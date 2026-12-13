@@ -1,6 +1,6 @@
 import { createClient } from '@coffre/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 
 import { failureMessage } from '../lib/coffre';
 import { addPasskey, confirmSession, useWebAuthnSupported } from '../lib/passkeys';
@@ -26,27 +26,30 @@ export function PasskeyStepUp() {
   const reason = useSyncExternalStore(stepUp.subscribe, stepUp.current, () => null);
   const queryClient = useQueryClient();
   const client = useMemo(() => createClient({ url: typeof window === 'undefined' ? 'http://coffre.invalid' : window.location.origin }), []);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const shown = useRef<StepUpReason>('fresh_check_required');
-  if (reason !== null) shown.current = reason;
-  const words = WORDS[shown.current];
+  const [state, setState] = useState<{ pending: boolean; error: string | null; forReason: StepUpReason | null; lastReason: StepUpReason }>({
+    pending: false,
+    error: null,
+    forReason: null,
+    lastReason: 'fresh_check_required',
+  });
+  const activeReason = reason ?? state.lastReason;
+  const words = WORDS[activeReason];
+  const error = state.forReason === reason ? state.error : null;
+  const { pending } = state;
 
   const supported = useWebAuthnSupported();
-  useEffect(() => setError(null), [reason]);
 
   async function touch() {
-    setPending(true);
-    setError(null);
+    setState((current) => ({ ...current, pending: true, error: null, forReason: reason, lastReason: activeReason }));
     try {
-      if (shown.current === 'add_passkey') await addPasskey(client);
+      if (activeReason === 'add_passkey') await addPasskey(client);
       else await confirmSession(client);
       await Promise.allSettled([refresh(queryClient, affects.passkeys())]);
       stepUp.settle(true);
     } catch (failure) {
-      setError(failureMessage(failure));
+      setState((current) => ({ ...current, error: failureMessage(failure), forReason: reason }));
     } finally {
-      setPending(false);
+      setState((current) => ({ ...current, pending: false }));
     }
   }
 

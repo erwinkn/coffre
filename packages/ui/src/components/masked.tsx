@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps, type InputHTMLAttributes } from 'react';
+import { useSyncExternalStore, type ComponentProps, type InputHTMLAttributes } from 'react';
 
 export function MaskedInput({
   masked,
@@ -20,12 +20,11 @@ export function MaskedInput({
   );
 }
 
+const noopSubscribe = () => () => {};
+const supportsCssMask = () => typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc');
+
 function useCssMask(): boolean {
-  const [cssMask, setCssMask] = useState(false);
-  useEffect(() => {
-    setCssMask(typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc'));
-  }, []);
-  return cssMask;
+  return useSyncExternalStore(noopSubscribe, supportsCssMask, () => false);
 }
 
 export function MaskedTextarea({

@@ -87,7 +87,7 @@ function fakeKms() {
   const contexts: Record<string, string>[] = [];
   const canonical = (context: Record<string, string>) => JSON.stringify(Object.entries(context).sort(([a], [b]) => (a < b ? -1 : 1)));
   const fetch = async (_: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const body = parseJson(String(init?.body)) as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
+    const body = parseJson(typeof init?.body === 'string' ? init.body : '') as { CiphertextBlob?: string; Plaintext?: string; EncryptionContext: Record<string, string> };
     contexts.push(body.EncryptionContext);
     if (new Headers(init?.headers).get('x-amz-target') === 'TrentService.Encrypt') {
       const blob = Buffer.from(String(blobs.size)).toString('base64');

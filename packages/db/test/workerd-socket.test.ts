@@ -36,7 +36,7 @@ test("destroyed, a socket aborts its writes, a write stuck under backpressure or
   socket.on('close', () => said.push('close'));
   socket.on('error', () => said.push('error'));
   socket.write(Buffer.from('Q'));
-  socket.end(Buffer.from('X'));
+  await socket.end(Buffer.from('X'));
   await sleep(10);
   assert.deepEqual(done, []);
   socket.destroy();

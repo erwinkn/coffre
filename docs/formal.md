@@ -1,11 +1,33 @@
 # Models of the protocols
 
-coffre's app and vault share one database. The vault decides every access,
-and the audit log's head row serialises appends and decisions. The tests and the property tests run operations one
-after another. The races are in how operations interleave, and two of them
-reached #134's review, found only by reasoning. So the protocol is also
-written as a TLA+ specification, and TLC checks it over every interleaving
-of a few concurrent requests:
+## 0.16 Quint models and Postgres ITF replay
+
+The 0.16 vault replaces 0.14's audit-chain head lock with optimistic read-set
+CAS (`packages/vault/src/change.ts`), per-principal advisory locks on bulk
+exposure caps (`packages/vault/src/use.ts`), and an external Merkle `Signer`
+(`packages/vault/src/signer.ts`). Its protocol models live in
+[`formal/quint/`](../formal/quint/README.md) and run in CI on every change:
+
+```sh
+pnpm formal:quint            # typecheck, simulate, check negative mutations, replay ITF on Postgres
+```
+
+- [`formal/quint/change.qnt`](../formal/quint/change.qnt): optimistic read-set
+  CAS, "always an Owner", and revocation against the vault's short memory,
+  replayed against real Postgres by `packages/vault/test/replay-change.ts`.
+- [`formal/quint/log.qnt`](../formal/quint/log.qnt): the log, the signer and
+  its mirror of access-row MACs against a database writer without the vault
+  key, replayed against real Postgres by `packages/vault/test/replay-log.ts`.
+- [`formal/quint/rotate.qnt`](../formal/quint/rotate.qnt): vault-key rotation
+  fencing (design-ahead spec).
+
+## Legacy 0.14 TLA+ models
+
+The TLA+ specs below were written for 0.14's `audit_chain_head` and
+`vault_members` row-lock protocol, where the audit log's head row serialised
+appends and decisions. Two races reached #134's review, found only by
+reasoning, so the 0.14 protocol was written as a TLA+ specification and checked
+with TLC:
 
 ```sh
 pnpm formal                  # every scenario, about five minutes
@@ -815,9 +837,12 @@ lifts, and only there do the rule's runs commit after they count.
 
 ### What they do not prove
 
-- **That the code will be the model.** None of it is built. Each PR that
-  builds a part should name its functions in the switch's comment, and
-  change the model when it changes a check.
+- **That the code is the model.** These TLA+ specs were written ahead of
+  implementation for the 0.14 design; workload access, enrollment, tripwire and
+  reads have since been implemented on 0.16's optimistic CAS vault
+  (`packages/vault/src/ops/enrollment.ts`, `packages/vault/src/ops/workloads.ts`,
+  `packages/server/src/gate.ts`). Only the Quint models above are
+  automatically tied to 0.16 code via Postgres ITF replay.
 - **A compromised app.** A taken-over app authenticates whomever it likes, and the
   vault trusts its scope. The models start from Coffre's own
   code.

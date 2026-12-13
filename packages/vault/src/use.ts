@@ -448,14 +448,16 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
     const time = sql`${new Date(loggedAt).toISOString()}::timestamptz`;
     const since = sql`${new Date(loggedAt - vault.cap.windowMs).toISOString()}::timestamptz`;
     const moved = used === null ? undefined : touching(memory, used, ask.ip, at, sql`(SELECT ok FROM cap)`);
-    const [{ ok }] = await bounded<{ ok: boolean }>(vault.db, sql`
+    const [checked] = await bounded<{ ok: boolean }>(vault.db, sql`
       WITH ids AS (SELECT id FROM unnest(${sql.param(ids)}::uuid[]) AS id),
         cap AS (SELECT (SELECT count(*) FROM exposures WHERE principal = ${caller.principal} AND seen_at > ${since} AND secret_id NOT IN (SELECT id FROM ids)) + ${ids.length} <= ${vault.cap.count} AS ok),${moved === undefined ? sql`` : sql`
         used AS (${moved}),`}
         seen AS (INSERT INTO exposures (principal, secret_id, seen_at) SELECT ${caller.principal}, id, ${time} FROM ids, cap WHERE cap.ok ORDER BY id ON CONFLICT (principal, secret_id) DO UPDATE SET seen_at = greatest(exposures.seen_at, excluded.seen_at)),
         entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, body, decode(mac, 'hex') FROM unnest(${sql.param(entries.map((each) => each.body))}::text[], ${sql.param(entries.map((each) => each.mac.toString('hex')))}::text[]) WITH ORDINALITY AS e(body, mac, n), cap WHERE cap.ok ORDER BY n)
-      SELECT ok FROM cap`) as [{ ok: boolean }];
-    if (!ok) {
+      SELECT ok FROM cap`, {
+      first: sql`pg_advisory_xact_lock(hashtextextended(${`coffre:exposures:${caller.principal}`}, 0))`,
+    });
+    if (!checked?.ok) {
       found.used = false;
       return { refused: 'bulk_limit' };
     }

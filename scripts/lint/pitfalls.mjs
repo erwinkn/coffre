@@ -76,9 +76,9 @@ const noNullishCoalescingArithmeticPrecedence = rule(
     const arithmetic = (side) => {
       if (side.type !== 'BinaryExpression' || !ARITHMETIC.has(side.operator))
         return false;
-      let before = side.range[0] - 1;
+      let before = (side.start ?? side.range[0]) - 1;
       while (/\s/.test(text[before] ?? '')) before--;
-      let after = side.range[1];
+      let after = side.end ?? side.range[1];
       while (/\s/.test(text[after] ?? '')) after++;
       return text[before] !== '(' || text[after] !== ')';
     };

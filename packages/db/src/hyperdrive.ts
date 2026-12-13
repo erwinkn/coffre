@@ -73,7 +73,7 @@ export class HyperdrivePool implements Client {
     return timing && { connect: timing.connect, statements: timing.statements, total: timing.last - timing.first, ...pinged };
   }
 
-  #turn<T>(go: () => PromiseLike<T>): Promise<T> {
+  #turn<T>(go: () => T): Promise<Awaited<T>> {
     this.#busy += 1;
     const answer = this.#tail.then(() => this.#timed(go));
     this.#tail = answer.then(
@@ -83,8 +83,8 @@ export class HyperdrivePool implements Client {
     return answer;
   }
 
-  async #timed<T>(go: () => PromiseLike<T>): Promise<T> {
-    if (this.#closeIdleMs !== undefined) return go();
+  async #timed<T>(go: () => T): Promise<Awaited<T>> {
+    if (this.#closeIdleMs !== undefined) return await go();
     this.#since = Date.now();
     this.#opening = !this.#ready;
     const timing = (this.#timing ??= { connect: 0, statements: [], first: this.#since, last: this.#since });

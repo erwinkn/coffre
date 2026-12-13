@@ -52,7 +52,7 @@ export async function deletion(deployment: Deployment, cli: Cli, admin: Person):
   expect((await sealed(deployment, id)).sealed === 5, 'the preview erased something');
 
   const done = await run(['projects', 'delete', PROJECT, '--apply']);
-  expect(/^deleted conformance-gone, for good/.test(done), 'the deletion did not say it was done', done);
+  expect(done.startsWith('deleted conformance-gone, for good'), 'the deletion did not say it was done', done);
 
   const after = await sealed(deployment, id);
   expect(after.versions === 5 && after.sealed === 0, 'a deleted project still holds a ciphertext or a wrapped key', after);

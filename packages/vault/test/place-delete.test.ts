@@ -84,7 +84,7 @@ async function sealedIn(environmentId: string) {
   return row!.sealed;
 }
 const slugOf = async (table: typeof projects | typeof environments, id: string) => (await rowsOf<{ slug: string }>(world.owner, sql`SELECT slug FROM ${table} WHERE id = ${id}`))[0]?.slug;
-const grantsOf = async (principal: string) => (await rowsOf<{ role: string; project_id: string | null; environment_id: string | null }>(world.owner, sql`SELECT role, project_id, environment_id FROM grants WHERE principal = ${principal} ORDER BY role, project_id`));
+const grantsOf = (principal: string) => rowsOf<{ role: string; project_id: string | null; environment_id: string | null }>(world.owner, sql`SELECT role, project_id, environment_id FROM grants WHERE principal = ${principal} ORDER BY role, project_id`);
 const sourceOf = async (id: string) => (await rowsOf<{ source_id: string | null; current_version: number | null }>(world.owner, sql`SELECT source_id, current_version FROM secrets WHERE id = ${id}`))[0]!;
 const kept = async () => (await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM log_pending WHERE kept`))[0]!.n;
 const written = async () => {

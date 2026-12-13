@@ -235,7 +235,7 @@ test('run again: the token kept; asked to rotate, a new one, and the one it repl
   assert.ok(rotated!.details.includes('Deleted the token it replaces, coffre deploys: acme/secrets'));
 
   const full = `cf-full-${'c'.repeat(30)}`;
-  cloudflare.state.scoped.set(full, new Set([...DEPLOY]));
+  cloudflare.state.scoped.set(full, new Set(DEPLOY));
   const { step, say } = scripted({ paste: [full] });
   const byHand = await deployOnPush(context(where, { rotate: true, zone: null }), step, say);
   assert.equal(opened().get('CLOUDFLARE_API_TOKEN'), full);

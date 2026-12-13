@@ -254,7 +254,10 @@ export const removeSecret = managed(undo, ['<project>/<environment>/<KEY>'], asy
     throw new UsageError(`${environment} inherits from no environment: \`coffre archive ${path}\` takes a key out of it`);
   }
   const { keys } = await api.environments.dismiss(environment, { [key]: values.undo ? null : true });
-  if (keys[key] === 'unchanged') return void io.out.write(`${path} was ${values.undo ? 'not removed' : 'removed'} already\n`);
+  if (keys[key] === 'unchanged') {
+    io.out.write(`${path} was ${values.undo ? 'not removed' : 'removed'} already\n`);
+    return;
+  }
   io.out.write(values.undo
     ? `${environment} inherits ${key} again, unless it holds its own\n`
     : `${environment} does without its parent's ${key}: \`coffre remove ${path} --undo\` inherits it again\n`);
@@ -263,7 +266,10 @@ export const removeSecret = managed(undo, ['<project>/<environment>/<KEY>'], asy
 export const references = managed(json, ['<project>[/<environment>[/<KEY>]]'], async (connect, io, values, [target]) => {
   const { references: list } = await connect().references.list(target);
   if (values.json) return asJson(list, io);
-  if (list.length === 0) return void io.out.write(`no reference into or out of ${target}\n`);
+  if (list.length === 0) {
+    io.out.write(`no reference into or out of ${target}\n`);
+    return;
+  }
   for (const reference of list) {
     const state = reference.state === 'live' ? '' : `  (${reference.state.replace('_', ' ')})`;
     io.out.write(`${reference.holder} → ${reference.source}${state}\n`);
@@ -279,7 +285,10 @@ export const referencesBreak = managed(apply, ['<project>/<environment>/<KEY>'],
   const api = connect();
   if (!values.apply) {
     const [reference] = (await api.references.list(path)).references.filter((each) => each.holder === path);
-    if (reference === undefined) return void io.out.write(`${path} is no reference you can see\n`);
+    if (reference === undefined) {
+      io.out.write(`${path} is no reference you can see\n`);
+      return;
+    }
     const readers = reference.readers === null ? 'whoever reads its environment' : reference.readers.map(shownUser).join(', ') || 'no one by a grant';
     const made = reference.createdBy === null || reference.createdAt === null ? '' : `, made by ${shownUser(reference.createdBy)} on ${reference.createdAt.slice(0, 10)}`;
     io.out.write(`${path} reads ${reference.source}${made}\nbreaking it stops ${readers} reading it there, and a run of its environment refuses until ${path.split('/')[2]} gets a value\nNothing changed. Re-run with --apply to break it.\n`);
@@ -327,7 +336,10 @@ export async function missingDismiss(connect: Connect, args: string[], dismiss: 
   const path = parts.slice(0, 2).join('/');
   const api = connect();
   const keys = all ? (await api.environments.missing(path)).missing.map((key) => key.key) : [parts[2]!];
-  if (keys.length === 0) return void io.out.write(`nothing missing from ${path} to dismiss\n`);
+  if (keys.length === 0) {
+    io.out.write(`nothing missing from ${path} to dismiss\n`);
+    return;
+  }
   const { keys: outcomes } = await api.environments.dismiss(path, Object.fromEntries(keys.map((key) => [key, dismiss ? true : null])));
   for (const key of keys) {
     const outcome = outcomes[key];
@@ -556,7 +568,10 @@ export const rolesReset = managed({ instance: roleFlags.instance, apply: roleFla
   const api = connect();
   const role = roleNamed(await api.roles.list(), id, values.instance);
   if (!role.builtin) throw new UsageError(`${id} is one an Owner made: \`coffre roles remove ${id}\` deletes it`);
-  if (!role.edited) return void io.out.write(`${id} is as it ships: nothing to reset\n`);
+  if (!role.edited) {
+    io.out.write(`${id} is as it ships: nothing to reset\n`);
+    return;
+  }
   const which = { instance: values.instance };
   const { sentence, revision } = await api.roles.previewReset(id, which);
   await confirm(io, values.apply, `${id} back as it ships: ${column(role.default?.permissions ?? [])}, protected: ${column(role.default?.protected ?? [])}\n  ${sentence}`, 'reset it',
@@ -718,7 +733,11 @@ const MCP_OFF = "MCP is off on this instance: no app connects here. Its deployme
 
 export const apps = managed(json, [], async (connect, io, values) => {
   const api = connect();
-  if (!(await api.me()).features.mcp) return values.json ? asJson([], io) : void io.out.write(`${MCP_OFF}\n`);
+  if (!(await api.me()).features.mcp) {
+    if (values.json) asJson([], io);
+    else io.out.write(`${MCP_OFF}\n`);
+    return;
+  }
   const { apps: list } = await api.apps.list();
   table(io, values.json, list, (app) =>
     `${app.id}  ${(app.name + (app.registration === 'dcr' ? ' (unverified)' : '')).padEnd(28)}  ${(app.host ?? '-').padEnd(24)}  ${app.scopes.join(' ').padEnd(16)}  last used ${day(app.lastUsedAt)}  ends ${day(app.expiresAt)}`);

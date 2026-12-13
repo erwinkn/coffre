@@ -19,7 +19,7 @@ const wellFormedText = (text: string) => text.replace(/[\uD800-\uDBFF](?![\uDC00
 function isKeyName(text: string): boolean {
   const head = /[A-Za-z_]/;
   const tail = /[A-Za-z0-9_]/;
-  return text.length >= 1 && text.length <= 128 && head.test(text[0]!) && [...text.slice(1)].every((character) => character.length === 1 && tail.test(character));
+  return text.length >= 1 && text.length <= 128 && head.test(text[0]!) && Array.from(text.slice(1)).every((character) => character.length === 1 && tail.test(character));
 }
 
 const ODD = ['\u2028', '\u2029', '\uFEFF', '\u0085', '\u00A0', '\v', '\f', '\t', ' ', '\u3000', '\u200B', '\uD800', '\uDFFF', '\uDBFF\uDFFF', '\r', '\n'];

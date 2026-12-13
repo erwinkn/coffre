@@ -301,11 +301,15 @@ test('a device login over HTTP: the CLI starts it, Bo sees and approves it, the 
   assert.deepEqual([decided.status, await decided.json()], [200, { decided: true }]);
   const [status, session] = await poll(login.device_code);
   assert.equal(status, 200);
-  assert.match(String(session.access_token), /^coffre_cli_/);
+  const accessToken = session.access_token;
+  assert.ok(typeof accessToken === 'string');
+  assert.match(accessToken, /^coffre_cli_/);
   assert.deepEqual({ ...session, access_token: undefined, expires_at: undefined }, { access_token: undefined, token_type: 'Bearer', expires_at: undefined, principal: { type: 'user', id: 'bo@acme.example' } });
-  const days = (Date.parse(String(session.expires_at)) - Date.now()) / 86_400_000;
+  const expiresAt = session.expires_at;
+  assert.ok(typeof expiresAt === 'string');
+  const days = (Date.parse(expiresAt) - Date.now()) / 86_400_000;
   assert.ok(days > 29.99 && days <= 30, String(days));
-  assert.equal((await (await app.request('/api/me', { headers: { authorization: `Bearer ${String(session.access_token)}` } })).json() as { principal: { id: string } }).principal.id, 'bo@acme.example');
+  assert.equal((await (await app.request('/api/me', { headers: { authorization: `Bearer ${accessToken}` } })).json() as { principal: { id: string } }).principal.id, 'bo@acme.example');
   assert.deepEqual(await poll(login.device_code), [400, { error: 'expired_token' }]);
   assert.deepEqual(((await (await app.request(`/api/device-logins/${typed}`, { headers: { cookie: `${SESSION}=bo-web` } })).json()) as { request: unknown }).request, null);
 });

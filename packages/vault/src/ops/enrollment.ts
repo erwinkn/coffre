@@ -4,7 +4,7 @@ import { allows, covers, heldColumns, isCredentialScope, ownsProject, PROJECT_ON
 import { enrollmentContended, MAX_REPLICAS, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
 import { parseJson, ROW_ID, SERVICE_MEMBER } from '@coffre/core/schemas';
 import type { Answers, Asked, EnrollmentChanges } from '@coffre/core/vault';
-import { bindings, enrollmentCodes, environments } from '@coffre/db/schema';
+import { bindings, enrollmentCodes, type environments } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { live, type Asking } from '../caller.ts';
@@ -186,7 +186,7 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
   ) latest ORDER BY pending DESC LIMIT 1` };
   let first: string | null | undefined;
   return { read, beside, observe(snapshot) {
-    if (first === undefined) first = snapshot.fence?.[0] ? String(snapshot.fence[0].id) : null;
+    if (first === undefined) first = typeof snapshot.fence?.[0]?.id === 'string' ? snapshot.fence[0].id : null;
   }, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, beside?: Readonly<Record<string, readonly Wire[]>>) {
     if (Object.values(unsealed).some(n => n > 0)) return { refused: 'tampered' };
     const [code] = seen.code;
@@ -194,7 +194,7 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     if (!code || !binding || binding.id !== code.bindingId || binding.profile !== 'enrollment' || !binding.policy || binding.revokedAt !== null) return { refused: 'unknown_code' };
     const policy = parseJson(binding.policy) as BindingPolicy;
     const fence = beside?.fence?.[0];
-    const id = fence ? String(fence.id) : null;
+    const id = typeof fence?.id === 'string' ? fence.id : null;
     if (first === undefined) first = id;
     const contended = first === id && binding.frozenAt === null && enrollmentContended(seen.roots, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
     const freeze = contended && policy.onContention !== 'alert';

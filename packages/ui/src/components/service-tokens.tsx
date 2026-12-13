@@ -49,14 +49,14 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
 
   return (
     <>
-      <button className="btn" onClick={() => show({ kind: 'editing' })}>
+      <button type="button" className="btn" onClick={() => show({ kind: 'editing' })}>
         <Plus size={14} />
         Issue token
       </button>
       <Modal open={open} onOpenChange={(next) => (next ? show({ kind: 'editing' }) : close())} title={issued === null ? 'Issue a token' : 'Copy the token now'}>
         {issued === null ? (
           <Form onSubmit={() => {
-            run(
+            void run(
               () => coffre.tokens.issue(member, { label: label.trim() === '' ? null : label.trim(), expiresInDays: days, scope }),
               { affects: affects.credentials(member), onSuccess: (credential) => show({ kind: 'issued', token: credential.token, expiresAt: credential.expiresAt }) },
             );

@@ -57,7 +57,8 @@ export async function fakeCloudflare(token: string) {
     scoped: new Map<string, Set<string>>(),
     tokens: [] as { id: string; name: string; policies: { resources: Record<string, string>; permission_groups: { id: string }[] }[]; value: string }[],
   };
-  const server = createServer(async (request, response) => {
+  const server = createServer((request, response) => {
+    void (async () => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const text = await body(request);
     state.requests.push({ method: request.method ?? '', path: url.pathname + url.search, body: text });
@@ -229,6 +230,7 @@ export async function fakeCloudflare(token: string) {
     }
     send(404, null, [{ code: 7003, message: 'No route for that URI' }]);
     return undefined;
+    })();
   });
   const url = `${await listen(server)}/client/v4`;
   return { url, state, close: () => (server.closeAllConnections(), server.close()) };
@@ -255,7 +257,8 @@ export async function fakeGitHub() {
     secrets: new Map<string, Map<string, string>>(),
     calls: [] as { method: string; path: string; token: string }[],
   };
-  const server = createServer(async (request, response) => {
+  const server = createServer((request, response) => {
+    void (async () => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const secrets = /^\/api\/v3\/repos\/([^/]+\/[^/]+)\/actions\/secrets\/([^/]+)$/.exec(url.pathname);
     if (secrets !== null) {
@@ -285,8 +288,8 @@ export async function fakeGitHub() {
       if (unknown.length > 0) return response.writeHead(422).end('Default permission records resource is not included in the list');
       state.manifests.push(manifest);
       const code = randomBytes(10).toString('hex');
-      state.codes.set(code, { client_id: `Iv23li${randomBytes(7).toString('hex')}`, client_secret: randomBytes(20).toString('hex'), slug: String(manifest.name) });
-      const back = new URL(String(manifest.redirect_url));
+      state.codes.set(code, { client_id: `Iv23li${randomBytes(7).toString('hex')}`, client_secret: randomBytes(20).toString('hex'), slug: typeof manifest.name === 'string' ? manifest.name : '' });
+      const back = new URL(typeof manifest.redirect_url === 'string' ? manifest.redirect_url : '');
       back.searchParams.set('code', code);
       back.searchParams.set('state', url.searchParams.get('state') ?? '');
       return response.writeHead(302, { location: back.href }).end();
@@ -302,6 +305,7 @@ export async function fakeGitHub() {
     }
     response.writeHead(404).end();
     return undefined;
+    })();
   });
   const web = await listen(server);
   return { github: { web, api: `${web}/api/v3` }, state, close: () => (server.closeAllConnections(), server.close()) };

@@ -32,7 +32,7 @@ const material: KeyMaterial = {
 
 const b64 = (key: Buffer) => key.toString('base64');
 
-async function refusal(verdict: () => void): Promise<string> {
+async function refusal(verdict: () => Promise<string | void> | string | void): Promise<string> {
   try {
     await verdict();
   } catch (error) {
@@ -328,7 +328,7 @@ test("a reveal the log never lists fails at the wait's end, and a read that stal
   const started = Date.now();
   await assert.rejects(
     tokenReveal('http://coffre.test', 'coffre_svc_x', stalled, CANARY, { member: 'token:live' }, { seconds: 0.2, every: 0.01 }),
-    (error: unknown) => error instanceof Failure && /^the reveal is logged 0 times/.test(error.message),
+    (error: unknown) => error instanceof Failure && error.message.startsWith('the reveal is logged 0 times'),
   );
   assert.ok(Date.now() - started < 2000);
 });

@@ -139,7 +139,7 @@ export function clientFromDocument(clientId: string, document: unknown): ClientM
   if (fields.client_id !== clientId) throw new ClientInvalid('the client metadata document names another client_id than its own URL');
   const method = fields.token_endpoint_auth_method;
   if (method !== undefined && method !== 'none') {
-    throw new ClientInvalid(`the client authenticates with ${String(method)}; coffre takes public clients only, with PKCE`);
+    throw new ClientInvalid(`the client authenticates with ${typeof method === 'string' ? method : JSON.stringify(method)}; coffre takes public clients only, with PKCE`);
   }
   const host = new URL(clientId).host;
   const uris = redirectList(fields.redirect_uris);

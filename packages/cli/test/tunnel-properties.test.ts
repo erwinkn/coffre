@@ -60,7 +60,10 @@ class ListenerSocket extends EventEmitter {
   readonly wire: { frame: Frame; flushed?: Flushed }[] = [];
   send(data: Buffer | string, options?: { binary?: boolean } | Flushed, callback?: Flushed) {
     const flushed = typeof options === 'function' ? options : callback;
-    if (this.readyState !== OPEN) return void process.nextTick(() => flushed?.(new Error('WebSocket is not open')));
+    if (this.readyState !== OPEN) {
+      process.nextTick(() => flushed?.(new Error('WebSocket is not open')));
+      return;
+    }
     const frame: Frame = typeof data === 'string' ? { kind: 'text', data } : { kind: 'binary', data: Buffer.from(data) };
     this.bufferedAmount += frame.data.length;
     this.wire.push({ frame, flushed });
@@ -100,7 +103,8 @@ class ListenerSocket extends EventEmitter {
     if (frame.kind === 'close') {
       if (this.readyState === OPEN) this.wire.push({ frame: { kind: 'close' } });
       this.readyState = CLOSED;
-      return void process.nextTick(() => this.emit('close'));
+      process.nextTick(() => this.emit('close'));
+      return;
     }
     this.emit('message', frame.kind === 'text' ? Buffer.from(frame.data) : frame.data, frame.kind === 'binary');
   }

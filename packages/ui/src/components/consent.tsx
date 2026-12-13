@@ -27,10 +27,10 @@ export function DecisionActions({ answer, disabled, label = 'Approve', children 
   return (
     <div className="device-actions">
       {children}
-      <button className="btn" disabled={pending !== null} onClick={() => void decide(false)}>
+      <button type="button" className="btn" disabled={pending !== null} onClick={() => void decide(false)}>
         {pending === 'deny' && <Spinner />}Deny
       </button>
-      <button className="btn btn-primary" disabled={pending !== null || disabled} onClick={() => void decide(true)}>
+      <button type="button" className="btn btn-primary" disabled={pending !== null || disabled} onClick={() => void decide(true)}>
         {pending === 'approve' && <Spinner />}{label}
       </button>
     </div>

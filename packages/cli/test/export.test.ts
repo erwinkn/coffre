@@ -99,7 +99,8 @@ async function fixture(t: test.TestContext, values: Record<string, string> = awk
   const envFile = join(directory, 'github-env');
   writeFileSync(envFile, 'EXISTING<<initial\nkept\ninitial\n');
   let requests = 0;
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     requests++;
     assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
     const send = (value: unknown) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
@@ -111,6 +112,7 @@ async function fixture(t: test.TestContext, values: Record<string, string> = awk
     const { keys } = parseJson(body) as { keys?: string[] };
     send({ values: keys === undefined ? values : Object.fromEntries(Object.entries(values).filter(([key]) => keys.includes(key))) });
     return undefined;
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');

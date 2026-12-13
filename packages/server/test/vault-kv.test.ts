@@ -57,7 +57,7 @@ beforeEach(async () => {
   const eu = environment(market, 'prod-eu', { parentId: prod.id });
   const staging = environment(market, 'staging');
   const devs = environment(market, 'staging-dev', { parentId: staging.id, owner: dev });
-  stripe = await value(world, secret(prod, 'STRIPE_KEY'), PROD.STRIPE_KEY, { sensitive: true });
+  stripe = value(world, secret(prod, 'STRIPE_KEY'), PROD.STRIPE_KEY, { sensitive: true });
   const github = identity(root);
   const scoped = (...at: { id: string }[]) => ({ scope: JSON.stringify(at.map((place) => ({ projectId: market.id, environmentId: place.id, role: 'viewer', sensitive: true }))) });
   await write(
@@ -67,12 +67,12 @@ beforeEach(async () => {
     ...rows('environments', prod, eu, staging, devs),
     ...rows(
       'secrets',
-      await value(world, secret(prod, 'DATABASE_URL'), PROD.DATABASE_URL),
+      value(world, secret(prod, 'DATABASE_URL'), PROD.DATABASE_URL),
       stripe,
-      await value(world, secret(eu, 'REGION'), 'eu-west-1'),
-      await value(world, secret(staging, 'DATABASE_URL'), STAGING.DATABASE_URL),
-      await value(world, secret(staging, 'HIDDEN'), HIDDEN, { sensitive: true }),
-      await value(world, secret(devs, 'DATABASE_URL'), 'postgres://localhost/dev'),
+      value(world, secret(eu, 'REGION'), 'eu-west-1'),
+      value(world, secret(staging, 'DATABASE_URL'), STAGING.DATABASE_URL),
+      value(world, secret(staging, 'HIDDEN'), HIDDEN, { sensitive: true }),
+      value(world, secret(devs, 'DATABASE_URL'), 'postgres://localhost/dev'),
     ),
     ...rows('roles', role(false, 'viewer', ['secret.read'], []), role(true, 'owner', ['secret.read', 'secret.write']), role(true, 'member', [])),
     ...rows('principals', principal(root, { role: 'owner' }), principal(dev), principal(ESO), principal(EU), principal(OLD, { status: 'removed' })),
@@ -113,7 +113,7 @@ async function cost<T>(run: () => Promise<T>): Promise<[T, string[], number]> {
 }
 function counted(text: string) {
   let pulls = 0;
-  const body = new ReadableStream<Uint8Array>({ pull: (sink) => void (pulls++, sink.enqueue(new TextEncoder().encode(text)), sink.close()) }, { highWaterMark: 0 });
+  const body = new ReadableStream<Uint8Array>({ pull: (sink) => { pulls++; sink.enqueue(new TextEncoder().encode(text)); sink.close(); } }, { highWaterMark: 0 });
   return { init: { method: 'PUT', body, duplex: 'half' } as RequestInit & { headers?: Record<string, string> }, pulls: () => pulls };
 }
 const logged = async () => (await rowsOf<{ body: string }>(world.owner, sql`SELECT body FROM log_pending ORDER BY id`)).map((row) => row.body);
@@ -124,7 +124,9 @@ test("ESO's store check and reads: lookup-self, then an environment, the API's r
   assert.equal(self.data!.type, 'service');
   assert.equal(self.data!.display_name, ESO);
   assert.equal(self.data!.expire_time, expiresAt.toISOString());
-  assert.ok(Math.abs((self.data!.ttl as number) - 30 * 86_400) < 60, String(self.data!.ttl));
+  const ttl = self.data?.ttl;
+  assert.ok(typeof ttl === 'number');
+  assert.ok(Math.abs(ttl - 30 * 86_400) < 60, String(ttl));
   assert.equal('namespace_path' in self.data!, false, 'Terraform refuses a token in a namespace');
 
   const [response, calls, statements] = await cost(() => vault('secret/data/market/prod'));

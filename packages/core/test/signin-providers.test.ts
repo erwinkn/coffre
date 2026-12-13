@@ -338,7 +338,7 @@ test('GitHub: the name falls back to the login', async () => {
     {
       fetch: async (input, init) => {
         const response = await fetch(input, init);
-        if (!String(input).endsWith('/github/api/user')) return response;
+        if (!(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith('/github/api/user')) return response;
         const body = (await response.json()) as JsonObject;
         return Response.json({ ...body, name: null });
       },
@@ -365,7 +365,7 @@ test("GitHub App: one app signs people in with its user tokens, and its organiza
     new GitHubSigninProvider(github({ app, id: 'dev-github', organization }).config, {
       fetch: async (input, init) => {
         const response = await fetch(input, init);
-        if (!String(input).endsWith('/login/oauth/access_token')) return response;
+        if (!(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith('/login/oauth/access_token')) return response;
         tokens.push((await response.clone().json()) as JsonObject);
         return response;
       },
@@ -375,8 +375,8 @@ test("GitHub App: one app signs people in with its user tokens, and its organiza
   try {
     assert.deepEqual((await signIn(provider('acme'), 'dev@acme.example')).emails, ['dev@acme.example']);
     const answer = tokens[0]!;
-    assert.match(String(answer.access_token), /^ghu_/);
-    assert.match(String(answer.refresh_token), /^ghr_/);
+    assert.match(typeof answer.access_token === 'string' ? answer.access_token : '', /^ghu_/);
+    assert.match(typeof answer.refresh_token === 'string' ? answer.refresh_token : '', /^ghr_/);
     assert.deepEqual([answer.expires_in, answer.refresh_token_expires_in, answer.token_type], [28_800, 15_897_600, 'bearer']);
 
     idp.setGitHubUser('contractor-app@acme.example', { orgs: ['elsewhere'] });

@@ -86,7 +86,7 @@ export async function presignV4(
   const day = stamp.slice(0, 8);
   const credentialScope = `${day}/${scope.region}/${scope.service}/aws4_request`;
   const signed = new URL(url);
-  for (const name of [...signed.searchParams.keys()]) if (name.toLowerCase().startsWith('x-amz-')) signed.searchParams.delete(name);
+  for (const name of Array.from(signed.searchParams.keys())) if (name.toLowerCase().startsWith('x-amz-')) signed.searchParams.delete(name);
   signed.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256');
   signed.searchParams.set('X-Amz-Credential', `${keys.accessKeyId}/${credentialScope}`);
   signed.searchParams.set('X-Amz-Date', stamp);

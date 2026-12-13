@@ -1,5 +1,5 @@
 import type { AuditEntryView } from '@coffre/client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { proofOf, remember, shownProofs, type Head, type Proof, type Proved } from '../lib/audit-proofs';
@@ -33,11 +33,12 @@ export function AuditPage() {
   const client = useCoffre();
   const entries = useSuspenseQuery(queries.auditEntries(client, search));
   const result = entries.data;
-  const proved = useRef<Proved>(new Map());
-  const proofs = result.ok ? shownProofs(proved.current, result.head, result.entries) : new Map<number, Proof>();
-  useEffect(() => {
-    if (result.ok) remember(proved.current, result.head, result.entries);
-  }, [result]);
+  const [proved, setProved] = useState<Proved>(() => new Map());
+  const proofs = result.ok ? shownProofs(proved, result.head, result.entries) : new Map<number, Proof>();
+  if (result.ok) {
+    const next = new Map(proved);
+    if (remember(next, result.head, result.entries)) setProved(next);
+  }
   const { decision, actorId } = search;
   const deniedOnly = decision === 'deny';
 
@@ -178,8 +179,8 @@ function Line({ batch, proof, ...context }: AuditContext & { batch: Entry[]; pro
           ) : undefined
         }
       />
-      {grouped && open && each.map((entry, i) => (
-        <Row key={`${entry.seq}:${i}`} {...context} batch={[entry]} seq={String(entry.seq)} proof={proof(entry)} child />
+      {grouped && open && each.map((entry) => (
+        <Row key={entry.seq} {...context} batch={[entry]} seq={String(entry.seq)} proof={proof(entry)} child />
       ))}
     </>
   );

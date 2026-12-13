@@ -30,7 +30,8 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const writes: Record<string, Written>[] = [];
   const prunes: { key: string; minVersion: number }[] = [];
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
     assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
@@ -68,6 +69,7 @@ async function instance(t: test.TestContext, held: Record<string, Held>, { unsai
     }
     send(200, { operationId: 'op', keys });
     return undefined;
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');

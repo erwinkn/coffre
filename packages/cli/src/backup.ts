@@ -199,7 +199,9 @@ export async function backup(args: string[]): Promise<void> {
           );
         });
         if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
-        const awake = setInterval(() => Promise.allSettled([client.unsafe('SELECT 1')]), 60_000);
+        const awake = setInterval(() => {
+          void Promise.allSettled([client.unsafe('SELECT 1')]);
+        }, 60_000);
         try {
           const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
           if (dumped.code !== 0) {

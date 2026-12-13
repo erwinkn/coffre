@@ -75,7 +75,9 @@ export function socketsObject<Env>(admission: (env: Env, state: ObjectState) => 
       await this.#turn();
       try {
         this.#admit ??= admission(this.#env, this.#state);
-        const answer = await this.#admit(request, cloudflareSourceIp(request), (decided) => (deciding = decided));
+        const answer = await this.#admit(request, cloudflareSourceIp(request), (decided) => {
+          deciding = decided;
+        });
         if (answer instanceof Response) return answer;
         this.#warm = true;
         const pair = new (globalThis as typeof globalThis & { WebSocketPair: new () => Record<0 | 1, WorkersWebSocket> }).WebSocketPair();

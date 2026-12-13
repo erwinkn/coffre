@@ -73,7 +73,9 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
   const named = new Map<string, { key: string; parsed: boolean }>();
   const id = uid++;
   const backend: Backend = { pid: null, secret: null };
-  const idleTimeout = timer(end, options.idle_timeout);
+  const idleTimeout = timer(() => {
+    void end();
+  }, options.idle_timeout);
   const idleTimer: Timer = {
     start() {
       idleTimeout.start(true);
@@ -84,7 +86,9 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
       socket?.ref?.();
     },
   };
-  const lifeTimer = timer(end, options.max_lifetime);
+  const lifeTimer = timer(() => {
+    void end();
+  }, options.max_lifetime);
   const connectTimer = timer(connectTimedOut, options.connect_timeout);
 
   let socket: Socket | null = null;
@@ -141,7 +145,9 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
       return null;
     }
     x.on('error', error);
-    x.on('close', closed);
+    x.on('close', () => {
+      void closed();
+    });
     x.on('drain', drain);
     return x;
   }
@@ -275,12 +281,16 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
     try {
       socket = platform.startTls(plain, tls);
     } catch (e) {
-      plain.on('close', closed);
+      plain.on('close', () => {
+        void closed();
+      });
       throw e;
     }
     socket.on('secureConnect', connected);
     socket.on('error', error);
-    socket.on('close', closed);
+    socket.on('close', () => {
+      void closed();
+    });
     socket.on('drain', drain);
   }
 
@@ -493,7 +503,7 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
     const q = query!;
     const columns = q.statement!.columns!;
     let index = 7;
-    const row: unknown[] | Record<string, unknown> = q.arrays ? new Array(columns.length) : {};
+    const row: unknown[] | Record<string, unknown> = q.arrays ? Array.from({ length: columns.length }) : {};
     for (let i = 0; i < columns.length; i++) {
       const column = columns[i]!;
       const length = x.readInt32BE(index);
@@ -765,7 +775,13 @@ export function createConnection(options: Settings, queue: Queue<Connection>, { 
 
       const type = types[i]!;
       const serialize = serializers[type];
-      parameters[i] = x = serialize ? serialize(x) : String(x);
+      parameters[i] = x = serialize
+        ? serialize(x)
+        : typeof x === 'string'
+          ? x
+          : typeof x === 'number' || typeof x === 'boolean' || typeof x === 'bigint'
+            ? String(x)
+            : JSON.stringify(x);
 
       prev = b.i;
       b.inc(4).str(x as string).i32(b.i - prev - 4, prev);

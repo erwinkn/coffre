@@ -43,7 +43,7 @@ export function installOf(path: string, globals: Globals, isProject: (dir: strin
   return path.includes(`${sep}packages${sep}cli${sep}`) ? { kind: 'checkout' } : { kind: 'unknown', path };
 }
 
-export function npmPrefixOf(path: string, flavour: typeof posix | typeof win32 = sep === '\\' ? win32 : posix): { prefix: string; dir: string } | null {
+export function npmPrefixOf(path: string, flavour: typeof posix = sep === '\\' ? win32 : posix): { prefix: string; dir: string } | null {
   const tail = flavour === win32 ? ['node_modules', '@coffre', 'cli'] : ['lib', 'node_modules', '@coffre', 'cli'];
   const parts = path.split(flavour.sep);
   const at = parts.findIndex((_, i) => tail.every((name, j) => parts[i + j] === name) && i > 0);

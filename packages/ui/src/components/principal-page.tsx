@@ -316,7 +316,7 @@ function EditAccess({ principalType, principalId, access, offers }: {
       initial={{}}
       wide
       trigger={(open) => (
-        <button className="btn btn-primary" onClick={open}>
+        <button type="button" className="btn btn-primary" onClick={open}>
           <Pencil size={14} />
           Edit access
         </button>

@@ -16,10 +16,18 @@ export function shownProofs(proved: Proved, head: Head, entries: readonly AuditE
   return new Map(entries.map((entry) => [entry.seq, entry.proof === 'unproven' && seen?.has(entry.seq) ? 'failed' : entry.proof]));
 }
 
-export function remember(proved: Proved, head: Head, entries: readonly AuditEntryView[]): void {
-  if (head === null) return;
+export function remember(proved: Proved, head: Head, entries: readonly AuditEntryView[]): boolean {
+  if (head === null) return false;
   const key = headKey(head);
-  const seen = proved.get(key) ?? new Set<number>();
-  for (const entry of entries) if (entry.proof === 'proven') seen.add(entry.seq);
-  proved.set(key, seen);
+  const existing = proved.get(key);
+  let seen: Set<number> | undefined;
+  for (const entry of entries) {
+    if (entry.proof !== 'proven' || existing?.has(entry.seq) || seen?.has(entry.seq)) continue;
+    if (seen === undefined) {
+      seen = new Set(existing);
+      proved.set(key, seen);
+    }
+    seen.add(entry.seq);
+  }
+  return seen !== undefined;
 }

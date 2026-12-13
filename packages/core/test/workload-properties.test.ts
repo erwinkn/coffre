@@ -97,7 +97,11 @@ test(`a proof verifies for its request, its signature twin with the same jti, an
     case 'claim': {
       const claims = { ...parsed.claims } as JsonObject;
       const name = tc.draw(gs.sampledFrom(Object.keys(claims)));
-      claims[name] = typeof claims[name] === 'number' ? (claims[name] as number) + 1 : `${String(claims[name]).slice(0, -1)}${String(claims[name]).endsWith('A') ? 'B' : 'A'}`;
+      claims[name] = typeof claims[name] === 'number'
+        ? claims[name] + 1
+        : typeof claims[name] === 'string'
+          ? `${claims[name].slice(0, -1)}${claims[name].endsWith('A') ? 'B' : 'A'}`
+          : 'B';
       sent = `${parsed.signingInput.split('.')[0]}.${base64url(ENCODER.encode(JSON.stringify(claims)))}.${proof.split('.')[2]}`;
       break;
     }
@@ -185,7 +189,7 @@ function spelled(tc: hegel.TestCase, profile: WorkloadProfile): JsonObject {
       case 'audience': policy.audience = tc.draw(gs.sampledFrom(['api://coffre-acme', 'https://coffre.acme.example'])); break;
       case 'keyAudience': policy.keyAudience = KEY_NAMING_PROFILES.includes(profile) ? true : tc.draw(gs.booleans()); break;
       case 'reads': policy.reads = Object.fromEntries(some(ENVIRONMENTS).filter((id, i, all) => all.indexOf(id) === i).map((id) => [caseOf(id), {
-        ...(tc.draw(gs.booleans()) ? { keys: tc.draw(gs.booleans()) ? '*' : some(KEYS).map(caseOf) } : {}),
+        ...(tc.draw(gs.booleans()) ? { keys: tc.draw(gs.booleans()) ? '*' : some(KEYS).map(caseOf) } : undefined),
       }])); break;
       case 'sources': policy.sources = some(['10.0.0.0/8', '2001:DB8::/32', '2001:db8:0:0::/32', '162.220.232.0/24']); break;
       case 'sessionHours': policy.sessionHours = tc.draw(gs.integers({ minValue: 1, maxValue: 168 })); break;
@@ -220,7 +224,7 @@ function meaning(profile: WorkloadProfile, policy: JsonObject) {
     replicas: policy.replicas ?? null,
     sessionDays: policy.sessionDays ?? 30,
     overlapMinutes: policy.overlapMinutes ?? 15,
-    mintedBy: policy.mintedBy === undefined ? null : String(policy.mintedBy).replace(/^(token:)?/, 'token:'),
+    mintedBy: typeof policy.mintedBy === 'string' ? policy.mintedBy.replace(/^(token:)?/, 'token:') : null,
     approve: policy.approve === true,
     onContention: policy.onContention ?? 'freeze',
     unsignedUploads: policy.unsignedUploads === true,

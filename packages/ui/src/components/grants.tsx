@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from 'react';
+import { useState, type ComponentType, type ReactNode } from 'react';
 import { grantId, revokeGrant, type GrantVars } from '../lib/changes';
 import { useCoffre } from '../lib/coffre';
 import { projectAccessLabel } from '../lib/project-access';
@@ -87,7 +87,8 @@ export function GrantRowView({ number, project, grant, lead, leadLabel }: {
   const state = status(grantId(grant));
   const byRole = grant.scope === 'instance-role';
   const label = byRole ? grant.roleName : projectAccessLabel(grant);
-  const expired = grant.expiresAt !== null && new Date(grant.expiresAt).getTime() < Date.now();
+  const [now] = useState(() => Date.now());
+  const expired = grant.expiresAt !== null && new Date(grant.expiresAt).getTime() < now;
 
   return (
     <ResourceRow status={state} columns={5} dismiss={dismiss}>
@@ -113,7 +114,7 @@ export function GrantRowView({ number, project, grant, lead, leadLabel }: {
       <ActionCell status={state}>
         {byRole ? null : (
           <ConfirmButton
-            trigger={<button className="act act-danger">Revoke</button>}
+            trigger={<button type="button" className="act act-danger">Revoke</button>}
             title={<>Revoke {label} from <span className="mono">{grant.principalId}</span>?</>}
             body={
               <>

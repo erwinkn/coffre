@@ -267,7 +267,7 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
     <ReviewedModal<TrustDraft, { plan: BindingPlan; request: BindingRequest }>
       initial={{ ...EMPTY_FORM, choice: { scope: wholeScope(grants), chosen: false } }}
       trigger={(open) => (
-        <button className="btn" onClick={open}>
+        <button type="button" className="btn" onClick={open}>
           <Plus size={14} />
           Trust a workload
         </button>
@@ -328,12 +328,16 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
   const lookup = useAction();
   const target = githubTarget(form);
   const github = useGitHubLookup(form.typedIds ? { ...target, name: '' } : target);
-  foundRef.current = github.lookup?.state === 'found' ? github.lookup.ids : null;
+  const foundIds = github.lookup?.state === 'found' ? github.lookup.ids : null;
+  useEffect(() => {
+    foundRef.current = foundIds;
+  }, [foundRef, foundIds]);
   const listing = useQuery({ ...queries.githubRepositories(coffre), enabled: form.platform === 'github' });
   const listed = listing.data !== undefined && 'repositories' in listing.data ? listing.data : null;
+  const { remember } = github;
   useEffect(() => {
-    if (listed !== null) github.remember(...listedIds(listed.repositories));
-  }, [listed]);
+    if (listed !== null) remember(...listedIds(listed.repositories));
+  }, [listed, remember]);
 
   const claimsHint = useId();
   const prefixHint = useId();
@@ -508,7 +512,7 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
           <fieldset className="field claim-fields">
             <legend className="label">Claims its tokens carry</legend>
             {form.claims.map((claim, index) => (
-              <div className="claim-field" key={index}>
+              <div className="claim-field" key={claim.id ?? (index === 0 ? 'sub' : claim.name)}>
                 {index === 0 ? (
                   <span className="claim-field-name mono">sub</span>
                 ) : (
@@ -556,7 +560,7 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
               </div>
             ))}
             <div>
-              <button className="btn btn-sm" type="button" onClick={() => set({ claims: [...form.claims, { name: '', match: 'exact', value: '' }] })}>
+              <button className="btn btn-sm" type="button" onClick={() => set({ claims: [...form.claims, { id: crypto.randomUUID(), name: '', match: 'exact', value: '' }] })}>
                 <Plus size={14} />
                 Add a claim
               </button>

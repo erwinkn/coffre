@@ -147,7 +147,7 @@ export function excludeUntil(dir: string, held: { spec: string; clears: Date }[]
   const path = join(dir, 'pnpm-workspace.yaml');
   const lines = (existsSync(path) ? readFileSync(path, 'utf8') : '').replace(/\n*$/, '').split('\n');
   const entries = held.map(({ spec, clears }) => `  - '${spec}' # coffre update: until ${clears.toISOString()}, ${reason}`);
-  const key = lines.findIndex((line) => /^minimumReleaseAgeExclude:/.test(line));
+  const key = lines.findIndex((line) => line.startsWith('minimumReleaseAgeExclude:'));
   if (key === -1) lines.push('minimumReleaseAgeExclude:', ...entries);
   else {
     let end = key + 1;

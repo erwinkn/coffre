@@ -34,7 +34,8 @@ let coffreUrl: string;
 const challenges = new Map<string, string>();
 const created: string[] = [];
 
-const dfns = createServer(async (request, response) => {
+const dfns = createServer((request, response) => {
+  void (async () => {
   let body = '';
   for await (const chunk of request) body += String(chunk);
   const send = (status: number, value: unknown) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
@@ -59,6 +60,7 @@ const dfns = createServer(async (request, response) => {
   }
   send(404, { error: { message: 'no such route' } });
   return undefined;
+  })();
 });
 await new Promise<void>((resolve) => dfns.listen(0, '127.0.0.1', resolve));
 const dfnsUrl = `http://127.0.0.1:${(dfns.address() as AddressInfo).port}`;
@@ -74,7 +76,8 @@ const app = await openApp({
 const { world } = app;
 
 before(async () => {
-  coffre = createServer(async (request, response) => {
+  coffre = createServer((request, response) => {
+    void (async () => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const headers = new Headers();
@@ -82,6 +85,7 @@ before(async () => {
     const answer = await app.request(request.url!, { method: request.method!, headers, ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }) });
     response.writeHead(answer.status, Object.fromEntries(answer.headers));
     response.end(Buffer.from(await answer.arrayBuffer()));
+    })();
   });
   await new Promise<void>((resolve) => coffre.listen(0, '127.0.0.1', resolve));
   coffreUrl = `http://127.0.0.1:${(coffre.address() as AddressInfo).port}`;

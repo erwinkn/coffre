@@ -31,25 +31,25 @@ export function GenerateValue({ name, renamable, companion, onUse, onOpenChange 
     encoding: 'base62' as Encoding, bytes: 32, bytesText: '32', size: 256 as AesSize, pair: 0, round: 0,
     privateName: name, publicName: companion?.key ?? null,
   });
-  type Result = { recipe: Recipe } & ({ made: Generated & { recipe: string } } | { error: string });
+  type Result = { recipe: Recipe; round: number } & ({ made: Generated & { recipe: string } } | { error: string });
   const [result, finish] = useState<Result | null>(null);
 
   const recipe = useMemo<Recipe>(() =>
     kind === 'random' ? { kind, encoding, bytes } : kind === 'aes' ? { kind, size } : { kind, ...PAIRS[pair]! },
-    [kind, encoding, bytes, size, pair, round],
+    [kind, encoding, bytes, size, pair],
   );
-  const current = result?.recipe === recipe ? result : null;
+  const current = result?.recipe === recipe && result.round === round ? result : null;
   const generated = current && 'made' in current ? current.made : null;
   const error = current && 'error' in current ? current.error : null;
 
   useEffect(() => {
     let active = true;
     generate(recipe).then(
-      (made) => active && finish({ recipe, made: { ...made, recipe: formatRecipe(recipe) } }),
-      (failure: unknown) => active && finish({ recipe, error: failure instanceof Error ? failure.message : 'The browser made no value.' }),
+      (made) => active && finish({ recipe, round, made: { ...made, recipe: formatRecipe(recipe) } }),
+      (failure: unknown) => active && finish({ recipe, round, error: failure instanceof Error ? failure.message : 'The browser made no value.' }),
     );
     return () => { active = false; };
-  }, [recipe]);
+  }, [recipe, round]);
 
   const publicKey = publicName ?? publicKeyName(privateName);
   const nameProblem = kind === 'pair' ? pairNameProblem(privateName, publicKey) : null;

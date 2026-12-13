@@ -366,7 +366,7 @@ test('an account bound already is refused, to the one it is bound to too; a link
   assert.deepEqual(await vault.change(link('nobody', okta('okta-new'))), { refused: 'unauthenticated' });
   assert.ok(!('refused' in await vault.change(link('ada-web', { ...okta('okta-ada'), issuer: 'another-tenant' }))));
   const refusals = (await entries()).filter((entry) => entry.detail.refused !== undefined);
-  assert.deepEqual(refusals.map((entry) => `${entry.actor} ${entry.action} ${String(entry.detail.refused)}`), [`${ada} account.link already_linked`, `${ci} account.link no_access`]);
+  assert.deepEqual(refusals.map((entry) => `${entry.actor} ${entry.action} ${typeof entry.detail.refused === 'string' ? entry.detail.refused : ''}`), [`${ada} account.link already_linked`, `${ci} account.link no_access`]);
   assert.deepEqual(await checked(), []);
 });
 

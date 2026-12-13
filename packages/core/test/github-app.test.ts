@@ -45,7 +45,7 @@ beforeEach(() => {
 function appOf(options: { privateKey?: string } = {}): GitHubApp {
   return new GitHubApp({ appId: idp.githubApp.appId, apiUrl: idp.githubApp.options.apiUrl, pkcs8: pkcs8Of(options.privateKey ?? idp.githubApp.privateKey) }, {
     fetch: async (input, init) => {
-      requests.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname.replace('/github/api', '')}`);
+      requests.push(`${init?.method ?? 'GET'} ${new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname.replace('/github/api', '')}`);
       return fetch(input, init);
     },
     now: () => clock,
@@ -262,7 +262,7 @@ test('GitHub down, or refusing the app, says so, and neither the key nor a token
   await assert.rejects(unreachable.repositories(), /GitHub could not be reached/);
 
   const keyLine = idp.githubApp.privateKey.split('\n')[1]!;
-  for (const shown of [JSON.stringify(app), inspect(app, { showHidden: true, depth: 5 }), String(app)]) {
+  for (const shown of [JSON.stringify(app), inspect(app, { showHidden: true, depth: 5 }), Object.prototype.toString.call(app)]) {
     assert.ok(!shown.includes(keyLine), shown);
     assert.ok(!shown.includes('ghs_'), shown);
   }
@@ -276,7 +276,7 @@ test("one installation failing fails the listing, after the others' requests are
   const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   const app = new GitHubApp({ appId: idp.githubApp.appId, apiUrl: 'https://api.github.example', pkcs8: pkcs8Of(idp.githubApp.privateKey) }, {
     fetch: async (input, init) => {
-      const path = new URL(String(input)).pathname;
+      const path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname;
       const token = new Headers(init?.headers).get('authorization');
       if (path === '/app') return json({ name: 'Coffre', html_url: 'https://github.example/apps/coffre' });
       if (path === '/app/installations') return json([{ id: 1, account: { login: 'fails' } }, { id: 2, account: { login: 'hangs' } }]);

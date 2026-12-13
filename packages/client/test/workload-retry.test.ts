@@ -38,8 +38,9 @@ test('losing a session during backoff replaces the scheduled retry when the next
   let replaced!: () => void;
   const replacement = new Promise<void>(resolve => { replaced = resolve; });
   const fetch: typeof globalThis.fetch = async input => {
-    if (String(input).endsWith('/renew')) return Response.json({}, { status: 401 });
-    if (!String(input).endsWith('/workload')) return Response.json({});
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/renew')) return Response.json({}, { status: 401 });
+    if (!url.endsWith('/workload')) return Response.json({});
     exchanges++;
     if (exchanges === 1) return session(5000);
     if (exchanges === 2) return Response.json({}, { status: 503, headers: { 'retry-after': '30' } });
@@ -63,7 +64,7 @@ for (const fixed of [true, false]) {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
     let exchanges = 0;
     const fetch: typeof globalThis.fetch = async input => {
-      if (!String(input).endsWith('/workload')) return Response.json({});
+      if (!(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith('/workload')) return Response.json({});
       return ++exchanges === 1 ? session(4000) : Response.json({ reason: 'expired' }, { status: 401 });
     };
     const handle = await workload({ url, service, proof: fixed ? enrollment('coffre_enr_test') : proof, fetch });
@@ -89,7 +90,7 @@ test('closing during proof acquisition stops a late answer before another exchan
     started();
   }));
   const fetch: typeof globalThis.fetch = async input => {
-    if (!String(input).endsWith('/workload')) return Response.json({});
+    if (!(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).endsWith('/workload')) return Response.json({});
     exchanges++;
     return session(4000);
   };

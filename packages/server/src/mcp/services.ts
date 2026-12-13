@@ -82,7 +82,7 @@ async function namesOf(transport: WorkloadTransport, profile: WorkloadProfile, i
   const [itemId, ownerId] = [id(itemClaim), id(ownerClaim)];
   const item = itemId === null ? null : await ask(github ? `https://api.github.com/repositories/${itemId}` : `${GITLAB_ISSUER}/api/v4/projects/${itemId}`);
   const owner = field(item, github ? 'owner' : 'namespace');
-  const ownerPath = owner !== null && String(owner.id) === ownerId
+  const ownerPath = owner !== null && (typeof owner.id === 'number' || typeof owner.id === 'string') && String(owner.id) === ownerId
     ? text(owner[github ? 'login' : 'full_path'])
     : ownerId === null ? null : text((await ask(github ? `https://api.github.com/user/${ownerId}` : `${GITLAB_ISSUER}/api/v4/namespaces/${ownerId}`))?.[github ? 'login' : 'full_path']);
   name(itemClaim, github ? 'GitHub repository' : 'GitLab project', text(item?.[github ? 'full_name' : 'path_with_namespace']));

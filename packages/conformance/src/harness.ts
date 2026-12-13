@@ -177,7 +177,10 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
   } catch (error) {
     const seen = logs();
     await stop();
-    if (error instanceof Failure) throw new Failure(error.message, `${error.detail ?? ''}\n${seen}`.trim());
+    if (error instanceof Failure) {
+      const prior = typeof error.detail === 'string' ? error.detail : error.detail === undefined ? '' : JSON.stringify(error.detail);
+      throw new Failure(error.message, `${prior}\n${seen}`.trim());
+    }
     throw error;
   }
 
@@ -212,11 +215,11 @@ export async function boot(kind: Kind, at: string, options: HarnessOptions): Pro
     const state = join(scratch, 'state');
     const startWrangler = () => start('wrangler', bin('wrangler'), [
       'dev',
-      ...['-c', drainingConfig(join(dir, 'app/dist/server')), '-c', 'vault/wrangler.jsonc'],
-      ...['--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(port + 2)],
-      ...['--persist-to', state, '--show-interactive-dev-session=false'],
-      ...['--var', `GITHUB_URL:${github.GITHUB_URL}`, '--var', `GITHUB_API_URL:${github.GITHUB_API_URL}`],
-      ...['--var', 'ALLOW_LOOPBACK_ISSUERS_FOR_DEVELOPMENT:true'],
+      '-c', drainingConfig(join(dir, 'app/dist/server')), '-c', 'vault/wrangler.jsonc',
+      '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(port + 2),
+      '--persist-to', state, '--show-interactive-dev-session=false',
+      '--var', `GITHUB_URL:${github.GITHUB_URL}`, '--var', `GITHUB_API_URL:${github.GITHUB_API_URL}`,
+      '--var', 'ALLOW_LOOPBACK_ISSUERS_FOR_DEVELOPMENT:true',
     ], {
       PUBLIC_URL: settings.publicUrl,
       PASSKEYS: settings.passkeys,

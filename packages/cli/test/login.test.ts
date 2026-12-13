@@ -68,7 +68,8 @@ for (const linked of [false, true]) {
 async function ciInstance(t: test.TestContext, { unavailable = [] as (string | null)[], meUnavailable = 0, dropped = [] as string[] } = {}) {
   const seen: { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: string }[] = [];
   let origin = '';
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
     seen.push({ method: req.method!, url: req.url!, headers: req.headers, body });
@@ -105,6 +106,7 @@ async function ciInstance(t: test.TestContext, { unavailable = [] as (string | n
     if (req.method === 'PATCH' && req.url === '/api/secrets/app/prod' && known) return send(200, { operationId: 'op', keys: { KEY: { version: 1 } } });
     send(401, { error: 'unauthenticated', message: 'that credential is unknown, expired or revoked' });
     return undefined;
+    })();
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

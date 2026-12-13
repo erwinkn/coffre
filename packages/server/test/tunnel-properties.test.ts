@@ -267,7 +267,7 @@ async function run(operations: Operation[], { honest }: { honest: boolean }) {
 
   const check = async (where: string) => {
     await settle();
-    if (failure !== null) throw failure;
+    if (failure !== null) throw failure instanceof Error ? failure : new Error('tunnel failure', { cause: failure });
     const held = delivered - object.counted;
     assert.ok(held <= MOST_HELD, `${where}: the object holds ${held} bytes of the client's`);
     if (honest) assert.ok(held < WINDOW + BIGGEST, `${where}: the object holds ${held} bytes of an honest client's, more than a window and a message`);

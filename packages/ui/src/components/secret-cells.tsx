@@ -77,11 +77,10 @@ function useSecondsLeft(reveal: Reveal | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (reveal === null) return;
-    setNow(Date.now());
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   }, [reveal]);
-  return reveal === null ? 0 : Math.max(0, Math.ceil(REVEAL_TTL_SECONDS - (now - reveal.at) / 1000));
+  return reveal === null ? 0 : Math.max(0, Math.ceil(REVEAL_TTL_SECONDS - Math.max(0, now - reveal.at) / 1000));
 }
 
 function SecretCells({
@@ -280,13 +279,13 @@ function editableCells(actions: LedgerActions, row: EditableRow) {
     actions: (
       <>
         <Tip label={archive ? 'Archive now' : 'Save'}>
-          <button className="act act-icon act-accent" disabled={disabled || !ready} onClick={() => actions.saveRow(draft ? row.draft : row.entry.key)}
+          <button type="button" className="act act-icon act-accent" disabled={disabled || !ready} onClick={() => actions.saveRow(draft ? row.draft : row.entry.key)}
             aria-label={draft && !edit.key.trim() ? 'Save this new secret now' : `${archive ? 'Archive' : 'Save'} ${label} now`}>
             <Check size={15} />
           </button>
         </Tip>
         <Tip label={archive ? 'Keep' : 'Cancel'}>
-          <button className="act act-icon act-quiet" onClick={cancel} disabled={disabled}
+          <button type="button" className="act act-icon act-quiet" onClick={cancel} disabled={disabled}
             aria-label={draft ? (edit.key.trim() ? `Remove new secret ${name}` : 'Remove this new secret') : archive ? `Keep ${label}` : `Cancel editing ${label}`}>
             <X size={15} />
           </button>
@@ -351,7 +350,7 @@ function VersionHistory({ project, environment, secretKey, currentVersion, canWr
     <div className="history">
       <div className="history-head">
         <span className="history-title th"><History size={14} />Versions of <span className="mono">{secretKey}</span></span>
-        <button className="act" onClick={onClose}>Close</button>
+        <button type="button" className="act" onClick={onClose}>Close</button>
       </div>
       {data === undefined ? (
         <p className="hint history-body"><Spinner size={13} /> Loading versions…</p>
@@ -376,7 +375,7 @@ function VersionHistory({ project, environment, secretKey, currentVersion, canWr
                 <td className="col-actions">
                   {canWrite && !version.current && (
                     <ConfirmButton
-                      trigger={<button className="act" disabled={pending}><RotateBack size={13} />Roll back</button>}
+                      trigger={<button type="button" className="act" disabled={pending}><RotateBack size={13} />Roll back</button>}
                       title={<>Roll <span className="mono">{secretKey}</span> back to v{version.version}?</>}
                       body={<>v{version.version} becomes current, and anything reading <span className="mono">{project}/{environment}</span> gets it at once. Every version stays.</>}
                       confirmLabel={`Roll back to v${version.version}`}
@@ -472,7 +471,6 @@ export const StoredSecret = memo(function StoredSecret({
 
   const secondsLeft = useSecondsLeft(shown);
   const editBase = editing && revealIsCurrent(edit.base, readVersion, readFrom) ? edit.base : null;
-  useEffect(() => { if (!editing) setEdit((current) => (current.base === null ? current : { ...current, base: null })); }, [editing]);
 
   async function fetchValue(): Promise<Read> {
     if (entry.value !== null) return { value: entry.value, version: readVersion, from: readFrom };
@@ -640,7 +638,7 @@ export const StoredSecret = memo(function StoredSecret({
                   <CopyButton variant="act" copier={copier} onCopy={copyValue} label={`Copy ${key}`} />
                   {!rowPlain && (
                     <Tip label={shown === null ? 'Reveal' : 'Hide'}>
-                      <button className="act act-icon act-accent" onClick={() => (shown !== null ? setReveal(null) : void readValue())}
+                      <button type="button" className="act act-icon act-accent" onClick={() => (shown !== null ? setReveal(null) : void readValue())}
                         disabled={revealToggleDisabled(reads, shown)} aria-label={`${shown === null ? 'Reveal' : 'Hide'} ${key}`}>
                         {revealing && !edit.opening ? <Spinner size={13} /> : shown === null ? <Eye size={15} /> : <EyeOff size={15} />}
                       </button>
@@ -649,7 +647,7 @@ export const StoredSecret = memo(function StoredSecret({
                 </SecretReadOnly>
                 {canWrite && (
                   <Tip label={inherited ? `Override ${parent!.from}'s` : 'Edit'}>
-                    <button className="act act-icon" onClick={() => void startEdit()} disabled={disabled || revealing} aria-label={inherited ? `Override ${key}` : `Edit ${key}`}>
+                    <button type="button" className="act act-icon" onClick={() => void startEdit()} disabled={disabled || revealing} aria-label={inherited ? `Override ${key}` : `Edit ${key}`}>
                       {edit.opening ? <Spinner size={13} /> : <Pencil size={14} />}
                     </button>
                   </Tip>

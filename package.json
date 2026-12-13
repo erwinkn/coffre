@@ -18,6 +18,7 @@
     "test:schema": "./scripts/test-schema.sh",
     "test:upgrade": "./scripts/test-upgrade.sh",
     "formal": "./scripts/formal.sh",
+    "formal:quint": "./scripts/formal-quint.sh",
     "formal:lean": "./scripts/formal-lean.sh",
     "conformance:workers": "./scripts/ensure-postgres.sh && node --conditions=coffre:source scripts/ensure-database.mjs coffre && pnpm --filter coffre-workers conformance --postgres postgresql://coffre_owner:local-dev-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432} --runtime postgresql://coffre_runtime:local-runtime-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432} --vault-runtime postgresql://coffre_vault_runtime:local-vault-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}",
     "conformance:node": "./scripts/ensure-postgres.sh && node --conditions=coffre:source scripts/ensure-database.mjs coffre && pnpm --filter coffre-node conformance --postgres postgresql://coffre_owner:local-dev-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432} --runtime postgresql://coffre_runtime:local-runtime-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432} --vault-runtime postgresql://coffre_vault_runtime:local-vault-only@127.0.0.1:${COFFRE_POSTGRES_PORT:-55432}",
@@ -26,7 +27,9 @@
     "test:consumer": "./scripts/consumer-test.sh",
     "test:compat": "./scripts/compat-check.sh",
     "test:image": "./scripts/test-image.sh",
-    "lint": "node scripts/lint/switches.mjs && eslint \"packages/*/{src,test,scripts}/**/*.{ts,tsx}\"",
+    "lint": "bun lint",
+    "lint:fix": "bun lint --fix",
+    "lint:debt": "node scripts/lint/debt.mjs",
     "check:pins": "node scripts/check-pins.mjs",
     "bump": "node scripts/bump.mjs",
     "check:contrast": "node scripts/check-contrast.mjs",
@@ -43,7 +46,6 @@
   },
   "devDependencies": {
     "@hegeldev/hegel": "0.4.7",
-    "@typescript-eslint/parser": "8.65.0",
-    "eslint": "10.8.0"
+    "@informalsystems/quint": "0.33.1"
   }
 }

@@ -1,0 +1,462 @@
+[fmt]
+flavor = "oxfmt"
+printWidth = 120
+semi = true
+singleQuote = true
+trailingComma = "all"
+tabWidth = 2
+sortPackageJson = false
+ignorePatterns = [
+  "**/dist/**",
+  "**/routeTree.gen.ts",
+  "CHANGELOG.md",
+  "packages/db/migrations/**",
+  "formal/**",
+  "terraform-provider/**",
+]
+
+[lint]
+flavor = "oxlint"
+disableNestedConfig = true
+typeAware = true
+denyWarnings = true
+reportUnusedDisableDirectives = "error"
+plugins = [
+  "typescript",
+  "unicorn",
+  "oxc",
+  "promise",
+  "node",
+  "react",
+  "jsx-a11y",
+  "./scripts/lint/coffre.mjs",
+  "./scripts/lint/comments.mjs",
+  "./scripts/lint/anti-slop/index.mjs",
+  "./scripts/lint/plain.mjs",
+  "./scripts/lint/pitfalls.mjs",
+]
+ignorePatterns = [
+  "**/dist/**",
+  "**/.wrangler/**",
+  "**/.tanstack/**",
+  "**/.output/**",
+  "**/routeTree.gen.ts",
+  "dev/**",
+  "examples/**",
+  "formal/**",
+  "scripts/**",
+  "terraform-provider/**",
+  "packages/*/bin/**",
+  "packages/*/tsdown.config.ts",
+  "packages/*/vite.config.ts",
+  "packages/*/drizzle.config.ts",
+  "packages/server/src/node.ts",
+  "packages/server/src/node-sockets.ts",
+]
+
+[lint.categories]
+correctness = "error"
+
+[lint.rules]
+# Coffre custom plugins
+"coffre/package-imports" = "error"
+"comments/allowlist" = [
+  "error",
+  { parties = [
+    "Cloudflare",
+    "Workerd",
+    "Hyperdrive",
+    "Postgres",
+    "WebCrypto",
+    "RFC",
+    "GitHub",
+    "React",
+    "TanStack",
+    "Vite",
+    "Node",
+    "Browser",
+  ] },
+]
+"anti-slop/no-chained-type-assertions" = "error"
+"anti-slop/no-unsafe-dictionary-type" = "error"
+"anti-slop/no-reduce-accumulator-copy" = "error"
+"anti-slop/no-unknown-returns" = "error"
+"anti-slop/no-unknown-type-aliases" = "error"
+"anti-slop/no-reflect" = "error"
+"plain/no-metaprogramming" = "error"
+"plain/plain-classes" = "error"
+"plain/no-passthrough-wrapper" = "error"
+"plain/no-ts-enum" = "error"
+"pitfalls/no-silent-catch" = ["error", { catchClause = true, kept = "empty-block" }]
+"pitfalls/no-nullish-coalescing-arithmetic-precedence" = "error"
+"pitfalls/no-path-prefix-containment" = "error"
+"pitfalls/no-impure-call-at-module-scope" = "error"
+"pitfalls/no-unguarded-throwing-parse-call" = "error"
+
+# Core JS correctness
+no-unused-vars = [
+  "error",
+  { args = "all", varsIgnorePattern = "^_", argsIgnorePattern = "^_", caughtErrorsIgnorePattern = "^_", ignoreRestSiblings = true },
+]
+no-fallthrough = "error"
+no-case-declarations = "error"
+no-eval = "error"
+no-var = "error"
+prefer-const = ["error", { ignoreReadBeforeAssign = true }]
+no-constant-binary-expression = "error"
+no-duplicate-case = "error"
+no-dupe-keys = "error"
+no-dupe-else-if = "error"
+no-unsafe-finally = "error"
+no-unsafe-optional-chaining = "error"
+no-unreachable = "error"
+no-async-promise-executor = "error"
+no-self-assign = "error"
+use-isnan = "error"
+valid-typeof = "error"
+no-unexpected-multiline = "error"
+no-control-regex = "off"
+no-misleading-character-class = "off"
+
+# Native Oxc / Promise / Unicorn rules
+"oxc/missing-throw" = "error"
+"oxc/no-accumulating-spread" = "error"
+"promise/no-new-statics" = "error"
+"promise/no-callback-in-promise" = "off"
+"promise/valid-params" = "off"
+"unicorn/no-thenable" = "off"
+"unicorn/no-unnecessary-await" = "error"
+"unicorn/no-useless-spread" = "error"
+"unicorn/no-new-array" = "error"
+"unicorn/prefer-string-starts-ends-with" = "error"
+
+# Type-aware TypeScript rules (Tier A — enabled globally)
+"typescript/no-explicit-any" = "error"
+"typescript/ban-ts-comment" = [
+  "error",
+  { ts-expect-error = true, ts-ignore = true, ts-nocheck = true },
+]
+"typescript/switch-exhaustiveness-check" = [
+  "error",
+  { considerDefaultExhaustiveForUnions = true },
+]
+"typescript/await-thenable" = "error"
+"typescript/no-floating-promises" = "error"
+"typescript/no-misused-promises" = [
+  "error",
+  { checksVoidReturn = { attributes = false } },
+]
+"typescript/only-throw-error" = [
+  "error",
+  { allow = [{ from = "package", package = "@tanstack/router-core", name = ["Redirect", "NotFoundError"] }] },
+]
+"typescript/no-base-to-string" = "error"
+"typescript/return-await" = ["error", "in-try-catch"]
+"typescript/no-meaningless-void-operator" = "error"
+"typescript/consistent-type-imports" = [
+  "error",
+  { fixStyle = "inline-type-imports", disallowTypeAnnotations = false },
+]
+"typescript/no-for-in-array" = "error"
+"typescript/no-array-delete" = "error"
+"typescript/no-implied-eval" = "error"
+"typescript/no-unsafe-unary-minus" = "error"
+"typescript/no-useless-default-assignment" = "error"
+"typescript/restrict-plus-operands" = "error"
+"typescript/no-duplicate-type-constituents" = "error"
+"typescript/unbound-method" = "off"
+"typescript/no-redundant-type-constituents" = "off"
+"typescript/restrict-template-expressions" = "off"
+"typescript/require-array-sort-compare" = "off"
+"typescript/no-misused-spread" = "off"
+# Tracked in scripts/lint/debt.toml (ratcheted on changed lines; zeroed in R2-2)
+"typescript/no-deprecated" = "off"
+
+# React & jsx-a11y rules are scoped to packages/ui/** below (avoiding false positives on vault/conformance `use()`).
+"react/rules-of-hooks" = "off"
+"react/exhaustive-deps" = "off"
+"react/jsx-key" = "off"
+"jsx_a11y/anchor-ambiguous-text" = "off"
+"jsx_a11y/click-events-have-key-events" = "off"
+"jsx_a11y/label-has-associated-control" = "off"
+"jsx_a11y/media-has-caption" = "off"
+"jsx_a11y/mouse-events-have-key-events" = "off"
+"jsx_a11y/no-autofocus" = "off"
+"jsx_a11y/no-noninteractive-tabindex" = "off"
+"jsx_a11y/no-static-element-interactions" = "off"
+"jsx_a11y/prefer-tag-over-role" = "off"
+"jsx_a11y/anchor-has-content" = "off"
+"jsx_a11y/anchor-is-valid" = "off"
+"jsx_a11y/aria-role" = "off"
+"jsx_a11y/iframe-has-title" = "off"
+"jsx_a11y/no-noninteractive-element-to-interactive-role" = "off"
+"jsx_a11y/role-supports-aria-props" = "off"
+"jsx_a11y/role-has-required-aria-props" = "off"
+"jsx_a11y/control-has-associated-label" = "off"
+"jsx_a11y/interactive-supports-focus" = "off"
+"jsx_a11y/no-noninteractive-element-interactions" = "off"
+
+# Boundary: Drizzle belongs to @coffre/db, the server's queries, and the vault's, and nowhere else.
+[[lint.overrides]]
+files = ["packages/*/src/**/*.{ts,tsx}"]
+excludeFiles = ["packages/db/src/**", "packages/server/src/db/**", "packages/vault/src/**"]
+[lint.overrides.rules]
+no-restricted-imports = [
+  "error",
+  { patterns = [
+    { regex = "^drizzle-orm(/|$)", message = "Every query of the server lives in packages/server/src/db; add or extend one there." },
+  ] },
+]
+
+# Boundary: Only vault's src/node.ts opens a database from a URL; the Worker builds its own from Hyperdrive.
+[[lint.overrides]]
+files = ["packages/vault/src/**/*.ts"]
+excludeFiles = ["packages/vault/src/node.ts"]
+[lint.overrides.rules]
+no-restricted-imports = [
+  "error",
+  { paths = [
+    { name = "@coffre/db/connect", message = "Only src/node.ts opens a database from a URL; the Worker builds its own from Hyperdrive." },
+  ] },
+]
+
+# Boundary: Pages read and write through the API client, never createServerFn or Drizzle.
+[[lint.overrides]]
+files = ["packages/ui/src/**/*.{ts,tsx}"]
+[lint.overrides.rules]
+no-restricted-imports = [
+  "error",
+  { paths = [
+    { name = "@tanstack/react-start", importNames = ["createServerFn"], message = "Pages read and write through the API client (context.client, useCoffre()); add a route to the API instead." },
+  ], patterns = [
+    { regex = "^drizzle-orm(/|$)", message = "Every query of the server lives in packages/server/src/db; add or extend one there." },
+  ] },
+]
+"plain/max-use-state" = "error"
+"react/rules-of-hooks" = "error"
+"react/exhaustive-deps" = "error"
+"react/jsx-key" = ["error", { checkFragmentShorthand = true }]
+"react/button-has-type" = "error"
+"react/no-array-index-key" = "error"
+"react/immutability" = "error"
+"bun/jsx-no-forbidden-nesting" = [
+  "error",
+  { pairs = [
+    { outer = "a", inner = "a" },
+    { outer = "a", inner = "button" },
+    { outer = "a", inner = "input" },
+    { outer = "a", inner = "select" },
+    { outer = "a", inner = "textarea" },
+    { outer = "a", inner = "details" },
+    { outer = "a", inner = "iframe" },
+    { outer = "a", inner = "embed" },
+    { outer = "a", inner = "label" },
+    { outer = "button", inner = "a" },
+    { outer = "button", inner = "button" },
+    { outer = "button", inner = "input" },
+    { outer = "button", inner = "select" },
+    { outer = "button", inner = "textarea" },
+    { outer = "button", inner = "details" },
+    { outer = "button", inner = "iframe" },
+    { outer = "button", inner = "embed" },
+    { outer = "button", inner = "label" },
+    { outer = "form", inner = "form" },
+    { outer = "label", inner = "label" },
+    { outer = "p", inner = "address" },
+    { outer = "p", inner = "article" },
+    { outer = "p", inner = "aside" },
+    { outer = "p", inner = "blockquote" },
+    { outer = "p", inner = "details" },
+    { outer = "p", inner = "div" },
+    { outer = "p", inner = "dl" },
+    { outer = "p", inner = "fieldset" },
+    { outer = "p", inner = "figcaption" },
+    { outer = "p", inner = "figure" },
+    { outer = "p", inner = "footer" },
+    { outer = "p", inner = "form" },
+    { outer = "p", inner = "h1" },
+    { outer = "p", inner = "h2" },
+    { outer = "p", inner = "h3" },
+    { outer = "p", inner = "h4" },
+    { outer = "p", inner = "h5" },
+    { outer = "p", inner = "h6" },
+    { outer = "p", inner = "header" },
+    { outer = "p", inner = "hgroup" },
+    { outer = "p", inner = "hr" },
+    { outer = "p", inner = "main" },
+    { outer = "p", inner = "menu" },
+    { outer = "p", inner = "nav" },
+    { outer = "p", inner = "ol" },
+    { outer = "p", inner = "p" },
+    { outer = "p", inner = "pre" },
+    { outer = "p", inner = "section" },
+    { outer = "p", inner = "table" },
+    { outer = "p", inner = "ul" },
+  ] },
+]
+
+# Config is code: library packages read no environment variables (CLI entrypoints are exempt).
+[[lint.overrides]]
+files = ["packages/{core,client,db,vault,server,ui}/src/**/*.{ts,tsx}"]
+excludeFiles = [
+  "packages/db/src/baseline.ts",
+  "packages/db/src/migrate-main.ts",
+  "packages/db/src/verify-runtime.ts",
+  "packages/server/src/bin.ts",
+]
+[lint.overrides.rules]
+"node/no-process-env" = "error"
+
+# Negative type tests may use @ts-expect-error with a description, and node:test's
+# top-level test/describe/hook registration calls return promises managed by the runner.
+[[lint.overrides]]
+files = ["**/*.test.ts", "**/test/**/*.ts"]
+[lint.overrides.rules]
+"typescript/ban-ts-comment" = [
+  "error",
+  { ts-expect-error = "allow-with-description", ts-ignore = true, ts-nocheck = true },
+]
+"typescript/no-floating-promises" = [
+  "error",
+  { allowForKnownSafeCalls = [
+    { from = "package", package = "node:test", name = ["test", "describe", "it", "suite", "before", "after", "beforeEach", "afterEach", "only", "skip", "todo"] },
+  ] },
+]
+
+# Public wire types accept arbitrary extension fields.
+[[lint.overrides]]
+files = ["packages/client/src/api.ts", "packages/client/src/credential.ts"]
+[lint.overrides.rules]
+"anti-slop/no-unsafe-dictionary-type" = ["error", ["WireUnknownMap", "WireJwks", "JwksKey"]]
+
+# Public properties that compute live values, or host class protocols.
+[[lint.overrides]]
+files = ["packages/core/src/kek/registry.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = ["KekRegistry.primary", "KekRegistry.all"] }]
+
+[[lint.overrides]]
+files = ["packages/conformance/src/idp/*.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = [
+  "DevIdp.origin",
+  "DevIdp.issuer",
+  "DevIdp.jwksUrl",
+  "FakeGitHubApp.privateKey",
+  "FakeGitHubApp.options",
+  "WorkloadIssuer.issuer",
+  "WorkloadIssuer.jwksUrl",
+  "WorkloadIssuer.requestUrl",
+] }]
+
+[[lint.overrides]]
+files = ["packages/server/src/api/errors.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = ["ApiError.status"] }]
+
+[[lint.overrides]]
+files = ["packages/vault/src/signer.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = ["Signer.checked", "Signer.blank", "Signer.adopted", "Signer.standing", "Signer.dead"] }]
+
+[[lint.overrides]]
+files = ["packages/vault/src/use.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Map"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/ui/src/lib/changes.ts", "packages/ui/src/lib/webauthn.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Refusal"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/client/src/workload-postgres.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Duplex"], getters = ["TunnelStream.readyState"] }]
+
+[[lint.overrides]]
+files = ["packages/db/src/database.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["PostgresJsSession"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/vault/test/workers/signer-worker.ts", "packages/vault/test/workers/vault-worker.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Signer", "signerObject"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/cli/test/tunnel-properties.test.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["EventEmitter"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/client/test/credential.test.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = ["Pinned.version", "Pinned.purpose"] }]
+
+# Guard every driver operation, including nested transactions and reserved connections.
+[[lint.overrides]]
+files = ["packages/db/src/database.ts", "packages/db/src/postgres.ts"]
+[lint.overrides.rules]
+"plain/no-metaprogramming" = ["error", { allow = ["Proxy"] }]
+
+# Test probes count or fail calls across the entire database and key-provider interfaces.
+[[lint.overrides]]
+files = [
+  "packages/server/test/app-fixture.ts",
+  "packages/server/test/db/postgres-pool.ts",
+  "packages/vault/test/about.test.ts",
+  "packages/vault/test/adopt.test.ts",
+  "packages/vault/test/secret-write.test.ts",
+  "packages/vault/test/signer-host.test.ts",
+  "packages/vault/test/upkeep.test.ts",
+  "packages/vault/test/use.test.ts",
+]
+[lint.overrides.rules]
+"plain/no-metaprogramming" = ["error", { allow = ["Proxy"] }]
+
+# Replace read-only host globals and construct own properties for arbitrary claim names in property tests.
+[[lint.overrides]]
+files = [
+  "packages/cli/test/libpq.test.ts",
+  "packages/ui/test/passkeys.test.ts",
+  "packages/core/test/workload-token-properties.test.ts",
+]
+[lint.overrides.rules]
+"plain/no-metaprogramming" = ["error", { allow = ["Object.defineProperty"] }]
+
+# The postgres-js wire driver decodes arbitrary OIDs and returns caller-selected column names and types.
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/types.ts", "packages/db/src/postgres-js/result.ts"]
+[lint.overrides.rules]
+"anti-slop/no-unknown-returns" = "off"
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/connection.ts", "packages/db/src/postgres-js/index.ts"]
+[lint.overrides.rules]
+"anti-slop/no-unsafe-dictionary-type" = "off"
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/connection.ts", "packages/db/src/postgres-js/result.ts"]
+[lint.overrides.rules]
+"plain/no-metaprogramming" = ["error", { allow = ["Object.defineProperty", "Object.defineProperties"] }]
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/platform.workerd.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["EventEmitter"], getters = [] }]
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/queue.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = [], getters = ["Queue.length"] }]
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/query.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Promise"], getters = ["Query.origin", "Query.Symbol.species"] }]
+
+[[lint.overrides]]
+files = ["packages/db/src/postgres-js/result.ts"]
+[lint.overrides.rules]
+"plain/plain-classes" = ["error", { bases = ["Array"], getters = ["Result.Symbol.species"] }]

@@ -189,9 +189,7 @@ test('a secret change refetches the environment and the counts, and nothing else
   const queryClient = createQueryClient();
   const place = { project: 'market', environment: 'dev' };
   await navigate.project(queryClient, client);
-  await Promise.all([
-    queryClient.fetchQuery(queries.secrets(client, place)),
-  ]);
+  await queryClient.fetchQuery(queries.secrets(client, place));
   const stops = [
     onScreen(queryClient, queries.secrets(client, place)),
     onScreen(queryClient, queries.projects(client)),

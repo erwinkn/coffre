@@ -6,9 +6,8 @@ export class Queue<T> {
     return this.#xs.length - this.#index;
   }
 
-  push(x: T): T {
+  push(x: T): void {
     this.#xs.push(x);
-    return x;
   }
 
   remove(x: T): T | null {

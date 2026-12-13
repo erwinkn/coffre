@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
 import { useCoffre } from '../lib/coffre';
@@ -22,7 +22,7 @@ export function ProjectSettingsPage() {
   const { project } = useProject(Route.useParams().project);
   return (
     <>
-      <GeneralSettings project={project} />
+      <GeneralSettings key={`${project.slug}:${project.folder ?? ''}`} project={project} />
       <DangerZone project={project} />
     </>
   );
@@ -39,17 +39,12 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
   const nextFolder = folder === '' ? null : folder;
   const dirty = slug !== project.slug || nextFolder !== project.folder;
 
-  useEffect(() => {
-    setSlug(project.slug);
-    setFolder(project.folder ?? '');
-  }, [project.slug, project.folder]);
-
   return (
     <section className="plain-form" aria-label="General">
       <Form
         className=""
         onSubmit={() => {
-          run(
+          void run(
             () => coffre.projects.update(project.slug, { slug, ...(nextFolder === project.folder ? {} : { folder: nextFolder }) }),
             {
               affects: affects.places(),
@@ -99,7 +94,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
           {!isArchived && <p className="card-row-desc">Stops every read until restored; nothing is deleted.</p>}
           {error !== null && <div style={{ marginTop: '0.5rem' }}><ErrorLine error={error} /></div>}
         </div>
-        <button className={`btn ${isArchived ? '' : 'btn-danger-outline'}`} onClick={() => show('archive')} disabled={pending}>
+        <button type="button" className={`btn ${isArchived ? '' : 'btn-danger-outline'}`} onClick={() => show('archive')} disabled={pending}>
           {pending ? <Spinner /> : isArchived ? <RotateBack size={14} /> : <Archive size={14} />}
           {isArchived ? `Restore ${project.slug}` : `Archive ${project.slug}…`}
         </button>
@@ -111,7 +106,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
             <p className="card-row-title">Delete project</p>
             <p className="card-row-desc">Erases its values for good and frees its name. The audit log keeps the names.</p>
           </div>
-          <button className="btn btn-danger-outline" onClick={() => show('delete')}>
+          <button type="button" className="btn btn-danger-outline" onClick={() => show('delete')}>
             <Trash size={14} />
             {`Delete ${project.slug}…`}
           </button>

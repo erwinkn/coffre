@@ -125,7 +125,13 @@ function arrayText(values: unknown[]): string {
     if (Array.isArray(value)) return arrayText(value);
     const item = scalar(value);
     if (item instanceof Uint8Array) return `\\\\x${Buffer.from(item).toString('hex')}`;
-    const text = item ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
+    const text =
+      item ??
+      (typeof value === 'string'
+        ? value
+        : typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint'
+          ? String(value)
+          : JSON.stringify(value));
     return `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
   }).join(',')}}`;
 }

@@ -258,7 +258,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
     onBreakReference: (row: string, path: string) => actRow(row, () => coffre.references.break(path), `Broke ${path}`),
   };
   const live = useRef(handlers);
-  live.current = handlers;
+  useEffect(() => { live.current = handlers; });
 
   useEffect(() => {
     if (pendingCount === 0) return;
@@ -403,7 +403,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
       {canWrite && (
         <div className="table-actions">
           <AddButton onAddSecret={() => addDraft()} onAddFolder={() => open({ kind: 'folder' })} canAddFolder={settled.length > 0} />
-          {canReveal && <button className="btn" onClick={() => open({ kind: 'import' })}><Upload size={14} />Import .env</button>}
+          {canReveal && <button type="button" className="btn" onClick={() => open({ kind: 'import' })}><Upload size={14} />Import .env</button>}
         </div>
       )}
 
@@ -438,12 +438,12 @@ function PendingBar({ pending, ready, error, onDiscard, onSave }: { pending: Pen
     <div className="pending-bar" role="region" aria-label="Unsaved changes">
       <span className="pending-count"><span className="dot" aria-hidden />{count} unsaved change{count === 1 ? '' : 's'}</span>
       <span className="pending-summary">
-        {pending.slice(0, 3).map((item, index) => <span key={`${item.key}:${index}`}>{index > 0 && ' · '}<span className="mono">{item.key}</span> {item.what}</span>)}
+        {pending.slice(0, 3).map((item, index) => <span key={`${item.key}:${item.what}`}>{index > 0 && ' · '}<span className="mono">{item.key}</span> {item.what}</span>)}
         {count > 3 && ` · and ${count - 3} more`}
       </span>
       <div className="pending-actions">
-        <button className="btn btn-sm" onClick={onDiscard}>Discard</button>
-        <button className="btn btn-sm btn-primary" onClick={onSave} disabled={!ready} title="Save (⌘ Enter or Ctrl Enter)" aria-keyshortcuts="Meta+Enter Control+Enter">
+        <button type="button" className="btn btn-sm" onClick={onDiscard}>Discard</button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={onSave} disabled={!ready} title="Save (⌘ Enter or Ctrl Enter)" aria-keyshortcuts="Meta+Enter Control+Enter">
           Save {count === 1 ? 'change' : `${count} changes`}
         </button>
       </div>
@@ -455,7 +455,7 @@ function PendingBar({ pending, ready, error, onDiscard, onSave }: { pending: Pen
 function AddButton({ onAddSecret, onAddFolder, canAddFolder }: { onAddSecret: () => void; onAddFolder: () => void; canAddFolder: boolean }) {
   return (
     <div className="split-button">
-      <button className="btn btn-primary" onClick={onAddSecret}><Plus size={14} />Add secret</button>
+      <button type="button" className="btn btn-primary" onClick={onAddSecret}><Plus size={14} />Add secret</button>
       <Menu.Root>
         <Menu.Trigger className="btn btn-primary btn-icon" aria-label="More to add"><ChevronDown size={14} /></Menu.Trigger>
         <MenuPopup align="start">

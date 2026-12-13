@@ -123,13 +123,15 @@ export async function openApp({ database, publicUrl = PUBLIC_URL, auth = signin(
 }
 
 export async function listening(app: Pick<TestApp, 'request'>): Promise<{ origin: string; close: () => Promise<void> }> {
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const headers = new Headers();
     for (const [name, value] of Object.entries(req.headers)) if (typeof value === 'string') headers.set(name, value);
     const answered = await app.request(req.url!, { method: req.method!, headers, ...(chunks.length === 0 ? {} : { body: Buffer.concat(chunks) }) });
     res.writeHead(answered.status, Object.fromEntries(answered.headers)).end(Buffer.from(await answered.arrayBuffer()));
+    })();
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

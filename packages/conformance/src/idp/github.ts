@@ -116,9 +116,15 @@ export class FakeGitHub {
 
   #authenticate(req: IncomingMessage, res: ServerResponse): { grant: Grant; account: GitHubAccount } | undefined {
     const token = authorizationToken(req, ['bearer', 'token']);
-    if (token === undefined) return void sendJson(res, 401, { message: 'Requires authentication', documentation_url: DOCS });
+    if (token === undefined) {
+      sendJson(res, 401, { message: 'Requires authentication', documentation_url: DOCS });
+      return undefined;
+    }
     const grant = this.#authz.grantFor('github', token);
-    if (!grant) return void sendJson(res, 401, { message: 'Bad credentials', documentation_url: DOCS });
+    if (!grant) {
+      sendJson(res, 401, { message: 'Bad credentials', documentation_url: DOCS });
+      return undefined;
+    }
     return { grant, account: this.#idp.gitHubUserFor(normalizeEmail(grant.email)) };
   }
 

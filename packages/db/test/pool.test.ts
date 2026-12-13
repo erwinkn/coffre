@@ -90,9 +90,9 @@ test('a session lost between statements refuses the next, rather than dial a con
     const [{ pid }] = await session.unsafe<{ pid: number }[]>('select pg_backend_pid() as pid');
     await owner.unsafe('select pg_terminate_backend($1)', [pid]);
     for (let tries = 0; ; tries += 1) {
-      const answer = await session.unsafe('select 1').then(() => 'answered', (error: Error) => error);
+      const answer = await session.unsafe('select 1').then(() => 'answered', (error: unknown) => error);
       if (answer instanceof SessionLost) break;
-      assert.ok(tries < 50 && answer !== 'answered', `a statement after the session was lost: ${String(answer)}`);
+      assert.ok(tries < 50 && answer !== 'answered', `a statement after the session was lost: ${answer instanceof Error ? answer.message : String(answer)}`);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     await assert.rejects(session.unsafe('COMMIT'), SessionLost);
@@ -184,7 +184,7 @@ test('a client ending when its connection is cut opens no other for what waited:
   const owner = postgresClient(DATABASE, { max: 1 });
   const client = postgres({ ...postgresOptions(DATABASE), max: 1, max_pipeline: 1, onnotice: () => {}, connection: { application_name: 'coffre-ending-test' } });
   try {
-    const asked = ['select pg_sleep(5)', 'select 2', 'select 3'].map((text) => client.unsafe(text).execute().then(() => 'answered', (error: { code?: string }) => error.code));
+    const asked = ['select pg_sleep(5)', 'select 2', 'select 3'].map((text) => client.unsafe(text).execute().then(() => 'answered', (error: unknown) => (error as { code?: string }).code));
     for (let tries = 0; ; tries += 1) {
       const [{ n }] = await owner.unsafe<{ n: number }[]>("select count(*)::int as n from pg_stat_activity where application_name = 'coffre-ending-test' and state = 'active'");
       if (n > 0) break;
@@ -445,7 +445,7 @@ test('a connection cut under a transaction, in a statement or its COMMIT: nothin
     const first = client.begin(async (tx) => {
       await tx.unsafe('insert into cut values ($1)', [60]);
       await Promise.allSettled([tx.unsafe('select pg_sleep(5)')]);
-      late = await tx.unsafe('insert into cut values ($1)', [66]).then(() => 'sent', (e: { code?: string }) => e.code);
+      late = await tx.unsafe('insert into cut values ($1)', [66]).then(() => 'sent', (e: unknown) => (e as { code?: string }).code);
     });
     const second = client.begin((tx) => tx.unsafe('insert into cut values ($1)', [70]));
     const firstCut = assert.rejects(first, { code: 'CONNECTION_CLOSED' });
@@ -527,12 +527,12 @@ test('a transaction fails as its statements did, waited for or not, and keeps no
   try {
     await client.unsafe('create temporary table failed (n int)');
     await assert.rejects(client.begin((tx) => {
-      tx.unsafe('insert into failed values ($1)', [1]).execute();
-      tx.unsafe('select 1/0').execute();
+      void tx.unsafe('insert into failed values ($1)', [1]).execute();
+      void tx.unsafe('select 1/0').execute();
       return 'ok';
     }), { code: '22012' });
     await assert.rejects(client.begin('isolation level bogus', (tx) => {
-      tx.unsafe('insert into failed values ($1)', [2]).execute();
+      void tx.unsafe('insert into failed values ($1)', [2]).execute();
       return 'ok';
     }), { code: '42601' });
     await assert.rejects(client.begin((tx) => [
@@ -591,7 +591,9 @@ test('what a transaction\'s work asks once its end is decided is not sent: not b
           await Promise.allSettled([tx.execute(sql`insert into decided values (3)`)]);
         })(),
       ]);
-    }), { message: 'branch' }).finally(() => drizzled.end());
+    }), { message: 'branch' }).finally(() => {
+      void drizzled.end();
+    });
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.deepEqual(refused, ['TRANSACTION_ENDED', 'TRANSACTION_ENDED']);
     assert.deepEqual([...await client.unsafe('select count(*)::int as n from decided')], [{ n: 0 }]);
@@ -610,8 +612,8 @@ test('a statement the client cannot write, left unwaited behind the first, rolls
   try {
     await client.unsafe('create temporary table unwritable (n int)');
     await assert.rejects(client.begin((tx) => {
-      tx.unsafe('insert into unwritable values ($1)', [1]).execute();
-      tx.unsafe('select $1', Array(65534).fill(1)).execute();
+      void tx.unsafe('insert into unwritable values ($1)', [1]).execute();
+      void tx.unsafe('select $1', Array(65534).fill(1)).execute();
       return 'ok';
     }), { code: 'MAX_PARAMETERS_EXCEEDED' });
     assert.deepEqual([...await client.unsafe('select count(*)::int as n from unwritable')], [{ n: 0 }]);
@@ -640,7 +642,7 @@ test('a transaction Postgres did not commit whole does not resolve: a savepoint\
       return 'ok';
     }), { code: 'TRANSACTION_UNFINISHED' });
     assert.deepEqual([...await client.unsafe('select count(*)::int as n from whole')], [{ n: 0 }]);
-    const outside = await client.unsafe('select nonsense_column').catch((e: { position?: string }) => e.position);
+    const outside = await client.unsafe('select nonsense_column').catch((e: unknown) => (e as { position?: string }).position);
     const first = await client.begin((tx) => tx.unsafe('select nonsense_column')).catch((e: { position?: string }) => e.position);
     assert.equal(first, outside);
     assert.equal(outside, '8');
@@ -693,7 +695,7 @@ test('a transaction\'s error says what failed: a first statement\'s syntax, the 
 function laterOn(tx: TransactionSql, text: string, values: unknown[] = []): void {
   const query = tx.unsafe(text, values);
   query.later = true;
-  query.execute();
+  void query.execute();
 }
 
 test("a COMMIT goes with the writes left to `later` only if each can go in their group: one the client cannot send fails the transaction, which keeps nothing (review r1 of #452)", { timeout: 15_000 }, async () => {

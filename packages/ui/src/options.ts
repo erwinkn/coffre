@@ -40,22 +40,50 @@ export type LoaderCtx<TParams = object, TDeps = unknown> = {
   location: ParsedLocation;
 };
 
-export function guardedLoader<TParams extends object = object, TDeps = unknown, TGuard = void, TResult = void>(spec: {
-  guard?: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TGuard> | TGuard;
+export function guardedLoader<TParams extends object = object, TDeps = unknown, TGuard = void>(spec: {
+  guard: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TGuard> | TGuard;
   redirectTo?: (ctx: LoaderCtx<TParams, TDeps>) => ReturnType<typeof redirect>;
-  load?: (ctx: LoaderCtx<TParams, TDeps>, allowed: NonNullable<TGuard>) => Promise<TResult> | TResult;
-}) {
-  return async ({ context, params, deps, location }: RouteArgs<TParams, TDeps>): Promise<TResult> => {
+  load?: undefined;
+}): (args: RouteArgs<TParams, TDeps>) => Promise<void>;
+export function guardedLoader<TParams extends object = object, TDeps = unknown, TGuard = void, TResult = void>(spec: {
+  guard: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TGuard> | TGuard;
+  redirectTo?: (ctx: LoaderCtx<TParams, TDeps>) => ReturnType<typeof redirect>;
+  load: (ctx: LoaderCtx<TParams, TDeps>, allowed: NonNullable<Awaited<TGuard>>) => Promise<TResult> | TResult;
+}): (args: RouteArgs<TParams, TDeps>) => Promise<TResult>;
+export function guardedLoader<TParams extends object = object, TDeps = unknown, TResult = void>(spec: {
+  guard?: undefined;
+  redirectTo?: undefined;
+  load: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TResult> | TResult;
+}): (args: RouteArgs<TParams, TDeps>) => Promise<TResult>;
+export function guardedLoader<TParams extends object = object, TDeps = unknown, TGuard = void, TResult = void>(
+  spec:
+    | {
+        guard: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TGuard> | TGuard;
+        redirectTo?: (ctx: LoaderCtx<TParams, TDeps>) => ReturnType<typeof redirect>;
+        load?: (ctx: LoaderCtx<TParams, TDeps>, allowed: NonNullable<Awaited<TGuard>>) => Promise<TResult> | TResult;
+      }
+    | {
+        guard?: undefined;
+        redirectTo?: undefined;
+        load: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TResult> | TResult;
+      },
+) {
+  return async ({ context, params, deps, location }: RouteArgs<TParams, TDeps>): Promise<TResult | void> => {
     const { coffre, queryClient } = context as CoffreContext;
     const ctx: LoaderCtx<TParams, TDeps> = { coffre, queryClient, params, deps: deps as TDeps, location };
-    const allowed = spec.guard ? await spec.guard(ctx) : (undefined as TGuard);
-    if (spec.redirectTo && (allowed === false || allowed === null || allowed === undefined)) throw spec.redirectTo(ctx);
-    return spec.load ? await spec.load(ctx, allowed as NonNullable<TGuard>) : (undefined as TResult);
+    if (spec.guard === undefined) return spec.load(ctx);
+    const allowed = await spec.guard(ctx);
+    if (allowed === false || allowed === null || allowed === undefined) {
+      if (spec.redirectTo) throw spec.redirectTo(ctx);
+      return;
+    }
+    if (!spec.load) return;
+    return spec.load(ctx, allowed);
   };
 }
 
 const load = <TParams extends object = object, TDeps = unknown, TResult = unknown>(run: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TResult> | TResult) =>
-  guardedLoader<TParams, TDeps, void, TResult>({ load: run });
+  guardedLoader<TParams, TDeps, TResult>({ load: run });
 
 async function requireSignedIn({ coffre, queryClient, location }: LoaderCtx) {
   const state = await loadShell(queryClient, coffre);
@@ -206,7 +234,7 @@ export const deviceLogin = {
   validateSearch: (search: JsonObject): { code?: string } => (typeof search.code === 'string' && search.code.length <= 16 ? { code: search.code } : {}),
   loaderDeps: ({ search }: { search: { code?: string } }) => ({ code: search.code }),
   loader: signedInLoader(async ({ coffre, deps: { code } }: LoaderCtx<object, { code?: string }>, { signin }) =>
-    code === undefined ? null : !signin ? { ok: false as const, error: 'This instance has no CLI sign-in.' } : await uiResult(() => coffre.deviceLogins.get(code))),
+    code === undefined ? null : !signin ? { ok: false as const, error: 'This instance has no CLI sign-in.' } : uiResult(() => coffre.deviceLogins.get(code))),
 };
 
 export const passkeySignin = {
