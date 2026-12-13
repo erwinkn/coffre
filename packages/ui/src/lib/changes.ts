@@ -1,17 +1,26 @@
 import type { CoffreClient, ConnectedApp, IdentityRow, MissingKey, OffboardingReport, SecretKey, SessionRow, TokenRow } from '@coffre/client';
 import { EVERYWHERE, unscoped, type InstanceRole, type Scope } from '@coffre/core/access';
+import { regenerateWrite, type Generation } from '@coffre/core/recipe';
 import type { QueryKey } from '@tanstack/react-query';
 
 import { failureMessage, memberRef, Refusal } from './coffre.ts';
+import { optimisticAdd, optimisticRemove, optimisticUpdate, removing, saving, type Change, type ListShape, type Words } from './optimistic.ts';
 import { projectAccessLabel } from './project-access.ts';
-import type { Change, ListShape, Target, Words } from './optimistic.ts';
 import { affects, keys } from './queries.ts';
-import { regenerateWrite, type Generation } from '@coffre/core/recipe';
 import { regeneratedKeys, renamePairs } from './recipes.ts';
 import { applySecretEditBatch, companionsOf, patchOf, secretChangeFor, type SecretChange, type SecretDraft, type SecretEditBatchResult } from './secret-edit-batch.ts';
-import type { DirectoryPrincipal, GrantRow, ProjectSummary } from '../shared/models.ts';
+import type { DirectoryPrincipal, GrantRow, ProjectSummary, Sensitivity } from '../shared/models.ts';
 
 type Failure = { ok: false; error: string };
+type Place = { project: string; environment: string };
+
+const byId = <T extends { id: string }>(item: T) => item.id;
+const words = (pending: string, done: string, failed: string): Words => ({ pending, done, failed });
+const ARCHIVING = words('Archiving…', 'archived', 'Not archived.');
+const REVOKING = words('Revoking…', 'revoked', 'Not revoked.');
+const DISCONNECTING = words('Disconnecting…', 'disconnected', 'Not disconnected.');
+const MOVING = words('Moving…', 'moved', 'Not moved.');
+const REGENERATING = words('Regenerating…', 'regenerated', 'Not regenerated.');
 
 function listOf<TItem, K extends string, TData extends ({ ok: true } & Record<K, TItem[]>) | Failure | null>(
   queryKey: QueryKey,
@@ -26,36 +35,15 @@ function listOf<TItem, K extends string, TData extends ({ ok: true } & Record<K,
   };
 }
 
-const ARCHIVING: Words = { pending: 'Archiving…', done: 'archived', failed: 'Not archived.' };
-const REVOKING: Words = { pending: 'Revoking…', done: 'revoked', failed: 'Not revoked.' };
-const DISCONNECTING: Words = { pending: 'Disconnecting…', done: 'disconnected', failed: 'Not disconnected.' };
-const MOVING: Words = { pending: 'Moving…', done: 'moved', failed: 'Not moved.' };
-const REGENERATING: Words = { pending: 'Regenerating…', done: 'regenerated', failed: 'Not regenerated.' };
-
-const saving = (id: string): Target => ({ id, kind: 'saving' });
-const removing = (id: string): Target => ({ id, kind: 'removing' });
-
-function removeFrom<D, I, V extends I = I>(
-  list: ListShape<D, I>, label: (item: V) => string, run: Change<D, I, V, unknown>['run'],
-  affects: (item: V) => QueryKey[], words?: Words,
-): Change<D, I, V, unknown> {
-  return { list, label, run, affects, removing: words, targets: (item) => [removing(list.id(item))] };
-}
-
-type Grants = ({ ok: true; grants: GrantRow[] } | Failure);
+type Grants = { ok: true; grants: GrantRow[] } | Failure;
 
 export function grantId(grant: Pick<GrantRow, 'principalType' | 'principalId' | 'environmentSlug'> & { scope?: GrantRow['scope'] }): string {
   const member = memberRef(grant.principalType, grant.principalId);
   return grant.scope === 'instance-role' ? `${member}#role` : `${member}@${grant.environmentSlug ?? ''}`;
 }
 
-export function grantsList(project: string) {
-  return listOf<GrantRow, 'grants', Grants>(keys.grants(project), 'grants', grantId);
-}
-
-export function grantPlace(project: string, environmentSlug: string | null): string {
-  return environmentSlug === null ? project : `${project}/${environmentSlug}`;
-}
+export const grantsList = (project: string) => listOf<GrantRow, 'grants', Grants>(keys.grants(project), 'grants', grantId);
+export const grantPlace = (project: string, environmentSlug: string | null) => (environmentSlug === null ? project : `${project}/${environmentSlug}`);
 
 export type GrantVars = {
   principalType: GrantRow['principalType'];
@@ -68,376 +56,312 @@ export type GrantVars = {
 };
 
 export function grantAccess(client: CoffreClient, project: string): Change<Grants, GrantRow, GrantVars, { existed: boolean }> {
-  const list = grantsList(project);
-  return {
-    list,
+  return optimisticAdd({
+    list: grantsList(project),
+    id: grantId,
     label: (vars) => `${projectAccessLabel(vars)} for ${vars.principalId}`,
-    targets: (vars) => [saving(grantId(vars))],
-    apply: (grants, vars) => {
-      const row: GrantRow = {
-        id: `pending:${grantId(vars)}`,
-        principalType: vars.principalType,
-        principalId: vars.principalId,
-        role: vars.role,
-        roleName: vars.roleName,
-        permissions: [],
-        scope: vars.environmentSlug === null ? 'project' : 'environment',
-        environmentSlug: vars.environmentSlug,
-        expiresAt: vars.expiresAt,
-      };
-      const id = grantId(vars);
-      return grants.some((grant) => grantId(grant) === id)
-        ? grants.map((grant) => (grantId(grant) === id ? { ...row, id: grant.id } : grant))
-        : [...grants, row];
+    create: (vars, existing) => ({
+      id: existing?.id ?? `pending:${grantId(vars)}`,
+      principalType: vars.principalType,
+      principalId: vars.principalId,
+      role: vars.role,
+      roleName: vars.roleName,
+      permissions: [],
+      scope: vars.environmentSlug === null ? 'project' : 'environment',
+      environmentSlug: vars.environmentSlug,
+      expiresAt: vars.expiresAt,
+    }),
+    affects: (vars) => {
+      const member = memberRef(vars.principalType, vars.principalId);
+      return [...affects.access(project, member), ...(vars.admit === true ? affects.admission(member) : [])];
     },
-    affects: (vars) => [
-      ...affects.access(project, memberRef(vars.principalType, vars.principalId)),
-      ...(vars.admit === true ? affects.admission(memberRef(vars.principalType, vars.principalId)) : []),
-    ],
     run: async (vars) => {
       const place = grantPlace(project, vars.environmentSlug);
-      const role = vars.role;
       const member = memberRef(vars.principalType, vars.principalId);
-      const access = { [place]: vars.expiresAt === null ? role : { role, until: vars.expiresAt } };
+      const access = { [place]: vars.expiresAt === null ? vars.role : { role: vars.role, until: vars.expiresAt } };
       const { changes } = vars.admit === true ? await client.members.add(member, { access }) : await client.access.set(member, access);
       return { existed: changes?.[place] === 'unchanged' };
     },
-  };
+  });
 }
 
-export function revokeGrant(client: CoffreClient, project: string): Change<Grants, GrantRow, GrantRow, unknown> {
-  return removeFrom(
-    grantsList(project),
-    (grant) => `${projectAccessLabel(grant)} for ${grant.principalId}`,
-    (grant) => client.access.set(memberRef(grant.principalType, grant.principalId), {
-      [grantPlace(project, grant.environmentSlug)]: null,
-    }),
-    (grant) => affects.access(project, memberRef(grant.principalType, grant.principalId)), REVOKING,
-  );
-}
+export const revokeGrant = (client: CoffreClient, project: string) => optimisticRemove({
+  list: grantsList(project),
+  label: (grant) => `${projectAccessLabel(grant)} for ${grant.principalId}`,
+  run: (grant: GrantRow) => client.access.set(memberRef(grant.principalType, grant.principalId), { [grantPlace(project, grant.environmentSlug)]: null }),
+  affects: (grant) => affects.access(project, memberRef(grant.principalType, grant.principalId)),
+  words: REVOKING,
+});
 
-type Directory = ({ ok: true; principals: DirectoryPrincipal[] } | Failure);
-
-const principalId = (principal: Pick<DirectoryPrincipal, 'principalType' | 'principalId'>) =>
-  memberRef(principal.principalType, principal.principalId);
+type Directory = { ok: true; principals: DirectoryPrincipal[] } | Failure;
+const principalId = (principal: Pick<DirectoryPrincipal, 'principalType' | 'principalId'>) => memberRef(principal.principalType, principal.principalId);
 
 export const directoryList = listOf<DirectoryPrincipal, 'principals', Directory>([...keys.directory, { owner: true }], 'principals', principalId);
 
 export type RoleVars = { role: InstanceRole; scope: Scope };
-
 export type InviteVars = { principalType: DirectoryPrincipal['principalType']; principalId: string } & RoleVars;
+const roleInput = ({ role, scope }: RoleVars): RoleVars | { role: InstanceRole } => (role === 'member' || unscoped(scope) ? { role } : { role, scope });
 
-function roleInput({ role, scope }: RoleVars): RoleVars | { role: InstanceRole } {
-  return role === 'member' || unscoped(scope) ? { role } : { role, scope };
-}
+export const invite = (client: CoffreClient): Change<Directory, DirectoryPrincipal, InviteVars, void> => optimisticAdd({
+  list: directoryList,
+  id: principalId,
+  label: (vars) => vars.principalId,
+  create: (vars, existing) => existing ? null : {
+    principalType: vars.principalType,
+    principalId: vars.principalId,
+    instanceRole: vars.principalType === 'user' ? vars.role : 'member',
+    scope: vars.principalType === 'user' ? vars.scope : EVERYWHERE,
+  },
+  affects: (vars) => affects.admission(principalId(vars)),
+  run: async (vars) => {
+    const member = principalId(vars);
+    if ((await client.members.list()).members.some((entry) => entry.member === member)) throw new Refusal('That principal already exists.');
+    await client.members.add(member, vars.principalType === 'user' ? roleInput(vars) : {});
+  },
+});
 
-export function invite(client: CoffreClient): Change<Directory, DirectoryPrincipal, InviteVars, void> {
-  return {
-    list: directoryList,
-    label: (vars) => vars.principalId,
-    targets: (vars) => [saving(principalId(vars))],
-    apply: (principals, vars) =>
-      principals.some((principal) => principalId(principal) === principalId(vars)) ? principals : [
-      ...principals,
-      {
-        principalType: vars.principalType,
-        principalId: vars.principalId,
-        instanceRole: vars.principalType === 'user' ? vars.role : 'member',
-        scope: vars.principalType === 'user' ? vars.scope : EVERYWHERE,
-      },
-    ],
-    affects: (vars) => affects.admission(principalId(vars)),
-    run: async (vars) => {
-      const member = memberRef(vars.principalType, vars.principalId);
-      const { members } = await client.members.list();
-      if (members.some((entry) => entry.member === member)) throw new Refusal('That principal already exists.');
-      await client.members.add(member, vars.principalType === 'user' ? roleInput(vars) : {});
-    },
-  };
-}
-
-export function changeRole(client: CoffreClient): Change<Directory, DirectoryPrincipal, { principalId: string } & RoleVars, unknown> {
+export function changeRole(client: CoffreClient) {
   const id = (vars: { principalId: string }) => memberRef('user', vars.principalId);
-  return {
+  return optimisticUpdate({
     list: directoryList,
+    id,
     label: (vars) => `the role of ${vars.principalId}`,
-    targets: (vars) => [saving(id(vars))],
-    apply: (principals, vars) =>
-      principals.map((principal) =>
-        principalId(principal) === id(vars) ? { ...principal, instanceRole: vars.role, scope: vars.scope } : principal,
-      ),
+    patch: (principal, vars) => ({ ...principal, instanceRole: vars.role, scope: vars.scope }),
     affects: (vars) => affects.role(id(vars)),
-    run: (vars) => client.members.add(id(vars), roleInput(vars)),
-  };
+    run: (vars: { principalId: string } & RoleVars) => client.members.add(id(vars), roleInput(vars)),
+  });
 }
 
-export function removeMember(client: CoffreClient): Change<Directory, DirectoryPrincipal, DirectoryPrincipal, unknown> {
-  return removeFrom(
-    directoryList,
-    (principal) => principal.principalId, (principal) => client.members.remove(principalId(principal)),
-    (principal) => affects.removal(principalId(principal)),
-  );
-}
+export const removeMember = (client: CoffreClient) => optimisticRemove({
+  list: directoryList,
+  label: (principal) => principal.principalId,
+  run: (principal: DirectoryPrincipal) => client.members.remove(principalId(principal)),
+  affects: (principal) => affects.removal(principalId(principal)),
+});
 
-type Credentials = ({ ok: true; tokens: TokenRow[] } | Failure) | null;
-
-export function revokeCredential(client: CoffreClient, member: string): Change<Credentials, TokenRow, TokenRow, unknown> {
-  return removeFrom(
-    listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', (token) => token.id),
-    (token) => `token ${token.hint}`, (token) => client.tokens.revoke(member, token.id),
-    () => affects.credentials(member), REVOKING,
-  );
-}
-
+type Credentials = { ok: true; tokens: TokenRow[] } | Failure | null;
 type Binding = { id: string; label: string | null };
-type Bindings = ({ ok: true; bindings: Binding[] } | Failure) | null;
-
-export function removeBinding(client: CoffreClient, serviceId: string): Change<Bindings, Binding, Binding, unknown> {
-  const member = memberRef('service', serviceId);
-  return removeFrom(
-    listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', (binding) => binding.id),
-    (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`), (binding) => client.bindings.remove(member, binding.id),
-    () => affects.bindings(member),
-  );
-}
-
-type Sessions = ({ ok: true; sessions: SessionRow[] } | Failure);
-
-export function endSession(client: CoffreClient): Change<Sessions, SessionRow, SessionRow, unknown> {
-  return removeFrom(
-    listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', (session) => session.id),
-    () => 'the session', (session) => client.sessions.revoke(session.id),
-    () => affects.sessions(), { pending: 'Ending…', done: 'ended', failed: 'Not ended.' },
-  );
-}
-
-type Apps = ({ ok: true; apps: ConnectedApp[] } | Failure);
-
-export function disconnectApp(client: CoffreClient): Change<Apps, ConnectedApp, ConnectedApp, unknown> {
-  return removeFrom(
-    listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', (app) => app.id),
-    (app) => app.name, (app) => client.apps.disconnect(app.id),
-    () => affects.apps(), DISCONNECTING,
-  );
-}
-
+type Bindings = { ok: true; bindings: Binding[] } | Failure | null;
+type Sessions = { ok: true; sessions: SessionRow[] } | Failure;
+type Apps = { ok: true; apps: ConnectedApp[] } | Failure;
+type Identities = { ok: true; identities: IdentityRow[] } | Failure;
 type Report = { ok: true; report: OffboardingReport | null } | Failure | null;
 
-export function revokeMemberToken(client: CoffreClient, member: string): Change<Report, TokenRow, TokenRow, unknown> {
+function reportList<TItem extends { id: string }>(
+  member: string,
+  read: (report: OffboardingReport) => TItem[] | null,
+  write: (report: OffboardingReport, items: TItem[]) => OffboardingReport,
+): ListShape<Report, TItem> {
   return {
-    ...revokeCredential(client, member),
-    list: {
-      queryKey: [...keys.report(member), { owner: true }],
-      items: (data) => (data?.ok === true ? (data.report?.personalTokens ?? []) : []),
-      withItems: (data, personalTokens) => (data?.ok === true && data.report !== null ? { ...data, report: { ...data.report, personalTokens } } : data),
-      id: (token) => token.id,
-    },
-    affects: () => [keys.report(member), keys.credentials(member)],
+    queryKey: [...keys.report(member), { owner: true }],
+    items: (data) => (data?.ok === true && data.report !== null ? (read(data.report) ?? []) : []),
+    withItems: (data, items) => (data?.ok === true && data.report !== null ? { ...data, report: write(data.report, items) } : data),
+    id: byId,
   };
 }
 
-export function disconnectMemberApp(client: CoffreClient, member: string): Change<Report, ConnectedApp, ConnectedApp, unknown> {
-  return {
-    ...disconnectApp(client),
-    list: {
-      queryKey: [...keys.report(member), { owner: true }],
-      items: (data) => (data?.ok === true ? (data.report?.apps ?? []) : []),
-      withItems: (data, apps) => (data?.ok === true && data.report !== null ? { ...data, report: { ...data.report, apps } } : data),
-      id: (app) => app.id,
-    },
-    affects: () => [keys.report(member), ...affects.apps()],
-  };
+export const revokeCredential = (client: CoffreClient, member: string) => optimisticRemove({
+  list: listOf<TokenRow, 'tokens', Credentials>([...keys.credentials(member), { allowed: true }], 'tokens', byId),
+  label: (token) => `token ${token.hint}`,
+  run: (token: TokenRow) => client.tokens.revoke(member, token.id),
+  affects: affects.credentials(member),
+  words: REVOKING,
+});
+
+export function removeBinding(client: CoffreClient, serviceId: string) {
+  const member = memberRef('service', serviceId);
+  return optimisticRemove({
+    list: listOf<Binding, 'bindings', Bindings>([...keys.bindings(member), { allowed: true }], 'bindings', byId),
+    label: (binding) => (binding.label === null ? 'the binding' : `binding ${binding.label}`),
+    run: (binding: Binding) => client.bindings.remove(member, binding.id),
+    affects: affects.bindings(member),
+  });
 }
 
-type Identities = ({ ok: true; identities: IdentityRow[] } | Failure);
+export const endSession = (client: CoffreClient) => optimisticRemove({
+  list: listOf<SessionRow, 'sessions', Sessions>(keys.sessions, 'sessions', byId),
+  label: () => 'the session',
+  run: (session: SessionRow) => client.sessions.revoke(session.id),
+  affects: affects.sessions(),
+  words: words('Ending…', 'ended', 'Not ended.'),
+});
 
-export function unlinkIdentity(client: CoffreClient): Change<Identities, IdentityRow, IdentityRow & { label: string }, unknown> {
-  return removeFrom(
-    listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', (identity) => identity.id),
-    (identity: IdentityRow & { label: string }) => `the ${identity.label} account`, (identity) => client.identities.unlink(identity.id),
-    () => affects.identities(), { pending: 'Unlinking…', done: 'unlinked', failed: 'Not unlinked.' },
-  );
-}
+export const disconnectApp = (client: CoffreClient) => optimisticRemove({
+  list: listOf<ConnectedApp, 'apps', Apps>(keys.apps, 'apps', byId),
+  label: (app) => app.name,
+  run: (app: ConnectedApp) => client.apps.disconnect(app.id),
+  affects: affects.apps(),
+  words: DISCONNECTING,
+});
 
-type Projects = ({ ok: true; projects: ProjectSummary[] } | Failure);
+export const revokeMemberToken = (client: CoffreClient, member: string) => optimisticRemove({
+  list: reportList(member, (report) => report.personalTokens, (report, personalTokens) => ({ ...report, personalTokens })),
+  label: (token) => `token ${token.hint}`,
+  run: (token: TokenRow) => client.tokens.revoke(member, token.id),
+  affects: [keys.report(member), keys.credentials(member)],
+  words: REVOKING,
+});
 
-export const projectsList = listOf<ProjectSummary, 'projects', Projects>(keys.projects, 'projects', (project) => project.slug);
+export const disconnectMemberApp = (client: CoffreClient, member: string) => optimisticRemove({
+  list: reportList(member, (report) => report.apps, (report, apps) => ({ ...report, apps })),
+  label: (app) => app.name,
+  run: (app: ConnectedApp) => client.apps.disconnect(app.id),
+  affects: [keys.report(member), ...affects.apps()],
+  words: DISCONNECTING,
+});
 
-export function createProject(client: CoffreClient): Change<Projects, ProjectSummary, { slug: string }, void> {
-  return {
-    list: projectsList,
-    label: (vars) => `project ${vars.slug}`,
-    targets: (vars) => [saving(vars.slug)],
-    apply: (projects, vars) => [
-      ...projects,
-      {
-        slug: vars.slug,
-        name: vars.slug,
-        archivedAt: null,
-        folder: null,
-        permissions: ['audit.read', 'environment.manage', 'grant.manage', 'project.manage'],
-        environments: [],
-        secretCount: null,
-      },
-    ],
-    affects: () => affects.places(),
-    run: async (vars) => {
-      const { created } = await client.projects.create(vars.slug);
-      if (!created) throw new Refusal(`A project named "${vars.slug}" already exists.`);
-    },
-  };
-}
+export const unlinkIdentity = (client: CoffreClient) => optimisticRemove({
+  list: listOf<IdentityRow, 'identities', Identities>(keys.identities, 'identities', byId),
+  label: (identity) => `the ${identity.label} account`,
+  run: (identity: IdentityRow & { label: string }) => client.identities.unlink(identity.id),
+  affects: affects.identities(),
+  words: words('Unlinking…', 'unlinked', 'Not unlinked.'),
+});
 
+type Projects = { ok: true; projects: ProjectSummary[] } | Failure;
 type Environment = ProjectSummary['environments'][number];
 
-export function moveProject(client: CoffreClient): Change<Projects, ProjectSummary, { slug: string; folder: string | null }, unknown> {
-  return {
-    list: projectsList,
-    label: (vars) => `project ${vars.slug}`,
-    targets: (vars) => [saving(vars.slug)],
-    apply: (projects, vars) => projects.map((project) => (project.slug === vars.slug ? { ...project, folder: vars.folder } : project)),
-    affects: () => affects.places(),
-    run: (vars) => client.projects.update(vars.slug, { folder: vars.folder }),
-  };
-}
+export const projectsList = listOf<ProjectSummary, 'projects', Projects>(keys.projects, 'projects', (project) => project.slug);
+export const environmentId = (project: string, environment: string) => `${project}/${environment}`;
+
+export const createProject = (client: CoffreClient) => optimisticAdd({
+  list: projectsList,
+  id: (vars) => vars.slug,
+  label: (vars) => `project ${vars.slug}`,
+  create: (vars) => ({
+    slug: vars.slug, name: vars.slug, archivedAt: null, folder: null, environments: [], secretCount: null,
+    permissions: ['audit.read', 'environment.manage', 'grant.manage', 'project.manage'] as ProjectSummary['permissions'],
+  }),
+  affects: affects.places(),
+  run: async (vars: { slug: string }) => {
+    if (!(await client.projects.create(vars.slug)).created) throw new Refusal(`A project named "${vars.slug}" already exists.`);
+  },
+});
+
+export const moveProject = (client: CoffreClient) => optimisticUpdate({
+  list: projectsList,
+  id: (vars) => vars.slug,
+  label: (vars) => `project ${vars.slug}`,
+  patch: (project, vars) => ({ ...project, folder: vars.folder }),
+  affects: affects.places(),
+  run: (vars: { slug: string; folder: string | null }) => client.projects.update(vars.slug, { folder: vars.folder }),
+});
 
 export function environmentsList(project: string): ListShape<Projects, Environment> {
-  const environmentsOf = (data: Projects) =>
-    data.ok ? (data.projects.find((entry) => entry.slug === project)?.environments ?? []) : [];
   return {
     queryKey: keys.projects,
-    items: environmentsOf,
+    items: (data) => (data.ok ? (data.projects.find((entry) => entry.slug === project)?.environments ?? []) : []),
     withItems: (data, environments) =>
-      data.ok
-        ? { ...data, projects: data.projects.map((entry) => (entry.slug === project ? { ...entry, environments } : entry)) }
-        : data,
+      data.ok ? { ...data, projects: data.projects.map((entry) => (entry.slug === project ? { ...entry, environments } : entry)) } : data,
     id: (environment) => environmentId(project, environment.slug),
   };
 }
 
-export function environmentId(project: string, environment: string): string {
-  return `${project}/${environment}`;
-}
-
-export function createEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; from?: string; references?: boolean; inherit?: boolean }, void> {
-  return {
-    list: environmentsList(project),
-    label: (vars) => `environment ${vars.slug}`,
-    targets: (vars) => [saving(environmentId(project, vars.slug))],
-    apply: (environments, vars) => [
-      ...environments,
-      {
-        slug: vars.slug,
-        name: vars.slug,
-        accessible: false,
-        parent: vars.inherit === true ? (vars.from ?? null) : null,
-        protected: vars.from !== undefined && environments.some((environment) => environment.slug === vars.from && environment.protected),
-        unprotectable: environments.some((environment) => environment.unprotectable),
-        personal: false,
-        details: { archivedAt: null, secretCount: 0 },
-      },
-    ],
-    affects: () => affects.places(),
-    run: async (vars) => {
-      const { created } = await client.environments.create(`${project}/${vars.slug}`, {
-        ...(vars.from === undefined ? {} : { from: vars.from }),
-        ...(vars.references === true ? { references: true } : {}),
-        ...(vars.inherit === true ? { inherit: true } : {}),
-      });
-      if (!created) throw new Refusal(`An environment named "${vars.slug}" already exists.`);
-    },
-  };
-}
+export const createEnvironment = (client: CoffreClient, project: string) => optimisticAdd({
+  list: environmentsList(project),
+  id: (vars) => environmentId(project, vars.slug),
+  label: (vars) => `environment ${vars.slug}`,
+  create: (vars, _existing, environments) => ({
+    slug: vars.slug,
+    name: vars.slug,
+    accessible: false,
+    parent: vars.inherit === true ? (vars.from ?? null) : null,
+    protected: vars.from !== undefined && environments.some((environment) => environment.slug === vars.from && environment.protected),
+    unprotectable: environments.some((environment) => environment.unprotectable),
+    personal: false,
+    details: { archivedAt: null, secretCount: 0 },
+  }),
+  affects: affects.places(),
+  run: async (vars: { slug: string; from?: string; references?: boolean; inherit?: boolean }) => {
+    const { created } = await client.environments.create(environmentId(project, vars.slug), {
+      ...(vars.from === undefined ? {} : { from: vars.from }),
+      ...(vars.references === true ? { references: true } : {}),
+      ...(vars.inherit === true ? { inherit: true } : {}),
+    });
+    if (!created) throw new Refusal(`An environment named "${vars.slug}" already exists.`);
+  },
+});
 
 export type RenameVars = { from: string; slug: string };
 
-export function renameEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, RenameVars, unknown> {
-  return {
-    list: environmentsList(project),
-    label: (vars) => `environment ${vars.from}`,
-    targets: (vars) =>
-      vars.slug === vars.from
-        ? [saving(environmentId(project, vars.from))]
-        : [saving(environmentId(project, vars.from)), saving(environmentId(project, vars.slug))],
-    apply: (environments, vars) =>
-      environments.map((environment) =>
-        environment.slug === vars.from ? { ...environment, slug: vars.slug } : environment,
-      ),
-    affects: () => affects.places(),
-    run: (vars) => client.environments.update(`${project}/${vars.from}`, { slug: vars.slug }),
-  };
-}
+export const renameEnvironment = (client: CoffreClient, project: string) => optimisticUpdate({
+  list: environmentsList(project),
+  id: (vars) => vars.slug === vars.from ? environmentId(project, vars.from) : [environmentId(project, vars.from), environmentId(project, vars.slug)],
+  match: (environment, vars) => environment.slug === vars.from,
+  label: (vars) => `environment ${vars.from}`,
+  patch: (environment, vars) => ({ ...environment, slug: vars.slug }),
+  affects: affects.places(),
+  run: (vars: RenameVars) => client.environments.update(environmentId(project, vars.from), { slug: vars.slug }),
+});
 
-export function protectEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; protected: boolean }, unknown> {
-  return {
-    list: environmentsList(project),
-    label: (vars) => `environment ${vars.slug}`,
-    targets: (vars) => [saving(environmentId(project, vars.slug))],
-    apply: (environments, vars) =>
-      environments.map((environment) => (environment.slug === vars.slug ? { ...environment, protected: vars.protected } : environment)),
-    affects: () => [...affects.places(), ...affects.roles()],
-    run: (vars) => client.environments.protect(`${project}/${vars.slug}`, vars.protected),
-  };
-}
+export const protectEnvironment = (client: CoffreClient, project: string) => optimisticUpdate({
+  list: environmentsList(project),
+  id: (vars) => environmentId(project, vars.slug),
+  label: (vars) => `environment ${vars.slug}`,
+  patch: (environment, vars) => ({ ...environment, protected: vars.protected }),
+  affects: [...affects.places(), ...affects.roles()],
+  run: (vars: { slug: string; protected: boolean }) => client.environments.protect(environmentId(project, vars.slug), vars.protected),
+});
 
 export function archiveEnvironment(client: CoffreClient, project: string): Change<Projects, Environment, { slug: string; archived: boolean }, unknown> {
-  const archivedAt = (archived: boolean) => (archived ? new Date().toISOString() : null);
   const withArchived = (environment: Environment, archived: boolean): Environment =>
-    environment.details === null
-      ? environment
-      : { ...environment, details: { ...environment.details, archivedAt: archivedAt(archived) } };
+    environment.details === null ? environment : { ...environment, details: { ...environment.details, archivedAt: archived ? new Date().toISOString() : null } };
   return {
     list: environmentsList(project),
     label: (vars) => `environment ${vars.slug}`,
-    targets: (vars) => [
-      vars.archived ? removing(environmentId(project, vars.slug)) : saving(environmentId(project, vars.slug)),
-    ],
+    targets: (vars) => [(vars.archived ? removing : saving)(environmentId(project, vars.slug))],
     removing: ARCHIVING,
     apply: (environments, vars) =>
-      vars.archived
-        ? environments
-        : environments.map((environment) => (environment.slug === vars.slug ? withArchived(environment, false) : environment)),
+      vars.archived ? environments : environments.map((environment) => (environment.slug === vars.slug ? withArchived(environment, false) : environment)),
     confirmed: (environments, _vars, archived) =>
-      environments.map((environment) =>
-        archived.has(environmentId(project, environment.slug)) ? withArchived(environment, true) : environment,
-      ),
+      environments.map((environment) => (archived.has(environmentId(project, environment.slug)) ? withArchived(environment, true) : environment)),
     affects: () => affects.places(),
-    run: (vars) => client.environments.update(`${project}/${vars.slug}`, { archived: vars.archived }),
+    run: (vars) => client.environments.update(environmentId(project, vars.slug), { archived: vars.archived }),
   };
 }
 
-type Secrets = ({ ok: true; keys: SecretKey[] } | Failure);
+type Secrets = { ok: true; keys: SecretKey[] } | Failure;
 
-export function secretsList(place: { project: string; environment: string }) {
-  return listOf<SecretKey, 'keys', Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
-}
+export const secretsList = (place: Place) => listOf<SecretKey, 'keys', Secrets>(keys.secrets(place), 'keys', (entry) => entry.key);
 
 export class UnsavedEdits extends Refusal {
   readonly outcome: SecretEditBatchResult;
 
   constructor(outcome: SecretEditBatchResult) {
     const message = outcome.error instanceof Error ? outcome.error.message : failureMessage(outcome.error);
-    super(
-      outcome.applied === 0
-        ? message
-        : `${message} The renames before it were saved; nothing else was, and the rest is ready to retry.`,
-    );
+    super(outcome.applied === 0 ? message : `${message} The renames before it were saved; nothing else was, and the rest is ready to retry.`);
     this.outcome = outcome;
   }
 }
 
-export type SaveSecretsVars = {
-  active: SecretKey[];
-  drafts: SecretDraft[];
-  changes: Record<string, SecretChange>;
-};
+export type SaveSecretsVars = { active: SecretKey[]; drafts: SecretDraft[]; changes: Record<string, SecretChange> };
 
-export function saveSecrets(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-  author: string | null,
-): Change<Secrets, SecretKey, SaveSecretsVars, number> {
-  const path = `${place.project}/${place.environment}`;
+function bumpedSecret(
+  entry: SecretKey | undefined,
+  key: string,
+  meta: { now: string; author: string | null; generated: Generation | null; value: string | null; sensitivity: Sensitivity; readable: boolean },
+): SecretKey {
+  const inherited = entry?.parent != null && entry.parent.state !== 'overridden' && entry.key === key;
+  return {
+    key,
+    folder: entry?.folder ?? null,
+    reference: null,
+    archived: false,
+    version: inherited ? null : (entry?.version ?? 0) + 1,
+    versionId: null,
+    secret: null,
+    updatedAt: meta.now,
+    updatedBy: meta.author,
+    generated: meta.generated,
+    value: meta.value,
+    sensitivity: meta.sensitivity,
+    readable: meta.readable,
+    parent: entry?.parent == null || entry.key !== key ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
+  };
+}
+
+export function saveSecrets(client: CoffreClient, place: Place, author: string | null): Change<Secrets, SecretKey, SaveSecretsVars, number> {
+  const path = environmentId(place.project, place.environment);
   const edits = (vars: SaveSecretsVars) =>
     vars.active.flatMap((entry) => {
       const change = secretChangeFor(vars.changes, entry.key);
@@ -453,11 +377,7 @@ export function saveSecrets(
     targets: (vars) => [
       ...written(vars).map((draft) => saving(draft.key.trim())),
       ...edits(vars).flatMap(({ entry, change }) =>
-        change.archived
-          ? [removing(entry.key)]
-          : change.key.trim() === entry.key
-            ? [saving(entry.key)]
-            : [saving(entry.key), saving(change.key.trim())],
+        change.archived ? [removing(entry.key)] : change.key.trim() === entry.key ? [saving(entry.key)] : [saving(entry.key), saving(change.key.trim())],
       ),
     ],
     removing: ARCHIVING,
@@ -469,23 +389,11 @@ export function saveSecrets(
         const write = patch[key];
         const sensitivity = write?.sensitivity ?? 'secret';
         const value = write?.sensitivity === 'plain' && 'value' in write ? write.value : null;
-        return {
-          key,
-          folder: entry?.folder ?? null,
-          reference: null,
-          archived: false,
-          version: inherited ? null : (entry?.version ?? 0) + 1,
-          versionId: null,
-          secret: null,
-          updatedAt: now,
-          updatedBy: author,
+        return bumpedSecret(entry, key, {
+          now, author, value, sensitivity,
           generated: write && 'generated' in write ? write.generated : null,
-          value,
-          sensitivity,
-          readable: value !== null
-            || (sensitivity === 'secret' && !inherited && entry?.sensitivity === 'secret' && entry.readable),
-          parent: entry?.parent == null || entry.key !== key ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
-        };
+          readable: value !== null || (sensitivity === 'secret' && !inherited && entry?.sensitivity === 'secret' && entry.readable),
+        });
       };
       const renames = new Map<string, string>();
       for (const entry of entries) {
@@ -507,11 +415,9 @@ export function saveSecrets(
           ? { ...entry, key }
           : { ...entry, key, version: (entry.version ?? 0) + 1, versionId: null, updatedAt: now, updatedBy: author, value: null, sensitivity: change.sensitivity, readable: false };
       });
-      const added = [...writes].filter((key) => !present.has(key)).reverse().map((key) => bumped(undefined, key));
-      return [...added, ...next];
+      return [...[...writes].filter((key) => !present.has(key)).reverse().map((key) => bumped(undefined, key)), ...next];
     },
-    confirmed: (entries, _vars, archived) =>
-      entries.map((entry) => (archived.has(entry.key) ? { ...entry, archived: true } : entry)),
+    confirmed: (entries, _vars, archived) => entries.map((entry) => (archived.has(entry.key) ? { ...entry, archived: true } : entry)),
     affects: () => affects.secrets(place),
     run: async (vars) => {
       const outcome = await applySecretEditBatch({
@@ -519,20 +425,8 @@ export function saveSecrets(
         drafts: vars.drafts,
         changes: vars.changes,
         operations: {
-          rename: async (key, nextKey) => {
-            try {
-              await client.secrets.rename(`${path}/${key}`, nextKey);
-            } catch (error) {
-              throw new Refusal(`${key}: ${failureMessage(error)}`);
-            }
-          },
-          write: async (patch) => {
-            try {
-              await client.secrets.set(path, patch);
-            } catch (error) {
-              throw new Refusal(failureMessage(error));
-            }
-          },
+          rename: (key, nextKey) => client.secrets.rename(`${path}/${key}`, nextKey).then(() => undefined, (error: unknown) => { throw new Refusal(`${key}: ${failureMessage(error)}`); }),
+          write: (patch) => client.secrets.set(path, patch).then(() => undefined, (error: unknown) => { throw new Refusal(failureMessage(error)); }),
         },
       });
       if (outcome.error !== null) throw new UnsavedEdits(outcome);
@@ -541,157 +435,100 @@ export function saveSecrets(
   };
 }
 
-export function moveSecret(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-): Change<Secrets, SecretKey, { key: string; folder: string | null }, unknown> {
-  return {
-    list: secretsList(place),
-    saving: MOVING,
-    label: (vars) => vars.key,
-    targets: (vars) => [saving(vars.key)],
-    apply: (entries, vars) => entries.map((entry) => (entry.key === vars.key ? { ...entry, folder: vars.folder } : entry)),
-    affects: () => affects.secrets(place),
-    run: (vars) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { folder: vars.folder }),
-  };
-}
+export const moveSecret = (client: CoffreClient, place: Place) => optimisticUpdate({
+  list: secretsList(place),
+  id: (vars) => vars.key,
+  label: (vars) => vars.key,
+  patch: (entry, vars) => ({ ...entry, folder: vars.folder }),
+  affects: affects.secrets(place),
+  words: MOVING,
+  run: (vars: { key: string; folder: string | null }) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { folder: vars.folder }),
+});
 
 export type RegenerateVars = { key: string; generated: Generation; versions: Readonly<Record<string, string>> };
 
-export function regenerateSecret(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-  author: string | null,
-): Change<Secrets, SecretKey, RegenerateVars, unknown> {
-  const path = `${place.project}/${place.environment}`;
-  return {
+export function regenerateSecret(client: CoffreClient, place: Place, author: string | null) {
+  const path = environmentId(place.project, place.environment);
+  return optimisticUpdate({
     list: secretsList(place),
-    saving: REGENERATING,
+    id: (vars) => regeneratedKeys(vars.key, vars.generated),
     label: (vars) => regeneratedKeys(vars.key, vars.generated).join(' and '),
-    targets: (vars) => regeneratedKeys(vars.key, vars.generated).map(saving),
-    apply: (entries, vars) => {
-      const keys = new Set(regeneratedKeys(vars.key, vars.generated));
-      const now = new Date().toISOString();
-      return entries.map((entry) => {
-        if (!keys.has(entry.key)) return entry;
-        const inherited = entry.parent != null && entry.parent.state !== 'overridden';
-        return {
-          ...entry,
-          reference: null,
-          version: inherited ? null : (entry.version ?? 0) + 1,
-          versionId: null,
-          secret: null,
-          updatedAt: now,
-          updatedBy: author,
-          generated: vars.generated,
-          value: null,
-          sensitivity: entry.sensitivity === 'sensitive' ? 'sensitive' : 'secret',
-          parent: entry.parent == null ? null : { ...entry.parent, state: 'overridden', changed: false, reset: false },
-        };
-      });
-    },
-    affects: () => affects.secrets(place),
-    run: async (vars) => client.secrets.set(path, await regenerateWrite(vars.key, vars.generated, (key) => (Object.hasOwn(vars.versions, key) ? vars.versions[key]! : null))),
-  };
+    patch: (entry, vars) => bumpedSecret(entry, entry.key, {
+      now: new Date().toISOString(), author, generated: vars.generated, value: null,
+      sensitivity: entry.sensitivity === 'sensitive' ? 'sensitive' : 'secret', readable: entry.readable,
+    }),
+    affects: affects.secrets(place),
+    words: REGENERATING,
+    run: async (vars: RegenerateVars) =>
+      client.secrets.set(path, await regenerateWrite(vars.key, vars.generated, (key) => (Object.hasOwn(vars.versions, key) ? vars.versions[key]! : null))),
+  });
 }
 
-export function restoreSecret(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-): Change<Secrets, SecretKey, { key: string }, unknown> {
-  return {
-    list: secretsList(place),
-    label: (vars) => vars.key,
-    targets: (vars) => [saving(vars.key)],
-    apply: (entries, vars) => entries.map((entry) => (entry.key === vars.key ? { ...entry, archived: false } : entry)),
-    affects: () => affects.secrets(place),
-    run: (vars) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { archived: false }),
-  };
-}
+export const restoreSecret = (client: CoffreClient, place: Place) => optimisticUpdate({
+  list: secretsList(place),
+  id: (vars) => vars.key,
+  label: (vars) => vars.key,
+  patch: (entry) => ({ ...entry, archived: false }),
+  affects: affects.secrets(place),
+  run: (vars: { key: string }) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { archived: false }),
+});
 
-export function archiveSecret(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-): Change<Secrets, SecretKey, { key: string }, unknown> {
-  return {
-    list: secretsList(place),
-    label: (vars) => vars.key,
-    targets: (vars) => [removing(vars.key)],
-    removing: ARCHIVING,
-    confirmed: (entries, _vars, archived) =>
-      entries.map((entry) => (archived.has(entry.key) ? { ...entry, archived: true } : entry)),
-    affects: () => affects.secrets(place),
-    run: (vars) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { archived: true }),
-  };
-}
+export const archiveSecret = (client: CoffreClient, place: Place) => optimisticRemove({
+  list: secretsList(place),
+  id: (vars) => vars.key,
+  label: (vars) => vars.key,
+  confirmed: (entries, _vars, archived) => entries.map((entry) => (archived.has(entry.key) ? { ...entry, archived: true } : entry)),
+  affects: affects.secrets(place),
+  words: ARCHIVING,
+  run: (vars: { key: string }) => client.secrets.update(`${place.project}/${place.environment}/${vars.key}`, { archived: true }),
+});
 
 export type ForkAction = 'remove' | 'restore' | 'reset' | 'override';
 
 const FORK_WORDS: Record<ForkAction, Words> = {
-  remove: { pending: 'Removing…', done: 'removed', failed: 'Not removed.' },
-  restore: { pending: 'Restoring…', done: 'restored', failed: 'Not restored.' },
-  reset: { pending: 'Resetting…', done: 'reset', failed: 'Not reset.' },
-  override: { pending: 'Overriding…', done: 'overridden', failed: 'Not overridden.' },
+  remove: words('Removing…', 'removed', 'Not removed.'),
+  restore: words('Restoring…', 'restored', 'Not restored.'),
+  reset: words('Resetting…', 'reset', 'Not reset.'),
+  override: words('Overriding…', 'overridden', 'Not overridden.'),
 };
 
-export function forkKey(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-  action: ForkAction,
-): Change<Secrets, SecretKey, { key: string }, unknown> {
-  const path = `${place.project}/${place.environment}`;
-  const standing = (entry: SecretKey): SecretKey => {
-    if (entry.parent === null) return entry;
-    switch (action) {
-      case 'remove':
-        return { ...entry, reference: null, version: null, updatedAt: null, updatedBy: null, parent: { ...entry.parent, state: 'removed' } };
-      case 'restore':
-      case 'reset':
-        return { ...entry, parent: { ...entry.parent, state: 'inherited', changed: false, reset: action === 'reset' || entry.parent.reset } };
-      case 'override':
-        return { ...entry, parent: { ...entry.parent, state: 'overridden', changed: false, reset: false } };
-    }
-  };
-  return {
+export function forkKey(client: CoffreClient, place: Place, action: ForkAction) {
+  const path = environmentId(place.project, place.environment);
+  return optimisticUpdate({
     list: secretsList(place),
-    saving: FORK_WORDS[action],
+    id: (vars) => vars.key,
     label: (vars) => vars.key,
-    targets: (vars) => [saving(vars.key)],
-    apply: (entries, vars) => entries.flatMap((entry) =>
-      entry.key !== vars.key ? [entry] : action === 'restore' && entry.parent?.held === false ? [] : [standing(entry)]),
-    affects: () => affects.secrets(place),
-    run: (vars) =>
-      action === 'remove' || action === 'restore'
-        ? client.environments.dismiss(path, { [vars.key]: action === 'remove' ? true : null })
-        : client.secrets.inherit(`${path}/${vars.key}`, action === 'reset'),
-  };
+    words: FORK_WORDS[action],
+    patch: (entry): SecretKey | null => {
+      if (action === 'restore' && entry.parent?.held === false) return null;
+      if (entry.parent === null) return entry;
+      switch (action) {
+        case 'remove':
+          return { ...entry, reference: null, version: null, updatedAt: null, updatedBy: null, parent: { ...entry.parent, state: 'removed' } };
+        case 'restore':
+        case 'reset':
+          return { ...entry, parent: { ...entry.parent, state: 'inherited', changed: false, reset: action === 'reset' || entry.parent.reset } };
+        case 'override':
+          return { ...entry, parent: { ...entry.parent, state: 'overridden', changed: false, reset: false } };
+      }
+    },
+    affects: affects.secrets(place),
+    run: async (vars: { key: string }): Promise<void> => {
+      if (action === 'remove' || action === 'restore') await client.environments.dismiss(path, { [vars.key]: action === 'remove' ? true : null });
+      else await client.secrets.inherit(`${path}/${vars.key}`, action === 'reset');
+    },
+  });
 }
 
-type Missing = ({ ok: true; missing: MissingKey[] } | Failure);
+type Missing = { ok: true; missing: MissingKey[] } | Failure;
+export const missingList = (place: Place) => listOf<MissingKey, 'missing', Missing>(keys.missing(place), 'missing', (entry) => entry.key);
+export const dismissMissing = (client: CoffreClient, place: Place) => missingChange(client, place, true);
+export const restoreMissing = (client: CoffreClient, place: Place) => missingChange(client, place, false);
 
-export function missingList(place: { project: string; environment: string }) {
-  return listOf<MissingKey, 'missing', Missing>(keys.missing(place), 'missing', (entry) => entry.key);
-}
-
-const DISMISSING: Words = { pending: 'Dismissing…', done: 'dismissed', failed: 'Not dismissed.' };
-const RESTORING: Words = { pending: 'Restoring…', done: 'restored', failed: 'Not restored.' };
-
-export function dismissMissing(client: CoffreClient, place: { project: string; environment: string }) {
-  return missingChange(client, place, true);
-}
-
-export function restoreMissing(client: CoffreClient, place: { project: string; environment: string }) {
-  return missingChange(client, place, false);
-}
-
-function missingChange(
-  client: CoffreClient,
-  place: { project: string; environment: string },
-  dismissed: boolean,
-): Change<Missing, MissingKey, MissingKey[], unknown> {
+function missingChange(client: CoffreClient, place: Place, dismissed: boolean): Change<Missing, MissingKey, MissingKey[], unknown> {
   return {
     list: missingList(place),
-    saving: dismissed ? DISMISSING : RESTORING,
+    saving: dismissed ? words('Dismissing…', 'dismissed', 'Not dismissed.') : words('Restoring…', 'restored', 'Not restored.'),
     label: (entries) => (entries.length === 1 ? entries[0]!.key : `${entries.length} missing keys`),
     targets: (entries) => entries.map((entry) => saving(entry.key)),
     apply: (entries, named) => {
@@ -701,9 +538,6 @@ function missingChange(
     },
     affects: () => [],
     run: (entries) =>
-      client.environments.dismiss(
-        `${place.project}/${place.environment}`,
-        Object.fromEntries(entries.map((entry) => [entry.key, dismissed ? true : null])),
-      ),
+      client.environments.dismiss(environmentId(place.project, place.environment), Object.fromEntries(entries.map((entry) => [entry.key, dismissed ? true : null]))),
   };
 }

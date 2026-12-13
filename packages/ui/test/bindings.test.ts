@@ -22,6 +22,7 @@ import {
   lookupFailure,
   lookupOf,
   planned,
+  profilePlatform,
   reached,
   repeatsInWords,
   summary,
@@ -355,4 +356,14 @@ test('a listing that stopped short says so before saying the app is installed no
   assert.equal(listingGap({ installations: ['acme'], repositories: [], truncated: false }, false), 'no_repositories');
   assert.equal(listingGap({ installations: ['acme'], repositories: [], truncated: false }, true), null);
   assert.equal(listingGap({ installations: ['acme'], repositories: [repo], truncated: false }, false), null);
+});
+
+test('profilePlatform maps bearer and custom profiles via PROFILE_SPECS', () => {
+  assert.equal(profilePlatform('github'), 'GitHub');
+  assert.equal(profilePlatform('github-reusable'), 'GitHub');
+  assert.equal(profilePlatform('github-reusable-organization'), 'GitHub');
+  assert.equal(profilePlatform('gitlab'), 'GitLab');
+  assert.equal(profilePlatform('custom'), 'OIDC');
+  assert.equal(profilePlatform('aws'), 'OIDC');
+  assert.equal(profilePlatform('unknown'), 'OIDC');
 });

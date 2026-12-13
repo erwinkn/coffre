@@ -3,6 +3,7 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
 import { PROJECT_ROLES, type RoleRow } from './policy.ts';
+import { isoOrNull, liveSlug, SERVICE_ACCOUNT_SETTING, uuidIn, withinProjects } from './sql.ts';
 
 export type PlaceRow = {
   id: string;
@@ -12,8 +13,6 @@ export type PlaceRow = {
   folder: string | null;
   environments: { id: string; slug: string; archived: boolean; archivedAt: string | null; protected: boolean; owner: string | null; parent: { id: string; slug: string; archived: boolean; protected: boolean } | null }[];
 };
-
-const iso = (value: Date | string | null): string | null => (value === null ? null : new Date(value).toISOString());
 
 export async function places(db: Queryable, within: readonly string[] | null, only: { granting?: string; most?: number } = {}): Promise<PlaceRow[]> {
   const most = only.most === undefined ? sql`` : sql` LIMIT ${only.most + 1}`;
@@ -26,7 +25,7 @@ export async function placesWithSetup(db: Queryable, within: readonly string[] |
     sql`
       SELECT
         (SELECT json_agg(r ORDER BY r.project, r.slug) FROM (${placesQuery(within)}) r) AS places,
-        (SELECT service_accounts FROM policy WHERE only_row) AS setting,
+        ${SERVICE_ACCOUNT_SETTING} AS setting,
         ${roles ? PROJECT_ROLES : sql`NULL`} AS roles`,
   );
   return { places: placesOf(row?.places ?? []), setting: row?.setting ?? null, roles: row?.roles ?? [] };
@@ -35,24 +34,21 @@ export async function placesWithSetup(db: Queryable, within: readonly string[] |
 type PlacesRow = { project_id: string; project: string; project_archived_at: Date | string | null; folder: string | null; id: string | null; slug: string; archived_at: Date | string | null; protected: boolean; owner: string | null; parent_id: string | null; parent_slug: string | null; parent_archived: boolean | null; parent_protected: boolean | null };
 
 const PLACE_ROWS = sql`
-      SELECT p.id AS project_id, p.slug AS project, p.archived_at AS project_archived_at, p.folder,
-        e.id, e.slug, e.archived_at, e.protected, e.owner,
-        parent.id AS parent_id, parent.slug AS parent_slug, parent.archived_at IS NOT NULL AS parent_archived, parent.protected AS parent_protected
-      FROM projects p
-      LEFT JOIN environments e ON e.project_id = p.id AND strpos(e.slug, '~') = 0
-      LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0`;
+  SELECT p.id AS project_id, p.slug AS project, p.archived_at AS project_archived_at, p.folder,
+    e.id, e.slug, e.archived_at, e.protected, e.owner,
+    parent.id AS parent_id, parent.slug AS parent_slug, parent.archived_at IS NOT NULL AS parent_archived, parent.protected AS parent_protected
+  FROM projects p
+  LEFT JOIN environments e ON e.project_id = p.id AND ${liveSlug(sql`e.slug`)}
+  LEFT JOIN environments parent ON parent.id = e.parent_id AND ${liveSlug(sql`parent.slug`)}`;
 
 export async function projectNamed(db: Queryable, slug: string): Promise<PlaceRow | null> {
-  const rows = await rowsOf<PlacesRow>(db, sql`${PLACE_ROWS} WHERE p.slug = ${slug} AND strpos(p.slug, '~') = 0 ORDER BY e.slug`);
+  const rows = await rowsOf<PlacesRow>(db, sql`${PLACE_ROWS} WHERE p.slug = ${slug} AND ${liveSlug(sql`p.slug`)} ORDER BY e.slug`);
   return placesOf(rows)[0] ?? null;
 }
 
 function placesQuery(within: readonly string[] | null, granting?: string) {
-  const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
   const granted = granting === undefined ? sql`true` : sql`p.id IN (SELECT COALESCE(g.project_id, ge.project_id) FROM grants g LEFT JOIN environments ge ON ge.id = g.environment_id WHERE g.role = ${granting})`;
-  return sql`
-      ${PLACE_ROWS}
-      WHERE ${scoped} AND ${granted} AND strpos(p.slug, '~') = 0`;
+  return sql`${PLACE_ROWS} WHERE ${withinProjects(sql`p.id`, within)} AND ${granted} AND ${liveSlug(sql`p.slug`)}`;
 }
 
 function placesOf(rows: readonly PlacesRow[]): PlaceRow[] {
@@ -60,12 +56,12 @@ function placesOf(rows: readonly PlacesRow[]): PlaceRow[] {
   for (const row of rows) {
     let project = found.get(row.project_id);
     if (project === undefined) {
-      const archivedAt = iso(row.project_archived_at);
+      const archivedAt = isoOrNull(row.project_archived_at);
       found.set(row.project_id, (project = { id: row.project_id, slug: row.project, archived: archivedAt !== null, archivedAt, folder: row.folder, environments: [] }));
     }
     if (row.id === null) continue;
     const parent = row.parent_id === null ? null : { id: row.parent_id, slug: row.parent_slug!, archived: row.parent_archived!, protected: row.parent_protected! };
-    const archivedAt = iso(row.archived_at);
+    const archivedAt = isoOrNull(row.archived_at);
     project.environments.push({ id: row.id, slug: row.slug, archived: archivedAt !== null, archivedAt, protected: row.protected, owner: row.owner, parent });
   }
   return [...found.values()];
@@ -76,7 +72,7 @@ export async function environmentPaths(db: Queryable, ids: readonly string[]): P
   const rows = await rowsOf<{ id: string; path: string }>(db, sql`
     SELECT e.id, p.slug || '/' || e.slug AS path
     FROM environments e JOIN projects p ON p.id = e.project_id
-    WHERE e.id = ANY(${sql.param([...ids])}::uuid[]) AND strpos(e.slug, '~') = 0 AND strpos(p.slug, '~') = 0
+    WHERE e.id = ${uuidIn(ids)} AND ${liveSlug(sql`e.slug`)} AND ${liveSlug(sql`p.slug`)}
   `);
   const named = new Map(rows.map((row) => [row.id, row.path]));
   return ids.flatMap((id) => named.get(id) ?? []);
@@ -89,7 +85,7 @@ export async function keyCounts(db: Queryable, environments: readonly string[], 
     db,
     sql`
       WITH RECURSIVE chain (environment_id, project_id, layer, depth) AS (
-        SELECT e.id, e.project_id, e.id, 0 FROM environments e WHERE e.id = ANY(${sql.param([...environments])}::uuid[])
+        SELECT e.id, e.project_id, e.id, 0 FROM environments e WHERE e.id = ${uuidIn(environments)}
         UNION ALL
         SELECT chain.environment_id, chain.project_id, e.parent_id, chain.depth + 1
         FROM chain JOIN environments e ON e.id = chain.layer
@@ -105,7 +101,7 @@ export async function keyCounts(db: Queryable, environments: readonly string[], 
         ORDER BY chain.environment_id, held.key, chain.depth, held.kind
       )
       SELECT project_id, environment_id, count(*) FILTER (WHERE live)::int AS keys,
-        count(DISTINCT key) FILTER (WHERE live AND environment_id = ANY(${sql.param([...counted])}::uuid[]))::int AS names
+        count(DISTINCT key) FILTER (WHERE live AND environment_id = ${uuidIn(counted)})::int AS names
       FROM resolved
       GROUP BY GROUPING SETS ((project_id, environment_id), (project_id))`,
   );
@@ -120,21 +116,20 @@ export async function keyCounts(db: Queryable, environments: readonly string[], 
 export type PersonalRow = { owner: string; of: string | null; slug: string; keys: string[]; archived: boolean; createdAt: string };
 
 export async function personalConfigs(db: Queryable, slug: string, within: readonly string[] | null): Promise<{ id: string; configs: PersonalRow[] } | null> {
-  const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
   const rows = await rowsOf<{ project_id: string; slug: string | null; owner: string | null; of: string | null; archived: boolean | null; created_at: Date | string | null; keys: string[] | null }>(
     db,
     sql`
       SELECT p.id AS project_id, e.slug, e.owner, parent.slug AS of, e.archived_at IS NOT NULL AS archived, e.created_at,
         (SELECT array_agg(s.key ORDER BY s.key) FROM secrets s WHERE s.project_id = p.id AND s.environment_id = e.id AND s.archived_at IS NULL) AS keys
       FROM projects p
-      LEFT JOIN environments e ON e.project_id = p.id AND e.owner IS NOT NULL AND strpos(e.slug, '~') = 0
-      LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0
-      WHERE p.slug = ${slug} AND ${scoped}
+      LEFT JOIN environments e ON e.project_id = p.id AND e.owner IS NOT NULL AND ${liveSlug(sql`e.slug`)}
+      LEFT JOIN environments parent ON parent.id = e.parent_id AND ${liveSlug(sql`parent.slug`)}
+      WHERE p.slug = ${slug} AND ${withinProjects(sql`p.id`, within)}
       ORDER BY parent.slug, e.owner`,
   );
   if (rows.length === 0) return null;
   return {
     id: rows[0]!.project_id,
-    configs: rows.flatMap((row) => (row.slug === null ? [] : [{ owner: row.owner!, of: row.of, slug: row.slug, keys: row.keys ?? [], archived: row.archived!, createdAt: iso(row.created_at)! }])),
+    configs: rows.flatMap((row) => (row.slug === null ? [] : [{ owner: row.owner!, of: row.of, slug: row.slug, keys: row.keys ?? [], archived: row.archived!, createdAt: isoOrNull(row.created_at)! }])),
   };
 }

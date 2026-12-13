@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from 'react';
-import { CoffreError, type RoleImpact, type RoleView } from '@coffre/client';
+import { useId, useState } from 'react';
+import type { RoleImpact, RoleView } from '@coffre/client';
 import { definitionProblem, type Permission, type RoleDefinition } from '@coffre/core/access';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -7,25 +7,14 @@ import { toast } from 'sonner';
 import { useCoffre } from '../lib/coffre';
 import { affects, queries } from '../lib/queries';
 import {
-  columnInWords,
-  GRID_PERMISSIONS,
-  impactExamples,
-  impactInWords,
-  ordered,
-  PERMISSION_WORDS,
-  projectWide,
-  roleIdFrom,
-  roleIdProblem,
-  sameDefinition,
-  toggle,
-  type Column,
-  type Columns,
+  columnInWords, GRID_PERMISSIONS, impactExamples, impactInWords, ordered,
+  PERMISSION_WORDS, projectWide, roleIdFrom, roleIdProblem, sameDefinition, toggle,
+  type Column, type Columns,
 } from '../lib/roles';
-import { useReview } from '../lib/review';
-import { useAction } from '../lib/use-action';
 import { Card } from './page';
+import { ReviewedModal } from './reviewed-modal';
 import { Check, Lock, Pencil, Plus, RotateBack, Trash } from './icons';
-import { ConfirmDialog, ErrorLine, Form, Modal, Notice, Spinner, TextField } from './ui';
+import { ErrorLine, Notice, Spinner, TextField } from './ui';
 
 type Kind = 'role' | 'instance-role';
 
@@ -88,10 +77,7 @@ function RoleList({ kind, roles, editable }: { kind: Kind; roles: RoleView[]; ed
                   <dd>{columnInWords(role.permissions)}</dd>
                 </div>
                 <div>
-                  <dt>
-                    <Lock size={12} />
-                    In protected environments
-                  </dt>
+                  <dt><Lock size={12} />In protected environments</dt>
                   <dd>{columnInWords(role.protected)}</dd>
                 </div>
               </dl>
@@ -135,27 +121,16 @@ function RoleBadges({ role }: { role: RoleView }) {
     <>
       {role.builtin ? <span className="tag tag-outline">Built-in</span> : <span className="tag tag-blue">Custom</span>}
       {role.edited && <span className="tag tag-amber">Edited</span>}
-      {role.fixed && (
-        <span className="tag">
-          <Lock size={11} />
-          Fixed
-        </span>
-      )}
+      {role.fixed && <span className="tag"><Lock size={11} />Fixed</span>}
     </>
   );
 }
 
-type Draft = RoleDefinition & Columns & { id: string };
+type Draft = RoleDefinition & Columns & { id: string; idTyped?: boolean };
+type RoleAction = 'save' | 'reset' | 'delete';
+type Pending = { action: RoleAction; id: string; definition: RoleDefinition & Columns; impact: RoleImpact; again?: boolean };
 
-type Pending = { action: 'save' | 'reset' | 'delete'; id: string; definition: RoleDefinition & Columns; impact: RoleImpact; again?: boolean };
-
-function RoleEditor({
-  kind,
-  role,
-  roles,
-  editable,
-  onClose,
-}: {
+function RoleEditor({ kind, role, roles, editable, onClose }: {
   kind: Kind;
   role: RoleView | null;
   roles: RoleView[];
@@ -164,80 +139,23 @@ function RoleEditor({
 }) {
   const coffre = useCoffre();
   const instance = kind === 'instance-role';
-  const { draft, edit, preview: pending, reviewed } = useReview<Draft & { idTyped?: boolean }, Pending>(
-    role === null
-      ? { id: '', name: '', description: '', permissions: [], protected: [] }
-      : { id: role.id, name: role.name, description: role.description, ...ordered(role) },
-  );
-  const weigh = useAction();
-  const apply = useAction();
   const ids = { name: useId(), id: useId(), description: useId(), start: useId() };
-
   const made = role === null;
-  const label = role?.name ?? (draft.name.trim() || 'New role');
-  const idError = made ? roleIdProblem(draft.id, roles.map((each) => each.id)) : null;
-  const definitionError = draft.name.trim() === '' ? 'A role needs a name.' : definitionProblem(draft);
-  const changed = role === null || !sameDefinition(draft, role);
-  const definition = { name: draft.name.trim(), description: draft.description, permissions: draft.permissions, protected: draft.protected };
-  const latest = useRef(ask);
-  latest.current = ask;
-  const busy = weigh.pending || apply.pending;
-
-  const set = (permission: Permission, column: Column, on: boolean) => edit(toggle(draft, permission, column, on));
-  const startFrom = (id: string) => {
-    const source = roles.find((each) => each.id === id);
-    edit(source === undefined ? { permissions: [], protected: [] } : ordered(source));
-  };
-
-  function ask(action: Pending['action'], again = false): Promise<void> {
-    const { id } = draft;
-    return weigh.run(
-      () => action === 'save' ? coffre.roles.preview(id, definition, { instance }) : coffre.roles.previewReset(id, { instance }),
-      { affects: [], onSuccess: (impact) => reviewed({ action, id, definition, impact, again }) },
-    );
-  }
-
-  function confirm({ action, id, definition: weighed, impact }: Pending) {
-    const name = action === 'save' ? weighed.name : label;
-    const confirmed = { instance, revision: impact.revision };
-    void apply.run(
-      async () => {
-        try {
-          await (action === 'save' ? coffre.roles.set(id, weighed, confirmed) : coffre.roles.reset(id, confirmed));
-          return true;
-        } catch (failure) {
-          if (failure instanceof CoffreError && failure.reason === 'policy_changed') return false;
-          throw failure;
-        }
-      },
-      {
-        affects: affects.roles(),
-        onSuccess: (saved) => {
-          if (!saved) return latest.current(action, true);
-          toast.success(
-            action === 'delete'
-              ? `Deleted the ${name} role`
-              : action === 'reset'
-                ? `${name} is as it ships again`
-                : made
-                  ? `Made the ${name} role`
-                  : `Saved the ${name} role`,
-          );
-          onClose();
-          return undefined;
-        },
-      },
-    );
-  }
-
   const granted = role !== null && !role.builtin && role.grants > 0;
-  const error = weigh.error ?? apply.error;
+  const initial: Draft = role === null
+    ? { id: '', name: '', description: '', permissions: [], protected: [] }
+    : { id: role.id, name: role.name, description: role.description, ...ordered(role) };
+
+  const definitionOf = (draft: Draft) => ({
+    name: draft.name.trim(), description: draft.description, permissions: draft.permissions, protected: draft.protected,
+  });
 
   return (
-    <Modal
+    <ReviewedModal<Draft, Pending, RoleAction | undefined>
       open
-      onOpenChange={(next) => !next && !busy && onClose()}
+      onClose={onClose}
       wide
+      initial={initial}
       title={made ? 'New role' : editable ? <>Edit {role.name}</> : role.name}
       description={
         !editable && role !== null
@@ -248,133 +166,155 @@ function RoleEditor({
             ? 'A project role, granted as any is. You can delete it while no grant names it.'
             : undefined
       }
-    >
-      <Form onSubmit={() => {
-        void ask('save');
-      }}>
-        {editable && (
-          <div className="form-row">
-            <TextField id={ids.name} label="Name" autoFocus={made} maxLength={40} autoComplete="off"
-              placeholder={made ? 'Release manager' : undefined} value={draft.name}
-              onChange={(name) => edit({ name, ...(made && !draft.idTyped ? { id: roleIdFrom(name) } : {}) })} />
-            {made && (
-              <TextField id={ids.id} label="Id" className="input input-mono" spellCheck={false} autoComplete="off"
-                maxLength={32} placeholder="release-manager" value={draft.id} problem={draft.id === '' ? null : idError}
-                hintId={`${ids.id}-hint`} hint="What the CLI and grants name it. It never changes."
-                onChange={(id) => edit({ idTyped: true, id })} />
-            )}
-          </div>
-        )}
-        {editable && (
-          <TextField id={ids.description} label={<>Description <span className="hint">(optional)</span></>}
-            maxLength={200} autoComplete="off" value={draft.description} onChange={(description) => edit({ description })} />
-        )}
-        {made && (
-          <label className="field" htmlFor={ids.start}>
-            <span className="label">Start from</span>
-            <select id={ids.start} className="select" defaultValue="" onChange={(event) => startFrom(event.target.value)}>
-              <option value="">Nothing</option>
-              {roles.map((each) => (
-                <option key={each.id} value={each.id}>
-                  {each.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {!editable && role !== null && role.description !== '' && <p className="dialog-body">{role.description}</p>}
-
-        <RoleGrid name={label} columns={draft} editable={editable} onChange={set} />
-
-        {editable && (
-          <p className="hint">
-            Reading takes using, and a protected environment holds no more than any other: the boxes keep both true.
-            {instance ? ' An instance role reaches every project its holder’s scope takes in.' : ''}
-          </p>
-        )}
-        {role !== null && role.edited && (
-          <Notice tone="info">
-            Edited. As it ships, it holds {columnInWords(role.default?.permissions ?? [])}; in protected environments,{' '}
-            {columnInWords(role.default?.protected ?? [])}.
-          </Notice>
-        )}
-        {editable && changed && definitionError !== null && draft.name.trim() !== '' && <p className="hint edit-note-error">{definitionError}</p>}
-        <ErrorLine error={error} />
-
-        <div className="dialog-actions role-editor-actions">
-          {editable && role !== null && (role.builtin ? role.edited : true) && (
-            <div className="role-editor-aside">
-              {role.builtin ? (
-                <button className="btn" type="button" disabled={busy} onClick={() => void ask('reset')}>
-                  <RotateBack size={14} />
-                  Reset to default
-                </button>
-              ) : (
-                <button
-                  className="btn btn-danger-outline"
-                  type="button"
-                  disabled={busy || granted}
-                  aria-describedby={granted ? `${ids.name}-granted` : undefined}
-                  onClick={() => void ask('delete')}
-                >
-                  <Trash size={14} />
-                  Delete…
-                </button>
-              )}
-              {granted && (
-                <span id={`${ids.name}-granted`} className="hint">
-                  {role.grants === 1 ? '1 grant names it' : `${role.grants} grants name it`}: revoke {role.grants === 1 ? 'it' : 'them'} first.
-                </span>
-              )}
-            </div>
-          )}
-          <button className="btn" type="button" disabled={busy} onClick={onClose}>
-            {editable ? 'Cancel' : 'Close'}
-          </button>
-          {editable && (
-            <button className="btn btn-primary" type="submit" disabled={busy || !changed || definitionError !== null || idError !== null}>
-              {weigh.pending && <Spinner />}
-              {made ? 'Make role…' : 'Save…'}
-            </button>
-          )}
-        </div>
-      </Form>
-
-      <ConfirmDialog
-        open={pending !== null}
-        onOpenChange={(open) => !open && edit({})}
-        title={
-          pending?.action === 'delete'
+      weigh={async (draft, chosen, again) => {
+        const action: RoleAction = chosen ?? 'save';
+        const definition = definitionOf(draft);
+        const impact = await (action === 'save'
+          ? coffre.roles.preview(draft.id, definition, { instance })
+          : coffre.roles.previewReset(draft.id, { instance }));
+        return { action, id: draft.id, definition, impact, again };
+      }}
+      apply={({ action, id, definition, impact }) => {
+        const confirmed = { instance, revision: impact.revision };
+        return action === 'save' ? coffre.roles.set(id, definition, confirmed) : coffre.roles.reset(id, confirmed);
+      }}
+      affects={affects.roles()}
+      retryOn="policy_changed"
+      onApplied={({ action, definition }) => {
+        const name = action === 'save' ? definition.name : (role?.name ?? definition.name);
+        toast.success(
+          action === 'delete'
+            ? `Deleted the ${name} role`
+            : action === 'reset'
+              ? `${name} is as it ships again`
+              : made
+                ? `Made the ${name} role`
+                : `Saved the ${name} role`,
+        );
+      }}
+      confirm={(pending) => {
+        const label = role?.name ?? (pending.definition.name || 'New role');
+        return {
+          title: pending.action === 'delete'
             ? `Delete the ${label} role?`
-            : pending?.action === 'reset'
+            : pending.action === 'reset'
               ? `Reset ${label} to its default?`
               : made
-                ? `Make the ${pending?.definition.name ?? definition.name} role?`
-                : `Save the ${label} role?`
-        }
-        body={pending === null ? '' : impactLead(pending)}
-        detail={pending !== null && pending.impact.impact.length > 0 && <ImpactList impact={pending.impact} />}
-        confirmLabel={pending?.action === 'delete' ? 'Delete' : pending?.action === 'reset' ? 'Reset' : 'Save'}
-        destructive={pending?.action === 'delete'}
-        onConfirm={() => pending !== null && confirm(pending)}
-      />
-    </Modal>
+                ? `Make the ${pending.definition.name} role?`
+                : `Save the ${label} role?`,
+          body: impactLead(pending),
+          detail: pending.impact.impact.length > 0 && <ImpactList impact={pending.impact} />,
+          confirmLabel: pending.action === 'delete' ? 'Delete' : pending.action === 'reset' ? 'Reset' : 'Save',
+          destructive: pending.action === 'delete',
+        };
+      }}
+      customActions
+      renderForm={({ draft, edit, weigh, pending: busy, weighing, error, close }) => {
+        const label = role?.name ?? (draft.name.trim() || 'New role');
+        const idError = made ? roleIdProblem(draft.id, roles.map((each) => each.id)) : null;
+        const definitionError = draft.name.trim() === '' ? 'A role needs a name.' : definitionProblem(draft);
+        const changed = role === null || !sameDefinition(draft, role);
+        const startFrom = (id: string) => {
+          const source = roles.find((each) => each.id === id);
+          edit(source === undefined ? { permissions: [], protected: [] } : ordered(source));
+        };
+        return (
+          <>
+            {editable && (
+              <div className="form-row">
+                <TextField id={ids.name} label="Name" autoFocus={made} maxLength={40} autoComplete="off"
+                  placeholder={made ? 'Release manager' : undefined} value={draft.name}
+                  onChange={(name) => edit({ name, ...(made && !draft.idTyped ? { id: roleIdFrom(name) } : {}) })} />
+                {made && (
+                  <TextField id={ids.id} label="Id" className="input input-mono" spellCheck={false} autoComplete="off"
+                    maxLength={32} placeholder="release-manager" value={draft.id} problem={draft.id === '' ? null : idError}
+                    hintId={`${ids.id}-hint`} hint="What the CLI and grants name it. It never changes."
+                    onChange={(id) => edit({ idTyped: true, id })} />
+                )}
+              </div>
+            )}
+            {editable && (
+              <TextField id={ids.description} label={<>Description <span className="hint">(optional)</span></>}
+                maxLength={200} autoComplete="off" value={draft.description} onChange={(description) => edit({ description })} />
+            )}
+            {made && (
+              <label className="field" htmlFor={ids.start}>
+                <span className="label">Start from</span>
+                <select id={ids.start} className="select" defaultValue="" onChange={(event) => startFrom(event.target.value)}>
+                  <option value="">Nothing</option>
+                  {roles.map((each) => <option key={each.id} value={each.id}>{each.name}</option>)}
+                </select>
+              </label>
+            )}
+            {!editable && role !== null && role.description !== '' && <p className="dialog-body">{role.description}</p>}
+
+            <RoleGrid name={label} columns={draft} editable={editable} onChange={(p, col, on) => edit(toggle(draft, p, col, on))} />
+
+            {editable && (
+              <p className="hint">
+                Reading takes using, and a protected environment holds no more than any other: the boxes keep both true.
+                {instance ? ' An instance role reaches every project its holder’s scope takes in.' : ''}
+              </p>
+            )}
+            {role !== null && role.edited && (
+              <Notice tone="info">
+                Edited. As it ships, it holds {columnInWords(role.default?.permissions ?? [])}; in protected environments,{' '}
+                {columnInWords(role.default?.protected ?? [])}.
+              </Notice>
+            )}
+            {editable && changed && definitionError !== null && draft.name.trim() !== '' && <p className="hint edit-note-error">{definitionError}</p>}
+            <ErrorLine error={error} />
+
+            <div className="dialog-actions role-editor-actions">
+              {editable && role !== null && (role.builtin ? role.edited : true) && (
+                <div className="role-editor-aside">
+                  {role.builtin ? (
+                    <button className="btn" type="button" disabled={busy} onClick={() => weigh('reset')}>
+                      <RotateBack size={14} />Reset to default
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-danger-outline"
+                      type="button"
+                      disabled={busy || granted}
+                      aria-describedby={granted ? `${ids.name}-granted` : undefined}
+                      onClick={() => weigh('delete')}
+                    >
+                      <Trash size={14} />Delete…
+                    </button>
+                  )}
+                  {granted && (
+                    <span id={`${ids.name}-granted`} className="hint">
+                      {role.grants === 1 ? '1 grant names it' : `${role.grants} grants name it`}: revoke {role.grants === 1 ? 'it' : 'them'} first.
+                    </span>
+                  )}
+                </div>
+              )}
+              <button className="btn" type="button" disabled={busy} onClick={close}>
+                {editable ? 'Cancel' : 'Close'}
+              </button>
+              {editable && (
+                <button className="btn btn-primary" type="submit" disabled={busy || !changed || definitionError !== null || idError !== null}>
+                  {weighing && <Spinner />}
+                  {made ? 'Make role…' : 'Save…'}
+                </button>
+              )}
+            </div>
+          </>
+        );
+      }}
+    />
   );
 }
 
 function impactLead(pending: Pending): string {
-  const lead = impactNow(pending);
-  return pending.again === true ? `The roles or protected environments changed since you asked: this is what it does now. ${lead}` : lead;
-}
-
-function impactNow({ action, impact }: Pending): string {
   const logged = 'It is logged, with the role as it was.';
-  if (impact.impact.length === 0) {
-    return action === 'delete'
+  const lead = pending.impact.impact.length === 0
+    ? pending.action === 'delete'
       ? `No grant names it, so nobody loses anything. ${logged}`
-      : `Nobody holds more or less for it today: it applies to whoever holds the role from now on. ${logged}`;
-  }
-  return `It applies at once to everyone the role reaches, people and service accounts; tokens issued before keep at most what they held. ${logged}`;
+      : `Nobody holds more or less for it today: it applies to whoever holds the role from now on. ${logged}`
+    : `It applies at once to everyone the role reaches, people and service accounts; tokens issued before keep at most what they held. ${logged}`;
+  return pending.again === true ? `The roles or protected environments changed since you asked: this is what it does now. ${lead}` : lead;
 }
 
 function ImpactList({ impact }: { impact: RoleImpact }) {
@@ -396,12 +336,7 @@ function ImpactList({ impact }: { impact: RoleImpact }) {
   );
 }
 
-function RoleGrid({
-  name,
-  columns,
-  editable,
-  onChange,
-}: {
+function RoleGrid({ name, columns, editable, onChange }: {
   name: string;
   columns: Columns;
   editable: boolean;
@@ -454,17 +389,13 @@ function RoleGrid({
             <th scope="col">Permission</th>
             <th scope="col">
               <span className="role-grid-long">Environments</span>
-              <span className="role-grid-short" aria-hidden>
-                Normal
-              </span>
+              <span className="role-grid-short" aria-hidden>Normal</span>
             </th>
             <th scope="col">
               <span className="th">
                 <Lock size={12} />
                 <span className="role-grid-long">Protected environments</span>
-                <span className="role-grid-short" aria-hidden>
-                  Protected
-                </span>
+                <span className="role-grid-short" aria-hidden>Protected</span>
               </span>
             </th>
           </tr>

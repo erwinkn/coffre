@@ -4,11 +4,33 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { grantRow, liveGrants, type RawGrant, type ServiceGrantRow } from './bindings.ts';
 import { APP_JSON, appOf, CONNECTION, type AppRow, type ConnectedApp } from './mcp.ts';
 import type { PlaceRow } from './places.ts';
 import { ENVIRONMENT, environmentOf, PROJECT, projectOf, SECRET, secretOf, type EnvironmentRow, type ProjectRow, type SecretRow } from './secrets.ts';
-import { SCOPE_ID, type TokenRow } from './tokens.ts';
+import {
+  atTime,
+  definitionOfRaw,
+  grantRow,
+  iso,
+  isoOrNull,
+  liveCredential,
+  liveGrants,
+  liveSlug,
+  SCOPE_ID,
+  SERVICE_ACCOUNT_SETTING,
+  TOKEN_JSON,
+  tokenRowOf,
+  uuidIn,
+  withinProjects,
+  type Definition,
+  type RawGrant,
+  type RawTokenRow,
+  type ServiceGrantRow,
+  type TokenRow,
+} from './sql.ts';
+
+export { projectNamed } from './places.ts';
+export type { Definition };
 
 export type MemberRow = {
   id: string;
@@ -36,8 +58,6 @@ export type GrantRow = {
   expiresAt: string | null;
 };
 
-export type Definition = { name: string; permissions: string[]; protected: string[] };
-
 type Raw = {
   queried_place: Place | null;
   id: string;
@@ -62,44 +82,48 @@ type Raw = {
   }[] | null;
 };
 
-function standing(row: Pick<Raw, 'id' | 'status' | 'role' | 'scope' | 'scope_slugs' | 'status_changed_at' | 'passkeys' | 'status_changed_by'>) {
-  return {
-    id: row.id,
-    status: row.status,
-    role: row.role,
-    scope: row.scope,
-    scopeSlugs: row.scope_slugs ?? {},
-    statusChangedAt: iso(row.status_changed_at),
-    passkeyCount: row.passkeys ?? 0,
-    statusChangedBy: row.status_changed_by,
-  };
-}
+const standing = (row: Pick<Raw, 'id' | 'status' | 'role' | 'scope' | 'scope_slugs' | 'status_changed_at' | 'passkeys' | 'status_changed_by'>) => ({
+  id: row.id,
+  status: row.status,
+  role: row.role,
+  scope: row.scope,
+  scopeSlugs: row.scope_slugs ?? {},
+  statusChangedAt: iso(row.status_changed_at),
+  passkeyCount: row.passkeys ?? 0,
+  statusChangedBy: row.status_changed_by,
+});
 
-const iso = (value: Date | string): string => new Date(value).toISOString();
+const liveGrantWhere = (now: SQL) => sql`
+  m.status = 'active' AND g.principal = m.id AND g.generation = m.generation
+  AND (g.expires_at IS NULL OR g.expires_at > ${now})
+  AND (g.environment_id IS NULL OR (e.id IS NOT NULL AND ${liveSlug(sql`e.slug`)})) AND ${liveSlug(sql`gp.slug`)}`;
+
+const scopedSlugs = (enabled: SQL) => sql`
+  LEFT JOIN LATERAL (
+    SELECT json_object_agg(sp.id, sp.slug) AS slugs FROM projects sp
+    WHERE ${enabled} AND m.scope IS NOT NULL AND ${liveSlug(sql`sp.slug`)} AND strpos(m.scope, sp.id::text) > 0
+  ) scoped ON true`;
 
 export async function members(
   db: Queryable,
   query: { path?: { project: string; environment?: string }; member?: string; within: readonly string[] | null; project?: string; listed: 'all' | 'held'; roles?: boolean; removed: boolean; scopes: boolean; reaching?: { instance: boolean; role: string }; most?: number; accounts?: { actor: string }; now: Date },
 ): Promise<MemberRow[]> {
-  const now = sql`${query.now.toISOString()}::timestamptz`;
+  const now = atTime(query.now);
   const reaching = query.reaching === undefined ? sql`true` : query.reaching.instance ? sql`m.role = ${query.reaching.role}`
     : sql`EXISTS (SELECT 1 FROM grants rg WHERE rg.principal = m.id AND rg.generation = m.generation AND rg.role = ${query.reaching.role} AND (rg.expires_at IS NULL OR rg.expires_at > ${now}))`;
   const most = query.most === undefined ? sql`` : sql` LIMIT ${query.most + 1}`;
-  const members = query.most === undefined ? sql`` : sql` LIMIT ${query.most + 1}`;
-  const within = query.within === null ? sql`true` : sql`gp.id = ANY(${sql.param([...query.within])}::uuid[])`;
   const onProject = query.project === undefined ? sql`true` : sql`gp.id = ${query.project}::uuid`;
   const member = query.member === undefined ? sql`true` : sql`m.id = ${query.member}`;
   const status = query.removed ? sql`true` : sql`m.status = 'active'`;
   const admitted = query.accounts === undefined ? sql`` : sql` OR (m.id LIKE 'token:%' AND m.status_changed_by = ${query.accounts.actor})`;
   const listed = query.listed === 'all' ? sql`true` : query.roles === true ? sql`(held.grants IS NOT NULL OR m.role <> 'member'${admitted})` : sql`(held.grants IS NOT NULL${admitted})`;
   const account = query.accounts === undefined ? sql`NULL` : sql`CASE WHEN m.id LIKE 'token:%' AND m.status = 'active' THEN ${liveGrants(query.now)} END`;
-  const setting = query.accounts === undefined ? sql`NULL` : sql`(SELECT service_accounts FROM policy WHERE only_row)`;
-  const path = query.path;
-  const queried = path === undefined ? sql`NULL` : sql`(
+  const setting = query.accounts === undefined ? sql`NULL` : SERVICE_ACCOUNT_SETTING;
+  const queried = query.path === undefined ? sql`NULL` : sql`(
     SELECT CASE WHEN e.id IS NULL THEN json_build_object('projectId', p.id)
       ELSE json_build_object('projectId', p.id, 'environmentId', e.id, 'environmentSlug', e.slug) END
-    FROM projects p LEFT JOIN environments e ON e.project_id = p.id AND e.owner IS NULL AND e.slug = ${path.environment ?? null}
-    WHERE p.slug = ${path.project})`;
+    FROM projects p LEFT JOIN environments e ON e.project_id = p.id AND e.owner IS NULL AND e.slug = ${query.path.environment ?? null}
+    WHERE p.slug = ${query.path.project})`;
   const rows = await rowsOf<Raw>(
     db,
     sql`
@@ -118,32 +142,24 @@ export async function members(
           ) AS grant
           FROM grants g
           LEFT JOIN environments e ON e.id = g.environment_id
-          LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0
+          LEFT JOIN environments parent ON parent.id = e.parent_id AND ${liveSlug(sql`parent.slug`)}
           JOIN projects gp ON gp.id = COALESCE(g.project_id, e.project_id)
           LEFT JOIN roles r ON NOT r.instance AND r.id = g.role
-          WHERE m.status = 'active' AND g.principal = m.id AND g.generation = m.generation
-            AND (g.expires_at IS NULL OR g.expires_at > ${now})
-            AND (g.environment_id IS NULL OR (e.id IS NOT NULL AND strpos(e.slug, '~') = 0)) AND strpos(gp.slug, '~') = 0
-            AND ${within} AND ${onProject}${most}
+          WHERE ${liveGrantWhere(now)} AND ${withinProjects(sql`gp.id`, query.within)} AND ${onProject}${most}
         ) one
       ) held ON true
-      LEFT JOIN LATERAL (
-        -- A scope names its projects by id inside its JSON: the projects whose id it holds, a superset of those it lists, which the route picks from.
-        SELECT json_object_agg(sp.id, sp.slug) AS slugs FROM projects sp
-        WHERE ${query.scopes ? sql`true` : sql`false`} AND m.scope IS NOT NULL AND strpos(sp.slug, '~') = 0 AND strpos(m.scope, sp.id::text) > 0
-      ) scoped ON true
+      ${scopedSlugs(query.scopes ? sql`true` : sql`false`)}
       ${query.removed ? sql`LEFT JOIN (
-        -- The removed members asked about, all at once: one pass over their rows, not one statement a member.
         SELECT seen.principal, count(*) FILTER (WHERE seen.rotate) AS keys FROM (${seenBy(sql`SELECT m.id FROM principals m WHERE m.status = 'removed' AND ${member}`)}) seen GROUP BY seen.principal
       ) rotating ON rotating.principal = m.id` : sql``}
       WHERE ${member} AND ${status} AND ${listed} AND ${reaching}
-      ORDER BY m.id${members}`,
+      ORDER BY m.id${most}`,
   );
   return rows.map((row) => ({
     ...standing(row),
     queriedPlace: row.queried_place,
     roleHolds: row.role_holds === true,
-    roleDefinition: row.role_name === null ? null : { name: row.role_name, permissions: row.role_permissions ?? [], protected: row.role_protected ?? [] },
+    roleDefinition: definitionOfRaw(row.role_name, row.role_permissions, row.role_protected),
     toRotate: row.to_rotate === null ? null : Number(row.to_rotate),
     account: row.account === null ? null : row.account.map(grantRow),
     setting: row.setting,
@@ -153,22 +169,20 @@ export async function members(
         id: grant.environment_id,
         slug: grant.environment!,
         archived: grant.archived_at !== null,
-        archivedAt: grant.archived_at === null ? null : iso(grant.archived_at),
+        archivedAt: isoOrNull(grant.archived_at),
         protected: grant.protected === true,
         owner: grant.owner,
         parent: grant.parent_id === null ? null : { id: grant.parent_id, slug: grant.parent!, archived: grant.parent_archived === true, protected: grant.parent_protected === true },
       },
       role: grant.role,
-      definition: grant.role_name === null ? null : { name: grant.role_name, permissions: grant.permissions ?? [], protected: grant.guarded ?? [] },
-      expiresAt: grant.expires_at === null ? null : iso(grant.expires_at),
+      definition: definitionOfRaw(grant.role_name, grant.permissions, grant.guarded),
+      expiresAt: isoOrNull(grant.expires_at),
     })),
   }));
 }
 
-export { projectNamed } from './places.ts';
-
 export async function projectSlugs(db: Queryable, ids: readonly string[]): Promise<Record<string, string>> {
-  const rows = await rowsOf<{ id: string; slug: string }>(db, sql`SELECT id, slug FROM projects WHERE id = ANY(${sql.param([...ids])}::uuid[]) AND strpos(slug, '~') = 0`);
+  const rows = await rowsOf<{ id: string; slug: string }>(db, sql`SELECT id, slug FROM projects WHERE id = ${uuidIn(ids)} AND ${liveSlug(sql`slug`)}`);
   return Object.fromEntries(rows.map((row) => [row.id, row.slug]));
 }
 
@@ -187,7 +201,7 @@ export function seenBy(who: SQL): SQL {
     JOIN secret_versions c ON c.secret_id = s.id AND c.version = s.current_version
     JOIN environments se ON se.id = s.environment_id
     JOIN projects sp ON sp.id = s.project_id
-    WHERE s.archived_at IS NULL AND se.archived_at IS NULL AND sp.archived_at IS NULL AND se.slug NOT LIKE '%~%' AND sp.slug NOT LIKE '%~%'
+    WHERE s.archived_at IS NULL AND se.archived_at IS NULL AND sp.archived_at IS NULL AND ${liveSlug(sql`se.slug`)} AND ${liveSlug(sql`sp.slug`)}
     GROUP BY t.principal, s.id, sp.slug, se.slug, c.first_written_at`;
 }
 
@@ -208,21 +222,22 @@ export type ReportRow = Omit<MemberRow, 'grants' | 'queriedPlace' | 'roleHolds' 
 export const LISTED = 200;
 
 export type MadeRow = { holder: SecretRow; source: SecretRow | undefined; projects: ProjectRow[]; environments: EnvironmentRow[] };
-
 export type IssuedRow = { id: string; service: string; label: string | null; hint: string | null; scope: string | null; expiresAt: string; lastUsedAt: string | null };
 
-type ListedCredential = { id: string; kind: string; principal: string; label: string | null; hint: string | null; scope: string | null; created_at: string; created_by: string; expires_at: string; last_used_at: string | null; last_used_ip: string | null };
+const credentialPage = (order: SQL, body: SQL) => sql`
+  SELECT json_agg(${TOKEN_JSON} ORDER BY ${order}) AS list, array_agg(c.scope) AS scopes, max(c.total) AS total
+  FROM (${body} ORDER BY ${order} LIMIT ${LISTED}) c`;
 
 export async function reportOf(db: Queryable, principal: string, now: Date): Promise<ReportRow | null> {
-  const at = now.toISOString();
+  const at = atTime(now);
   const [row] = await rowsOf<{
     id: string; status: 'active' | 'removed'; role: string; scope: string | null; scope_slugs: Record<string, string> | null;
     status_changed_at: Date | string; passkeys: number | null; status_changed_by: string;
     grants: number | string; sessions: number | string; tokens: number | string; apps: number | string; identities: number | string;
     keys: (SeenKey & { principal: string })[] | null;
     personal: { project: string; of: string; slug: string }[] | null;
-    issued: ListedCredential[] | null;
-    own: ListedCredential[] | null;
+    issued: RawTokenRow[] | null;
+    own: RawTokenRow[] | null;
     connected: AppRow[] | null;
     slugs: Record<string, string> | null;
     made: JsonObject[] | null;
@@ -231,63 +246,32 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
     db,
     sql`
       SELECT m.id, m.status, m.role, m.scope, m.status_changed_at, m.status_changed_by, m.passkeys, scoped.slugs AS scope_slugs,
-        (SELECT count(*) FROM grants g
-          LEFT JOIN environments e ON e.id = g.environment_id
-          JOIN projects gp ON gp.id = COALESCE(g.project_id, e.project_id)
-          WHERE m.status = 'active' AND g.principal = m.id AND g.generation = m.generation
-            AND (g.expires_at IS NULL OR g.expires_at > ${at}::timestamptz)
-            AND (g.environment_id IS NULL OR (e.id IS NOT NULL AND strpos(e.slug, '~') = 0)) AND strpos(gp.slug, '~') = 0) AS grants,
+        (SELECT count(*) FROM grants g LEFT JOIN environments e ON e.id = g.environment_id JOIN projects gp ON gp.id = COALESCE(g.project_id, e.project_id) WHERE ${liveGrantWhere(at)}) AS grants,
         held.sessions, held.tokens, held.apps,
         (SELECT count(*) FROM identities i WHERE i.principal = m.id AND i.generation = m.generation AND i.revoked_at IS NULL) AS identities,
         (SELECT json_agg(seen) FROM (${seenBy(sql`m.id`)}) seen) AS keys,
         (SELECT json_agg(json_build_object('project', pp.slug, 'of', parent.slug, 'slug', pe.slug) ORDER BY pp.slug, pe.slug)
-          FROM environments pe
-          JOIN projects pp ON pp.id = pe.project_id
-          JOIN environments parent ON parent.id = pe.parent_id
-          WHERE pe.owner = m.id AND strpos(pe.slug, '~') = 0 AND strpos(pp.slug, '~') = 0) AS personal,
+          FROM environments pe JOIN projects pp ON pp.id = pe.project_id JOIN environments parent ON parent.id = pe.parent_id
+          WHERE pe.owner = m.id AND ${liveSlug(sql`pe.slug`)} AND ${liveSlug(sql`pp.slug`)}) AS personal,
         issued.list AS issued, issued.total AS issued_total, mine.list AS own, mine.total AS own_total, named.slugs, made.list AS made, made.total AS made_total,
-        -- A person's connected apps, as Connected apps lists them: 20 at most (MAX_CONNECTIONS).
-        (SELECT json_agg(${APP_JSON} ORDER BY c.created_at DESC, c.id) FROM credentials c
-          WHERE m.id LIKE 'user:%' AND c.principal = m.id AND c.generation = m.generation AND c.revoked_at IS NULL AND c.expires_at > ${at}::timestamptz AND ${CONNECTION}) AS connected
+        (SELECT json_agg(${APP_JSON} ORDER BY c.created_at DESC, c.id) FROM credentials c WHERE m.id LIKE 'user:%' AND ${liveCredential(sql`c`, at)} AND ${CONNECTION}) AS connected
       FROM principals m
       LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE c.kind IN ('browser', 'cli')) AS sessions,
           count(*) FILTER (WHERE ${CONNECTION}) AS apps,
           count(*) FILTER (WHERE c.kind NOT IN ('browser', 'cli', 'mcp')) AS tokens
-        FROM credentials c
-        WHERE c.principal = m.id AND c.generation = m.generation AND c.revoked_at IS NULL AND c.expires_at > ${at}::timestamptz
+        FROM credentials c WHERE ${liveCredential(sql`c`, at)}
       ) held ON true
-      LEFT JOIN LATERAL (
-        SELECT json_object_agg(sp.id, sp.slug) AS slugs FROM projects sp
-        WHERE m.scope IS NOT NULL AND strpos(sp.slug, '~') = 0 AND strpos(m.scope, sp.id::text) > 0
-      ) scoped ON true
-      -- The service tokens they made that still work: of an account still there, at its generation, whatever became of them.
-      LEFT JOIN LATERAL (
-        SELECT json_agg(json_build_object('id', c.id, 'kind', c.kind, 'principal', c.principal, 'label', c.label, 'hint', c.token_hint, 'scope', c.scope,
-            'created_at', c.created_at, 'created_by', c.created_by, 'expires_at', c.expires_at, 'last_used_at', c.last_used_at, 'last_used_ip', c.last_used_ip) ORDER BY c.principal, c.created_at, c.id) AS list,
-          array_agg(c.scope) AS scopes, max(c.total) AS total
-        FROM (
-          SELECT c.*, count(*) OVER () AS total
-          FROM principals sa
-          JOIN credentials c ON c.principal = sa.id AND c.created_by = m.id AND c.generation = sa.generation
-          WHERE sa.id LIKE 'token:%' AND sa.status = 'active' AND c.kind = 'service' AND c.revoked_at IS NULL AND c.expires_at > ${at}::timestamptz
-          ORDER BY c.principal, c.created_at, c.id LIMIT ${LISTED}
-        ) c
-      ) issued ON true
-      -- A person's own: what removing them revokes, as the count above has it.
-      LEFT JOIN LATERAL (
-        SELECT json_agg(json_build_object('id', c.id, 'kind', c.kind, 'principal', c.principal, 'label', c.label, 'hint', c.token_hint, 'scope', c.scope,
-            'created_at', c.created_at, 'created_by', c.created_by, 'expires_at', c.expires_at, 'last_used_at', c.last_used_at, 'last_used_ip', c.last_used_ip) ORDER BY c.created_at DESC, c.id) AS list,
-          array_agg(c.scope) AS scopes, max(c.total) AS total
-        FROM (
-          SELECT c.*, count(*) OVER () AS total
-          FROM credentials c
-          WHERE m.id LIKE 'user:%' AND c.principal = m.id AND c.generation = m.generation AND c.kind IN ('personal', 'handle')
-            AND c.revoked_at IS NULL AND c.expires_at > ${at}::timestamptz
-          ORDER BY c.created_at DESC, c.id LIMIT ${LISTED}
-        ) c
-      ) mine ON true
-      -- The references they made that still stand, the oldest first, each built only once picked: its rows and its places'.
+      ${scopedSlugs(sql`true`)}
+      LEFT JOIN LATERAL (${credentialPage(
+        sql`c.principal, c.created_at, c.id`,
+        sql`SELECT c.*, count(*) OVER () AS total FROM principals sa JOIN credentials c ON c.principal = sa.id AND c.created_by = m.id AND c.generation = sa.generation
+          WHERE sa.id LIKE 'token:%' AND sa.status = 'active' AND c.kind = 'service' AND c.revoked_at IS NULL AND c.expires_at > ${at}`,
+      )}) issued ON true
+      LEFT JOIN LATERAL (${credentialPage(
+        sql`c.created_at DESC, c.id`,
+        sql`SELECT c.*, count(*) OVER () AS total FROM credentials c WHERE m.id LIKE 'user:%' AND ${liveCredential(sql`c`, at)} AND c.kind IN ('personal', 'handle')`,
+      )}) mine ON true
       LEFT JOIN LATERAL (
         SELECT json_agg(json_build_object(
             'holder', (SELECT ${SECRET} FROM secrets t WHERE t.id = r.id),
@@ -297,12 +281,10 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
           ) ORDER BY r.source_set_at, r.id) AS list, max(r.total) AS total
         FROM (
           SELECT h.id, h.project_id, h.environment_id, h.source_id, h.source_set_at, count(*) OVER () AS total
-          -- Theirs first, from every reference (secrets_source_idx), then their places: OFFSET 0 keeps Postgres from
-          -- walking every key of every place instead, by the places' unique index, 80 times as long at 200,000 keys.
           FROM (SELECT * FROM secrets h WHERE h.source_set_by = m.id AND h.source_id IS NOT NULL AND h.archived_at IS NULL OFFSET 0) h
           JOIN environments he ON he.id = h.environment_id
           JOIN projects hp ON hp.id = h.project_id
-          WHERE he.archived_at IS NULL AND hp.archived_at IS NULL AND strpos(he.slug, '~') = 0 AND strpos(hp.slug, '~') = 0
+          WHERE he.archived_at IS NULL AND hp.archived_at IS NULL AND ${liveSlug(sql`he.slug`)} AND ${liveSlug(sql`hp.slug`)}
           ORDER BY h.source_set_at, h.id LIMIT ${LISTED}
         ) r
       ) made ON true
@@ -311,8 +293,8 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
           SELECT DISTINCT (regexp_matches(scope, ${SCOPE_ID}, 'g'))[1]::uuid AS id FROM unnest(issued.scopes || mine.scopes) scope WHERE scope IS NOT NULL
         ) ids
         JOIN LATERAL (
-          SELECT p.id, p.slug FROM projects p WHERE p.id = ids.id AND strpos(p.slug, '~') = 0
-          UNION ALL SELECT e.id, e.slug FROM environments e WHERE e.id = ids.id AND strpos(e.slug, '~') = 0
+          SELECT p.id, p.slug FROM projects p WHERE p.id = ids.id AND ${liveSlug(sql`p.slug`)}
+          UNION ALL SELECT e.id, e.slug FROM environments e WHERE e.id = ids.id AND ${liveSlug(sql`e.slug`)}
         ) place ON true
       ) named ON true
       WHERE m.id = ${principal}`,
@@ -321,29 +303,18 @@ export async function reportOf(db: Queryable, principal: string, now: Date): Pro
   return {
     ...standing(row),
     live: { grants: Number(row.grants), sessions: Number(row.sessions), tokens: Number(row.tokens), identities: Number(row.identities), apps: Number(row.apps) },
-    keys: (row.keys ?? []).map(({ principal: _, ...key }) => ({ ...key, at: key.at === null ? null : iso(key.at) })),
+    keys: (row.keys ?? []).map(({ principal: _, ...key }) => ({ ...key, at: isoOrNull(key.at) })),
     personal: row.personal ?? [],
     issued: (row.issued ?? []).map((token) => ({
       id: token.id,
-      service: token.principal,
+      service: token.principal!,
       label: token.label,
       hint: token.hint,
       scope: token.scope,
       expiresAt: iso(token.expires_at),
-      lastUsedAt: token.last_used_at === null ? null : iso(token.last_used_at),
+      lastUsedAt: isoOrNull(token.last_used_at),
     })),
-    tokens: (row.own ?? []).map((token) => ({
-      id: token.id,
-      kind: token.kind,
-      label: token.label,
-      hint: token.hint,
-      scope: token.scope,
-      createdAt: iso(token.created_at),
-      createdBy: token.created_by,
-      expiresAt: iso(token.expires_at),
-      lastUsedAt: token.last_used_at === null ? null : iso(token.last_used_at),
-      lastUsedIp: token.last_used_ip,
-    })),
+    tokens: (row.own ?? []).map(tokenRowOf),
     apps: (row.connected ?? []).flatMap(appOf),
     slugs: row.slugs ?? {},
     made: (row.made ?? []).map((item) => ({

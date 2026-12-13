@@ -1,27 +1,28 @@
-import { parseJson, type JsonObject } from '@coffre/core/schemas';
+import { MEMBER, parseJson, type JsonObject } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 
 import {
-  allows, definitionProblem, EVERYWHERE, FIXED_ROLES, givesService, INSTANCE_ROLES, isBuiltinRole, isInstanceRole, isScope, managesService, normalDefinition, normalScope, ownsInstance, PROJECT_ONLY_PERMISSIONS,
-  ROLE_ID, ROLES, setsUpServices, unscoped,
-  type Filter, type InstanceRole, type Permission, type Place, type RoleDefinition, type Scope, type ServiceAccount,
+  allows, definitionProblem, EVERYWHERE, FIXED_ROLES, givesService, INSTANCE_ROLES, isBuiltinRole, isInstanceRole,
+  isScope, managesService, normalDefinition, normalScope, ownsInstance, PROJECT_ONLY_PERMISSIONS, ROLE_ID, ROLES,
+  setsUpServices, unscoped, type Filter, type InstanceRole, type Permission, type Place, type RoleDefinition, type Scope,
+  type ServiceAccount,
 } from '@coffre/core/access';
-import { ROLE_REVISION, roleRevision, type AccessAnswers, type AccessChange, type AccessChanges, type AccessGrant, type LogAction, type MemberPut, type MemberRemove, type Presented, type RoleEdit, type ScopeInput, type SettingsEdit, type Standing } from '@coffre/core/vault';
+import { ROLE_REVISION, roleRevision, type AccessAnswers, type AccessChange, type AccessChanges, type AccessGrant, type MemberPut, type MemberRemove, type Presented, type RoleEdit, type ScopeInput, type SettingsEdit, type Standing } from '@coffre/core/vault';
 import { environments, grants, identities, policy, principals, projects, roles } from '@coffre/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { callerParts, refusedTo, type Shown } from '../caller.ts';
-import { amended, drop, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { amended, drop, part, put, type Operation, type Parts, type Seen, type Write } from '../change.ts';
 
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { managing, NOWHERE, ownsAllAsking, said } from './asking.ts';
+import { NOWHERE, ownsAllAsking, said } from './asking.ts';
+import { namedPlaces } from './scope.ts';
+import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
 import { presented, text, SLUG } from './input.ts';
 import { definitionIn, withRoles, managesSealed, onSession, projectsOf, runs, serviceOf, serviceParts, settingOf } from './services.ts';
 
-const PRINCIPAL = /^(user|token):[^\s:]\S*$/;
-const isMember = (value: unknown): value is string => text(value) && PRINCIPAL.test(value) && (!value.startsWith('user:') || value === value.toLowerCase());
+const isMember = (value: unknown): value is string => text(value) && MEMBER.test(value) && (!value.startsWith('user:') || value === value.toLowerCase());
 
 const LIVE_PROJECTS = sql`(SELECT p.id FROM projects p WHERE strpos(p.slug, '~') = 0)`;
 
@@ -57,10 +58,8 @@ function ownsAll(row: Row<typeof principals>): boolean {
 
 const named = (vault: Deciding, principal: string) => vault.owners.some((email) => principal === `user:${email}`);
 
-const deniedTo = <S extends Seen<ReturnType<typeof callerParts>> & { member: Row<typeof principals>[]; scoped?: Row<typeof projects>[] }>(action: LogAction, shown: Shown & { request: string | null }, vault: Deciding) =>
-  refusedTo<S>(action, shown, vault, {
-    objects: (seen) => [...seen.member.map((row) => `principal:${row.id}`), ...(seen.scoped ?? []).map((project) => `project:${project.id}`)],
-  });
+const memberObjects = (seen: { member: Row<typeof principals>[]; scoped?: Row<typeof projects>[] }) =>
+  [...seen.member.map((row) => `principal:${row.id}`), ...(seen.scoped ?? []).map((project) => `project:${project.id}`)];
 
 function membership(input: MemberPut): { principal: string; role: InstanceRole | null; scope: ScopeInput | null } {
   const { principal, role, scope } = input;
@@ -114,7 +113,6 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
   const { principal, role, scope } = membership(input);
   const service = principal.startsWith('token:');
   const read = {
-    ...callerParts(shown.token, service ? LIVE_PROJECTS : NOWHERE),
     member: part(principals, eq(principals.id, principal)),
     owners: owners(),
     scoped: projectsIn(scope),
@@ -123,12 +121,10 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
     setting: part(policy, service ? sql`${policy.onlyRow}` : sql`false`),
     defined: part(roles, service ? sql`NOT ${roles.instance}` : sql`false`),
   };
-  return {
-    read,
-    denied: deniedTo('member.add', shown, vault),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = managing(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'member.add', guard: 'managing', projects: service ? LIVE_PROJECTS : NOWHERE, read,
+    denied: { objects: memberObjects },
+    decide({ caller, seen, at, unsealed }) {
       if (!runs(caller)) {
         if (!service || role !== null || scope !== null || !onSession(caller)) return { refused: 'no_access' };
         const places: Place[] = [
@@ -174,7 +170,7 @@ function memberPut(input: Presented & MemberPut, vault: Deciding): Operation<Par
         answer,
       };
     },
-  };
+  });
 }
 
 function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operation<Parts, AccessAnswers['member.remove']> {
@@ -182,7 +178,6 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
   const { principal } = input;
   if (!isMember(principal)) throw new TypeError('a member is user:<email> in lowercase or token:<name>');
   const read = {
-    ...callerParts(shown.token, projectsOf(principal)),
     ...serviceParts(principal),
     member: part(principals, eq(principals.id, principal)),
     owners: owners(),
@@ -197,13 +192,11 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
       FROM credentials c JOIN principals m ON m.id = c.principal AND m.generation = c.generation
       WHERE c.principal = ${principal} AND c.revoked_at IS NULL AND c.expires_at > statement_timestamp()`,
   };
-  return {
-    read,
+  return authenticatedOp(shown, vault, {
+    action: 'member.remove', guard: 'managing', projects: projectsOf(principal), read,
     beside,
-    denied: deniedTo('member.remove', shown, vault),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, rode) {
-      const caller = managing(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+    denied: { objects: memberObjects },
+    decide({ caller, seen, at, unsealed, beside: rode, audit }) {
       if (!runs(caller)) {
         if (!principal.startsWith('token:') || !managesSealed(caller, seen, principal, at)) return { refused: 'no_access' };
         if (Object.values(unsealed).some((count) => count > 0)) return { refused: 'tampered' };
@@ -225,7 +218,7 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
           ...seen.held.map((grant) => drop(grants, grant)),
           ...live.map((account) => amended(identities, account, { revokedAt: now, revokedBy: caller.principal })),
         ],
-        entry: said('member.remove', caller, shown, [
+        entry: audit([
           `principal:${principal}`,
           ...seen.held.map((grant) => (grant.projectId === null ? `environment:${grant.environmentId}` : `project:${grant.projectId}`)),
           ...live.map((account) => `identity:${account.id}`),
@@ -233,7 +226,7 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
         answer: { revoked: revoked.length, ...ending(rode?.ending?.[0]), identities: live.length, runs: runs(caller) },
       };
     },
-  };
+  });
 }
 
 function ending(counted: unknown): { sessions: number; tokens: number; apps: number } {
@@ -277,16 +270,12 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
   const ids = changes.map(() => randomUUID());
   const action = changes.every((change) => change.role === null) ? 'access.revoke' : 'access.grant';
 
-  const named = sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param([...new Set(changes.map((change) => change.project))])}::text[]))`;
+  const { slugs, targets: weighed, onEnvironments } = namedPlaces(changes, service ? principal : null);
   const onProjects = sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(changes.filter((change) => change.environment === null).map((change) => change.project))}::text[]))`;
-  const pairs = changes.filter((change) => change.environment !== null);
-  const onEnvironments = sql`(SELECT e.id FROM unnest(${sql.param(pairs.map((change) => change.project))}::text[], ${sql.param(pairs.map((change) => change.environment))}::text[]) AS a(project, environment) JOIN projects p ON p.slug = a.project JOIN environments e ON e.project_id = p.id AND e.slug = a.environment)`;
-  const weighed = service ? sql`(${named} UNION ${projectsOf(principal)})` : named;
   const read = {
-    ...callerParts(shown.token, weighed),
     ...serviceParts(principal),
     member: part(principals, eq(principals.id, principal)),
-    project: part(projects, sql`${projects.slug} = ANY(${sql.param([...new Set(changes.map((change) => change.project))])}::text[])`),
+    project: part(projects, sql`${projects.slug} = ANY(${sql.param(slugs)}::text[])`),
     environment: part(environments, sql`${environments.id} IN ${onEnvironments}`),
     held: part(grants, service
       ? sql`${grants.principal} = ${principal}`
@@ -301,18 +290,16 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       const environment = change.environment === null ? null : seen.environment.find((row) => row.projectId === project?.id && row.slug === change.environment);
       return { project, environment };
     });
-  const denied = refusedTo(action, shown, vault, {
-    objects: (seen: Seen<typeof read>) => [
-      ...seen.member.map((row) => `principal:${row.id}`),
-      ...placed(seen).flatMap(({ project, environment }) => (environment == null ? (project === undefined ? [] : [`project:${project.id}`]) : [`environment:${environment.id}`])),
-    ],
-  });
-  return {
-    read,
-    denied: (seen: Seen<typeof read>, at, refusal) => refusal.refused === 'exists' ? null : denied(seen, at, refusal),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = managing(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action, guard: 'managing', projects: weighed, read,
+    denied: {
+      action: code => code === 'exists' ? null : action,
+      objects: seen => [
+        ...seen.member.map((row) => `principal:${row.id}`),
+        ...placed(seen).flatMap(({ project, environment }) => (environment == null ? (project === undefined ? [] : [`project:${project.id}`]) : [`environment:${environment.id}`])),
+      ],
+    },
+    decide({ caller, seen, at, unsealed, audit }) {
       const places = placed(seen);
       let everywhere = true;
       for (const [i, { project, environment }] of places.entries()) {
@@ -383,7 +370,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
       });
       return {
         writes,
-        entry: said(action, caller, shown, [`principal:${principal}`, ...places.map(({ project, environment }) => (environment === null ? `project:${project!.id}` : `environment:${environment!.id}`))], {
+        entry: audit([`principal:${principal}`, ...places.map(({ project, environment }) => (environment === null ? `project:${project!.id}` : `environment:${environment!.id}`))], {
           member: principal,
           changes: lines,
           ...(admitting ? { admitted: member === undefined ? 'member.add' : 'member.restore', generation } : {}),
@@ -391,7 +378,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
         answer: { changes: outcomes, ...(admit ? { created: admitting } : {}) },
       };
     },
-  };
+  });
 }
 
 function definitionAsked(value: unknown): RoleDefinition | undefined {
@@ -424,19 +411,15 @@ function roleEdit(input: Presented & RoleEdit, vault: Deciding): Operation<Parts
   const wide = next !== null && next.permissions.some((permission) => PROJECT_ONLY_PERMISSIONS.includes(permission));
   const first = (onEnvironment: boolean) => sql`${grants.id} = (SELECT g.id FROM grants g WHERE g.role = ${role}${onEnvironment ? sql` AND g.environment_id IS NOT NULL` : sql``} ORDER BY g.id LIMIT 1)`;
   const read = {
-    ...callerParts(shown.token, NOWHERE),
     edited: part(roles, and(eq(roles.instance, instance), eq(roles.id, role))),
     naming: part(grants, !instance && (next === null || shipped === null) ? first(false) : sql`false`),
     onEnvironment: part(grants, !instance && wide ? first(true) : sql`false`),
   };
   const object = `${instance ? 'instance-role' : 'role'}:${role}`;
-  return {
-    read,
-    denied: refusedTo('policy.change', shown, vault, { objects: () => [object] }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = managing(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      if (!runs(caller) || !ownsAllAsking(caller)) return { refused: 'no_access' };
+  return authenticatedOp(shown, vault, {
+    action: 'policy.change', guard: 'owner', read,
+    denied: { objects: () => [object] },
+    decide({ seen, unsealed, audit }) {
       if (unsealed.edited > 0) return { refused: 'tampered' };
       const [row] = seen.edited;
       if (revision !== undefined && roleRevision(row === undefined ? null : definitionIn(row)) !== revision) return { refused: 'policy_changed' };
@@ -450,23 +433,14 @@ function roleEdit(input: Presented & RoleEdit, vault: Deciding): Operation<Parts
         if (seen.onEnvironment.length > 0) return { refused: 'invalid' };
       }
       const detail = { role, instance, definition: next, was: row === undefined ? null : definitionIn(row) };
-      if (says(row, next)) return { writes: [], entry: said('policy.change', caller, shown, [object], { ...detail, unchanged: true }), answer: { role: next } };
+      if (says(row, next)) return { writes: [], entry: audit([object], { ...detail, unchanged: true }), answer: { role: next } };
       return {
         writes: [next === null ? drop(roles, row!) : put(roles, { instance, id: role, ...next, permissions: [...next.permissions], protected: [...next.protected] }, row ?? null)],
-        entry: said('policy.change', caller, shown, [object], detail),
+        entry: audit([object], detail),
         answer: { role: next },
       };
     },
-  };
-}
-
-function settingIn(row: Row<typeof policy>): Scope | null {
-  try {
-    const setting: unknown = JSON.parse(row.serviceAccounts);
-    return isScope(setting) ? normalScope(setting) : null;
-  } catch {
-    return null;
-  }
+  });
 }
 
 function settingsEdit(input: Presented & SettingsEdit, vault: Deciding): Operation<Parts, AccessAnswers['settings.change']> {
@@ -474,32 +448,30 @@ function settingsEdit(input: Presented & SettingsEdit, vault: Deciding): Operati
   const asked = scopeAsked(input.serviceAccounts);
   if (asked === undefined) throw new TypeError('who sets up service accounts is a scope: projects and environments, each all, or only or except 1,000 slugs at most');
   const read = {
-    ...callerParts(shown.token, NOWHERE),
     instance: part(policy, eq(policy.onlyRow, true)),
     scoped: projectsIn(asked),
   };
-  return {
-    read,
-    denied: refusedTo('settings.change', shown, vault, { objects: (seen: Seen<typeof read>) => seen.scoped.map((project) => `project:${project.id}`) }),
-    decide(seen: Seen<typeof read>, at: number) {
-      const caller = managing(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'settings.change', guard: 'managing', read,
+    denied: { objects: seen => seen.scoped.map((project) => `project:${project.id}`) },
+    decide({ caller, seen, at, audit }) {
       if (!runs(caller)) return { refused: 'no_access' };
       const [row] = seen.instance;
       if (row === undefined) return { refused: 'tampered' };
       const setting = scopeById(asked, seen.scoped);
       if (setting === undefined) return { refused: 'no_access' };
-      const before = settingIn(row);
+      const stored = settingOf({ setting: seen.instance });
+      const before = stored === null ? null : normalScope(stored);
       const objects = seen.scoped.map((project) => `project:${project.id}`);
       const detail = { serviceAccounts: setting, was: before };
-      if (JSON.stringify(before) === JSON.stringify(setting)) return { writes: [], entry: said('settings.change', caller, shown, objects, { ...detail, unchanged: true }), answer: { serviceAccounts: setting } };
+      if (JSON.stringify(before) === JSON.stringify(setting)) return { writes: [], entry: audit(objects, { ...detail, unchanged: true }), answer: { serviceAccounts: setting } };
       return {
         writes: [amended(policy, row, { serviceAccounts: JSON.stringify(setting), changedAt: new Date(at), changedBy: caller.principal })],
-        entry: said('settings.change', caller, shown, objects, detail),
+        entry: audit(objects, detail),
         answer: { serviceAccounts: setting },
       };
     },
-  };
+  });
 }
 
 function withoutMac<T extends { mac: unknown }>(row: T): Omit<T, 'mac'> {

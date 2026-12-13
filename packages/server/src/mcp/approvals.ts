@@ -2,22 +2,23 @@ import { parseJsonObject, type JsonObject } from '@coffre/client';
 import { createHash } from 'node:crypto';
 
 import { APPROVAL_SECONDS, MAX_ASK_ARGUMENTS, MAX_PENDING } from '@coffre/core/mcp';
+import { ROW_ID } from '@coffre/core/schemas';
 
-import type { Decide } from '../api/routes/approvals.ts';
 import { changed } from '../api/change.ts';
 import type { ApiContext } from '../api/context.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound, refusal } from '../api/errors.ts';
+import type { Decide } from '../api/routes/approvals.ts';
 import { findApproval, pendingAsk, type ApprovalRow, type FoundApproval } from '../db/queries/approvals.ts';
 import { clientOf } from '../db/queries/mcp.ts';
-import type { Detail, Replaced, Viewing } from './changes.ts';
+import type { Detail, Replaced, Viewing } from './adapt.ts';
 import { TOOL_BY_NAME, type Tool } from './tools.ts';
 
 export { APPROVAL_SECONDS, MAX_PENDING };
 export const OUTCOME_SECONDS = 10 * 60;
 export const approvalWait = { ms: 25_000 };
+export const STALE = 'this changed since you were asked, so nothing was changed: open the approval again to see it as it is now';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'failed' | 'expired';
-
 export type Outcome = { text: string; result?: JsonObject; error?: string };
 
 export type ApprovalView = {
@@ -39,22 +40,12 @@ export type ApprovalView = {
 };
 
 export type Decision = { status: ApprovalStatus; outcome: Outcome; shown: Detail[] };
-
 export type { Decide };
-
-export function callDigest(tool: string, args: unknown): string {
-  return createHash('sha256').update(canonical([tool, args])).digest('hex');
-}
-
-function basisOf(replaced: Replaced): string {
-  return createHash('sha256').update(canonical(replaced.state)).digest('hex');
-}
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (typeof value === 'object' && value !== null) {
-    const entries = Object.entries(value);
-    return `{${entries
+    return `{${Object.entries(value)
       .filter(([, item]) => item !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
@@ -63,9 +54,11 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function statusOf(row: ApprovalRow): ApprovalStatus {
-  return row.status === 'pending' && row.expiresAt <= row.now ? 'expired' : row.status;
-}
+const sha256 = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
+
+export const callDigest = (tool: string, args: unknown): string => sha256([tool, args]);
+export const statusOf = (row: ApprovalRow): ApprovalStatus => (row.status === 'pending' && row.expiresAt <= row.now ? 'expired' : row.status);
+export const approvalUrl = (publicUrl: string, id: string) => `${publicUrl}/approvals/${id}`;
 
 export function outcomeOf(row: ApprovalRow, tool: Tool): Outcome | null {
   const status = statusOf(row);
@@ -74,10 +67,6 @@ export function outcomeOf(row: ApprovalRow, tool: Tool): Outcome | null {
   if (status === 'denied') return { text: 'The person denied this on coffre: nothing changed.' };
   return { text: `This approval ${status === 'expired' ? 'expired before the person decided it' : `is ${status}`}: nothing changed.` };
 }
-
-export const approvalUrl = (publicUrl: string, id: string) => `${publicUrl}/approvals/${id}`;
-
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export function askable(args: JsonObject): string {
   const text = canonical(args);
@@ -99,7 +88,7 @@ export async function ask(ctx: ApiContext, connection: string, tool: Tool, args:
 }
 
 export async function named(ctx: ApiContext, connection: string, id: string, tool: Tool, args: unknown): Promise<FoundApproval | 'unknown' | 'other_call'> {
-  const row = UUID.test(id) ? await findApproval(ctx.db, id, OUTCOME_SECONDS) : null;
+  const row = ROW_ID.test(id) ? await findApproval(ctx.db, id, OUTCOME_SECONDS) : null;
   if (row === null || row.connectionId !== connection) return 'unknown';
   return row.digest === callDigest(tool.name, args) ? row : 'other_call';
 }
@@ -112,14 +101,14 @@ export async function settle(ctx: ApiContext, row: FoundApproval, until: number)
   return row;
 }
 
-function clientShown(connection: NonNullable<FoundApproval['connection']>) {
-  const client = clientOf(connection.client);
-  return { name: connection.label ?? 'Unnamed app', host: client?.host ?? null, registration: client?.registration ?? 'cimd', scopes: client?.scopes ?? [] };
-}
-
 function ago(at: Date, now: Date): string {
   const minutes = Math.floor((now.getTime() - at.getTime()) / 60_000);
   return minutes < 1 ? 'less than a minute ago' : `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+}
+
+function unread(error: unknown): Detail[] {
+  if (!(error instanceof ApiError)) throw error;
+  return [{ label: 'Note', value: `coffre could not read what this replaces: ${error.message}`, warn: true }];
 }
 
 export async function viewApproval(ctx: ApiContext, id: string): Promise<ApprovalView> {
@@ -138,7 +127,7 @@ export async function viewApproval(ctx: ApiContext, id: string): Promise<Approva
     }
     try {
       details = await change.preview(ctx, args, viewing, replaced?.details ?? missing);
-      basis = replaced === null ? null : basisOf(replaced);
+      basis = replaced === null ? null : sha256(replaced.state);
     } catch (error) {
       details = unread(error);
     }
@@ -161,11 +150,6 @@ export async function viewApproval(ctx: ApiContext, id: string): Promise<Approva
     expiresAt: row.expiresAt.toISOString(),
     outcome: outcomeOf(row, tool),
   };
-}
-
-function unread(error: unknown): Detail[] {
-  if (!(error instanceof ApiError)) throw error;
-  return [{ label: 'Note', value: `coffre could not read what this replaces: ${error.message}`, warn: true }];
 }
 
 export async function decide(ctx: ApiContext, id: string, input: Decide): Promise<Decision> {
@@ -202,7 +186,7 @@ export async function decide(ctx: ApiContext, id: string, input: Decide): Promis
       if (!(error instanceof ApiError)) throw error;
       throw new ApiError('unavailable', 'coffre could not read what this replaces just now: try again');
     }
-    if (basisOf(replaced) !== input.basis) throw conflict('this changed since you opened it: open the approval again');
+    if (sha256(replaced.state) !== input.basis) throw conflict('this changed since you opened it: open the approval again');
   }
   try {
     const { shown = [] } = await change.apply({ ...ctx, via: { connection: row.connectionId, approval: id, digest: input.digest } }, args, { value: input.value, replaced });
@@ -213,8 +197,6 @@ export async function decide(ctx: ApiContext, id: string, input: Decide): Promis
   }
 }
 
-export const STALE = 'this changed since you were asked, so nothing was changed: open the approval again to see it as it is now';
-
 async function mine(ctx: ApiContext, id: string) {
   if (ctx.crossSite) throw new ApiError('cross_origin', "an app's change is decided on coffre's own page");
   const who = await ctx.caller();
@@ -223,7 +205,8 @@ async function mine(ctx: ApiContext, id: string) {
   const tool = row === null ? undefined : TOOL_BY_NAME.get(row.tool);
   if (row?.connection == null || tool?.change === undefined) throw notFound('no such approval');
   if (row.connection.principal !== who.principal) throw forbidden('this approval is for someone else');
-  const client = clientShown(row.connection);
+  const parsed = clientOf(row.connection.client);
+  const client = { name: row.connection.label ?? 'Unnamed app', host: parsed?.host ?? null, registration: parsed?.registration ?? 'cimd' as const, scopes: parsed?.scopes ?? [] };
   if (!row.connection.live) throw conflict(`${client.name} is disconnected: this approval can no longer be decided`);
   return { row, tool, client, change: tool.change, args: parseJsonObject(row.arguments) };
 }

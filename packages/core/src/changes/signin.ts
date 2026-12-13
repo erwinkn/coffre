@@ -1,3 +1,4 @@
+import type { ScopeByPath } from '../schemas.ts';
 import type { NewPasskey, Touch } from '../passkeys.ts';
 export type SigninChanges = Signin | CredentialEnd | AccountLink | AccountUnlink | TokenCreate | DeviceStart | DeviceDecide | DeviceRedeem;
 
@@ -6,7 +7,7 @@ export type SigninAnswers = {
   'credential.end': { credential: string };
   'account.link': { identity: string };
   'account.unlink': { identity: string };
-  'token.create': Issued & { scope: Record<string, string>; withheld?: string[] };
+  'token.create': Issued & { scope: ScopeByPath; withheld?: string[] };
   'device.start': { deviceLogin: string; expiresAt: string };
   'device.decide': { deviceLogin: string };
   'device.redeem': Issued;
@@ -29,9 +30,9 @@ export type AccountLink = { op: 'account.link'; account: Account };
 export type AccountUnlink = { op: 'account.unlink'; identity: string };
 
 export type TokenCreate = { op: 'token.create'; credential: NewCredential; hint: string } & (
-  | { kind: 'personal'; member: string; scope: Record<string, string> }
+  | { kind: 'personal'; member: string; scope: ScopeByPath }
   | { kind: 'handle'; paths: string[] }
-  | { kind: 'service'; member: string; scope: Record<string, string> | null }
+  | { kind: 'service'; member: string; scope: ScopeByPath | null }
 );
 
 export type DeviceStart = { op: 'device.start'; code: string; userCode: string; label: string | null };

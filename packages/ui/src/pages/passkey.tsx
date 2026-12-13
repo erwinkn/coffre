@@ -1,4 +1,4 @@
-import { SignInCard, SignInError } from '../components/consent';
+import { SoloCard, SoloError } from '../components/solo-card';
 import { CoffreError, type PendingPasskeyInfo } from '@coffre/client';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
@@ -79,7 +79,7 @@ function PasskeyStep({ pending }: { pending: Pending }) {
   }
 
   return (
-    <SignInCard id="passkey-title" title={enroll ? 'Add a passkey to finish signing in' : 'Confirm with your passkey'}
+    <SoloCard id="passkey-title" title={enroll ? 'Add a passkey to finish signing in' : 'Confirm with your passkey'}
       lead={<>
         {enroll ? (
           <>
@@ -105,9 +105,9 @@ function PasskeyStep({ pending }: { pending: Pending }) {
         </button>
       </Form>
 
-      <SignInError error={error?.message ?? null}>
+      <SoloError error={error?.message ?? null}>
         {error?.final && <p><Link to="/login">Start again</Link></p>}
-      </SignInError>
-    </SignInCard>
+      </SoloError>
+    </SoloCard>
   );
 }

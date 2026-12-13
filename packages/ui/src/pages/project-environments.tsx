@@ -1,41 +1,39 @@
-import { useForm } from '../lib/form';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { PersonalConfig } from '@coffre/client';
+import { Menu } from '@base-ui/react/menu';
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useShell } from '../lib/use-shell';
-import { Menu } from '@base-ui/react/menu';
 import { toast } from 'sonner';
-import { useCoffre } from '../lib/coffre';
 import { archiveEnvironment, createEnvironment, environmentId, renameEnvironment } from '../lib/changes';
-import { affects, keys, queries } from '../lib/queries';
-import { useChange, useChangeStatus } from '../lib/use-change';
-import { ItemFailure, RowPending, rowClass } from '../components/row-state';
-import type { GrantRow, ProjectSummary } from '../shared/models';
-import { ArchivePlace } from '../components/references';
-import { hasEnvironmentDetails, isActiveAccessibleEnvironment, type ProjectEnvironment } from '../lib/project-environments';
-import { environmentSlugProblem } from '../lib/validation';
-import { AddDialog, ConfirmDialog, EmptyState, ErrorLine, Form, FormActions, MenuAction, MenuPopup, Modal, Notice, TextField, Timestamp } from '../components/ui';
-import { Card } from '../components/page';
-import { useAction } from '../lib/use-action';
-import { DeletePlaceDialog } from '../components/delete-place';
-import { PrincipalAvatar } from '../components/principal';
-import { Archive, ChevronRight, MoreHorizontal, Pencil, RotateBack, Trash } from '../components/icons';
-import { Protection } from '../components/protected';
+import { useCoffre } from '../lib/coffre';
+import { useForm } from '../lib/form';
 import { pageRoute } from '../lib/page-route';
+import { hasEnvironmentDetails, isActiveAccessibleEnvironment, type ProjectEnvironment } from '../lib/project-environments';
 import { useProject } from '../lib/project-page';
+import { affects, keys, queries } from '../lib/queries';
+import { useAction } from '../lib/use-action';
+import { useChange, useChangeStatus } from '../lib/use-change';
+import { useShell } from '../lib/use-shell';
+import { environmentSlugProblem } from '../lib/validation';
 import type { projectEnvironments } from '../options';
+import type { GrantRow, ProjectSummary } from '../shared/models';
+import { DeletePlaceDialog } from '../components/delete-place';
+import { Archive, ChevronRight, MoreHorizontal, Pencil, RotateBack, Trash } from '../components/icons';
+import { Card } from '../components/page';
+import { PrincipalAvatar } from '../components/principal';
+import { Protection } from '../components/protected';
+import { ArchivePlace } from '../components/references';
+import { ItemFailure, RowPending, rowClass } from '../components/row-state';
+import { AddDialog, ConfirmDialog, EmptyState, ErrorLine, Form, FormActions, MenuAction, MenuPopup, Modal, Notice, TextField, Timestamp } from '../components/ui';
 
 const Route = pageRoute<typeof projectEnvironments>();
 
 export function ProjectEnvironmentsPage() {
   const { project, managesAccess } = useProject(Route.useParams().project);
   const canManage = project.permissions.includes('environment.manage');
-  return managesAccess ? (
-    <ManagedEnvironments project={project} canManage={canManage} />
-  ) : (
-    <EnvironmentsPanel project={project} canManage={canManage} grants={[]} />
-  );
+  return managesAccess
+    ? <ManagedEnvironments project={project} canManage={canManage} />
+    : <EnvironmentsPanel project={project} canManage={canManage} grants={[]} />;
 }
 
 function ManagedEnvironments({ project, canManage }: { project: ProjectSummary; canManage: boolean }) {
@@ -43,20 +41,34 @@ function ManagedEnvironments({ project, canManage }: { project: ProjectSummary; 
   return <EnvironmentsPanel project={project} canManage={canManage} grants={result.ok ? result.grants : []} />;
 }
 
-function EnvironmentsPanel({
-  project,
-  canManage,
-  grants,
-}: {
+function EnvironmentGrid({ project, environments, canManage, grants, ariaLabel, extra }: {
+  project: string;
+  environments: ProjectEnvironment[];
+  canManage: boolean;
+  grants: GrantRow[];
+  ariaLabel?: string;
+  extra?: ReactNode;
+}) {
+  return (
+    <ul className="env-grid" aria-label={ariaLabel}>
+      {environments.map((environment) => (
+        <li key={`${project}:${environment.slug}`}>
+          <EnvironmentCard project={project} environment={environment} isAdmin={canManage} grants={grants} />
+        </li>
+      ))}
+      {extra}
+    </ul>
+  );
+}
+
+function EnvironmentsPanel({ project, canManage, grants }: {
   project: ProjectSummary;
   canManage: boolean;
   grants: GrantRow[];
 }) {
   const detailed = project.environments.filter(hasEnvironmentDetails);
   const archived = detailed.filter((environment) => environment.details.archivedAt !== null);
-  const current = project.environments.filter(
-    (environment) => environment.details === null || environment.details.archivedAt === null,
-  );
+  const current = project.environments.filter((environment) => environment.details === null || environment.details.archivedAt === null);
   const { failedAdds, dismiss } = useChangeStatus(keys.projects);
   const refused = failedAdds<{ slug: string }>(
     project.environments.map((environment) => environmentId(project.slug, environment.slug)),
@@ -67,36 +79,25 @@ function EnvironmentsPanel({
       {current.length === 0 && refused.length === 0 ? (
         <div className="card">
           <EmptyState title="No environments yet">
-            {canManage
-              ? 'Add the first with Add environment.'
-              : 'Creating environments needs environment.manage on this project.'}
+            {canManage ? 'Add the first with Add environment.' : 'Creating environments needs environment.manage on this project.'}
           </EmptyState>
         </div>
       ) : (
-        <ul className="env-grid" aria-label="Environments">
-          {current.map((environment) => (
-            <li key={`${project.slug}:${environment.slug}`}>
-              <EnvironmentCard
-                project={project.slug}
-                environment={environment}
-                isAdmin={canManage}
-                grants={grants}
-              />
-            </li>
-          ))}
-          {refused.map(({ mutationId, vars, status }) => (
+        <EnvironmentGrid
+          project={project.slug}
+          environments={current}
+          canManage={canManage}
+          grants={grants}
+          ariaLabel="Environments"
+          extra={refused.map(({ mutationId, vars, status }) => (
             <li key={mutationId}>
               <div className="env-card is-muted is-failed">
-                <div className="env-card-text">
-                  <span className="env-card-name">{vars.slug}</span>
-                </div>
-                <ItemFailure status={status} onDismiss={() => dismiss(mutationId)}>
-                  Not added.
-                </ItemFailure>
+                <div className="env-card-text"><span className="env-card-name">{vars.slug}</span></div>
+                <ItemFailure status={status} onDismiss={() => dismiss(mutationId)}>Not added.</ItemFailure>
               </div>
             </li>
           ))}
-        </ul>
+        />
       )}
 
       {canManage && (
@@ -113,21 +114,8 @@ function EnvironmentsPanel({
 
       {archived.length > 0 && (
         <section aria-labelledby="archived-environments">
-          <h2 className="section-title" id="archived-environments">
-            Archived
-          </h2>
-          <ul className="env-grid">
-            {archived.map((environment) => (
-              <li key={environment.slug}>
-                <EnvironmentCard
-                  project={project.slug}
-                  environment={environment}
-                  isAdmin={canManage}
-                  grants={grants}
-                />
-              </li>
-            ))}
-          </ul>
+          <h2 className="section-title" id="archived-environments">Archived</h2>
+          <EnvironmentGrid project={project.slug} environments={archived} canManage={canManage} grants={grants} />
         </section>
       )}
     </>
@@ -138,9 +126,7 @@ function holdersOf(grants: GrantRow[], environment: string) {
   const seen = new Set<string>();
   return grants.filter((grant) => {
     const id = `${grant.principalType}:${grant.principalId}`;
-    if ((grant.environmentSlug !== null && grant.environmentSlug !== environment) || seen.has(id)) {
-      return false;
-    }
+    if ((grant.environmentSlug !== null && grant.environmentSlug !== environment) || seen.has(id)) return false;
     seen.add(id);
     return true;
   });
@@ -160,12 +146,7 @@ function useLastChange(project: string, environment: string, enabled: boolean) {
 
 const SHOWN_HOLDERS = 4;
 
-function EnvironmentCard({
-  project,
-  environment,
-  isAdmin,
-  grants,
-}: {
+function EnvironmentCard({ project, environment, isAdmin, grants }: {
   project: string;
   environment: ProjectEnvironment;
   isAdmin: boolean;
@@ -174,7 +155,6 @@ function EnvironmentCard({
   type Dialog = { kind: 'rename'; slug: string } | { kind: 'archive' | 'delete' } | null;
   const [dialog, show] = useState<Dialog>(null);
   const slug = dialog?.kind === 'rename' ? dialog.slug : environment.slug;
-  const confirming = dialog?.kind === 'archive';
   const close = () => show(null);
   const { capabilities } = useShell();
   const coffre = useCoffre();
@@ -196,17 +176,11 @@ function EnvironmentCard({
   const reslugged = slug !== environment.slug && slug !== '' && slugError === null;
 
   return (
-    <div
-      className={`env-card${opens ? ' is-link' : ' is-muted'} ${rowClass(state)}`}
-    >
+    <div className={`env-card${opens ? ' is-link' : ' is-muted'} ${rowClass(state)}`}>
       <div className="env-card-text">
         <span className="env-card-head">
           {opens ? (
-            <Link
-              className="env-card-name stretch"
-              to="/projects/$project/$environment"
-              params={{ project, environment: environment.slug }}
-            >
+            <Link className="env-card-name stretch" to="/projects/$project/$environment" params={{ project, environment: environment.slug }}>
               {environment.slug}
             </Link>
           ) : (
@@ -219,41 +193,26 @@ function EnvironmentCard({
         </span>
 
         {isArchived ? (
-          <span className="env-card-meta">
-            <span className="tag tag-red">Archived</span>
-          </span>
+          <span className="env-card-meta"><span className="tag tag-red">Archived</span></span>
         ) : !environment.accessible && !pending ? (
-          <span className="env-card-meta">
-            <span className="tag tag-outline">No secret access</span>
-          </span>
-        ) : (
-          secretCount !== null && (
-            <span className="env-card-facts">
-              <span className="env-card-count">
-                <strong>{secretCount}</strong> secret{secretCount === 1 ? '' : 's'}
+          <span className="env-card-meta"><span className="tag tag-outline">No secret access</span></span>
+        ) : secretCount !== null && (
+          <span className="env-card-facts">
+            <span className="env-card-count"><strong>{secretCount}</strong> secret{secretCount === 1 ? '' : 's'}</span>
+            {lastChange !== null && (
+              <span className="env-card-change">
+                Changed <Timestamp iso={lastChange.at} display="relative" />
+                {lastChange.by !== null && <> by {lastChange.by.split('@')[0]}</>}
               </span>
-              {lastChange !== null && (
-                <span className="env-card-change">
-                  Changed <Timestamp iso={lastChange.at} display="relative" />
-                  {lastChange.by !== null && <> by {lastChange.by.split('@')[0]}</>}
-                </span>
-              )}
-            </span>
-          )
+            )}
+          </span>
         )}
 
         {holders.length > 0 && !isArchived && (
-          <span
-            className="env-card-holders"
-            title={holders.map((grant) => grant.principalId).join(', ')}
-          >
+          <span className="env-card-holders" title={holders.map((grant) => grant.principalId).join(', ')}>
             <span className="avatar-stack">
               {holders.slice(0, SHOWN_HOLDERS).map((grant) => (
-                <PrincipalAvatar
-                  key={`${grant.principalType}:${grant.principalId}`}
-                  type={grant.principalType}
-                  id={grant.principalId}
-                />
+                <PrincipalAvatar key={`${grant.principalType}:${grant.principalId}`} type={grant.principalType} id={grant.principalId} />
               ))}
             </span>
             <span>{holders.length} with access</span>
@@ -262,56 +221,30 @@ function EnvironmentCard({
       </div>
 
       {opens && <ChevronRight size={16} className="env-card-go" aria-hidden />}
-
       {pending && <RowPending status={state} />}
 
       {manageable && !pending && environment.personal !== true && (
         <Menu.Root>
-          <Menu.Trigger
-            className="act act-quiet env-card-menu"
-            aria-label={`Actions for ${environment.slug}`}
-          >
+          <Menu.Trigger className="act act-quiet env-card-menu" aria-label={`Actions for ${environment.slug}`}>
             <MoreHorizontal size={16} />
           </Menu.Trigger>
           <MenuPopup align="end">
-            <MenuAction icon={Pencil} onClick={() => {
-                show({ kind: 'rename', slug: environment.slug });
-              }}>Rename</MenuAction>
+            <MenuAction icon={Pencil} onClick={() => show({ kind: 'rename', slug: environment.slug })}>Rename</MenuAction>
             <Menu.Separator className="menu-sep" />
-            <Menu.Item
-              className={`menu-item${isArchived ? '' : ' menu-item-danger'}`}
-              onClick={() => show({ kind: 'archive' })}
-            >
-              {isArchived ? <RotateBack size={14} /> : <Archive size={14} />}
+            <MenuAction icon={isArchived ? RotateBack : Archive} danger={!isArchived} onClick={() => show({ kind: 'archive' })}>
               {isArchived ? 'Restore' : 'Archive…'}
-            </Menu.Item>
-            {deletable && (
-              <MenuAction icon={Trash} danger onClick={() => show({ kind: 'delete' })}>Delete…</MenuAction>
-            )}
+            </MenuAction>
+            {deletable && <MenuAction icon={Trash} danger onClick={() => show({ kind: 'delete' })}>Delete…</MenuAction>}
           </MenuPopup>
         </Menu.Root>
       )}
 
       {manageable && (
         <>
-          <Modal
-            open={dialog?.kind === 'rename'}
-            onOpenChange={close}
-            title={
-              <>
-                Rename{' '}
-                <span className="mono">
-                  {project}/{environment.slug}
-                </span>
-              </>
-            }
-          >
-            <Form onSubmit={() => {
-              rename({ from: environment.slug, slug });
-              close();
-            }}>
+          <Modal open={dialog?.kind === 'rename'} onOpenChange={close} title={<>Rename <span className="mono">{place}</span></>}>
+            <Form onSubmit={() => { rename({ from: environment.slug, slug }); close(); }}>
               <TextField label="Slug" className="input input-mono" autoFocus spellCheck={false} value={slug}
-                onChange={(slug) => show({ kind: 'rename', slug })} problem={slugError}
+                onChange={(next) => show({ kind: 'rename', slug: next })} problem={slugError}
                 hint={`Anything running coffre run ${place} will need the new path.`} />
               {reslugged && (
                 <Notice tone="info">
@@ -319,36 +252,34 @@ function EnvironmentCard({
                   to <span className="mono">{slug}</span> start.
                 </Notice>
               )}
-
               <FormActions cancel={close} disabled={slug === environment.slug || slug === '' || slugError !== null}>Save</FormActions>
             </Form>
           </Modal>
 
-          <ArchivePlace path={place} open={confirming} close={close} archived={isArchived}
+          <ArchivePlace path={place} open={dialog?.kind === 'archive'} close={close} archived={isArchived}
             onConfirm={() => archive({ slug: environment.slug, archived: !isArchived })}>
             {secretCount === null ? 'This changes whether the environment serves its secrets. Values and history stay stored.'
               : isArchived ? `It serves its ${secretCount} secret${secretCount === 1 ? '' : 's'} again, to everyone with a grant on it.`
-              : <>
-                Its {secretCount} secret{secretCount === 1 ? '' : 's'} stop being served, so anything running <code>coffre run</code> against{' '}
-                <span className="mono">{place}</span> loses them at its next start. Values and history survive, and restoring is one click.
-              </>}
+                : (
+                  <>
+                    Its {secretCount} secret{secretCount === 1 ? '' : 's'} stop being served, so anything running <code>coffre run</code> against{' '}
+                    <span className="mono">{place}</span> loses them at its next start. Values and history survive, and restoring is one click.
+                  </>
+                )}
           </ArchivePlace>
         </>
       )}
 
       {deletable && (
         <DeletePlaceDialog
-          path={`${project}/${environment.slug}`}
+          path={place}
           open={dialog?.kind === 'delete'}
           onOpenChange={close}
-          onDeleted={() => toast.success(`${project}/${environment.slug} deleted`)}
+          onDeleted={() => toast.success(`${place} deleted`)}
         />
       )}
 
-      <ItemFailure
-        status={state}
-        onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
-      />
+      <ItemFailure status={state} onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)} />
     </div>
   );
 }
@@ -376,8 +307,7 @@ function PersonalConfigs({ project }: { project: string }) {
             <p className="card-row-desc mono">{config.keys.length === 0 ? 'no keys of its own' : config.keys.join(', ')}</p>
           </div>
           <button type="button" className="btn btn-sm" onClick={() => setDeleting(config)}>
-            <Trash size={14} />
-            Delete…
+            <Trash size={14} />Delete…
           </button>
         </div>
       ))}
@@ -399,15 +329,7 @@ function PersonalConfigs({ project }: { project: string }) {
   );
 }
 
-function NewEnvironment({
-  project,
-  sources,
-  guarded,
-}: {
-  project: string;
-  sources: string[];
-  guarded: string[];
-}) {
+function NewEnvironment({ project, sources, guarded }: { project: string; sources: string[]; guarded: string[] }) {
   const [{ slug, start }, edit] = useForm({ slug: '', start: '' });
   const [how, from] = start === '' ? ['', ''] : (start.split(':') as ['inherit' | 'copy' | 'ref', string]);
   const coffre = useCoffre();
@@ -419,35 +341,27 @@ function NewEnvironment({
   const slugError = slug === '' ? null : environmentSlugProblem(slug);
 
   return (
-    <AddDialog trigger="Add environment" action="Add environment"
+    <AddDialog
+      trigger="Add environment"
+      action="Add environment"
       title={<>New environment in <span className="mono">{project}</span></>}
-      disabled={slug === '' || slugError !== null} submit={() => {
+      disabled={slug === '' || slugError !== null}
+      submit={() => {
         create({ slug, ...(from === '' ? {} : { from }), ...(how === 'ref' ? { references: true } : {}), ...(how === 'inherit' ? { inherit: true } : {}) });
         edit({ slug: '', start: '' });
-      }}>
+      }}
+    >
       <TextField label="Slug" className="input input-mono" autoFocus spellCheck={false} autoComplete="off"
-        placeholder="staging" value={slug} onChange={(slug) => edit({ slug })} problem={slugError}
+        placeholder="staging" value={slug} onChange={(next) => edit({ slug: next })} problem={slugError}
         hint={<>The CLI will address it as <span className="mono">{project}/{slug === '' ? 'staging' : slug}</span>.</>} />
       {sources.length > 0 && (
         <label className="field">
           <span className="label">Start from</span>
           <select className="select" value={start} onChange={(event) => edit({ start: event.target.value })}>
             <option value="">Empty</option>
-            {sources.map((source) => (
-              <option key={`inherit:${source}`} value={`inherit:${source}`}>
-                Inheriting from {source}
-              </option>
-            ))}
-            {sources.map((source) => (
-              <option key={`copy:${source}`} value={`copy:${source}`}>
-                A copy of {source}
-              </option>
-            ))}
-            {sources.map((source) => (
-              <option key={`ref:${source}`} value={`ref:${source}`}>
-                References to {source}
-              </option>
-            ))}
+            {sources.map((source) => <option key={`inherit:${source}`} value={`inherit:${source}`}>Inheriting from {source}</option>)}
+            {sources.map((source) => <option key={`copy:${source}`} value={`copy:${source}`}>A copy of {source}</option>)}
+            {sources.map((source) => <option key={`ref:${source}`} value={`ref:${source}`}>References to {source}</option>)}
           </select>
           <span className="hint">
             {how === ''
@@ -455,18 +369,14 @@ function NewEnvironment({
               : how === 'inherit'
                 ? `Keeps reading ${from}'s keys, live, except those you set or remove here. Whoever reads ${slug === '' ? 'the new environment' : slug} needs read on ${from} too, for those.`
                 : how === 'copy'
-                ? `Each of ${from}'s keys, with its current value and folder, without history.`
-                : `Each key follows ${from}'s until it gets a value of its own. Whoever can read ${slug === '' ? 'the new environment' : slug} will read ${from}'s values through them, even without access to ${from}.`}
+                  ? `Each of ${from}'s keys, with its current value and folder, without history.`
+                  : `Each key follows ${from}'s until it gets a value of its own. Whoever can read ${slug === '' ? 'the new environment' : slug} will read ${from}'s values through them, even without access to ${from}.`}
           </span>
           {from !== '' && guarded.includes(from) && (
-            <span className="hint">
-              <span className="mono">{from}</span> is protected, so the new environment is too, from its first moment.
-            </span>
+            <span className="hint"><span className="mono">{from}</span> is protected, so the new environment is too, from its first moment.</span>
           )}
           {copied.length > 0 && (
-            <span className="hint">
-              Copied instead, since you read their source only through {from}: <span className="mono">{copied.join(', ')}</span>.
-            </span>
+            <span className="hint">Copied instead, since you read their source only through {from}: <span className="mono">{copied.join(', ')}</span>.</span>
           )}
         </label>
       )}

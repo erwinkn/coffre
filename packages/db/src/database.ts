@@ -15,7 +15,7 @@ import { PostgresJsSession, PostgresJsTransaction } from 'drizzle-orm/postgres-j
 
 import { trackCommits } from './commits.ts';
 import type { Row, RowList } from './postgres-js/index.ts';
-import { asksDatabase, textTypes, type PostgresClient } from './postgres.ts';
+import { causes, guarded, textTypes, type PostgresClient } from './postgres.ts';
 import * as schema from './schema.ts';
 
 export { schema };
@@ -44,31 +44,6 @@ const preparing = new AsyncLocalStorage<true>();
 
 export function sentPrepared<T>(work: () => Promise<T>): Promise<T> {
   return preparing.run(true, work);
-}
-
-function guarded(client: Client): Client {
-  const refuse = (target: Client) => {
-    const open = inside.getStore();
-    if (open?.open === true && open.client === target) throw new QueryOutsideTransaction();
-  };
-  return new Proxy(client, {
-    get(target, key) {
-      const value: unknown = target[key as keyof typeof target];
-      if (typeof value !== 'function' || !asksDatabase(key)) return value;
-      return (...args: unknown[]) => {
-        refuse(target);
-        if (key === 'unsafe' && preparing.getStore() === true) args = [args[0], args[1] ?? [], { ...(args[2] as object | undefined), prepare: true }];
-        return value.apply(target, args);
-      };
-    },
-  });
-}
-
-function brokenRule(error: unknown): QueryOutsideTransaction | undefined {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (cause instanceof QueryOutsideTransaction) return cause;
-  }
-  return undefined;
 }
 
 type Relational = RelationalSchemaConfig<Relations>;
@@ -104,26 +79,35 @@ export function createDatabase(client: Client): Database {
   if ('options' in client) textTypes(client as PostgresClient);
   const dialect = new PgDialect();
   const config = relationalSchema();
-  const db = new PgDatabase(dialect, new Session(guarded(client) as PostgresClient, dialect, config), config) as Database;
-  const run = db.transaction.bind(db);
-  db.transaction = (async (work, config) => {
-    const open = { client, open: true };
-    try {
-      return await run(
-        (tx) =>
-          inside.run(open, async () => {
-            try {
-              return await work(tx);
-            } finally {
-              open.open = false;
-            }
-          }),
-        config,
-      );
-    } catch (error) {
-      throw brokenRule(error) ?? error;
+  const pool = guarded(client, (key, args) => {
+    const open = inside.getStore();
+    if (open?.open === true && open.client === client) throw new QueryOutsideTransaction();
+    if (key === 'unsafe' && preparing.getStore() === true) {
+      args[1] ??= [];
+      args[2] = { ...(args[2] as object | undefined), prepare: true };
     }
-  }) as Database['transaction'];
+    return undefined;
+  });
+  const session = new Session(pool as PostgresClient, dialect, config);
+  const db = new PgDatabase(dialect, session, config) as Database;
+  db.transaction = async (work, options) => {
+    const scope = { client, open: true };
+    try {
+      return await session.transaction(tx => inside.run(scope, async () => {
+        try {
+          return await work(tx);
+        } finally {
+          scope.open = false;
+        }
+      }), options);
+    } catch (error) {
+      for (const cause of causes(error)) {
+        if (!(cause instanceof Error)) break;
+        if (cause instanceof QueryOutsideTransaction) throw cause;
+      }
+      throw error;
+    }
+  };
   return trackCommits(db);
 }
 

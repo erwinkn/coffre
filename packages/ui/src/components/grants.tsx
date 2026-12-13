@@ -1,38 +1,81 @@
-import { Column, Table } from './table';
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { grantId, revokeGrant, type GrantVars } from '../lib/changes';
-import type { FailedAdd } from '../lib/optimistic';
 import { useCoffre } from '../lib/coffre';
 import { projectAccessLabel } from '../lib/project-access';
 import { keys } from '../lib/queries';
 import { useChange, useChangeStatus } from '../lib/use-change';
 import type { GrantRow } from '../shared/models';
-import { RowFailure, RowPending, rowClass } from './row-state';
-import { ConfirmButton } from './ui';
 import { Clock, ShieldCheck } from './icons';
+import { ResourceSection, type ResourceColumn } from './resource-section';
+import { ActionCell, ResourceRow } from './row-state';
+import { ConfirmButton } from './ui';
 
-export function GrantsTable({ lead, children }: { lead: ReactNode; children: ReactNode }) {
+export type GrantEntry = { project: string; grant: GrantRow; lead: ReactNode };
+
+export function GrantsSection({
+  ariaLabel,
+  leadLabel,
+  leadIcon,
+  items,
+  project,
+  principalType,
+  empty,
+  renderError,
+  tableActions,
+  footer,
+}: {
+  ariaLabel: string;
+  leadLabel: string;
+  leadIcon: ComponentType<{ size: number }>;
+  items: readonly GrantEntry[] | { error: string };
+  project?: string;
+  principalType?: GrantRow['principalType'];
+  empty: { title: string; body?: ReactNode };
+  renderError?: (error: string) => ReactNode;
+  tableActions?: ReactNode;
+  footer?: ReactNode;
+}) {
+  const columns: ResourceColumn<GrantEntry>[] = [
+    { id: 'lead', header: leadLabel, icon: leadIcon, headerClassName: 'col-principal', render: () => null },
+    { id: 'permissions', header: 'Permissions', icon: ShieldCheck, render: () => null },
+    { id: 'expires', header: 'Expires', icon: Clock, headerClassName: 'col-expires', render: () => null },
+  ];
+
   return (
-    <div className="dt-wrap">
-      <Table className="dt grants stacks" actions="Actions" headings={<>
-        <th className="n">#</th>
-        <th className="col-principal">{lead}</th>
-        <Column icon={ShieldCheck}>Permissions</Column>
-        <Column className="col-expires" icon={Clock}>Expires</Column>
-      </>}>
-        {children}
-      </Table>
-    </div>
+    <ResourceSection<GrantEntry, GrantVars>
+      ariaLabel={ariaLabel}
+      items={items}
+      idOf={({ grant }) => grantId(grant)}
+      queryKey={project === undefined ? undefined : keys.grants(project)}
+      tableClassName="dt grants stacks"
+      columns={columns}
+      numbered
+      actions={() => null}
+      empty={empty}
+      renderError={renderError}
+      tableActions={tableActions}
+      footer={footer}
+      failedAdd={project === undefined ? undefined : {
+        filter: ({ vars }) => principalType === undefined || vars.principalType === principalType,
+        render: (vars) => `${vars.principalId} was not given ${projectAccessLabel(vars)}.`,
+      }}
+      renderBody={({ items: rows }) =>
+        rows.map((row, index) => (
+          <GrantRowView
+            key={row.grant.id || grantId(row.grant)}
+            number={index + 1}
+            project={row.project}
+            grant={row.grant}
+            lead={row.lead}
+            leadLabel={leadLabel}
+          />
+        ))
+      }
+    />
   );
 }
 
-export function GrantRowView({
-  number,
-  project,
-  grant,
-  lead,
-  leadLabel,
-}: {
+export function GrantRowView({ number, project, grant, lead, leadLabel }: {
   number: number;
   project: string;
   grant: GrantRow;
@@ -47,85 +90,42 @@ export function GrantRowView({
   const expired = grant.expiresAt !== null && new Date(grant.expiresAt).getTime() < Date.now();
 
   return (
-    <>
-      <tr className={rowClass(state)}>
-        <td className="n">{number}</td>
-        <td className="col-lead" data-label={leadLabel}>
-          {lead}
-        </td>
-        <td className="col-access" data-label="Permissions">
-          <span className={`tag${grant.role === 'owner' ? ' tag-violet' : ''}`}>{label}</span>
-          {byRole && (
-            <span className="role-scope" title="Their instance role reaches this project. Change it on their page in Users.">
-              instance role
-            </span>
-          )}
-        </td>
-        <td
-          className={`col-expires cell-mono cell-muted${grant.expiresAt === null ? ' is-never' : ''}`}
-          data-label="Expires"
-        >
-          {grant.expiresAt === null ? (
-            'Never'
-          ) : (
-            <>
-              <span className="narrow-only">Expires </span>
-              {grant.expiresAt.slice(0, 10)}
-              {expired && (
-                <>
-                  {' '}
-                  <span className="tag tag-red">Expired</span>
-                </>
-              )}
-            </>
-          )}
-        </td>
-        <td className="col-actions">
-          {state.state === 'pending' ? (
-            <RowPending status={state} />
-          ) : byRole ? null : (
-            <ConfirmButton
-              trigger={<button className="act act-danger">Revoke</button>}
-              title={
-                <>
-                  Revoke {label} from <span className="mono">{grant.principalId}</span>?
-                </>
-              }
-              body={
-                <>
-                  They lose <strong>{label}</strong> on <span className="mono">{project}</span>{' '}
-                  immediately, including any process using it right now. Other grants they hold
-                  still apply.
-                </>
-              }
-              confirmLabel="Revoke access"
-              onConfirm={() => revoke(grant)}
-            />
-          )}
-        </td>
-      </tr>
-      <RowFailure
-        status={state}
-        columns={5}
-        onDismiss={() => state.state === 'failed' && dismiss(state.mutationId)}
-      />
-    </>
+    <ResourceRow status={state} columns={5} dismiss={dismiss}>
+      <td className="n">{number}</td>
+      <td className="col-lead" data-label={leadLabel}>{lead}</td>
+      <td className="col-access" data-label="Permissions">
+        <span className={`tag${grant.role === 'owner' ? ' tag-violet' : ''}`}>{label}</span>
+        {byRole && (
+          <span className="role-scope" title="Their instance role reaches this project. Change it on their page in Users.">
+            instance role
+          </span>
+        )}
+      </td>
+      <td className={`col-expires cell-mono cell-muted${grant.expiresAt === null ? ' is-never' : ''}`} data-label="Expires">
+        {grant.expiresAt === null ? 'Never' : (
+          <>
+            <span className="narrow-only">Expires </span>
+            {grant.expiresAt.slice(0, 10)}
+            {expired && <> <span className="tag tag-red">Expired</span></>}
+          </>
+        )}
+      </td>
+      <ActionCell status={state}>
+        {byRole ? null : (
+          <ConfirmButton
+            trigger={<button className="act act-danger">Revoke</button>}
+            title={<>Revoke {label} from <span className="mono">{grant.principalId}</span>?</>}
+            body={
+              <>
+                They lose <strong>{label}</strong> on <span className="mono">{project}</span>{' '}
+                immediately, including any process using it right now. Other grants they hold still apply.
+              </>
+            }
+            confirmLabel="Revoke access"
+            onConfirm={() => revoke(grant)}
+          />
+        )}
+      </ActionCell>
+    </ResourceRow>
   );
-}
-
-export function RefusedGrants({ refused }: { refused: RefusedGrant[] }) {
-  return refused.map(({ mutationId, vars, status, dismiss }) => (
-    <RowFailure key={mutationId} status={status} columns={5} onDismiss={dismiss}>
-      {vars.principalId} was not given {projectAccessLabel(vars)}.
-    </RowFailure>
-  ));
-}
-
-type RefusedGrant = FailedAdd<GrantVars> & { dismiss: () => void };
-
-export function useRefusedGrants(project: string, grants: GrantRow[], principalType?: GrantRow['principalType']): RefusedGrant[] {
-  const { failedAdds, dismiss } = useChangeStatus(keys.grants(project));
-  return failedAdds<GrantVars>(grants.map(grantId))
-    .filter(({ vars }) => principalType === undefined || vars.principalType === principalType)
-    .map((refused) => ({ ...refused, dismiss: () => dismiss(refused.mutationId) }));
 }

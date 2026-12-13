@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { useShell } from '../lib/use-shell';
 import { signinErrorMessage } from '../lib/signin-errors';
 import { useOneTime } from '../lib/one-time';
-import { ErrorLine, Spinner } from '../components/ui';
+import { Spinner } from '../components/ui';
 import { ClosedDoor } from '../components/page';
+import { SoloCard, SoloError } from '../components/solo-card';
 import { Lock, ProviderMark, ShieldCheck } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import type { login } from '../options';
@@ -14,71 +15,35 @@ const Route = pageRoute<typeof login>();
 export function LoginPage() {
   const { signin, access } = useShell().auth;
   if (signin !== null) return <ProviderLoginPage {...signin} />;
-  return access?.assertion ? <CloudflareAuthenticationFailed /> : <CloudflareAccessRequired />;
-}
-
-function CloudflareAccessRequired() {
-  return (
+  return access?.assertion ? (
+    <ClosedDoor icon={<ShieldCheck size={18} />} label="Cloudflare Access" title="Your identity could not be confirmed">
+      <p>coffre could not verify the identity Cloudflare Access sent. Your Access session may have expired.</p>
+      <p>Reopen coffre through its Access-protected hostname. If this keeps happening, tell whoever runs coffre.</p>
+    </ClosedDoor>
+  ) : (
     <ClosedDoor icon={<Lock size={18} />} label="Cloudflare Access" title="Open coffre through Access">
-      <p>
-        Cloudflare Access signs you in to coffre, and this request did not come through it.
-        Open coffre at its Access-protected hostname.
-      </p>
+      <p>Cloudflare Access signs you in to coffre, and this request did not come through it. Open coffre at its Access-protected hostname.</p>
     </ClosedDoor>
   );
 }
 
-function CloudflareAuthenticationFailed() {
-  return (
-    <ClosedDoor
-      icon={<ShieldCheck size={18} />}
-      label="Cloudflare Access"
-      title="Your identity could not be confirmed"
-    >
-      <p>
-        coffre could not verify the identity Cloudflare Access sent. Your Access session may
-        have expired.
-      </p>
-      <p>
-        Reopen coffre through its Access-protected hostname. If this keeps happening, tell
-        whoever runs coffre.
-      </p>
-    </ClosedDoor>
-  );
-}
-
-function ProviderLoginPage({
-  title,
-  note,
-  providers,
-}: {
+function ProviderLoginPage({ title, note, providers }: {
   title: string;
   note: string | null;
   providers: { id: string; label: string; brand: string }[];
 }) {
   const search = Route.useSearch();
-  const { next } = search;
   const { error } = useOneTime(search, ['error']);
-  const message = signinErrorMessage(error);
   const [leaving, setLeaving] = useState<string | null>(null);
-  const query = next === undefined ? '' : `?next=${encodeURIComponent(next)}`;
+  const query = search.next === undefined ? '' : `?next=${encodeURIComponent(search.next)}`;
 
   return (
-    <section className="card signin" aria-labelledby="signin-title">
-      <div className="signin-head">
-        <h1 className="signin-title" id="signin-title">
-          {title}
-        </h1>
-        <p className="signin-lede">
-          {note ?? 'Sign in with your organization’s account. Only people an admin has invited can get in.'}
-        </p>
-      </div>
-
-      {message !== null && (
-        <div className="signin-error">
-          <ErrorLine error={message} />
-        </div>
-      )}
+    <SoloCard
+      id="signin-title"
+      title={title}
+      lead={note ?? 'Sign in with your organization’s account. Only people an admin has invited can get in.'}
+    >
+      <SoloError error={signinErrorMessage(error)} />
 
       {providers.length === 0 ? (
         <p className="signin-empty">
@@ -104,6 +69,6 @@ function ProviderLoginPage({
           ))}
         </ul>
       )}
-    </section>
+    </SoloCard>
   );
 }

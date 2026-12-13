@@ -1,5 +1,5 @@
 import type { JsonObject } from '@coffre/client';
-import { isCredentialScope, managesService, MAX_SCOPE_PLACES, ROLE_ID, runsInstance, type Place } from '@coffre/core/access';
+import { isCredentialScope } from '@coffre/core/access';
 import {
   BindingInvalid,
   CARRIED,
@@ -18,17 +18,19 @@ import {
   type WorkloadProfile,
   type WorkloadsConfig,
 } from '@coffre/core/identity';
-import { bindingFields, isServiceMember, rowId, shownMember, slug } from '@coffre/core/schemas';
-import type { Answers, Called, Change } from '@coffre/core/vault';
+import { bindingFields, decodeJson, isServiceMember, labelText, projectEnvironmentPath, rowId, scopeByPath, shownMember, wellFormedText } from '@coffre/core/schemas';
+import type { Answers, Change } from '@coffre/core/vault';
 import { z } from 'zod';
 
-import { mayMintFromSession, serviceBindings, type BindingRow, type ServiceBindings } from '../../db/queries/bindings.ts';
+import { mayMintFromSession, serviceBindings, type BindingRow } from '../../db/queries/bindings.ts';
 import { discoverKeys, DiscoveryFailed } from '../../workloads/discovery.ts';
-import { grantRoles, settingOf } from '../caller.ts';
+import { checkManagesService, requireServiceManager, requireWorkloads } from '../authority.ts';
 import { reviewed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
-import { ApiError, badRequest, notFound, refusal } from '../errors.ts';
-import { route } from '../route.ts';
+import { ApiError, badRequest, refusal } from '../errors.ts';
+import { dryRunAny, route } from '../route.ts';
+
+export { requireWorkloads as workloadsOf } from '../authority.ts';
 
 export type PolicyView = Omit<BindingPolicy, 'reads'> & { reads?: Record<string, readonly string[] | '*'> };
 
@@ -60,7 +62,6 @@ export type BindingPlan = {
 };
 
 export type KeysPlan = { issuer: string; jwksUri: string; keys: KeySummary[]; replaces: string[]; withheld: string[] };
-
 export type BindingMade = { id: string; scope: Record<string, string> };
 
 export function checkedBinding<T>(check: () => T): T {
@@ -73,29 +74,31 @@ export function checkedBinding<T>(check: () => T): T {
 }
 
 export function serviceIn(raw: string): string {
-  if (!isServiceMember(raw)) throw badRequest('a trust binding is a service account\'s: name it token:<name>');
+  if (!isServiceMember(raw)) throw badRequest("a trust binding is a service account's: name it token:<name>");
   return raw;
-}
-
-export function workloadsOf(ctx: ApiContext): WorkloadsConfig {
-  const workloads = ctx.auth.mode === 'signin' ? ctx.auth.signin.workloads : null;
-  if (workloads === null) throw notFound('this instance trusts no workloads: its configuration turns them on, signin({ workloads: { limits } })');
-  return workloads;
 }
 
 const INVALID = 'a role the instance does not have, a read outside its scope or of a key its environment does not hold, a policy its reads break, keys that are no JWKS, or bindings replaced that reach nothing the service still holds';
 
-async function bindingChange<O extends 'token.bind' | 'token.unbind'>(ctx: ApiContext, change: Extract<Change, { op: O }>, member: string, dryRun = false): Promise<Answers[O]> {
+function bindingChange<O extends 'token.bind' | 'token.unbind'>(ctx: ApiContext, change: Extract<Change, { op: O }>, member: string, dryRun = false): Promise<Answers[O]> {
   return reviewed<O>(ctx, change, shownMember(member), dryRun, {
-    invalid: name => new ApiError('conflict', `${name}: ${INVALID}`, 'invalid'),
+    invalid: (name) => new ApiError('conflict', `${name}: ${INVALID}`, 'invalid'),
   });
 }
+
+function parsed<T>(text: string | null, fallback: T): T {
+  if (text === null) return fallback;
+  const decoded = decodeJson(text);
+  return decoded.ok ? (decoded.value as T) : fallback;
+}
+
+const isRecord = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export async function visibleBindings(ctx: ApiContext, member: string) {
   const who = await ctx.caller();
   const found = await serviceBindings(ctx.db, member, new Date());
-  const all = who.principal === member || manages(who, found);
-  const bindings = all ? found?.bindings : found?.bindings.filter(row => who.holds.service && row.profile === 'enrollment'
+  const all = who.principal === member || checkManagesService(who, found);
+  const bindings = all ? found?.bindings : found?.bindings.filter((row) => who.holds.service && row.profile === 'enrollment'
     && parsed<BindingPolicy | null>(row.policy, null)?.mintedBy === who.principal);
   if (!all && (!bindings?.length || (who.credential.kind === 'workload' && !await mayMintFromSession(ctx.db, who.credential.id)))) {
     throw refusal('no_access', shownMember(member));
@@ -103,34 +106,6 @@ export async function visibleBindings(ctx: ApiContext, member: string) {
   if (found === null || found.status !== 'active') throw refusal('unknown_principal', shownMember(member));
   return { bindings: bindings ?? [], paths: found.paths, keys: found.keys };
 }
-
-export const managesAny = (who: Called): boolean => runsInstance(who.holds) || (who.principal.startsWith('user:') && who.holds.credentialScope == null);
-
-export function manages(who: Called, found: Pick<ServiceBindings, 'status' | 'admittedBy' | 'setting' | 'grants'> | null): boolean {
-  if (runsInstance(who.holds)) return true;
-  if (!managesAny(who) || found === null || found.status !== 'active') return false;
-  const setting = settingOf(found.setting);
-  if (setting === null) return false;
-  const grants: { role: string; place: Place }[] = [];
-  for (const grant of found.grants) {
-    if (grant.project === null || (grant.environmentId !== null && grant.environment === null)) return false;
-    if ((grant.environment ?? grant.project ?? '').includes('~')) continue;
-    grants.push({ role: grant.role, place: grant.environmentId === null ? { projectId: grant.projectId } : { projectId: grant.projectId, environmentId: grant.environmentId, environmentSlug: grant.environment! } });
-  }
-  const holds = grantRoles(who, found.grants);
-  return managesService(holds, setting, who.principal, { grants, admittedBy: found.admittedBy });
-}
-
-function parsed<T>(text: string | null, fallback: T): T {
-  if (text === null) return fallback;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-const isRecord = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function readsShown(reads: unknown, pathOf: (id: string) => string, keys: Readonly<Record<string, string>>): Record<string, readonly string[] | '*'> {
   if (!isRecord(reads)) return {};
@@ -177,19 +152,7 @@ function view(row: BindingRow, paths: Readonly<Record<string, string>>, keys: Re
 }
 
 const jwks = z.object({ keys: z.array(z.record(z.string(), z.unknown())).max(64) }).passthrough();
-
-const kept = (most: number) => z.string().max(most).refine((value) => !value.includes('\0') && Buffer.from(value).toString() === value, 'well-formed text, with no NUL');
-const placePath = z.string().refine((path) => {
-  const [project, environment, ...more] = path.split('/');
-  return more.length === 0 && slug.safeParse(project).success && (environment === undefined || slug.safeParse(environment).success);
-}, 'a place is named by its path: <project> or <project>/<environment>');
-const environmentPath = z.string().refine((path) => /^[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9-]{0,62}$/.test(path), 'an environment is named by its path: <project>/<environment>');
-const scopeByPath = z.record(placePath, z.string().regex(ROLE_ID, 'a role is named by its id')).refine((scope) => {
-  const size = Object.keys(scope).length;
-  return size > 0 && size <= MAX_SCOPE_PLACES;
-}, `a scope names 1 to ${MAX_SCOPE_PLACES} places`);
-const readsByPath = z.record(environmentPath, z.union([z.literal('*'), z.array(kept(256).refine((key) => key !== '', 'a key has a name')).max(256)])).refine((reads) => Object.keys(reads).length <= 64, 'a binding reads in 64 environments at most');
-const label = kept(120).refine((value) => value !== '' && value === value.trim() && !/\p{Cc}/u.test(value), 'a label is 1 to 120 characters, with no control character and no space around it');
+const readsByPath = z.record(projectEnvironmentPath, z.union([z.literal('*'), z.array(wellFormedText(256).refine((key) => key !== '', 'a key has a name')).max(256)])).refine((reads) => Object.keys(reads).length <= 64, 'a binding reads in 64 environments at most');
 
 async function checkedKeys(value: unknown): Promise<UploadedKeys> {
   try {
@@ -198,11 +161,6 @@ async function checkedKeys(value: unknown): Promise<UploadedKeys> {
     if (error instanceof KeysInvalid) throw badRequest(error.message);
     throw error;
   }
-}
-
-async function mayBind(ctx: ApiContext, member: string): Promise<void> {
-  const who = await ctx.caller();
-  if (!manages(who, await serviceBindings(ctx.db, member, new Date()))) throw refusal('no_access', shownMember(member));
 }
 
 async function discovered(ctx: ApiContext, issuer: string, workloads: WorkloadsConfig): Promise<string> {
@@ -214,21 +172,21 @@ async function discovered(ctx: ApiContext, issuer: string, workloads: WorkloadsC
   }
 }
 
-const dryRun = z.object({ dryRun: z.string().optional() }).passthrough();
+const dryRun = dryRunAny.passthrough();
 
 export const newBinding = z.object({
   profile: z.string().max(64),
-  issuer: kept(2048).min(1).nullable().optional(),
+  issuer: wellFormedText(2048).min(1).nullable().optional(),
   claims: bindingFields,
   scope: scopeByPath.optional(),
-  label: label.nullable().optional(),
+  label: labelText.nullable().optional(),
   replaces: z.array(rowId).max(16).refine((ids) => new Set(ids).size === ids.length, 'each binding replaced once').optional(),
   jwks: jwks.optional(),
-  policy: bindingFields.refine((policy) => policy.reads === undefined || readsByPath.safeParse(policy.reads).success, 'a policy\'s reads name environments by path, and each its keys by name, or "*"').optional(),
+  policy: bindingFields.refine((policy) => policy.reads === undefined || readsByPath.safeParse(policy.reads).success, "a policy's reads name environments by path, and each its keys by name, or \"*\"").optional(),
 }).strict();
 
 export async function bind(ctx: ApiContext, raw: string, input: z.output<typeof newBinding>, { dryRun, only = false }: { dryRun: boolean; only?: boolean }): Promise<{ binding: BindingMade; replaced: string[] } | BindingPlan> {
-  const workloads = workloadsOf(ctx);
+  const workloads = requireWorkloads(ctx);
   const member = serviceIn(raw);
   const uploaded = input.jwks !== undefined;
   const checked = checkedBinding(() => {
@@ -243,16 +201,18 @@ export async function bind(ctx: ApiContext, raw: string, input: z.output<typeof 
   });
   const { issuer } = checked;
   const carried = uploaded ? await checkedKeys(input.jwks) : null;
-  const urn = Object.hasOwn(PROFILE_URNS, input.profile);
-  const binding = (keys: { uri: string } | { jwks: unknown }) => ({ profile: input.profile, issuer, claims: input.claims, keys, policy: input.policy ?? null, scope: input.scope ?? null, label: input.label ?? null, replaces: input.replaces ?? [], ...(only ? { only } : {}) });
   let keys: { uri: string } | { jwks: unknown };
   if (uploaded) keys = { jwks: input.jwks };
-  else if (urn) keys = { uri: issuer };
+  else if (Object.hasOwn(PROFILE_URNS, input.profile)) keys = { uri: issuer };
   else {
-    await mayBind(ctx, member);
+    await requireServiceManager(ctx, member);
     keys = { uri: await discovered(ctx, issuer, workloads) };
   }
-  const change = { op: 'token.bind', member, binding: binding(keys) } as const;
+  const change = {
+    op: 'token.bind',
+    member,
+    binding: { profile: input.profile, issuer, claims: input.claims, keys, policy: input.policy ?? null, scope: input.scope ?? null, label: input.label ?? null, replaces: input.replaces ?? [], ...(only ? { only } : {}) },
+  } as const;
   const plan = await bindingChange<'token.bind'>(ctx, change, member, dryRun);
   if (dryRun) {
     const asked = new Set(input.replaces ?? []);
@@ -275,10 +235,9 @@ export async function bind(ctx: ApiContext, raw: string, input: z.output<typeof 
 export const bindingRoutes = {
   ...route('GET /members/:member/bindings', {
     run: async (ctx, { params }): Promise<{ bindings: BindingView[]; useOnly: boolean }> => {
-      const { useOnly } = workloadsOf(ctx);
-      const member = serviceIn(params.member);
-      const { bindings, paths, keys } = await visibleBindings(ctx, member);
-      return { useOnly, bindings: bindings.map(row => view(row, paths, keys)) };
+      const { useOnly } = requireWorkloads(ctx);
+      const { bindings, paths, keys } = await visibleBindings(ctx, serviceIn(params.member));
+      return { useOnly, bindings: bindings.map((row) => view(row, paths, keys)) };
     },
   }),
 
@@ -289,14 +248,13 @@ export const bindingRoutes = {
   }),
 
   ...route('POST /members/:member/bindings/keys', {
-    input: z.object({ issuer: kept(2048).min(1), jwks }).strict(),
+    input: z.object({ issuer: wellFormedText(2048).min(1), jwks }).strict(),
     query: dryRun,
     run: async (ctx, { params, input, query }): Promise<KeysPlan | { bindings: BindingMade[]; replaced: string[] }> => {
-      workloadsOf(ctx);
+      requireWorkloads(ctx);
       const member = serviceIn(params.member);
       const carried = await checkedKeys(input.jwks);
-      const change = { op: 'token.bind', member, keys: { issuer: input.issuer, jwks: input.jwks } } as const;
-      const plan = await bindingChange<'token.bind'>(ctx, change, member, query.dryRun !== undefined);
+      const plan = await bindingChange<'token.bind'>(ctx, { op: 'token.bind', member, keys: { issuer: input.issuer, jwks: input.jwks } }, member, query.dryRun !== undefined);
       if (query.dryRun !== undefined) {
         const withheld = [...new Set(plan.bindings.flatMap((made) => made.withheld))].sort();
         return { issuer: input.issuer, jwksUri: `${CARRIED}${carried.digest}`, keys: carried.keys, replaces: plan.replaced, withheld };
@@ -307,7 +265,7 @@ export const bindingRoutes = {
 
   ...route('DELETE /members/:member/bindings/:id', {
     run: async (ctx, { params }): Promise<{ unbound: true }> => {
-      workloadsOf(ctx);
+      requireWorkloads(ctx);
       const member = serviceIn(params.member);
       await bindingChange<'token.unbind'>(ctx, { op: 'token.unbind', member, binding: params.id }, member);
       return { unbound: true };

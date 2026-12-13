@@ -1,46 +1,28 @@
-import type { JsonObject } from '@coffre/core/schemas';
+import { MEMBER, type JsonObject } from '@coffre/core/schemas';
 import { challengeFreshAt } from '@coffre/core/passkeys';
 import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
 import { randomUUID } from 'node:crypto';
 
 import {
-  allows,
-  assignableToEnvironment,
-  definitionOf,
-  delegable,
-  DEVICE_TTL_SECONDS,
-  heldColumns,
-  holds as holdsAt,
-  issuedGrant,
-  issuesCredential,
-  MAX_PERSONAL_TOKEN_MINUTES,
-  MAX_SCOPE_PLACES,
-  ownsProject,
-  PERMISSIONS,
-  protectedWithin,
-  ROLE_ID,
-  ROLES,
-  scopeDefinition,
-  USER_CODE,
-  type Holdings,
-  type Place,
-  type Policy,
+  allows, definitionOf, DEVICE_TTL_SECONDS, heldColumns, holds as holdsAt, issuedGrant, issuesCredential, MAX_PERSONAL_TOKEN_MINUTES,
+  MAX_SCOPE_PLACES, PERMISSIONS, protectedWithin, ROLES, USER_CODE, type Holdings, type Place, type Policy,
   type RoleDefinition,
-  type ScopeGrant,
 } from '@coffre/core/access';
 import type { Account, AccountLink, AccountUnlink, Answers, Asked, CredentialEnd, DeviceDecide, Presented, SigninChanges, TokenCreate } from '@coffre/core/vault';
-import { credentials, deviceLogins, environments, identities, passkeys, principals, projects, roles } from '@coffre/db/schema';
+import { credentials, deviceLogins, identities, passkeys, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
 import { hasEnrollment, targetAncestors, heldUntil } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
-import type { Fresh, Row, Wire } from '../rows.ts';
+import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { adopted, asking, by, instancePart, issue, revoke } from './asking.ts';
+import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
-import { HASH, presented, text, traced, SLUG, UUID, labelled } from './input.ts';
-import { definitionsOf, issuancePolicy, manages, MAX_PARENTS, onSession, projectsOf, runs, sensitiveIn, serviceOf, serviceParts, settingOf, withheldOf } from './services.ts';
+import { HASH, presented, text, traced, UUID, labelled } from './input.ts';
+import { managedService, placeOf, resolveIssuedScope, scopeAsked, scopeIssuance, scopeObjects, scopeParts, sealedScope, shownScope, type Issued } from './scope.ts';
+import { definitionsOf, manages, MAX_PARENTS, onSession, projectsOf, runs, serviceParts, settingOf } from './services.ts';
 
 const PROVIDER = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const EMAIL = /^[^\s:@][^\s@]*@[^\s@]+$/;
@@ -180,8 +162,6 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
   };
 }
 
-const MEMBER = /^(user|token):[^\s:]\S*$/;
-const NO_PROJECT = sql`(SELECT NULL::uuid WHERE false)`;
 const TOKENS = ['service', 'personal', 'handle', 'workload'];
 
 function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Operation<Parts, Answers['credential.end']> {
@@ -249,31 +229,23 @@ function accountLink(input: Presented & AccountLink, vault: Deciding): Operation
   const { provider, issuer, subject } = input.account;
   const id = randomUUID();
   const read = {
-    ...callerParts(shown.token, NO_PROJECT),
     bound: part(identities, sql`${identities.id} IN (SELECT i.id FROM identities i WHERE i.provider = ${provider} AND i.issuer_hash = ${issuer} AND i.active_subject = ${subject})`),
   };
-  return {
-    read,
-    denied: refusedTo('account.link', shown, vault, { objects: (seen: Seen<typeof read>) => seen.bound.map((row) => `identity:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'account.link', read,
+    denied: { objects: seen => seen.bound.map((row) => `identity:${row.id}`) },
+    decide({ caller, seen, at, unsealed, audit }) {
       if (caller.credential.kind !== 'browser') return { refused: 'no_access' };
       if (seen.bound.some((row) => row.revokedAt === null)) return { refused: 'already_linked' };
       if (unsealed.bound > 0) return { refused: 'tampered' };
       const now = new Date(at);
       return {
         writes: [put(identities, { id, provider, subject, issuerHash: issuer, generation: caller.credential.generation, principal: caller.principal, email: emails[0] ?? null, createdAt: now, createdBy: caller.principal, lastSignInAt: now, revokedAt: null, revokedBy: null })],
-        entry: {
-          ...by(caller, shown),
-          action: 'account.link',
-          objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `identity:${id}`],
-          detail: { verified: 'app', provider, subject, emails, identity: id },
-        },
+        entry: audit([`identity:${id}`], { verified: 'app', provider, subject, emails, identity: id }),
         answer: { identity: id },
       };
     },
-  };
+  });
 }
 
 function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Operation<Parts, Answers['account.unlink']> {
@@ -281,30 +253,22 @@ function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Opera
   const { identity: id } = input;
   if (!text(id) || !UUID.test(id)) throw new TypeError("an account is unlinked by its identity's id");
   const read = {
-    ...callerParts(shown.token, NO_PROJECT),
     target: part(identities, sql`${identities.id} = ${id}::uuid`),
   };
-  return {
-    read,
-    denied: refusedTo('account.unlink', shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `identity:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'account.unlink', read,
+    denied: { objects: seen => seen.target.map((row) => `identity:${row.id}`) },
+    decide({ caller, seen, at, audit }) {
       if (!onSession(caller)) return { refused: 'no_access' };
       const row = seen.target.find((other) => other.principal === caller.principal && other.revokedAt === null);
       if (row === undefined) return { refused: 'unknown_identity' };
       return {
         writes: [amended(identities, row, { revokedAt: new Date(at), revokedBy: caller.principal })],
-        entry: {
-          ...by(caller, shown),
-          action: 'account.unlink',
-          objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `identity:${id}`],
-          detail: { identity: id, provider: row.provider, subject: row.subject },
-        },
+        entry: audit([`identity:${id}`], { identity: id, provider: row.provider, subject: row.subject }),
         answer: { identity: id },
       };
     },
-  };
+  });
 }
 
 const SERVICE_MINUTES = 366 * 24 * 60;
@@ -314,39 +278,11 @@ const PREFIX = { personal: 'coffre_pat_', handle: 'coffre_use_', service: 'coffr
 const HANDLE_HOLDS: RoleDefinition = { name: 'Handle', description: 'Read and use, as its person does.', permissions: ['secret.read', 'secret.use'], protected: ['secret.read', 'secret.use'] };
 const HANDLE_ROLES: Policy['roles'] = { viewer: HANDLE_HOLDS, contributor: HANDLE_HOLDS };
 
-export type Wanted = { project: string; environment: string | null; role: string };
-
-export function scopeAsked(value: unknown): Wanted[] | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value as JsonObject);
-  if (entries.length === 0 || entries.length > MAX_SCOPE_PLACES) return undefined;
-  const wanted: Wanted[] = [];
-  for (const [path, role] of entries) {
-    const [project, environment, ...more] = path.split('/');
-    if (more.length > 0 || !SLUG.test(project!) || !(environment === undefined || SLUG.test(environment)) || typeof role !== 'string' || !ROLE_ID.test(role)) return undefined;
-    wanted.push({ project: project!, environment: environment ?? null, role });
-  }
-  return wanted;
-}
-
 function pathsAsked(value: unknown): { project: string; environment: string; personal: boolean }[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_SCOPE_PLACES) return undefined;
   const paths = [...value].map((path: unknown) => (typeof path === 'string' ? HANDLE_PATH.exec(path) : null));
   if (!paths.every((match) => match !== null)) return undefined;
   return paths.map((match) => ({ project: match![1]!, environment: match![2]!, personal: match![3] !== undefined }));
-}
-
-export type Issued = { grant: ScopeGrant; path: string };
-
-export function sealedScope(issued: readonly Issued[]): ScopeGrant[] {
-  const key = (grant: ScopeGrant) => `${grant.projectId}/${grant.environmentId ?? ''}`;
-  return issued
-    .map(({ grant }) => grant)
-    .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
-    .map((grant) => {
-      const { permissions, protected: guarded } = scopeDefinition(grant);
-      return { projectId: grant.projectId, environmentId: grant.environmentId, role: grant.role, permissions: { normal: [...permissions], protected: [...guarded] }, ...(grant.sensitive === undefined ? {} : { sensitive: grant.sensitive }) };
-    });
 }
 
 function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation<Parts, Answers['token.create']> {
@@ -367,47 +303,19 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
   const id = randomUUID();
   const member = service as string | null;
   const asked: { project: string; environment: string | null }[] = paths ?? wanted ?? [];
-  const slugs = [...new Set(asked.map((place) => place.project))];
-  const pairs = asked.filter((place): place is { project: string; environment: string } => place.environment !== null);
-  const named = sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(slugs)}::text[]))`;
-  const onEnvironments = sql`(SELECT e.id FROM unnest(${sql.param(pairs.map((place) => place.project))}::text[], ${sql.param(pairs.map((place) => place.environment))}::text[]) AS a(project, environment) JOIN projects p ON p.slug = a.project JOIN environments e ON e.project_id = p.id AND e.slug = a.environment)`;
-  const chain = sql`(WITH RECURSIVE chain (id, parent_id, depth) AS (
-    SELECT e.id, e.parent_id, 0 FROM environments e WHERE e.id IN ${onEnvironments}
-    UNION SELECT e.id, e.parent_id, chain.depth + 1 FROM environments e JOIN chain ON e.id = chain.parent_id WHERE chain.depth < ${MAX_PARENTS}
-  ) SELECT id FROM chain)`;
-  const read = {
-    ...callerParts(shown.token, member === null ? named : sql`(${named} UNION ${projectsOf(member)})`),
-    project: part(projects, sql`${projects.slug} = ANY(${sql.param(slugs)}::text[])`),
-    environment: part(environments, sql`${environments.id} IN ${kind === 'handle' ? chain : onEnvironments}`),
-    asked: part(roles, sql`NOT ${roles.instance} AND ${roles.id} = ANY(${sql.param([...new Set((wanted ?? []).map((place) => place.role))])}::text[])`),
-    ...serviceParts(member),
-    holding: part(projects, member === null ? sql`false` : sql`${projects.id} IN ${projectsOf(member)}`),
-  };
-  type Read = Seen<typeof read>;
-  const placeOf = (seen: Read, project: string, environment: string | null) => {
-    const there = seen.project.find((row) => row.slug === project);
-    if (there === undefined) return undefined;
-    if (environment === null) return { place: { projectId: there.id } as Place, path: there.slug, object: `project:${there.id}` };
-    const at = seen.environment.find((row) => row.projectId === there.id && row.slug === environment);
-    return at && { place: { projectId: there.id, environmentId: at.id, environmentSlug: at.slug } as Place, path: `${there.slug}/${at.slug}`, object: `environment:${at.id}`, row: at };
-  };
   const NO_ACCESS: Refusal = { refused: 'no_access' };
-  return {
-    read,
-    ...(member === null ? {} : { beside: { sensitive: sensitiveIn(sql`(${named} UNION ${projectsOf(member)})`) } }),
-    denied: refusedTo('token.create', shown, vault, {
-      objects: (seen: Read) => [
+  return authenticatedOp(shown, vault, {
+    action: 'token.create', guard: 'managing', ...scopeParts(member, wanted ?? [], asked, kind),
+    denied: {
+      objects: seen => [
         ...seen.account.map((row) => `principal:${row.id}`),
         ...asked.flatMap(({ project, environment }) => {
           const found = placeOf(seen, project, environment);
           return found === undefined ? [] : [found.object];
         }),
       ],
-    }),
-    decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _: undefined, beside?: Readonly<Record<string, readonly Wire[]>>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      if (caller.workload !== null) return { refused: 'workload_cannot_issue' };
+    },
+    decide({ caller, seen, at, unsealed, beside }) {
       if (kind === 'personal' && caller.credential.kind === 'personal') return { refused: 'personal_token' };
       if (Object.values(unsealed).some((count) => count > 0)) return { refused: 'tampered' };
       const holder = caller.holds;
@@ -425,12 +333,10 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
         if (forWhom !== caller.principal) return NO_ACCESS;
         const policy: Policy = { ...holder.policy, roles: { ...definitionsOf(seen.asked), ...holder.policy.roles } };
         const person: Holdings & { policy: Policy } = { ...holder, policy };
-        if (!wanted!.every(({ role, environment }) => delegable(role, policy) && (environment === null || assignableToEnvironment(role, policy)))) return { refused: 'invalid' };
-        const found = wanted!.map(({ project, environment, role }) => ({ role, at: placeOf(seen, project, environment) }));
-        if (found.some(({ at: there }) => there === undefined)) return NO_ACCESS;
+        const found = resolveIssuedScope(seen, wanted!, policy, true);
+        if ('refused' in found) return found;
         issued = [];
-        for (const { role, at: there } of found) {
-          const { place, path } = there!;
+        for (const { role, place, path } of found) {
           const definition = definitionOf(policy, role)!;
           const beyond = [place, ...protectedWithin(policy, place)].some((spot) => PERMISSIONS.some((permission) => holdsAt(definition, permission, spot, person) && !allows(person, permission, spot)));
           if (beyond) return NO_ACCESS;
@@ -464,38 +370,28 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
         if (caller.credential.kind === 'personal') ends = Math.min(ends, caller.credential.expiresAt.getTime());
       } else {
         if (vault.workloads?.useOnly === true) return { refused: 'use_only' };
-        const manager = manages(caller, seen, unsealed, member!, at);
-        if (manager !== true) return manager === 'tampered' ? { refused: 'tampered' } : NO_ACCESS;
-        const account = serviceOf(seen, member!, at);
-        if (account === null) return { refused: 'unknown_principal' };
-        const row = seen.account.find((other) => other.id === member)!;
+        const managed = managedService(caller, seen, unsealed, member!, at);
+        if ('refused' in managed) return managed;
+        const { account, row } = managed;
         [principal, generation] = [row.id, row.generation];
-        const policy: Policy = issuancePolicy(holder, seen);
-        const issuer: Holdings & { policy: Policy } = { ...holder, policy };
+        const { policy, issuer, anew } = scopeIssuance(caller, seen);
         const pathOf = (place: Place) => {
           const project = seen.holding.find((other) => other.id === place.projectId)?.slug ?? place.projectId;
           return place.environmentId == null ? project : `${project}/${place.environmentSlug}`;
         };
-        let scope: { role: string; place: Place; path: string }[];
-        if (wanted === null) {
-          scope = account.grants.map(({ role, place }) => ({ role, place, path: pathOf(place) }));
-        } else {
-          if (!wanted!.every(({ role, environment }) => definitionOf(policy, role) !== undefined && (environment === null || assignableToEnvironment(role, policy)))) return { refused: 'invalid' };
-          const found = wanted!.map(({ project, environment, role }) => ({ role, at: placeOf(seen, project, environment) }));
-          if (found.some(({ at: there }) => there === undefined)) return NO_ACCESS;
-          scope = found.map(({ role, at: there }) => ({ role, place: there!.place, path: there!.path }));
-        }
+        const scope = wanted === null
+          ? account.grants.map(({ role, place }) => ({ role, place, path: pathOf(place) }))
+          : resolveIssuedScope(seen, wanted!, policy);
+        if ('refused' in scope) return scope;
         if (scope.length === 0) return { refused: 'no_grants' };
         if (!issuesCredential(issuer, settingOf(seen), caller.principal, account, scope)) return NO_ACCESS;
-        issued = scope.map(({ role, place, path }) => ({
-          grant: { ...issuedGrant({ projectId: place.projectId, environmentId: place.environmentId ?? null, role }, policy), sensitive: ownsProject(issuer, place.projectId) },
-          path,
-        }));
+        issued = scope.map(({ role, place, path }) => ({ grant: anew(role, place), path }));
       }
 
       const now = new Date(at);
       const expiresAt = new Date(ends);
       const scope = sealedScope(issued);
+      const shownScopeOfToken = shownScope(issued, beside?.sensitive);
       return {
         writes: [issue({
           id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, generation, principal,
@@ -506,16 +402,16 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
           ...by(caller, shown),
           kept: kind !== 'handle',
           action: 'token.create',
-          objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, `principal:${principal}`, ...scope.map((grant) => (grant.environmentId === null ? `project:${grant.projectId}` : `environment:${grant.environmentId}`))])],
+          objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, `principal:${principal}`, ...scopeObjects(scope)])],
           detail: { credential: id, kind, principal, expiresAt: expiresAt.toISOString(), scope, ...(places === null ? {} : { places }) },
         },
         answer: {
-          principal, credential: id, expiresAt: expiresAt.toISOString(), scope: Object.fromEntries(issued.map(({ grant, path }) => [path, grant.role]).sort(([a], [b]) => (a! < b! ? -1 : 1))),
-          ...(member === null ? {} : { withheld: withheldOf(issued, beside?.sensitive) }),
+          principal, credential: id, expiresAt: expiresAt.toISOString(), scope: shownScopeOfToken.scope,
+          ...(member === null ? {} : { withheld: shownScopeOfToken.withheld }),
         },
       };
     },
-  };
+  });
 }
 
 const CLI_MINUTES = 365 * 24 * 60;
@@ -562,15 +458,12 @@ function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operati
   if (!text(userCode) || !USER_CODE.test(userCode) || typeof approve !== 'boolean') throw new TypeError('a device login is approved or denied by its user code, BCDF-GHJK');
   const action = approve ? 'device.approve' : 'device.deny';
   const read = {
-    ...callerParts(shown.token, NO_PROJECT),
     login: part(deviceLogins, sql`${deviceLogins.userCode} = ${userCode}`),
   };
-  return {
-    read,
-    denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.login.map((row) => `device_login:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action, read,
+    denied: { objects: seen => seen.login.map((row) => `device_login:${row.id}`) },
+    decide({ caller, seen, at, unsealed, audit }) {
       if (!onSession(caller)) return { refused: 'no_access' };
       if (unsealed.login > 0) return { refused: 'tampered' };
       const row = seen.login.find((other) => other.decidedAt === null && heldUntil(other) > at);
@@ -581,17 +474,11 @@ function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operati
           ? { decidedAt: now, decision: 'approved', principal: caller.principal, generation: caller.credential.generation }
           : { decidedAt: now, decision: 'denied' })],
         until: heldUntil(row),
-        entry: {
-          ...by(caller, shown),
-          kept: false,
-          action,
-          objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `device_login:${row.id}`],
-          detail: { deviceLogin: row.id, label: row.clientLabel, clientIp: row.clientIp },
-        },
+        entry: { ...audit([`device_login:${row.id}`], { deviceLogin: row.id, label: row.clientLabel, clientIp: row.clientIp }), kept: false },
         answer: { deviceLogin: row.id },
       };
     },
-  };
+  });
 }
 
 function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['device.redeem']> {

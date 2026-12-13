@@ -1,13 +1,13 @@
-import type { Called, EnvironmentCreate, EnvironmentEdit, EnvironmentEdited, Forked, PlaceDelete, PlaceDeleted, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
+import type { EnvironmentCreate, EnvironmentEdit, EnvironmentEdited, Forked, PlaceDelete, PlaceDeleted, ProjectEdit, ProjectEdited } from '@coffre/core/vault';
 import { ownsProject, runsInstance, type Permission } from '@coffre/core/access';
 import { displayName, environmentSlug, folderName, personalOf, slug } from '@coffre/core/schemas';
 import { z } from 'zod';
 
 import { keyCounts, personalConfigs, places, type PlaceRow } from '../../db/queries/places.ts';
-import { can, permissionsAt, placeOf, projectsReached } from '../caller.ts';
+import { can, guarded, lists, permissionsAt, placeOf, projectsReached } from '../caller.ts';
 import { changed, reviewed } from '../change.ts';
-import { badRequest, refusal } from '../errors.ts';
 import type { ApiContext } from '../context.ts';
+import { badRequest, refusal } from '../errors.ts';
 import { dryRunFlag, route } from '../route.ts';
 
 function oneChange<T>(asked: (T | null)[], noChange: T): T {
@@ -16,12 +16,7 @@ function oneChange<T>(asked: (T | null)[], noChange: T): T {
   return changes[0] ?? noChange;
 }
 
-export type EnvironmentView = {
-  slug: string;
-  name: string;
-  archivedAt: string | null;
-  protected: boolean;
-};
+export type EnvironmentView = { slug: string; name: string; archivedAt: string | null; protected: boolean };
 
 const projectView = (left: ProjectEdited) => ({ slug: left.slug, name: left.slug, archivedAt: left.archivedAt, folder: left.folder });
 const environmentView = (left: EnvironmentEdited): EnvironmentView => ({ slug: left.slug, name: left.slug, archivedAt: left.archivedAt, protected: left.protected });
@@ -33,21 +28,13 @@ async function deletion(ctx: ApiContext, change: PlaceDelete, dryRun: boolean, w
   return { dryRun, deletion: await reviewed(ctx, change, what, dryRun) };
 }
 
-const lists = (who: Called, place: ReturnType<typeof placeOf>) => can(who, 'secret.read', place) || can(who, 'secret.use', place);
-
 type Environment = PlaceRow['environments'][number];
-
 type ProjectMade = { project: { slug: string; name: string; archivedAt: string | null }; created: boolean };
+type EnvironmentMade = { environment: EnvironmentView; created: boolean; forked: null | (Forked & { from: string; inherits: boolean }) };
 
-function checkProjectSlug(ctx: ApiContext, slug: string) {
-  if (ctx.plugins.some((plugin) => plugin.reservedProjectSlugs?.has(slug))) throw badRequest(`project slug "${slug}" is already a configured credential name`);
+function checkProjectSlug(ctx: ApiContext, projectSlug: string) {
+  if (ctx.plugins.some((plugin) => plugin.reservedProjectSlugs?.has(projectSlug))) throw badRequest(`project slug "${projectSlug}" is already a configured credential name`);
 }
-
-type EnvironmentMade = {
-  environment: EnvironmentView;
-  created: boolean;
-  forked: null | (Forked & { from: string; inherits: boolean });
-};
 
 const environmentInput = z.object({ name: displayName.optional(), from: slug.optional(), references: z.boolean().optional(), inherit: z.boolean().optional() });
 
@@ -95,9 +82,8 @@ export const placeRoutes = {
       const runs = runsInstance(who.holds);
       const shown: { project: PlaceRow; environments: Environment[]; manages: boolean; permissions: Permission[] }[] = [];
       for (const project of known) {
-        const at = { projectId: project.id };
         const environments = project.environments.filter((environment) => environment.owner === null || environment.owner === who.principal);
-        const permissions = permissionsAt(who, at);
+        const permissions = permissionsAt(who, { projectId: project.id });
         if (permissions.length === 0 && !environments.some((environment) => permissionsAt(who, placeOf(project, environment)).length > 0)) continue;
         if (project.archived && !runs && !permissions.includes('project.manage')) continue;
         shown.push({ project, environments, manages: permissions.includes('environment.manage') || permissions.includes('grant.manage'), permissions });
@@ -116,13 +102,13 @@ export const placeRoutes = {
           const personal = environment.owner !== null;
           const listedAs = personal ? `${environment.parent?.slug ?? '?'}@me` : environment.slug;
           const accessible = opened.has(environment.id);
-          const guarded = (row: { id: string; protected: boolean } | null) => row !== null && (row.protected || who.holds.policy.protected.includes(row.id));
+          const target = personal ? environment.parent : environment;
           return {
             slug: listedAs,
             name: listedAs,
             accessible,
             parent: environment.parent?.slug ?? null,
-            protected: guarded(personal ? environment.parent : environment),
+            protected: target !== null && guarded(who, target),
             unprotectable: !personal && ownsProject(who.holds, project.id),
             personal,
             details: !manages && !accessible ? null : { archivedAt: environment.archivedAt, secretCount: accessible ? (counts.environments.get(environment.id) ?? 0) : null },
@@ -180,8 +166,7 @@ export const placeRoutes = {
     input: environmentInput,
     run: async (ctx, { params, input }): Promise<EnvironmentMade> => {
       const { project, environment } = params;
-      const change = createEnvironment(project, environment, input);
-      const made = await changed(ctx, change, `${project}/${environment}`);
+      const made = await changed(ctx, createEnvironment(project, environment, input), `${project}/${environment}`);
       return {
         environment: { slug: environment, name: environment, archivedAt: null, protected: made.protected },
         created: true,
@@ -212,23 +197,16 @@ export const placeRoutes = {
     query: dryRunFlag,
     run: (ctx, { params, query }): Promise<DeletionResult> => {
       const of = personalOf(params.environment);
-      const change: PlaceDelete = { op: 'environment.delete', project: params.project, environment: of ?? params.environment, mine: of !== null };
-      return deletion(ctx, change, query.dryRun !== undefined, `${params.project}/${params.environment}`);
+      return deletion(ctx, { op: 'environment.delete', project: params.project, environment: of ?? params.environment, mine: of !== null }, query.dryRun !== undefined, `${params.project}/${params.environment}`);
     },
   }),
 
   ...route('PATCH /folders/:folder', {
     input: z.object({ name: folderName }).strict(),
-    run: async (ctx, { params, input }) => {
-      const { moved } = await changed(ctx, { op: 'folder.refile', folder: params.folder, to: input.name }, params.folder);
-      return { folder: input.name, moved };
-    },
+    run: async (ctx, { params, input }) => ({ folder: input.name, moved: (await changed(ctx, { op: 'folder.refile', folder: params.folder, to: input.name }, params.folder)).moved }),
   }),
 
   ...route('DELETE /folders/:folder', {
-    run: async (ctx, { params }) => {
-      const { moved } = await changed(ctx, { op: 'folder.refile', folder: params.folder, to: null }, params.folder);
-      return { folder: null, moved };
-    },
+    run: async (ctx, { params }) => ({ folder: null, moved: (await changed(ctx, { op: 'folder.refile', folder: params.folder, to: null }, params.folder)).moved }),
   }),
 };

@@ -5,10 +5,10 @@ import { proxyRoutesDigest, type Answers, type Asked } from '@coffre/core/vault'
 import { projects, proxyRoutes } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerParts, refusedTo } from '../caller.ts';
-import { drop, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { drop, part, put, type Operation, type Parts, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
-import { asking, NOWHERE, ownsAllAsking, said } from './asking.ts';
+import { ownsAllAsking } from './asking.ts';
+import { authenticatedOp } from './op.ts';
 import { HASH, long, presented, text } from './input.ts';
 
 export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operation<Parts, Answers['proxy.save']> {
@@ -20,16 +20,13 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
     parseJson(definition);
   }
   const read = {
-    ...callerParts(shown.token, NOWHERE),
     routes: part(proxyRoutes, sql`true`),
     project: part(projects, definition === null ? sql`false` : sql`${projects.slug} = ${name} AND ${projects.archivedAt} IS NULL`),
   };
-  return {
-    read,
-    denied: refusedTo('proxy.save', shown, vault, { where: { name } }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'proxy.save', read,
+    denied: { where: { name } },
+    decide({ caller, seen, at, unsealed, audit }) {
       if (!caller.principal.startsWith('user:') || !['cli', 'browser'].includes(caller.credential.kind) || !ownsAllAsking(caller)) return { refused: 'no_access' };
       if (unsealed.routes) return { refused: 'tampered' };
       if (routes !== proxyRoutesDigest(seen.routes)) return { refused: 'stale' };
@@ -46,7 +43,7 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
         write = put(proxyRoutes, { name, definition, digest, savedBy: caller.principal, savedAt }, was ?? null);
       }
       const answer = { name, savedAt: savedAt.toISOString() };
-      return { writes: [write], entry: said('proxy.save', caller, shown, [], { ...answer, definition }), answer };
+      return { writes: [write], entry: audit([], { ...answer, definition }), answer };
     },
-  };
+  });
 }

@@ -1,32 +1,29 @@
-import { Table } from '../components/table';
-import type { IdentityRow, SessionRow } from '@coffre/client';
-import { Link, Outlet } from '@tanstack/react-router';
-import { useSuspenseQuery } from '@tanstack/react-query';
-
 import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import type { IdentityRow, SessionRow } from '@coffre/client';
 import { isFresh } from '@coffre/core/passkey-policy';
-import { useShell } from '../lib/use-shell';
-import { Card, Fact, PageHeader } from '../components/page';
-import { PageTabs } from '../components/tabs';
-import { ThemeCards } from '../components/theme';
-import { InstanceRole } from '../components/directory';
-import { ConfirmButton, CopyButton, EmptyState, ErrorLine, Notice, Timestamp } from '../components/ui';
-import { Link as LinkIcon, Monitor, Passkey, ProviderMark, SignOut, Sun, Terminal, User } from '../components/icons';
-import { PasskeysCard } from '../components/passkeys';
-import { freshBeforehand } from '../lib/step-up';
-import { signinErrorMessage } from '../lib/signin-errors';
-import { useOneTime } from '../lib/one-time';
+import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
+import { Link, Outlet } from '@tanstack/react-router';
+import { disconnectApp, endSession, revokeCredential, unlinkIdentity } from '../lib/changes';
 import { memberRef, useCoffre } from '../lib/coffre';
 import { useMounted } from '../lib/mounted';
-import { disconnectApp, endSession, revokeCredential, unlinkIdentity } from '../lib/changes';
-import { queries } from '../lib/queries';
-import { useChange, useChangeStatus } from '../lib/use-change';
-import { ActionCell, ResourceRow, RowPending } from '../components/row-state';
-import { ConnectedAppsCard } from '../components/connected-apps';
-import { PersonalTokensCard } from '../components/personal-tokens';
+import { useOneTime } from '../lib/one-time';
 import { pageRoute } from '../lib/page-route';
+import { queries } from '../lib/queries';
+import { signinErrorMessage } from '../lib/signin-errors';
+import { freshBeforehand } from '../lib/step-up';
+import { useChange } from '../lib/use-change';
+import { useShell } from '../lib/use-shell';
 import type { accountProfile } from '../options';
+import { ConnectedAppsCard } from '../components/connected-apps';
+import { InstanceRole } from '../components/directory';
+import { Link as LinkIcon, Monitor, Passkey, ProviderMark, SignOut, Sun, Terminal, User } from '../components/icons';
+import { Card, Fact, PageHeader } from '../components/page';
+import { PasskeysCard } from '../components/passkeys';
+import { PersonalTokensCard } from '../components/personal-tokens';
+import { AccountCell, col, ResourceSection, timeCol, type ResourceColumn } from '../components/resource-section';
+import { PageTabs } from '../components/tabs';
+import { ThemeCards } from '../components/theme';
+import { ConfirmButton, CopyButton, ErrorLine, Notice, Timestamp } from '../components/ui';
 
 const Route = pageRoute<typeof accountProfile>();
 
@@ -38,40 +35,23 @@ export function AccountPage() {
   return (
     <>
       <PageHeader title="Account" actions={principal !== null && <SignOutButton />} />
-
       <PageTabs label="Account sections">
         {[
-          <Link key="profile" to="/account" activeOptions={{ exact: true, includeSearch: false }}>
-            <User size={15} />
-            Profile
-          </Link>,
+          <Link key="profile" to="/account" activeOptions={{ exact: true, includeSearch: false }}><User size={15} />Profile</Link>,
           person && auth.signin !== null && mounted('/account/sessions') && (
-            <Link key="sessions" to="/account/sessions">
-              <Monitor size={15} />
-              Sessions
-            </Link>
+            <Link key="sessions" to="/account/sessions"><Monitor size={15} />Sessions</Link>
           ),
           passkeys !== null && mounted('/account/passkeys') && (
-            <Link key="passkeys" to="/account/passkeys">
-              <Passkey size={15} />
-              Passkeys
-            </Link>
+            <Link key="passkeys" to="/account/passkeys"><Passkey size={15} />Passkeys</Link>
           ),
           person && features.mcp && mounted('/account/apps') && (
-            <Link key="apps" to="/account/apps">
-              <LinkIcon size={15} />
-              Connected apps
-            </Link>
+            <Link key="apps" to="/account/apps"><LinkIcon size={15} />Connected apps</Link>
           ),
           mounted('/account/appearance') && (
-            <Link key="appearance" to="/account/appearance">
-              <Sun size={15} />
-              Appearance
-            </Link>
+            <Link key="appearance" to="/account/appearance"><Sun size={15} />Appearance</Link>
           ),
         ]}
       </PageTabs>
-
       <Outlet />
     </>
   );
@@ -84,20 +64,11 @@ export function AccountProfilePage() {
     <>
       <Card labelledBy="identity" title="Identity">
         <dl className="facts">
-          <Fact label={principal.type === 'user' ? 'Email' : 'Name'}>
-            <span className="mono">{principal.id}</span>
-          </Fact>
+          <Fact label={principal.type === 'user' ? 'Email' : 'Name'}><span className="mono">{principal.id}</span></Fact>
           <Fact label="Kind">{principal.type === 'user' ? 'User' : 'Token'}</Fact>
           {principal.type === 'user' && (
             <Fact label="Role">
-              <InstanceRole
-                principal={{
-                  principalType: 'user',
-                  principalId: principal.id,
-                  instanceRole: instanceRole ?? 'member',
-                  scope,
-                }}
-              />
+              <InstanceRole principal={{ principalType: 'user', principalId: principal.id, instanceRole: instanceRole ?? 'member', scope }} />
             </Fact>
           )}
         </dl>
@@ -162,10 +133,7 @@ export function AccountAppearancePage() {
 function SignOutButton() {
   return (
     <form method="post" action="/auth/signout">
-      <button className="btn" type="submit">
-        <SignOut size={14} />
-        Sign out
-      </button>
+      <button className="btn" type="submit"><SignOut size={14} />Sign out</button>
     </form>
   );
 }
@@ -182,11 +150,7 @@ function SigninAccounts({ email, providers }: { email: string; providers: Provid
   return <SigninAccountsCard email={email} providers={providers} identities={data.identities} />;
 }
 
-function SigninAccountsCard({
-  email,
-  providers,
-  identities,
-}: {
+function SigninAccountsCard({ email, providers, identities }: {
   email: string;
   providers: Provider[];
   identities: IdentityRow[];
@@ -196,220 +160,154 @@ function SigninAccountsCard({
   const client = useCoffre();
   const queryClient = useQueryClient();
   const change = unlinkIdentity(client);
+  const unlink = useChange(change);
+
   async function linkWhenFresh(): Promise<boolean> {
     const me = await queryClient.fetchQuery({ ...queries.me(client), staleTime: 0 }).catch(() => null);
     return freshBeforehand(me?.registered ? me.passkeys : null);
   }
-  const unlink = useChange(change);
-  const { status, dismiss } = useChangeStatus(change.list.queryKey);
+
+  const columns: ResourceColumn<IdentityRow>[] = [
+    col('Account', (identity) => {
+      const label = providerLabel(providers, identity.provider);
+      const brand = providers.find((p) => p.id === identity.provider)?.brand ?? 'oidc';
+      return <AccountCell icon={<ProviderMark brand={brand} />} title={label} detailClassName="mono" detail={identity.email} />;
+    }),
+    timeCol('Linked (UTC)', (i) => i.createdAt, { display: 'absolute', label: true }),
+    timeCol('Last sign-in', (i) => i.lastSignInAt, { label: true }),
+  ];
 
   return (
-    <>
-      <Card
-        labelledBy="signin-accounts"
-        title="Sign-in accounts"
-        description="You can sign in with any of these. Link another below."
-      >
-        {(linked !== undefined || message !== null) && (
+    <ResourceSection
+      id="signin-accounts"
+      title="Sign-in accounts"
+      description="You can sign in with any of these. Link another below."
+      banner={
+        (linked !== undefined || message !== null) && (
           <div className="card-body">
-            {linked !== undefined && (
-              <Notice tone="good">{providerLabel(providers, linked)} account linked.</Notice>
-            )}
+            {linked !== undefined && <Notice tone="good">{providerLabel(providers, linked)} account linked.</Notice>}
             <ErrorLine error={message} />
           </div>
-        )}
-
-        {identities.length === 0 ? (
-          <EmptyState title="No account linked">
-            Your next sign-in with a verified <span className="mono">{email}</span> links that
-            account.
-          </EmptyState>
-        ) : (
-          <div className="dt-wrap">
-            <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
-              <th>Account</th>
-              <th className="col-shrink">Linked (UTC)</th>
-              <th className="col-shrink">Last sign-in</th>
-            </>}>
-              {identities.map((identity) => {
-                const label = providerLabel(providers, identity.provider);
-                const brand = providers.find((p) => p.id === identity.provider)?.brand ?? 'oidc';
-                const state = status(identity.id);
-                return (
-                  <ResourceRow key={identity.id} status={state} columns={4} dismiss={dismiss}>
-                    <td>
-                      <span className="cell-account">
-                        <ProviderMark brand={brand} />
-                        <span className="cell-stack">
-                          <span>{label}</span>
-                          {identity.email !== null && <small className="mono">{identity.email}</small>}
-                        </span>
-                      </span>
-                    </td>
-                    <td className="nowrap" data-label="Linked (UTC)">
-                      <Timestamp iso={identity.createdAt} />
-                    </td>
-                    <td className="nowrap cell-muted" data-label="Last sign-in">
-                      {identity.lastSignInAt === null ? (
-                        'Never'
-                      ) : (
-                        <Timestamp iso={identity.lastSignInAt} display="relative" />
-                      )}
-                    </td>
-                    <ActionCell status={state}>
-                      <ConfirmButton
-                        trigger="Unlink"
-                        title={`Unlink this ${label} account?`}
-                        body={
-                          identities.length === 1 ? (
-                            <>
-                              It stops signing you in, and every session it opened ends now,
-                              this one included if you signed in with it. Your next sign-in
-                              with any account whose verified email is{' '}
-                              <span className="mono">{email}</span> links that account instead.
-                            </>
-                          ) : (
-                            <>
-                              It stops signing you in, and every session it opened ends now,
-                              this one included if you signed in with it.
-                            </>
-                          )
-                        }
-                        confirmLabel="Unlink"
-                        onConfirm={() => unlink({ ...identity, label })}
-                      />
-                    </ActionCell>
-                  </ResourceRow>
-                );
-              })}
-            </Table>
-          </div>
-        )}
-      </Card>
-      {providers.length > 0 && (
-        <div className="table-actions">
-          <span className="hint">Link another account</span>
-          {providers.map((provider) => (
-            <a
-              key={provider.id}
-              className="btn"
-              href={`/auth/signin/${encodeURIComponent(provider.id)}?link=1`}
-              onClick={(event) => {
-                event.preventDefault();
-                const href = event.currentTarget.href;
-                void linkWhenFresh().then((go) => go && window.location.assign(href));
-              }}
-            >
-              <ProviderMark brand={provider.brand} size={14} />
-              {provider.label}
-            </a>
-          ))}
-        </div>
-      )}
-    </>
+        )
+      }
+      items={identities}
+      idOf={(identity) => identity.id}
+      queryKey={change.list.queryKey}
+      tableClassName="dt stacks stacks-inline"
+      columns={columns}
+      empty={{
+        title: 'No account linked',
+        body: <>Your next sign-in with a verified <span className="mono">{email}</span> links that account.</>,
+      }}
+      actions={(identity) => {
+        const label = providerLabel(providers, identity.provider);
+        return (
+          <ConfirmButton
+            trigger="Unlink"
+            title={`Unlink this ${label} account?`}
+            body={
+              <>
+                It stops signing you in, and every session it opened ends now, this one included if you signed in with it.
+                {identities.length === 1 && (
+                  <> Your next sign-in with any account whose verified email is <span className="mono">{email}</span> links that account instead.</>
+                )}
+              </>
+            }
+            confirmLabel="Unlink"
+            onConfirm={() => unlink({ ...identity, label })}
+          />
+        );
+      }}
+      tableActions={
+        providers.length > 0 && (
+          <>
+            <span className="hint">Link another account</span>
+            {providers.map((provider) => (
+              <a
+                key={provider.id}
+                className="btn"
+                href={`/auth/signin/${encodeURIComponent(provider.id)}?link=1`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  const href = event.currentTarget.href;
+                  void linkWhenFresh().then((go) => go && window.location.assign(href));
+                }}
+              >
+                <ProviderMark brand={provider.brand} size={14} />
+                {provider.label}
+              </a>
+            ))}
+          </>
+        )
+      }
+    />
   );
 }
 
-function Sessions({
-  sessions,
-  providers,
-  passkeys,
-}: {
+function Sessions({ sessions, providers, passkeys }: {
   sessions: SessionRow[];
   providers: Provider[];
   passkeys: boolean;
 }) {
   const change = endSession(useCoffre());
   const end = useChange(change);
-  const { status, dismiss } = useChangeStatus(change.list.queryKey);
+
+  const columns: ResourceColumn<SessionRow>[] = [
+    col('Where', (session) => (
+      <AccountCell
+        icon={session.kind === 'cli' ? <Terminal size={15} /> : <Monitor size={15} />}
+        title={
+          <>
+            {session.label ?? (session.kind === 'cli' ? 'Command line' : 'Browser')}{' '}
+            {session.current && <span className="tag tag-blue">This browser</span>}
+          </>
+        }
+        detail={
+          <>
+            {session.kind === 'cli' ? 'coffre login' : `via ${providerLabel(providers, session.provider)}`}
+            {passkeys && session.kind === 'browser' && <PasskeyConfirmation confirmedAt={session.confirmedAt} />}
+            {session.lastUsedIp !== null && <>{' · '}<span className="mono">{session.lastUsedIp}</span></>}
+          </>
+        }
+      />
+    )),
+    timeCol('Last active', (s) => s.lastUsedAt ?? s.createdAt, { label: true }),
+    timeCol('Expires', (s) => s.expiresAt, { label: true }),
+  ];
 
   return (
-    <Card
-      labelledBy="sessions"
+    <ResourceSection
+      id="sessions"
       title="Sessions"
       description="Browsers and command lines signed in as you."
-    >
-      {sessions.length === 0 ? (
-        <EmptyState title="No sessions">Nothing is signed in as you right now.</EmptyState>
-      ) : (
-        <div className="dt-wrap">
-          <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
-            <th>Where</th>
-            <th className="col-shrink">Last active</th>
-            <th className="col-shrink">Expires</th>
-          </>}>
-            {sessions.map((session) => {
-              const state = status(session.id);
-              return (
-                <ResourceRow key={session.id} status={state} columns={4} dismiss={dismiss}>
-                  <td>
-                    <span className="cell-account">
-                      {session.kind === 'cli' ? <Terminal size={15} /> : <Monitor size={15} />}
-                      <span className="cell-stack">
-                        <span>
-                          {session.label ?? (session.kind === 'cli' ? 'Command line' : 'Browser')}{' '}
-                          {session.current && <span className="tag tag-blue">This browser</span>}
-                        </span>
-                        <small>
-                          {session.kind === 'cli'
-                            ? 'coffre login'
-                            : `via ${providerLabel(providers, session.provider)}`}
-                          {passkeys && session.kind === 'browser' && <PasskeyConfirmation confirmedAt={session.confirmedAt} />}
-                          {session.lastUsedIp !== null && (
-                            <>
-                              {' · '}
-                              <span className="mono">{session.lastUsedIp}</span>
-                            </>
-                          )}
-                        </small>
-                      </span>
-                    </span>
-                  </td>
-                  <td className="nowrap cell-muted" data-label="Last active">
-                    <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />
-                  </td>
-                  <td className="nowrap cell-muted" data-label="Expires">
-                    <Timestamp iso={session.expiresAt} display="relative" />
-                  </td>
-                  <td className="col-actions">
-                    {session.current ? (
-                      <form method="post" action="/auth/signout">
-                        <button className="act" type="submit">
-                          <SignOut size={13} />
-                          Sign out
-                        </button>
-                      </form>
-                    ) : state.state === 'pending' ? (
-                      <RowPending status={state} />
-                    ) : (
-                      <ConfirmButton
-                        trigger="End"
-                        title={`End this ${session.kind === 'cli' ? 'command line' : 'browser'} session?`}
-                        body={
-                          <>
-                            {session.label ?? (session.kind === 'cli' ? 'The command line' : 'The browser')}
-                            {session.lastUsedIp !== null && (
-                              <>
-                                {' '}at <span className="mono">{session.lastUsedIp}</span>
-                              </>
-                            )}
-                            , last active{' '}
-                            <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />, will be
-                            signed out.
-                          </>
-                        }
-                        confirmLabel="End session"
-                        onConfirm={() => end(session)}
-                      />
-                    )}
-                  </td>
-                </ResourceRow>
-              );
-            })}
-          </Table>
-        </div>
-      )}
-    </Card>
+      items={sessions}
+      idOf={(session) => session.id}
+      queryKey={change.list.queryKey}
+      tableClassName="dt stacks stacks-inline"
+      columns={columns}
+      empty={{ title: 'No sessions', body: 'Nothing is signed in as you right now.' }}
+      actions={(session) =>
+        session.current ? (
+          <form method="post" action="/auth/signout">
+            <button className="act" type="submit"><SignOut size={13} />Sign out</button>
+          </form>
+        ) : (
+          <ConfirmButton
+            trigger="End"
+            title={`End this ${session.kind === 'cli' ? 'command line' : 'browser'} session?`}
+            body={
+              <>
+                {session.label ?? (session.kind === 'cli' ? 'The command line' : 'The browser')}
+                {session.lastUsedIp !== null && <> at <span className="mono">{session.lastUsedIp}</span></>}
+                , last active <Timestamp iso={session.lastUsedAt ?? session.createdAt} display="relative" />, will be signed out.
+              </>
+            }
+            confirmLabel="End session"
+            onConfirm={() => end(session)}
+          />
+        )
+      }
+    />
   );
 }
 
@@ -428,24 +326,14 @@ function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
 
 function ConnectAnApp({ url }: { url: string }) {
   return (
-    <Card
-      labelledBy="connect"
-      title="Connect an app"
-      description="Claude, or any other MCP client, connects at this address once you approve it."
-    >
+    <Card labelledBy="connect" title="Connect an app" description="Claude, or any other MCP client, connects at this address once you approve it.">
       <dl className="facts">
-        <Fact label="MCP URL">
-          <CopyLine value={url} label="Copy the URL" />
-        </Fact>
+        <Fact label="MCP URL"><CopyLine value={url} label="Copy the URL" /></Fact>
         <Fact label="Claude Code">
           <CopyLine value={`claude mcp add --transport http coffre ${url}`} label="Copy the command" />
-          <span className="hint">
-            Then run <span className="mono">/mcp</span> in Claude Code to sign in.
-          </span>
+          <span className="hint">Then run <span className="mono">/mcp</span> in Claude Code to sign in.</span>
         </Fact>
-        <Fact label="claude.ai">
-          <span>In Customize › Connectors, choose Add custom connector, then paste the URL.</span>
-        </Fact>
+        <Fact label="claude.ai"><span>In Customize › Connectors, choose Add custom connector, then paste the URL.</span></Fact>
       </dl>
     </Card>
   );

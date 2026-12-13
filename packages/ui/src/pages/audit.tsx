@@ -1,37 +1,32 @@
-import { Column, Table } from '../components/table';
-import { type AuditEntryView } from '@coffre/client';
+import type { AuditEntryView } from '@coffre/client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useCoffre } from '../lib/coffre';
-import { queries } from '../lib/queries';
 import { proofOf, remember, shownProofs, type Head, type Proof, type Proved } from '../lib/audit-proofs';
-import {
-  decidedBy,
-  describe,
-  lines,
-  perSecret,
-  runLabel,
-  who,
-} from '../lib/audit-sentences';
-import { absolute, EmptyState, Notice, Timestamp, Toggletip } from '../components/ui';
-import { memberName, Sentence } from '../components/audit-sentence';
-import { ClosedDoor, PageHeader } from '../components/page';
-import {
-  Activity,
-  AlertTriangle,
-  ChevronRight,
-  Clock,
-  Ledger,
-  ShieldCheck,
-  SlashCircle,
-  User,
-  X,
-} from '../components/icons';
+import { decidedBy, describe, lines, perSecret, runLabel, who } from '../lib/audit-sentences';
+import { useCoffre } from '../lib/coffre';
 import { pageRoute } from '../lib/page-route';
+import { queries } from '../lib/queries';
 import type { audit } from '../options';
+import { memberName, Sentence } from '../components/audit-sentence';
+import { Activity, AlertTriangle, ChevronRight, Clock, Ledger, ShieldCheck, SlashCircle, User, X } from '../components/icons';
+import { ClosedDoor, PageHeader } from '../components/page';
+import { ResourceSection, type ResourceColumn } from '../components/resource-section';
+import { absolute, Notice, Timestamp, Toggletip } from '../components/ui';
 
 const Route = pageRoute<typeof audit>();
+
+type Entry = AuditEntryView;
+type Filters = { decision?: 'deny'; actorId?: string };
+type AuditContext = { filters: Filters; detail?: '1' };
+
+const AUDIT_COLUMNS: readonly ResourceColumn<Entry[]>[] = [
+  { id: 'seq', header: '#', headerClassName: 'n', headerTitle: 'Sequence number in the log', render: () => null },
+  { id: 'when', header: 'When (UTC)', icon: Clock, headerClassName: 'col-shrink', render: () => null },
+  { id: 'who', header: 'Who', icon: User, headerClassName: 'col-shrink', render: () => null },
+  { id: 'what', header: 'What they did', icon: Activity, render: () => null },
+  { id: 'decided', header: 'Decided by', icon: ShieldCheck, headerClassName: 'col-shrink', render: () => null },
+];
 
 export function AuditPage() {
   const search = Route.useSearch();
@@ -80,13 +75,7 @@ export function AuditPage() {
         title="Audit"
         actions={
           <div className="chain-live" aria-live="polite" aria-atomic="true">
-            <ProofStatus
-              head={result.head}
-              counts={counts}
-              pruned={pruned.count > 0}
-              checking={entries.isFetching}
-              onCheck={() => void entries.refetch()}
-            />
+            <ProofStatus head={result.head} counts={counts} pruned={pruned.count > 0} checking={entries.isFetching} onCheck={() => void entries.refetch()} />
           </div>
         }
       />
@@ -124,65 +113,39 @@ export function AuditPage() {
 
       <div className="toolbar">
         <nav className="segmented" aria-label="Show">
-          <Link to="/audit" search={{ actorId }} activeOptions={{ exact: true }}>
-            Actions
-          </Link>
-          <Link to="/audit" search={{ actorId, detail: '1' }} activeOptions={{ exact: true }}>
-            Everything
-          </Link>
+          <Link to="/audit" search={{ actorId }} activeOptions={{ exact: true }}>Actions</Link>
+          <Link to="/audit" search={{ actorId, detail: '1' }} activeOptions={{ exact: true }}>Everything</Link>
           <Link to="/audit" search={{ actorId, decision: 'deny', detail: '1' }} activeOptions={{ exact: true }}>
-            <SlashCircle size={13} />
-            Denials
+            <SlashCircle size={13} />Denials
           </Link>
         </nav>
 
         {actorId !== undefined && (
-          <Link
-            className="filter-chip"
-            to="/audit"
-            search={{ ...filters, actorId: undefined, detail: search.detail }}
-            aria-label={`Stop filtering by ${actorId}`}
-          >
+          <Link className="filter-chip" to="/audit" search={{ ...filters, actorId: undefined, detail: search.detail }} aria-label={`Stop filtering by ${actorId}`}>
             Actor <span className="mono">{actorId}</span>
             <X size={13} />
           </Link>
         )}
       </div>
 
-      <section className="card card-wide" aria-label="Audit entries">
-        {shown.length === 0 ? (
-          <EmptyState title={deniedOnly ? 'No denials recorded' : 'Nothing recorded yet'}>
-            {deniedOnly
-              ? 'Nobody has been turned away.'
-              : 'The log fills as people read and write secrets and change who has access.'}
-          </EmptyState>
-        ) : (
-          <div className="dt-wrap">
-            <Table className="dt audit events stacks" headings={<>
-              <th className="n" title="Sequence number in the log">
-                #
-              </th>
-              <Column className="col-shrink" icon={Clock}>When (UTC)</Column>
-              <Column className="col-shrink" icon={User}>Who</Column>
-              <Column icon={Activity}>What they did</Column>
-              <Column className="col-shrink" icon={ShieldCheck}>Decided by</Column>
-            </>}>
-              {shown.map((batch) => (
-                <Line key={batch[0]!.seq} batch={batch} filters={filters} detail={search.detail} proof={proof} />
-              ))}
-            </Table>
-          </div>
-        )}
-      </section>
-
+      <ResourceSection
+        wide
+        ariaLabel="Audit entries"
+        items={shown}
+        idOf={(batch) => String(batch[0]!.seq)}
+        tableClassName="dt audit events stacks"
+        columns={AUDIT_COLUMNS}
+        empty={{
+          title: deniedOnly ? 'No denials recorded' : 'Nothing recorded yet',
+          body: deniedOnly ? 'Nobody has been turned away.' : 'The log fills as people read and write secrets and change who has access.',
+        }}
+        renderBody={({ items }) =>
+          items.map((batch) => <Line key={batch[0]!.seq} batch={batch} filters={filters} detail={search.detail} proof={proof} />)
+        }
+      />
     </>
   );
 }
-
-type Entry = AuditEntryView;
-type Filters = { decision?: 'deny'; actorId?: string };
-
-type AuditContext = { filters: Filters; detail?: '1' };
 
 function Line({ batch, proof, ...context }: AuditContext & { batch: Entry[]; proof: (entry: Entry) => Proof }) {
   const proofs = batch.map(proof);
@@ -237,12 +200,8 @@ function Row({ batch, seq, filters, detail, proof, toggle, child }: AuditContext
   ].filter(Boolean);
   return (
     <tr className={classes.length === 0 ? undefined : classes.join(' ')} data-proof={proof}>
-      <td className="n" data-label="Sequence">
-        {seq}
-      </td>
-      <td className="nowrap cell-mono" data-label="When (UTC)">
-        <Timestamp iso={entry.occurredAt} precise />
-      </td>
+      <td className="n" data-label="Sequence">{seq}</td>
+      <td className="nowrap cell-mono" data-label="When (UTC)"><Timestamp iso={entry.occurredAt} precise /></td>
       <td data-label="Who">
         <span className="actor">
           <Link to="/audit" search={{ ...filters, actorId: entry.actorId, detail }}>
@@ -250,14 +209,10 @@ function Row({ batch, seq, filters, detail, proof, toggle, child }: AuditContext
           </Link>
         </span>
         {entry.run !== null && (
-          <small className="actor-run" title={`Exchanged in entry ${entry.run.exchangeSeq}`}>
-            {runLabel(entry.run)}
-          </small>
+          <small className="actor-run" title={`Exchanged in entry ${entry.run.exchangeSeq}`}>{runLabel(entry.run)}</small>
         )}
         {entry.token != null && (
-          <small className="actor-run" title={`Personal token ${entry.token.id}`}>
-            via token “{entry.token.label}”
-          </small>
+          <small className="actor-run" title={`Personal token ${entry.token.id}`}>via token “{entry.token.label}”</small>
         )}
       </td>
       <td className="cell-sentence" data-label="What they did">
@@ -265,7 +220,7 @@ function Row({ batch, seq, filters, detail, proof, toggle, child }: AuditContext
           {toggle}
           {entry.action === 'vault.tampered' && <AlertTriangle size={13} />}
           <Sentence parts={parts} />
-          {proof === 'failed' && <BreakMark />}
+          {proof === 'failed' && <span className="break-mark"><AlertTriangle size={11} />not as signed</span>}
           {proof === 'unproven' && <span className="unproven-mark">not proven</span>}
         </span>
       </td>
@@ -280,15 +235,6 @@ function Row({ batch, seq, filters, detail, proof, toggle, child }: AuditContext
   );
 }
 
-function BreakMark() {
-  return (
-    <span className="break-mark">
-      <AlertTriangle size={11} />
-      not as signed
-    </span>
-  );
-}
-
 function where(hole: { above: number | null; below: number | null }): string {
   if (hole.above !== null && hole.below !== null) return ` between entries ${hole.below} and ${hole.above}`;
   if (hole.below !== null) return ` after entry ${hole.below}`;
@@ -296,13 +242,7 @@ function where(hole: { above: number | null; below: number | null }): string {
   return '';
 }
 
-function ProofStatus({
-  head,
-  counts,
-  pruned,
-  checking,
-  onCheck,
-}: {
+function ProofStatus({ head, counts, pruned, checking, onCheck }: {
   head: Head;
   counts: Record<Proof, number>;
   pruned: boolean;
@@ -311,65 +251,41 @@ function ProofStatus({
 }) {
   const plural = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'entry' : 'entries'}`;
   const again = (
-    <button type="button" className="btn btn-sm" disabled={checking} onClick={onCheck}>
-      Check again
-    </button>
+    <button type="button" className="btn btn-sm" disabled={checking} onClick={onCheck}>Check again</button>
   );
   if (counts.failed > 0) {
     return (
       <div className="chain">
-        <span className="chain-flag chain-flag-bad">
-          <AlertTriangle size={14} />
-          {plural(counts.failed)} not as signed
-        </span>
+        <span className="chain-flag chain-flag-bad"><AlertTriangle size={14} />{plural(counts.failed)} not as signed</span>
         {(counts.unproven > 0 || pruned) && again}
       </div>
     );
   }
-
   if (head === null) {
     return (
       <div className="chain">
-        <Toggletip
-          align="end"
-          label="The vault vouched for no head of the log: it has signed none yet, or the one in the database is not one it signed. No entry below is proven."
-        >
-          <button type="button" className="chain-flag chain-flag-warn">
-            <AlertTriangle size={14} />
-            Not proven
-          </button>
+        <Toggletip align="end" label="The vault vouched for no head of the log: it has signed none yet, or the one in the database is not one it signed. No entry below is proven.">
+          <button type="button" className="chain-flag chain-flag-warn"><AlertTriangle size={14} />Not proven</button>
         </Toggletip>
         {again}
       </div>
     );
   }
-
   const signed = `${absolute(head.signedAt, false)} UTC`;
   return (
     <div className="chain">
       {counts.unproven > 0 && (
         <>
-          <Toggletip
-            align="end"
-            label={`Past the head the vault signed at ${signed}, of ${head.size.toLocaleString('en')} entries: signed since, or put there by something with direct access to the database. Checking again, against a newer head, settles the first.`}
-          >
-            <button type="button" className="chain-note">
-              {plural(counts.unproven)} not proven
-            </button>
+          <Toggletip align="end" label={`Past the head the vault signed at ${signed}, of ${head.size.toLocaleString('en')} entries: signed since, or put there by something with direct access to the database. Checking again, against a newer head, settles the first.`}>
+            <button type="button" className="chain-note">{plural(counts.unproven)} not proven</button>
           </Toggletip>
           {again}
         </>
       )}
       {pruned && counts.unproven === 0 && again}
       {counts.proven > 0 && (
-        <Toggletip
-          align="end"
-          label={`Each entry below the vault’s head, signed at ${signed}, is proven against it: what it records is what the vault signed, where it signed it.`}
-        >
-          <button type="button" className="chain-seal">
-            <ShieldCheck size={14} />
-            Proven
-          </button>
+        <Toggletip align="end" label={`Each entry below the vault’s head, signed at ${signed}, is proven against it: what it records is what the vault signed, where it signed it.`}>
+          <button type="button" className="chain-seal"><ShieldCheck size={14} />Proven</button>
         </Toggletip>
       )}
     </div>

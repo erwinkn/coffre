@@ -1,25 +1,17 @@
-import type { AuthInfo, CoffreClient, Member } from '@coffre/client';
+import { CoffreError, type AuthInfo, type CoffreClient, type Member } from '@coffre/client';
 import { EVERYWHERE, INSTANCE_ROLES } from '@coffre/core/access';
 import { QueryClient, queryOptions, type FetchQueryOptions, type QueryKey } from '@tanstack/react-query';
 
 import { deriveUiCapabilities } from './capabilities.ts';
-import { memberRef, statusOf, uiResult } from './coffre.ts';
+import { failureMessage, memberRef, statusOf, uiResult } from './coffre.ts';
 import { isActiveAccessibleEnvironment } from './project-environments.ts';
 import type { DirectoryPrincipal, GrantRow, Me, ProjectSummary } from '../shared/models';
 
 export const FRESH_MS = 10_000;
+export const AUDIT_PAGE_SIZE = 200;
 
-export function createQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        staleTime: FRESH_MS,
-        refetchOnWindowFocus: true,
-        retry: false,
-      },
-    },
-  });
-}
+export const createQueryClient = (): QueryClient =>
+  new QueryClient({ defaultOptions: { queries: { staleTime: FRESH_MS, refetchOnWindowFocus: true, retry: false } } });
 
 type Place = { project: string; environment: string };
 
@@ -29,6 +21,7 @@ export const keys = {
   projects: ['projects'],
   grants: (project: string) => ['grants', project],
   secrets: ({ project, environment }: Place) => ['secrets', project, environment],
+  secretVersions: ({ project, environment }: Place, key: string, version: number | null) => ['secret-versions', project, environment, key, version],
   references: (path: string) => ['references', path],
   missing: ({ project, environment }: Place) => ['missing', project, environment],
   personal: (project: string) => ['personal', project],
@@ -78,193 +71,102 @@ function grantRows(members: Member[]): GrantRow[] {
   ]);
 }
 
-function listDirectory(client: CoffreClient) {
-  return uiResult(async () => {
-    const { members, removed } = await client.members.list();
-    const principals: DirectoryPrincipal[] = members.map(
-      ({ principalType, principalId, instanceRole, scope, tampered, managed, declared, grants }) => ({
-        principalType,
-        principalId,
-        instanceRole,
-        scope,
-        tampered,
-        managed,
-        declared,
-        grants: grants.map(({ project, environment }) => ({ project, environment })),
-      }),
-    );
-    return { principals, removed };
-  });
-}
-
 const readProjects = (client: CoffreClient) => uiResult(() => client.projects.list());
-
 export type ProjectsResult = Awaited<ReturnType<typeof readProjects>>;
-
 export type AuditSearch = { decision?: 'deny'; actorId?: string; detail?: '1' };
 
-export const AUDIT_PAGE_SIZE = 200;
+const resource = <T extends object, K extends QueryKey>(queryKey: K, read: () => Promise<T>) =>
+  queryOptions({ queryKey, queryFn: () => uiResult(read) });
 
-function resource<T extends object, K extends QueryKey>(queryKey: K, read: () => Promise<T>) {
-  return queryOptions({ queryKey, queryFn: () => uiResult(read) });
-}
-
-function restricted<T extends object>(key: QueryKey, allowed: boolean, read: () => Promise<T>) {
-  return queryOptions({
-    queryKey: [...key, { allowed }],
-    queryFn: () => allowed ? uiResult(read) : Promise.resolve(null),
-  });
-}
+const restricted = <T extends object>(key: QueryKey, allowed: boolean, read: () => Promise<T>) =>
+  queryOptions({ queryKey: [...key, { allowed }], queryFn: () => (allowed ? uiResult(read) : Promise.resolve(null)) });
 
 export const queries = {
-  me: (client: CoffreClient) =>
-    queryOptions({
-      queryKey: keys.me,
-      queryFn: async (): Promise<Me | null> => {
-        try {
-          return await client.me();
-        } catch (error) {
-          if (statusOf(error) === 401) return null;
-          throw error;
-        }
-      },
-    }),
-
+  me: (client: CoffreClient) => queryOptions({
+    queryKey: keys.me,
+    queryFn: async (): Promise<Me | null> => {
+      try { return await client.me(); } catch (error) { if (statusOf(error) === 401) return null; throw error; }
+    },
+  }),
   auth: (client: CoffreClient) => queryOptions({ queryKey: keys.auth, queryFn: (): Promise<AuthInfo> => client.auth() }),
-
-  projects: (client: CoffreClient) =>
-    queryOptions({ queryKey: keys.projects, queryFn: () => readProjects(client) }),
-
-  githubRepositories: (client: CoffreClient) =>
-    queryOptions({
-      queryKey: keys.githubRepositories,
-      queryFn: () => client.bindings.repositories(),
-      staleTime: 60_000,
-      refetchOnWindowFocus: false,
+  projects: (client: CoffreClient) => queryOptions({ queryKey: keys.projects, queryFn: () => readProjects(client) }),
+  githubRepositories: (client: CoffreClient) => queryOptions({
+    queryKey: keys.githubRepositories, queryFn: () => client.bindings.repositories(), staleTime: 60_000, refetchOnWindowFocus: false,
+  }),
+  tokenPlan: (client: CoffreClient, member: string, scope: Record<string, string>) => queryOptions({
+    queryKey: keys.tokenPlan(member, scope),
+    queryFn: () => client.tokens.preview(member, { label: null, expiresInDays: 1, scope }).catch((failure: unknown) => {
+      const status = statusOf(failure);
+      if (status !== undefined && status >= 400 && status < 500) return null;
+      throw failure;
     }),
-
-  tokenPlan: (client: CoffreClient, member: string, scope: Record<string, string>) =>
-    queryOptions({
-      queryKey: keys.tokenPlan(member, scope),
-      queryFn: () => client.tokens.preview(member, { label: null, expiresInDays: 1, scope }).catch((failure: unknown) => {
-        const status = statusOf(failure);
-        if (status !== undefined && status >= 400 && status < 500) return null;
-        throw failure;
-      }),
-      staleTime: 60_000,
-      refetchOnWindowFocus: false,
-      retry: false,
-    }),
-
-  grants: (client: CoffreClient, project: string) =>
-    resource(keys.grants(project), async () => ({ grants: grantRows((await client.members.list(project)).members) })),
-
-  secrets: (client: CoffreClient, place: Place) =>
-    resource(keys.secrets(place), () => client.secrets.list(`${place.project}/${place.environment}`)),
-
-  missing: (client: CoffreClient, place: Place) =>
-    resource(keys.missing(place), () => client.environments.missing(`${place.project}/${place.environment}`)),
-
-  personal: (client: CoffreClient, project: string) =>
-    resource(keys.personal(project), () => client.environments.personal(project)),
-
-  references: (client: CoffreClient, path: string) =>
-    resource(keys.references(path), () => client.references.list(path)),
-
-  directory: (client: CoffreClient, owner: boolean) =>
-    queryOptions({
-      queryKey: [...keys.directory, { owner }],
-      queryFn: () =>
-        owner
-          ? listDirectory(client)
-          : Promise.resolve({
-              ok: false as const,
-              error: 'Only admins and owners manage users, and service accounts are set up by those who hold access where the instance lets them.',
-              signedOut: false,
+    staleTime: 60_000, refetchOnWindowFocus: false, retry: false,
+  }),
+  grants: (client: CoffreClient, project: string) => resource(keys.grants(project), async () => ({ grants: grantRows((await client.members.list(project)).members) })),
+  secrets: (client: CoffreClient, place: Place) => resource(keys.secrets(place), () => client.secrets.list(`${place.project}/${place.environment}`)),
+  secretVersions: (client: CoffreClient, place: Place, key: string, version: number | null) => queryOptions({
+    queryKey: keys.secretVersions(place, key, version),
+    queryFn: () => client.secrets.history(`${place.project}/${place.environment}/${key}`).then(
+      (result) => ({ ok: true as const, ...result }),
+      (failure: unknown) => ({ ok: false as const, error: failure instanceof CoffreError ? failureMessage(failure) : 'The version history could not be loaded.' }),
+    ),
+  }),
+  missing: (client: CoffreClient, place: Place) => resource(keys.missing(place), () => client.environments.missing(`${place.project}/${place.environment}`)),
+  personal: (client: CoffreClient, project: string) => resource(keys.personal(project), () => client.environments.personal(project)),
+  references: (client: CoffreClient, path: string) => resource(keys.references(path), () => client.references.list(path)),
+  directory: (client: CoffreClient, owner: boolean) => queryOptions({
+    queryKey: [...keys.directory, { owner }],
+    queryFn: () => owner
+      ? uiResult(async () => {
+          const { members, removed } = await client.members.list();
+          const principals: DirectoryPrincipal[] = members.map(
+            ({ principalType, principalId, instanceRole, scope, tampered, managed, declared, grants }) => ({
+              principalType, principalId, instanceRole, scope, tampered, managed, declared,
+              grants: grants.map(({ project, environment }) => ({ project, environment })),
             }),
-    }),
-
-  memberAccess: (client: CoffreClient, member: string, allowed: boolean) =>
-    restricted(keys.memberAccess(member), allowed, () => client.members.access(member)),
-
-  report: (client: CoffreClient, member: string, owner: boolean) =>
-    queryOptions({
-      queryKey: [...keys.report(member), { owner }],
-      queryFn: () =>
-        owner
-          ? uiResult(async () => {
-              try {
-                return { report: await client.members.get(member) };
-              } catch (error) {
-                if (statusOf(error) === 404) return { report: null };
-                throw error;
-              }
-            })
-          : Promise.resolve(null),
-    }),
-
-  credentials: (client: CoffreClient, member: string, allowed: boolean) =>
-    restricted(keys.credentials(member), allowed, () => client.tokens.list(member)),
-
-  bindings: (client: CoffreClient, member: string, allowed: boolean) =>
-    restricted(keys.bindings(member), allowed, () => client.bindings.list(member)),
-
-  identities: (client: CoffreClient) =>
-    resource(keys.identities, () => client.identities.list()),
-
-  sessions: (client: CoffreClient) =>
-    resource(keys.sessions, () => client.sessions.list()),
-
-  passkeys: (client: CoffreClient, allowed: boolean) =>
-    restricted(keys.passkeys, allowed, () => client.passkeys.list()),
-
-  apps: (client: CoffreClient) =>
-    resource(keys.apps, () => client.apps.list()),
-
-  auditKeys: (client: CoffreClient, allowed: boolean) =>
-    restricted(keys.auditKeys, allowed, () => client.audit.keys()),
-
-  settings: (client: CoffreClient, allowed: boolean) =>
-    restricted(keys.settings, allowed, () => client.settings.get()),
-
-  roles: (client: CoffreClient) =>
-    resource(keys.roles, () => client.roles.list()),
-
-  auditEntries: (client: CoffreClient, search: AuditSearch) =>
-    queryOptions({
-      queryKey: [...keys.audit, 'entries', search],
-      staleTime: 0,
-      queryFn: () =>
-        uiResult(() =>
-          client.audit.list({
-            limit: AUDIT_PAGE_SIZE,
-            decision: search.decision,
-            actor: search.actorId,
-            detail: search.detail,
-          }),
-        ),
-    }),
-
-  deletion: (client: CoffreClient, path: string) =>
-    queryOptions({
-      queryKey: ['deletion', path],
-      staleTime: 0,
-      gcTime: 0,
-      queryFn: () =>
-        uiResult(async () => {
-          const { deletion } = path.includes('/')
-            ? await client.environments.previewDelete(path)
-            : await client.projects.previewDelete(path);
-          return { deletion };
+          );
+          return { principals, removed };
+        })
+      : Promise.resolve({
+          ok: false as const,
+          error: 'Only admins and owners manage users, and service accounts are set up by those who hold access where the instance lets them.',
+          signedOut: false,
         }),
-    }),
+  }),
+  memberAccess: (client: CoffreClient, member: string, allowed: boolean) => restricted(keys.memberAccess(member), allowed, () => client.members.access(member)),
+  report: (client: CoffreClient, member: string, owner: boolean) => queryOptions({
+    queryKey: [...keys.report(member), { owner }],
+    queryFn: () => owner
+      ? uiResult(async () => {
+          try { return { report: await client.members.get(member) }; } catch (error) { if (statusOf(error) === 404) return { report: null }; throw error; }
+        })
+      : Promise.resolve(null),
+  }),
+  credentials: (client: CoffreClient, member: string, allowed: boolean) => restricted(keys.credentials(member), allowed, () => client.tokens.list(member)),
+  bindings: (client: CoffreClient, member: string, allowed: boolean) => restricted(keys.bindings(member), allowed, () => client.bindings.list(member)),
+  identities: (client: CoffreClient) => resource(keys.identities, () => client.identities.list()),
+  sessions: (client: CoffreClient) => resource(keys.sessions, () => client.sessions.list()),
+  passkeys: (client: CoffreClient, allowed: boolean) => restricted(keys.passkeys, allowed, () => client.passkeys.list()),
+  apps: (client: CoffreClient) => resource(keys.apps, () => client.apps.list()),
+  auditKeys: (client: CoffreClient, allowed: boolean) => restricted(keys.auditKeys, allowed, () => client.audit.keys()),
+  settings: (client: CoffreClient, allowed: boolean) => restricted(keys.settings, allowed, () => client.settings.get()),
+  roles: (client: CoffreClient) => resource(keys.roles, () => client.roles.list()),
+  auditEntries: (client: CoffreClient, search: AuditSearch) => queryOptions({
+    queryKey: [...keys.audit, 'entries', search],
+    staleTime: 0,
+    queryFn: () => uiResult(() => client.audit.list({ limit: AUDIT_PAGE_SIZE, decision: search.decision, actor: search.actorId, detail: search.detail })),
+  }),
+  deletion: (client: CoffreClient, path: string) => queryOptions({
+    queryKey: ['deletion', path],
+    staleTime: 0,
+    gcTime: 0,
+    queryFn: () => uiResult(async () => ({
+      deletion: (path.includes('/') ? await client.environments.previewDelete(path) : await client.projects.previewDelete(path)).deletion,
+    })),
+  }),
 };
 
-export function shellOf(
-  auth: AuthInfo,
-  me: Me | null,
-  projects: ProjectsResult,
-) {
+export function shellOf(auth: AuthInfo, me: Me | null, projects: ProjectsResult) {
   const listed = projects.ok ? projects.projects : [];
   const member: Me | null = me?.registered === true ? me : null;
   return {
@@ -284,16 +186,12 @@ export function shellOf(
 }
 
 export type Shell = ReturnType<typeof shellOf>;
-
 export type Freshness = 'fresh' | 'cached';
 
-function read<T, TKey extends QueryKey>(queryClient: QueryClient, options: FetchQueryOptions<T, Error, T, TKey>, freshness: Freshness): Promise<T> {
-  return freshness === 'fresh' ? queryClient.fetchQuery(options) : queryClient.ensureQueryData({ ...options, revalidateIfStale: true });
-}
+const read = <T, TKey extends QueryKey>(queryClient: QueryClient, options: FetchQueryOptions<T, Error, T, TKey>, freshness: Freshness): Promise<T> =>
+  freshness === 'fresh' ? queryClient.fetchQuery(options) : queryClient.ensureQueryData({ ...options, revalidateIfStale: true });
 
-export async function tabOpens(opens: (freshness: Freshness) => Promise<boolean>): Promise<boolean> {
-  return (await opens('cached')) || opens('fresh');
-}
+export const tabOpens = async (opens: (freshness: Freshness) => Promise<boolean>): Promise<boolean> => (await opens('cached')) || opens('fresh');
 
 export async function loadShell(queryClient: QueryClient, client: CoffreClient, freshness: Freshness = 'fresh'): Promise<Shell> {
   const [auth, me, projects] = await Promise.all([
@@ -307,8 +205,7 @@ export async function loadShell(queryClient: QueryClient, client: CoffreClient, 
 export function projectOf(projects: ProjectsResult, slug: string) {
   if (!projects.ok) return projects;
   const project = projects.projects.find((entry) => entry.slug === slug);
-  if (project === undefined) return { ok: false as const, error: null };
-  return { ok: true as const, project, managesAccess: project.permissions.includes('grant.manage') };
+  return project === undefined ? { ok: false as const, error: null } : { ok: true as const, project, managesAccess: project.permissions.includes('grant.manage') };
 }
 
 export async function loadProject(queryClient: QueryClient, client: CoffreClient, slug: string) {
@@ -317,11 +214,10 @@ export async function loadProject(queryClient: QueryClient, client: CoffreClient
 }
 
 export async function loadEnvironment(queryClient: QueryClient, client: CoffreClient, place: Place) {
-  const others = () =>
-    Promise.all([
-      queryClient.fetchQuery(queries.references(client, `${place.project}/${place.environment}`)),
-      queryClient.fetchQuery(queries.missing(client, place)),
-    ]);
+  const others = () => Promise.all([
+    queryClient.fetchQuery(queries.references(client, `${place.project}/${place.environment}`)),
+    queryClient.fetchQuery(queries.missing(client, place)),
+  ]);
   const found = projectOf(await queryClient.ensureQueryData(queries.projects(client)), place.project);
   const here = found.ok && found.project.archivedAt === null
     ? found.project.environments.find((environment) => environment.slug === place.environment)
@@ -335,9 +231,8 @@ export async function loadEnvironment(queryClient: QueryClient, client: CoffreCl
   return secrets;
 }
 
-export async function loadAudit(queryClient: QueryClient, client: CoffreClient, search: AuditSearch) {
-  return queryClient.fetchQuery(queries.auditEntries(client, search));
-}
+export const loadAudit = (queryClient: QueryClient, client: CoffreClient, search: AuditSearch) =>
+  queryClient.fetchQuery(queries.auditEntries(client, search));
 
 export async function loadDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
@@ -354,29 +249,19 @@ export async function loadSettings(queryClient: QueryClient, client: CoffreClien
   ]);
 }
 
-export function listsServices(shell: Shell): boolean {
-  return shell.capabilities.canManageGrants || shell.capabilities.setsUpServices;
-}
-
-export function waysFor(shell: Shell, managed: boolean): { tokens: boolean; workloads: boolean } {
-  return { tokens: managed && shell.auth.signin !== null, workloads: managed && shell.features.workloads };
-}
+export const listsServices = (shell: Shell): boolean => shell.capabilities.canManageGrants || shell.capabilities.setsUpServices;
+export const waysFor = (shell: Shell, managed: boolean) => ({ tokens: managed && shell.auth.signin !== null, workloads: managed && shell.features.workloads });
 
 export async function loadServiceDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   const directory = await queryClient.fetchQuery(queries.directory(client, listsServices(shell)));
   if (!directory.ok) return directory;
   await Promise.all(
-    directory.principals
-      .filter((principal) => principal.principalType === 'service')
-      .flatMap((principal) => {
-        const member = memberRef('service', principal.principalId);
-        const ways = waysFor(shell, principal.managed === true);
-        return [
-          queryClient.fetchQuery(queries.credentials(client, member, ways.tokens)),
-          queryClient.fetchQuery(queries.bindings(client, member, ways.workloads)),
-        ];
-      }),
+    directory.principals.filter((principal) => principal.principalType === 'service').flatMap((principal) => {
+      const member = memberRef('service', principal.principalId);
+      const ways = waysFor(shell, principal.managed === true);
+      return [queryClient.fetchQuery(queries.credentials(client, member, ways.tokens)), queryClient.fetchQuery(queries.bindings(client, member, ways.workloads))];
+    }),
   );
   return directory;
 }
@@ -385,27 +270,21 @@ export async function loadMember(queryClient: QueryClient, client: CoffreClient,
   const shell = await loadShell(queryClient, client, freshness);
   return read(queryClient, queries.report(client, member, shell.capabilities.runsInstance), freshness);
 }
-
 export type MemberReport = Awaited<ReturnType<typeof loadMember>>;
 
 export async function loadAccess(queryClient: QueryClient, client: CoffreClient, member: string, freshness: Freshness = 'fresh') {
   const shell = await loadShell(queryClient, client, freshness);
   return read(queryClient, queries.memberAccess(client, member, listsAccess(shell)), freshness);
 }
+export type MemberAccessResult = Awaited<ReturnType<typeof loadAccess>>;
 
 export async function loadPrincipal(queryClient: QueryClient, client: CoffreClient, principalType: 'user' | 'service', principalId: string) {
   const member = memberRef(principalType, principalId);
-  await Promise.all([
-    loadMember(queryClient, client, member),
-    principalType === 'service' ? loadSignIn(queryClient, client, member) : loadAccess(queryClient, client, member),
-  ]);
+  await Promise.all([loadMember(queryClient, client, member), principalType === 'service' ? loadSignIn(queryClient, client, member) : loadAccess(queryClient, client, member)]);
 }
 
 export async function loadSignIn(queryClient: QueryClient, client: CoffreClient, member: string, freshness: Freshness = 'fresh') {
-  const [shell, access] = await Promise.all([
-    loadShell(queryClient, client, freshness),
-    loadAccess(queryClient, client, member, freshness),
-  ]);
+  const [shell, access] = await Promise.all([loadShell(queryClient, client, freshness), loadAccess(queryClient, client, member, freshness)]);
   const ways = signInWays(shell, access);
   if (ways !== null) {
     await Promise.all([
@@ -416,15 +295,11 @@ export async function loadSignIn(queryClient: QueryClient, client: CoffreClient,
   return ways;
 }
 
-export function listsAccess(shell: Shell): boolean {
-  return shell.capabilities.canManageGrants || shell.capabilities.setsUpServices || managedProjects(shell.projects).length > 0;
-}
-
-export type MemberAccessResult = Awaited<ReturnType<typeof loadAccess>>;
+export const listsAccess = (shell: Shell): boolean =>
+  shell.capabilities.canManageGrants || shell.capabilities.setsUpServices || managedProjects(shell.projects).length > 0;
 
 export function signInWays(shell: Shell, access: MemberAccessResult): { tokens: boolean; workloads: boolean } | null {
-  const managed = access?.ok === true && access.managed && access.status === 'active';
-  const ways = waysFor(shell, managed);
+  const ways = waysFor(shell, access?.ok === true && access.managed && access.status === 'active');
   return ways.tokens || ways.workloads ? ways : null;
 }
 
@@ -433,27 +308,14 @@ export function hasAppsTab(shell: Shell, report: MemberReport): boolean {
   return Boolean(shell.features.mcp) && shell.capabilities.runsInstance && found !== null && found.status !== 'removed' && found.apps !== null;
 }
 
-export function managedProjects(projects: ProjectSummary[]): ProjectSummary[] {
-  return projects.filter((project) => project.permissions.includes('grant.manage'));
-}
+export const managedProjects = (projects: ProjectSummary[]): ProjectSummary[] =>
+  projects.filter((project) => project.permissions.includes('grant.manage'));
 
 export const affects = {
   places: (): QueryKey[] => [keys.projects, keys.me, ['personal']],
-  secrets: (place: Place): QueryKey[] => [keys.secrets(place), keys.projects, ['references'], ['missing'], ['personal']],
-  access: (project: string, member: string): QueryKey[] => [
-    keys.grants(project),
-    keys.memberAccess(member),
-    keys.report(member),
-    keys.projects,
-    keys.me,
-  ],
-  admission: (member: string): QueryKey[] => [
-    keys.directory,
-    keys.report(member),
-    keys.memberAccess(member),
-    keys.credentials(member),
-    keys.bindings(member),
-  ],
+  secrets: (place: Place): QueryKey[] => [keys.secrets(place), ['secret-versions', place.project, place.environment], keys.projects, ['references'], ['missing'], ['personal']],
+  access: (project: string, member: string): QueryKey[] => [keys.grants(project), keys.memberAccess(member), keys.report(member), keys.projects, keys.me],
+  admission: (member: string): QueryKey[] => [keys.directory, keys.report(member), keys.memberAccess(member), keys.credentials(member), keys.bindings(member)],
   role: (member: string): QueryKey[] => [keys.directory, keys.report(member), keys.memberAccess(member), keys.me, keys.projects],
   removal: (member: string): QueryKey[] => [keys.directory, keys.report(member), keys.memberAccess(member), ['grants'], keys.projects],
   settings: (): QueryKey[] => [keys.settings, keys.me, keys.directory],

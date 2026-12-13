@@ -1,7 +1,7 @@
 import { useReducer, type ReactNode } from 'react';
 import { failureMessage, statusOf } from '../lib/coffre';
 import { Link } from './icons';
-import { ErrorLine, Spinner } from './ui';
+import { Spinner } from './ui';
 
 type Answer = { pending: 'approve' | 'deny'; error: null } | { pending: null; error: string | null };
 
@@ -54,20 +54,4 @@ export function ConsentClient({ client, explain = false }: {
       </span>
     </div>
   );
-}
-
-export function SignInCard({ id, title, lead, children }: { id: string; title: ReactNode; lead?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="card signin" aria-labelledby={id}>
-      <div className="signin-head">
-        <h1 className="signin-title" id={id}>{title}</h1>
-        {lead && <p className="signin-lede">{lead}</p>}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-export function SignInError({ error, children }: { error: string | null; children?: ReactNode }) {
-  return error === null ? null : <div className="signin-error"><ErrorLine error={error} />{children}</div>;
 }
