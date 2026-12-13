@@ -1,11 +1,10 @@
 import { randomBytes } from 'node:crypto';
 
-import { CoffreError } from '@coffre/client';
-
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
-import { expect, until, PUBLISHED_SECONDS } from '../report.ts';
+import { expect, PUBLISHED_SECONDS, until } from '../report.ts';
 import type { Cli } from './cli.ts';
+import { expectRefused } from './oracle.ts';
 import type { Person } from './people.ts';
 import { query } from './storage.ts';
 
@@ -16,8 +15,7 @@ async function sealed(deployment: Deployment, projectId: string): Promise<{ vers
   const rows = await using(deployment.database(), (sql) =>
     query<{ ciphertext: number | string; wrapped: number | string }>(
       sql,
-      `SELECT length(v.ciphertext) AS ciphertext, length(v.wrapped_dek) AS wrapped
-       FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.project_id = $1`,
+      'SELECT length(v.ciphertext) AS ciphertext, length(v.wrapped_dek) AS wrapped FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.project_id = $1',
       [projectId],
     ));
   return { versions: rows.length, sealed: rows.filter((row) => Number(row.ciphertext) > 0 || Number(row.wrapped) > 0).length };
@@ -49,10 +47,8 @@ export async function deletion(deployment: Deployment, cli: Cli, admin: Person):
   expect(/not archived/.test(live), 'deleting a live project was not refused as not archived', live);
   await run(['projects', 'archive', PROJECT]);
   const preview = await run(['projects', 'delete', PROJECT]);
-  expect(/erased: 5 versions/.test(preview) && /revoked: 1 grant/.test(preview) && preview.includes('service:conformance-gone-ci would hold nothing anywhere'),
-    'the preview does not say what the deletion takes', preview);
-  expect(/Backups taken before the deletion still hold the encrypted values/.test(preview) && /Nothing changed/.test(preview),
-    'the preview does not warn of backups, or changed something', preview);
+  expect(/erased: 5 versions/.test(preview) && /revoked: 1 grant/.test(preview) && preview.includes('service:conformance-gone-ci would hold nothing anywhere'), 'the preview does not say what the deletion takes', preview);
+  expect(/Backups taken before the deletion still hold the encrypted values/.test(preview) && /Nothing changed/.test(preview), 'the preview does not warn of backups, or changed something', preview);
   expect((await sealed(deployment, id)).sealed === 5, 'the preview erased something');
 
   const done = await run(['projects', 'delete', PROJECT, '--apply']);
@@ -64,31 +60,29 @@ export async function deletion(deployment: Deployment, cli: Cli, admin: Person):
   expect(/^conformance-gone~deleted-\d{4}-\d{2}-\d{2}$/.test(tombstone?.slug ?? ''), 'the tombstone is not named for the day', tombstone);
   expect((await admin.api.projects.list()).projects.every((project) => !project.slug.startsWith(PROJECT)), 'a deleted project is still listed');
   expect((await admin.api.members.get(SERVICE)).live.grants === 0, 'a grant on the deleted project is still live');
-  const revealed = await admin.api.secrets.reveal(`${tombstone!.slug}/prod`).then(() => null, (error: unknown) => error);
-  expect(revealed instanceof CoffreError && (revealed.status === 404 || revealed.status === 400), 'a deleted project is still revealed by its tombstone', revealed);
+  await expectRefused('a deleted project is still revealed by its tombstone', admin.api.secrets.reveal(`${tombstone!.slug}/prod`), { status: [404, 400] });
 
   const fresh = value();
   await admin.api.projects.create(PROJECT, { name: 'Gone, again' });
   await admin.api.environments.create(`${PROJECT}/prod`, { name: 'prod' });
   await admin.api.secrets.set(`${PROJECT}/prod`, { API_KEY: fresh });
-  expect((await projectId(deployment, PROJECT)) !== id, 'the new project took the deleted one\'s row');
+  expect((await projectId(deployment, PROJECT)) !== id, "the new project took the deleted one's row");
   expect((await admin.api.secrets.reveal(`${PROJECT}/prod/API_KEY`)).values.API_KEY === fresh, 'the new project does not read its own value');
   type Page = Awaited<ReturnType<typeof admin.api.audit.list>>;
   let page: Page | Error | undefined;
   const deleted = () => page !== undefined && !(page instanceof Error) && page.entries.some((entry) => entry.action === 'project.delete' && entry.decision === 'allow');
   await until('the deletion on the log under its tombstone', async () => {
-    page = await admin.api.audit.list({ path: tombstone!.slug, limit: 500 }).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+    page = await admin.api.audit.list({ path: tombstone!.slug, limit: 500 }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
     return page instanceof Error || deleted();
   }, PUBLISHED_SECONDS).catch(() => undefined);
-  expect(!(page instanceof Error), 'the log cannot be read under the tombstone\'s slug', page instanceof Error ? page.message : page);
+  expect(!(page instanceof Error), "the log cannot be read under the tombstone's slug", page instanceof Error ? page.message : page);
   expect(deleted(), 'the deletion is not in the log under its tombstone', (page as Page | undefined)?.entries.slice(0, 5));
 
   await admin.api.environments.update(`${PROJECT}/prod`, { archived: true });
   await run(['environments', 'delete', `${PROJECT}/prod`, '--apply']);
   await admin.api.environments.create(`${PROJECT}/prod`, {});
   const environments = (await admin.api.projects.list()).projects.find((project) => project.slug === PROJECT)?.environments ?? [];
-  expect(environments.length === 1 && environments[0]!.slug === 'prod' && environments[0]!.details?.secretCount === 0,
-    'a deleted environment is still listed, or its slug is not free', environments);
+  expect(environments.length === 1 && environments[0]!.slug === 'prod' && environments[0]!.details?.secretCount === 0, 'a deleted environment is still listed, or its slug is not free', environments);
   expect((await sealed(deployment, (await projectId(deployment, PROJECT))!)).sealed === 0, 'a deleted environment still holds a value');
   return `${PROJECT} and ${PROJECT}/prod deleted by the CLI: 5 versions erased, a grant revoked, both unlisted and their slugs reused`;
 }

@@ -38,27 +38,29 @@ function confirm<T>(io: Io, apply: boolean, preview: string, action: string, sav
   return review(apply, save, () => `${preview}\nNothing changed. Re-run with --apply to ${action}.\n`, () => `${done}\n`, io);
 }
 
-function table<T>(io: Io, json: boolean, rows: readonly T[], line: (row: T) => string, empty?: string): void {
-  if (json) return asJson(rows, io);
+function table<T>(io: Io, isJson: boolean, rows: readonly T[], line: (row: T) => string, empty?: string): void {
+  if (isJson) return asJson(rows, io);
   if (!rows.length && empty !== undefined) io.out.write(`${empty}\n`);
   for (const row of rows) io.out.write(`${line(row)}\n`);
 }
 
-function place(text: string, environment: boolean): { project: string; environment?: string } {
-  const parts = text.split('/');
+export const shownUser = (member: string): string => shownMember(member).replace(/^user:/, '');
+export const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
+const day = (iso: string | null) => (iso === null ? 'never' : iso.slice(0, 10));
+
+function place(raw: string, environment: boolean): { project: string; environment?: string } {
+  const parts = raw.split('/');
   if (parts.length !== (environment ? 2 : 1) || parts.some((part) => part === '')) {
-    throw new UsageError(environment ? `expected <project>/<environment>, not "${text}"` : `expected a project, not "${text}"`);
+    throw new UsageError(environment ? `expected <project>/<environment>, not "${raw}"` : `expected a project, not "${raw}"`);
   }
   return { project: parts[0]!, environment: parts[1] };
 }
 
-function secret(text: string): string {
-  const parts = text.split('/');
-  if (parts.length !== 3 || parts.some((part) => part === '')) throw new UsageError(`expected <project>/<environment>/<KEY>, not "${text}"`);
-  return text;
+function secret(raw: string): string {
+  const parts = raw.split('/');
+  if (parts.length !== 3 || parts.some((part) => part === '')) throw new UsageError(`expected <project>/<environment>/<KEY>, not "${raw}"`);
+  return raw;
 }
-
-const day = (iso: string | null) => (iso === null ? 'never' : iso.slice(0, 10));
 
 export function onAProject(project: string): void {
   if (project === '*') {
@@ -74,27 +76,23 @@ export function roleInWords(member: { instanceRole: InstanceRole; scope: Scope |
 }
 
 export const projects = managed(json, [], async (connect, io, values) => {
-  const api = connect();
-  const { projects: list } = await api.projects.list();
+  const { projects: list } = await connect().projects.list();
   if (values.json) return asJson(list, io);
   for (const [folder, inFolder] of byFolder(list)) {
     const indent = folder === null ? '' : '  ';
     if (folder !== null) io.out.write(`${folder}/\n`);
     for (const project of inFolder) {
-      const archived = project.archivedAt === null ? '' : ' (archived)';
-      io.out.write(`${indent}${project.slug}${archived}\n`);
+      io.out.write(`${indent}${project.slug}${project.archivedAt === null ? '' : ' (archived)'}\n`);
       for (const environment of project.environments) {
         if (environment.details?.archivedAt) continue;
         const count = environment.details?.secretCount;
-        const guarded = environment.protected === true ? '  protected' : '';
-        io.out.write(`${indent}  ${environment.slug.padEnd(16)} ${count === null || count === undefined ? '' : `${count} secrets`}${guarded}\n`);
+        io.out.write(`${indent}  ${environment.slug.padEnd(16)} ${count == null ? '' : `${count} secrets`}${environment.protected === true ? '  protected' : ''}\n`);
       }
     }
   }
 });
 
 const undo = { undo: flag } as const;
-
 const naming = { name: text } as const;
 const renaming = { ...naming, slug: text };
 
@@ -102,13 +100,18 @@ function nameIgnored(values: { name?: string }, what: 'project' | 'environment',
   if (values.name !== undefined) io.err.write(`coffre: --name is ignored: ${what === 'project' ? 'a' : 'an'} ${what} goes by its slug\n`);
 }
 
+const isThere = (error: unknown) => error instanceof CoffreError && error.status === 409 && error.reason === 'exists';
+
 function createPlace(kind: 'project' | 'environment') {
   return managed(naming, [kind === 'project' ? '<project>' : '<project>/<environment>'], async (connect, io, values, [path]) => {
     const { project, environment } = place(path, kind === 'environment');
     nameIgnored(values, kind, io);
     const api = connect();
     const creating = environment === undefined ? api.projects.create(path, { name: project }) : api.environments.create(path, { name: environment });
-    const created = await creating.then(({ created }) => created, unlessThere);
+    const created = await creating.then(({ created }) => created, (error: unknown) => {
+      if (isThere(error)) return false;
+      throw error;
+    });
     io.out.write(created ? `created ${path}\n` : `${path} exists already: nothing changed\n`);
   });
 }
@@ -116,18 +119,8 @@ function createPlace(kind: 'project' | 'environment') {
 export const projectsCreate = createPlace('project');
 export const environmentsCreate = createPlace('environment');
 
-function isThere(error: unknown): boolean {
-  return error instanceof CoffreError && error.status === 409 && error.reason === 'exists';
-}
-
-function unlessThere(error: unknown): false {
-  if (isThere(error)) return false;
-  throw error;
-}
-
-export const fork = managed({ ...naming, reference: flag, inherit: flag }, ['<project>/<environment>', '<new-environment>'], async (connect, io, values, positionals) => {
-  const { project, environment: from } = place(positionals[0]!, true);
-  const slug = positionals[1]!;
+export const fork = managed({ ...naming, reference: flag, inherit: flag }, ['<project>/<environment>', '<new-environment>'], async (connect, io, values, [source, slug]) => {
+  const { project, environment: from } = place(source, true);
   if (slug.includes('/')) throw new UsageError(`name the new environment alone, as in staging, not "${slug}": it goes in ${project}`);
   if (values.reference && values.inherit) throw new UsageError('--reference or --inherit, not both: a fork holds references to its parent, or inherits from it');
   nameIgnored(values, 'environment', io);
@@ -153,9 +146,9 @@ export const fork = managed({ ...naming, reference: flag, inherit: flag }, ['<pr
   }
   const { keys = 0, references = 0, copied = [] } = made.forked ?? {};
   const what = values.reference
-    ? `${references} reference${references === 1 ? '' : 's'}${copied.length === 0 ? '' : `, and ${copied.length} copied: ${copied.join(', ')}, whose source you read only through ${from}`}`
+    ? `${plural(references, 'reference')}${copied.length === 0 ? '' : `, and ${copied.length} copied: ${copied.join(', ')}, whose source you read only through ${from}`}`
     : 'values copied, no history';
-  io.out.write(`${made.created ? 'created' : 'filled'} ${project}/${made.environment.slug} from ${project}/${from}: ${keys} key${keys === 1 ? '' : 's'}, ${what}\n`);
+  io.out.write(`${made.created ? 'created' : 'filled'} ${project}/${made.environment.slug} from ${project}/${from}: ${plural(keys, 'key')}, ${what}\n`);
   if (values.reference && references > 0) io.out.write(`  whoever reads ${project}/${made.environment.slug} reads those values through them, as they change\n`);
 });
 
@@ -164,35 +157,33 @@ export const personal = managed(json, ['<project>'], async (connect, io, values,
   const { configs } = await connect().environments.personal(project);
   table(io, values.json, configs, (config) => {
     const keys = config.keys.length === 0 ? 'no keys' : config.keys.join(', ');
-    return `${project}/${config.of}@${shownMember(config.owner).replace(/^user:/, '')}\t${project}/${config.slug}${config.archived ? '\t(archived)' : ''}\n  ${keys}`;
+    return `${project}/${config.of}@${shownUser(config.owner)}\t${project}/${config.slug}${config.archived ? '\t(archived)' : ''}\n  ${keys}`;
   }, `no personal config in ${project}`);
 });
 
-function renamed(values: { name?: string; slug?: string }, what: 'project' | 'environment', io: Io): { slug: string } | null {
-  nameIgnored(values, what, io);
-  if (values.slug !== undefined) return { slug: values.slug };
-  if (values.name !== undefined) return null;
-  throw new UsageError('give it a new --slug');
+function renamePlace(kind: 'project' | 'environment') {
+  const isEnv = kind === 'environment';
+  return managed(renaming, [isEnv ? '<project>/<environment>' : '<project>'], async (connect, io, values, [target]) => {
+    const { project, environment } = place(target, isEnv);
+    nameIgnored(values, kind, io);
+    if (values.slug === undefined) {
+      if (values.name !== undefined) return;
+      throw new UsageError('give it a new --slug');
+    }
+    const patch = { slug: values.slug };
+    if (!isEnv) {
+      const { project: now } = await connect().projects.update(project, patch);
+      io.out.write(`${project} is now ${now.slug}\n`);
+      return;
+    }
+    const { environment: now } = await connect().environments.update(`${project}/${environment}`, patch);
+    io.out.write(`${project}/${environment} is now ${project}/${now.slug}\n`);
+    if (now.slug !== environment) io.out.write(`  instance roles scoped to ${environment} no longer reach it; those scoped to ${now.slug} do\n`);
+  });
 }
 
-export const projectsRename = managed(renaming, ['<project>'], async (connect, io, values, [target]) => {
-  const { project } = place(target, false);
-  const patch = renamed(values, 'project', io);
-  if (patch === null) return;
-  const api = connect();
-  const { project: now } = await api.projects.update(project, patch);
-  io.out.write(`${project} is now ${now.slug}\n`);
-});
-
-export const environmentsRename = managed(renaming, ['<project>/<environment>'], async (connect, io, values, [target]) => {
-  const { project, environment } = place(target, true);
-  const patch = renamed(values, 'environment', io);
-  if (patch === null) return;
-  const api = connect();
-  const { environment: now } = await api.environments.update(`${project}/${environment}`, patch);
-  io.out.write(`${project}/${environment} is now ${project}/${now.slug}\n`);
-  if (now.slug !== environment) io.out.write(`  instance roles scoped to ${environment} no longer reach it; those scoped to ${now.slug} do\n`);
-});
+export const projectsRename = renamePlace('project');
+export const environmentsRename = renamePlace('environment');
 
 function archive(kind: 'projects' | 'environments' | 'secrets', name: string) {
   return async (connect: Connect, args: string[], archived: boolean, io = STDIO): Promise<void> => {
@@ -209,9 +200,8 @@ export const projectsArchive = archive('projects', '<project>');
 export const environmentsArchive = archive('environments', '<project>/<environment>');
 export const archiveSecret = archive('secrets', '<project>/<environment>/<KEY>');
 
-export async function placeDelete(connect: () => CoffreClient, args: string[], environment: boolean, io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, apply, [environment ? '<project>/<environment>' : '<project>']);
-  const [path] = positionals;
+export async function placeDelete(connect: Connect, args: string[], environment: boolean, io: Io = STDIO): Promise<void> {
+  const { values, positionals: [path] } = parse(args, apply, [environment ? '<project>/<environment>' : '<project>']);
   place(path, environment);
   const places = connect()[environment ? 'environments' : 'projects'];
   const { deletion } = await (values.apply ? places.delete(path) : places.previewDelete(path));
@@ -220,17 +210,16 @@ export async function placeDelete(connect: () => CoffreClient, args: string[], e
 
 export function describeDeletion(deletion: Deletion, done: boolean): string {
   const { path, tombstone, environments, keys, versions, grants, stranded } = deletion;
-  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
   const where = environments.length === 0 ? '' : `, in ${environments.join(', ')}`;
   const revoked = grants.map((grant) => `${shownMember(grant.member)} (${grant.role} on ${grant.place})`);
   const lines = [
     done ? `deleted ${path}, for good:` : `would delete ${path}, for good:`,
-    `  erased: ${count(versions, 'version')}${where}`,
-    `  revoked: ${count(grants.length, 'grant')}${revoked.length === 0 ? '' : `, ${revoked.join(', ')}`}`,
+    `  erased: ${plural(versions, 'version')}${where}`,
+    `  revoked: ${plural(grants.length, 'grant')}${revoked.length === 0 ? '' : `, ${revoked.join(', ')}`}`,
     ...(deletion.references.length === 0
       ? []
-      : [`  ended: ${count(deletion.references.length, 'reference')}, ${deletion.references.map((reference) => `${reference.holder} → ${reference.source}`).join(', ')}`]),
-    `  kept, names only: ${tombstone} and its ${count(keys, 'key')}, for the audit log`,
+      : [`  ended: ${plural(deletion.references.length, 'reference')}, ${deletion.references.map((reference) => `${reference.holder} → ${reference.source}`).join(', ')}`]),
+    `  kept, names only: ${tombstone} and its ${plural(keys, 'key')}, for the audit log`,
     `  ${path.split('/').at(-1)} ${done ? 'is' : 'would be'} free to use again`,
   ];
   for (const member of stranded) {
@@ -241,17 +230,15 @@ export function describeDeletion(deletion: Deletion, done: boolean): string {
   return `${lines.join('\n')}\n`;
 }
 
-export const renameSecret = managed({}, ['<project>/<environment>/<KEY>', '<NEW_KEY>'], async (connect, io, _values, positionals) => {
-  const path = secret(positionals[0]!);
-  const api = connect();
-  const { key } = await api.secrets.rename(path, positionals[1]!);
+export const renameSecret = managed({}, ['<project>/<environment>/<KEY>', '<NEW_KEY>'], async (connect, io, _values, [raw, next]) => {
+  const path = secret(raw);
+  const { key } = await connect().secrets.rename(path, next);
   io.out.write(`${path} is now ${path.slice(0, path.lastIndexOf('/'))}/${key}, its versions with it\n`);
 });
 
 export const resetSecret = managed(undo, ['<project>/<environment>/<KEY>'], async (connect, io, values, [target]) => {
   const path = secret(target);
-  const api = connect();
-  await api.secrets.inherit(path, !values.undo);
+  await connect().secrets.inherit(path, !values.undo);
   io.out.write(values.undo
     ? `${path} overrides its parent again, with the value it had\n`
     : `${path} reads its parent's value again; its own is kept: \`coffre reset ${path} --undo\` serves it again\n`);
@@ -274,16 +261,15 @@ export const removeSecret = managed(undo, ['<project>/<environment>/<KEY>'], asy
 });
 
 export const references = managed(json, ['<project>[/<environment>[/<KEY>]]'], async (connect, io, values, [target]) => {
-  const api = connect();
-  const { references: list } = await api.references.list(target);
+  const { references: list } = await connect().references.list(target);
   if (values.json) return asJson(list, io);
   if (list.length === 0) return void io.out.write(`no reference into or out of ${target}\n`);
   for (const reference of list) {
     const state = reference.state === 'live' ? '' : `  (${reference.state.replace('_', ' ')})`;
     io.out.write(`${reference.holder} → ${reference.source}${state}\n`);
-    if (reference.createdBy !== null && reference.createdAt !== null) io.out.write(`  made by ${shownMember(reference.createdBy).replace(/^user:/, '')} on ${reference.createdAt.slice(0, 10)}\n`);
+    if (reference.createdBy !== null && reference.createdAt !== null) io.out.write(`  made by ${shownUser(reference.createdBy)} on ${reference.createdAt.slice(0, 10)}\n`);
     if (reference.readers !== null) {
-      io.out.write(`  read through by ${reference.readers.length === 0 ? 'no one by a grant' : reference.readers.map((reader) => shownMember(reader).replace(/^user:/, '')).join(', ')}\n`);
+      io.out.write(`  read through by ${reference.readers.length === 0 ? 'no one by a grant' : reference.readers.map(shownUser).join(', ')}\n`);
     }
   }
 });
@@ -294,11 +280,9 @@ export const referencesBreak = managed(apply, ['<project>/<environment>/<KEY>'],
   if (!values.apply) {
     const [reference] = (await api.references.list(path)).references.filter((each) => each.holder === path);
     if (reference === undefined) return void io.out.write(`${path} is no reference you can see\n`);
-    const readers = reference.readers === null ? 'whoever reads its environment' : reference.readers.map((reader) => shownMember(reader).replace(/^user:/, '')).join(', ') || 'no one by a grant';
-    const made = reference.createdBy === null || reference.createdAt === null ? '' : `, made by ${shownMember(reference.createdBy).replace(/^user:/, '')} on ${reference.createdAt.slice(0, 10)}`;
-    io.out.write(`${path} reads ${reference.source}${made}\n`);
-    io.out.write(`breaking it stops ${readers} reading it there, and a run of its environment refuses until ${path.split('/')[2]} gets a value\n`);
-    io.out.write('Nothing changed. Re-run with --apply to break it.\n');
+    const readers = reference.readers === null ? 'whoever reads its environment' : reference.readers.map(shownUser).join(', ') || 'no one by a grant';
+    const made = reference.createdBy === null || reference.createdAt === null ? '' : `, made by ${shownUser(reference.createdBy)} on ${reference.createdAt.slice(0, 10)}`;
+    io.out.write(`${path} reads ${reference.source}${made}\nbreaking it stops ${readers} reading it there, and a run of its environment refuses until ${path.split('/')[2]} gets a value\nNothing changed. Re-run with --apply to break it.\n`);
     return;
   }
   const { reference } = await api.references.break(path);
@@ -309,8 +293,7 @@ export const missing = managed({ ...json, dismissed: flag, check: flag }, ['<pro
   if (values.check && values.dismissed) throw new UsageError('--check fails on the missing keys, --dismissed lists the others: one or the other');
   const { project, environment } = place(target, true);
   const path = `${project}/${environment}`;
-  const api = connect();
-  const result = await api.environments.missing(path);
+  const result = await connect().environments.missing(path);
   const hint = `\`coffre set ${path}/<KEY>\` adds one; \`coffre missing dismiss ${path}/<KEY>\`, or --all, says it is not needed`;
   const incomplete = () => {
     const count = result.missing.length;
@@ -322,10 +305,7 @@ export const missing = managed({ ...json, dismissed: flag, check: flag }, ['<pro
     return;
   }
   if (values.dismissed) {
-    if (result.dismissed.length === 0) return void io.out.write(`nothing dismissed in ${path}\n`);
-    for (const key of result.dismissed) {
-      io.out.write(`${key.key.padEnd(28)} in ${key.in.join(', ')}; dismissed by ${key.dismissedBy} on ${key.dismissedAt.slice(0, 10)}\n`);
-    }
+    table(io, false, result.dismissed, (key) => `${key.key.padEnd(28)} in ${key.in.join(', ')}; dismissed by ${key.dismissedBy} on ${key.dismissedAt.slice(0, 10)}`, `nothing dismissed in ${path}`);
     return;
   }
   if (result.missing.length === 0) {
@@ -337,12 +317,12 @@ export const missing = managed({ ...json, dismissed: flag, check: flag }, ['<pro
   io.out.write(`\n${hint}\n`);
 });
 
-export async function missingDismiss(connect: () => CoffreClient, args: string[], dismiss: boolean, io: Io = STDIO): Promise<void> {
-  const { values, positionals } = parse(args, dismiss ? { all: flag } : {}, ['<project>/<environment>[/<KEY>]']);
-  const parts = positionals[0]!.split('/');
+export async function missingDismiss(connect: Connect, args: string[], dismiss: boolean, io: Io = STDIO): Promise<void> {
+  const { values, positionals: [raw] } = parse(args, dismiss ? { all: flag } : {}, ['<project>/<environment>[/<KEY>]']);
+  const parts = raw.split('/');
   const all = (values as { all?: boolean }).all === true;
   if (parts.length !== (all ? 2 : 3) || parts.some((part) => part === '')) {
-    throw new UsageError(all ? `--all takes <project>/<environment>, not "${positionals[0]}"` : `expected <project>/<environment>/<KEY>, not "${positionals[0]}"`);
+    throw new UsageError(all ? `--all takes <project>/<environment>, not "${raw}"` : `expected <project>/<environment>/<KEY>, not "${raw}"`);
   }
   const path = parts.slice(0, 2).join('/');
   const api = connect();
@@ -387,9 +367,9 @@ async function foldersIn(api: CoffreClient, environment: string | null): Promise
   const filed = environment === null
     ? (await api.projects.list()).projects.map((project) => ({ name: project.slug, folder: project.folder }))
     : (await api.secrets.list(environment)).keys.map((key) => ({ name: key.key, folder: key.folder }));
-  const folders = new Map<string, string[]>();
-  for (const { name, folder } of filed) if (folder !== null) folders.set(folder, [...(folders.get(folder) ?? []), name]);
-  return [...folders].sort(([a], [b]) => a.localeCompare(b)).map(([folder, items]) => ({ folder, items }));
+  const grouped = new Map<string, string[]>();
+  for (const { name, folder } of filed) if (folder !== null) grouped.set(folder, [...(grouped.get(folder) ?? []), name]);
+  return [...grouped].sort(([a], [b]) => a.localeCompare(b)).map(([folder, items]) => ({ folder, items }));
 }
 
 export const folders = managed(json, { min: 0, names: ['<project>/<environment>'] }, async (connect, io, values, positionals) => {
@@ -438,18 +418,11 @@ export function memberOf(name: string, service: boolean): string {
 function filterOf(values: JsonObject, what: 'projects' | 'environments'): Filter | undefined {
   const [only, except] = [values[what], values[`except-${what}`]] as (string | undefined)[];
   if (only !== undefined && except !== undefined) throw new UsageError(`--${what} or --except-${what}, not both`);
-  const list = (text: string) => text.split(',').map((name) => name.trim()).filter((name) => name !== '');
-  if (only !== undefined) return { only: list(only) };
-  if (except !== undefined) return { except: list(except) };
-  return undefined;
+  const list = (raw: string) => raw.split(',').map((name) => name.trim()).filter((name) => name !== '');
+  return only !== undefined ? { only: list(only) } : except !== undefined ? { except: list(except) } : undefined;
 }
 
-const SCOPE_FLAGS = {
-  projects: text,
-  'except-projects': text,
-  environments: text,
-  'except-environments': text,
-} as const;
+const SCOPE_FLAGS = { projects: text, 'except-projects': text, environments: text, 'except-environments': text } as const;
 
 export const admit = managed({ service: flag, role: text, grant: many, ...SCOPE_FLAGS }, ['<principal>'], async (connect, io, values, [name]) => {
   const service = values.service || SERVICE.test(name);
@@ -464,14 +437,13 @@ export const admit = managed({ service: flag, role: text, grant: many, ...SCOPE_
   if (service && role !== undefined && role !== 'member') throw new UsageError('a service account holds project grants only: drop --role, then coffre grant');
   const asked = service ? undefined : role;
   const who = memberOf(name, service);
-  const api = connect();
-  const result = await api.members.add(
+  const result = await connect().members.add(
     who,
     access !== undefined ? { access } : asked === undefined ? {} : { role: asked, ...(scoped ? { scope: { ...(projects && { projects }), ...(environments && { environments }) } } : {}) },
   );
   const as = result.instanceRole === 'member' ? '' : ` as ${roleInWords(result)}`;
   const shown = shownMember(result.member);
-  const granted = access === undefined ? '' : `, holding ${Object.entries(access).map(([place, held]) => `${held} on ${place}`).join(', ')}`;
+  const granted = access === undefined ? '' : `, holding ${Object.entries(access).map(([where, held]) => `${held} on ${where}`).join(', ')}`;
   io.out.write(result.created ? `admitted ${shown}${as}${granted}\n` : `${shown} is a member${as}${asked === undefined && access === undefined ? ' already' : ' now'}${granted}\n`);
   if (service && result.created && access === undefined) {
     const bare = serviceName(who);
@@ -501,20 +473,23 @@ export const revoke = managed({ env: text, service: flag }, ['<project>', '<prin
   onAProject(project);
   const scope = values.env === undefined ? project : `${project}/${values.env}`;
   const who = memberOf(name, values.service);
-  const api = connect();
-  const { changes } = await api.access.set(who, { [scope]: null });
+  const { changes } = await connect().access.set(who, { [scope]: null });
   io.out.write(changes[scope] === 'revoked' ? `revoked ${shownMember(who)}'s grant on ${scope}\n` : `${shownMember(who)} held no grant on ${scope}: nothing changed\n`);
 });
 
-type RoleShown = RoleView;
-
-function marks(role: RoleShown): string {
+function marks(role: RoleView): string {
   const said = [role.fixed ? 'fixed' : role.builtin ? (role.edited ? 'edited' : '') : 'custom'].filter((mark) => mark !== '');
   return said.length === 0 ? '' : `  [${said.join(', ')}]`;
 }
 
 function column(permissions: readonly string[]): string {
   return permissions.length === 0 ? 'nothing' : permissions.map((permission) => permission.replace(/^secret\./, '')).join(', ');
+}
+
+function roleNamed(listed: { roles: RoleView[]; instanceRoles: RoleView[] }, id: string, instance: boolean): RoleView {
+  const found = (instance ? listed.instanceRoles : listed.roles).find((role) => role.id === id);
+  if (found === undefined) throw new UsageError(`no ${instance ? 'instance ' : ''}role "${id}": \`coffre roles\` lists them`);
+  return found;
 }
 
 export const roles = managed({ ...json, instance: flag }, { min: 0, names: ['<role>'] }, async (connect, io, values, [target]) => {
@@ -532,11 +507,11 @@ export const roles = managed({ ...json, instance: flag }, { min: 0, names: ['<ro
     return;
   }
   const width = Math.max(...[...listed.instanceRoles, ...listed.roles].map((role) => column(role.permissions).length));
-  const line = (role: RoleShown, project: boolean) => {
+  const line = (role: RoleView, project: boolean) => {
     const where = project ? (role.assignableToEnvironment ? 'project or env' : 'project only') : '';
     return `  ${role.id.padEnd(16)} ${(project ? `[${where}]` : '').padEnd(project ? 17 : 0)}${column(role.permissions).padEnd(width)}  protected: ${column(role.protected)}${marks(role)}\n`;
   };
-  io.out.write('Instance roles, a person\'s across every project in their scope (coffre admit --role):\n');
+  io.out.write("Instance roles, a person's across every project in their scope (coffre admit --role):\n");
   for (const role of listed.instanceRoles) io.out.write(line(role, false));
   io.out.write('\nProject roles, a grant on a project or an environment (coffre grant --role):\n');
   for (const role of listed.roles) io.out.write(line(role, true));
@@ -544,28 +519,16 @@ export const roles = managed({ ...json, instance: flag }, { min: 0, names: ['<ro
   if (listed.editable) io.out.write('You edit them: coffre roles set <role> …, coffre roles reset <role>.\n');
 });
 
-function roleNamed(listed: { roles: RoleShown[]; instanceRoles: RoleShown[] }, id: string, instance: boolean): RoleShown {
-  const found = (instance ? listed.instanceRoles : listed.roles).find((role) => role.id === id);
-  if (found === undefined) throw new UsageError(`no ${instance ? 'instance ' : ''}role "${id}": \`coffre roles\` lists them`);
-  return found;
-}
-
-function permissionsFrom(text: string, flag: string): string[] {
-  if (text.trim() === '' || text.trim() === 'none') return [];
-  return [...new Set(text.split(',').map((word) => word.trim()).filter((word) => word !== '').map((word) => (word.includes('.') ? word : `secret.${word}`)))].map((permission) => {
-    if (!/^[a-z]+\.[a-z]+$/.test(permission)) throw new UsageError(`${flag} takes permissions, as secret.read,secret.use or read,use; not "${permission}"`);
+function permissionsFrom(raw: string, flagName: string): string[] {
+  if (raw.trim() === '' || raw.trim() === 'none') return [];
+  return [...new Set(raw.split(',').map((word) => word.trim()).filter((word) => word !== '').map((word) => (word.includes('.') ? word : `secret.${word}`)))].map((permission) => {
+    if (!/^[a-z]+\.[a-z]+$/.test(permission)) throw new UsageError(`${flagName} takes permissions, as secret.read,secret.use or read,use; not "${permission}"`);
     return permission;
   });
 }
 
-const roleFlags = {
-  name: text,
-  description: text,
-  permissions: text,
-  protected: text,
-  instance: flag,
-  apply: flag,
-} as const;
+type Permissions = RouteInput<'PUT /roles/:role'>['permissions'];
+const roleFlags = { name: text, description: text, permissions: text, protected: text, instance: flag, apply: flag } as const;
 
 export const rolesSet = managed(roleFlags, ['<role>'], async (connect, io, values, [id]) => {
   if (values.name === undefined && values.description === undefined && values.permissions === undefined && values.protected === undefined) {
@@ -589,12 +552,9 @@ export const rolesSet = managed(roleFlags, ['<role>'], async (connect, io, value
     () => api.roles.set(id, definition, { ...which, revision }), `saved ${what}\n  ${sentence}`);
 });
 
-type Permissions = RouteInput<'PUT /roles/:role'>['permissions'];
-
 export const rolesReset = managed({ instance: roleFlags.instance, apply: roleFlags.apply }, ['<role>'], async (connect, io, values, [id]) => {
   const api = connect();
-  const listed = await api.roles.list();
-  const role = roleNamed(listed, id, values.instance);
+  const role = roleNamed(await api.roles.list(), id, values.instance);
   if (!role.builtin) throw new UsageError(`${id} is one an Owner made: \`coffre roles remove ${id}\` deletes it`);
   if (!role.edited) return void io.out.write(`${id} is as it ships: nothing to reset\n`);
   const which = { instance: values.instance };
@@ -611,9 +571,9 @@ export const rolesRemove = managed({}, ['<role>'], async (connect, io, _values, 
   io.out.write(`removed ${id}\n`);
 });
 
-export async function environmentsProtect(connect: () => CoffreClient, args: string[], on: boolean, io: Io = STDIO): Promise<void> {
-  const { positionals } = parse(args, {}, ['<project>/<environment>']);
-  const { project, environment } = place(positionals[0]!, true);
+export async function environmentsProtect(connect: Connect, args: string[], on: boolean, io: Io = STDIO): Promise<void> {
+  const { positionals: [raw] } = parse(args, {}, ['<project>/<environment>']);
+  const { project, environment } = place(raw, true);
   const path = `${project}/${environment}`;
   const { environment: now } = await connect().environments.protect(path, on);
   io.out.write(now.protected
@@ -628,9 +588,7 @@ async function tokenHolder(api: CoffreClient, named: string | undefined): Promis
   return { member: `user:${principal.id}`, personal: true };
 }
 
-function ends(iso: string, personal: boolean): string {
-  return personal ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : day(iso);
-}
+const ends = (iso: string, personal: boolean) => (personal ? `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC` : day(iso));
 
 export const tokens = managed(json, { min: 0, names: ['<service>'] }, async (connect, io, values, [target]) => {
   const api = connect();
@@ -642,20 +600,18 @@ export const tokens = managed(json, { min: 0, names: ['<service>'] }, async (con
       : `${shownMember(member)} holds no bearer token: coffre tokens issue ${serviceName(member)}`);
 });
 
-const PERSONAL_MINUTES = 60;
-
-export function lifetime(text: string | undefined, personal: boolean): number {
-  if (text === undefined) return personal ? PERSONAL_MINUTES : 90;
-  const match = /^(\d+)([mhd]?)$/.exec(text.trim());
+export function lifetime(raw: string | undefined, personal: boolean): number {
+  if (raw === undefined) return personal ? 60 : 90;
+  const match = /^(\d+)([mhd]?)$/.exec(raw.trim());
   const count = match === null ? NaN : Number(match[1]);
   const unit = match?.[2] || 'd';
   if (!personal) {
-    if (unit !== 'd' || !Number.isInteger(count) || count < 1 || count > 366) throw new UsageError(`--expires-in takes days for a service token, 1 to 366, as 90 or 90d; not "${text}"`);
+    if (unit !== 'd' || !Number.isInteger(count) || count < 1 || count > 366) throw new UsageError(`--expires-in takes days for a service token, 1 to 366, as 90 or 90d; not "${raw}"`);
     return count;
   }
   const minutes = count * { m: 1, h: 60, d: 1440 }[unit as 'm' | 'h' | 'd'];
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_PERSONAL_TOKEN_MINUTES) {
-    throw new UsageError(`--expires-in takes a personal token's lifetime, a minute to ${MAX_PERSONAL_TOKEN_MINUTES / 1440} days, as 30m, 4h or 2d; not "${text}"`);
+    throw new UsageError(`--expires-in takes a personal token's lifetime, a minute to ${MAX_PERSONAL_TOKEN_MINUTES / 1440} days, as 30m, 4h or 2d; not "${raw}"`);
   }
   return minutes;
 }
@@ -716,43 +672,42 @@ export const tokensIssue = managed({ 'expires-in': text, label: text, scope: man
   }
 });
 
+function findOrThrow<T extends { id: string }>(items: readonly T[], id: string, missing: string): T {
+  const found = items.find((entry) => entry.id === id);
+  if (found === undefined) throw new Error(missing);
+  return found;
+}
+
 export const tokensRevoke = managed(apply, { min: 1, names: ['<service>', '<id>'] }, async (connect, io, values, positionals) => {
   const [named, id] = positionals.length === 1 ? [undefined, positionals[0]!] : [positionals[0]!, positionals[1]!];
   const api = connect();
   const { member, personal } = await tokenHolder(api, named);
-  const token = (await api.tokens.list(member)).tokens.find((entry) => entry.id === id);
-  if (token === undefined) {
-    throw new Error(personal
-      ? `you hold no personal token ${id}: \`coffre tokens\` lists them`
-      : `${shownMember(member)} holds no bearer token ${id}: \`coffre tokens ${serviceName(member)}\` lists them`);
-  }
-  const whose = personal ? 'your personal token' : `${shownMember(member)}'s bearer token`;
-  const what = `${whose} ${id}, …${token.hint}${token.label === null ? '' : ` "${token.label}"`}, last used ${day(token.lastUsedAt)}`;
+  const token = findOrThrow(
+    (await api.tokens.list(member)).tokens, id,
+    personal ? `you hold no personal token ${id}: \`coffre tokens\` lists them` : `${shownMember(member)} holds no bearer token ${id}: \`coffre tokens ${serviceName(member)}\` lists them`,
+  );
+  const what = `${personal ? 'your personal token' : `${shownMember(member)}'s bearer token`} ${id}, …${token.hint}${token.label === null ? '' : ` "${token.label}"`}, last used ${day(token.lastUsedAt)}`;
   await confirm(io, values.apply, `would revoke ${what}: whatever uses it stops at once.`, 'revoke it',
     () => api.tokens.revoke(member, id), `revoked ${what}`);
 });
 
-export const untrust = managed(apply, ['<service>', '<binding-id>'], async (connect, io, values, positionals) => {
-  const service = serviceMember(positionals[0]!);
-  const id = positionals[1]!;
+export const untrust = managed(apply, ['<service>', '<binding-id>'], async (connect, io, values, [rawService, id]) => {
+  const service = serviceMember(rawService);
   const api = connect();
-  const binding = (await api.bindings.list(service)).bindings.find((entry) => entry.id === id);
-  if (binding === undefined) throw new Error(`${shownMember(service)} has no trust binding ${id}: \`coffre trust ${serviceName(service)}\` lists them`);
+  const binding = findOrThrow((await api.bindings.list(service)).bindings, id, `${shownMember(service)} has no trust binding ${id}: \`coffre trust ${serviceName(service)}\` lists them`);
   await review(values.apply, () => api.bindings.remove(service, id),
     () => describeRemoval(service, binding, false), () => describeRemoval(service, binding, true), io);
 });
 
 export const sessions = managed(json, [], async (connect, io, values) => {
-  const api = connect();
-  const { sessions: list } = await api.sessions.list();
+  const { sessions: list } = await connect().sessions.list();
   table(io, values.json, list, (session) =>
     `${session.current ? '*' : ' '} ${session.id}  ${session.kind.padEnd(7)}  …${session.hint}  ${(session.label ?? session.provider ?? '').padEnd(24)}  last used ${day(session.lastUsedAt)}  ends ${day(session.expiresAt)}`);
 });
 
 export const sessionsRevoke = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
-  const session = (await api.sessions.list()).sessions.find((entry) => entry.id === id);
-  if (session === undefined) throw new Error(`you have no session ${id}: \`coffre sessions\` lists them`);
+  const session = findOrThrow((await api.sessions.list()).sessions, id, `you have no session ${id}: \`coffre sessions\` lists them`);
   const what = `your ${session.kind} session ${id}${session.label === null ? '' : `, "${session.label}"`}, last used ${day(session.lastUsedAt)}`;
   const current = session.current ? ': the one this command runs with, so this CLI signs out too' : '';
   await confirm(io, values.apply, `would sign out ${what}${current}.`, 'sign it out',
@@ -763,11 +718,7 @@ const MCP_OFF = "MCP is off on this instance: no app connects here. Its deployme
 
 export const apps = managed(json, [], async (connect, io, values) => {
   const api = connect();
-  if (!(await api.me()).features.mcp) {
-    if (values.json) return asJson([], io);
-    io.out.write(`${MCP_OFF}\n`);
-    return;
-  }
+  if (!(await api.me()).features.mcp) return values.json ? asJson([], io) : void io.out.write(`${MCP_OFF}\n`);
   const { apps: list } = await api.apps.list();
   table(io, values.json, list, (app) =>
     `${app.id}  ${(app.name + (app.registration === 'dcr' ? ' (unverified)' : '')).padEnd(28)}  ${(app.host ?? '-').padEnd(24)}  ${app.scopes.join(' ').padEnd(16)}  last used ${day(app.lastUsedAt)}  ends ${day(app.expiresAt)}`);
@@ -776,24 +727,21 @@ export const apps = managed(json, [], async (connect, io, values) => {
 export const appsRevoke = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
   if (!(await api.me()).features.mcp) throw new Error(MCP_OFF);
-  const app = (await api.apps.list()).apps.find((entry) => entry.id === id);
-  if (app === undefined) throw new Error(`you have no connected app ${id}: \`coffre apps\` lists them`);
+  const app = findOrThrow((await api.apps.list()).apps, id, `you have no connected app ${id}: \`coffre apps\` lists them`);
   const what = `${app.name}${app.host === null ? '' : ` (${app.host})`}, connected ${day(app.createdAt)}, last used ${day(app.lastUsedAt)}`;
   await confirm(io, values.apply, `would disconnect ${what}: it would stop working at once.`, 'disconnect it',
     () => api.apps.disconnect(id), `disconnected ${what}`);
 });
 
 export const identities = managed(json, [], async (connect, io, values) => {
-  const api = connect();
-  const { identities: list } = await api.identities.list();
+  const { identities: list } = await connect().identities.list();
   table(io, values.json, list, (identity) =>
     `${identity.id}  ${identity.provider.padEnd(10)}  ${(identity.email ?? '-').padEnd(32)}  last sign-in ${day(identity.lastSignInAt)}`);
 });
 
 export const identitiesUnlink = managed(apply, ['<id>'], async (connect, io, values, [id]) => {
   const api = connect();
-  const identity = (await api.identities.list()).identities.find((entry) => entry.id === id);
-  if (identity === undefined) throw new Error(`you have no linked account ${id}: \`coffre identities\` lists them`);
+  const identity = findOrThrow((await api.identities.list()).identities, id, `you have no linked account ${id}: \`coffre identities\` lists them`);
   const what = `your ${identity.provider} account${identity.email === null ? '' : ` ${identity.email}`} (${id})`;
   await confirm(io, values.apply, `would unlink ${what}: it would no longer sign you in, and its sessions would end.`, 'unlink it',
     () => api.identities.unlink(id), `unlinked ${what}, and ended its sessions`);

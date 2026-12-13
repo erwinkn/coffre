@@ -32,6 +32,37 @@ export async function pasteSecret(
   return pasted;
 }
 
+export type UpsertPlan<T> = {
+  readonly read: () => Promise<T | null>;
+  readonly matches?: (current: T) => boolean;
+  readonly create: () => Promise<T>;
+  readonly update?: (current: T) => Promise<T>;
+};
+
+export async function idempotentUpsert<T>(plan: UpsertPlan<T>): Promise<{ value: T; state: 'created' | 'updated' | 'kept' }> {
+  const current = await plan.read();
+  if (current === null) return { value: await plan.create(), state: 'created' };
+  if (plan.update !== undefined && plan.matches !== undefined && !plan.matches(current)) {
+    return { value: await plan.update(current), state: 'updated' };
+  }
+  return { value: current, state: 'kept' };
+}
+
+export async function pollUntil<T>(options: {
+  everyMs: number;
+  timeoutMs?: number;
+  check: (elapsedMs: number) => Promise<{ done: true; value: T } | { done: false }>;
+}): Promise<T | undefined> {
+  const start = Date.now();
+  for (;;) {
+    const elapsed = Date.now() - start;
+    const outcome = await options.check(elapsed);
+    if (outcome.done) return outcome.value;
+    if (options.timeoutMs !== undefined && elapsed >= options.timeoutMs) return undefined;
+    await new Promise((resolve) => setTimeout(resolve, options.everyMs));
+  }
+}
+
 export class StepFailed extends Error {}
 
 export type Outcome = string | { text: string; details: string[] };

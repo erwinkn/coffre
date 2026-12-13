@@ -1,7 +1,7 @@
 import { Unreachable, type AuthInfo } from '@coffre/client';
 import { everyRoute } from '@coffre/client/routes';
 
-import { expect, type Checks } from './checks.ts';
+import { expect, sameKeys, type Checks } from './checks.ts';
 
 export const OPEN_PAGES = ['/login'];
 export const CLOSED_PAGES = [
@@ -170,8 +170,4 @@ function onlyRefusal(text: string): boolean {
   } catch {
     return false;
   }
-}
-
-function sameKeys(value: unknown, keys: string[]): boolean {
-  return typeof value === 'object' && value !== null && JSON.stringify(Object.keys(value).sort()) === JSON.stringify(keys);
 }

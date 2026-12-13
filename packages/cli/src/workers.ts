@@ -1,17 +1,6 @@
 import { urlComponent } from '@coffre/client';
 import {
-  type Account,
-  type Binding,
-  CloudflareApi,
-  cloudflareToken,
-  denied,
-  deploymentWrangler,
-  deployWorker,
-  type HyperdriveConfig,
-  type Link,
-  originOf,
-  type Wrangler,
-  type Zone,
+  type Account, type Binding, CloudflareApi, cloudflareToken, denied, deploymentWrangler, deployWorker, type HyperdriveConfig, type Link, originOf, type Wrangler, type Zone,
 } from './cloudflare.ts';
 import { cappedLimit } from './connections.ts';
 import { deployOnPush, gitRemote, repositoryOf, SECRETS, WORKFLOW } from './deploy-on-push.ts';
@@ -21,33 +10,24 @@ import { recordLines, recordsToAdd, Refused, saasZone, type Served, serveThrough
 import { generateKeys, keyValues, type Keys } from './keys.ts';
 import type { GuideBlock, Screen, Value } from './secrets.ts';
 import type { Login } from './setup.ts';
-import { type Outcome, type Step, pasteSecret, runSteps } from './steps.ts';
+import { type Outcome, type Step, pasteSecret, pollUntil, runSteps } from './steps.ts';
 import { hiddenLine, type Keyboard, listed, type Output, paragraph, row, select, style, textLine } from './tty.ts';
 
 export type Component = 'app' | 'vault';
 const COMPONENTS = ['app', 'vault'] as const;
-
 const ANSWER_WITHIN_MS = 90_000;
+const MADE_VAULT_ID = /^vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}$/;
 
-export function addressOf(answer: string): string {
-  return answer.trim().replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').toLowerCase();
-}
-
-export function addressProblem(address: string): string | null {
-  return /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address) ? null : 'an address such as secrets.example.com';
-}
-
+export const addressOf = (answer: string): string => answer.trim().replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').toLowerCase();
+export const addressProblem = (address: string): string | null =>
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(address) ? null : 'an address such as secrets.example.com';
 export const workersDev = (name: string, subdomain: string) => `${name}.${subdomain}.workers.dev`;
-
 export const domainOf = (address: string) => address.split('.').slice(-2).join('.');
 
 export class Later extends Error {}
 
 export type Serving = { kind: 'domain' } | ({ kind: 'saas' } & Served) | { kind: 'workers.dev' };
-
 export type Records = { hyperdrive: Record<Component, string | null>; vaultKeyId: string | null };
-
-const MADE_VAULT_ID = /^vault-\d{4}-\d{2}-\d{2}-[a-z2-7]{6}$/;
 
 export function recordsOf(workers: Record<Component, WorkerConfig>): Records {
   const id = workers.vault.vars.VAULT_KEY_ID;
@@ -60,29 +40,22 @@ export function recordsOf(workers: Record<Component, WorkerConfig>): Records {
 export function isOurs(component: Component, bindings: readonly Binding[], records: Records): boolean {
   const config = records.hyperdrive[component];
   if (config !== null && bindings.some(({ type, id }) => type === 'hyperdrive' && id === config)) return true;
-  return (
-    component === 'vault' &&
-    records.vaultKeyId !== null &&
-    bindings.some(({ type, name, text }) => type === 'plain_text' && name === 'VAULT_KEY_ID' && text === records.vaultKeyId)
-  );
+  return component === 'vault' && records.vaultKeyId !== null && bindings.some(({ type, name, text }) => type === 'plain_text' && name === 'VAULT_KEY_ID' && text === records.vaultKeyId);
 }
 
-export function sameDatabase(origin: HyperdriveConfig['origin'], administrator: URL): boolean {
-  return origin.host === administrator.hostname && origin.database === urlComponent(administrator.pathname.slice(1));
-}
+export const sameDatabase = (origin: HyperdriveConfig['origin'], administrator: URL): boolean =>
+  origin.host === administrator.hostname && origin.database === urlComponent(administrator.pathname.slice(1));
 
-export function ourConfig(configs: readonly HyperdriveConfig[], name: string, recorded: string | null, administrator: URL): HyperdriveConfig | undefined {
-  return configs.find(({ id }) => id === recorded) ?? configs.find((config) => config.name === name && sameDatabase(config.origin, administrator));
-}
+export const ourConfig = (configs: readonly HyperdriveConfig[], name: string, recorded: string | null, administrator: URL): HyperdriveConfig | undefined =>
+  configs.find(({ id }) => id === recorded) ?? configs.find((config) => config.name === name && sameDatabase(config.origin, administrator));
 
 export function nameFrom(address: string): string {
   const label = address.split('.')[0]!.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   return (label === 'coffre' || label.startsWith('coffre-') ? label : `coffre-${label}`.replace(/-$/, '')).slice(0, 57).replace(/-+$/, '');
 }
 
-export function nameProblem(name: string): string | null {
-  return /^[a-z0-9]([a-z0-9-]{0,55}[a-z0-9])?$/.test(name) ? null : 'lower-case letters, digits and dashes, at most 57';
-}
+export const nameProblem = (name: string): string | null =>
+  /^[a-z0-9]([a-z0-9-]{0,55}[a-z0-9])?$/.test(name) ? null : 'lower-case letters, digits and dashes, at most 57';
 
 export function adminsProblem(answer: string): string | null {
   const wrong = answer.split(',').map((email) => email.trim()).filter((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
@@ -90,46 +63,28 @@ export function adminsProblem(answer: string): string | null {
 }
 
 type OwnersVar = 'OWNERS' | 'BOOTSTRAP_OWNERS' | 'ROOT_ADMINS';
-
-export function ownersVar(vars: Record<string, string | undefined>): OwnersVar {
-  return (['OWNERS', 'BOOTSTRAP_OWNERS', 'ROOT_ADMINS'] as const).find((name) => vars[name] !== undefined) ?? 'OWNERS';
-}
+export const ownersVar = (vars: Record<string, string | undefined>): OwnersVar =>
+  (['OWNERS', 'BOOTSTRAP_OWNERS', 'ROOT_ADMINS'] as const).find((name) => vars[name] !== undefined) ?? 'OWNERS';
 
 export type Database = { administrator: URL; used: boolean; logins: Record<Component, { login: string; exists: boolean }> };
-
-type Found = {
-  api: CloudflareApi;
-  account: Account;
-  zones: Zone[];
-  configs: HyperdriveConfig[];
-  others: string[];
-  secrets: Record<Component, Set<string>>;
-  email: string | null;
-};
+type Found = { api: CloudflareApi; account: Account; zones: Zone[]; configs: HyperdriveConfig[]; others: string[]; secrets: Record<Component, Set<string>>; email: string | null };
+type Checked = { missing: Record<Component, boolean>; newPasswords: Record<Component, boolean> };
 
 async function othersUnder(
-  api: CloudflareApi,
-  account: string,
-  configs: readonly HyperdriveConfig[],
-  names: Record<Component, string>,
-  records: Records,
-  administrator: URL,
+  api: CloudflareApi, account: string, configs: readonly HyperdriveConfig[], names: Record<Component, string>, records: Records, administrator: URL,
 ): Promise<string[]> {
   const others: string[] = [];
   for (const component of COMPONENTS) {
     const bindings = await api.bindings(account, names[component]);
     if (bindings !== null && !isOurs(component, bindings, records)) others.push(`the Worker ${names[component]}`);
     const named = configs.find(({ name }) => name === names[component]);
-    if (named !== undefined && named !== ourConfig(configs, names[component], records.hyperdrive[component], administrator)) {
-      others.push(`the Hyperdrive config ${names[component]}`);
-    }
+    if (named !== undefined && named !== ourConfig(configs, names[component], records.hyperdrive[component], administrator)) others.push(`the Hyperdrive config ${names[component]}`);
   }
   return others;
 }
 
-function sameServer(origin: HyperdriveConfig['origin'], administrator: URL): boolean {
-  return origin.host === administrator.hostname && (origin.port ?? 5432) === Number(administrator.port || 5432);
-}
+const sameServer = (origin: HyperdriveConfig['origin'], administrator: URL): boolean =>
+  origin.host === administrator.hostname && (origin.port ?? 5432) === Number(administrator.port || 5432);
 
 function newPasswords(configs: readonly HyperdriveConfig[], workers: Record<Component, WorkerConfig>, database: Database, all: boolean): Record<Component, boolean> {
   const { administrator } = database;
@@ -166,11 +121,8 @@ function missingKeys(workers: Record<Component, WorkerConfig>, secrets: Record<C
   return missing;
 }
 
-function checked(found: Found, workers: Record<Component, WorkerConfig>, database: Database, all: boolean): Checked {
-  return { missing: missingKeys(workers, found.secrets, database.used), newPasswords: newPasswords(found.configs, workers, database, all) };
-}
-
-type Checked = { missing: Record<Component, boolean>; newPasswords: Record<Component, boolean> };
+const checked = (found: Found, workers: Record<Component, WorkerConfig>, database: Database, all: boolean): Checked =>
+  ({ missing: missingKeys(workers, found.secrets, database.used), newPasswords: newPasswords(found.configs, workers, database, all) });
 
 export class Cloudflare {
   readonly #dir: string;
@@ -194,15 +146,9 @@ export class Cloudflare {
   pushes: boolean | null = null;
 
   private constructor(
-    dir: string,
-    wrangler: Wrangler,
-    workers: Record<Component, WorkerConfig>,
-    found: Found,
-    administrator: URL,
+    dir: string, wrangler: Wrangler, workers: Record<Component, WorkerConfig>, found: Found, administrator: URL,
     answers: { address: string; owners: { name: OwnersVar; value: string }; serving: Serving; token: string | null },
-    checked: Checked,
-    resetPasswords: boolean,
-    secrets: string[],
+    settled: Checked, resetPasswords: boolean, secrets: string[],
   ) {
     this.#dir = dir;
     this.#wrangler = wrangler;
@@ -214,10 +160,10 @@ export class Cloudflare {
     this.serving = answers.serving;
     this.#secrets = secrets;
     this.#token = answers.token;
-    this.#missing = checked.missing;
-    this.newPasswords = checked.newPasswords;
+    this.#missing = settled.missing;
+    this.newPasswords = settled.newPasswords;
     this.#resetPasswords = resetPasswords;
-    this.keys = checked.missing.app || checked.missing.vault ? generateKeys() : null;
+    this.keys = settled.missing.app || settled.missing.vault ? generateKeys() : null;
     if (this.keys !== null) secrets.push(this.keys.APP_KEY, this.keys.VAULT_KEY);
     const vars = workers.app.vars;
     this.#github = { web: vars.GITHUB_URL ?? GITHUB.web, api: vars.GITHUB_API_URL ?? GITHUB.api };
@@ -226,13 +172,7 @@ export class Cloudflare {
   }
 
   static async connect(
-    dir: string,
-    out: Output,
-    keys: Keyboard,
-    describe: (error: unknown) => string,
-    secrets: string[],
-    database: Database,
-    options: { resetPasswords: boolean },
+    dir: string, out: Output, keys: Keyboard, describe: (error: unknown) => string, secrets: string[], database: Database, options: { resetPasswords: boolean },
   ): Promise<Cloudflare> {
     const s = style(out);
     const { administrator } = database;
@@ -248,12 +188,10 @@ export class Cloudflare {
         step.note('Reading your Cloudflare account');
         const accounts = await api.accounts();
         if (accounts.length === 0) throw new Error('this Cloudflare login has no account');
-        const account =
-          accounts.find(({ id }) => id === workers.app.accountId) ??
+        const account = accounts.find(({ id }) => id === workers.app.accountId) ??
           (accounts.length === 1 ? accounts[0]! : accounts[await step.choose('Which Cloudflare account?', accounts.map(({ name }) => name))]!);
         const [zones, configs, email] = await Promise.all([api.zones(account.id), api.hyperdriveConfigs(account.id), api.email()]);
-        const names = { app: workers.app.name, vault: workers.vault.name };
-        const others = await othersUnder(api, account.id, configs, names, records, administrator);
+        const others = await othersUnder(api, account.id, configs, { app: workers.app.name, vault: workers.vault.name }, records, administrator);
         found = { api, account, zones, configs, others, secrets: { app: new Set(), vault: new Set() }, email };
         return `Signed in to Cloudflare${email === null ? '' : ` as ${email}`}, account ${account.name}`;
       }],
@@ -269,10 +207,10 @@ export class Cloudflare {
       await textLine(keys, out, s, "coffre's address", zones.length === 0 ? 'such as secrets.example.com' : `under ${listed(zones, 'or')}, or a domain elsewhere`, {
         initial: placeholder(url) ? '' : new URL(url!).host,
         check: async (answer) => {
-          const address = addressOf(answer);
-          if (!address.endsWith('.workers.dev')) return addressProblem(address);
+          const next = addressOf(answer);
+          if (!next.endsWith('.workers.dev')) return addressProblem(next);
           const own = await ownSubdomain();
-          return own !== null && address === workersDev(workers.app.name, own) ? null : `the app Worker's workers.dev address is ${own === null ? 'not set up yet' : workersDev(workers.app.name, own)}`;
+          return own !== null && next === workersDev(workers.app.name, own) ? null : `the app Worker's workers.dev address is ${own === null ? 'not set up yet' : workersDev(workers.app.name, own)}`;
         },
       }),
     );
@@ -300,33 +238,23 @@ export class Cloudflare {
     }
     const settled = checked(found, workers, database, options.resetPasswords);
     let kind: Serving['kind'] = 'domain';
-    if (address.endsWith('.workers.dev')) {
-      kind = 'workers.dev';
-    } else if (under === undefined) {
+    if (address.endsWith('.workers.dev')) kind = 'workers.dev';
+    else if (under === undefined) {
       out.write(`${s.dim(paragraph(out, `${address}'s DNS isn't on this Cloudflare account.`, 2))}\n`);
       if (active.length > 0) {
-        out.write(
-          `${s.dim(paragraph(out, `Setup serves it through ${active.length === 1 ? active[0]!.name : 'one of your domains'}, with Cloudflare for SaaS: you add a CNAME and TXT records where its DNS is, and setup waits for them.`, 2))}\n`,
-        );
+        out.write(`${s.dim(paragraph(out, `Setup serves it through ${active.length === 1 ? active[0]!.name : 'one of your domains'}, with Cloudflare for SaaS: you add a CNAME and TXT records where its DNS is, and setup waits for them.`, 2))}\n`);
         kind = 'saas';
-      } else {
-        kind = await noDomain(api, account, address, workers.app.name, ownSubdomain, out, keys, secrets);
-      }
+      } else kind = await noDomain(api, account, address, workers.app.name, ownSubdomain, out, keys, secrets);
     }
     if (kind === 'workers.dev') address = workersDev(workers.app.name, (await ownSubdomain())!);
     const name = ownersVar(workers.vault.vars);
     const admins = workers.vault.vars[name];
     const prefilled = placeholder(admins) && found.email !== null;
-    const owners = (
-      await textLine(keys, out, s, 'First Owner', 'their GitHub email, or several, comma-separated: each owns coffre', {
-        initial: placeholder(admins) ? (found.email ?? '') : admins,
-        note: `${prefilled ? "That's your Cloudflare email. " : ''}Each must be an email on the GitHub account its owner will sign in with, or nobody can take coffre over.`,
-        check: adminsProblem,
-      })
-    )
-      .split(',')
-      .map((email) => email.trim())
-      .join(',');
+    const owners = (await textLine(keys, out, s, 'First Owner', 'their GitHub email, or several, comma-separated: each owns coffre', {
+      initial: placeholder(admins) ? (found.email ?? '') : admins,
+      note: `${prefilled ? "That's your Cloudflare email. " : ''}Each must be an email on the GitHub account its owner will sign in with, or nobody can take coffre over.`,
+      check: adminsProblem,
+    })).split(',').map((email) => email.trim()).join(',');
     out.write('\n');
     const { serving, token } = kind === 'saas' ? await serveElsewhere(found, active, address, out, keys, describe, secrets) : { serving: { kind }, token: null };
     return new Cloudflare(dir, wrangler, workers, found, administrator, { address, owners: { name, value: owners }, serving, token }, settled, options.resetPasswords, secrets);
@@ -386,12 +314,7 @@ export class Cloudflare {
         config = now;
         const lower = cappedLimit(config.origin_connection_limit, limit) !== null;
         const cache = config.caching?.disabled !== true;
-        if (cache || lower) {
-          await api.patchHyperdrive(account.id, config.id, {
-            ...(cache ? { caching: { disabled: true } } : {}),
-            ...(lower ? { origin_connection_limit: limit } : {}),
-          });
-        }
+        if (cache || lower) await api.patchHyperdrive(account.id, config.id, { ...(cache ? { caching: { disabled: true } } : {}), ...(lower ? { origin_connection_limit: limit } : {}) });
         limits[component] = lower ? limit : config.origin_connection_limit!;
         const changed = [...(cache ? ['its caching turned off'] : []), ...(lower ? [`its connections capped at ${limit}`] : [])];
         what = changed.length === 0 ? 'kept' : `kept, ${changed.join(' and ')}`;
@@ -412,10 +335,7 @@ export class Cloudflare {
     const url = `https://${this.address}`;
     const moved = !placeholder(this.workers.app.vars.PUBLIC_URL) && this.workers.app.vars.PUBLIC_URL !== url;
     if (!placeholder(id) && this.#found.secrets.app.has('GITHUB_CLIENT_SECRET')) {
-      return {
-        text: `Kept coffre's GitHub App, client ID ${id}`,
-        details: moved ? [`On GitHub, change its callback URL to ${url}/auth/callback/github`] : [],
-      };
+      return { text: `Kept coffre's GitHub App, client ID ${id}`, details: moved ? [`On GitHub, change its callback URL to ${url}/auth/callback/github`] : [] };
     }
     if (!placeholder(id)) {
       say.aside(`coffre's GitHub App, client ID ${id}, has no client secret on Cloudflare yet.`);
@@ -435,28 +355,25 @@ export class Cloudflare {
 
   write(): Outcome {
     const url = `https://${this.address}`;
-    const app = this.workers.app;
     const serving = this.serving;
-    const [route, what] =
-      serving.kind === 'saas'
-        ? [{ pattern: `${this.address}/*`, zone_id: serving.zone.id }, `its route through ${serving.zone.name}`]
-        : [{ pattern: this.address, custom_domain: true }, 'its custom domain'];
+    const [route, what] = serving.kind === 'saas'
+      ? [{ pattern: `${this.address}/*`, zone_id: serving.zone.id }, `its route through ${serving.zone.name}`]
+      : [{ pattern: this.address, custom_domain: true }, 'its custom domain'];
     const dev = serving.kind === 'workers.dev';
     const target = dev ? 'its workers.dev address' : what;
     this.#edit('app', [
       { path: ['vars', 'PUBLIC_URL'], value: url, what: 'the address' },
       { path: ['workers_dev'], value: dev, what: target },
-      dev || app.route === null ? { path: ['routes'], value: dev ? [] : [route], after: 'workers_dev', what: target } : { path: ['routes', 0], value: route, what },
+      dev || this.workers.app.route === null ? { path: ['routes'], value: dev ? [] : [route], after: 'workers_dev', what: target } : { path: ['routes', 0], value: route, what },
     ]);
     this.#edit('vault', [
       { path: ['vars', this.owners.name], value: this.owners.value, what: 'the first Owner' },
       ...(this.keys !== null && this.#missing.vault ? [{ path: ['vars', 'VAULT_KEY_ID'], value: this.keys.VAULT_KEY_ID, what: 'the vault ID' }] : []),
     ]);
     const changed = COMPONENTS.filter((component) => this.#wrote[component].size > 0);
-    const files = listed(changed.map((component) => this.workers[component].path), 'and');
     return changed.length === 0
       ? 'app/ and vault/wrangler.jsonc, as they were'
-      : { text: `Filled in ${files}`, details: changed.map((component) => `${component.padEnd(7)}${listed([...this.#wrote[component]], 'and')}`) };
+      : { text: `Filled in ${listed(changed.map((component) => this.workers[component].path), 'and')}`, details: changed.map((component) => `${component.padEnd(7)}${listed([...this.#wrote[component]], 'and')}`) };
   }
 
   screen(backup: { values: Value[]; guide: GuideBlock } | null): Screen {
@@ -468,10 +385,7 @@ export class Cloudflare {
     const vault = this.#missing.vault ? values.vault : [];
     const one = app.length + vault.length === 1;
     const keys = backup === null ? (one ? 'it' : 'them') : one ? 'the key' : 'the keys';
-    const where = [
-      ...(this.#missing.app ? ['APP_KEY goes in the app Worker'] : []),
-      ...(this.#missing.vault ? [`VAULT_KEY ${this.#missing.app ? '' : 'goes '}in the vault Worker`] : []),
-    ];
+    const where = [...(this.#missing.app ? ['APP_KEY goes in the app Worker'] : []), ...(this.#missing.vault ? [`VAULT_KEY ${this.#missing.app ? '' : 'goes '}in the vault Worker`] : [])];
     const before = this.#missing.app !== this.#missing.vault || (this.#missing.vault && MADE_VAULT_ID.test(this.workers.vault.vars.VAULT_KEY_ID ?? ''));
     return {
       title: 'coffre setup',
@@ -501,39 +415,21 @@ export class Cloudflare {
     let answered = false;
     await runSteps(out, () => keys, describe,
       ['Deploy the vault', async () => {
-        const secrets: Record<string, string> = this.#missing.vault ? { VAULT_KEY: this.keys!.VAULT_KEY } : {};
-        await deployWorker(this.#wrangler, this.workers.vault.path, account, secrets, this.#token);
+        await deployWorker(this.#wrangler, this.workers.vault.path, account, this.#missing.vault ? { VAULT_KEY: this.keys!.VAULT_KEY } : {}, this.#token);
         return `Deployed the vault, ${this.workers.vault.name}${this.#missing.vault ? ', with its key' : ''}`;
       }],
       ['Deploy the app', async (step) => {
         step.note('Build the app, with Vite');
         await buildApp(this.#dir);
         step.note('Deploy the app');
-        const secrets = {
-          ...(this.#missing.app ? { APP_KEY: this.keys!.APP_KEY } : {}),
-          ...(this.#clientSecret === null ? {} : { GITHUB_CLIENT_SECRET: this.#clientSecret }),
-        };
+        const secrets = { ...(this.#missing.app ? { APP_KEY: this.keys!.APP_KEY } : {}), ...(this.#clientSecret === null ? {} : { GITHUB_CLIENT_SECRET: this.#clientSecret }) };
         await deployWorker(this.#wrangler, BUILT_APP, account, secrets, this.#token);
         const what = [...(this.#missing.app ? ['its key'] : []), ...(this.#clientSecret === null ? [] : ["GitHub's secret"])];
         return `Deployed the app, ${this.workers.app.name}${what.length === 0 ? '' : `, with ${listed(what, 'and')}`}`;
       }],
       repository !== null && [`Have ${repository} deploy on every push`, async (step, steps) => {
         const zone = serving.kind === 'saas' ? serving.zone : serving.kind === 'domain' ? (zoneOf(this.address, this.#found.zones) ?? null) : null;
-        const done = await deployOnPush(
-          {
-            dir: this.#dir,
-            repository,
-            github: this.#github,
-            api: this.#found.api,
-            account: this.#found.account,
-            zone,
-            owner: this.#administrator,
-            rotate: options.rotateDeployToken,
-            secrets: this.#secrets,
-          },
-          step,
-          steps,
-        );
+        const done = await deployOnPush({ dir: this.#dir, repository, github: this.#github, api: this.#found.api, account: this.#found.account, zone, owner: this.#administrator, rotate: options.rotateDeployToken, secrets: this.#secrets }, step, steps);
         this.pushes = done !== null;
         return done ?? { text: `${repository} does not deploy on push yet`, details: [`Its Actions secrets, ${listed([...SECRETS], 'and')}, aren't set: setup sets them when run again`] };
       }],
@@ -550,10 +446,9 @@ export class Cloudflare {
       }],
       [`Wait for ${url} to answer`, async (step) => {
         answered = await answers(`${url}/livez`, (seconds) => step.note(`Wait for ${url} to answer: its certificate can take a minute (${seconds}s)`));
-        const why =
-          serving.kind === 'saas'
-            ? `Check the CNAME: ${this.address} must point to ${serving.target}, where its DNS is.`
-            : "A new domain's certificate can take a few minutes more. Nothing else is left to do.";
+        const why = serving.kind === 'saas'
+          ? `Check the CNAME: ${this.address} must point to ${serving.target}, where its DNS is.`
+          : "A new domain's certificate can take a few minutes more. Nothing else is left to do.";
         return answered ? `coffre answers at ${url}` : { text: `${url} does not answer yet`, details: [why] };
       }],
     );
@@ -562,8 +457,7 @@ export class Cloudflare {
 }
 
 function records(out: Output, address: string, lines: string[]): string {
-  const s = style(out);
-  return [`  ${s.bold(`Add these records where ${address}'s DNS is:`)}`, ...lines.map((line) => `    ${line}`)].join('\n');
+  return [`  ${style(out).bold(`Add these records where ${address}'s DNS is:`)}`, ...lines.map((line) => `    ${line}`)].join('\n');
 }
 
 function nameservers(out: Output, zone: Zone, state: string): string {
@@ -573,43 +467,23 @@ function nameservers(out: Output, zone: Zone, state: string): string {
     `  ${s.accent('→')} ${s.bold(`${zone.name} ${state}.`)} At your registrar, set its nameservers to:`,
     ...(zone.name_servers ?? []).map((server) => `      ${server}`),
     s.dim(paragraph(out, 'Cloudflare activates the domain once it sees them, often within the hour, at most within a day. Then run coffre setup again.', 4)),
-    '',
-    '',
+    '', '',
   ].join('\n');
 }
 
 async function noDomain(
-  api: CloudflareApi,
-  account: Account,
-  address: string,
-  name: string,
-  ownSubdomain: () => Promise<string | null>,
-  out: Output,
-  keys: Keyboard,
-  secrets: string[],
+  api: CloudflareApi, account: Account, address: string, name: string, ownSubdomain: () => Promise<string | null>, out: Output, keys: Keyboard, secrets: string[],
 ): Promise<'workers.dev'> {
   const s = style(out);
   const domain = domainOf(address);
   const subdomain = await ownSubdomain();
-  out.write(
-    `${s.dim(
-      paragraph(
-        out,
-        `The account has no domain to serve it through, and a Worker answers only at an address Cloudflare serves. Either add ${domain} to Cloudflare, ` +
-          "which then serves its DNS once you set the nameservers it gives at your registrar; or use the Worker's workers.dev address for now, " +
-          'and run setup again for your own address later.',
-        2,
-      ),
-    )}\n`,
-  );
+  out.write(`${s.dim(paragraph(out, `The account has no domain to serve it through, and a Worker answers only at an address Cloudflare serves. Either add ${domain} to Cloudflare, which then serves its DNS once you set the nameservers it gives at your registrar; or use the Worker's workers.dev address for now, and run setup again for your own address later.`, 2))}\n`);
   const choice = await select(keys, out, s, 'How should coffre be reached?', [
     `Add ${domain} to this Cloudflare account`,
     `At its workers.dev address for now${subdomain === null ? '' : `, ${workersDev(name, subdomain)}`}`,
   ]);
   if (choice === 1) {
-    if (subdomain === null) {
-      throw new Error("This account has no workers.dev subdomain yet: choose one on Cloudflare's dashboard, under Workers & Pages, then run setup again.");
-    }
+    if (subdomain === null) throw new Error("This account has no workers.dev subdomain yet: choose one on Cloudflare's dashboard, under Workers & Pages, then run setup again.");
     return 'workers.dev';
   }
   const chosen = addressOf(await textLine(keys, out, s, 'The domain to add', 'the one you registered', { initial: domain, check: (answer) => addressProblem(addressOf(answer)) }));
@@ -624,8 +498,7 @@ async function noDomain(
     }
     const why = refused
       ? 'Cloudflare refused that token as well.'
-      : `Cloudflare refused this login adding ${chosen}: wrangler's login may not. Make a token at https://dash.cloudflare.com/profile/api-tokens ` +
-        "with Zone: Zone Edit, for all zones of the account. Or stop here, add it on Cloudflare's dashboard, under Add a domain, and run setup again.";
+      : `Cloudflare refused this login adding ${chosen}: wrangler's login may not. Make a token at https://dash.cloudflare.com/profile/api-tokens with Zone: Zone Edit, for all zones of the account. Or stop here, add it on Cloudflare's dashboard, under Add a domain, and run setup again.`;
     out.write(`${s.dim(paragraph(out, why, 2))}\n`);
     refused = true;
     const token = await hiddenLine(keys, out, s, 'Cloudflare API token', 'Hidden as you paste it. Ctrl-C stops here.');
@@ -636,13 +509,7 @@ async function noDomain(
 }
 
 async function serveElsewhere(
-  found: Found,
-  zones: readonly Zone[],
-  address: string,
-  out: Output,
-  keys: Keyboard,
-  describe: (error: unknown) => string,
-  secrets: string[],
+  found: Found, zones: readonly Zone[], address: string, out: Output, keys: Keyboard, describe: (error: unknown) => string, secrets: string[],
 ): Promise<{ serving: Serving; token: string | null }> {
   let served!: Served;
   let token: string | null = null;
@@ -673,33 +540,27 @@ async function serveElsewhere(
 }
 
 async function answers(url: string, waiting: (seconds: number) => void): Promise<boolean> {
-  const start = Date.now();
-  for (;;) {
-    const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' }).catch(() => null);
-    if (response?.status === 200) return true;
-    const elapsed = Date.now() - start;
-    if (elapsed >= ANSWER_WITHIN_MS) return false;
-    waiting(Math.round(elapsed / 1000));
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
-  }
+  return (await pollUntil<true>({
+    everyMs: 3_000,
+    timeoutMs: ANSWER_WITHIN_MS,
+    check: async (elapsed) => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' }).catch(() => null);
+      if (response?.status === 200) return { done: true, value: true };
+      if (elapsed < ANSWER_WITHIN_MS) waiting(Math.round(elapsed / 1000));
+      return { done: false };
+    },
+  })) === true;
 }
 
 function deploys(cloudflare: Cloudflare): string {
-  const secrets = `its Actions secrets ${listed([...SECRETS], 'and')}`;
   if (cloudflare.pushes === true) return `Every push to main migrates the database, then deploys both Workers, with ${WORKFLOW}.`;
-  if (cloudflare.repository !== null) {
-    return `To deploy on every push, run coffre setup again here: it sets ${cloudflare.repository}'s secrets, which ${WORKFLOW} needs. Or connect Workers Builds (docs/deploy.md).`;
-  }
-  return (
-    `This directory has no GitHub remote. To deploy on every push, push it to a GitHub repository, with ${WORKFLOW}, and run coffre setup again: ` +
-    `it sets ${secrets}. Or set them yourself, or connect Workers Builds (docs/deploy.md).`
-  );
+  if (cloudflare.repository !== null) return `To deploy on every push, run coffre setup again here: it sets ${cloudflare.repository}'s secrets, which ${WORKFLOW} needs. Or connect Workers Builds (docs/deploy.md).`;
+  return `This directory has no GitHub remote. To deploy on every push, push it to a GitHub repository, with ${WORKFLOW}, and run coffre setup again: it sets its Actions secrets ${listed([...SECRETS], 'and')}. Or set them yourself, or connect Workers Builds (docs/deploy.md).`;
 }
 
 export function deployedSummary(cloudflare: Cloudflare, out: Output, backup: boolean): string {
   const s = style(out);
   const url = `https://${cloudflare.address}`;
-  const first = cloudflare.owners.value.split(',')[0]!;
   return [
     '',
     `  ${s.green('✓')} ${s.bold(`coffre is at ${url}`)}`,
@@ -707,19 +568,12 @@ export function deployedSummary(cloudflare: Cloudflare, out: Output, backup: boo
     ...(backup ? [s.dim(paragraph(out, 'The backup database URL shown is only in your password manager now: coffre setup --reset-passwords gives the backup login another.', 4))] : []),
     '',
     `    ${s.bold('Next')}`,
-    row(out, s, 'Sign in', `${url}, with GitHub, as ${first}.`),
+    row(out, s, 'Sign in', `${url}, with GitHub, as ${cloudflare.owners.value.split(',')[0]!}.`),
     ...(backup ? [row(out, s, 'Backups', "the backup database URL in your backup job's secrets, for coffre backup: docs/restore.md.")] : []),
     row(out, s, 'CLI', `coffre login ${url}`),
     row(out, s, 'Monitor', `${url}/readyz turns green at the first scheduled run, within 5 minutes.`),
     row(out, s, 'Deploys', deploys(cloudflare)),
-    s.dim(
-      paragraph(
-        out,
-        'After every upgrade of coffre, commit and push: the workflow migrates the database, then deploys. By hand, pnpm exec coffre migrate --yes first, then pnpm run deploy. docs/deploy.md has each step.',
-        4,
-      ),
-    ),
-    '',
-    '',
+    s.dim(paragraph(out, 'After every upgrade of coffre, commit and push: the workflow migrates the database, then deploys. By hand, pnpm exec coffre migrate --yes first, then pnpm run deploy. docs/deploy.md has each step.', 4)),
+    '', '',
   ].join('\n');
 }

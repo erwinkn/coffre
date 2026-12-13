@@ -8,6 +8,8 @@ import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseEr
 import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
 export const WORKER_CONFIG = { app: 'app/wrangler.jsonc', vault: 'vault/wrangler.jsonc' };
+export const BUILT_APP = 'app/dist/server/wrangler.json';
+export const ROUTE_TREE = 'app/src/routeTree.gen.ts';
 
 export function deploymentKind(dir: string): Kind | 'empty' | 'other' {
   if (isEmpty(dir)) return 'empty';
@@ -40,15 +42,13 @@ export async function install(dir: string, { purge = false, frozen = false }: { 
   throw held.length > 0 ? new HeldBack(held, installFailure(ran.output)) : new Error(installFailure(ran.output));
 }
 
+export const projectLockfile = (lockfile: string): string => lockfile.split(/^---\n/m).at(-1)!;
+
 export function installed(dir: string): boolean {
   const lockfile = join(dir, 'pnpm-lock.yaml');
   if (!existsSync(lockfile)) return existsSync(join(dir, 'node_modules'));
   const copy = join(dir, 'node_modules', '.pnpm', 'lock.yaml');
   return existsSync(copy) && projectLockfile(readFileSync(copy, 'utf8')) === projectLockfile(readFileSync(lockfile, 'utf8'));
-}
-
-export function projectLockfile(lockfile: string): string {
-  return lockfile.split(/^---\n/m).at(-1)!;
 }
 
 export async function installAsLocked(dir: string): Promise<boolean> {
@@ -57,9 +57,10 @@ export async function installAsLocked(dir: string): Promise<boolean> {
   return true;
 }
 
-export const BUILT_APP = 'app/dist/server/wrangler.json';
-
-export const ROUTE_TREE = 'app/src/routeTree.gen.ts';
+async function viteCommand(dir: string, bin: string, args: string[], task: string): Promise<void> {
+  const { code, output } = await capture(dir, bin, args, { ...process.env, NO_COLOR: '1' });
+  if (code !== 0) throw new Error(`${task} failed: ${output.trim().split('\n').slice(-4).join(' ')}`);
+}
 
 export async function generateRouteTree(dir: string): Promise<boolean> {
   const tree = join(dir, ROUTE_TREE);
@@ -75,15 +76,32 @@ export async function generateRouteTree(dir: string): Promise<boolean> {
   return (existsSync(tree) ? readFileSync(tree, 'utf8') : null) !== before;
 }
 
-async function viteCommand(dir: string, bin: string, args: string[], task: string): Promise<void> {
-  const { code, output } = await capture(dir, bin, args, { ...process.env, NO_COLOR: '1' });
-  if (code !== 0) throw new Error(`${task} failed: ${output.trim().split('\n').slice(-4).join(' ')}`);
-}
-
 export async function buildApp(dir: string): Promise<void> {
   const vite = join(dir, 'node_modules', '.bin', process.platform === 'win32' ? 'vite.cmd' : 'vite');
   if (!existsSync(vite)) throw new Error(`${vite} is missing: install the deployment first, with pnpm install`);
   await viteCommand(dir, vite, ['build', 'app'], 'vite build app');
+}
+
+export function patchJsonFile<T>(path: string, parseText: (text: string) => T, edit: (current: T) => T | JsonObject | null): boolean {
+  const next = edit(parseText(readFileSync(path, 'utf8')));
+  if (next === null) return false;
+  writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+  return true;
+}
+
+export function snapshotFiles(dir: string, names: readonly string[]): { restore(): void } {
+  const saved = names.map((name) => {
+    const path = join(dir, name);
+    return { path, text: existsSync(path) ? readFileSync(path, 'utf8') : null };
+  });
+  return {
+    restore() {
+      for (const { path, text } of saved) {
+        if (text === null) rmSync(path, { force: true });
+        else writeFileSync(path, text);
+      }
+    },
+  };
 }
 
 function pins(dir: string) {
@@ -91,15 +109,14 @@ function pins(dir: string) {
   return { ...manifest.dependencies, ...manifest.devDependencies };
 }
 
-export function coffrePins(dir: string): Record<string, string> {
-  return Object.fromEntries(Object.entries(pins(dir)).filter(([name]) => name.startsWith('@coffre/')));
-}
+export const coffrePins = (dir: string): Record<string, string> =>
+  Object.fromEntries(Object.entries(pins(dir)).filter(([name]) => name.startsWith('@coffre/')));
 
 export function bumpPins(dir: string, version: string): void {
-  const path = join(dir, 'package.json');
-  const manifest = parseManifest(readFileSync(path, 'utf8'));
-  setCoffrePins(manifest, version);
-  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+  patchJsonFile(join(dir, 'package.json'), parseManifest, (manifest) => {
+    setCoffrePins(manifest, version);
+    return manifest;
+  });
 }
 
 export type Held = { spec: string; publishedAt: Date };
@@ -115,10 +132,7 @@ export class HeldBack extends Error {
 
 export function heldBack(output: string): Held[] {
   if (!/MINIMUM_RELEASE_AGE|NO_MATURE_MATCHING_VERSION/.test(output)) return [];
-  return [...output.matchAll(/^\s*(\S+@\d\S*) was published at (\S+?),?\s/gm)].map((match) => ({
-    spec: match[1]!,
-    publishedAt: new Date(match[2]!),
-  }));
+  return [...output.matchAll(/^\s*(\S+@\d\S*) was published at (\S+?),?\s/gm)].map((match) => ({ spec: match[1]!, publishedAt: new Date(match[2]!) }));
 }
 
 export function minimumReleaseAge(dir: string): number {
@@ -134,9 +148,8 @@ export function excludeUntil(dir: string, held: { spec: string; clears: Date }[]
   const lines = (existsSync(path) ? readFileSync(path, 'utf8') : '').replace(/\n*$/, '').split('\n');
   const entries = held.map(({ spec, clears }) => `  - '${spec}' # coffre update: until ${clears.toISOString()}, ${reason}`);
   const key = lines.findIndex((line) => /^minimumReleaseAgeExclude:/.test(line));
-  if (key === -1) {
-    lines.push('minimumReleaseAgeExclude:', ...entries);
-  } else {
+  if (key === -1) lines.push('minimumReleaseAgeExclude:', ...entries);
+  else {
     let end = key + 1;
     while (end < lines.length && /^\s+(-|#)/.test(lines[end]!)) end++;
     lines.splice(end, 0, ...entries);
@@ -148,42 +161,37 @@ export function removeCleared(dir: string, now: Date): string[] {
   const path = join(dir, 'pnpm-workspace.yaml');
   if (!existsSync(path)) return [];
   const removed: string[] = [];
-  const kept = readFileSync(path, 'utf8')
-    .split('\n')
-    .filter((line) => {
-      const match = EXCLUDED.exec(line);
-      if (match === null || new Date(match[2]!.replace(/,$/, '')) > now) return true;
-      removed.push(match[1]!);
-      return false;
-    });
+  const kept = readFileSync(path, 'utf8').split('\n').filter((line) => {
+    const match = EXCLUDED.exec(line);
+    if (match === null || new Date(match[2]!.replace(/,$/, '')) > now) return true;
+    removed.push(match[1]!);
+    return false;
+  });
   if (removed.length > 0) writeFileSync(path, kept.join('\n'));
   return removed;
 }
 
 export function pinPackageManager(dir: string, wanted: string): string | undefined | null {
-  const path = join(dir, 'package.json');
-  const manifest = parseManifest(readFileSync(path, 'utf8'));
-  if (manifest.packageManager === wanted) return null;
-  const was = manifest.packageManager;
-  let next: JsonObject;
-  if (was !== undefined) {
-    next = { ...manifest, packageManager: wanted };
-  } else {
+  let was: string | undefined | null = null;
+  patchJsonFile(join(dir, 'package.json'), parseManifest, (manifest): JsonObject | null => {
+    if (manifest.packageManager === wanted) return null;
+    was = manifest.packageManager;
+    if (was !== undefined) return { ...manifest, packageManager: wanted };
     const after = 'private' in manifest ? 'private' : 'name';
-    next = {};
+    const next: JsonObject = {};
     for (const [field, value] of Object.entries(manifest)) {
       next[field] = value;
       if (field === after) next.packageManager = wanted;
     }
     next.packageManager ??= wanted;
-  }
-  writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
+    return next;
+  });
   return was;
 }
 
 export function installFailure(output: string): string {
   if (/MINIMUM_RELEASE_AGE|NO_MATURE_MATCHING_VERSION/.test(output)) {
-    const held = [...output.matchAll(/^\s*(\S+@\d\S*) was published at/gm)].map((match) => match[1]!);
+    const held = heldBack(output).map(({ spec }) => spec);
     return (
       `pnpm held back ${held.length === 0 ? 'packages' : held.join(', ')}: published within this deployment's ` +
       'minimumReleaseAge (pnpm-workspace.yaml), a week. Install again once they are a week old, ' +
@@ -212,12 +220,13 @@ export type Moved = { name: string; from: string[]; to: string[] };
 export async function resolveAgain(dir: string): Promise<Moved[]> {
   const path = join(dir, 'pnpm-lock.yaml');
   const before = existsSync(path) ? readFileSync(path, 'utf8') : null;
+  const saved = snapshotFiles(dir, ['pnpm-lock.yaml']);
   rmSync(path, { force: true });
   rmSync(join(dir, 'node_modules', '.pnpm', 'lock.yaml'), { force: true });
   try {
     await install(dir, { purge: true });
   } catch (error) {
-    if (before !== null) writeFileSync(path, before);
+    saved.restore();
     throw error;
   }
   const [was, now] = [lockedVersions(before ?? ''), lockedVersions(existsSync(path) ? readFileSync(path, 'utf8') : '')];
@@ -229,14 +238,7 @@ export async function resolveAgain(dir: string): Promise<Moved[]> {
   return moved;
 }
 
-export type WorkerConfig = {
-  path: string;
-  name: string;
-  accountId: string | null;
-  vars: Record<string, string>;
-  hyperdrive: string | null;
-  route: string | null;
-};
+export type WorkerConfig = { path: string; name: string; accountId: string | null; vars: Record<string, string>; hyperdrive: string | null; route: string | null };
 
 export function placeholder(value: string | null | undefined): boolean {
   return value === undefined || value === null || value === '' || /^replace-with-|example\.com\b/.test(value);
@@ -245,19 +247,13 @@ export function placeholder(value: string | null | undefined): boolean {
 export function readWorker(dir: string, path: string): WorkerConfig {
   const errors: ParseError[] = [];
   const config = parse(readFileSync(join(dir, path), 'utf8'), errors, { allowTrailingComma: true }) as {
-    name?: string;
-    account_id?: string;
-    vars?: JsonObject;
-    hyperdrive?: { id?: string }[];
-    routes?: (string | { pattern?: string })[];
+    name?: string; account_id?: string; vars?: JsonObject; hyperdrive?: { id?: string }[]; routes?: (string | { pattern?: string })[];
   };
   if (errors.length > 0) throw new Error(`${path} is not valid: ${printParseErrorCode(errors[0]!.error)} at offset ${errors[0]!.offset}`);
   if (typeof config.name !== 'string') throw new Error(`${path} names no Worker`);
   const route = config.routes?.[0];
   return {
-    path,
-    name: config.name,
-    accountId: config.account_id ?? null,
+    path, name: config.name, accountId: config.account_id ?? null,
     vars: Object.fromEntries(Object.entries(config.vars ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
     hyperdrive: placeholder(config.hyperdrive?.[0]?.id) ? null : config.hyperdrive![0]!.id!,
     route: typeof route === 'string' ? route : (route?.pattern ?? null),
@@ -265,17 +261,8 @@ export function readWorker(dir: string, path: string): WorkerConfig {
 }
 
 export const START_PACKAGES = [
-  'react',
-  'react-dom',
-  '@tanstack/react-query',
-  '@tanstack/react-router',
-  '@tanstack/react-router-ssr-query',
-  '@tanstack/react-start',
-  'vite',
-  '@vitejs/plugin-react',
-  '@cloudflare/vite-plugin',
-  'wrangler',
-  '@cloudflare/workers-types',
+  'react', 'react-dom', '@tanstack/react-query', '@tanstack/react-router', '@tanstack/react-router-ssr-query',
+  '@tanstack/react-start', 'vite', '@vitejs/plugin-react', '@cloudflare/vite-plugin', 'wrangler', '@cloudflare/workers-types',
 ];
 
 export type PinMove = { name: string; from: string; to: string };
@@ -283,24 +270,20 @@ export type PinMove = { name: string; from: string; to: string };
 export function startPinMoves(dir: string, template: string): PinMove[] {
   const [have, wanted] = [pins(dir), pins(template)];
   return START_PACKAGES.filter((name) => have[name] !== undefined && wanted[name] !== undefined && have[name] !== wanted[name]).map((name) => ({
-    name,
-    from: have[name]!,
-    to: wanted[name]!,
+    name, from: have[name]!, to: wanted[name]!,
   }));
 }
 
 export function movePins(dir: string, moves: readonly PinMove[]): void {
-  const path = join(dir, 'package.json');
-  const manifest = parseManifest(readFileSync(path, 'utf8'));
-  for (const { name, to } of moves) {
-    for (const deps of [manifest.dependencies, manifest.devDependencies]) if (deps?.[name] !== undefined) deps[name] = to;
-  }
-  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+  patchJsonFile(join(dir, 'package.json'), parseManifest, (manifest) => {
+    for (const { name, to } of moves) {
+      for (const deps of [manifest.dependencies, manifest.devDependencies]) if (deps?.[name] !== undefined) deps[name] = to;
+    }
+    return manifest;
+  });
 }
 
-function inline(value: unknown): string {
-  return JSON.stringify(value, null, 1).replace(/\n\s*/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']');
-}
+const inline = (value: unknown): string => JSON.stringify(value, null, 1).replace(/\n\s*/g, ' ').replace(/\[ /g, '[').replace(/ \]/g, ']');
 
 export type Change = { path: JSONPath; value: unknown; after?: string };
 

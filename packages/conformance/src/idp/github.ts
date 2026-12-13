@@ -9,7 +9,6 @@ import { isEmail, normalizeEmail, sha256Hex, type GitHubAccount } from './people
 
 const WEB = '/github';
 const API = '/github/api';
-
 const DOCS = 'https://docs.github.com/rest';
 const TROUBLESHOOTING = 'https://docs.github.com/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors';
 
@@ -30,9 +29,7 @@ export class FakeGitHub {
       parse(params) {
         const scope = (params.get('scope') ?? '').split(/[\s,]+/).filter(Boolean);
         const login = params.get('login') ?? undefined;
-        const hint =
-          params.get('login_hint') ??
-          (login === undefined || isEmail(login) ? login : idp.emailForGitHubLogin(login));
+        const hint = params.get('login_hint') ?? (login === undefined || isEmail(login) ? login : idp.emailForGitHubLogin(login));
         return { scope: [...new Set(scope)], hint };
       },
       denied: {
@@ -46,9 +43,9 @@ export class FakeGitHub {
     return [
       ...this.#authz.routes(this.flavor),
       post(`${WEB}/login/oauth/access_token`, (req, res) => this.#accessToken(req, res)),
-      get(`${API}/user`, async (req, res) => this.#user(req, res)),
-      get(`${API}/user/emails`, async (req, res) => this.#emails(req, res)),
-      get(new RegExp(`^${API}/user/memberships/orgs/[^/]+$`), async (req, res, url) => this.#membership(req, res, urlComponent(url.pathname.split('/').pop()!))),
+      get(`${API}/user`, (req, res) => this.#user(req, res)),
+      get(`${API}/user/emails`, (req, res) => this.#emails(req, res)),
+      get(new RegExp(`^${API}/user/memberships/orgs/[^/]+$`), (req, res, url) => this.#membership(req, res, urlComponent(url.pathname.split('/').pop()!))),
     ];
   }
 
@@ -58,47 +55,24 @@ export class FakeGitHub {
       res.writeHead(200, { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' });
       res.end(new URLSearchParams(Object.entries(body).map(([key, value]) => [key, String(value)])).toString());
     };
-    const fail = (error: string, description: string) =>
-      reply({ error, error_description: description, error_uri: `${TROUBLESHOOTING}#${error.replaceAll('_', '-')}` });
-
+    const fail = (error: string, description: string) => reply({ error, error_description: description, error_uri: `${TROUBLESHOOTING}#${error.replaceAll('_', '-')}` });
     const params = (await readParams(req)) ?? new URLSearchParams();
-    let clientId = params.get('client_id');
-    let clientSecret = params.get('client_secret');
+    let [clientId, clientSecret] = [params.get('client_id'), params.get('client_secret')];
     const basic = basicCredentials(req);
-    if (basic !== undefined && clientSecret === null) {
-      clientId = basic.id;
-      clientSecret = basic.secret;
-    }
+    if (basic !== undefined && clientSecret === null) [clientId, clientSecret] = [basic.id, basic.secret];
     const client = clientId ? this.#idp.client(clientId) : undefined;
-    if (!client || client.clientSecret !== clientSecret) {
-      return fail('incorrect_client_credentials', 'The client_id and/or client_secret passed are incorrect.');
-    }
-
+    if (!client || client.clientSecret !== clientSecret) return fail('incorrect_client_credentials', 'The client_id and/or client_secret passed are incorrect.');
     const app = this.#isApp(client.clientId);
     const result = this.#authz.exchange('github', {
-      client,
-      code: params.get('code') ?? '',
-      redirectUri: params.get('redirect_uri') ?? undefined,
-      codeVerifier: params.get('code_verifier') ?? '',
-      accessTokenTtl: app ? 8 * 60 * 60 : Infinity,
-      accessTokenPrefix: app ? 'ghu_' : 'gho_',
+      client, code: params.get('code') ?? '', redirectUri: params.get('redirect_uri') ?? undefined,
+      codeVerifier: params.get('code_verifier') ?? '', accessTokenTtl: app ? 8 * 60 * 60 : Infinity, accessTokenPrefix: app ? 'ghu_' : 'gho_',
     });
     if (!result.ok) {
-      if (result.error === 'redirect_uri_mismatch') {
-        return fail('redirect_uri_mismatch', 'The redirect_uri MUST match the registered callback URL for this application.');
-      }
-      return fail('bad_verification_code', 'The code passed is incorrect or expired.');
+      return result.error === 'redirect_uri_mismatch'
+        ? fail('redirect_uri_mismatch', 'The redirect_uri MUST match the registered callback URL for this application.')
+        : fail('bad_verification_code', 'The code passed is incorrect or expired.');
     }
-    if (app) {
-      return reply({
-        access_token: result.accessToken,
-        expires_in: 8 * 60 * 60,
-        refresh_token: `ghr_${randomBytes(30).toString('hex')}`,
-        refresh_token_expires_in: 15_897_600,
-        token_type: 'bearer',
-        scope: '',
-      });
-    }
+    if (app) return reply({ access_token: result.accessToken, expires_in: 8 * 60 * 60, refresh_token: `ghr_${randomBytes(30).toString('hex')}`, refresh_token_expires_in: 15_897_600, token_type: 'bearer', scope: '' });
     reply({ access_token: result.accessToken, token_type: 'bearer', scope: result.grant.scope.join(',') });
   }
 
@@ -108,14 +82,8 @@ export class FakeGitHub {
     const { account } = auth;
     const publicEmail = account.emails.find((e) => e.primary && e.visibility === 'public');
     this.#json(res, auth.grant, 200, {
-      login: account.login,
-      id: account.id,
-      node_id: `U_dev${account.id}`,
-      html_url: `${this.#idp.origin}${WEB}/${account.login}`,
-      type: 'User',
-      site_admin: false,
-      name: account.name,
-      email: publicEmail?.email ?? null,
+      login: account.login, id: account.id, node_id: `U_dev${account.id}`,
+      html_url: `${this.#idp.origin}${WEB}/${account.login}`, type: 'User', site_admin: false, name: account.name, email: publicEmail?.email ?? null,
     });
   }
 
@@ -123,8 +91,8 @@ export class FakeGitHub {
     const auth = this.#authenticate(req, res);
     if (!auth) return;
     if (this.#isApp(auth.grant.clientId)) {
-      if (this.#idp.githubApp.permissions.emails === undefined) return this.#notAccessible(res, auth.grant);
-    } else if (!this.#hasScope(auth.grant, ['user:email', 'user'])) return this.#notFound(res, auth.grant);
+      if (this.#idp.githubApp.permissions.emails === undefined) return this.#error(res, auth.grant, 403, 'Resource not accessible by integration');
+    } else if (!auth.grant.scope.some((s) => ['user:email', 'user'].includes(s))) return this.#error(res, auth.grant, 404, 'Not Found');
     this.#json(res, auth.grant, 200, auth.account.emails);
   }
 
@@ -132,62 +100,29 @@ export class FakeGitHub {
     const auth = this.#authenticate(req, res);
     if (!auth) return;
     if (this.#isApp(auth.grant.clientId)) {
-      if (this.#idp.githubApp.permissions.members === undefined || !this.#idp.githubApp.installedOn(org)) return this.#notAccessible(res, auth.grant);
-    } else if (!this.#hasScope(auth.grant, ['read:org', 'write:org', 'admin:org', 'user'])) {
-      return this.#json(res, auth.grant, 403, {
-        message: 'You need at least read:org scope or user scope to read organization memberships.',
-        documentation_url: DOCS,
-      });
+      if (this.#idp.githubApp.permissions.members === undefined || !this.#idp.githubApp.installedOn(org)) return this.#error(res, auth.grant, 403, 'Resource not accessible by integration');
+    } else if (!auth.grant.scope.some((s) => ['read:org', 'write:org', 'admin:org', 'user'].includes(s))) {
+      return this.#error(res, auth.grant, 403, 'You need at least read:org scope or user scope to read organization memberships.');
     }
     const login = auth.account.orgs.find((o) => o.toLowerCase() === org.toLowerCase());
-    if (!login) return this.#notFound(res, auth.grant);
-
+    if (!login) return this.#error(res, auth.grant, 404, 'Not Found');
     const api = `${this.#idp.origin}${API}`;
     this.#json(res, auth.grant, 200, {
-      url: `${api}/orgs/${login}/memberships/${auth.account.login}`,
-      state: 'active',
-      role: 'member',
-      organization_url: `${api}/orgs/${login}`,
-      organization: {
-        login,
-        id: 2_000_000 + Number.parseInt(sha256Hex(`github-org:${login.toLowerCase()}`).slice(0, 7), 16),
-        url: `${api}/orgs/${login}`,
-      },
+      url: `${api}/orgs/${login}/memberships/${auth.account.login}`, state: 'active', role: 'member', organization_url: `${api}/orgs/${login}`,
+      organization: { login, id: 2_000_000 + Number.parseInt(sha256Hex(`github-org:${login.toLowerCase()}`).slice(0, 7), 16), url: `${api}/orgs/${login}` },
       user: { login: auth.account.login, id: auth.account.id, type: 'User' },
     });
   }
 
   #authenticate(req: IncomingMessage, res: ServerResponse): { grant: Grant; account: GitHubAccount } | undefined {
     const token = authorizationToken(req, ['bearer', 'token']);
-    if (token === undefined) {
-      sendJson(res, 401, { message: 'Requires authentication', documentation_url: DOCS });
-      return undefined;
-    }
+    if (token === undefined) return void sendJson(res, 401, { message: 'Requires authentication', documentation_url: DOCS });
     const grant = this.#authz.grantFor('github', token);
-    if (!grant) {
-      sendJson(res, 401, { message: 'Bad credentials', documentation_url: DOCS });
-      return undefined;
-    }
+    if (!grant) return void sendJson(res, 401, { message: 'Bad credentials', documentation_url: DOCS });
     return { grant, account: this.#idp.gitHubUserFor(normalizeEmail(grant.email)) };
   }
 
-  #isApp(clientId: string): boolean {
-    return clientId === this.#idp.githubApp.clientId;
-  }
-
-  #notAccessible(res: ServerResponse, grant: Grant): void {
-    this.#json(res, grant, 403, { message: 'Resource not accessible by integration', documentation_url: DOCS });
-  }
-
-  #hasScope(grant: Grant, accepted: readonly string[]): boolean {
-    return grant.scope.some((s) => accepted.includes(s));
-  }
-
-  #json(res: ServerResponse, grant: Grant, status: number, body: unknown): void {
-    sendJson(res, status, body, { 'x-oauth-scopes': grant.scope.join(', ') });
-  }
-
-  #notFound(res: ServerResponse, grant: Grant): void {
-    this.#json(res, grant, 404, { message: 'Not Found', documentation_url: DOCS });
-  }
+  #isApp = (clientId: string) => clientId === this.#idp.githubApp.clientId;
+  #json = (res: ServerResponse, grant: Grant, status: number, body: unknown) => sendJson(res, status, body, { 'x-oauth-scopes': grant.scope.join(', ') });
+  #error = (res: ServerResponse, grant: Grant, status: number, message: string) => this.#json(res, grant, status, { message, documentation_url: DOCS });
 }
