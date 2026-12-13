@@ -1,9 +1,6 @@
 export type FreezeChanges = WorkloadFreeze | WorkloadUnfreeze;
 
-export type FreezeAnswers = {
-  'workload.freeze': Frozen;
-  'workload.unfreeze': Frozen;
-};
+export type FreezeAnswers = Record<FreezeChanges['op'], Frozen>;
 
 export type Frozen = { target: string; frozenAt: string | null };
 

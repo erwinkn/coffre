@@ -14,14 +14,12 @@ import type { Said } from '../entry.ts';
 import type { Fresh, Row, Sealed, Wire } from '../rows.ts';
 import { natureOf } from '../value.ts';
 import type { Deciding } from '../vault.ts';
-import { asking, NOWHERE } from './asking.ts';
+import { asking, NOWHERE, by } from './asking.ts';
 import type { Operations } from './index.ts';
-import { MOST_KEYS, presented, text } from './input.ts';
+import { MOST_KEYS, presented, SLUG, text } from './input.ts';
+import { MAX_PARENTS } from './services.ts';
 
-const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const environmentSlug = (slug: unknown): slug is string => typeof slug === 'string' && SLUG.test(slug) && !(PROJECT_PAGES as readonly string[]).includes(slug);
-
-const MAX_PARENTS = 3;
 
 const projectOf = (slug: string) => sql`(SELECT p.id FROM projects p WHERE p.slug = ${slug})`;
 
@@ -46,8 +44,6 @@ function drawn(seed: Buffer, what: string): string {
 }
 
 const NO_ACCESS: Refusal = { refused: 'no_access' };
-
-const by = (caller: Asking, shown: ReturnType<typeof presented>) => ({ kept: true, actor: caller.principal, credential: caller.credential.id, request: shown.request, ip: shown.ip });
 
 function projectCreate(input: Presented & ProjectCreate, vault: Deciding): Operation<Parts, Answers['project.create']> {
   const shown = presented(input);

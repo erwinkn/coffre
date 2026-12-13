@@ -23,42 +23,32 @@ const UNREACHABLE_WORDS = /connection terminated|network connection lost|connect
 
 const POOL_FULL_WORDS = /open slot in the pool|acquire a connection from the pool/i;
 
-function says(error: unknown, words: RegExp): boolean {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { code, message } = cause as { code?: unknown; message?: unknown };
-    if (typeof message === 'string' && (typeof code !== 'string' || code === '58000') && !message.includes('Failed query: ') && words.test(message)) return true;
+type Failure = { code?: unknown; message?: unknown; cause?: unknown };
+
+function matching(error: unknown, matches: (code: string) => boolean, words?: RegExp): Failure | undefined {
+  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as Failure).cause) {
+    const { code, message } = cause as Failure;
+    if (typeof code === 'string' && matches(code)) return cause;
+    if (words && typeof message === 'string' && (typeof code !== 'string' || code === '58000') && !message.includes('Failed query: ') && words.test(message)) return cause;
   }
-  return false;
+  return undefined;
 }
 
+const unreachable = (code: string) => UNREACHABLE.has(code) || (/^08[0-9A-Z]{3}$/.test(code) && code !== '08P01');
+
 export function isUnreachable(error: unknown): boolean {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { code } = cause as { code?: unknown };
-    if (typeof code === 'string' && (UNREACHABLE.has(code) || (/^08[0-9A-Z]{3}$/.test(code) && code !== '08P01'))) return true;
-  }
-  return says(error, UNREACHABLE_WORDS);
+  return matching(error, unreachable, UNREACHABLE_WORDS) !== undefined;
 }
 
 export const POOL_FULL = '53000';
 
-const POOL_FULL_CODES = new Set([POOL_FULL, '53300']);
-
 export function poolFull(error: unknown): boolean {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { code } = cause as { code?: unknown };
-    if (typeof code === 'string' && POOL_FULL_CODES.has(code)) return true;
-  }
-  return says(error, POOL_FULL_WORDS);
+  return matching(error, code => code === POOL_FULL || code === '53300', POOL_FULL_WORDS) !== undefined;
 }
 
-const GAVE_UP = new Set(['55P03', '57014']);
-
 export function gaveUpCode(error: unknown): string | undefined {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { code } = cause as { code?: unknown };
-    if (typeof code === 'string' && GAVE_UP.has(code)) return code;
-  }
-  return undefined;
+  const code = matching(error, code => code === '55P03' || code === '57014')?.code;
+  return typeof code === 'string' ? code : undefined;
 }
 
 export function gaveUp(error: unknown): boolean {

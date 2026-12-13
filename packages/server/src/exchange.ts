@@ -44,12 +44,16 @@ export async function exchangeToken(request: Request, runtime: CoffreRuntime, so
   if (workloads.useOnly) {
     return jsonResponse({ error: 'gone', reason: 'use_only', message: 'this instance signs services in at /api/auth/workload, with a key (useOnly): it issues no bearer credential' }, 410);
   }
+  return admitted(workloads, sourceIp, () => exchanged(request, runtime, workloads, sourceIp, track, asked));
+}
+
+async function admitted(workloads: WorkloadsConfig, sourceIp: string | null, exchange: () => Promise<Response>): Promise<Response> {
   const refused = await admission(workloads, sourceIp);
   if (refused !== null) return refused;
   if (inFlight >= MAX_IN_FLIGHT) return refuse('busy', 'too many exchanges under way: try again shortly', 429);
   inFlight++;
   try {
-    return await exchanged(request, runtime, workloads, sourceIp, track, asked);
+    return await exchange();
   } catch (error) {
     return errorResponse(error);
   } finally {
@@ -185,17 +189,7 @@ export async function signInWorkload(request: Request, runtime: CoffreRuntime, s
   const workloads = runtime.auth.mode === 'signin' ? runtime.auth.signin.workloads : null;
   if (workloads === null) return errorResponse(notFound('this instance trusts no workloads'));
   if (runtime.gates === null) return errorResponse(new ApiError('unavailable', 'this deployment runs no workload gate, so it takes no workload session', 'no_gate'));
-  const refused = await admission(workloads, sourceIp);
-  if (refused !== null) return refused;
-  if (inFlight >= MAX_IN_FLIGHT) return refuse('busy', 'too many exchanges under way: try again shortly', 429);
-  inFlight++;
-  try {
-    return await signedIn(request, runtime, workloads, sourceIp, track);
-  } catch (error) {
-    return errorResponse(error);
-  } finally {
-    inFlight--;
-  }
+  return admitted(workloads, sourceIp, () => signedIn(request, runtime, workloads, sourceIp, track));
 }
 
 async function signedIn(request: Request, runtime: CoffreRuntime, workloads: WorkloadsConfig, sourceIp: string | null, track: (work: Promise<unknown>) => void): Promise<Response> {

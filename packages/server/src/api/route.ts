@@ -29,6 +29,8 @@ export function route<
   return { [key]: def } as { [K in Key]: Route<Key, S, Output, Q> };
 }
 
+export const dryRunFlag = z.object({ dryRun: z.enum(['1', 'true']).optional() }).strict();
+
 export const PARAMS: Record<string, z.ZodType<string>> = {
   project: slug,
   environment: environmentPath,

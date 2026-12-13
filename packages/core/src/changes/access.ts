@@ -1,4 +1,4 @@
-import type { Filter, InstanceRole, Role, RoleDefinition, Scope } from '../access.ts';
+import type { InstanceRole, Role, RoleDefinition, Scope } from '../access.ts';
 import type { AccessChange } from '../vault.ts';
 
 export type AccessChanges = MemberPut | MemberRemove | AccessGrant | RoleEdit | SettingsEdit;
@@ -13,7 +13,7 @@ export type AccessAnswers = {
 
 export type Standing = { role: InstanceRole; scope: Scope | null };
 
-export type ScopeInput = { projects: Filter; environments: Filter };
+export type ScopeInput = Scope;
 
 export type MemberPut = { op: 'member.put'; principal: string; role: InstanceRole | null; scope: ScopeInput | null };
 

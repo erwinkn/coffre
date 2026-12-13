@@ -98,8 +98,8 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
   const header = request.headers.get('mcp-protocol-version');
   const claimed = meta?.[META.protocolVersion];
   try {
-    if (claimed !== undefined) return await modern(request, runtime, sourceIp, caller, message, id, claimed, header);
-    return await legacy(request, runtime, sourceIp, caller, message, id, header);
+    if (claimed !== undefined) return await modern(request, runtime, caller, message, id, claimed, header);
+    return await legacy(runtime, caller, message, id, header);
   } catch (error) {
     console.error('mcp request failed', logged(error));
     return failure(id, 500, { code: CODE.internal, message: 'Internal error: see the server log' });
@@ -109,7 +109,6 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
 async function modern(
   request: Request,
   runtime: CoffreRuntime,
-  _sourceIp: string | null,
   caller: Connection,
   message: Message,
   id: JsonRpcId,
@@ -157,16 +156,14 @@ async function modern(
     case 'tools/list':
       return complete({ tools: toolsFor(caller), ttlMs: LIST_TTL_MS, cacheScope: 'private' });
     case 'tools/call':
-      return call(runtime, caller, message, id, (result) => complete(result), { era: 'modern', elicitsUrl: elicitsUrl(capabilities as JsonObject) });
+      return call(runtime, caller, message, id, complete, { era: 'modern', elicitsUrl: elicitsUrl(capabilities as JsonObject) });
     default:
       return failure(id, 404, { code: CODE.methodNotFound, message: `Method not found: ${message.method}` });
   }
 }
 
 async function legacy(
-  _request: Request,
   runtime: CoffreRuntime,
-  _sourceIp: string | null,
   caller: Connection,
   message: Message,
   id: JsonRpcId,

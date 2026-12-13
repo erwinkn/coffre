@@ -7,7 +7,7 @@ import { bindings, credentials, environments, grants, mcpApprovals, projects, se
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
-import { endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
+import { WRITE_MS, endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
@@ -116,7 +116,7 @@ export const CHANGE_LOCK = 109330110509669;
 const ATTEMPTS = 5;
 
 const LOCK_WAIT_MS = 2000;
-export const WRITE_MS = 5000;
+export { WRITE_MS };
 
 export class Busy extends Error {
   override readonly name = 'Busy';

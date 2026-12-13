@@ -29,17 +29,18 @@ import {
   type ScopeGrant,
 } from '@coffre/core/access';
 import type { Account, AccountLink, AccountUnlink, Answers, Asked, CredentialEnd, DeviceDecide, Presented, SigninChanges, TokenCreate } from '@coffre/core/vault';
-import { credentials, deviceLogins, environments, identities, passkeys, policy, principals, projects, roles } from '@coffre/db/schema';
+import { credentials, deviceLogins, environments, identities, passkeys, principals, projects, roles } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
-import { hasEnrollment, targetAncestors } from '../credential-time.ts';
+import { hasEnrollment, targetAncestors, heldUntil } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Fresh, Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
+import { adopted, asking, by, instancePart, issue, revoke } from './asking.ts';
 import type { Operations } from './index.ts';
-import { HASH, presented, text, traced } from './input.ts';
-import { definitionsOf, manages, MAX_PARENTS, onSession, projectsOf, runs, sensitiveIn, serviceOf, serviceParts, settingOf, withheldOf } from './services.ts';
+import { HASH, presented, text, traced, SLUG, UUID, labelled } from './input.ts';
+import { definitionsOf, issuancePolicy, manages, MAX_PARENTS, onSession, projectsOf, runs, sensitiveIn, serviceOf, serviceParts, settingOf, withheldOf } from './services.ts';
 
 const PROVIDER = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const EMAIL = /^[^\s:@][^\s@]*@[^\s@]+$/;
@@ -80,7 +81,7 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
     named: part(principals, sql`${principals.id} = ANY(${sql.param(named)}::text[])`),
     theirs: part(identities, sql`${identities.principal} = ANY(${sql.param(named)}::text[])`),
     replaced: part(credentials, replaces === null ? sql`false` : sql`${credentials.tokenHash} = decode(${replaces}, 'hex')`),
-    instance: part(policy, sql`${policy.onlyRow}`),
+    instance: instancePart(),
   };
   return {
     read,
@@ -93,7 +94,8 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         : checkRegistration(passkey.origin, 'signin:enroll:' + accountId, passkey.add);
     },
     decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, proof: Checked, beside) {
-      if (seen.instance.length === 0) return { refused: unsealed.instance > 0 ? 'tampered' : 'adopting' };
+      const before = adopted(seen.instance, unsealed.instance);
+      if (before !== undefined) return before;
       if (unsealed.account + unsealed.holder > 0) return { refused: 'tampered' };
       const now = new Date(at);
       const writes: Write[] = [];
@@ -154,15 +156,14 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         }
       }
       const expiresAt = new Date(at + session.minutes * 60_000);
-      writes.push(put(credentials, {
-        id: ids.credential, kind: 'browser', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, confirmedAt: passkey ? now : null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId,
-        scope: null, places: null, label: session.label, createdAt: now, createdBy: who.id, expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-        jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
+      writes.push(issue({
+        id: ids.credential, kind: 'browser', tokenHash: Buffer.from(session.token, 'hex'), confirmedAt: passkey ? now : null, generation: who.generation, principal: who.id, identityId,
+        scope: null, label: session.label, createdAt: now, createdBy: who.id, expiresAt,
       }));
       const [old] = seen.replaced;
       const ended = old !== undefined && old.kind === 'browser' && old.revokedAt === null ? old : undefined;
       if (ended !== undefined) {
-        writes.push(amended(credentials, ended, { revokedAt: now, revokedBy: who.id }));
+        writes.push(revoke(ended, now, who.id));
         detail.replaced = ended.id;
       }
       return {
@@ -179,22 +180,9 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
   };
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MEMBER = /^(user|token):[^\s:]\S*$/;
 const NO_PROJECT = sql`(SELECT NULL::uuid WHERE false)`;
 const TOKENS = ['service', 'personal', 'handle', 'workload'];
-
-type Shown = ReturnType<typeof presented>;
-
-function asking(seen: Seen<ReturnType<typeof callerParts>>, shown: Shown, vault: Deciding, at: number): Asking | Refusal {
-  const caller = callerFrom(seen, shown, vault, at);
-  if (caller === null) return { refused: 'unauthenticated' };
-  if (caller.workload?.stop != null) return { refused: caller.workload.stop };
-  if (caller.workload?.narrowed === true) return { refused: 'narrowed' };
-  return caller;
-}
-
-export const by = (caller: Asking, shown: Shown) => ({ actor: caller.principal, credential: caller.credential.id, request: shown.request, ip: shown.ip });
 
 function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Operation<Parts, Answers['credential.end']> {
   const shown = presented(input);
@@ -240,7 +228,7 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
       const own = ended.principal === caller.principal;
       return {
         ...(ended.enrollmentId !== null && ended.ancestors === null && { finishBy: at + WRITE_MS }),
-        writes: [amended(credentials, ended, { revokedAt: new Date(targetAt), revokedBy: caller.principal })],
+        writes: [revoke(ended, new Date(targetAt), caller.principal)],
         entry: {
           ...by(caller, shown),
           kept: action === 'token.revoke' && !(own && ['browser', 'cli', 'handle'].includes(ended.kind)),
@@ -278,7 +266,6 @@ function accountLink(input: Presented & AccountLink, vault: Deciding): Operation
         writes: [put(identities, { id, provider, subject, issuerHash: issuer, generation: caller.credential.generation, principal: caller.principal, email: emails[0] ?? null, createdAt: now, createdBy: caller.principal, lastSignInAt: now, revokedAt: null, revokedBy: null })],
         entry: {
           ...by(caller, shown),
-          kept: true,
           action: 'account.link',
           objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `identity:${id}`],
           detail: { verified: 'app', provider, subject, emails, identity: id },
@@ -310,7 +297,6 @@ function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Opera
         writes: [amended(identities, row, { revokedAt: new Date(at), revokedBy: caller.principal })],
         entry: {
           ...by(caller, shown),
-          kept: true,
           action: 'account.unlink',
           objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `identity:${id}`],
           detail: { identity: id, provider: row.provider, subject: row.subject },
@@ -322,11 +308,8 @@ function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Opera
 }
 
 const SERVICE_MINUTES = 366 * 24 * 60;
-export const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const HANDLE_PATH = /^([a-z0-9][a-z0-9-]{0,62})\/([a-z0-9][a-z0-9-]{0,62})(@me)?$/;
 const PREFIX = { personal: 'coffre_pat_', handle: 'coffre_use_', service: 'coffre_svc_' } as const;
-
-export const labelled = (value: unknown): value is string => text(value) && value.length <= 120 && value !== '' && value === value.trim() && !/\p{Cc}/u.test(value);
 
 const HANDLE_HOLDS: RoleDefinition = { name: 'Handle', description: 'Read and use, as its person does.', permissions: ['secret.read', 'secret.use'], protected: ['secret.read', 'secret.use'] };
 const HANDLE_ROLES: Policy['roles'] = { viewer: HANDLE_HOLDS, contributor: HANDLE_HOLDS };
@@ -487,7 +470,7 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
         if (account === null) return { refused: 'unknown_principal' };
         const row = seen.account.find((other) => other.id === member)!;
         [principal, generation] = [row.id, row.generation];
-        const policy: Policy = { ...holder.policy, roles: { ...definitionsOf(seen.heldAs), ...definitionsOf(seen.asked), ...holder.policy.roles } };
+        const policy: Policy = issuancePolicy(holder, seen);
         const issuer: Holdings & { policy: Policy } = { ...holder, policy };
         const pathOf = (place: Place) => {
           const project = seen.holding.find((other) => other.id === place.projectId)?.slug ?? place.projectId;
@@ -514,11 +497,10 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
       const expiresAt = new Date(ends);
       const scope = sealedScope(issued);
       return {
-        writes: [put(credentials, {
-          id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, confirmedAt: null, previousTokenHash: null, codeHash: null, generation, principal, identityId: null,
+        writes: [issue({
+          id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, generation, principal,
           scope: JSON.stringify(scope), places: places === null ? null : JSON.stringify(places), label: token.label, createdAt: now, createdBy: caller.principal, expiresAt,
-          lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-          jkt: null, notAfter: null, ancestors: kind === 'handle' ? JSON.stringify([caller.credential.id]) : null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
+          ancestors: kind === 'handle' ? JSON.stringify([caller.credential.id]) : null,
         })],
         entry: {
           ...by(caller, shown),
@@ -537,10 +519,6 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
 }
 
 const CLI_MINUTES = 365 * 24 * 60;
-
-export const instancePart = () => part(policy, sql`${policy.onlyRow}`);
-
-export const adopted = (rows: readonly unknown[], unsealed: number): Refusal | undefined => (rows.length === 0 ? { refused: unsealed > 0 ? 'tampered' : 'adopting' } : undefined);
 
 function deviceStart(input: Asked<'device.start'>): Operation<Parts, Answers['device.start']> {
   const from = traced(input);
@@ -616,10 +594,6 @@ function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operati
   };
 }
 
-function heldUntil(login: { expiresAt: Date }): number {
-  return login.expiresAt.getTime() - WRITE_MS;
-}
-
 function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['device.redeem']> {
   const from = traced(input);
   const { code, session } = input;
@@ -649,10 +623,9 @@ function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['
       return {
         writes: [
           amended(deviceLogins, row, { consumedAt: now }),
-          put(credentials, {
-            id, kind: 'cli', tokenHash: Buffer.from(session.token, 'hex'), tokenHint: null, confirmedAt: null, previousTokenHash: null, codeHash: null, generation: who.generation, principal: who.id, identityId: null,
-            scope: null, places: null, label: row.clientLabel, createdAt: now, createdBy: who.id, expiresAt, lastUsedAt: null, lastUsedIp: null, frozenAt: null, revokedAt: null, revokedBy: null,
-            jkt: null, notAfter: null, ancestors: null, constraints: null, enrollmentId: null, approvedAt: null, approvedBy: null, run: null, client: null, challenge: null,
+          issue({
+            id, kind: 'cli', tokenHash: Buffer.from(session.token, 'hex'), generation: who.generation, principal: who.id,
+            scope: null, label: row.clientLabel, createdAt: now, createdBy: who.id, expiresAt,
           }),
         ],
         until: heldUntil(row),

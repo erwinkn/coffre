@@ -34,16 +34,24 @@ export async function placesWithSetup(db: Queryable, within: readonly string[] |
 
 type PlacesRow = { project_id: string; project: string; project_archived_at: Date | string | null; folder: string | null; id: string | null; slug: string; archived_at: Date | string | null; protected: boolean; owner: string | null; parent_id: string | null; parent_slug: string | null; parent_archived: boolean | null; parent_protected: boolean | null };
 
-function placesQuery(within: readonly string[] | null, granting?: string) {
-  const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
-  const granted = granting === undefined ? sql`true` : sql`p.id IN (SELECT COALESCE(g.project_id, ge.project_id) FROM grants g LEFT JOIN environments ge ON ge.id = g.environment_id WHERE g.role = ${granting})`;
-  return sql`
+const PLACE_ROWS = sql`
       SELECT p.id AS project_id, p.slug AS project, p.archived_at AS project_archived_at, p.folder,
         e.id, e.slug, e.archived_at, e.protected, e.owner,
         parent.id AS parent_id, parent.slug AS parent_slug, parent.archived_at IS NOT NULL AS parent_archived, parent.protected AS parent_protected
       FROM projects p
       LEFT JOIN environments e ON e.project_id = p.id AND strpos(e.slug, '~') = 0
-      LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0
+      LEFT JOIN environments parent ON parent.id = e.parent_id AND strpos(parent.slug, '~') = 0`;
+
+export async function projectNamed(db: Queryable, slug: string): Promise<PlaceRow | null> {
+  const rows = await rowsOf<PlacesRow>(db, sql`${PLACE_ROWS} WHERE p.slug = ${slug} AND strpos(p.slug, '~') = 0 ORDER BY e.slug`);
+  return placesOf(rows)[0] ?? null;
+}
+
+function placesQuery(within: readonly string[] | null, granting?: string) {
+  const scoped = within === null ? sql`true` : sql`p.id = ANY(${sql.param([...within])}::uuid[])`;
+  const granted = granting === undefined ? sql`true` : sql`p.id IN (SELECT COALESCE(g.project_id, ge.project_id) FROM grants g LEFT JOIN environments ge ON ge.id = g.environment_id WHERE g.role = ${granting})`;
+  return sql`
+      ${PLACE_ROWS}
       WHERE ${scoped} AND ${granted} AND strpos(p.slug, '~') = 0`;
 }
 

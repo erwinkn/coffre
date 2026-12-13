@@ -1,6 +1,7 @@
 import { allows, grantDefinition, instanceRoleGrants, isScope, PERMISSIONS, runsInstance, scopeDefinition, setsUpServices, withinCredential, type Holdings, type Permission, type Place as CorePlace, type Policy, type RoleDefinition, type ServiceSetting } from '@coffre/core/access';
 import type { Called } from '@coffre/core/vault';
 
+import type { Definition } from '../db/queries/members.ts';
 import type { PlaceRow } from '../db/queries/places.ts';
 import type { RoleRow } from '../db/queries/policy.ts';
 
@@ -60,6 +61,15 @@ export function projectsReached({ holds }: Called): string[] | null {
 export function canAnywhere({ holds }: Called, permission: Permission): boolean {
   if (holds.credentialScope != null && !holds.credentialScope.some((grant) => scopeDefinition(grant).permissions.includes(permission))) return false;
   return instanceRoleGrants(holds.role, permission, holds.policy) || holds.grants.some((grant) => grantDefinition(holds.policy, grant)?.permissions.includes(permission) ?? false);
+}
+
+export function definitionOf(row: Definition): RoleDefinition {
+  return { name: row.name, description: '', permissions: row.permissions as Permission[], protected: row.protected as Permission[] };
+}
+
+export function grantRoles(who: Called, grants: readonly { role: string; definition: Definition | null }[]) {
+  const named = Object.fromEntries(grants.flatMap(({ role, definition }) => definition === null ? [] : [[role, definitionOf(definition)]]));
+  return { ...who.holds, policy: { ...who.holds.policy, roles: { ...named, ...who.holds.policy.roles } } };
 }
 
 export function settingOf(text: string | null): ServiceSetting | null {

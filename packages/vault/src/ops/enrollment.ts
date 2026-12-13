@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 
 import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
 import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { endOf, heldUntil } from '../credential-time.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { asking, said } from './asking.ts';
@@ -88,7 +89,7 @@ function management(input: Manage, vault: Deciding) {
     if (!mayManage) return { refused: 'no_access' };
     const needsManagementGrants = !caller.holds.service && !runs(caller);
     const grants = needsManagementGrants ? seen.grant.concat(seen.held) : input.op === 'enrollment.mint' ? seen.grant : [];
-    const credentialEnd = Math.min(caller.credential.expiresAt.getTime(), caller.credential.notAfter?.getTime() ?? Infinity);
+    const credentialEnd = endOf(caller.credential);
     const deadline = (after: number) => grants.reduce((end, grant) => {
       const expiry = grant.expiresAt?.getTime();
       return expiry !== undefined && expiry > after ? Math.min(end, expiry) : end;
@@ -151,7 +152,7 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
     const superseded = others.map(row => row.id).sort();
     const now = new Date(at);
     const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
-    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), code.expiresAt.getTime() - WRITE_MS),
+    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), heldUntil(code)),
       entry: said(input.op, auth.caller, shown, [...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
   } };
 }

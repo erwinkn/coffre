@@ -1,18 +1,16 @@
 import type { Me } from '@coffre/client';
-import { runsInstance, type Filter, type Scope } from '@coffre/core/access';
+import { runsInstance, type Scope } from '@coffre/core/access';
 import type { Called } from '@coffre/core/vault';
 
 import { placesWithSetup, type PlaceRow } from '../../db/queries/places.ts';
 import { canAnywhere, permissionsAt, placeOf, projectsReached, seesProject, settingOf, setsUpAnywhere } from '../caller.ts';
 import { mcpOf, resourceOf } from '../../mcp/oauth.ts';
 import { route } from '../route.ts';
+import { scopeView } from './members.ts';
 import { scopePaths } from './tokens.ts';
 
-function scopeView(scope: Scope, known: readonly PlaceRow[]): Scope {
-  const names = new Map(known.map((project) => [project.id, project.slug]));
-  const named = (ids: readonly string[]) => ids.flatMap((id) => names.get(id) ?? []).sort();
-  const projects: Filter = scope.projects === 'all' ? 'all' : 'only' in scope.projects ? { only: named(scope.projects.only) } : { except: named(scope.projects.except) };
-  return { projects, environments: scope.environments };
+function visibleScope(scope: Scope, known: readonly PlaceRow[]): Scope {
+  return scopeView(scope, Object.fromEntries(known.map(project => [project.id, project.slug])));
 }
 
 function personalToken({ credential, holds }: Called, known: readonly PlaceRow[]): Me['personalToken'] {
@@ -49,11 +47,11 @@ export const meRoutes = {
         registered: true,
         tampered: false,
         instanceRole: who.holds.role,
-        scope: scopeView(who.holds.scope, known),
+        scope: visibleScope(who.holds.scope, known),
         runsInstance: runs,
         canReadAudit: canAnywhere(who, 'audit.read'),
         setsUpServices: setsUpAnywhere(who, setting, read.roles, known),
-        serviceSetup: setting === null ? null : scopeView(setting, runs ? known : known.filter((project) => seesProject(who, project))),
+        serviceSetup: setting === null ? null : visibleScope(setting, runs ? known : known.filter((project) => seesProject(who, project))),
         features: { mcp: mcp === null ? null : resourceOf(mcp.publicUrl), workloads: ctx.auth.mode === 'signin' && ctx.auth.signin.workloads !== null },
         personalToken: personalToken(who, known),
         credentialExpiresAt: who.credential.expiresAt,
