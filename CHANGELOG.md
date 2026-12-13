@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.16.20 (2026-12-13)
+
+- Pinned AES/HMAC decrypt, verify, and rewrap operations now fetch only the requested secret versions from the vault instead of loading up to 32 recent versions (deploy the vault before the app; roll back the app first).
+- Direct byte transport on Cloudflare Service Binding compute calls removes synthetic JSON/base64 round-trips, `vault.use` loads only project roles referenced by the caller's grants, `routedCredential` uses a prepared statement with single-pass bearer hashing, and proxy echo redaction uses byte-preserving Latin-1 conversion.
+- Workload sessions now enforce a single retry owner per generation with clean cancellation on success or close and a strict total wait budget.
+- Added strict lint and exhaustive union switch checks across all packages, removed non-allowlisted comments, deduplicated generated `@coffre/client` wire types, and simplified UI, CLI, server, vault, core, db, and conformance internals (~26k net `src/` lines removed).
+
+No database migrations.
+
 ## 0.16.19 (2026-12-11)
 
 - `coffre regenerate --recipe` refuses to overwrite an existing public key when converting a standalone key into a pair.
