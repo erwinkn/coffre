@@ -2,7 +2,7 @@ import type { Deployment } from './harness.ts';
 import { Report } from './report.ts';
 import { UNSERVED } from './unserved.ts';
 import { bulkLimit, crossSite, grantScoping, instanceRoles, membersOnly, offboarding } from './checks/access.ts';
-import { auditPageProofs, auditProven, logCut, noAuditNoValue, revealAudited, writesAgree } from './checks/audit.ts';
+import { auditPageProofs, auditProven, cutAndRestore, finishLogCut, noAuditNoValue, revealAudited, writesAgree } from './checks/audit.ts';
 import { deletion } from './checks/deletion.ts';
 import { folders, forks, inheritance, loosening, missingKeys, personalConfigs, references } from './checks/environments.ts';
 import { appLogin, vaultLogin } from './checks/logins.ts';
@@ -14,6 +14,7 @@ import { Cli, cliLogin, manageByCli, verifyAsOwner, verifyAsUser, verifyInterrup
 import { pageLoad, personas, setUp, setUpLive, signInAdmin } from './checks/people.ts';
 import { pagesInBrowser, pastedValues, signinErrorOnce } from './checks/pages.ts';
 import { passkeysInBrowser } from './checks/passkeys.ts';
+import { duringAlerts } from './checks/storage.ts';
 import { browserBundle, headers, health, readyOnceAdopted } from './checks/surface.ts';
 import { cliSignsIn, exchangesLimited, keysUploaded, runSignsIn, runsRefused, runUnbound, spentOnce, tokensUnlogged, trustRun } from './checks/workloads.ts';
 
@@ -26,9 +27,11 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('page load', { admin }, ({ admin }) => pageLoad(admin));
   await report.check('security headers', { admin }, ({ admin }) => headers(deployment, admin));
   const canaries = await report.check('setup', { admin }, ({ admin }) => setUp(admin));
-  await report.check('pages in a browser', { admin, canaries }, ({ admin }) => pagesInBrowser(deployment, admin, options.browser));
-  await report.check('pasted values', { admin }, ({ admin }) => pastedValues(deployment, admin, options.browser));
-  await report.check('sign-in error, once', { admin }, ({ admin }) => signinErrorOnce(deployment, admin, options.browser));
+  await Promise.all([
+    report.check('pages in a browser', { admin, canaries }, ({ admin }) => pagesInBrowser(deployment, admin, options.browser)),
+    report.check('pasted values', { admin }, ({ admin }) => pastedValues(deployment, admin, options.browser)),
+    report.check('sign-in error, once', { admin }, ({ admin }) => signinErrorOnce(deployment, admin, options.browser)),
+  ]);
   const people = await report.check('personas', { admin, canaries }, ({ admin }) => personas(deployment, admin));
   const all = { people, canaries };
 
@@ -49,10 +52,13 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('runs audited', all, ({ people, canaries }) => revealAudited(deployment, people, canaries, 'run'));
   await report.check('cross-site', all, ({ people, canaries }) => crossSite(people, canaries));
   const live = await report.check('live setup', { admin, canaries }, ({ admin, canaries }) => setUpLive(admin, canaries));
+  const kept = people && await cutAndRestore(deployment, people, 'kept').catch((error: unknown) => ({ error }));
   const clis = [new Cli(deployment.origin), new Cli(deployment.origin), new Cli(deployment.origin)] as const;
   try {
-    await report.check('verify with a token', { live }, ({ live }) => verifyWithToken(clis[0], live));
-    const user = await report.check('login as a user', { people }, ({ people }) => cliLogin(clis[1], people.reader));
+    const [user] = await Promise.all([
+      report.check('login as a user', { people }, ({ people }) => cliLogin(clis[1], people.reader)),
+      report.check('verify with a token', { live }, ({ live }) => verifyWithToken(clis[0], live)),
+    ]);
     const before = await report.check('verify as a user', { admin, people, user }, ({ admin, people, user }) => verifyAsUser(user, people.reader, admin));
     const owner = await report.check('login as the admin', { admin, before }, ({ admin }) => cliLogin(clis[2], admin));
     const first = await report.check('verify as the admin', { owner }, ({ owner }) => verifyAsOwner(owner));
@@ -89,15 +95,16 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('audit page proofs', { people }, ({ people }) => auditPageProofs(people));
   await report.check('app login', {}, () => appLogin(deployment));
   await report.check('vault login', {}, () => vaultLogin(deployment));
-  await report.check('forged grant', { people }, ({ people }) => memberTampering(deployment, people, 'grant'));
   await report.check('forged member', { people }, ({ people }) => memberTampering(deployment, people, 'member'));
-  await report.check('stale member', { people }, ({ people }) => memberTampering(deployment, people, 'stale'));
   await report.check('sealing race', { people }, ({ people }) => sealingRace(deployment, people));
-  await report.check('forged credential', { people }, ({ people }) => forgedCredential(deployment, people));
-  await report.check('forged identity', { people }, ({ people }) => forgedIdentity(deployment, people));
   await report.check('forged approval', { people }, ({ people }) => forgedApproval(deployment, people));
   await report.check('edited generation', { people }, ({ people }) => editedGeneration(deployment, people));
-  await report.check('log cut', { people }, ({ people }) => logCut(deployment, people));
+  await duringAlerts([
+    (hold) => report.check('forged grant', { people }, ({ people }) => memberTampering(deployment, people, 'grant', hold)),
+    (hold) => report.check('stale member', { people }, ({ people }) => memberTampering(deployment, people, 'stale', hold)),
+    (hold) => report.check('forged credential', { people }, ({ people }) => forgedCredential(deployment, people, hold)),
+    (hold) => report.check('forged identity', { people }, ({ people }) => forgedIdentity(deployment, people, hold)),
+  ], () => report.check('log cut', { people, kept }, ({ people, kept }) => finishLogCut(deployment, people, kept)));
   await report.check('canary scan', all, ({ people, canaries }) => canaryScan(deployment, people, canaries));
   await report.check('passkeys in a browser', { admin }, ({ admin }) => passkeysInBrowser(deployment, admin, options.browser));
   return report.failed();

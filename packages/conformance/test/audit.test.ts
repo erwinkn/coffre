@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { writesAgree } from '../src/checks/audit.ts';
+import { createClient } from '@coffre/client';
+
+import type { People } from '../src/checks/people.ts';
+import { using } from '../src/database.ts';
+import { cutAndRestore, writesAgree } from '../src/checks/audit.ts';
 import type { Deployment } from '../src/harness.ts';
 import { scratch } from './scratch.ts';
 
@@ -44,3 +48,25 @@ test('a committed write that names no actor or no request fails conformance', as
     await assert.rejects(writesAgree(await versions(t, [1], by)), /names no actor or no request/, by);
   }
 });
+
+for (const tree of ['kept', 'aging'] as const) {
+  test(`a cut of the ${tree} tree needs a hole in that tree, and puts the row back on failure`, async (t) => {
+    const database = await scratch(t);
+    await using(database(), (sql) => sql.exec(`
+      CREATE TABLE log_pending (id BIGINT);
+      CREATE TABLE log (seq BIGINT PRIMARY KEY, kept BOOLEAN, leaf BIGINT, body TEXT);
+      INSERT INTO log VALUES (0, true, 0, 'change'), (1, false, 0, 'use');
+    `));
+    let calls = 0;
+    const deployment = { database, output: () => calls++ === 0 ? '' : `- cut ${tree}:` } as Deployment;
+    const other = tree === 'kept' ? 'aging' : 'kept';
+    const api = createClient({ url: 'http://conformance.test', transport: async () => {
+      const remaining = await using(database(), (sql) => sql.query('SELECT kept FROM log'));
+      assert.deepEqual(remaining, [{ kept: tree !== 'kept' }]);
+      return Response.json({ entries: [], holes: [{ above: null, below: null, [other]: 1, [tree]: 0 }] });
+    } });
+    await assert.rejects(cutAndRestore(deployment, { admin: { api } } as People, tree), /does not lack the entry/);
+    const rows = await using(database(), (sql) => sql.query('SELECT body FROM log ORDER BY seq'));
+    assert.deepEqual(rows, [{ body: 'change' }, { body: 'use' }]);
+  });
+}

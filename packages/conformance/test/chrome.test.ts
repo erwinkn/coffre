@@ -42,7 +42,12 @@ test("a page's heading, its cards' titles, its text and address, and what its sc
     assert.equal(removing.dialog, 'Removing revokes 2 grants', 'the dialog a step opened is read');
     assert.deepEqual(removing.answer, { clicked: true }, 'what the step answered is read');
     assert.equal(removing.tab, 'Access', 'the tab shown is read');
-    const broken = await browser.load(`${origin}/broken`, [], 200);
+    const [fine, broken] = await Promise.all([
+      browser.load(`${origin}/fine`, [], 200),
+      browser.load(`${origin}/broken`, [], 200),
+    ]);
+    assert.deepEqual(fine.errors, []);
+    assert.deepEqual(fine.cards, ['Sign in with OIDC', 'Bearer tokens']);
     assert.equal(broken.heading, 'Projects');
     assert.equal(broken.errors.length, 1);
     assert.match(broken.errors[0]!, /^ReferenceError: __name is not defined \(http:\/\/127\.0\.0\.1:\d+\/broken:1\)$/);

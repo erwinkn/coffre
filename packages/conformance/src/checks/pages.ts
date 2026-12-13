@@ -90,7 +90,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
   ] as const;
   const mcp = `${deployment.origin}/mcp`;
   await Chrome.using(executable, async (chrome) => {
-    for (const [path, heading, tab] of pages) {
+    const check = async ([path, heading, tab]: typeof pages[number]) => {
       const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : undefined;
       const loaded = await chrome.load(new URL(path, deployment.origin).href, admin.browser.cookies(), undefined, then);
       expectCleanPage(loaded, `${path}, signed in,`);
@@ -110,7 +110,13 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
           expect(loaded.text.includes(shown), `${path} does not show "${shown}"`, loaded.text);
         }
       }
+    };
+    const passive = pages.filter(([path]) => path !== account);
+    for (let i = 0; i < passive.length; i += 4) {
+      const tabs = await Promise.allSettled(passive.slice(i, i + 4).map(check));
+      for (const tab of tabs) if (tab.status === 'rejected') throw tab.reason;
     }
+    await check(pages.find(([path]) => path === account)!);
     const project = new URL(`/projects/${PROJECT}`, deployment.origin).href;
     const walked = await chrome.load(project, admin.browser.cookies(), undefined, WALK_TABS);
     expectCleanPage(walked, `${project}'s tabs`);

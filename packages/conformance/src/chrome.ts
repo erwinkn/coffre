@@ -42,6 +42,16 @@ export function findChrome(): string | null {
 
 type Message = { id?: number; method?: string; params?: JsonObject; result?: JsonObject; error?: { message: string }; sessionId?: string };
 
+async function waitAtMost(event: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)));
+  try {
+    await Promise.race([event, timeout]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
 export class Chrome {
   readonly #process: ChildProcess;
   readonly #socket: WebSocket;
@@ -85,6 +95,7 @@ export class Chrome {
         '--remote-debugging-port=0',
         `--user-data-dir=${profile}`,
         '--no-first-run',
+        '--password-store=basic',
         '--no-default-browser-check',
         '--disable-gpu',
         '--no-sandbox',
@@ -176,7 +187,7 @@ export class Chrome {
         for (const credential of passkeys) await this.#send('WebAuthn.addCredential', { authenticatorId, credential }, sessionId);
       }
       await this.#send('Page.navigate', { url }, sessionId);
-      await Promise.race([load, new Promise((resolve) => setTimeout(resolve, 30_000))]);
+      await waitAtMost(load, 30_000);
       await new Promise((resolve) => setTimeout(resolve, settle));
       let answer: unknown = null;
       if (then !== undefined) {
@@ -222,7 +233,7 @@ export class Chrome {
     await Promise.allSettled([this.#send('Browser.close')]);
     this.#socket.close();
     if (this.#process.exitCode === null) {
-      await Promise.race([new Promise((resolve) => this.#process.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+      await waitAtMost(new Promise<void>((resolve) => this.#process.once('exit', () => resolve())), 5_000);
       this.#process.kill('SIGKILL');
     }
     rmSync(this.#profile, { recursive: true, force: true });
