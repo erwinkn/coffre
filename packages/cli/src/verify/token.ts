@@ -2,7 +2,7 @@ import { CoffreError, shownMember, type AuditEntryView, type AuthInfo, type Coff
 import { getCalls, getUrls } from '@coffre/client/routes';
 
 import { CLOSED_PAGES, NOBODY, NOWHERE, OPEN_PAGES } from './anonymous.ts';
-import { bearer, expect, refused, Skip, type Checks } from './checks.ts';
+import { bearer, expect, pollDeadline, refused, Skip, type Checks } from './checks.ts';
 
 export type Canary = { project: string; environment: string; key: string; value: string };
 
@@ -63,24 +63,21 @@ export async function tokenReveal(
   const path = `${canary.project}/${canary.environment}`;
   const { operationId, values } = await bearer(origin, secret, send).secrets.reveal(`${path}/${canary.key}`);
   expect(values[canary.key] === canary.value, `${path}/${canary.key} is not the value given as the canary`);
-  const deadline = AbortSignal.timeout(wait.seconds * 1000);
-  const api = bearer(origin, secret, (input, init) => send(input, { ...init, signal: deadline }));
   let entries: AuditEntryView[] = [];
   let read: AuditEntryView[] = [];
-  while (!deadline.aborted) {
-    const page = await api.audit.list({ path, actor: token.member, limit: 50 }).catch((error: unknown) => {
+  await pollDeadline(wait, send, async (bounded, deadline) => {
+    const page = await bearer(origin, secret, bounded).audit.list({ path, actor: token.member, limit: 50 }).catch((error: unknown) => {
       if (error instanceof CoffreError && error.status === 403) {
         throw new Skip(`the token holds no audit.read on ${canary.project}, so the reveal's entry cannot be looked for`);
       }
       if (deadline.aborted) return null;
       throw error;
     });
-    if (page === null) break;
+    if (page === null) return { done: true, value: undefined };
     entries = page.entries;
     read = entries.filter((entry) => entry.operationId === operationId);
-    if (read.length > 0) break;
-    await new Promise((resolve) => setTimeout(resolve, wait.every * 1000));
-  }
+    return read.length > 0 ? { done: true, value: undefined } : { done: false };
+  });
   expect(read.length === 1, `the reveal is logged ${read.length} times, not once, in ${wait.seconds} s`, entries.slice(0, 5));
   const [entry] = read as [(typeof read)[number]];
   expect(

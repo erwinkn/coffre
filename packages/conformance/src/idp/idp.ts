@@ -1,23 +1,14 @@
 import type { JsonObject } from '@coffre/client';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { exportJWK, generateKeyPair, SignJWT, type JWK, type CryptoKey } from 'jose';
+import { createServer, type Server } from 'node:http';
+import type { CryptoKey, JWK } from 'jose';
 
 import { AuthorizationServer } from './authorize.ts';
 import { FakeGitHub } from './github.ts';
 import { FakeGitHubApp } from './github-app.ts';
-import type { Route } from './http.ts';
+import { dispatchRoutes, get, KeyedIssuer, sendJson, type Route } from './http.ts';
 import { OidcProvider } from './oidc.ts';
 import { WorkloadIssuer } from './workloads.ts';
-import {
-  defaultGitHubAccount,
-  defaultSubject,
-  displayName,
-  gitHubEmails,
-  normalizeEmail,
-  PERSONAS,
-  type GitHubAccount,
-  type GitHubAccountPatch,
-} from './people.ts';
+import { defaultGitHubAccount, defaultSubject, displayName, gitHubEmails, normalizeEmail, PERSONAS, type GitHubAccount, type GitHubAccountPatch } from './people.ts';
 
 export interface DevIdpClient {
   clientId: string;
@@ -38,10 +29,7 @@ export interface DevIdpOptions {
   redirectOrigins?: readonly string[];
 }
 
-export const DEFAULT_CLIENT = Object.freeze({
-  clientId: 'coffre-local',
-  clientSecret: 'coffre-local-secret',
-});
+export const DEFAULT_CLIENT = Object.freeze({ clientId: 'coffre-local', clientSecret: 'coffre-local-secret' });
 
 type Signing = { audience: string; issuer?: string; expiresIn?: number; key?: CryptoKey };
 
@@ -52,20 +40,16 @@ export class DevIdp {
   #clients = new Map<string, RegisteredClient>();
   #subjects = new Map<string, string>();
   #gitHubAccounts = new Map<string, GitHubAccount>();
+  #keys = new KeyedIssuer();
   #routes: Route[];
 
   privateKey!: CryptoKey;
   publicJwk!: JWK;
   readonly kid = 'dev-idp-key-1';
-
   defaultAudience = 'coffre-local-dev-aud';
-
   listenPort = 0;
-
   autoApprove: boolean;
-
   readonly workloads = new WorkloadIssuer(() => this.origin);
-
   readonly githubApp: FakeGitHubApp;
 
   constructor(options: DevIdpOptions = {}) {
@@ -73,23 +57,30 @@ export class DevIdp {
     this.#publicOrigin = options.publicOrigin === undefined ? undefined : new URL(options.publicOrigin).origin;
     const redirectOrigins = (options.redirectOrigins ?? []).map((each) => new URL(each).origin);
     this.githubApp = new FakeGitHubApp(() => this.origin, options.githubAppKey);
-    this.#clients.set(DEFAULT_CLIENT.clientId, {
-      ...DEFAULT_CLIENT,
-      redirectUris: [],
-      anyLoopbackRedirect: true,
-      redirectOrigins,
-    });
+    for (const base of [DEFAULT_CLIENT, { clientId: this.githubApp.clientId, clientSecret: this.githubApp.clientSecret }]) {
+      this.#clients.set(base.clientId, { ...base, redirectUris: [], anyLoopbackRedirect: true, redirectOrigins });
+    }
     for (const client of options.clients ?? []) this.registerClient(client);
-    this.#clients.set(this.githubApp.clientId, {
-      clientId: this.githubApp.clientId,
-      clientSecret: this.githubApp.clientSecret,
-      redirectUris: [],
-      anyLoopbackRedirect: true,
-      redirectOrigins,
-    });
 
     const authz = new AuthorizationServer(this);
-    this.#routes = [...new OidcProvider(this, authz).routes(), ...new FakeGitHub(this, authz).routes(), ...this.githubApp.routes(), ...this.workloads.routes()];
+    this.#routes = [
+      get('/dev/mint', async (_req, res, url) => {
+        const audience = url.searchParams.get('aud') ?? this.defaultAudience;
+        const email = url.searchParams.get('email');
+        const commonName = url.searchParams.get('common_name');
+        const requested = Number(url.searchParams.get('expires_in'));
+        const expiresIn = Number.isInteger(requested) && requested > 0 ? requested : undefined;
+        const token = commonName
+          ? await this.mintServiceToken({ audience, commonName, expiresIn })
+          : await this.mintUserToken({ audience, email: email ?? 'admin@acme.example', expiresIn });
+        sendJson(res, 200, { token });
+      }),
+      get('/cdn-cgi/access/certs', (_req, res) => sendJson(res, 200, { keys: [this.publicJwk] })),
+      ...new OidcProvider(this, authz).routes(),
+      ...new FakeGitHub(this, authz).routes(),
+      ...this.githubApp.routes(),
+      ...this.workloads.routes(),
+    ];
   }
 
   get origin(): string {
@@ -106,41 +97,13 @@ export class DevIdp {
   }
 
   async start(): Promise<void> {
-    const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });
-    this.privateKey = privateKey;
-    this.publicJwk = { ...(await exportJWK(publicKey)), kid: this.kid, alg: 'RS256', use: 'sig' };
+    await this.#keys.start([{ alg: 'RS256', kid: this.kid }]);
+    const primary = this.#keys.key('RS256');
+    this.privateKey = primary.privateKey;
+    this.publicJwk = primary.jwk;
     await this.workloads.start();
     await this.githubApp.start();
-
-    this.#server = createServer((req, res) => {
-      if (req.url?.startsWith('/dev/mint')) {
-        const url = new URL(req.url, this.origin);
-        const audience = url.searchParams.get('aud') ?? this.defaultAudience;
-        const email = url.searchParams.get('email');
-        const commonName = url.searchParams.get('common_name');
-
-        const requested = Number(url.searchParams.get('expires_in'));
-        const expiresIn =
-          Number.isInteger(requested) && requested > 0 ? requested : undefined;
-
-        const minted = commonName
-          ? this.mintServiceToken({ audience, commonName, expiresIn })
-          : this.mintUserToken({ audience, email: email ?? 'admin@acme.example', expiresIn });
-
-        minted.then((token) => {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ token }));
-        });
-        return;
-      }
-      if (req.url === '/cdn-cgi/access/certs') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ keys: [this.publicJwk] }));
-        return;
-      }
-      this.#dispatch(req, res);
-    });
-
+    this.#server = createServer((req, res) => dispatchRoutes(this.#routes, req, res, this.origin));
     await new Promise<void>((resolve) => {
       this.#server!.listen(this.listenPort, '127.0.0.1', () => {
         const address = this.#server!.address();
@@ -159,13 +122,7 @@ export class DevIdp {
   }
 
   registerClient(client: DevIdpClient): void {
-    this.#clients.set(client.clientId, {
-      clientId: client.clientId,
-      clientSecret: client.clientSecret,
-      redirectUris: [...client.redirectUris],
-      anyLoopbackRedirect: false,
-      redirectOrigins: [],
-    });
+    this.#clients.set(client.clientId, { ...client, redirectUris: [...client.redirectUris], anyLoopbackRedirect: false, redirectOrigins: [] });
   }
 
   client(clientId: string): RegisteredClient | undefined {
@@ -199,9 +156,7 @@ export class DevIdp {
 
   emailForGitHubLogin(login: string): string | undefined {
     const wanted = login.toLowerCase();
-    for (const [email, account] of this.#gitHubAccounts) {
-      if (account.login.toLowerCase() === wanted) return email;
-    }
+    for (const [email, account] of this.#gitHubAccounts) if (account.login.toLowerCase() === wanted) return email;
     return PERSONAS.find((p) => this.gitHubUserFor(p.email).login.toLowerCase() === wanted)?.email;
   }
 
@@ -209,58 +164,22 @@ export class DevIdp {
     return { sub: this.subjectFor(email), email, email_verified: true, name: displayName(email) };
   }
 
-  async mintIdToken(opts: { clientId: string; email: string; nonce?: string; authTime?: number; expiresIn?: number }): Promise<string> {
-    return this.#sign({
-      ...this.userInfo(normalizeEmail(opts.email)),
-      auth_time: opts.authTime ?? Math.floor(Date.now() / 1000),
-      ...(opts.nonce !== undefined && { nonce: opts.nonce }),
-    }, { audience: opts.clientId, expiresIn: opts.expiresIn ?? 600 });
+  mintIdToken(opts: { clientId: string; email: string; nonce?: string; authTime?: number; expiresIn?: number }): Promise<string> {
+    return this.#sign(
+      { ...this.userInfo(normalizeEmail(opts.email)), auth_time: opts.authTime ?? Math.floor(Date.now() / 1000), ...(opts.nonce !== undefined && { nonce: opts.nonce }) },
+      { audience: opts.clientId, expiresIn: opts.expiresIn ?? 600 },
+    );
   }
 
-  async mintUserToken(opts: Signing & { email?: string; sub?: string; notBefore?: number }): Promise<string> {
-    return this.#sign({
-      email: opts.email ?? 'admin@acme.example', sub: opts.sub ?? '0f9a1c2e-1111-2222-3333-444455556666', identity_nonce: 'devnonce',
-    }, opts);
+  mintUserToken(opts: Signing & { email?: string; sub?: string; notBefore?: number }): Promise<string> {
+    return this.#sign({ email: opts.email ?? 'admin@acme.example', sub: opts.sub ?? '0f9a1c2e-1111-2222-3333-444455556666', identity_nonce: 'devnonce' }, opts);
   }
 
-  async mintServiceToken(opts: Signing & { commonName?: string }): Promise<string> {
+  mintServiceToken(opts: Signing & { commonName?: string }): Promise<string> {
     return this.#sign({ sub: '', common_name: opts.commonName ?? 'e367826f93b8d71185e03fe518aff3b4.access' }, opts);
   }
 
-  #dispatch(req: IncomingMessage, res: ServerResponse): void {
-    const url = new URL(req.url ?? '/', this.origin);
-    const matches = this.#routes.filter((route) =>
-      typeof route.path === 'string' ? route.path === url.pathname : route.path.test(url.pathname),
-    );
-    if (matches.length === 0) {
-      res.writeHead(404).end();
-      return;
-    }
-    const route = matches.find((r) => r.method === req.method);
-    if (!route) {
-      res.writeHead(405, { allow: matches.map((r) => r.method).join(', ') }).end();
-      return;
-    }
-    route.handler(req, res, url).catch((error: unknown) => {
-      console.error(error);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    });
-  }
-
-  async #sign(claims: JsonObject, opts: Signing & { notBefore?: number }): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    const expiresIn = opts.expiresIn ?? 900;
-
-    const jwt = new SignJWT(claims)
-      .setProtectedHeader({ alg: 'RS256', kid: this.kid })
-      .setIssuedAt(now)
-      .setIssuer(opts.issuer ?? this.issuer)
-      .setAudience(opts.audience)
-      .setExpirationTime(now + expiresIn);
-
-    if (opts.notBefore !== undefined) jwt.setNotBefore(now + opts.notBefore);
-
-    return jwt.sign(opts.key ?? this.privateKey);
+  #sign(claims: JsonObject, opts: Signing & { notBefore?: number }): Promise<string> {
+    return this.#keys.sign(claims, { ...opts, issuer: opts.issuer ?? this.issuer });
   }
 }

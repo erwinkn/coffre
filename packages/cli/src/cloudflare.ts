@@ -4,12 +4,11 @@ import { get } from 'node:http';
 import { join } from 'node:path';
 
 import { localCallback, openBrowser } from './browser.ts';
-import type { Step } from './steps.ts';
+import { pollUntil, type Step } from './steps.ts';
 
 const WRANGLER_CALLBACK = 'http://localhost:8976/oauth/callback';
 
 export type Run = { code: number | null; stdout: string; stderr: string };
-
 export type Wrangler = (
   args: string[],
   options?: { input?: string; env?: NodeJS.ProcessEnv; onOutput?: (text: string) => void; signal?: AbortSignal },
@@ -70,14 +69,8 @@ export function deploymentWrangler(dir: string): Wrangler {
       }
       let stdout = '';
       let stderr = '';
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-        stdout += chunk;
-        onOutput?.(chunk);
-      });
-      child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-        stderr += chunk;
-        onOutput?.(chunk);
-      });
+      child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; onOutput?.(chunk); });
+      child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; onOutput?.(chunk); });
       child.on('error', reject);
       child.on('close', (code) => resolve({ code, stdout, stderr }));
       child.stdin.on('error', () => {});
@@ -134,7 +127,7 @@ async function login(wrangler: Wrangler, step: Step, link: Link): Promise<void> 
   const linkPrinted = new Promise<void>((resolve) => (linked = resolve));
   const done = new AbortController();
   const stop = new AbortController();
-  const login = wrangler(['login', '--browser=false'], {
+  const proc = wrangler(['login', '--browser=false'], {
     signal: stop.signal,
     onOutput: (text) => {
       output += text;
@@ -163,29 +156,30 @@ async function login(wrangler: Wrangler, step: Step, link: Link): Promise<void> 
       },
       done.signal,
     );
-    const run = await login;
+    const run = await proc;
     if (run.code !== 0) throw new Error(`Cloudflare sign-in failed: ${said(run)}`);
   } finally {
     if (!ended) {
       stop.abort();
-      await Promise.allSettled([login]);
+      await Promise.allSettled([proc]);
     }
   }
 }
 
-const REPLAY_FOR_MS = 2_000;
-
 async function replay(url: URL, ended: () => boolean): Promise<string | null> {
-  for (const start = Date.now(); ; ) {
-    try {
-      await new Promise((resolve, reject) => get(url, { agent: false }, (response) => response.resume().on('end', resolve)).on('error', reject));
-      return null;
-    } catch {
-      if (ended()) return "wrangler's sign-in has ended, and nothing waits at that address: run setup again";
-      if (Date.now() - start >= REPLAY_FOR_MS) return 'wrangler is not answering at that address yet: paste it again in a moment';
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
+  const result = await pollUntil<string | null>({
+    everyMs: 100,
+    timeoutMs: 2_000,
+    check: async () => {
+      try {
+        await new Promise((resolve, reject) => get(url, { agent: false }, (response) => response.resume().on('end', resolve)).on('error', reject));
+        return { done: true, value: null };
+      } catch {
+        return ended() ? { done: true, value: "wrangler's sign-in has ended, and nothing waits at that address: run setup again" } : { done: false };
+      }
+    },
+  });
+  return result === undefined ? 'wrangler is not answering at that address yet: paste it again in a moment' : result;
 }
 
 export type Account = { id: string; name: string };
@@ -195,22 +189,14 @@ export type CustomHostname = {
   hostname: string;
   status: string;
   ownership_verification?: { type?: string; name?: string; value?: string };
-  ssl?: {
-    status?: string;
-    validation_records?: { txt_name?: string; txt_value?: string }[];
-    validation_errors?: { message?: string }[];
-  };
+  ssl?: { status?: string; validation_records?: { txt_name?: string; txt_value?: string }[]; validation_errors?: { message?: string }[] };
   verification_errors?: string[];
 };
 export type FallbackOrigin = { origin: string; status?: string };
 export type Origin = { host: string; port: number; database: string; user: string; password: string };
-export type HyperdriveConfig = {
-  id: string;
-  name: string;
-  origin: { host: string; port?: number; database: string; user: string };
-  caching?: { disabled?: boolean };
-  origin_connection_limit?: number;
-};
+export type HyperdriveConfig = { id: string; name: string; origin: { host: string; port?: number; database: string; user: string }; caching?: { disabled?: boolean }; origin_connection_limit?: number };
+export type Binding = { type: string; name: string; id?: string; text?: string };
+export type TokenPolicy = { effect: 'allow'; resources: Record<string, '*'>; permission_groups: { id: string }[] };
 
 export class CloudflareError extends Error {
   readonly status: number;
@@ -226,11 +212,7 @@ export function denied(error: unknown): boolean {
   return error instanceof CloudflareError && (error.status === 401 || error.status === 403) && !error.codes.some((code) => code === 1404 || code === 1405);
 }
 
-export type Binding = { type: string; name: string; id?: string; text?: string };
-
-function hyperdrive(name: string, origin: Origin, limit: number) {
-  return { name, origin: { scheme: 'postgres', ...origin }, caching: { disabled: true }, origin_connection_limit: limit };
-}
+const hyperdriveBody = (name: string, origin: Origin, limit: number) => ({ name, origin: { scheme: 'postgres', ...origin }, caching: { disabled: true }, origin_connection_limit: limit });
 
 export class CloudflareApi {
   #token: string;
@@ -251,12 +233,7 @@ export class CloudflareApi {
       headers: { authorization: `Bearer ${this.#token}`, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const answer = (await response.json().catch(() => ({}))) as {
-      success?: boolean;
-      result?: T;
-      result_info?: { total_pages?: number };
-      errors?: { code?: number; message?: string }[];
-    };
+    const answer = (await response.json().catch(() => ({}))) as { success?: boolean; result?: T; result_info?: { total_pages?: number }; errors?: { code?: number; message?: string }[] };
     if (!response.ok || answer.success === false) {
       const why = (answer.errors ?? []).map((error) => `${error.message ?? 'error'}${error.code === undefined ? '' : ` (${error.code})`}`).join('; ');
       throw new CloudflareError(
@@ -281,49 +258,6 @@ export class CloudflareApi {
     }
   }
 
-  accounts(): Promise<Account[]> {
-    return this.#all('/accounts');
-  }
-
-  zones(account: string): Promise<Zone[]> {
-    return this.#all(`/zones?account.id=${account}`);
-  }
-
-  async email(): Promise<string | null> {
-    try {
-      return (await this.#call<{ email?: string }>('GET', '/user')).email ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  hyperdriveConfigs(account: string): Promise<HyperdriveConfig[]> {
-    return this.#call('GET', `/accounts/${account}/hyperdrive/configs`);
-  }
-
-  async createHyperdrive(account: string, name: string, origin: Origin, limit: number): Promise<string> {
-    const made = await this.#call<{ id: string }>('POST', `/accounts/${account}/hyperdrive/configs`, hyperdrive(name, origin, limit));
-    return made.id;
-  }
-
-  hyperdriveConfig(account: string, id: string): Promise<HyperdriveConfig | null> {
-    return this.#found(`/accounts/${account}/hyperdrive/configs/${id}`);
-  }
-
-  async updateHyperdrive(account: string, id: string, name: string, origin: Origin, limit: number): Promise<boolean> {
-    try {
-      await this.#call('PUT', `/accounts/${account}/hyperdrive/configs/${id}`, hyperdrive(name, origin, limit));
-      return true;
-    } catch (error) {
-      if (error instanceof CloudflareError && error.status === 404) return false;
-      throw error;
-    }
-  }
-
-  async patchHyperdrive(account: string, id: string, patch: { caching?: { disabled: true }; origin_connection_limit?: number }): Promise<void> {
-    await this.#call('PATCH', `/accounts/${account}/hyperdrive/configs/${id}`, patch);
-  }
-
   async #found<T>(path: string): Promise<T | null> {
     try {
       return await this.#call<T>('GET', path);
@@ -333,89 +267,53 @@ export class CloudflareApi {
     }
   }
 
-  async secretNames(account: string, script: string): Promise<string[] | null> {
-    const listed = await this.#found<{ name: string }[]>(`/accounts/${account}/workers/scripts/${script}/secrets`);
-    return listed === null ? null : listed.map(({ name }) => name);
-  }
-
-  async bindings(account: string, script: string): Promise<Binding[] | null> {
+  accounts = (): Promise<Account[]> => this.#all('/accounts');
+  zones = (account: string): Promise<Zone[]> => this.#all(`/zones?account.id=${account}`);
+  email = (): Promise<string | null> => this.#call<{ email?: string }>('GET', '/user').then((user) => user.email ?? null, () => null);
+  hyperdriveConfigs = (account: string): Promise<HyperdriveConfig[]> => this.#call('GET', `/accounts/${account}/hyperdrive/configs`);
+  createHyperdrive = async (account: string, name: string, origin: Origin, limit: number): Promise<string> => (await this.#call<{ id: string }>('POST', `/accounts/${account}/hyperdrive/configs`, hyperdriveBody(name, origin, limit))).id;
+  hyperdriveConfig = (account: string, id: string): Promise<HyperdriveConfig | null> => this.#found(`/accounts/${account}/hyperdrive/configs/${id}`);
+  updateHyperdrive = async (account: string, id: string, name: string, origin: Origin, limit: number): Promise<boolean> => {
+    try {
+      await this.#call('PUT', `/accounts/${account}/hyperdrive/configs/${id}`, hyperdriveBody(name, origin, limit));
+      return true;
+    } catch (error) {
+      if (error instanceof CloudflareError && error.status === 404) return false;
+      throw error;
+    }
+  };
+  patchHyperdrive = async (account: string, id: string, patch: { caching?: { disabled: true }; origin_connection_limit?: number }): Promise<void> => {
+    await this.#call('PATCH', `/accounts/${account}/hyperdrive/configs/${id}`, patch);
+  };
+  secretNames = async (account: string, script: string): Promise<string[] | null> => (await this.#found<{ name: string }[]>(`/accounts/${account}/workers/scripts/${script}/secrets`))?.map(({ name }) => name) ?? null;
+  bindings = async (account: string, script: string): Promise<Binding[] | null> => {
     const settings = await this.#found<{ bindings?: Binding[] }>(`/accounts/${account}/workers/scripts/${script}/settings`);
     return settings === null ? null : (settings.bindings ?? []);
-  }
-
-  async workersSubdomain(account: string): Promise<string | null> {
-    return (await this.#found<{ subdomain?: string }>(`/accounts/${account}/workers/subdomain`))?.subdomain ?? null;
-  }
-
-  createZone(account: string, name: string): Promise<Zone> {
-    return this.#call('POST', '/zones', { account: { id: account }, name, type: 'full' });
-  }
-
-  async customHostname(zone: string, hostname: string): Promise<CustomHostname | null> {
-    const listed = await this.#call<CustomHostname[]>('GET', `/zones/${zone}/custom_hostnames?hostname=${encodeURIComponent(hostname)}`);
-    return listed.find((each) => each.hostname === hostname) ?? null;
-  }
-
-  customHostnameById(zone: string, id: string): Promise<CustomHostname> {
-    return this.#call('GET', `/zones/${zone}/custom_hostnames/${id}`);
-  }
-
-  createCustomHostname(zone: string, hostname: string): Promise<CustomHostname> {
-    return this.#call('POST', `/zones/${zone}/custom_hostnames`, { hostname, ssl: { method: 'txt', type: 'dv' } });
-  }
-
-  revalidate(zone: string, id: string): Promise<CustomHostname> {
-    return this.#call('PATCH', `/zones/${zone}/custom_hostnames/${id}`, { ssl: { method: 'txt', type: 'dv' } });
-  }
-
-  async fallbackOrigin(zone: string): Promise<FallbackOrigin | null> {
-    let found: Partial<FallbackOrigin> | null;
+  };
+  workersSubdomain = async (account: string): Promise<string | null> => (await this.#found<{ subdomain?: string }>(`/accounts/${account}/workers/subdomain`))?.subdomain ?? null;
+  createZone = (account: string, name: string): Promise<Zone> => this.#call('POST', '/zones', { account: { id: account }, name, type: 'full' });
+  customHostname = async (zone: string, hostname: string): Promise<CustomHostname | null> => (await this.#call<CustomHostname[]>('GET', `/zones/${zone}/custom_hostnames?hostname=${encodeURIComponent(hostname)}`)).find((each) => each.hostname === hostname) ?? null;
+  customHostnameById = (zone: string, id: string): Promise<CustomHostname> => this.#call('GET', `/zones/${zone}/custom_hostnames/${id}`);
+  createCustomHostname = (zone: string, hostname: string): Promise<CustomHostname> => this.#call('POST', `/zones/${zone}/custom_hostnames`, { hostname, ssl: { method: 'txt', type: 'dv' } });
+  revalidate = (zone: string, id: string): Promise<CustomHostname> => this.#call('PATCH', `/zones/${zone}/custom_hostnames/${id}`, { ssl: { method: 'txt', type: 'dv' } });
+  fallbackOrigin = async (zone: string): Promise<FallbackOrigin | null> => {
     try {
-      found = await this.#found<Partial<FallbackOrigin> | null>(`/zones/${zone}/custom_hostnames/fallback_origin`);
+      const found = await this.#found<Partial<FallbackOrigin> | null>(`/zones/${zone}/custom_hostnames/fallback_origin`);
+      return typeof found?.origin === 'string' && found.origin !== '' ? { origin: found.origin, status: found.status } : null;
     } catch (error) {
       if (error instanceof CloudflareError && error.codes.includes(1551)) return null;
       throw error;
     }
-    return typeof found?.origin === 'string' && found.origin !== '' ? { origin: found.origin, status: found.status } : null;
-  }
-
-  async setFallbackOrigin(zone: string, origin: string): Promise<void> {
-    await this.#call('PUT', `/zones/${zone}/custom_hostnames/fallback_origin`, { origin });
-  }
-
-  async hasDnsRecord(zone: string, name: string): Promise<boolean> {
-    return (await this.#call<unknown[]>('GET', `/zones/${zone}/dns_records?name=${encodeURIComponent(name)}`)).length > 0;
-  }
-
-  async createOriginlessRecord(zone: string, name: string, comment: string): Promise<void> {
-    await this.#call('POST', `/zones/${zone}/dns_records`, { type: 'AAAA', name, content: '100::', proxied: true, comment });
-  }
-
-  permissionGroups(): Promise<{ id: string; name: string }[]> {
-    return this.#call('GET', '/user/tokens/permission_groups');
-  }
-
-  createToken(name: string, policies: TokenPolicy[]): Promise<{ id: string; value: string }> {
-    return this.#call('POST', '/user/tokens', { name, policies });
-  }
-
-  tokens(): Promise<{ id: string; name: string }[]> {
-    return this.#all('/user/tokens');
-  }
-
-  async tokenId(): Promise<string | null> {
-    try {
-      return (await this.#call<{ id?: string }>('GET', '/user/tokens/verify')).id ?? null;
-    } catch {
-      return null;
-    }
-  }
-
-  async deleteToken(id: string): Promise<void> {
-    await this.#call('DELETE', `/user/tokens/${id}`);
-  }
-
-  async may(path: string): Promise<boolean> {
+  };
+  setFallbackOrigin = async (zone: string, origin: string): Promise<void> => { await this.#call('PUT', `/zones/${zone}/custom_hostnames/fallback_origin`, { origin }); };
+  hasDnsRecord = async (zone: string, name: string): Promise<boolean> => (await this.#call<unknown[]>('GET', `/zones/${zone}/dns_records?name=${encodeURIComponent(name)}`)).length > 0;
+  createOriginlessRecord = async (zone: string, name: string, comment: string): Promise<void> => { await this.#call('POST', `/zones/${zone}/dns_records`, { type: 'AAAA', name, content: '100::', proxied: true, comment }); };
+  permissionGroups = (): Promise<{ id: string; name: string }[]> => this.#call('GET', '/user/tokens/permission_groups');
+  createToken = (name: string, policies: TokenPolicy[]): Promise<{ id: string; value: string }> => this.#call('POST', '/user/tokens', { name, policies });
+  tokens = (): Promise<{ id: string; name: string }[]> => this.#all('/user/tokens');
+  tokenId = (): Promise<string | null> => this.#call<{ id?: string }>('GET', '/user/tokens/verify').then((answer) => answer.id ?? null, () => null);
+  deleteToken = async (id: string): Promise<void> => { await this.#call('DELETE', `/user/tokens/${id}`); };
+  may = async (path: string): Promise<boolean> => {
     try {
       await this.#call('GET', path);
       return true;
@@ -423,10 +321,8 @@ export class CloudflareApi {
       if (denied(error)) return false;
       throw error;
     }
-  }
+  };
 }
-
-export type TokenPolicy = { effect: 'allow'; resources: Record<string, '*'>; permission_groups: { id: string }[] };
 
 export function originOf(url: string): Origin {
   const parsed = new URL(url);

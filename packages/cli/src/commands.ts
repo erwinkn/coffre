@@ -1,34 +1,46 @@
 import type { RouteKey } from '@coffre/client';
+import type { SessionName } from './flags.ts';
+
+export type SessionRule = {
+  readonly session?: readonly SessionName[];
+  readonly own?: readonly string[];
+  readonly self?: true;
+};
 
 export type Entry = {
   readonly command: string;
   readonly usage: readonly string[];
   readonly about?: readonly string[];
+  readonly rule?: SessionRule;
 };
 
 export type Section = { readonly title: string; readonly entries: readonly Entry[] };
 
 const P = '<project>/<environment>';
 
-function entry<C extends string>(command: C, args: string | [string, ...string[]], ...about: string[]) {
+function entry<C extends string>(command: C, args: string | [string, ...string[]], ...rest: (string | SessionRule)[]) {
   const [first, ...more] = typeof args === 'string' ? [args] : args;
-  return { command, usage: [command + first, ...more], about };
+  const last = rest.at(-1);
+  const rule = typeof last === 'object' ? last : undefined;
+  const about = (rule === undefined ? rest : rest.slice(0, -1)) as string[];
+  return { command, usage: [command + first, ...more], about, ...(rule === undefined ? {} : { rule }) };
 }
 
 export const SECTIONS = [
   { title: 'New deployment', entries: [
-    entry('init', ' --workers [<dir>]', 'two Cloudflare Workers: the app and its vault'),
+    entry('init', ' --workers [<dir>]', 'two Cloudflare Workers: the app and its vault', { session: [] }),
     entry('init', ' --node [<dir>]', 'a Node server, and its vault beside it: back in a later release, 0.16.0 is Workers only'),
     entry('setup', ' [--reset-passwords] [--rotate-deploy-token] [--json]',
       'its database logins, migrations and keys in one go,',
       'shown once on a screen of their own; on Workers,',
       'Cloudflare too, and deploys on every push to GitHub;',
       'in an empty directory, the deployment first',
+      { session: [], self: true },
     ),
-    entry('keys', ' [--json]', 'the app key, vault key and vault ID alone, shown the same way'),
+    entry('keys', ' [--json]', 'the app key, vault key and vault ID alone, shown the same way', { session: [] }),
   ] },
   { title: 'Upgrade', entries: [
-    entry('update', ' [--yes]', 'this CLI, and in a deployment, its coffre packages'),
+    entry('update', ' [--yes]', 'this CLI, and in a deployment, its coffre packages', { session: [] }),
     entry('migrate', ' [--yes] [--backup-login <role>]',
       "in a deployment's folder, its database to the schema of",
       "the version it pins; asks for the owner's connection",
@@ -36,6 +48,7 @@ export const SECTIONS = [
       '--backup-login grants that existing role coffre_backup,',
       'which reads every row for pg_dump, on every run; coffre',
       'never makes the role, nor revokes it when the flag is left off',
+      { session: [], self: true },
     ),
   ] },
   { title: 'Backup', entries: [
@@ -43,15 +56,15 @@ export const SECTIONS = [
     entry('restore', ' <dump> [--keys] [--no-manifest]', 'into an empty database, then checked against its', 'manifest and its log; with --keys, as the vault would'),
   ] },
   { title: 'Session', entries: [
-    entry('login', ' [<url>] [--no-browser]', 'sign in; use <url> in this directory and below,', 'and by default'),
+    entry('login', ' [<url>] [--no-browser]', 'sign in; use <url> in this directory and below,', 'and by default', { session: ['url', 'auth-mode', 'verbose'], own: ['service'] }),
     entry('login', ' <url> --token', "a CI run's or a script's sign-in: a bearer or personal", 'token, asked for or piped in'),
     entry('login', ' <url> --service <name> [--id-token]',
       "the same, as a service account, by OIDC, the run's ID token:",
       "GitHub's runner gives it; elsewhere, --id-token asks for it",
     ),
-    entry('logout', ' [<url>]'),
+    entry('logout', ' [<url>]', { session: ['url', 'verbose'] }),
     entry('whoami', ' [--json]'),
-    entry('use', ' [<url>]', 'list instances, or switch the default one'),
+    entry('use', ' [<url>]', 'list instances, or switch the default one', { session: [] }),
     entry('sessions', ' [--json]', "where you are signed in, this CLI's session among them"),
     entry('sessions revoke', ' <id> [--apply]', 'signs that session out'),
     entry('apps', ' [--json]', 'the MCP clients you connected, such as Claude'),
@@ -185,7 +198,7 @@ export const SECTIONS = [
     entry('environments unprotect', ` ${P}`, 'an Owner of the project, or of the whole instance, only'),
   ] },
   { title: 'Access', entries: [
-    entry('roles', ' [<role>] [--instance] [--json]', 'every role, in two columns: anywhere, and in a protected', 'environment, where a person holds the second'),
+    entry('roles', ' [<role>] [--instance] [--json]', 'every role, in two columns: anywhere, and in a protected', 'environment, where a person holds the second', { session: [] }),
     entry('roles set', [' <role> [--name <name>] [--description <text>]', '          [--permissions <a,b>] [--protected <a,b>] [--instance] [--apply]'],
       'a role edited, or one made, by an Owner of the whole instance:',
       'what it would change for whom, and --apply saves it',
@@ -195,6 +208,7 @@ export const SECTIONS = [
     entry('access', ' [<project>[/<environment>] | <member> [--service]] [--json]',
       'the members, their instance roles and grants; who reaches',
       'a place; or what one member holds',
+      { own: ['service'] },
     ),
     entry('admit', [' <principal> [--service] [--role <role>]', '      [--projects <a,b> | --except-projects <a,b>]', '      [--environments <a,b> | --except-environments <a,b>]', '      [--grant <project>[/<env>]=<role>,…]'],
       'a member: a person by their email, or a service account,',
@@ -203,13 +217,15 @@ export const SECTIONS = [
       'in every project and environment unless a scope flag',
       'narrows it; never your own. --grant gives a service',
       'account its first grants with it: refused, it is not added',
+      { own: ['service'] },
     ),
     entry('grant', [' <project> <principal> --role <role> [--env <env>] [--service]', '      [--expires YYYY-MM-DD]'],
       'a member, admitted first: on a project, or one of its',
       'environments with --env',
+      { own: ['service'] },
     ),
-    entry('revoke', ' <project> <principal> [--env <env>] [--service]', 'their grant there'),
-    entry('offboard', ' <principal> [--service] [--apply]', 'what removing them revokes, and what to rotate'),
+    entry('revoke', ' <project> <principal> [--env <env>] [--service]', 'their grant there', { own: ['service'] }),
+    entry('offboard', ' <principal> [--service] [--apply]', 'what removing them revokes, and what to rotate', { own: ['service'] }),
     entry('settings', [' [service-accounts [--projects <a,b> | --except-projects <a,b>]', '         [--environments <a,b> | --except-environments <a,b>]] [--json]'],
       "the instance's settings; with service-accounts, where anyone",
       'who holds access sets one up, giving it at most what they',
@@ -250,6 +266,7 @@ export const SECTIONS = [
       'vercel, github, enrollment, oidc (those two read stdin) or',
       'oidc:<file>, read before each sign-in; --place which of the',
       "session's environments its tunnels are in",
+      { own: ['service', 'url'] },
     ),
   ] },
   { title: 'Audit', entries: [
@@ -259,7 +276,7 @@ export const SECTIONS = [
     ),
   ] },
   { title: 'Verify', entries: [
-    entry('verify', '', 'asks which of these, on a terminal'),
+    entry('verify', '', 'asks which of these, on a terminal', { session: ['url', 'service', 'auth-mode'] }),
     entry('verify instance', ' [<url>]', 'the instance from outside: as no one, then as you, an', 'admin or owner'),
     entry('verify keys', ' [--vault-id <id>]', 'the vault key or signing key you keep, checked on this machine'),
     entry('verify log', '', 'not in 0.16.0: the vault checks the audit log itself, and the', 'audit page proves each entry it shows'),
@@ -273,6 +290,11 @@ export const SECTIONS = [
 export type Command = (typeof SECTIONS)[number]['entries'][number]['command'];
 
 export const ENTRIES: readonly Entry[] = SECTIONS.flatMap(({ entries }): readonly Entry[] => entries);
+
+export const SESSION_RULES: Readonly<Record<string, SessionRule>> = {
+  help: { session: [] },
+  ...Object.fromEntries(ENTRIES.filter((item): item is Entry & { rule: SessionRule } => item.rule !== undefined).map(({ command, rule }) => [command, rule])),
+};
 
 const SESSION_FLAGS = `  Session flags, before the command: coffre [flags] <command>, for that command alone
     --url <url>                     which instance to talk to; else the one this directory is pinned

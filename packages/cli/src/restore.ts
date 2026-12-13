@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 
 import { ENVELOPE_VERSION, open, type Envelope } from '@coffre/core/envelope';
 import { Edge, edgeOf, HASH_SIZE, tileKey, WIDTH, type Tile, type TileKey } from '@coffre/core/log';
-import { postgresSession, type PostgresClient } from '@coffre/db/connect';
+import { type PostgresClient } from '@coffre/db/connect';
 import { appliedOf, type AppliedMigration } from '@coffre/db/migrate';
 import { KNOWN_MIGRATIONS, schemaTables } from '@coffre/db/schema-version';
 import {
@@ -41,6 +41,7 @@ import {
   migrationName,
   readFacts,
   size,
+  withReadOnlySession,
 } from './backup.ts';
 import { databaseUrl, DatabaseUrlError, fail, redact, readDatabaseUrl, urlSecrets } from './database-url.ts';
 import { failure, guard, type Libpq, libpqOf, type Outcome, pgTool, privateDir, stopTool, unixOnly } from './libpq.ts';
@@ -311,13 +312,18 @@ const PATCHED_LIST = `${Object.entries(PATCHED)
   .map(([major, minor]) => `${major}.${minor}`)
   .join(', ')} or later`;
 
+async function toolStdout(tool: 'pg_restore' | 'psql', args: string[], onFail: string): Promise<string> {
+  const run = pgTool(tool, args, null, { stdout: 'pipe' });
+  let stdout = '';
+  run.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+  const outcome = await run.done;
+  if (!ok(outcome)) throw new BackupError(`${failure(tool, outcome)}\n${onFail}`);
+  return stdout;
+}
+
 async function patchedTools(): Promise<void> {
   for (const tool of ['pg_restore', 'psql'] as const) {
-    const run = pgTool(tool, ['--version'], null, { stdout: 'pipe' });
-    let said = '';
-    run.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (said += chunk));
-    const outcome = await run.done;
-    if (!ok(outcome)) throw new BackupError(`${failure(tool, outcome)}\nNothing was restored: coffre could not tell its version`);
+    const said = await toolStdout(tool, ['--version'], 'Nothing was restored: coffre could not tell its version');
     const version = /\(PostgreSQL\) (\d+)(?:\.(\d+))?/.exec(said);
     if (version === null) throw new BackupError(`${tool} --version said ${JSON.stringify(said.trim())}, no PostgreSQL release, so nothing was restored`);
     const [major, minor] = [Number(version[1]), Number(version[2] ?? 0)];
@@ -331,20 +337,14 @@ async function patchedTools(): Promise<void> {
 }
 
 async function noLargeObjects(dump: string): Promise<void> {
-  const listing = pgTool('pg_restore', ['--list', dump], null, { stdout: 'pipe' });
-  let contents = '';
-  listing.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (contents += chunk));
-  const outcome = await listing.done;
-  if (!ok(outcome)) throw new BackupError(`${failure('pg_restore', outcome)}\nNothing was restored: it could not read the dump's contents`);
+  const contents = await toolStdout('pg_restore', ['--list', dump], "Nothing was restored: it could not read the dump's contents");
   if (/^\d+; \d+ \d+ (BLOB|BLOBS|BLOB METADATA|LARGE OBJECT|LARGE OBJECTS) /m.test(contents)) {
     throw new BackupError("the dump holds large objects, which no table of coffre's makes, and which pg_restore would commit apart from the rest: nothing was restored");
   }
 }
 
-async function checkRestored(report: Checks, url: URL, manifest: Manifest | null, keys: VaultKeys | null): Promise<Log | undefined> {
-  const client = postgresSession(url.href, { application_name: 'coffre restore' });
-  try {
-    await client.unsafe('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+function checkRestored(report: Checks, url: URL, manifest: Manifest | null, keys: VaultKeys | null): Promise<Log | undefined> {
+  return withReadOnlySession(url.href, 'coffre restore', async (client) => {
     const facts = await readFacts(client);
     await report.check('rows', {}, async () => {
       if (manifest === null) throw new Skip("no manifest: each table's rows not held to the backup's");
@@ -368,11 +368,8 @@ async function checkRestored(report: Checks, url: URL, manifest: Manifest | null
     });
     const log = await report.check('log', { schema }, async () => walkLog(client, manifest, facts));
     if (keys !== null) await checkKeyed(report, client, keys, facts, schema === undefined ? 'schema' : log);
-    await client.unsafe('COMMIT');
     return log;
-  } finally {
-    await Promise.allSettled([client.end()]);
-  }
+  });
 }
 
 async function checkKeyed(report: Checks, client: PostgresClient, keys: VaultKeys, facts: Facts, log: Log | 'schema' | undefined): Promise<void> {

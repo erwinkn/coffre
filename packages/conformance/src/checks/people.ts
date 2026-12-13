@@ -27,36 +27,28 @@ export type People = {
 
 export type Canaries = Record<string, string>;
 
-export function canary(): string {
-  return `coffre-canary-${randomBytes(12).toString('hex')}`;
-}
+export const canary = (): string => `coffre-canary-${randomBytes(12).toString('hex')}`;
 
 export async function signIn(
   deployment: Deployment,
   browser: Browser,
   email: string,
-): Promise<{ ok: true } | { ok: false; error: string; location: string }> {
+  origin = deployment.origin,
+): Promise<{ ok: true; location: string } | { ok: false; error: string; location: string }> {
   const leave = await browser.fetch('/auth/signin/github');
-  const authorize = new URL(leave.headers.get('location') ?? '', deployment.origin);
-  expect(
-    leave.status === 302 && authorize.origin === deployment.idp.origin,
-    'sign-in did not send the browser to GitHub',
-    `${leave.status} ${leave.headers.get('location')}`,
-  );
+  const authorize = new URL(leave.headers.get('location') ?? '', origin);
+  expect(leave.status === 302 && authorize.origin === deployment.idp.origin, 'sign-in did not send the browser to GitHub', `${leave.status} ${leave.headers.get('location')}`);
   const form = new URLSearchParams(authorize.searchParams);
   form.set('email', email);
   const approve = await fetch(authorize.origin + authorize.pathname, { method: 'POST', body: form, redirect: 'manual' });
   const callback = approve.headers.get('location') ?? '';
-  expect(
-    approve.status === 302 && callback.startsWith(`${deployment.origin}/auth/callback/github?`),
-    'GitHub did not send the browser back',
-    callback,
-  );
+  expect(approve.status === 302 && callback.startsWith(`${origin}/auth/callback/github?`), 'GitHub did not send the browser back', callback);
   const back = await browser.fetch(callback);
   expect(back.status === 302 || back.status === 303, `the callback answered ${back.status}`, await back.text());
-  const location = new URL(back.headers.get('location') ?? '/', deployment.origin);
+  const location = new URL(back.headers.get('location') ?? '/', origin);
+  const target = `${location.pathname}${location.search}`;
   const error = location.searchParams.get('error');
-  return error === null ? { ok: true } : { ok: false, error, location: `${location.pathname}${location.search}` };
+  return error === null ? { ok: true, location: target } : { ok: false, error, location: target };
 }
 
 export async function signInAdmin(deployment: Deployment) {
@@ -72,18 +64,10 @@ export async function signInAdmin(deployment: Deployment) {
 
 export async function setUp(admin: Person) {
   await admin.api.projects.create(PROJECT, { name: 'Conformance' });
-  for (const [path, name] of [
-    [DEV, 'Development'],
-    [PROD, 'Production'],
-    [BULK, 'Bulk'],
-  ] as const) {
+  for (const [path, name] of [[DEV, 'Development'], [PROD, 'Production'], [BULK, 'Bulk']] as const) {
     await admin.api.environments.create(path, { name });
   }
-  const canaries: Canaries = {
-    [`${DEV}/API_KEY`]: canary(),
-    [`${DEV}/DATABASE_URL`]: canary(),
-    [`${PROD}/API_KEY`]: canary(),
-  };
+  const canaries: Canaries = { [`${DEV}/API_KEY`]: canary(), [`${DEV}/DATABASE_URL`]: canary(), [`${PROD}/API_KEY`]: canary() };
   for (const path of [DEV, PROD]) await admin.api.secrets.set(path, valuesIn(canaries, path));
   return { detail: `${PROJECT}: dev and prod, ${Object.keys(canaries).length} values, and bulk`, value: canaries };
 }
@@ -95,10 +79,7 @@ export async function setUpLive(admin: Person, canaries: Canaries) {
   canaries[`${LIVE}/CANARY`] = value;
   await admit(admin, LIVE_SERVICE, { [LIVE]: 'viewer', [PROJECT]: 'auditor' });
   const { token } = await admin.api.tokens.issue(LIVE_SERVICE, { label: 'conformance live', expiresInDays: 1 });
-  return {
-    detail: `${LIVE}/CANARY, and ${LIVE_SERVICE}: viewer there, auditor on ${PROJECT}`,
-    value: { token, canary: { project: PROJECT, environment: 'live', key: 'CANARY', value } },
-  };
+  return { detail: `${LIVE}/CANARY, and ${LIVE_SERVICE}: viewer there, auditor on ${PROJECT}`, value: { token, canary: { project: PROJECT, environment: 'live', key: 'CANARY', value } } };
 }
 
 export function replaced(canaries: Canaries, path: string, value: string): void {
@@ -133,16 +114,14 @@ export async function personaOn(deployment: Deployment, admin: Person, name: str
 }
 
 export async function personas(deployment: Deployment, admin: Person) {
-  const person = (name: string, access: Record<string, 'viewer' | 'developer'>) => personaOn(deployment, admin, name, access);
-
-  const reader = await person('reader', { [DEV]: 'viewer' });
-  const leaver = await person('leaver', { [DEV]: 'developer' });
-  const bulk = await person('bulk', { [BULK]: 'viewer' });
-
+  const [reader, leaver, bulk] = await Promise.all([
+    personaOn(deployment, admin, 'reader', { [DEV]: 'viewer' }),
+    personaOn(deployment, admin, 'leaver', { [DEV]: 'developer' }),
+    personaOn(deployment, admin, 'bulk', { [BULK]: 'viewer' }),
+  ]);
   await admit(admin, SERVICE, { [DEV]: 'viewer' });
   const issued = await admin.api.tokens.issue(SERVICE, { label: 'conformance', expiresInDays: 1 });
   const cliToken = await deviceLogin(deployment, leaver.browser);
-
   const people: People = {
     admin,
     reader,
@@ -151,10 +130,7 @@ export async function personas(deployment: Deployment, admin: Person) {
     stranger: { email: 'stranger@conformance.example', browser: new Browser(deployment.origin) },
     bulk,
   };
-  return {
-    detail: 'a reader, a leaver in a browser and the CLI, a bulk reader, a service with a token, and a stranger',
-    value: people,
-  };
+  return { detail: 'a reader, a leaver in a browser and the CLI, a bulk reader, a service with a token, and a stranger', value: people };
 }
 
 export async function startDevice({ origin }: Deployment, label?: string): Promise<{ device_code: string; user_code: string }> {
@@ -163,9 +139,8 @@ export async function startDevice({ origin }: Deployment, label?: string): Promi
   return response.json();
 }
 
-export function pollDevice({ origin }: Deployment, code: string): Promise<Response> {
-  return fetch(`${origin}/api/auth/device/token`, jsonRequest('POST', { device_code: code }));
-}
+export const pollDevice = ({ origin }: Deployment, code: string): Promise<Response> =>
+  fetch(`${origin}/api/auth/device/token`, jsonRequest('POST', { device_code: code }));
 
 export async function deviceLogin(deployment: Deployment, browser: Browser): Promise<string> {
   const device = await startDevice(deployment, 'coffre-conformance');

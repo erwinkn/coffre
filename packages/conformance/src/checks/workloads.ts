@@ -1,17 +1,20 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { AuditEntryView, JsonObject } from '@coffre/client';
+import type { JsonObject } from '@coffre/client';
 
 import { bearer, jsonRequest } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
 import { GITHUB_RUN } from '../idp/index.ts';
-import { expect, Skip, until, PUBLISHED_SECONDS } from '../report.ts';
+import { expect, Skip, until } from '../report.ts';
 import { Cli } from './cli.ts';
+import { awaitAudit } from './oracle.ts';
 import { admit, DEV, type Canaries, type Person } from './people.ts';
 
 export const RUNNER = 'token:conformance-run';
-
+export const POD = 'token:conformance-pod';
+const CLUSTER = 'https://kubernetes.default.svc.cluster.local';
+const POD_ACCOUNT = { sub: 'system:serviceaccount:ci:deploy', uid: '4f1c8d2a-7b3e-4c1d-9a2f-0e6b5c4d3a21' };
 const DEPLOY = {
   repository_owner_id: GITHUB_RUN.repository_owner_id,
   repository_id: GITHUB_RUN.repository_id,
@@ -43,13 +46,12 @@ function twin(jwt: string): string {
   const at = jwt.lastIndexOf('.');
   const signature = Buffer.from(jwt.slice(at + 1), 'base64url');
   const n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
-  const s = BigInt(`0x${signature.subarray(32).toString('hex')}`);
-  const flipped = Buffer.from((n - s).toString(16).padStart(64, '0'), 'hex');
+  const flipped = Buffer.from((n - BigInt(`0x${signature.subarray(32).toString('hex')}`)).toString(16).padStart(64, '0'), 'hex');
   return `${jwt.slice(0, at)}.${Buffer.concat([signature.subarray(0, 32), flipped]).toString('base64url')}`;
 }
 
 export async function trustRun(deployment: Deployment, admin: Person) {
-  if (!(await admin.api.me()).features.workloads) throw new Skip("this deployment trusts no workloads: its signin({ workloads }) is off");
+  if (!(await admin.api.me()).features.workloads) throw new Skip('this deployment trusts no workloads: its signin({ workloads }) is off');
   await admit(admin, RUNNER, { [DEV]: 'viewer' });
   const made = await admin.api.bindings.create(RUNNER, { profile: 'github', issuer: deployment.idp.workloads.issuer, claims: DEPLOY, label: 'conformance' });
   return { detail: `${RUNNER}, viewer on ${DEV}, trusts deploy.yml pushed to main of acme/api, from the dev IdP`, value: made.binding.id };
@@ -61,28 +63,16 @@ export async function runSignsIn(deployment: Deployment, admin: Person, canaries
   expect(issued.status === 200 && typeof token === 'string' && token.startsWith('coffre_svc_'), "the run's token bought no credential", shown(issued));
   const lifetime = Date.parse(issued.expiresAt ?? '') - Date.now();
   expect(lifetime > 0 && lifetime <= 5 * 60_000 + 5_000, `the credential lives ${Math.round(lifetime / 1000)} s, not five minutes`);
-  const { values } = await bearer(deployment.origin, token).secrets.reveal(`${DEV}/API_KEY`);
-  expect(values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
+  expect((await bearer(deployment.origin, token).secrets.reveal(`${DEV}/API_KEY`)).values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
 
-  let entries: AuditEntryView[] = [];
-  const exchangedIn = () => entries.find((entry) => entry.action === 'token.exchange');
-  const readIn = () => entries.find((entry) => entry.author === 'vault' && entry.action === 'secret.read' && entry.key === 'API_KEY');
-  await until('the exchange and the read in the log', async () => {
-    ({ entries } = await admin.api.audit.list({ actor: RUNNER, detail: '1' }));
-    return exchangedIn() !== undefined && readIn() !== undefined;
-  }, PUBLISHED_SECONDS).catch(() => undefined);
-  const [exchanged, read] = [exchangedIn(), readIn()];
+  const entries = await awaitAudit(admin.api, { actor: RUNNER, detail: '1' }, 'the exchange and the read in the log', (list) =>
+    list.some((entry) => entry.action === 'token.exchange') && list.some((entry) => entry.author === 'vault' && entry.action === 'secret.read' && entry.key === 'API_KEY'));
+  const exchanged = entries.find((entry) => entry.action === 'token.exchange');
+  const read = entries.find((entry) => entry.author === 'vault' && entry.action === 'secret.read' && entry.key === 'API_KEY');
   expect(exchanged !== undefined && read !== undefined, 'the exchange or the read is not in the log', entries.map((entry) => entry.action));
   expect(typeof exchanged.metadata.credential === 'string', 'the exchange did not log its credential', exchanged.metadata);
-  expect(
-    read.run?.exchangeSeq === exchanged.seq && read.run.claims.run_id === GITHUB_RUN.run_id && read.run.claims.repository === GITHUB_RUN.repository,
-    'the read does not lead to its run',
-    read.run,
-  );
-  return {
-    detail: `a five-minute credential for run ${GITHUB_RUN.run_id} of ${GITHUB_RUN.repository}; its read is logged with it, and leads to the run`,
-    value: token,
-  };
+  expect(read.run?.exchangeSeq === exchanged.seq && read.run.claims.run_id === GITHUB_RUN.run_id && read.run.claims.repository === GITHUB_RUN.repository, 'the read does not lead to its run', read.run);
+  return { detail: `a five-minute credential for run ${GITHUB_RUN.run_id} of ${GITHUB_RUN.repository}; its read is logged with it, and leads to the run`, value: token };
 }
 
 export async function spentOnce(deployment: Deployment): Promise<string> {
@@ -117,11 +107,9 @@ export async function runsRefused(deployment: Deployment, admin: Person): Promis
   expect(stranger.status === 401 && stranger.reason === 'no_match', 'a token was taken for a service no binding names', shown(stranger));
   const to = Date.now();
   expect((await exchange(deployment, await mint(deployment))).status === 200, 'a fresh token was refused');
-  let exchanges: AuditEntryView[] = [];
-  await until('an exchange taken after the refusals in the log', async () => {
-    exchanges = (await admin.api.audit.list({ actor: RUNNER, detail: '1' })).entries.filter((entry) => entry.action === 'token.exchange');
-    return exchanges.some((entry) => Date.parse(entry.occurredAt) >= to);
-  }, PUBLISHED_SECONDS);
+  const exchanges = (await awaitAudit(admin.api, { actor: RUNNER, detail: '1' }, 'an exchange taken after the refusals in the log', (list) =>
+    list.some((entry) => entry.action === 'token.exchange' && Date.parse(entry.occurredAt) >= to))).filter((entry) => entry.action === 'token.exchange');
+  expect(exchanges.some((entry) => Date.parse(entry.occurredAt) >= to), 'timed out waiting for an exchange taken after the refusals in the log');
   const logged = exchanges.filter((entry) => Date.parse(entry.occurredAt) >= from && Date.parse(entry.occurredAt) < to).length;
   expect(logged === 0, `${logged} refused exchanges were logged as exchanges`);
   return `${cases.length + 1} refused, each for its reason, none saying what the binding expects, none logged: ${cases.map(([what]) => what).join(', ')}, for another service`;
@@ -139,7 +127,6 @@ export async function cliSignsIn(deployment: Deployment, canaries: Canaries): Pr
     };
     await read('on GitHub Actions', ['--url', deployment.origin, '--service', RUNNER], { ACTIONS_ID_TOKEN_REQUEST_URL: issuer.requestUrl, ACTIONS_ID_TOKEN_REQUEST_TOKEN: issuer.requestToken }, [issuer.requestToken]);
     expect(!existsSync(join(cli.home, '.coffre', 'credentials.json')), 'the CLI kept a credential on disk, for one command');
-
     const given = await mint(deployment);
     const login = await cli.run(['login', deployment.origin, '--service', RUNNER, '--id-token'], {}, `${given}\n`);
     expect(login.code === 0, `coffre login --service --id-token exited ${login.code}`, login.output);
@@ -151,15 +138,10 @@ export async function cliSignsIn(deployment: Deployment, canaries: Canaries): Pr
   }
 }
 
-export const POD = 'token:conformance-pod';
-const CLUSTER = 'https://kubernetes.default.svc.cluster.local';
-const POD_ACCOUNT = { sub: 'system:serviceaccount:ci:deploy', uid: '4f1c8d2a-7b3e-4c1d-9a2f-0e6b5c4d3a21' };
-
 export async function keysUploaded(deployment: Deployment, admin: Person, canaries: Canaries): Promise<string> {
   await admit(admin, POD, { [DEV]: 'viewer' });
   const { keys } = (await (await fetch(deployment.idp.workloads.jwksUrl)).json()) as { keys: JsonObject[] };
-  const claims = { sub: POD_ACCOUNT.sub, 'kubernetes.io.serviceaccount.uid': POD_ACCOUNT.uid };
-  const made = await admin.api.bindings.create(POD, { profile: 'custom', issuer: CLUSTER, claims, jwks: { keys }, label: 'conformance pod' });
+  const made = await admin.api.bindings.create(POD, { profile: 'custom', issuer: CLUSTER, claims: { sub: POD_ACCOUNT.sub, 'kubernetes.io.serviceaccount.uid': POD_ACCOUNT.uid }, jwks: { keys }, label: 'conformance pod' });
   const listed = (await admin.api.bindings.list(POD)).bindings.find((binding) => binding.id === made.binding.id);
   expect(listed?.keys?.length === 2 && /^sha256:/.test(listed.jwksUri), 'the binding does not show the keys uploaded with it', { made, listed });
   const now = Math.floor(Date.now() / 1000);
@@ -168,8 +150,7 @@ export async function keysUploaded(deployment: Deployment, admin: Person, canari
 
   const issued = await exchange(deployment, await pod('RS256'), POD);
   expect(issued.status === 200 && typeof issued.token === 'string', "the pod's token bought no credential", shown(issued));
-  const { values } = await bearer(deployment.origin, issued.token).secrets.reveal(`${DEV}/API_KEY`);
-  expect(values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
+  expect((await bearer(deployment.origin, issued.token).secrets.reveal(`${DEV}/API_KEY`)).values.API_KEY === canaries[`${DEV}/API_KEY`], 'the credential did not read the value as the service');
   const other = await exchange(deployment, await pod('RS256', 'another-uid'), POD);
   expect(other.status === 401 && other.reason === 'no_match', 'a token of another service account under the same name was taken', shown(other));
   const long = await exchange(deployment, await pod('RS256', POD_ACCOUNT.uid, { iat: now, nbf: now, exp: now + 3601 }), POD);
@@ -190,18 +171,17 @@ export async function runUnbound(deployment: Deployment, admin: Person, bindingI
   await until('the credential refused once its binding was removed', async () => (await me(credential)) === 401, 5);
   const next = await exchange(deployment, await mint(deployment));
   expect(next.status === 401 && next.reason === 'no_match', 'a run was let in once its binding was removed', shown(next));
-  const { bindings } = await admin.api.bindings.list(RUNNER);
-  expect(bindings.length === 0, 'the removed binding is still listed', bindings);
-  return 'its credential refused within the vault\'s memory, and the next run refused as no binding matching';
+  expect((await admin.api.bindings.list(RUNNER)).bindings.length === 0, 'the removed binding is still listed');
+  return "its credential refused within the vault's memory, and the next run refused as no binding matching";
 }
 
 export async function exchangesLimited(deployment: Deployment): Promise<string> {
   const most = 200;
-  for (let sent = 1; sent <= most; sent++) {
+  for (let count = 1; count <= most; count++) {
     const answer = await exchange(deployment, 'not.a.token');
     if (answer.status === 429) {
       expect(answer.reason === 'busy' && answer.retryAfter === '60', 'the 429 did not say to wait a minute', shown(answer));
-      return `a 429 after ${sent} malformed tokens from one address, and Retry-After: 60`;
+      return `a 429 after ${count} malformed tokens from one address, and Retry-After: 60`;
     }
     expect(answer.status === 401 && answer.reason === 'malformed', 'a malformed token was not refused as malformed', shown(answer));
   }

@@ -11,7 +11,6 @@ import { pasteSecret, type Step } from './steps.ts';
 import { listed } from './tty.ts';
 
 export const WORKFLOW = '.github/workflows/deploy.yml';
-
 export const SECRETS = ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID', 'DATABASE_OWNER_URL'] as const;
 
 const PERMISSIONS = [
@@ -25,8 +24,7 @@ const ROUTES = { label: 'Workers Routes Edit', group: 'Workers Routes Write', ke
 export const tokenName = (repository: string) => `coffre deploys: ${repository}`;
 
 export function permissionsNeeded(account: Account, zone: Zone | null): string {
-  const routes = zone === null ? '' : `; and Zone, ${zone.name}: ${ROUTES.label}`;
-  return `Account, ${account.name}: ${listed(PERMISSIONS.map(({ label }) => label), 'and')}${routes}`;
+  return `Account, ${account.name}: ${listed(PERMISSIONS.map(({ label }) => label), 'and')}${zone === null ? '' : `; and Zone, ${zone.name}: ${ROUTES.label}`}`;
 }
 
 export function deployPolicies(groups: readonly { id: string; name: string }[], account: string, zone: string | null): TokenPolicy[] {
@@ -164,18 +162,7 @@ export class GitHubRepository {
 
 const refused = (error: unknown) => error instanceof GitHubError && [401, 403, 404].includes(error.status);
 
-export type Pushes = {
-  dir: string;
-  repository: string;
-  github: GitHub;
-  api: CloudflareApi;
-  account: Account;
-  zone: Zone | null;
-  owner: URL;
-  rotate: boolean;
-  secrets: string[];
-};
-
+export type Pushes = { dir: string; repository: string; github: GitHub; api: CloudflareApi; account: Account; zone: Zone | null; owner: URL; rotate: boolean; secrets: string[] };
 type Say = { aside: (text: string) => void; link: (label: string, address: string) => void };
 
 export async function deployOnPush(context: Pushes, step: Step, say: Say): Promise<{ text: string; details: string[] } | null> {
@@ -191,11 +178,7 @@ export async function deployOnPush(context: Pushes, step: Step, say: Say): Promi
     token = await deployToken(context, step, say);
   }
   step.note(`GitHub: set ${repository}'s secrets`);
-  const values: [string, string][] = [
-    ...(token === null ? [] : [['CLOUDFLARE_API_TOKEN', token.value] as [string, string]]),
-    ['CLOUDFLARE_ACCOUNT_ID', account.id],
-    ['DATABASE_OWNER_URL', context.owner.href],
-  ];
+  const values: [string, string][] = [...(token === null ? [] : [['CLOUDFLARE_API_TOKEN', token.value] as [string, string]]), ['CLOUDFLARE_ACCOUNT_ID', account.id], ['DATABASE_OWNER_URL', context.owner.href]];
   for (const [name, value] of values) await repo.set(name, value, key);
   const rotated = token !== null && context.rotate ? await retire(context, token) : [];
 
@@ -206,11 +189,10 @@ export async function deployOnPush(context: Pushes, step: Step, say: Say): Promi
     copyFileSync(join(templateDir('workers'), WORKFLOW), workflow);
   }
   const width = Math.max(...SECRETS.map((name) => name.length)) + 2;
-  const zoneNote = zone === null ? '' : `, and ${zone.name}'s routes`;
   return {
     text: `${repository} deploys on every push to main, ${how}`,
     details: [
-      `${'CLOUDFLARE_API_TOKEN'.padEnd(width)}${token === null ? 'kept: coffre setup --rotate-deploy-token makes a new one' : `${token.made}, for the account's Workers${zoneNote}`}`,
+      `${'CLOUDFLARE_API_TOKEN'.padEnd(width)}${token === null ? 'kept: coffre setup --rotate-deploy-token makes a new one' : `${token.made}, for the account's Workers${zone === null ? '' : `, and ${zone.name}'s routes`}`}`,
       `${'CLOUDFLARE_ACCOUNT_ID'.padEnd(width)}set, ${account.name}`,
       `${'DATABASE_OWNER_URL'.padEnd(width)}set, the URL setup was given`,
       ...rotated,
@@ -232,15 +214,9 @@ async function signIn(context: Pushes, step: Step, say: Say): Promise<{ repo: Gi
       say.aside(`gh's GitHub login may not set ${repository}'s secrets.`);
     }
   }
-  const choice = await step.choose(`Set ${repository}'s Actions secrets now, with a GitHub token?`, [
-    'Yes: I make a token for this run, on a form setup fills in',
-    'Not now: setup says what to set',
-  ]);
+  const choice = await step.choose(`Set ${repository}'s Actions secrets now, with a GitHub token?`, ['Yes: I make a token for this run, on a form setup fills in', 'Not now: setup says what to set']);
   if (choice !== 0) return null;
-  say.aside(
-    `A fine-grained token that may set ${repository}'s secrets, and lasts a day: the form has its permission, Secrets: Read and write. ` +
-      `Under Repository access, choose Only select repositories, then ${repository}.`,
-  );
+  say.aside(`A fine-grained token that may set ${repository}'s secrets, and lasts a day: the form has its permission, Secrets: Read and write. Under Repository access, choose Only select repositories, then ${repository}.`);
   say.link('Make it at', githubTokenForm(github, repository));
   let found: { repo: GitHubRepository; key: { id: string; key: Uint8Array } } | null = null;
   await pasteSecret(step, secrets, 'the GitHub token', 'that is not a GitHub token: copy it whole', async (text) => {
@@ -268,10 +244,7 @@ async function deployToken(context: Pushes, step: Step, say: Say): Promise<Made>
   } catch (error) {
     if (!denied(error)) throw error;
   }
-  say.aside(
-    `Cloudflare refused this login making an API token: wrangler's login may not. Make one for the deploys, named ${name}, with exactly ${permissionsNeeded(account, zone)}. ` +
-      'The form has the permissions; choose the account and the zone there.',
-  );
+  say.aside(`Cloudflare refused this login making an API token: wrangler's login may not. Make one for the deploys, named ${name}, with exactly ${permissionsNeeded(account, zone)}. The form has the permissions; choose the account and the zone there.`);
   say.link('Make it at', tokenForm(name, zone));
   let id: string | null = null;
   const value = await pasteSecret(step, secrets, 'the Cloudflare token', 'that is not a Cloudflare API token: copy it whole', async (text) => {

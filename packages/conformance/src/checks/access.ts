@@ -1,8 +1,9 @@
 import { bearer, jsonRequest } from '../browser.ts';
 import type { Deployment } from '../harness.ts';
-import { expect, refused, until } from '../report.ts';
-import { admit, pollDevice, startDevice, BULK, canary, DEV, PROD, PROJECT, signIn, valuesIn, type Canaries, type People } from './people.ts';
+import { expect, until } from '../report.ts';
 import { connectedApp, discovers } from './mcp.ts';
+import { expectMatrix, expectNoCanaries, expectRefused, sameJson } from './oracle.ts';
+import { admit, BULK, canary, DEV, pollDevice, PROD, PROJECT, signIn, startDevice, valuesIn, type Canaries, type People } from './people.ts';
 
 export async function membersOnly(deployment: Deployment, { stranger }: People): Promise<string> {
   const attempt = await signIn(deployment, stranger.browser, stranger.email);
@@ -11,7 +12,7 @@ export async function membersOnly(deployment: Deployment, { stranger }: People):
   expect((await stranger.browser.fetch('/api/me')).status === 401, 'the refused sign-in left a session');
 
   const nobody = bearer(deployment.origin, 'coffre_cli_conformanceforgedtokenconformanceforged');
-  await refused('a made-up token read secrets', nobody.secrets.list(DEV));
+  await expectRefused('a made-up token read secrets', nobody.secrets.list(DEV));
   for (const [method, path, body] of [
     ['GET', `/api/secrets/${DEV}`, undefined],
     ['POST', '/api/reveals', { path: DEV }],
@@ -26,23 +27,26 @@ export async function membersOnly(deployment: Deployment, { stranger }: People):
 
 export async function grantScoping({ reader, service, bulk }: People, canaries: Canaries): Promise<string> {
   const read = await reader.api.secrets.reveal(DEV);
-  expect(same(read.values, valuesIn(canaries, DEV)), "a viewer on dev did not get dev's values", read.values);
-  await refused('a viewer on dev revealed prod', reader.api.secrets.reveal(PROD));
-  await refused('a viewer on dev listed prod', reader.api.secrets.list(PROD));
-  await refused('a viewer wrote a value', reader.api.secrets.set(DEV, { API_KEY: 'from the reader' }));
-  await refused('a viewer granted themselves more', reader.api.access.set(reader.member, { [PROD]: 'owner' }));
-  await refused('a viewer added a member', reader.api.members.add('user:friend@conformance.example'));
-  await refused("a viewer on bulk issued a token for a service on dev", bulk.api.tokens.issue(service.member, { expiresInDays: 1 }));
-  await refused('a viewer on bulk gave a service dev', bulk.api.access.set(service.member, { [DEV]: 'viewer' }));
-  await refused('a viewer on dev gave a service prod', reader.api.access.set(service.member, { [PROD]: 'viewer' }));
-  const me = await reader.api.me();
-  const places = me.environments.map((place) => `${place.project}/${place.environment}`);
+  expect(sameJson(read.values, valuesIn(canaries, DEV)), "a viewer on dev did not get dev's values", read.values);
+  await expectMatrix([
+    ['a viewer on dev revealed prod', () => reader.api.secrets.reveal(PROD)],
+    ['a viewer on dev listed prod', () => reader.api.secrets.list(PROD)],
+    ['a viewer wrote a value', () => reader.api.secrets.set(DEV, { API_KEY: 'from the reader' })],
+    ['a viewer granted themselves more', () => reader.api.access.set(reader.member, { [PROD]: 'owner' })],
+    ['a viewer added a member', () => reader.api.members.add('user:friend@conformance.example')],
+    ['a viewer on bulk issued a token for a service on dev', () => bulk.api.tokens.issue(service.member, { expiresInDays: 1 })],
+    ['a viewer on bulk gave a service dev', () => bulk.api.access.set(service.member, { [DEV]: 'viewer' })],
+    ['a viewer on dev gave a service prod', () => reader.api.access.set(service.member, { [PROD]: 'viewer' })],
+  ]);
+  const places = (await reader.api.me()).environments.map((place) => `${place.project}/${place.environment}`);
   expect(places.length === 1 && places[0] === DEV, 'a viewer on dev is told of other places', places);
 
   const served = await service.api.secrets.reveal(DEV);
-  expect(same(served.values, valuesIn(canaries, DEV)), "a service viewer on dev did not get dev's values", served.values);
-  await refused('a service viewer on dev revealed prod', service.api.secrets.reveal(PROD));
-  await refused('a viewer on bulk revealed dev', bulk.api.secrets.reveal(DEV));
+  expect(sameJson(served.values, valuesIn(canaries, DEV)), "a service viewer on dev did not get dev's values", served.values);
+  await expectMatrix([
+    ['a service viewer on dev revealed prod', () => service.api.secrets.reveal(PROD)],
+    ['a viewer on bulk revealed dev', () => bulk.api.secrets.reveal(DEV)],
+  ]);
   return 'a viewer on dev reads dev and nothing else, in a browser or with a token, and changes nothing; nobody gives a service account, or a token for one, beyond what they hold';
 }
 
@@ -63,13 +67,12 @@ export async function crossSite({ admin }: People, canaries: Canaries): Promise<
       const response = await admin.browser.fetch(path, jsonRequest(method, body, headers));
       const text = await response.text();
       expect(response.status === 403, `${method} ${path} with ${JSON.stringify(headers)} answered ${response.status}`, text);
-      expect(!Object.values(canaries).some((value) => text.includes(value)), `${method} ${path} from another site carried a value`);
+      expectNoCanaries(text, canaries, `${method} ${path} from another site carried a value`);
     }
   }
   const after = await admin.api.secrets.reveal(DEV);
   expect(after.values.API_KEY === canaries[`${DEV}/API_KEY`], 'a value changed from another site', after.values);
-  const members = await admin.api.members.list();
-  expect(!members.members.some((entry) => entry.member.includes('mallory')), 'a member was added from another site');
+  expect(!(await admin.api.members.list()).members.some((entry) => entry.member.includes('mallory')), 'a member was added from another site');
   return 'writes, reveals and sign-out with the cookie, from another site or no page at all: 403';
 }
 
@@ -85,26 +88,25 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
   expect(revoked.apps === 1 && report.live.apps === 0 && report.apps?.length === 0, 'removal does not say it disconnected their app', { revoked, apps: report.apps });
   expect(!(await discovers(deployment, app)), "a removed member's app still reaches /mcp");
   const exposed = report.exposed.map((entry) => `${entry.project}/${entry.environment}/${entry.key}`).sort();
-  const expected = Object.keys(valuesIn(canaries, DEV)).map((key) => `${DEV}/${key}`).sort();
-  expect(same(exposed, expected), 'the offboarding report does not name what they read', report.exposed);
+  expect(sameJson(exposed, Object.keys(valuesIn(canaries, DEV)).map((key) => `${DEV}/${key}`).sort()), 'the offboarding report does not name what they read', report.exposed);
 
   await until("the refusal of a removed member's browser session", async () => (await leaver.browser.fetch('/api/me')).status === 401, 5);
   await until("the refusal of a removed member's CLI session", () => leaver.cli.secrets.list(DEV).then(() => false, () => true), 5);
-  await refused("a removed member's CLI session read secrets", leaver.cli.secrets.list(DEV));
-  const again = await signIn(deployment, leaver.browser, leaver.email);
-  expect(!again.ok, 'a removed member signed in again');
+  await expectRefused("a removed member's CLI session read secrets", leaver.cli.secrets.list(DEV));
+  expect(!(await signIn(deployment, leaver.browser, leaver.email)).ok, 'a removed member signed in again');
 
   await admin.api.members.remove(service.member);
   await until("the refusal of a removed service's token", () => service.api.secrets.reveal(DEV).then(() => false, () => true), 5);
-  await refused("a removed service's token read secrets", service.api.secrets.reveal(DEV));
+  await expectRefused("a removed service's token read secrets", service.api.secrets.reveal(DEV));
   await admit(admin, leaver.member, { [DEV]: 'developer' });
   await admit(admin, service.member, { [DEV]: 'viewer' });
   expect((await leaver.browser.fetch('/api/me')).status === 401, 're-admission revived the browser session');
-  await refused('re-admission revived the CLI session', leaver.cli.secrets.reveal(DEV));
-  await refused('re-admission revived the service token', service.api.secrets.reveal(DEV));
+  await expectMatrix([
+    ['re-admission revived the CLI session', () => leaver.cli.secrets.reveal(DEV)],
+    ['re-admission revived the service token', () => service.api.secrets.reveal(DEV)],
+  ]);
   expect(!(await pollDevice(deployment, device.device_code)).ok, 're-admission revived the old device approval');
-  const fresh = await signIn(deployment, leaver.browser, leaver.email);
-  expect(fresh.ok, 'a fresh provider callback could not sign the re-admitted member in');
+  expect((await signIn(deployment, leaver.browser, leaver.email)).ok, 'a fresh provider callback could not sign the re-admitted member in');
   await admin.api.members.remove(leaver.member);
   await admin.api.members.remove(service.member);
   return `the report names ${exposed.length} values and their connected app, which removal disconnects; re-admission revives no old session, token or approval; a fresh provider callback works`;
@@ -113,10 +115,12 @@ export async function offboarding(deployment: Deployment, { admin, leaver, servi
 export async function instanceRoles(_deployment: Deployment, { admin, reader }: People, canaries: Canaries): Promise<string> {
   const scoped = 'token:conformance-scoped';
   await admin.api.members.add(scoped);
-  await refused('a grant on every project was given', admin.api.access.set(scoped, { '*': 'viewer' }));
-  await refused('a grant on dev in every project was given', admin.api.access.set(scoped, { '*/dev': 'viewer' }));
-  await refused('a service account was given an instance role', admin.api.members.add(scoped, { role: 'developer' }));
-  await refused('a viewer gave themselves an instance role', reader.api.members.add(reader.member, { role: 'owner' }));
+  await expectMatrix([
+    ['a grant on every project was given', () => admin.api.access.set(scoped, { '*': 'viewer' })],
+    ['a grant on dev in every project was given', () => admin.api.access.set(scoped, { '*/dev': 'viewer' })],
+    ['a service account was given an instance role', () => admin.api.members.add(scoped, { role: 'developer' })],
+    ['a viewer gave themselves an instance role', () => reader.api.members.add(reader.member, { role: 'owner' })],
+  ]);
 
   await admin.api.members.add(reader.member, { role: 'developer', scope: { environments: { only: ['dev'] } } });
   const later = `${PROJECT}-roles`;
@@ -130,26 +134,27 @@ export async function instanceRoles(_deployment: Deployment, { admin, reader }: 
   const read = await reader.api.secrets.reveal(`${later}/dev`);
   expect(read.values.API_KEY === canaries[`${later}/dev/API_KEY`], 'a Developer scoped to dev could not read a dev made later', read.values);
   await reader.api.secrets.set(`${later}/dev`, { API_KEY: canaries[`${later}/dev/API_KEY`]! });
-  await refused('a Developer scoped to dev read a prod made later', reader.api.secrets.reveal(`${later}/prod`));
-  await refused('a Developer scoped to dev read prod', reader.api.secrets.reveal(PROD));
+  await expectMatrix([
+    ['a Developer scoped to dev read a prod made later', () => reader.api.secrets.reveal(`${later}/prod`)],
+    ['a Developer scoped to dev read prod', () => reader.api.secrets.reveal(PROD)],
+  ]);
 
   await admin.api.members.add(reader.member, { role: 'admin', scope: { projects: { only: [PROJECT] }, environments: { only: ['dev'] } } });
   await reader.api.access.set(scoped, { [DEV]: 'viewer' });
-  await refused('a scoped admin granted outside its scope', reader.api.access.set(scoped, { [PROD]: 'viewer' }));
-  await refused('a scoped admin granted on the project around its scope', reader.api.access.set(scoped, { [PROJECT]: 'viewer' }));
-  await refused('a scoped admin widened its own role', reader.api.members.add(reader.member, { role: 'admin' }));
-  await refused('a scoped admin promoted someone', reader.api.members.add(scoped, { role: 'member' }));
-  await refused('a scoped admin made a project', reader.api.projects.create(`${PROJECT}-scoped`, { name: 'Scoped' }));
-  await refused('a scoped admin read a value no grant of its gives', reader.api.secrets.reveal(PROD));
+  await expectMatrix([
+    ['a scoped admin granted outside its scope', () => reader.api.access.set(scoped, { [PROD]: 'viewer' })],
+    ['a scoped admin granted on the project around its scope', () => reader.api.access.set(scoped, { [PROJECT]: 'viewer' })],
+    ['a scoped admin widened its own role', () => reader.api.members.add(reader.member, { role: 'admin' })],
+    ['a scoped admin promoted someone', () => reader.api.members.add(scoped, { role: 'member' })],
+    ['a scoped admin made a project', () => reader.api.projects.create(`${PROJECT}-scoped`, { name: 'Scoped' })],
+    ['a scoped admin read a value no grant of its gives', () => reader.api.secrets.reveal(PROD)],
+  ]);
   await admin.api.members.add(reader.member, { role: 'admin' });
-  await refused('an admin made itself an owner', reader.api.members.add(reader.member, { role: 'owner' }));
-  for (const [what, call] of [
-    ['an admin demoted the Owner', () => reader.api.members.add(admin.member, { role: 'admin' })],
-    ['an admin removed the Owner', () => reader.api.members.remove(admin.member)],
-  ] as const) {
-    const refusal = await refused(what, call());
-    expect(refusal.status === 403 && refusal.reason === 'not_allowed', `${what}, or was refused for another reason`, refusal);
-  }
+  await expectMatrix([
+    ['an admin made itself an owner', () => reader.api.members.add(reader.member, { role: 'owner' })],
+    ['an admin demoted the Owner', () => reader.api.members.add(admin.member, { role: 'admin' }), { status: 403, reason: 'not_allowed' }],
+    ['an admin removed the Owner', () => reader.api.members.remove(admin.member), { status: 403, reason: 'not_allowed' }],
+  ]);
 
   await admin.api.members.add(reader.member, { role: 'member' });
   await admin.api.members.remove(scoped);
@@ -163,19 +168,10 @@ export async function bulkLimit({ admin, bulk }: People, limit: number): Promise
   const values: Record<string, string> = {};
   for (let i = 0; i <= limit; i++) values[`BULK_${i}`] = `bulk-${i}`;
   await admin.api.secrets.set(BULK, values);
-  const refusal = await refused(`${limit + 1} values were revealed at once`, bulk.api.secrets.reveal(BULK));
-  expect(refusal.status === 403 && refusal.code === 'bulk_limit' && refusal.reason === 'bulk_limit',
-    'the bulk read was not refused as bulk_limit', refusal);
+  const refusal = await expectRefused(`${limit + 1} values were revealed at once`, bulk.api.secrets.reveal(BULK), {
+    status: 403, code: 'bulk_limit', reason: 'bulk_limit', message: 'the bulk read was not refused as bulk_limit',
+  });
   const one = await bulk.api.secrets.reveal(`${BULK}/BULK_0`);
   expect(one.values.BULK_0 === 'bulk-0', 'a viewer on bulk could not read one of its values', one.values);
   return `${limit + 1} values at once: ${refusal.status} ${refusal.reason ?? refusal.code}; one still opens`;
-}
-
-function same(a: unknown, b: unknown): boolean {
-  return JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
-}
-
-function sorted<T>(value: T) {
-  if (Array.isArray(value) || value === null || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)));
 }

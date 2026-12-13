@@ -7,7 +7,7 @@ import { readSecret } from '../secret.ts';
 import { browsersOnly, credentialHeaders, instanceOrigin, resolveTarget, SIGN_IN_HINT, signInError, type Local, type SessionFlags, type Store } from '../instance.ts';
 import { style, type Output } from '../tty.ts';
 import { anonymousChecks } from './anonymous.ts';
-import { Checks, client, expect, Failure, stop } from './checks.ts';
+import { Checks, client, expect, Failure, pollDeadline, stop } from './checks.ts';
 import { parseCanary, tokenChecks, type Canary } from './token.ts';
 
 export const PROBE = {
@@ -203,21 +203,18 @@ const PROOF_WAIT = { seconds: 90, every: 2 };
 
 async function logProofs(origin: string, headers: () => Record<string, string>, send: typeof fetch): Promise<string> {
   const wait = PROOF_WAIT;
-  const deadline = AbortSignal.timeout(wait.seconds * 1000);
-  const api = client(origin, headers, (input, init) => send(input, { ...init, signal: deadline }));
   let judged: ProofJudgment | undefined;
   let listed = 0;
-  while (!deadline.aborted) {
-    const page = await api.audit.list({ detail: '1', limit: 200 }).catch((error: unknown) => {
+  await pollDeadline(wait, send, async (bounded, deadline) => {
+    const page = await client(origin, headers, bounded).audit.list({ detail: '1', limit: 200 }).catch((error: unknown) => {
       if (deadline.aborted) return null;
       throw error;
     });
-    if (page === null || deadline.aborted) break;
+    if (page === null || deadline.aborted) return { done: true, value: undefined };
     judged = judgeProofs(page);
     listed = page.entries.length;
-    if (!judged.racing) break;
-    await new Promise((resolve) => setTimeout(resolve, wait.every * 1000));
-  }
+    return judged.racing ? { done: false } : { done: true, value: undefined };
+  });
   expect(judged !== undefined, `no page of the audit log came in ${wait.seconds} s`);
   const { head, proven, numbered, failed, misplaced, missing } = judged;
   expect(head !== null, `the vault has signed no head of the audit log in ${wait.seconds} s: is its signer running?`);

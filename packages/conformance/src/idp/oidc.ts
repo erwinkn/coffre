@@ -24,16 +24,10 @@ export class OidcProvider {
       parse(params) {
         const responseType = params.get('response_type');
         if (!responseType) return { error: 'invalid_request', description: 'response_type is required' };
-        if (responseType !== 'code') {
-          return { error: 'unsupported_response_type', description: 'only response_type=code is supported' };
-        }
+        if (responseType !== 'code') return { error: 'unsupported_response_type', description: 'only response_type=code is supported' };
         const scope = (params.get('scope') ?? '').split(' ').filter(Boolean);
         if (!scope.includes('openid')) return { error: 'invalid_scope', description: 'scope must include openid' };
-        return {
-          scope: [...new Set(scope)],
-          nonce: params.get('nonce') ?? undefined,
-          hint: params.get('login_hint') ?? undefined,
-        };
+        return { scope: [...new Set(scope)], nonce: params.get('nonce') ?? undefined, hint: params.get('login_hint') ?? undefined };
       },
       denied: { error_description: 'The user denied the request' },
     };
@@ -41,29 +35,21 @@ export class OidcProvider {
 
   routes(): Route[] {
     return [
-      get('/.well-known/openid-configuration', async (_req, res) => sendJson(res, 200, this.#discovery())),
+      get('/.well-known/openid-configuration', (_req, res) => sendJson(res, 200, this.#discovery())),
       ...this.#authz.routes(this.flavor),
       post('/oauth/token', (req, res) => this.#token(req, res)),
-      get('/oauth/userinfo', async (req, res) => this.#userinfo(req, res)),
+      get('/oauth/userinfo', (req, res) => this.#userinfo(req, res)),
     ];
   }
 
   #discovery() {
     const origin = this.#idp.origin;
     return {
-      issuer: this.#idp.issuer,
-      authorization_endpoint: `${origin}/oauth/authorize`,
-      token_endpoint: `${origin}/oauth/token`,
-      userinfo_endpoint: `${origin}/oauth/userinfo`,
-      jwks_uri: this.#idp.jwksUrl,
-      response_types_supported: ['code'],
-      response_modes_supported: ['query'],
-      grant_types_supported: ['authorization_code'],
-      subject_types_supported: ['public'],
-      id_token_signing_alg_values_supported: ['RS256'],
-      code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
-      scopes_supported: ['openid', 'email', 'profile'],
+      issuer: this.#idp.issuer, authorization_endpoint: `${origin}/oauth/authorize`, token_endpoint: `${origin}/oauth/token`,
+      userinfo_endpoint: `${origin}/oauth/userinfo`, jwks_uri: this.#idp.jwksUrl, response_types_supported: ['code'],
+      response_modes_supported: ['query'], grant_types_supported: ['authorization_code'], subject_types_supported: ['public'],
+      id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'], scopes_supported: ['openid', 'email', 'profile'],
       claims_supported: ['iss', 'sub', 'aud', 'iat', 'exp', 'auth_time', 'nonce', 'email', 'email_verified', 'name'],
       authorization_response_iss_parameter_supported: true,
     };
@@ -72,45 +58,29 @@ export class OidcProvider {
   async #token(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const fail = (status: number, error: string, description: string, headers: Record<string, string> = {}) =>
       sendJson(res, status, { error, error_description: description }, { 'cache-control': 'no-store', ...headers });
-
     const params = await readParams(req);
     if (params === null) return fail(400, 'invalid_request', 'expected an application/x-www-form-urlencoded body');
     const repeated = repeatedParam(params);
     if (repeated) return fail(400, 'invalid_request', `parameter ${repeated} is repeated`);
-
     const auth = this.#authenticate(req, params);
     if ('error' in auth) {
-      if (auth.error !== 'invalid_client') return fail(400, auth.error, auth.description);
-      return fail(401, auth.error, auth.description, { 'www-authenticate': 'Basic realm="dev-idp"' });
+      return auth.error !== 'invalid_client'
+        ? fail(400, auth.error, auth.description)
+        : fail(401, auth.error, auth.description, { 'www-authenticate': 'Basic realm="dev-idp"' });
     }
-
     const grantType = params.get('grant_type');
-    if (grantType !== 'authorization_code') {
-      return fail(400, grantType ? 'unsupported_grant_type' : 'invalid_request', 'grant_type must be authorization_code');
-    }
-    const code = params.get('code');
-    const redirectUri = params.get('redirect_uri');
-    const codeVerifier = params.get('code_verifier');
-    if (!code || !redirectUri || !codeVerifier) {
-      return fail(400, 'invalid_request', 'code, redirect_uri and code_verifier are required');
-    }
+    if (grantType !== 'authorization_code') return fail(400, grantType ? 'unsupported_grant_type' : 'invalid_request', 'grant_type must be authorization_code');
+    const [code, redirectUri, codeVerifier] = [params.get('code'), params.get('redirect_uri'), params.get('code_verifier')];
+    if (!code || !redirectUri || !codeVerifier) return fail(400, 'invalid_request', 'code, redirect_uri and code_verifier are required');
 
-    const result = this.#authz.exchange('oidc', {
-      client: auth.client,
-      code,
-      redirectUri,
-      codeVerifier,
-      accessTokenTtl: ACCESS_TOKEN_TTL,
-    });
+    const result = this.#authz.exchange('oidc', { client: auth.client, code, redirectUri, codeVerifier, accessTokenTtl: ACCESS_TOKEN_TTL });
     if (!result.ok) {
-      const description = {
+      return fail(400, 'invalid_grant', {
         invalid_code: 'the code is invalid, expired, already used, or was issued to another client',
         redirect_uri_mismatch: 'redirect_uri does not match the authorization request',
         invalid_verifier: 'code_verifier does not match the code_challenge',
-      }[result.error];
-      return fail(400, 'invalid_grant', description);
+      }[result.error]);
     }
-
     const { grant } = result;
     const idToken = await this.#idp.mintIdToken(grant);
     sendJson(res, 200, {
@@ -118,54 +88,34 @@ export class OidcProvider {
     }, { 'cache-control': 'no-store', pragma: 'no-cache' });
   }
 
-  #authenticate(
-    req: IncomingMessage,
-    params: URLSearchParams,
-  ): { client: RegisteredClient } | { error: string; description: string } {
+  #authenticate(req: IncomingMessage, params: URLSearchParams): { client: RegisteredClient } | { error: string; description: string } {
     const basic = basicCredentials(req);
     let clientId: string | null;
     let clientSecret: string | null;
-
     if (basic !== undefined) {
-      if (params.has('client_secret')) {
-        return { error: 'invalid_request', description: 'use one client authentication method' };
-      }
+      if (params.has('client_secret')) return { error: 'invalid_request', description: 'use one client authentication method' };
       if (basic.malformed) return { error: 'invalid_client', description: 'malformed Basic credentials' };
       try {
-        const formDecode = (s: string) => urlComponent(s.replaceAll('+', ' '));
-        clientId = formDecode(basic.id);
-        clientSecret = formDecode(basic.secret);
+        const decode = (s: string) => urlComponent(s.replaceAll('+', ' '));
+        [clientId, clientSecret] = [decode(basic.id), decode(basic.secret)];
       } catch {
         return { error: 'invalid_client', description: 'malformed Basic credentials' };
       }
       const bodyId = params.get('client_id');
-      if (bodyId !== null && bodyId !== clientId) {
-        return { error: 'invalid_client', description: 'client_id does not match the credentials' };
-      }
+      if (bodyId !== null && bodyId !== clientId) return { error: 'invalid_client', description: 'client_id does not match the credentials' };
     } else {
-      clientId = params.get('client_id');
-      clientSecret = params.get('client_secret');
+      [clientId, clientSecret] = [params.get('client_id'), params.get('client_secret')];
     }
-
     if (!clientId || !clientSecret) return { error: 'invalid_client', description: 'client authentication is required' };
     const client = this.#idp.client(clientId);
-    if (!client || client.clientSecret !== clientSecret) {
-      return { error: 'invalid_client', description: 'unknown client or wrong secret' };
-    }
-    return { client };
+    return !client || client.clientSecret !== clientSecret ? { error: 'invalid_client', description: 'unknown client or wrong secret' } : { client };
   }
 
   #userinfo(req: IncomingMessage, res: ServerResponse): void {
     const token = authorizationToken(req, ['bearer']);
-    if (token === undefined) {
-      return sendJson(res, 401, { error: 'invalid_request' }, { 'www-authenticate': 'Bearer realm="dev-idp"' });
-    }
+    if (token === undefined) return sendJson(res, 401, { error: 'invalid_request' }, { 'www-authenticate': 'Bearer realm="dev-idp"' });
     const grant = this.#authz.grantFor('oidc', token);
-    if (!grant) {
-      return sendJson(res, 401, { error: 'invalid_token' }, {
-        'www-authenticate': 'Bearer realm="dev-idp", error="invalid_token"',
-      });
-    }
+    if (!grant) return sendJson(res, 401, { error: 'invalid_token' }, { 'www-authenticate': 'Bearer realm="dev-idp", error="invalid_token"' });
     sendJson(res, 200, this.#idp.userInfo(grant.email), { 'cache-control': 'no-store' });
   }
 }

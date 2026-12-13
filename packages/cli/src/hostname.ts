@@ -1,14 +1,13 @@
 import { type CloudflareApi, CloudflareError, type CustomHostname, denied, type Zone } from './cloudflare.ts';
+import { idempotentUpsert, pollUntil } from './steps.ts';
 import { listed } from './tty.ts';
 
 export const FALLBACK = 'coffre-fallback';
-
 const EVERY_MS = 10_000;
+const NO_SAAS = 1404;
 
 export function zoneOf(address: string, zones: readonly Zone[]): Zone | undefined {
-  return zones
-    .filter(({ name }) => address === name || address.endsWith(`.${name}`))
-    .sort((a, b) => b.name.length - a.name.length)[0];
+  return zones.filter(({ name }) => address === name || address.endsWith(`.${name}`)).sort((a, b) => b.name.length - a.name.length)[0];
 }
 
 export class Refused extends Error {
@@ -34,8 +33,6 @@ export function saasNeeded(account: string, zone: string): string {
     'Cloudflare asks for a payment method, and the first 100 custom hostnames are free. Then run setup again.'
   );
 }
-
-const NO_SAAS = 1404;
 
 export async function saasZone(
   api: CloudflareApi,
@@ -67,29 +64,32 @@ const gaveUp = ({ status, ssl }: CustomHostname) => status === 'moved' || ssl?.s
 
 export async function serveThrough(api: CloudflareApi, zone: Zone, address: string, settle = 1_000): Promise<Served & { details: string[] }> {
   try {
-    const details: string[] = [];
-    let target = (await api.fallbackOrigin(zone.id))?.origin;
-    if (target === undefined) {
-      target = `${FALLBACK}.${zone.name}`;
-      if (!(await api.hasDnsRecord(zone.id, target))) await api.createOriginlessRecord(zone.id, target, "coffre's fallback origin: its Worker answers there");
-      await api.setFallbackOrigin(zone.id, target);
-      details.push(`fallback origin  ${target}, made`);
-    } else {
-      details.push(`fallback origin  ${target}, kept`);
-    }
-    let hostname = await api.customHostname(zone.id, address);
-    if (hostname === null) {
-      const made = await api.createCustomHostname(zone.id, address);
-      await new Promise((resolve) => setTimeout(resolve, settle));
-      hostname = await api.customHostnameById(zone.id, made.id);
-      details.push(`custom hostname  ${address}, made`);
-    } else if (gaveUp(hostname)) {
-      hostname = await api.revalidate(zone.id, hostname.id);
-      details.push(`custom hostname  ${address}, kept, asked to validate again`);
-    } else {
-      details.push(`custom hostname  ${address}, kept`);
-    }
-    return { zone, target, hostname, details };
+    const fallback = await idempotentUpsert<string>({
+      read: async () => (await api.fallbackOrigin(zone.id))?.origin ?? null,
+      create: async () => {
+        const target = `${FALLBACK}.${zone.name}`;
+        if (!(await api.hasDnsRecord(zone.id, target))) await api.createOriginlessRecord(zone.id, target, "coffre's fallback origin: its Worker answers there");
+        await api.setFallbackOrigin(zone.id, target);
+        return target;
+      },
+    });
+    const host = await idempotentUpsert<CustomHostname>({
+      read: () => api.customHostname(zone.id, address),
+      matches: (current) => !gaveUp(current),
+      create: async () => {
+        const made = await api.createCustomHostname(zone.id, address);
+        await new Promise((resolve) => setTimeout(resolve, settle));
+        return api.customHostnameById(zone.id, made.id);
+      },
+      update: (current) => api.revalidate(zone.id, current.id),
+    });
+    const hostState = { created: 'made', updated: 'kept, asked to validate again', kept: 'kept' }[host.state];
+    return {
+      zone,
+      target: fallback.value,
+      hostname: host.value,
+      details: [`fallback origin  ${fallback.value}, ${fallback.state === 'created' ? 'made' : 'kept'}`, `custom hostname  ${address}, ${hostState}`],
+    };
   } catch (error) {
     if (denied(error)) throw new Refused([zone.name]);
     throw error;
@@ -129,28 +129,26 @@ export function standing({ hostname, status, ssl, verification_errors }: CustomH
   };
 }
 
-export type Watching = {
-  records(lines: string[]): void;
-  note(text: string): void;
-  under(lines: string[]): void;
-};
+export type Watching = { records(lines: string[]): void; note(text: string): void; under(lines: string[]): void };
 
 export async function waitForRecords(api: CloudflareApi, served: Served, watching: Watching, every = EVERY_MS): Promise<void> {
-  const start = Date.now();
   let shown = '';
-  for (;;) {
-    const hostname = await api.customHostnameById(served.zone.id, served.hostname.id);
-    const now = standing(hostname);
-    if (now.stopped !== null) throw new Error(now.stopped);
-    if (now.done) return;
-    const records = recordsToAdd(hostname, served.target);
-    if (JSON.stringify(records) !== shown) {
-      shown = JSON.stringify(records);
-      watching.records(recordLines(records));
-    }
-    const seconds = Math.round((Date.now() - start) / 1000);
-    watching.note(`Wait for the DNS records: ${now.text} (${seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`})`);
-    watching.under(now.why);
-    await new Promise((resolve) => setTimeout(resolve, every));
-  }
+  await pollUntil<true>({
+    everyMs: every,
+    check: async (elapsed) => {
+      const hostname = await api.customHostnameById(served.zone.id, served.hostname.id);
+      const now = standing(hostname);
+      if (now.stopped !== null) throw new Error(now.stopped);
+      if (now.done) return { done: true, value: true };
+      const records = recordsToAdd(hostname, served.target);
+      if (JSON.stringify(records) !== shown) {
+        shown = JSON.stringify(records);
+        watching.records(recordLines(records));
+      }
+      const seconds = Math.round(elapsed / 1000);
+      watching.note(`Wait for the DNS records: ${now.text} (${seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`})`);
+      watching.under(now.why);
+      return { done: false };
+    },
+  });
 }

@@ -4,6 +4,7 @@ import { Browser, jsonRequest } from '../browser.ts';
 import { Chrome, findChrome } from '../chrome.ts';
 import type { Deployment } from '../harness.ts';
 import { expect, Skip } from '../report.ts';
+import { expectCleanPage } from './oracle.ts';
 import { DEV, type Person, PROJECT, signIn } from './people.ts';
 
 const PAGES: [path: string, heading: string, tab: string | null][] = [
@@ -92,7 +93,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     for (const [path, heading, tab] of pages) {
       const then = path === account ? openFromMenu('button[aria-label^="Actions for"]', 'Remove') : undefined;
       const loaded = await chrome.load(new URL(path, deployment.origin).href, admin.browser.cookies(), undefined, then);
-      expect(loaded.errors.length === 0, `${path}, signed in, reported errors in the browser`, loaded.errors.join('\n'));
+      expectCleanPage(loaded, `${path}, signed in,`);
       expect(loaded.heading?.startsWith(heading), `${path}, signed in, shows ${JSON.stringify(loaded.heading)}, not the heading ${JSON.stringify(heading)}`);
       expect(loaded.tab === tab, `${path}, signed in, shows the tab ${JSON.stringify(loaded.tab)}, not ${JSON.stringify(tab)}`);
       if (path.startsWith('/service-accounts')) expect(!/(?<![\w-])token:[A-Za-z0-9]/.test(loaded.text), `${path} shows a service account as token:<name>`, loaded.text);
@@ -112,13 +113,13 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     }
     const project = new URL(`/projects/${PROJECT}`, deployment.origin).href;
     const walked = await chrome.load(project, admin.browser.cookies(), undefined, WALK_TABS);
-    expect(walked.errors.length === 0, `${project}'s tabs reported errors in the browser`, walked.errors.join('\n'));
+    expectCleanPage(walked, `${project}'s tabs`);
     expect(walked.href === `${project}/users` && walked.tab === 'Users', `Users, Settings, back, back and forward from ${project} ended on ${walked.href}, the tab ${JSON.stringify(walked.tab)}`);
     const access = `${account}/access`;
     await admin.api.access.set(SERVICE, { [DEV]: 'viewer' });
     try {
       const loaded = await chrome.load(new URL(access, deployment.origin).href, admin.browser.cookies());
-      expect(loaded.errors.length === 0, `${access} reported errors in the browser`, loaded.errors.join('\n'));
+      expectCleanPage(loaded, access);
       expect(loaded.tab === 'Access', `${access} shows the tab ${JSON.stringify(loaded.tab)}, not "Access"`);
       expect(loaded.text.includes('Viewer') && loaded.text.includes('Edit access'), `${access}, to an admin, does not show its grant and Edit access`, loaded.text);
       expect(!loaded.text.includes('every project'), `${access} still offers a grant on every project`, loaded.text);
@@ -127,7 +128,7 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
     }
     const consent = await consentUrl(deployment);
     const loaded = await chrome.load(consent, admin.browser.cookies());
-    expect(loaded.errors.length === 0, '/oauth/authorize reported errors in the browser', loaded.errors.join('\n'));
+    expectCleanPage(loaded, '/oauth/authorize');
     expect(loaded.heading === `Connect ${CONSENT_CLIENT} to coffre?`, `/oauth/authorize shows ${JSON.stringify(loaded.heading)}`);
     for (const shown of ['Unverified', 'localhost', admin.email, 'Read', 'Reveal values', 'Manage access', 'Approve', 'Deny']) {
       expect(loaded.text.includes(shown), `/oauth/authorize does not show "${shown}"`, loaded.text);
@@ -213,7 +214,7 @@ export async function pastedValues(deployment: Deployment, admin: Person, browse
   await Chrome.using(executable, async (chrome) => {
     const check = async (edit: Edit, caret: number, message: string, value?: string) => {
       const loaded = await chrome.load(page, admin.browser.cookies(), undefined, editValue(edit));
-      expect(loaded.errors.length === 0, `${page} reported errors in the browser`, loaded.errors.join('\n'));
+      expectCleanPage(loaded, page);
       const expected = { field: 'textarea', label: edit.field, value, caret: [caret, caret] };
       expect(JSON.stringify(loaded.answer) === JSON.stringify(expected), message, loaded.answer);
     };
@@ -250,7 +251,7 @@ export async function signinErrorOnce(deployment: Deployment, admin: Person, bro
   expect(html.status === 200 && (await html.text()).includes(said), `${refused.location}, without scripts, does not say the address ${said}`, html.status);
   const clean = await Chrome.using(executable, async (chrome) => {
     const shown = await chrome.load(back.href, visitor.cookies());
-    expect(shown.errors.length === 0, `${refused.location} reported errors in the browser`, shown.errors.join('\n'));
+    expectCleanPage(shown, refused.location);
     expect(shown.text.includes(said), `${refused.location} does not say the address ${said}`, shown.text);
     const after = new URL(shown.href);
     const clean = `${after.pathname}${after.search}`;

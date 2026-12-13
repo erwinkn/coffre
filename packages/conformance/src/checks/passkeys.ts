@@ -1,15 +1,14 @@
 import { Browser } from '../browser.ts';
-import { Chrome, type Loaded, type VirtualCredential } from '../chrome.ts';
+import { Chrome, type VirtualCredential } from '../chrome.ts';
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
 import { expect } from '../report.ts';
+import { expectCleanPage } from './oracle.ts';
 import { chromeOrSkip } from './pages.ts';
-import type { Person } from './people.ts';
+import { signIn, type Person } from './people.ts';
 
 const MEMBER = 'passkeys@conformance.example';
-
 const SETTLE_MS = 1_000;
-
 const AT_PROJECTS = `location.pathname === '/projects' && document.querySelector('h1')?.textContent.trim() === 'Projects'`;
 
 const UNTIL = `const until = async (found) => {
@@ -45,31 +44,12 @@ const PROMPT_OVER_DIALOG = `(async () => {
     if (dismiss === 'Escape') (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     else [...asked.querySelectorAll('button')].find((each) => each.textContent.trim() === 'Cancel').click();
     if ((await until(() => prompt() === null)) === null) return 'the prompt stayed, after ' + dismiss;
-    // Its close and the dialog's would have finished by now.
     await new Promise((resolve) => setTimeout(resolve, 500));
     if (!document.contains(form) || form.hasAttribute('data-ending-style')) return 'the dialog closed with the prompt, by ' + dismiss;
     if (!form.innerText.includes('needs a passkey')) return 'the dialog does not say why, after ' + dismiss + ': ' + form.innerText;
   }
   return 'kept';
 })()`;
-
-async function startSignIn(deployment: Deployment, origin: string, browser: Browser, email: string): Promise<string> {
-  const leave = await browser.fetch('/auth/signin/github');
-  const authorize = new URL(leave.headers.get('location') ?? '', origin);
-  expect(leave.status === 302 && authorize.origin === deployment.idp.origin, 'sign-in did not send the browser to GitHub', leave.headers.get('location'));
-  const form = new URLSearchParams(authorize.searchParams);
-  form.set('email', email);
-  const approve = await fetch(authorize.origin + authorize.pathname, { method: 'POST', body: form, redirect: 'manual' });
-  const back = await browser.fetch(approve.headers.get('location') ?? '');
-  expect(back.status === 302 || back.status === 303, `the callback answered ${back.status}`, await back.text());
-  const location = new URL(back.headers.get('location') ?? '/', origin);
-  return `${location.pathname}${location.search}`;
-}
-
-function clean(loaded: Loaded, what: string, expected?: RegExp): void {
-  const errors = loaded.errors.filter((error) => expected === undefined || !expected.test(error));
-  expect(errors.length === 0, `${what} reported errors in the browser`, errors.join('\n'));
-}
 
 function passkeyCount(deployment: Deployment, member: string): Promise<number> {
   return using(deployment.database(), async (sql) => {
@@ -87,30 +67,28 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
     chrome = await Chrome.open(executable);
 
     const guarded = await chrome.load(`${origin}/settings`, admin.browser.cookies(), SETTLE_MS, PROMPT_OVER_DIALOG);
-    clean(guarded, '/settings, the prompt over a dialog,', /status of 403 \(Forbidden\) \(http:\/\/localhost:\d+\/api\/settings\)$/);
+    expectCleanPage(guarded, '/settings, the prompt over a dialog,', /status of 403 \(Forbidden\) \(http:\/\/localhost:\d+\/api\/settings\)$/);
     expect(guarded.answer === 'kept', `dismissing the passkey prompt did not leave the dialog under it as it was: ${String(guarded.answer)}`, guarded.text);
+
     const owner = new Browser(origin);
-    const step = await startSignIn(deployment, origin, owner, deployment.owner);
+    const step = (await signIn(deployment, owner, deployment.owner, origin)).location;
     expect(step === '/auth/passkey', `with passkeys optional, the Owner's sign-in went to ${step}, not /auth/passkey`);
     const enrolled = await chrome.load(`${origin}/auth/passkey`, owner.cookies(), SETTLE_MS, press('Add passkey'), { passkeys: [], until: AT_PROJECTS });
-    clean(enrolled, '/auth/passkey, adding a passkey,');
+    expectCleanPage(enrolled, '/auth/passkey, adding a passkey,');
     expect(enrolled.answer === 'clicked', `/auth/passkey offers no Add passkey: ${String(enrolled.answer)}`, enrolled.text);
     expect(new URL(enrolled.href).pathname === '/projects', `adding a passkey at /auth/passkey ended at ${enrolled.href}, not /projects`, enrolled.text);
     expect(enrolled.passkeys.length === 1, `the authenticator holds ${enrolled.passkeys.length} passkeys, not the one added`);
     expect((await passkeyCount(deployment, `user:${deployment.owner}`)) === 1, 'the Owner has no passkey after adding one at sign-in');
 
     const again = new Browser(origin);
-    const asked = await startSignIn(deployment, origin, again, deployment.owner);
+    const asked = (await signIn(deployment, again, deployment.owner, origin)).location;
     expect(asked === '/auth/passkey', `the Owner's second sign-in went to ${asked}, not /auth/passkey`);
-    const touched = await chrome.load(`${origin}/auth/passkey`, again.cookies(), SETTLE_MS, press('Use passkey'), {
-      passkeys: enrolled.passkeys as VirtualCredential[],
-      until: AT_PROJECTS,
-    });
-    clean(touched, '/auth/passkey, touching a passkey,');
+    const touched = await chrome.load(`${origin}/auth/passkey`, again.cookies(), SETTLE_MS, press('Use passkey'), { passkeys: enrolled.passkeys as VirtualCredential[], until: AT_PROJECTS });
+    expectCleanPage(touched, '/auth/passkey, touching a passkey,');
     expect(new URL(touched.href).pathname === '/projects' && touched.heading === 'Projects', `touching the passkey ended at ${touched.href}, not Projects`, touched.text);
 
     const member = new Browser(origin);
-    const signed = await startSignIn(deployment, origin, member, MEMBER);
+    const signed = (await signIn(deployment, member, MEMBER, origin)).location;
     expect(signed === '/projects' || signed === '/', `with passkeys optional, a member without one was sent to ${signed}`);
     const linking = await chrome.load(`${origin}/account`, member.cookies(), SETTLE_MS, `(async () => {
       ${UNTIL}
@@ -125,7 +103,7 @@ export async function passkeysInBrowser(deployment: Deployment, admin: Person, b
       add.click();
       return said;
     })()`, { passkeys: [], until: `location.origin === ${JSON.stringify(deployment.idp.origin)} && document.readyState === 'complete'` });
-    clean(linking, '/account, linking an account,');
+    expectCleanPage(linking, '/account, linking an account,');
     expect(typeof linking.answer === 'string' && linking.answer.includes('Add a passkey to continue'), 'linking an account without a passkey did not prompt for one', linking.answer);
     expect(linking.passkeys.length === 1 && (await passkeyCount(deployment, `user:${MEMBER}`)) === 1, 'the prompt added no passkey', linking.text);
     expect(new URL(linking.href).origin === deployment.idp.origin, `with the passkey added, linking did not go on to GitHub: ${linking.href}`, linking.text);

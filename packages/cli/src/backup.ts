@@ -57,6 +57,19 @@ const TABLES = `
   ) each
   ORDER BY name`;
 
+export async function withReadOnlySession<T>(url: string, applicationName: string, work: (client: PostgresClient) => Promise<T>, beforeBegin: readonly string[] = []): Promise<T> {
+  const client = postgresSession(url, { application_name: applicationName });
+  try {
+    for (const statement of beforeBegin) await client.unsafe(statement);
+    await client.unsafe('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const result = await work(client);
+    await client.unsafe('COMMIT');
+    return result;
+  } finally {
+    await Promise.allSettled([client.end()]);
+  }
+}
+
 export async function readFacts(client: PostgresClient): Promise<Facts> {
   for (const statement of STABLE_TEXT) await client.unsafe(statement);
   const tables = await client.unsafe<{ name: string; rows: string; digest: string }[]>(TABLES);
@@ -172,40 +185,36 @@ export async function backup(args: string[]): Promise<void> {
     const libpq = libpqOf(url);
     const { database, login } = libpq;
 
-    const client = postgresSession(url.href, { application_name: 'coffre backup' });
-    let facts: Facts;
-    let takenAt: string;
+    let facts!: Facts;
+    let takenAt!: string;
     try {
-      await client.unsafe("SET lock_timeout = '30s'");
-      await client.unsafe("SET idle_in_transaction_session_timeout = '10min'");
-      await client.unsafe('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const [{ id: snapshot, at }] = await client.unsafe<[{ id: string; at: Date }]>('SELECT pg_export_snapshot() AS id, now() AS at');
-      takenAt = at.toISOString();
-      facts = await readFacts(client).catch((error: unknown) => {
-        if ((error as { code?: string }).code !== '42501') throw error;
-        throw new BackupError(
-          `${(error as Error).message}, as ${login}: coffre_backup reads coffre's own tables, and pg_dump would stop at this one too. ` +
-            'Grant it SELECT to coffre_backup, or move it out of this database',
-        );
-      });
-      if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
-      const awake = setInterval(() => Promise.allSettled([client.unsafe('SELECT 1')]), 60_000);
-      try {
-        const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
-        if (dumped.code !== 0) {
-          const table = /query would be affected by row-level security policy for table "([^"]+)"/.exec(dumped.stderr)?.[1];
-          if (table === undefined) throw new BackupError(failure('pg_dump', dumped));
+      await withReadOnlySession(url.href, 'coffre backup', async (client) => {
+        const [{ id: snapshot, at }] = await client.unsafe<[{ id: string; at: Date }]>('SELECT pg_export_snapshot() AS id, now() AS at');
+        takenAt = at.toISOString();
+        facts = await readFacts(client).catch((error: unknown) => {
+          if ((error as { code?: string }).code !== '42501') throw error;
           throw new BackupError(
-            `${table} has row-level security, which no table of coffre's has, so pg_dump stopped rather than dump only the rows ${login} sees. ` +
-              'Turn it off, or move the table out of this database',
+            `${(error as Error).message}, as ${login}: coffre_backup reads coffre's own tables, and pg_dump would stop at this one too. ` +
+              'Grant it SELECT to coffre_backup, or move it out of this database',
           );
+        });
+        if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
+        const awake = setInterval(() => Promise.allSettled([client.unsafe('SELECT 1')]), 60_000);
+        try {
+          const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
+          if (dumped.code !== 0) {
+            const table = /query would be affected by row-level security policy for table "([^"]+)"/.exec(dumped.stderr)?.[1];
+            if (table === undefined) throw new BackupError(failure('pg_dump', dumped));
+            throw new BackupError(
+              `${table} has row-level security, which no table of coffre's has, so pg_dump stopped rather than dump only the rows ${login} sees. ` +
+                'Turn it off, or move the table out of this database',
+            );
+          }
+        } finally {
+          clearInterval(awake);
         }
-      } finally {
-        clearInterval(awake);
-      }
-      await client.unsafe('COMMIT');
+      }, ["SET lock_timeout = '30s'", "SET idle_in_transaction_session_timeout = '10min'"]);
     } finally {
-      await Promise.allSettled([client.end()]);
       libpq.close();
     }
     chmodSync(file, 0o600);

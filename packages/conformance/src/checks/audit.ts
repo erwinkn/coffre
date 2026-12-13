@@ -2,9 +2,10 @@ import { judgeProofs, parseJson, type AuditEntryView, type CoffreClient, type Pr
 
 import { using } from '../database.ts';
 import type { Deployment } from '../harness.ts';
-import { expect, until, PUBLISHED_SECONDS } from '../report.ts';
-import { LOG_REFUSAL, logBodies, logRefuses, query, type Body } from './storage.ts';
+import { expect, PUBLISHED_SECONDS, until } from '../report.ts';
+import { expectNoCanaries, sameJson } from './oracle.ts';
 import { canary, DEV, PROJECT, replaced, valuesIn, type Canaries, type People } from './people.ts';
+import { LOG_REFUSAL, logBodies, logRefuses, query, type Body } from './storage.ts';
 
 export async function revealAudited(deployment: Deployment, { admin, reader }: People, canaries: Canaries, purpose: 'reveal' | 'run'): Promise<string> {
   const path = purpose === 'reveal' ? `${DEV}/API_KEY` : DEV;
@@ -14,7 +15,7 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   const { operationId, values } = await reader.api.secrets.reveal(path);
   expect(typeof operationId === 'string' && operationId.length > 0, 'the read returned no operation id');
   const expected = purpose === 'reveal' ? { API_KEY: canaries[`${DEV}/API_KEY`] } : valuesIn(canaries, DEV);
-  expect(JSON.stringify(Object.entries(values).sort()) === JSON.stringify(Object.entries(expected).sort()), 'the read returned different values', values);
+  expect(sameJson(values, expected), 'the read returned different values', values);
   let bundle: AuditEntryView[] = [];
   await until('the read on the audit page', async () => {
     bundle = (await everyAuditEntry(admin.api)).filter((entry) => entry.requestId === operationId);
@@ -23,7 +24,7 @@ export async function revealAudited(deployment: Deployment, { admin, reader }: P
   expect(bundle.length === 1, 'the read of one place is not logged as one entry', bundle);
   const [entry] = bundle as [AuditEntryView];
   const read = entry.secrets ?? [{ key: entry.key, version: entry.version }];
-  expect(JSON.stringify(read.map((secret) => secret.key).sort()) === JSON.stringify(Object.keys(expected).sort()), 'the read does not list each value once', entry);
+  expect(sameJson(read.map((secret) => secret.key).sort(), Object.keys(expected).sort()), 'the read does not list each value once', entry);
   expect(entry.author === 'vault' && entry.action === 'secret.read' && entry.decision === 'allow', "the read's entry is not the vault's allowed read", entry);
   expect(entry.metadata.purpose === purpose, 'the read does not name its purpose', entry);
   const { keys: listed } = await admin.api.secrets.list(DEV);
@@ -77,7 +78,7 @@ export async function auditPageProofs({ admin }: People): Promise<string> {
     const page = await admin.browser.fetch('/audit');
     status = page.status;
     html = await page.text();
-    proofs = [...html.matchAll(/data-proof="([a-z]+)"/g)].map((match) => match[1]);
+    proofs = [...html.matchAll(/data-proof="([a-z]+)"/g)].map((match) => match[1]!);
     return status !== 200 || proofs.length === 0 || proofs.some((proof) => proof !== 'unproven');
   }, PUBLISHED_SECONDS);
   expect(status === 200 && !html.includes('Verifying'), 'the audit page was not sent with its proofs', { status });
@@ -144,8 +145,7 @@ export async function writesAgree(deployment: Deployment): Promise<string> {
       }
     }
     const versions = await query<{ secret_id: string; version: number }>(sql,
-      `SELECT v.secret_id, v.version FROM secret_versions v JOIN secrets s ON s.id = v.secret_id
-       JOIN projects p ON p.id = s.project_id WHERE p.slug = $1`, [PROJECT]);
+      'SELECT v.secret_id, v.version FROM secret_versions v JOIN secrets s ON s.id = v.secret_id JOIN projects p ON p.id = s.project_id WHERE p.slug = $1', [PROJECT]);
     expect(versions.length > 0, 'no stored versions were inspected');
     for (const version of versions) {
       const entries = written.get(`${version.secret_id} ${version.version}`) ?? 0;
@@ -168,12 +168,11 @@ export async function noAuditNoValue(deployment: Deployment, { admin }: People, 
     const text = await response.text();
     status = response.status;
     const body = parseJson(text) as { error: string; message: string; reason?: string };
-    expect(status === 500 && body.error === 'internal_error' && body.reason === undefined,
-      'the unlogged reveal did not fail as internal_error', { status, body });
+    expect(status === 500 && body.error === 'internal_error' && body.reason === undefined, 'the unlogged reveal did not fail as internal_error', { status, body });
     expect(body.message === 'something went wrong; see the server log', 'the audit failure exposed another reason', body);
     expect(!text.includes(value), 'a reveal that could not be logged carried the value it could not log', text);
-    expect(!Object.values(canaries).some((known) => text.includes(known)), 'a reveal that could not be logged carried a value', text);
-    await until('the injected audit refusal in the processes\' output', async () => deployment.output().split(LOG_REFUSAL).length > before, 5);
+    expectNoCanaries(text, canaries, 'a reveal that could not be logged carried a value', text);
+    await until("the injected audit refusal in the processes' output", async () => deployment.output().split(LOG_REFUSAL).length > before, 5);
   }, 'secret.read'));
   const after = await admin.api.secrets.reveal(DEV);
   expect(after.values.API_KEY === canaries[`${DEV}/API_KEY`] && after.values[UNLOGGED] === value, 'reveals did not come back once the log took writes again');

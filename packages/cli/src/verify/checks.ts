@@ -50,6 +50,26 @@ export function bearer(origin: string, token: string, send: typeof fetch): Coffr
   return client(origin, () => ({ authorization: `Bearer ${token}` }), send);
 }
 
+export function sameKeys(value: unknown, keys: string[]): boolean {
+  return typeof value === 'object' && value !== null && JSON.stringify(Object.keys(value).sort()) === JSON.stringify(keys);
+}
+
+export async function pollDeadline<T>(
+  wait: { seconds: number; every: number },
+  send: typeof fetch,
+  step: (boundedSend: typeof fetch, deadline: AbortSignal) => Promise<{ done: true; value: T } | { done: false }>,
+): Promise<T | undefined> {
+  const deadline = AbortSignal.timeout(wait.seconds * 1000);
+  const bounded: typeof fetch = (input, init) => send(input, { ...init, signal: deadline });
+  while (!deadline.aborted) {
+    const outcome = await step(bounded, deadline);
+    if (outcome.done) return outcome.value;
+    if (deadline.aborted) break;
+    await new Promise((resolve) => setTimeout(resolve, wait.every * 1000));
+  }
+  return undefined;
+}
+
 type Passed<T> = string | { detail: string; value: T };
 
 export type Status = 'ok' | 'fail' | 'skip';
