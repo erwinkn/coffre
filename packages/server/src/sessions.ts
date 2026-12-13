@@ -78,7 +78,7 @@ export async function gated(
   runtime: Pick<CoffreRuntime, 'publicUrl' | 'gates' | 'auth'>,
   tokenHash: Buffer,
   parsed: ParsedProof,
-  row: RoutedSession,
+  row: Pick<RoutedSession, 'id' | 'principal' | 'jkt'>,
   more: { content?: { headers: Headers; body: string }; counts?: readonly GateCount[]; sourceIp?: string | null; track?: (work: Promise<unknown>) => void } = {},
 ): Promise<{ proven: ProvenSession; hdr: readonly string[] | null }> {
   const verified = await verifySessionProof(parsed, { method: request.method, url: signedUrl(request, runtime.publicUrl), jkt: row.jkt, tokenHash, ...(more.content === undefined ? {} : { content: more.content }) });

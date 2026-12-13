@@ -1,24 +1,29 @@
-import { keyReference, parseDefinition, type Definition, type HmacDefinition, type CipherDefinition } from './plugins/definition.ts';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 
-import type { Decrypted, Jwks, Rewrapped, Signed, Verified } from '@coffre/client/workload';
 import { CoffreError, parseJson, type JsonObject } from '@coffre/client';
 import { bodyDigest, bodyLine, contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_BODY } from '@coffre/client/dpop';
-import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
+import {
+  COMPUTE_BATCH_FIELDS, COMPUTE_OPERATIONS, isVersion, measureWireBytes,
+  type AesOp, type BatchOp, type ByteCall, type ComputeOp, type Decrypted, type Jwks, type Rewrapped, type Signed, type Verified,
+} from '@coffre/client/workload';
 import { COFFRE_TOKEN, constraintsAllow } from '@coffre/core/identity';
 import { parseRecipe } from '@coffre/core/recipe';
 import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Upstream, type VersionSelector } from '@coffre/core/vault';
+import { canonicalHost, isPublicAddress, isPublicHost } from '@coffre/core/workloads';
 
-import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { UNAVAILABLE_RETRY_AFTER } from './api/errors.ts';
+import { proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { boundComputations, WorkloadRefused, type CoffrePlugin, type Connect, type Exposed, type PluginContext, type SocketSession, type Used, type UsedVersion, type WorkloadAt, type WorkloadUse } from './plugins.ts';
+import { keyReference, parseDefinition, type CipherDefinition, type Definition, type HmacDefinition } from './plugins/definition.ts';
 import { hkdfDeriver, parsePurpose } from './plugins/hkdf.ts';
-import { hmacParts, hmacSign, signatureBytes, keyBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
-import { publicKeyFrom, SignatureFormatError, signWithInfo, SigningKeyError, type SignatureFormat } from './plugins/sign.ts';
+import { hmacParts, hmacSign, keyBytes, signatureBytes, type Encoding, type HmacHash } from './plugins/hmac.ts';
 import { database, tunnel as tunnelPostgres, type Database } from './plugins/postgres-tunnel.ts';
+import { publicKeyFrom, SignatureFormatError, SigningKeyError, signWithInfo, type SignatureFormat } from './plugins/sign.ts';
 import { presignV4, signV4 } from './plugins/sigv4.ts';
 import { workersSocket, type WorkersSocket } from './workers-socket.ts';
+
+export type { ByteCall, Encoding, HmacHash };
 
 export type Inject =
   | { kind: 'header'; name: string; template: string }
@@ -30,48 +35,20 @@ export type Inject =
 
 export type SigV4 = { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string; service: string };
 
-export function header(name: string, template: string): Inject {
-  return { kind: 'header', name: name.toLowerCase(), template };
-}
-
-export function query(name: string, template: string): Inject {
-  return { kind: 'query', name, template };
-}
-
-export function form(name: string, template: string): Inject {
-  return { kind: 'form', name, template };
-}
-
-export function json(name: string, template: string): Inject {
-  return { kind: 'json', name, template };
-}
-
-export function path(template: string): Inject {
-  return { kind: 'path', template };
-}
-
-export function basic(user: string, password: string): Inject {
-  return { kind: 'basic', user, password };
-}
-
-export function sigv4(keys: SigV4): Inject {
-  return { kind: 'sigv4', ...keys };
-}
+export const header = (name: string, template: string): Inject => ({ kind: 'header', name: name.toLowerCase(), template });
+export const query = (name: string, template: string): Inject => ({ kind: 'query', name, template });
+export const form = (name: string, template: string): Inject => ({ kind: 'form', name, template });
+export const json = (name: string, template: string): Inject => ({ kind: 'json', name, template });
+export const path = (template: string): Inject => ({ kind: 'path', template });
+export const basic = (user: string, password: string): Inject => ({ kind: 'basic', user, password });
+export const sigv4 = (keys: SigV4): Inject => ({ kind: 'sigv4', ...keys });
 
 export type Placeholder = { kind: 'jwt'; claims: readonly string[] } | { kind: 'prefix'; prefix: string };
-
-export function jwt(options: { claims?: readonly string[] } = {}): Placeholder {
-  return { kind: 'jwt', claims: options.claims ?? [] };
-}
-
-export function prefix(prefix: string): Placeholder {
-  return { kind: 'prefix', prefix };
-}
+export const jwt = (options: { claims?: readonly string[] } = {}): Placeholder => ({ kind: 'jwt', claims: options.claims ?? [] });
+export const prefix = (prefix: string): Placeholder => ({ kind: 'prefix', prefix });
 
 export type Rule = { verdict: 'allow' | 'deny'; methods: '*' | readonly string[]; path: string; body?: BodyCheck };
-
 export type BodyCheck = (body: unknown, place: Place) => boolean;
-
 export type Place = { project: string; environment: string };
 
 function placeOf(path: string): Place {
@@ -88,6 +65,9 @@ export function deny(methods: '*' | string | readonly string[], pattern: string)
 }
 
 export type Egress = { fetch(input: URL, init: RequestInit): Promise<Response> };
+export type Limit = { perMinute?: number; perDay?: number };
+export type Limits = Limit | ((service: string) => Limit | undefined);
+export type Network = { connect(address: string): WorkersSocket | Promise<WorkersSocket> };
 
 export type Credential = {
   upstream: string | Readonly<Record<string, string>>;
@@ -103,37 +83,17 @@ export type Credential = {
   limit?: Limits;
 };
 
-export type Limit = { perMinute?: number; perDay?: number };
-
-export type Limits = Limit | ((service: string) => Limit | undefined);
-
-export type Network = { connect(address: string): WorkersSocket | Promise<WorkersSocket> };
-
 export type Tunnel = { kind: 'postgres'; key: string; hosts?: readonly string[]; connect?: Network };
-
-export function postgres(key: string, options: { hosts?: readonly string[]; connect?: Network } = {}): Tunnel {
-  return { kind: 'postgres', key, ...options };
-}
+export const postgres = (key: string, options: { hosts?: readonly string[]; connect?: Network } = {}): Tunnel => ({ kind: 'postgres', key, ...options });
 
 export type Signer = { kind: 'private-key'; key: string; limit?: Limits } | Hmac;
-
-export function privateKey(key: string, options: { limit?: Limits } = {}): Signer {
-  return { kind: 'private-key', key, ...options };
-}
-
-export type { Encoding, HmacHash };
+export const privateKey = (key: string, options: { limit?: Limits } = {}): Signer => ({ kind: 'private-key', key, ...options });
 
 export type Hmac = Omit<HmacDefinition, 'limit'> & { limit?: Limits };
-
-export function hmac(key: string, options: Omit<Hmac, 'kind' | 'key'>): Hmac {
-  return { kind: 'hmac', key, ...options };
-}
+export const hmac = (key: string, options: Omit<Hmac, 'kind' | 'key'>): Hmac => ({ kind: 'hmac', key, ...options });
 
 export type Cipher = Omit<CipherDefinition, 'limit'> & { limit?: Limits };
-
-export function aesGcm(key: string, options: Omit<Cipher, 'kind' | 'key'>): Cipher {
-  return { kind: 'aes-gcm', key, ...options };
-}
+export const aesGcm = (key: string, options: Omit<Cipher, 'kind' | 'key'>): Cipher => ({ kind: 'aes-gcm', key, ...options });
 
 export type ProxyOptions = {
   credentials?: Record<string, Credential>;
@@ -142,16 +102,27 @@ export type ProxyOptions = {
   verifiers?: Record<string, Hmac>;
   ciphers?: Record<string, Cipher>;
   recheckSeconds?: number;
-  expose?: 'gone in 0.10: a person\'s app holds the values they may read; mark the rest sensitive, coffre mark <env> sensitive';
+  expose?: "gone in 0.10: a person's app holds the values they may read; mark the rest sensitive, coffre mark <env> sensitive";
   generate?: Record<string, 'all' | readonly string[]>;
   insecureUpstreams?: boolean;
   cacheSeconds?: number;
 };
 
+export type CredentialProxyOptions = ProxyOptions & { credentials: Record<string, Credential> };
+export type ProxyReason = 'bound' | 'late' | 'narrowed' | 'no_upstream' | 'rule' | 'unsigned_upload';
+
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const ENVIRONMENT = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const TEMPLATE_KEY = /\{([A-Za-z_][A-Za-z0-9_]{0,127})\}/g;
+const PATH_TEMPLATE = /^([A-Za-z0-9._~!$&'()*+,=:@-]*)\{([A-Za-z_][A-Za-z0-9_]{0,127})\}([A-Za-z0-9._~!$&'()*+,=:@-]*)$/;
 const HANDLE = /coffre_use_[A-Za-z0-9_-]{43}/;
+const WHOLE_HANDLE = new RegExp(`^${HANDLE.source}$`);
+const SESSION = /^DPoP\s+(coffre_wl_\S+)$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
+const FIELD_NAME = /^(?=.*[A-Za-z0-9])[A-Za-z0-9_.-]{1,128}$/;
+const JSON_TYPE = 'application/json';
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MAX_FIELD_BODY = 64 * 1024;
 const MAX_FIELDS = 256;
@@ -163,48 +134,235 @@ const MAX_MESSAGE_BYTES = 1024 * 1024;
 const MAX_BATCH_ITEMS = 256;
 const MAX_RAW_MESSAGE_BYTES = 12 * 1024 * 1024;
 const RAW_PART_BYTES = 64 * 1024;
-const UNSIGNED = base64url(new TextEncoder().encode('{"alg":"none","typ":"JWT"}'));
+const RAW_LATE_MS = 60_000;
+const RECHECK_DEADLINE_MS = 10_000;
+const WORKLOAD_RECHECK_MS = 15_000;
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
 const MIN_REDACTED = 8;
 const REDACTED = '[redacted by coffre]';
+const EMPTY = new Uint8Array();
+const ENCODER = new TextEncoder();
+const UNSIGNED = base64url(ENCODER.encode('{"alg":"none","typ":"JWT"}'));
 const DROPPED = new Set([
   'host', 'connection', 'keep-alive', 'proxy-connection', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade',
   'cookie', 'content-length', 'expect', 'x-coffre-handle', 'forwarded', 'x-real-ip', 'cdn-loop', 'true-client-ip',
 ]);
 const DROPPED_ANSWER = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'set-cookie', 'content-length', 'content-encoding', 'trailer']);
-
-export type CredentialProxyOptions = ProxyOptions & { credentials: Record<string, Credential> };
+const OVERRIDE_HEADERS = new Set(['x-http-method-override', 'x-http-method', 'x-method-override', 'x-dw-http-method-override']);
+const OVERRIDE_KEYS = new Set([...OVERRIDE_HEADERS, '-method', '-httpmethod', '$httpmethod']);
+const SINGLE_CIPHER_FIELDS = ['plaintext', 'ciphertext', 'iv', 'tag', 'aad', 'version'] as const;
 
 type Resolved = Credential & { name: string; base: URL | Map<string, URL>; keys: string[]; shape?: RegExp; framed?: { before: string; after: string }; ruled?: readonly Ruled[] };
-
-const PATH_TEMPLATE = /^([A-Za-z0-9._~!$&'()*+,=:@-]*)\{([A-Za-z_][A-Za-z0-9_]{0,127})\}([A-Za-z0-9._~!$&'()*+,=:@-]*)$/;
-
-function pathSlot({ before, after }: { before: string; after: string }, relative: string): number {
-  const segments = relative.split('/');
-  for (let at = 1; at < segments.length; at++) {
-    const decoded = bytesOf(segments[at]!);
-    if (decoded.length > before.length + after.length && decoded.startsWith(before) && decoded.endsWith(after)) return at;
-  }
-  return -1;
-}
-
-function pathValue(value: string): string | null {
-  if (value === '' || /[/\\?#%;\s\u0000-\u001f\u007f]/.test(value) || value.includes('..')) return null;
-  try {
-    return encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`).replaceAll('%3A', ':');
-  } catch {
-    return null;
-  }
-}
-
+type Located = Resolved & { base: URL };
+type Aim = { target: URL; under: string; relative: string; slot: number; checks: BodyCheck | null };
+type Carried = { body: Uint8Array<ArrayBuffer> | undefined; streamed: boolean; declared: string; digest: string | null };
+type Field = { value: string; rest: string; fill: (value: string) => Uint8Array<ArrayBuffer> };
+type Fillable = { content: Carried; field: Field };
+type Swap = { sent: string; encoded: string; app: string };
+type Opened = { values: Record<string, string>; plain: readonly string[] };
+type BodyRule = Extract<Inject, { kind: 'form' | 'json' }>;
 type CodeOnly = { egress?: Egress; connect?: Network; limit?: Exclude<Limits, Limit>; bodies?: readonly (BodyCheck | undefined)[] };
 
-type Compiled = { definition: Definition } & (
-  | { kind: 'credential'; value: Resolved }
-  | { kind: 'tunnel'; value: Tunnel }
-  | { kind: 'signer'; value: Signer }
-  | { kind: 'verifier'; value: Hmac }
-  | { kind: 'cipher'; value: Cipher }
-);
+type ApplyContext<I extends Inject> = {
+  request: Request;
+  credential: Located;
+  inject: I;
+  out: Sending;
+  values: Record<string, string>;
+  body: Uint8Array<ArrayBuffer> | undefined;
+};
+
+type Applied = {
+  body: Uint8Array<ArrayBuffer> | undefined;
+  injected: string[];
+  swap: Swap | null;
+};
+
+type Injector<I extends Inject = Inject> = {
+  templates(inject: I): string[];
+  handleSlots?(inject: I): string[];
+  checkStored?(inject: I): void;
+  validate(name: string, inject: I, credential: Credential): { framed?: { before: string; after: string } };
+  forbidsBodyCheck?: true;
+  inBody?: true;
+  errorKind?: string;
+  aim?(request: Request, credential: Resolved, inject: I, relative: string, search: string): Response | null;
+  extract(request: Request, target: URL, credential: Resolved, inject: I, relative: string | null, field: string | null): string | null;
+  apply(ctx: ApplyContext<I>): Promise<Applied | Response>;
+  rewriteRedirect?(moved: URL, back: string | null, inject: I): void;
+};
+
+const bodyInjector = (): Injector<Extract<Inject, { kind: 'form' | 'json' }>> => ({
+  templates: (inject) => [inject.template],
+  forbidsBodyCheck: true,
+  inBody: true,
+  validate(name, inject) {
+    if (!FIELD_NAME.test(inject.name)) throw new Error(`credentialProxy: ${name} fills the field ${JSON.stringify(inject.name)}, which is no field name: letters, digits and _.-, a letter or digit among them, at the top of the body`);
+    return {};
+  },
+  extract: (_request, _target, _credential, _inject, _relative, field) => field,
+  async apply({ inject, out, values }) {
+    const rendered = render(inject.template, values);
+    return { body: out.field!.fill(rendered), injected: [rendered], swap: null };
+  },
+});
+
+const INJECTORS: { [K in Inject['kind']]: Injector<Extract<Inject, { kind: K }>> } = {
+  header: {
+    templates: (inject) => [inject.template],
+    validate(name, inject) {
+      if (!HEADER_NAME.test(inject.name)) throw new Error(`credentialProxy: ${name} injects into ${JSON.stringify(inject.name)}, which is no header or parameter name`);
+      return {};
+    },
+    extract: (request, _target, _credential, inject) => request.headers.get(inject.name),
+    async apply({ inject, out, values, body }) {
+      const rendered = render(inject.template, values);
+      out.headers.set(inject.name, rendered);
+      return { body, injected: [out.headers.get(inject.name)!], swap: null };
+    },
+  },
+  query: {
+    templates: (inject) => [inject.template],
+    errorKind: 'query parameter',
+    validate(name, inject) {
+      if (!HEADER_NAME.test(inject.name)) throw new Error(`credentialProxy: ${name} injects into ${JSON.stringify(inject.name)}, which is no header or parameter name`);
+      return {};
+    },
+    extract: (_request, target, _credential, inject) => target.searchParams.get(inject.name),
+    async apply({ inject, out, values, body }) {
+      out.target.searchParams.set(inject.name, render(inject.template, values));
+      return { body, injected: [out.target.searchParams.get(inject.name)!], swap: null };
+    },
+    rewriteRedirect(moved, back, inject) {
+      if (back !== null) moved.searchParams.set(inject.name, back);
+    },
+  },
+  form: bodyInjector(),
+  json: bodyInjector(),
+  path: {
+    templates: (inject) => [inject.template],
+    validate(name, inject, credential) {
+      const framed = typeof inject.template === 'string' ? PATH_TEMPLATE.exec(inject.template) : null;
+      if (framed === null) throw new Error(`credentialProxy: ${name}'s path() is one segment naming one key once, path('bot{TELEGRAM_BOT_TOKEN}'), the text around it letters, digits and -._~!$&'()*+,=:@; got ${JSON.stringify((inject as { template: unknown }).template)}`);
+      if (credential.placeholder?.kind === 'prefix' && credential.placeholder.prefix.includes('/')) throw new Error(`credentialProxy: ${name}'s prefix() has a /, and its path() rule takes the placeholder in one segment`);
+      return { framed: { before: framed[1]!, after: framed[3]! } };
+    },
+    extract: (_request, _target, credential, _inject, relative) => (relative === null ? null : appSegment(credential, relative)),
+    async apply({ credential, out, values, body }) {
+      const key = credential.keys[0]!;
+      const encoded = pathValue(values[key]!);
+      const segment = encoded === null ? null : `${credential.framed!.before}${encoded}${credential.framed!.after}`;
+      if (segment === null || climbs(segment) || /^\.+$/.test(segment)) return failure(409, `${credential.name}'s ${key} is no segment of a path: empty, or with a /, \\, ?, #, %, ;, .., a space or a control character in it`);
+      const segments = out.target.pathname.slice(out.under.length).split('/');
+      const app = segments[out.slot]!;
+      segments[out.slot] = segment;
+      const pathname = `${out.under}${segments.join('/')}`;
+      out.target.pathname = pathname;
+      if (out.target.pathname !== pathname) return failure(409, `${credential.name}'s ${key} is no segment of a path`);
+      const swap = { sent: segment, encoded: encoded!, app };
+      return { body, injected: [swap.sent, swap.encoded], swap };
+    },
+  },
+  basic: {
+    templates: (inject) => [inject.user, inject.password],
+    checkStored(inject) {
+      if (!keyReference.test(inject.password)) throw new Error('a stored Basic password must be a {KEY} placeholder');
+    },
+    validate: () => ({}),
+    extract(request) {
+      const match = /^Basic\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '');
+      try {
+        return match === null ? null : atob(match[1]!);
+      } catch {
+        return null;
+      }
+    },
+    async apply({ inject, out, values, body }) {
+      const encoded = btoa(binary(ENCODER.encode(`${render(inject.user, values)}:${render(inject.password, values)}`)));
+      out.headers.set('authorization', `Basic ${encoded}`);
+      return { body, injected: [out.headers.get('authorization')!.slice('Basic '.length)], swap: null };
+    },
+  },
+  sigv4: {
+    templates: (inject) => [inject.accessKeyId, inject.secretAccessKey, ...(inject.sessionToken === undefined ? [] : [inject.sessionToken])],
+    handleSlots: (inject) => [inject.accessKeyId],
+    forbidsBodyCheck: true,
+    checkStored(inject) {
+      if (!keyReference.test(inject.secretAccessKey)) throw new Error('a stored SigV4 secretAccessKey must be a {KEY} placeholder');
+      if (inject.sessionToken !== undefined && !keyReference.test(inject.sessionToken)) throw new Error('a stored SigV4 sessionToken must be a {KEY} placeholder');
+    },
+    validate(name, inject) {
+      if (!/^[a-z0-9-]{1,32}$/.test(inject.region) || !/^[a-z0-9-]{1,32}$/.test(inject.service)) throw new Error(`credentialProxy: ${name} signs for a region and a service, eu-west-3 and s3`);
+      return {};
+    },
+    aim(request, credential, _inject, _relative, search) {
+      const query = new URLSearchParams(search);
+      if (query.has('X-Amz-Signature') || query.has('X-Amz-Credential')) return failure(400, `a presigned URL signs with the real key: ${credential.name} takes requests the SDK signs in their headers`);
+      const hash = request.headers.get('x-amz-content-sha256') ?? '';
+      if (hash.startsWith('STREAMING-') || /aws-chunked/i.test(request.headers.get('content-encoding') ?? '')) {
+        return failure(400, "aws-chunked uploads chain their chunks' signatures from the real key: set requestChecksumCalculation: 'WHEN_REQUIRED' in the SDK, for UNSIGNED-PAYLOAD or a literal hash");
+      }
+      if (hash !== '' && hash !== 'UNSIGNED-PAYLOAD' && !/^[0-9a-f]{64}$/.test(hash)) return failure(400, 'x-amz-content-sha256 is a SHA-256, hex, or UNSIGNED-PAYLOAD');
+      return null;
+    },
+    extract: (request) => /Credential=([^/,\s]+)\//.exec(request.headers.get('authorization') ?? '')?.[1] ?? null,
+    async apply({ request, inject, out, values, body }) {
+      for (const name of ['authorization', 'x-amz-date', 'x-amz-security-token']) out.headers.delete(name);
+      const given = out.payload ?? (out.streamed ? request.headers.get('x-amz-content-sha256') : out.headers.get('x-amz-content-sha256')) ?? out.digest;
+      const payload = given ?? hex(await crypto.subtle.digest('SHA-256', body ?? new Uint8Array(0)));
+      await signV4(request.method, out.target, out.headers, payload, {
+        accessKeyId: render(inject.accessKeyId, values),
+        secretAccessKey: render(inject.secretAccessKey, values),
+        ...(inject.sessionToken === undefined ? {} : { sessionToken: render(inject.sessionToken, values) }),
+      }, inject);
+      return { body, injected: [out.headers.get('authorization')!], swap: null };
+    },
+  },
+};
+
+function injectorOf<I extends Inject>(inject: I): Injector<I> {
+  return INJECTORS[inject.kind] as Injector<I>;
+}
+
+const inBody = (inject: Inject): inject is BodyRule => injectorOf(inject).inBody === true;
+
+export type ProxyEntry =
+  | { kind: 'credential'; name: string; value: Resolved; keys: readonly string[] }
+  | { kind: 'tunnel'; name: string; value: Tunnel; keys: readonly [string] }
+  | { kind: 'signer'; name: string; value: Signer; keys: readonly [string] }
+  | { kind: 'verifier'; name: string; value: Hmac; keys: readonly [string] }
+  | { kind: 'cipher'; name: string; value: Cipher; keys: readonly [string] };
+
+type Compiled = ProxyEntry & { definition: Definition };
+export type ProxyCatalog = { entries: Map<string, ProxyEntry>; messageBytes: number };
+
+function ofKind<K extends ProxyEntry['kind']>(catalog: ProxyCatalog, kind: K): Extract<ProxyEntry, { kind: K }>[] {
+  const found: Extract<ProxyEntry, { kind: K }>[] = [];
+  for (const entry of catalog.entries.values()) if (entry.kind === kind) found.push(entry as Extract<ProxyEntry, { kind: K }>);
+  return found;
+}
+
+type EntryValue = {
+  credential: Resolved;
+  tunnel: Tunnel;
+  signer: Signer;
+  verifier: Hmac;
+  cipher: Cipher;
+};
+
+function getKind<K extends ProxyEntry['kind']>(catalog: ProxyCatalog, name: string, kind: K): EntryValue[K] | undefined {
+  const entry = catalog.entries.get(name);
+  return entry?.kind === kind ? (entry.value as EntryValue[K]) : undefined;
+}
+
+function keyedEntries(catalog: ProxyCatalog): Extract<ProxyEntry, { kind: 'signer' | 'verifier' | 'cipher' }>[] {
+  const found: Extract<ProxyEntry, { kind: 'signer' | 'verifier' | 'cipher' }>[] = [];
+  for (const entry of catalog.entries.values()) {
+    if (entry.kind === 'signer' || entry.kind === 'verifier' || entry.kind === 'cipher') found.push(entry);
+  }
+  return found;
+}
 
 export function definitionOf(input: unknown, options: Pick<ProxyOptions, 'insecureUpstreams'>, codeOnly?: CodeOnly): Compiled {
   const definition = parseDefinition(input);
@@ -213,25 +371,31 @@ export function definitionOf(input: unknown, options: Pick<ProxyOptions, 'insecu
   const limit = codeOnly?.limit ? { limit: codeOnly.limit } : {};
   switch (definition.kind) {
     case 'credential': {
-      const { inject } = definition;
-      if (!codeOnly) {
-        if (inject.kind === 'basic' && !keyReference.test(inject.password)) throw new Error('a stored Basic password must be a {KEY} placeholder');
-        if (inject.kind === 'sigv4' && !keyReference.test(inject.secretAccessKey)) throw new Error('a stored SigV4 secretAccessKey must be a {KEY} placeholder');
-        if (inject.kind === 'sigv4' && inject.sessionToken !== undefined && !keyReference.test(inject.sessionToken)) throw new Error('a stored SigV4 sessionToken must be a {KEY} placeholder');
-      }
+      if (!codeOnly) injectorOf(definition.inject).checkStored?.(definition.inject);
       const credential: Credential = { ...definition, ...limit };
       if (codeOnly && 'egress' in codeOnly) credential.egress = codeOnly.egress;
       if (codeOnly?.bodies) credential.rules = definition.rules?.map((rule, i) => ({ ...rule, body: codeOnly.bodies?.[i] }));
-      return { definition, kind: 'credential', value: resolve(name, credential, insecure) };
+      const value = resolve(name, credential, insecure);
+      return { definition, kind: 'credential', name, value, keys: value.keys };
     }
     case 'tunnel': {
       const tunnel: Tunnel = { ...definition, kind: 'postgres' };
       if (codeOnly && 'connect' in codeOnly) tunnel.connect = codeOnly.connect;
-      return { definition, kind: 'tunnel', value: checkTunnel(name, tunnel, insecure) };
+      const value = checkTunnel(name, tunnel, insecure);
+      return { definition, kind: 'tunnel', name, value, keys: [value.key] };
     }
-    case 'signer': return { definition, kind: 'signer', value: checkSigner(name, { ...definition.signer, ...limit }, definition.kind) };
-    case 'verifier': return { definition, kind: 'verifier', value: checkSigner(name, { ...definition.verifier, ...limit }, definition.kind) };
-    case 'cipher': return { definition, kind: 'cipher', value: checkSigner(name, { ...definition.cipher, ...limit }, definition.kind) };
+    case 'signer': {
+      const value = checkSigner(name, { ...definition.signer, ...limit }, 'signer');
+      return { definition, kind: 'signer', name, value, keys: [value.key] };
+    }
+    case 'verifier': {
+      const value = checkSigner(name, { ...definition.verifier, ...limit }, 'verifier');
+      return { definition, kind: 'verifier', name, value, keys: [value.key] };
+    }
+    case 'cipher': {
+      const value = checkSigner(name, { ...definition.cipher, ...limit }, 'cipher');
+      return { definition, kind: 'cipher', name, value, keys: [value.key] };
+    }
   }
 }
 
@@ -252,8 +416,8 @@ function codeDefinitions(options: ProxyOptions): Compiled[] {
     if (Array.isArray(rules)) code.bodies = rules.map((rule) => rule?.body);
     const serialRules = Array.isArray(rules) ? rules.map((rule) => {
       if (!rule || typeof rule !== 'object' || !('body' in rule)) return rule;
-      const { body: _body, ...data } = rule;
-      return data;
+      const { body: _body, ...rest } = rule;
+      return rest;
     }) : rules;
     definitions.push(definitionOf({ ...data, name, kind: 'credential', rules: serialRules, limit: code.limit ? undefined : limit }, options, code));
   }
@@ -273,46 +437,32 @@ function codeDefinitions(options: ProxyOptions): Compiled[] {
   return definitions;
 }
 
-function collecting() {
-  const credentials = new Map<string, Resolved>();
-  const tunnels = new Map<string, Tunnel>();
-  const signers = new Map<string, Signer>();
-  const verifiers = new Map<string, Hmac>();
-  const ciphers = new Map<string, Cipher>();
-  const names = new Map<string, string>();
+function catalogBuilder() {
+  const entries = new Map<string, ProxyEntry>();
   const placeholders = new Map<string, { name: string; shape?: string }>();
-  function add(entry: Compiled) {
-    const { name } = entry.definition;
-    const previous = names.get(name);
-    if (previous !== undefined) throw new Error(`credentialProxy: ${name} names a ${previous} and a ${entry.kind}`);
-    const keys = entry.kind === 'credential' ? entry.value.keys : entry.kind === 'tunnel' ? [] : [entry.value.key];
+  let maxMessage = MESSAGE_BYTES;
+  function add(entry: ProxyEntry) {
+    const previous = entries.get(entry.name);
+    if (previous !== undefined) throw new Error(`credentialProxy: ${entry.name} names a ${previous.kind} and a ${entry.kind}`);
+    const checkedKeys = entry.kind === 'tunnel' ? [] : entry.keys;
     const shape = entry.kind === 'credential' ? JSON.stringify(entry.value.placeholder) : undefined;
-    for (const key of keys) {
+    for (const key of checkedKeys) {
       const other = placeholders.get(key);
-      if (other && other.shape !== shape) throw new Error(`credentialProxy: ${other.name} and ${name} read ${key} with different placeholders, and the app holds one value for it`);
+      if (other && other.shape !== shape) throw new Error(`credentialProxy: ${other.name} and ${entry.name} read ${key} with different placeholders, and the app holds one value for it`);
     }
-    names.set(name, entry.kind);
-    for (const key of keys) placeholders.set(key, { name, shape });
-    switch (entry.kind) {
-      case 'credential': credentials.set(name, entry.value); break;
-      case 'tunnel': tunnels.set(name, entry.value); break;
-      case 'signer': signers.set(name, entry.value); break;
-      case 'verifier': verifiers.set(name, entry.value); break;
-      case 'cipher': ciphers.set(name, entry.value); break;
-      default: entry satisfies never;
+    entries.set(entry.name, entry);
+    for (const key of checkedKeys) placeholders.set(key, { name: entry.name, shape });
+    if (entry.kind === 'signer' || entry.kind === 'verifier' || entry.kind === 'cipher') {
+      maxMessage = Math.max(maxMessage, longest(entry.value));
     }
   }
-  function maps() {
-    const messageBytes = Math.min(Math.max(...[...signers.values(), ...verifiers.values(), ...ciphers.values()].map(longest), MESSAGE_BYTES), MAX_MESSAGE_BYTES);
-    return { credentials, tunnels, signers, verifiers, ciphers, messageBytes };
-  }
-  return { add, maps };
+  return { add, catalog: (): ProxyCatalog => ({ entries, messageBytes: Math.min(maxMessage, MAX_MESSAGE_BYTES) }) };
 }
 
-export function proxyOf(definitions: readonly Compiled[]) {
-  const set = collecting();
-  definitions.forEach(set.add);
-  return set.maps();
+export function proxyOf(definitions: readonly Compiled[]): ProxyCatalog {
+  const built = catalogBuilder();
+  definitions.forEach(built.add);
+  return built.catalog();
 }
 
 const proxyPlugin = Symbol.for('@coffre/server/credential-proxy');
@@ -329,23 +479,23 @@ export function proxyConfig(plugins: readonly CoffrePlugin[]): ProxyConfig {
 }
 
 export function mergeProxyRows(config: ProxyConfig, rows: readonly ProxyRow[]) {
-  const set = collecting();
-  config.code.forEach(set.add);
+  const built = catalogBuilder();
+  config.code.forEach(built.add);
   const entries = [...config.code];
   const stored = new Map<string, ProxyRow>();
   for (const row of rows) {
     try {
       if (createHash('sha256').update(row.definition).digest('hex') !== row.digest) throw new Error('digest mismatch');
       const entry = config.compile(JSON.parse(row.definition));
-      if (entry.definition.name !== row.name) throw new Error('name mismatch');
-      set.add(entry);
+      if (entry.name !== row.name) throw new Error('name mismatch');
+      built.add(entry);
       entries.push(entry);
       stored.set(row.name, row);
     } catch {
       console.warn('skipping invalid or conflicting stored proxy route', row.name);
     }
   }
-  return { entries, stored, maps: set.maps() };
+  return { entries, stored, maps: built.catalog() };
 }
 
 export function isCredentialProxy(plugin: CoffrePlugin): boolean {
@@ -358,7 +508,7 @@ export function credentialProxy(options: CredentialProxyOptions): CoffrePlugin {
 
 export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []): CoffrePlugin {
   const code = [...codeDefinitions(options), ...rows.map((row) => definitionOf(row, options))];
-  const maps = proxyOf(code);
+  const catalog = proxyOf(code);
   if (options.expose !== undefined) {
     throw new Error("credentialProxy: expose is gone in 0.10, as each key says who sees it: a person's app holds as they are the values they may read. Remove expose, and mark sensitive the keys no person may read (coffre mark <env> sensitive)");
   }
@@ -367,7 +517,7 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
   if (!(recheckMs > 0 && recheckMs <= 3_600_000)) throw new Error('credentialProxy: recheckSeconds is above 0, an hour at most');
   const cacheMs = (options.cacheSeconds ?? 60) * 1000;
   if (!Number.isFinite(cacheMs) || cacheMs < 0 || cacheMs > 3_600_000) throw new Error('credentialProxy: cacheSeconds is between 0 and 3600');
-  const proxy: Proxy = { ...maps, insecure: options.insecureUpstreams === true, generate, recheckMs, groups: new Map() };
+  const proxy: Proxy = { ...catalog, insecure: options.insecureUpstreams === true, generate, recheckMs, groups: new Map() };
   type Snapshot = { at: number; proxy: Proxy; stored: Map<string, ProxyRow>; digest: string };
   const snapshots = new WeakMap<readonly CoffrePlugin[], { value?: Snapshot; refreshAt: number }>();
   const config: ProxyConfig = { code, compile: (row) => definitionOf(row, options), invalidate: (scope) => snapshots.delete(scope) };
@@ -376,7 +526,7 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
     if (!reader) return { proxy, coffre };
     const { scope } = reader;
     let cache = snapshots.get(scope);
-    if (!cache) snapshots.set(scope, cache = { refreshAt: 0 });
+    if (!cache) snapshots.set(scope, (cache = { refreshAt: 0 }));
     const cached = cache.value;
     const slot = cache;
     const read = async () => {
@@ -391,7 +541,7 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       slot.refreshAt = now;
       reader.track(read().catch(() => { console.warn('proxy route refresh failed'); }));
     }
-    const snapshot = cached ?? await read();
+    const snapshot = cached ?? (await read());
     function confirm(routes: string | undefined) {
       if (routes !== snapshot.digest) {
         config.invalidate(scope);
@@ -399,7 +549,9 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
       }
     }
     async function checked<T>(answer: Promise<T>) {
-      try { return await answer; } catch (error) {
+      try {
+        return await answer;
+      } catch (error) {
         if (error instanceof CoffreError && error.reason === 'route_changed') config.invalidate(scope);
         throw error;
       }
@@ -413,46 +565,35 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
     };
     return { proxy: snapshot.proxy, coffre: confirmed };
   }
-  const plugin: CoffrePlugin = {
-    name: 'credential-proxy',
-    reservedProjectSlugs: new Set(maps.credentials.keys()),
-    routes: {
-      prefix: ['/use', '/compute'],
-      fetch: async (request, coffre) => {
-        try {
-          const snapshot = await current(coffre);
-          return await serve(request, snapshot.coffre, snapshot.proxy);
-        } catch (error) {
-          if (error instanceof CoffreError) return relayed(error);
-          throw error;
-        }
-      },
-      socket: async (request, coffre) => {
-        try {
-          const snapshot = await current(coffre);
-          return await open(request, snapshot.coffre, snapshot.proxy);
-        } catch (error) {
-          if (error instanceof CoffreError) return relayed(error);
-          throw error;
-        }
-      },
-    },
-  };
-  boundComputations.set(plugin.routes!.fetch, async (context, caller, call) => {
+  const run = async <R>(coffre: PluginContext, work: (coffre: PluginContext, proxy: Proxy) => Promise<R>): Promise<R | Response> => {
     try {
-      const { coffre, proxy } = await current(context);
-      if (wireSize(call) > wireLimit(proxy)) return tooLarge(proxy);
-      return await dispatch(coffre, proxy, call.path, call.operation, call.given, { caller });
+      const snapshot = await current(coffre);
+      return await work(snapshot.coffre, snapshot.proxy);
     } catch (error) {
       if (error instanceof WorkloadRefused) return error.response;
       if (error instanceof CoffreError) return relayed(error);
       throw error;
     }
-  });
+  };
+  const plugin: CoffrePlugin = {
+    name: 'credential-proxy',
+    reservedProjectSlugs: new Set(ofKind(catalog, 'credential').map((entry) => entry.name)),
+    routes: {
+      prefix: ['/use', '/compute'],
+      fetch: (request, coffre) => run(coffre, (ctx, p) => serve(request, ctx, p)),
+      socket: (request, coffre) => run(coffre, (ctx, p) => open(request, ctx, p)),
+    },
+  };
+  boundComputations.set(plugin.routes!.fetch, (context, caller, call) =>
+    run(context, (coffre, p) =>
+      measureWireBytes(call.operation, call.given) > wireLimit(p)
+        ? Promise.resolve(tooLarge(p))
+        : dispatch(coffre, p, call.path, call.operation, call.given, { caller })),
+  );
   return Object.assign(plugin, { [proxyPlugin]: config });
 }
 
-type Proxy = ReturnType<typeof proxyOf> & {
+type Proxy = ProxyCatalog & {
   stored?: Map<string, ProxyRow>;
   insecure: boolean;
   generate: Map<string, 'all' | readonly string[]>;
@@ -460,14 +601,12 @@ type Proxy = ReturnType<typeof proxyOf> & {
   groups: Map<string, Group>;
 };
 
-type Opened = { values: Record<string, string>; plain: readonly string[] };
-
 async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Promise<Response> {
   const url = new URL(request.url);
   const [, prefix, ...raw] = url.pathname.split('/');
   if (prefix === 'compute' && request.method !== 'POST') return failure(405, 'POST only');
   if (raw.length === 0 || (raw.length === 1 && raw[0] === '')) {
-    if (request.method === 'GET') return answer({ proxy: 'coffre', credentials: [...proxy.credentials.keys()] });
+    if (request.method === 'GET') return answer({ proxy: 'coffre', credentials: ofKind(proxy, 'credential').map((entry) => entry.name) });
     return request.method === 'POST' ? compute(request, coffre, proxy, null) : failure(405, 'GET only');
   }
   let place: string[];
@@ -480,16 +619,16 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
     if (place.length !== 2 || place.some((part) => !part || part.includes('/'))) return failure(404, 'name /compute or /compute/<project>/<environment>');
     return compute(request, coffre, proxy, place.join('/'));
   }
-  const stable = proxy.credentials.get(place[0]!);
+  const stable = getKind(proxy, place[0]!, 'credential');
   const rawSign = raw.length === 2 && request.method === 'POST' && isRaw(request);
-  const named = stable === undefined && raw.length >= 3 ? proxy.credentials.get(place[2]!) : undefined;
+  const named = stable === undefined && raw.length >= 3 ? getKind(proxy, place[2]!, 'credential') : undefined;
   if (stable !== undefined || named !== undefined) {
     const used = await workloadForward(request, coffre, stable !== undefined ? null : `${place[0]}/${place[1]}`, (stable ?? named)!, raw.slice(stable !== undefined ? 1 : 3), url.search);
     if (used !== null) return used;
   }
   const peeked = new Map<Resolved, Fillable>();
   if (stable !== undefined) {
-    const named = place[2] === undefined ? undefined : proxy.credentials.get(place[2]);
+    const named = place[2] === undefined ? undefined : getKind(proxy, place[2], 'credential');
     let refused: Response | null = null;
     const found = async (credential: Resolved, rest: string[]) => {
       const read = rawSign ? null : await peekField(request, credential);
@@ -516,16 +655,22 @@ async function serve(request: Request, coffre: PluginContext, proxy: Proxy): Pro
     return plan(request, coffre, proxy, `${place[0]}/${place[1]}`);
   }
   if (raw.length < 3) return failure(404, 'name /use/<credential>/<path>, or /use/<project>/<environment>/<credential>/<path>');
-  const credential = proxy.credentials.get(place[2]!);
-  if (credential === undefined && proxy.tunnels.has(place[2]!)) return failure(426, `${place[2]} is a tunnel, a WebSocket \`coffre run\` opens for the app's database driver`);
-  if (credential === undefined && proxy.signers.has(place[2]!)) return failure(404, `${place[2]} is a signer, which reaches no upstream: credential(${JSON.stringify(place[2])}).sign(message)`);
-  if (credential === undefined && proxy.verifiers.has(place[2]!)) return failure(404, `${place[2]} is a verifier, which reaches no upstream: credential(${JSON.stringify(place[2])}).verify(message, signature)`);
-  if (credential === undefined && proxy.ciphers.has(place[2]!)) return failure(404, `${place[2]} is a cipher, which reaches no upstream: credential(${JSON.stringify(place[2])}).encrypt(plaintext)`);
-  if (credential === undefined) return failure(404, `this instance has no credential ${JSON.stringify(place[2])}: its deployment's credentialProxy names them`);
-  return forward(request, coffre, proxy, `${place[0]}/${place[1]}`, credential, raw.slice(3), url.search, peeked.get(credential));
+  const target = place[2]!;
+  const entry = proxy.entries.get(target);
+  if (entry === undefined) return failure(404, `this instance has no credential ${JSON.stringify(target)}: its deployment's credentialProxy names them`);
+  switch (entry.kind) {
+    case 'credential':
+      return forward(request, coffre, proxy, `${place[0]}/${place[1]}`, entry.value, raw.slice(3), url.search, peeked.get(entry.value));
+    case 'tunnel':
+      return failure(426, `${target} is a tunnel, a WebSocket \`coffre run\` opens for the app's database driver`);
+    case 'signer':
+      return failure(404, `${target} is a signer, which reaches no upstream: credential(${JSON.stringify(target)}).sign(message)`);
+    case 'verifier':
+      return failure(404, `${target} is a verifier, which reaches no upstream: credential(${JSON.stringify(target)}).verify(message, signature)`);
+    case 'cipher':
+      return failure(404, `${target} is a cipher, which reaches no upstream: credential(${JSON.stringify(target)}).encrypt(plaintext)`);
+  }
 }
-
-const WHOLE_HANDLE = new RegExp(`^${HANDLE.source}$`);
 
 async function plan(request: Request, coffre: PluginContext, proxy: Proxy, path: string): Promise<Response> {
   const caller = await workloadOf(request, coffre, { place: path, body: await bodyDigest(new Uint8Array(0)) });
@@ -538,18 +683,18 @@ async function plan(request: Request, coffre: PluginContext, proxy: Proxy, path:
   const { personal, items: held } = await coffre.held(handle, read);
   const usable = new Map(held.flatMap((item) => ('refused' in item ? [] : [[item.key, item.nature] as const])));
   const holds = (key: string) => usable.has(key);
-  const using = [...proxy.credentials.values()].filter((credential) => credential.keys.every(holds));
-  const signers = keyed(proxy).filter(([, signer]) => holds(signer.key));
-  const tunnels = [...proxy.tunnels].filter(([, tunnel]) => holds(tunnel.key));
-  const covered = new Set([...using.flatMap((credential) => credential.keys), ...signers.map(([, signer]) => signer.key), ...tunnels.map(([, tunnel]) => tunnel.key)]);
+  const using = ofKind(proxy, 'credential').filter((entry) => entry.keys.every(holds));
+  const signers = keyedEntries(proxy).filter((entry) => holds(entry.keys[0]));
+  const tunnels = ofKind(proxy, 'tunnel').filter((entry) => holds(entry.keys[0]));
+  const covered = new Set([...using.flatMap((entry) => entry.keys), ...signers.map((entry) => entry.keys[0]), ...tunnels.map((entry) => entry.keys[0])]);
   const plain = new Set([...usable].filter(([, nature]) => nature === 'plain').map(([key]) => key));
-  const filled = new Set([...signers.map(([, signer]) => signer.key), ...tunnels.map(([, tunnel]) => tunnel.key), ...using.filter((credential) => !carriesHandle(credential.inject, plain)).flatMap((credential) => credential.keys)]);
+  const filled = new Set([...signers.map((entry) => entry.keys[0]), ...tunnels.map((entry) => entry.keys[0]), ...using.filter((entry) => !carriesHandle(entry.value.inject, plain)).flatMap((entry) => entry.keys)]);
   const asked = [...usable].filter(([key, nature]) => (nature === 'plain' && !filled.has(key)) || (nature !== 'sensitive' && !covered.has(key))).map(([key]) => key);
   const exposed = asked.length === 0 ? null : await coffre.expose(handle, { path: read, keys: asked });
   const env: Record<string, string> = Object.create(null);
   const credentials: Record<string, string> = {};
   const placed = new Set<string>();
-  for (const credential of using) {
+  for (const { value: credential } of using) {
     credentials[credential.name] = `${coffre.publicUrl}/use/${path}/${credential.name}`;
     const placeholder = credential.placeholder === undefined ? handle : await shaped(coffre, credential, handle, read);
     const reaches = !(forEnvironment(credential, read) instanceof Response);
@@ -564,16 +709,16 @@ async function plan(request: Request, coffre: PluginContext, proxy: Proxy, path:
     env[key] = value;
     placed.add(key);
   }
-  for (const [name, signer] of signers) {
+  for (const { name, keys: [key] } of signers) {
     credentials[name] = `${coffre.publicUrl}/use/${path}/${name}`;
-    env[signer.key] = handle;
-    placed.add(signer.key);
+    env[key] = handle;
+    placed.add(key);
   }
   const listeners: Record<string, { key: string; url: string }> = {};
-  for (const [name, tunnel] of tunnels) {
-    listeners[name] = { key: tunnel.key, url: `${coffre.publicUrl.replace(/^http/, 'ws')}/use/${path}/${name}` };
-    delete env[tunnel.key];
-    placed.add(tunnel.key);
+  for (const { name, keys: [key] } of tunnels) {
+    listeners[name] = { key, url: `${coffre.publicUrl.replace(/^http/, 'ws')}/use/${path}/${name}` };
+    delete env[key];
+    placed.add(key);
   }
   const making = proxy.generate.get(path.replace(/@me$/, ''));
   const generate: Record<string, { recipe: string; replaces: string; sensitivity: 'secret' }> = {};
@@ -608,8 +753,8 @@ async function workloadPlan(coffre: PluginContext, proxy: Proxy, caller: Workloa
   return answer({
     environment: path,
     values: { ...exposed.values },
-    credentials: [...[...proxy.credentials.values()].filter((credential) => holds(credential.keys)).map((credential) => credential.name), ...keyed(proxy).filter(([, signer]) => holds([signer.key])).map(([name]) => name)],
-    tunnels: Object.fromEntries([...proxy.tunnels].filter(([, tunnel]) => holds([tunnel.key])).map(([name, tunnel]) => [name, { key: tunnel.key, url: `${coffre.publicUrl.replace(/^http/, 'ws')}/use/${path}/${name}` }])),
+    credentials: [...ofKind(proxy, 'credential'), ...keyedEntries(proxy)].filter((entry) => holds(entry.keys)).map((entry) => entry.name),
+    tunnels: Object.fromEntries(ofKind(proxy, 'tunnel').filter((entry) => holds(entry.keys)).map((entry) => [entry.name, { key: entry.keys[0], url: `${coffre.publicUrl.replace(/^http/, 'ws')}/use/${path}/${entry.name}` }])),
     useOnly: keys.filter((key) => !Object.hasOwn(exposed.values, key)),
   });
 }
@@ -624,7 +769,7 @@ async function shaped(coffre: PluginContext, credential: Resolved, handle: strin
   if (real === null) throw new CoffreError(409, 'conflict', `${path}'s ${key} is no JWT, which ${credential.name}'s placeholder copies its claims from`);
   const { expiresAt } = await coffre.handle(handle);
   const claims = Object.fromEntries(placeholder.claims.filter((claim) => Object.hasOwn(real, claim)).map((claim) => [claim, real[claim]]));
-  return `${UNSIGNED}.${base64url(new TextEncoder().encode(JSON.stringify({ ...claims, exp: Math.floor(Date.parse(expiresAt) / 1000) })))}.${handle}`;
+  return `${UNSIGNED}.${base64url(ENCODER.encode(JSON.stringify({ ...claims, exp: Math.floor(Date.parse(expiresAt) / 1000) })))}.${handle}`;
 }
 
 function claimsOf(token: string | undefined): JsonObject | null {
@@ -638,12 +783,9 @@ function claimsOf(token: string | undefined): JsonObject | null {
   }
 }
 
-function keyed(proxy: Proxy): [string, Signer | Cipher][] {
-  return [...proxy.signers, ...proxy.verifiers, ...proxy.ciphers];
-}
-
 function carriesHandle(inject: Inject, plain: ReadonlySet<string>): boolean {
-  const slots = inject.kind === 'basic' ? [inject.user, inject.password] : inject.kind === 'sigv4' ? [inject.accessKeyId] : [inject.template];
+  const strategy = injectorOf(inject);
+  const slots = (strategy.handleSlots ?? strategy.templates)(inject);
   return slots.some((slot) => [...slot.matchAll(TEMPLATE_KEY)].some((match) => !plain.has(match[1]!)));
 }
 
@@ -651,18 +793,27 @@ function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64url');
 }
 
-function readOf(proxy: Proxy, path: string): string {
-  return proxy.generate.has(path) ? `${path}@me` : path;
-}
-
-function longest(signer: Signer | Cipher): number {
-  return signer.kind === 'private-key' ? MESSAGE_BYTES : (signer.maxBytes ?? MESSAGE_BYTES);
-}
-
+const readOf = (proxy: Proxy, path: string) => (proxy.generate.has(path) ? `${path}@me` : path);
+const longest = (signer: Signer | Cipher) => (signer.kind === 'private-key' ? MESSAGE_BYTES : (signer.maxBytes ?? MESSAGE_BYTES));
 const sized = (bytes: number) => (bytes % 1024 ** 2 === 0 ? `${bytes / 1024 ** 2} MiB` : bytes % 1024 === 0 ? `${bytes / 1024} KiB` : `${bytes} bytes`);
 
-type Located = Resolved & { base: URL };
-type Aim = { target: URL; under: string; relative: string; slot: number; checks: BodyCheck | null };
+function pathSlot({ before, after }: { before: string; after: string }, relative: string): number {
+  const segments = relative.split('/');
+  for (let at = 1; at < segments.length; at++) {
+    const decoded = bytesOf(segments[at]!);
+    if (decoded.length > before.length + after.length && decoded.startsWith(before) && decoded.endsWith(after)) return at;
+  }
+  return -1;
+}
+
+function pathValue(value: string): string | null {
+  if (value === '' || /[/\\?#%;\s\u0000-\u001f\u007f]/.test(value) || value.includes('..')) return null;
+  try {
+    return encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`).replaceAll('%3A', ':');
+  } catch {
+    return null;
+  }
+}
 
 function climbs(segment: string): boolean {
   const read = bytesOf(segment);
@@ -688,9 +839,6 @@ function forEnvironment(credential: Resolved, path: string): Located | Response 
 }
 
 type Ruled = { verdict: 'allow' | 'deny'; methods: ReadonlySet<string> | null; segments: readonly string[]; rest: boolean; said: string; body?: BodyCheck };
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 const segmentMatches = (pattern: string, segment: string) => (pattern === '*' ? segment !== '' : pattern === '{uuid}' ? UUID.test(segment) : pattern === segment);
 
 function ruledOut(credential: Resolved, method: string, relative: string): Response | Ruled | null {
@@ -714,7 +862,7 @@ function checkedBody(request: Request, credential: Resolved, relative: string, c
   } catch {
     return failure(403, `${credential.name} allows ${asked} with a JSON body it checks, and this one is no JSON`, 'rule');
   }
-  const normalize = (n: number) => Number.isFinite(n) ? n || 0 : null;
+  const normalize = (n: number) => (Number.isFinite(n) ? n || 0 : null);
   if (typeof value === 'number') value = normalize(value);
   else if (value !== null && typeof value === 'object') {
     const pending = [value as JsonObject];
@@ -726,7 +874,7 @@ function checkedBody(request: Request, credential: Resolved, relative: string, c
       }
     }
   }
-  return passes(checks, value, placeOf(path)) ? new TextEncoder().encode(text) : failure(403, `${credential.name} refuses ${asked}: its body is none its allow takes`, 'rule');
+  return passes(checks, value, placeOf(path)) ? ENCODER.encode(text) : failure(403, `${credential.name} refuses ${asked}: its body is none its allow takes`, 'rule');
 }
 
 function parseContentType(request: Request): string | null {
@@ -744,8 +892,6 @@ function parseContentType(request: Request): string | null {
   }
   return type.slice(0, end).trim().toLowerCase();
 }
-
-const JSON_TYPE = 'application/json';
 
 function passes(checks: BodyCheck, value: unknown, place: Place): boolean {
   try {
@@ -797,7 +943,7 @@ function rulesOf(name: string, rules: unknown): Ruled[] {
 }
 
 function aim(request: Request, credential: Resolved, rest: string[], search: string): Omit<Aim, 'target' | 'under'> | Response {
-  if (rest.some(climbs)) return failure(400, 'the path may not climb out of the credential\'s upstream');
+  if (rest.some(climbs)) return failure(400, "the path may not climb out of the credential's upstream");
   const relative = `/${rest.join('/')}`;
   if (credential.methods !== undefined && !credential.methods.includes(request.method)) return failure(405, `${credential.name} takes ${credential.methods.join(', ')}`);
   if (credential.paths !== undefined && !credential.paths.some((prefix) => relative === prefix || relative.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))) {
@@ -807,19 +953,10 @@ function aim(request: Request, credential: Resolved, rest: string[], search: str
   if (ruled instanceof Response) return ruled;
   const slot = credential.framed === undefined ? -1 : pathSlot(credential.framed, relative);
   if (credential.framed !== undefined && slot === -1) return failure(400, `${credential.name} takes its key in a segment of the path, and this path has none`);
-  if (credential.inject.kind === 'sigv4') {
-    const query = new URLSearchParams(search);
-    if (query.has('X-Amz-Signature') || query.has('X-Amz-Credential')) return failure(400, `a presigned URL signs with the real key: ${credential.name} takes requests the SDK signs in their headers`);
-    const hash = request.headers.get('x-amz-content-sha256') ?? '';
-    if (hash.startsWith('STREAMING-') || /aws-chunked/i.test(request.headers.get('content-encoding') ?? '')) {
-      return failure(400, `aws-chunked uploads chain their chunks' signatures from the real key: set requestChecksumCalculation: 'WHEN_REQUIRED' in the SDK, for UNSIGNED-PAYLOAD or a literal hash`);
-    }
-    if (hash !== '' && hash !== 'UNSIGNED-PAYLOAD' && !/^[0-9a-f]{64}$/.test(hash)) return failure(400, 'x-amz-content-sha256 is a SHA-256, hex, or UNSIGNED-PAYLOAD');
-  }
+  const refused = injectorOf(credential.inject).aim?.(request, credential, credential.inject, relative, search);
+  if (refused != null) return refused;
   return { relative, slot, checks: ruled?.body ?? null };
 }
-
-type Carried = { body: Uint8Array<ArrayBuffer> | undefined; streamed: boolean; declared: string; digest: string | null };
 
 async function carried(request: Request, credential: Resolved, checks: BodyCheck | null): Promise<Carried | Response> {
   const declared = request.headers.get('content-length') ?? '';
@@ -882,9 +1019,6 @@ function outbound(request: Request, signed: readonly string[] | null): Headers {
   return headers;
 }
 
-const OVERRIDE_HEADERS = new Set(['x-http-method-override', 'x-http-method', 'x-method-override', 'x-dw-http-method-override']);
-const OVERRIDE_KEYS = new Set([...OVERRIDE_HEADERS, '-method', '-httpmethod', '$httpmethod']);
-
 const overrideIn = (names: Iterable<string>, overrides: ReadonlySet<string>) => [...names].find((name) => overrides.has(name.trim().toLowerCase().replace(/[_.]/g, '-')));
 
 function overrideRefused(limit: string | undefined, who: string, headers: Headers, search: string, narrowed = false): Response | null {
@@ -896,17 +1030,16 @@ function overrideRefused(limit: string | undefined, who: string, headers: Header
 }
 
 const takes = (methods: readonly string[] | undefined) => (methods === undefined ? undefined : `takes ${methods.join(', ')} alone`);
-
 const methodLimit = (credential: Resolved) => takes(credential.methods) ?? (credential.ruled === undefined ? undefined : 'holds each method to its rules');
-
-function sessionToken(request: Request): string | null {
-  return SESSION.exec(request.headers.get('authorization') ?? '')?.[1] ?? null;
-}
-
-const SESSION = /^DPoP\s+(coffre_wl_\S+)$/i;
+const sessionToken = (request: Request) => SESSION.exec(request.headers.get('authorization') ?? '')?.[1] ?? null;
 
 async function workloadOf(request: Request, coffre: PluginContext, at: WorkloadAt): Promise<WorkloadUse | Response | null> {
-  return refused(coffre.workload(request, at));
+  try {
+    return await coffre.workload(request, at);
+  } catch (error) {
+    if (error instanceof WorkloadRefused) return error.response;
+    throw error;
+  }
 }
 
 function nonced(response: Response, caller: WorkloadUse | null): Response {
@@ -914,15 +1047,6 @@ function nonced(response: Response, caller: WorkloadUse | null): Response {
   const headers = new Headers(response.headers);
   headers.set('dpop-nonce', caller.nonce);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-async function refused<T>(asking: Promise<T>): Promise<T | Response> {
-  try {
-    return await asking;
-  } catch (error) {
-    if (error instanceof WorkloadRefused) return error.response;
-    throw error;
-  }
 }
 
 async function workloadForward(request: Request, coffre: PluginContext, path: string | null, credential: Resolved, rest: string[], search: string): Promise<Response | null> {
@@ -1004,36 +1128,14 @@ async function answering(caller: WorkloadUse, work: () => Promise<Response>): Pr
 
 type Fields = JsonObject | Partial<ByteCall['given']>;
 type Bytes = Uint8Array<ArrayBuffer>;
-type ByteItem = {
-  purpose?: string; version?: number; message?: Bytes; signature?: string;
-  plaintext?: Bytes; ciphertext?: Bytes; iv?: Bytes; tag?: Bytes; aad?: Bytes;
-};
-export type ByteCall = {
-  path: string | null;
-  operation: Operation;
-  given: ByteItem & { credential: string; items?: ByteItem[]; format?: SignatureFormat; path?: string; method?: string; expiresIn?: number; query?: Record<string, string> };
-};
-
 type AesResult = Rewrapped | Decrypted | { plaintext: null } | { ciphertext: null };
 type ItemResult = Signed | Verified | AesResult;
 export type Computed = ItemResult | { items: ItemResult[] } | Jwks | { url: string; expiresAt: string };
 type Via = { request: Request; raw: Uint8Array<ArrayBuffer> } | { caller(at: WorkloadAt): Promise<WorkloadUse> };
 
 const wireLimit = (proxy: Proxy) => Math.ceil(proxy.messageBytes / 3) * 4 + MAX_BATCH_ITEMS * 576;
-
-function tooLarge(proxy: Proxy): Response {
-  return failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
-}
-
-function wireSize({ operation, given }: ByteCall): number {
-  let encoded = 0;
-  const envelope = JSON.stringify({ [operation]: given }, (_, field: unknown) => {
-    if (!(field instanceof Uint8Array)) return field;
-    encoded += Math.ceil(field.byteLength * 4 / 3);
-    return '';
-  });
-  return Buffer.byteLength(envelope) + encoded;
-}
+const tooLarge = (proxy: Proxy) => failure(413, `a message to sign or verify is at most ${sized(proxy.messageBytes)} here as JSON; a longer one to an hmac() signer whose maxBytes takes it goes raw, its bytes as the body: POST ?sign=<signer>, Content-Type: application/octet-stream, as @coffre/client sends it; a cipher's encrypt and decrypt have no raw form`);
+const noPlace = () => failure(409, 'name the environment, POST /compute/<project>/<environment>: this session reaches none, or several, or one gone');
 
 function wireItem(item: ItemResult) {
   if ('plaintext' in item && item.plaintext !== null) return { ...item, plaintext: base64url(item.plaintext) };
@@ -1051,7 +1153,7 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   if (isRaw(request)) return signRaw(request, coffre, proxy, path);
   const raw = await boundedBody(request, wireLimit(proxy));
   if (raw === null) return tooLarge(proxy);
-  type Asked = Partial<Record<Operation, JsonObject>>;
+  type Asked = Partial<Record<ComputeOp, JsonObject>>;
   let asked: Asked | null = null;
   try {
     const parsed: unknown = JSON.parse(new TextDecoder().decode(raw ?? new Uint8Array(0)));
@@ -1059,7 +1161,7 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   } catch {
     asked = null;
   }
-  const operation = OPERATIONS.find((one) => asked?.[one] !== undefined);
+  const operation = COMPUTE_OPERATIONS.find((one) => asked?.[one] !== undefined);
   if (asked === null || operation === undefined) {
     return failure(400, 'send { presign: { credential, path, method, expiresIn } }, { sign: { credential, message, purpose?, format? } }, { verify: { credential, message, signature, version?, purpose? } }, { encrypt: { credential, plaintext, aad?, purpose? } }, { decrypt: { credential, iv, ciphertext, tag, aad?, version?, purpose? } }, { rewrap: { credential, iv, ciphertext, tag, version, aad?, purpose? } } or { jwks: { credential } } as JSON');
   }
@@ -1069,15 +1171,14 @@ async function compute(request: Request, coffre: PluginContext, proxy: Proxy, pa
   return response(await dispatch(coffre, proxy, path, operation, asked[operation] ?? {}, { request, raw: raw ?? new Uint8Array() }));
 }
 
-async function dispatch(coffre: PluginContext, proxy: Proxy, path: string | null, operation: Operation, given: Fields, via: Via): Promise<Computed | Response> {
+async function dispatch(coffre: PluginContext, proxy: Proxy, path: string | null, operation: ComputeOp, given: Fields, via: Via): Promise<Computed | Response> {
   const name = typeof given.credential === 'string' ? given.credential : '';
   const route = computeRoute(proxy, operation, name);
   if (route instanceof Response) return route;
-  const run = (who: User, at: string) => {
-    if (route.operation === 'presign') return presign(coffre, proxy, at, who, route.key, given);
-    if (route.operation === 'jwks') return jwks(coffre, proxy, at, who, name, route.key, given);
-    return execute(coffre, proxy, at, who, name, route, given);
-  };
+  const run = (who: User, at: string) =>
+    route.operation === 'presign' ? presign(coffre, proxy, at, who, route.key, given)
+      : route.operation === 'jwks' ? jwks(coffre, proxy, at, who, name, route.key, given)
+      : execute(coffre, proxy, at, who, name, route, given);
   const counts = countsOf(name, route.key.limit);
   if ('caller' in via) {
     const caller = await via.caller({ place: path, ...counts });
@@ -1088,42 +1189,52 @@ async function dispatch(coffre: PluginContext, proxy: Proxy, path: string | null
   return asCaller(request, coffre, path, { place: path, ...proof, ...counts }, async (who, at) => response(await run(who, at)));
 }
 
-const noPlace = () => failure(409, 'name the environment, POST /compute/<project>/<environment>: this session reaches none, or several, or one gone');
-
-const OPERATIONS = ['presign', 'sign', 'verify', 'encrypt', 'decrypt', 'rewrap', 'jwks'] as const;
-type Operation = (typeof OPERATIONS)[number];
-
 type ComputeRoute =
   | { operation: 'presign'; key: Resolved }
   | { operation: 'jwks'; key: Extract<Signer, { kind: 'private-key' }> }
   | { operation: 'sign'; key: Signer }
   | { operation: 'verify'; key: Hmac }
-  | { operation: AesOperation; key: Cipher };
+  | { operation: AesOp; key: Cipher };
 
-function computeRoute(proxy: Proxy, operation: Operation, name: string): ComputeRoute | Response {
+function computeRoute(proxy: Proxy, operation: ComputeOp, name: string): ComputeRoute | Response {
+  const entry = proxy.entries.get(name);
   switch (operation) {
-    case 'presign': {
-      const key = proxy.credentials.get(name);
-      return key?.inject.kind === 'sigv4' ? { operation, key } : failure(404, 'presign names a credential of this instance\'s that signs with sigv4()');
-    }
-    case 'sign': {
-      const key = proxy.signers.get(name);
-      return key ? { operation, key } : failure(404, `sign names a signer of this instance's: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
-    }
+    case 'presign':
+      return entry?.kind === 'credential' && entry.value.inject.kind === 'sigv4'
+        ? { operation, key: entry.value }
+        : failure(404, "presign names a credential of this instance's that signs with sigv4()");
+    case 'sign':
+      return entry?.kind === 'signer'
+        ? { operation, key: entry.value }
+        : failure(404, `sign names a signer of this instance's: its deployment's credentialProxy names them, signers: { … }${heldAs(entry, name)}`);
     case 'verify': {
-      const key = proxy.verifiers.get(name) ?? proxy.signers.get(name);
-      return key?.kind === 'hmac' ? { operation, key } : failure(404, `verify names a verifier of this instance's, or a signer of its that is hmac(…): its deployment's credentialProxy names them, verifiers: { … }${proxy.ciphers.has(name) ? heldAs(proxy, name) : ''}`);
+      const key = entry?.kind === 'verifier' ? entry.value : entry?.kind === 'signer' && entry.value.kind === 'hmac' ? entry.value : undefined;
+      return key
+        ? { operation, key }
+        : failure(404, `verify names a verifier of this instance's, or a signer of its that is hmac(…): its deployment's credentialProxy names them, verifiers: { … }${entry?.kind === 'cipher' ? heldAs(entry, name) : ''}`);
     }
-    case 'jwks': {
-      const key = proxy.signers.get(name);
-      return key?.kind === 'private-key' ? { operation, key } : failure(404, `jwks names a privateKey() signer of this instance's: its deployment's credentialProxy names them, signers: { … }${key?.kind === 'hmac' ? `; ${name} is an hmac() signer, which has no public key` : heldAs(proxy, name)}`);
-    }
+    case 'jwks':
+      return entry?.kind === 'signer' && entry.value.kind === 'private-key'
+        ? { operation, key: entry.value }
+        : failure(404, `jwks names a privateKey() signer of this instance's: its deployment's credentialProxy names them, signers: { … }${entry?.kind === 'signer' && entry.value.kind === 'hmac' ? `; ${name} is an hmac() signer, which has no public key` : heldAs(entry, name)}`);
     case 'encrypt':
     case 'decrypt':
-    case 'rewrap': {
-      const key = proxy.ciphers.get(name);
-      return key ? { operation, key } : failure(404, `${operation} names a cipher of this instance's: its deployment's credentialProxy names them, ciphers: { … }${heldAs(proxy, name)}`);
-    }
+    case 'rewrap':
+      return entry?.kind === 'cipher'
+        ? { operation, key: entry.value }
+        : failure(404, `${operation} names a cipher of this instance's: its deployment's credentialProxy names them, ciphers: { … }${heldAs(entry, name)}`);
+  }
+}
+
+function heldAs(entry: ProxyEntry | undefined, name: string): string {
+  if (entry === undefined) return '';
+  switch (entry.kind) {
+    case 'verifier': return `; ${name} is a verifier, which checks signatures and makes none`;
+    case 'cipher': return `; ${name} is a cipher, which encrypts and decrypts: credential(${JSON.stringify(name)}).encrypt(plaintext)`;
+    case 'signer': return `; ${name} is a signer: credential(${JSON.stringify(name)}).sign(message)`;
+    case 'credential':
+    case 'tunnel':
+      return '';
   }
 }
 
@@ -1150,16 +1261,11 @@ async function used(coffre: PluginContext, proxy: Proxy, path: string, who: User
   return opened;
 }
 
-const MOST_VERSION = 2 ** 31 - 1;
-
-function parseVersion(given: unknown): number | undefined | null {
-  if (given === undefined) return undefined;
-  return typeof given === 'number' && Number.isSafeInteger(given) && given >= 1 && given <= MOST_VERSION ? given : null;
-}
+const parseVersion = (given: unknown) => (given === undefined ? undefined : isVersion(given) ? given : null);
 
 function selection(items: readonly { version?: number }[], current: boolean, search: boolean) {
-  const versions = [...new Set(items.flatMap(item => item.version === undefined ? [] : [item.version]))].sort((a, b) => a - b);
-  const unpinned = items.some(item => item.version === undefined);
+  const versions = [...new Set(items.flatMap((item) => (item.version === undefined ? [] : [item.version])))].sort((a, b) => a - b);
+  const unpinned = items.some((item) => item.version === undefined);
   if (search && unpinned) return { version: 'live' as const, ...(versions.length ? { includeVersions: versions } : {}) };
   if (!versions.length) return {};
   return { version: { kind: 'exact' as const, current: current || unpinned, versions } };
@@ -1168,8 +1274,9 @@ function selection(items: readonly { version?: number }[], current: boolean, sea
 function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string): { ok: true; purpose: string | undefined } | { ok: false; response: Response } {
   if (hkdf === true) {
     const purpose = parsePurpose(given);
-    if (purpose === null) return { ok: false, response: failure(400, `${name} derives keys with HKDF: send a non-empty printable ASCII purpose (1 to 128 characters)`) };
-    return { ok: true, purpose };
+    return purpose === null
+      ? { ok: false, response: failure(400, `${name} derives keys with HKDF: send a non-empty printable ASCII purpose (1 to 128 characters)`) }
+      : { ok: true, purpose };
   }
   if (given !== undefined) return { ok: false, response: failure(400, `${name} does not derive keys with HKDF: omit purpose, or enable hkdf: true on ${name}`) };
   return { ok: true, purpose: undefined };
@@ -1178,12 +1285,7 @@ function checkedPurpose(hkdf: boolean | undefined, given: unknown, name: string)
 function liveEntries(opened: Used, key: string): UsedVersion[] {
   if (opened.live?.[key]) return opened.live[key];
   if (opened.values[key] === undefined) return [];
-  return [{
-    value: opened.values[key]!,
-    version: opened.versions?.[key]?.version ?? 1,
-    currentVersion: opened.versions?.[key]?.currentVersion ?? 1,
-    plain: opened.plain.includes(key),
-  }];
+  return [{ value: opened.values[key]!, version: opened.versions?.[key]?.version ?? 1, currentVersion: opened.versions?.[key]?.currentVersion ?? 1, plain: opened.plain.includes(key) }];
 }
 
 async function privateSign(opened: Used, name: string, signer: Signer, message: Bytes, format?: SignatureFormat): Promise<Signed | Response> {
@@ -1197,20 +1299,11 @@ async function privateSign(opened: Used, name: string, signer: Signer, message: 
   }
 }
 
-async function jwks(
-  coffre: PluginContext,
-  proxy: Proxy,
-  path: string,
-  who: User,
-  name: string,
-  signer: Signer,
-  asked: { version?: unknown; purpose?: unknown },
-): Promise<Jwks | Response> {
+async function jwks(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, signer: Signer, asked: { version?: unknown; purpose?: unknown }): Promise<Jwks | Response> {
   if (asked.version !== undefined || asked.purpose !== undefined) return failure(400, 'jwks takes only { credential }');
   const opened = await used(coffre, proxy, path, who, name, [signer.key], undefined, { version: 'live' });
-  const entries = liveEntries(opened, signer.key);
   const keys = [];
-  for (const entry of entries) {
+  for (const entry of liveEntries(opened, signer.key)) {
     try {
       const info = await publicKeyFrom(entry.value, entry.version);
       keys.push({ ...info.jwk, alg: info.alg, kid: info.kid, use: 'sig' as const, version: entry.version, active: entry.version === entry.currentVersion });
@@ -1223,6 +1316,7 @@ async function jwks(
 }
 
 type MacItem = { message: Bytes; purpose?: string; version?: number; signature?: string; format?: SignatureFormat };
+type AesItem = { text: Bytes; aad: Bytes; iv: Bytes; tag: Bytes; version?: number; purpose?: string };
 
 function keysFor(opened: Used, name: string, key: Hmac | Cipher, decode: (entry: UsedVersion) => Bytes | Response, usages: KeyUsage[]) {
   const derive = key.hkdf ? hkdfDeriver(placeOf(opened.environment.path), name) : undefined;
@@ -1234,10 +1328,7 @@ function keysFor(opened: Used, name: string, key: Hmac | Cipher, decode: (entry:
     const cached = keys.get(id);
     if (cached) return cached;
     let bytes = raw.get(entry.version);
-    if (!bytes) {
-      bytes = decode(entry);
-      raw.set(entry.version, bytes);
-    }
+    if (!bytes) raw.set(entry.version, (bytes = decode(entry)));
     if (bytes instanceof Response) return bytes;
     const material = derive ? await derive(entry.version, bytes, purpose!) : bytes;
     const imported = await crypto.subtle.importKey('raw', material, algorithm, false, usage);
@@ -1248,10 +1339,10 @@ function keysFor(opened: Used, name: string, key: Hmac | Cipher, decode: (entry:
 
 function macFor(opened: Used, path: string, name: string, verifier: Hmac, operation: 'sign' | 'verify') {
   const entries = liveEntries(opened, verifier.key);
-  const byVersion = new Map(entries.map(entry => [entry.version, entry]));
+  const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
   const newest = entries.slice(0, MAX_LIVE_VERSIONS);
-  const current = entries.find(entry => entry.version === entry.currentVersion);
-  const keyFor = keysFor(opened, name, verifier, entry => decodeHmacSecret(entry.value, path, name, verifier), [operation]);
+  const current = entries.find((entry) => entry.version === entry.currentVersion);
+  const keyFor = keysFor(opened, name, verifier, (entry) => decodeHmacSecret(entry.value, path, name, verifier), [operation]);
   const scheme = { ...verifier, prefix: verifier.prefix ?? '' };
   return async ({ message, signature, version, purpose }: MacItem): Promise<Signed | Verified | Response> => {
     if (operation === 'sign') {
@@ -1269,32 +1360,14 @@ function macFor(opened: Used, path: string, name: string, verifier: Hmac, operat
         if (all && entry.version !== entry.currentVersion) continue;
         return key;
       }
-      const valid = supplied !== null && await crypto.subtle.verify('HMAC', key, supplied, message);
+      const valid = supplied !== null && (await crypto.subtle.verify('HMAC', key, supplied, message));
       if (valid && (!matched || entry.version > matched.version)) matched = entry;
     }
     return matched ? { valid: true, version: matched.version, stale: matched.version !== matched.currentVersion } : { valid: false };
   };
 }
 
-const IV_BYTES = 12;
-const TAG_BYTES = 16;
-const SINGLE_CIPHER_FIELDS = ['plaintext', 'ciphertext', 'iv', 'tag', 'aad', 'version'] as const;
-const BATCH_FIELDS = {
-  sign: ['message', 'purpose'],
-  verify: ['message', 'purpose', 'signature', 'version'],
-  encrypt: ['plaintext', 'aad', 'purpose'],
-  decrypt: ['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose'],
-  rewrap: ['iv', 'ciphertext', 'tag', 'version', 'aad', 'purpose'],
-};
-
-type AesOperation = 'encrypt' | 'decrypt' | 'rewrap';
-type Action = keyof typeof BATCH_FIELDS;
-type AesItem = { text: Bytes; aad: Bytes; iv: Bytes; tag: Bytes; version?: number; purpose?: string };
-
-function inputs<T extends MacItem | AesItem>(
-  key: Signer | Cipher, name: string, operation: Action, asked: Fields,
-  parse: (item: Fields, index?: number) => T | Response,
-): T[] | Response {
+function inputs<T extends MacItem | AesItem>(key: Signer | Cipher, name: string, operation: BatchOp, asked: Fields, parse: (item: Fields, index?: number) => T | Response): T[] | Response {
   const batch = asked.items !== undefined;
   const aes = key.kind === 'aes-gcm';
   const items: T[] = [];
@@ -1306,7 +1379,7 @@ function inputs<T extends MacItem | AesItem>(
     if (key.kind === 'private-key') return failure(400, 'batch sign is only available for HMAC signers');
     if (!Array.isArray(asked.items) || asked.items.length < 1 || asked.items.length > MAX_BATCH_ITEMS) return failure(400, `${operation} items must be an array of 1 to ${MAX_BATCH_ITEMS} items`);
     if (aes) {
-      if (SINGLE_CIPHER_FIELDS.some(field => asked[field] !== undefined)) return failure(400, `${operation} with items must not include top-level plaintext, ciphertext, iv, tag, aad, or version`);
+      if (SINGLE_CIPHER_FIELDS.some((field) => asked[field] !== undefined)) return failure(400, `${operation} with items must not include top-level plaintext, ciphertext, iv, tag, aad, or version`);
     } else {
       for (const field of Object.keys(asked)) {
         if (!['credential', 'items', 'purpose'].includes(field)) return failure(400, `${operation} with items must not include top-level ${JSON.stringify(field)}`);
@@ -1319,7 +1392,7 @@ function inputs<T extends MacItem | AesItem>(
     for (const [i, raw] of asked.items.entries()) {
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return failure(400, `${operation} items[${i}] must be an object`);
       for (const field of Object.keys(raw)) {
-        if (!BATCH_FIELDS[operation].includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
+        if (!COMPUTE_BATCH_FIELDS[operation].includes(field)) return failure(400, `${operation} items[${i}] has unrecognized field ${JSON.stringify(field)}`);
       }
       const item = parse(raw as Fields, i);
       if (item instanceof Response) return item;
@@ -1360,7 +1433,7 @@ function macItem(signer: Signer, name: string, operation: 'sign' | 'verify', ask
   return { message, purpose: purpose.purpose, signature: item.signature, version };
 }
 
-function aesItem(cipher: Cipher, name: string, operation: AesOperation, asked: Fields, item: Fields, i?: number): AesItem | Response {
+function aesItem(cipher: Cipher, name: string, operation: AesOp, asked: Fields, item: Fields, i?: number): AesItem | Response {
   const sealing = operation === 'encrypt';
   const where = i === undefined ? operation : `${operation} items[${i}]`;
   if (sealing && item.iv !== undefined) return failure(400, 'encrypt draws its own IV for each plaintext: send none');
@@ -1381,9 +1454,7 @@ function aesItem(cipher: Cipher, name: string, operation: AesOperation, asked: F
   return { text, aad, iv, tag, version, purpose: purpose.purpose };
 }
 
-const EMPTY = new Uint8Array();
-
-async function execute(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, route: Extract<ComputeRoute, { operation: Action }>, asked: Fields): Promise<Computed | Response> {
+async function execute(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, route: Extract<ComputeRoute, { operation: BatchOp }>, asked: Fields): Promise<Computed | Response> {
   const { operation, key } = route;
   const batch = asked.items !== undefined;
   const search = operation === 'verify' && key.kind === 'hmac' && key.multiVersion === true;
@@ -1403,7 +1474,7 @@ async function execute(coffre: PluginContext, proxy: Proxy, path: string, who: U
 
 async function applyItems<T>(inputs: T[], batch: boolean, apply: (item: T) => Promise<ItemResult | Response>): Promise<Computed | Response> {
   if (!batch) return apply(inputs[0]!);
-  const items = [];
+  const items: ItemResult[] = [];
   for (const input of inputs) {
     const result = await apply(input);
     if (result instanceof Response) return result;
@@ -1412,27 +1483,21 @@ async function applyItems<T>(inputs: T[], batch: boolean, apply: (item: T) => Pr
   return { items };
 }
 
-async function sealAesGcm(
-  key: CryptoKey,
-  plaintext: BufferSource,
-  aad: Uint8Array<ArrayBuffer>,
-  version: number,
-  iv = crypto.getRandomValues(new Uint8Array(IV_BYTES)),
-): Promise<Rewrapped> {
+async function sealAesGcm(key: CryptoKey, plaintext: BufferSource, aad: Bytes, version: number, iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))): Promise<Rewrapped> {
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad, tagLength: TAG_BYTES * 8 }, key, plaintext));
   return { iv, ciphertext: sealed.subarray(0, -TAG_BYTES), tag: sealed.subarray(-TAG_BYTES), version, alg: 'a256gcm' };
 }
 
-function aesFor(opened: Used, path: string, name: string, cipher: Cipher, operation: AesOperation, batch: boolean) {
+function aesFor(opened: Used, path: string, name: string, cipher: Cipher, operation: AesOp, batch: boolean) {
   const entries = liveEntries(opened, cipher.key);
-  const byVersion = new Map(entries.map(entry => [entry.version, entry]));
-  const current = entries.find(entry => entry.version === entry.currentVersion);
+  const byVersion = new Map(entries.map((entry) => [entry.version, entry]));
+  const current = entries.find((entry) => entry.version === entry.currentVersion);
   const invalid = () => failure(409, `${path}'s ${cipher.key} is no AES-256 key, which ${name} reads as exactly 32 bytes written in ${cipher.keyEncoding}`);
   const decode = (entry: UsedVersion) => keyBytes(entry.value, cipher.keyEncoding);
   const destination = operation !== 'decrypt' && current ? decode(current) : null;
   if (operation !== 'decrypt' && destination?.byteLength !== 32) return invalid();
   const usages: KeyUsage[] = operation === 'rewrap' ? ['encrypt', 'decrypt'] : [operation];
-  const keyFor = keysFor(opened, name, cipher, entry => {
+  const keyFor = keysFor(opened, name, cipher, (entry) => {
     const bytes = entry === current && destination ? destination : decode(entry);
     return bytes?.byteLength === 32 ? bytes : invalid();
   }, usages);
@@ -1456,14 +1521,13 @@ function aesFor(opened: Used, path: string, name: string, cipher: Cipher, operat
   };
 }
 
-const RAW_LATE_MS = 60_000;
-
 async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, path: string | null): Promise<Response> {
   const url = new URL(request.url);
   const name = url.searchParams.get('sign') ?? '';
-  const signer = proxy.signers.get(name);
+  const entry = proxy.entries.get(name);
+  const signer = entry?.kind === 'signer' ? entry.value : undefined;
   if (signer?.kind === 'private-key') return failure(415, `${name} signs with a private key, whose message goes as JSON, ${sized(MESSAGE_BYTES)} at most: { sign: { credential, message } }`);
-  if (signer === undefined) return failure(404, `?sign= names the hmac() signer of a raw message: its deployment's credentialProxy names them, signers: { … }${heldAs(proxy, name)}`);
+  if (signer === undefined) return failure(404, `?sign= names the hmac() signer of a raw message: its deployment's credentialProxy names them, signers: { … }${heldAs(entry, name)}`);
   if (url.searchParams.has('version')) return failure(400, 'sign always uses the current version: omit version');
   if (url.searchParams.has('format')) return failure(400, `${name} signs with HMAC and does not take format`);
   const purposes = url.searchParams.getAll('purpose');
@@ -1501,9 +1565,7 @@ async function signRaw(request: Request, coffre: PluginContext, proxy: Proxy, pa
   });
 }
 
-function isRaw(request: Request): boolean {
-  return (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
-}
+const isRaw = (request: Request) => (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
 
 async function fed(body: ReadableStream<Uint8Array> | null, length: number, digest: string | null, feed: (part: Uint8Array) => void): Promise<string | null> {
   const declared = declaredBody(length, digest);
@@ -1555,7 +1617,7 @@ function partsOf(body: ReadableStream<Uint8Array>): { read(): Promise<ReadableSt
   };
 }
 
-function messageOf(given: unknown): Uint8Array<ArrayBuffer> | null {
+function messageOf(given: unknown): Bytes | null {
   if (given instanceof Uint8Array && given.buffer instanceof ArrayBuffer) return new Uint8Array(given.buffer, given.byteOffset, given.byteLength);
   if (typeof given !== 'string' || !/^[A-Za-z0-9_-]*$/.test(given) || given.length % 4 === 1) return null;
   return Buffer.from(given, 'base64url');
@@ -1580,15 +1642,15 @@ async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: U
   if (typeof asked.path !== 'string' || !asked.path.startsWith('/') || /[?#\u0000-\u001F\u007F]/.test(asked.path)) return failure(400, 'presign a path under the credential as a URL has it, /bucket/key, each segment encoded: the query goes in query');
   const query = asked.query ?? {};
   if (typeof query !== 'object' || query === null || Object.values(query).some((value) => typeof value !== 'string')) return failure(400, 'query is a map of strings, response-content-disposition and the like');
-  if (asked.path.split('/').some(climbs)) return failure(400, 'the path may not climb out of the credential\'s upstream');
+  if (asked.path.split('/').some(climbs)) return failure(400, "the path may not climb out of the credential's upstream");
   const target = new URL(`${credential.base.href.replace(/\/$/, '')}${asked.path}`);
   for (const [name, value] of Object.entries(query as Record<string, string>)) {
-    if (name.toLowerCase().startsWith('x-amz-')) return failure(400, 'the X-Amz- parameters are the signature\'s own');
+    if (name.toLowerCase().startsWith('x-amz-')) return failure(400, "the X-Amz- parameters are the signature's own");
     target.searchParams.set(name, value);
   }
   const under = credential.base.pathname.replace(/\/$/, '');
   if (target.origin !== credential.base.origin || (target.pathname !== under && !target.pathname.startsWith(`${under}/`))) return failure(400, `${credential.name} reaches ${credential.base.href} only`);
-  if (target.pathname.split('/').some(climbs)) return failure(400, 'the path may not climb out of the credential\'s upstream');
+  if (target.pathname.split('/').some(climbs)) return failure(400, "the path may not climb out of the credential's upstream");
   const relative = target.pathname.slice(under.length) || '/';
   if (credential.paths !== undefined && !credential.paths.some((prefix) => relative === prefix || relative.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))) {
     return failure(403, `${credential.name} is not for ${relative}`);
@@ -1618,12 +1680,6 @@ async function presign(coffre: PluginContext, proxy: Proxy, path: string, who: U
   return { url: url.href, expiresAt: new Date(signedAt.getTime() + lasts * 1000).toISOString() };
 }
 
-function heldAs(proxy: Proxy, name: string): string {
-  if (proxy.verifiers.has(name)) return `; ${name} is a verifier, which checks signatures and makes none`;
-  if (proxy.ciphers.has(name)) return `; ${name} is a cipher, which encrypts and decrypts: credential(${JSON.stringify(name)}).encrypt(plaintext)`;
-  return proxy.signers.has(name) ? `; ${name} is a signer: credential(${JSON.stringify(name)}).sign(message)` : '';
-}
-
 type Sending = Aim & Carried & {
   opened: Opened;
   headers: Headers;
@@ -1635,43 +1691,19 @@ type Sending = Aim & Carried & {
 };
 
 async function send(request: Request, credential: Located, out: Sending): Promise<Response> {
-  const { target, under, slot, streamed, declared, digest, headers, opened: { values, plain }, secret } = out;
-  let { body } = out;
+  const { target, under, streamed, declared, digest, headers, opened: { values, plain }, secret } = out;
   const inject = credential.inject;
+  const strategy = injectorOf(inject);
   const asSent = new URL(target.href);
-  let swap: { sent: string; encoded: string; app: string } | null = null;
-  if (inject.kind === 'path') {
-    const key = credential.keys[0]!;
-    const encoded = pathValue(values[key]!);
-    const segment = encoded === null ? null : `${credential.framed!.before}${encoded}${credential.framed!.after}`;
-    if (segment === null || climbs(segment) || /^\.+$/.test(segment)) return failure(409, `${credential.name}'s ${key} is no segment of a path: empty, or with a /, \\, ?, #, %, ;, .., a space or a control character in it`);
-    const segments = target.pathname.slice(under.length).split('/');
-    const app = segments[slot]!;
-    segments[slot] = segment;
-    const pathname = `${under}${segments.join('/')}`;
-    target.pathname = pathname;
-    if (target.pathname !== pathname) return failure(409, `${credential.name}'s ${key} is no segment of a path`);
-    swap = { sent: segment, encoded: encoded!, app };
-  }
   if (streamed) headers.set('content-length', declared);
+  let applied: Applied | Response;
   try {
-    if (inject.kind === 'header') headers.set(inject.name, render(inject.template, values));
-    if (inject.kind === 'basic') headers.set('authorization', `Basic ${btoa(binary(new TextEncoder().encode(`${render(inject.user, values)}:${render(inject.password, values)}`)))}`);
-    if (inject.kind === 'query') target.searchParams.set(inject.name, render(inject.template, values));
-    if (inject.kind === 'form' || inject.kind === 'json') body = out.field!.fill(render(inject.template, values));
-    if (inject.kind === 'sigv4') {
-      for (const name of ['authorization', 'x-amz-date', 'x-amz-security-token']) headers.delete(name);
-      const given = out.payload ?? (streamed ? request.headers.get('x-amz-content-sha256') : headers.get('x-amz-content-sha256')) ?? digest;
-      const payload = given ?? hex(await crypto.subtle.digest('SHA-256', body ?? new Uint8Array(0)));
-      await signV4(request.method, target, headers, payload, {
-        accessKeyId: render(inject.accessKeyId, values),
-        secretAccessKey: render(inject.secretAccessKey, values),
-        ...(inject.sessionToken === undefined ? {} : { sessionToken: render(inject.sessionToken, values) }),
-      }, inject);
-    }
+    applied = await strategy.apply({ request, credential, inject, out, values, body: out.body });
   } catch {
-    return failure(409, `${credential.name}'s value is no valid ${inject.kind === 'query' ? 'query parameter' : 'header value'}: a line break in it, say`);
+    return failure(409, `${credential.name}'s value is no valid ${strategy.errorKind ?? 'header value'}: a line break in it, say`);
   }
+  if (applied instanceof Response) return applied;
+  const { body, swap, injected } = applied;
   if (out.field !== null || out.checks !== null) {
     for (const name of ['repr-digest', 'digest', 'content-md5']) headers.delete(name);
     if (headers.has('content-digest')) headers.set('content-digest', contentDigest(await bodyDigest(body!)));
@@ -1684,14 +1716,23 @@ async function send(request: Request, credential: Located, out: Sending): Promis
     }
   }
 
-  const injected = inject.kind === 'header' ? [headers.get(inject.name)!] : inject.kind === 'form' || inject.kind === 'json' ? [render(inject.template, values)]
-    : inject.kind === 'basic' ? [headers.get('authorization')!.slice('Basic '.length)]
-    : inject.kind === 'sigv4' ? [headers.get('authorization')!] : inject.kind === 'path' ? [swap!.sent, swap!.encoded] : [target.searchParams.get(inject.name)!];
-  const secrets = Object.entries(values).filter(([key]) => !plain.includes(key)).map(([, value]) => value);
-  const made = credential.keys.some((key) => !plain.includes(key)) ? injected : [];
-  const known = [...secrets.flatMap((value) => [value, value.trim()]), ...made];
-  const echoes = [...new Set([...new Set(known)].flatMap(echoed))];
-  const redact = redactor(echoes);
+  const plainSet = plain.length === 0 ? null : new Set(plain);
+  const secrets: string[] = [];
+  for (const [key, value] of Object.entries(values)) {
+    if (plainSet?.has(key)) continue;
+    secrets.push(value);
+    const trimmed = value.trim();
+    if (trimmed !== value) secrets.push(trimmed);
+  }
+  let echoes: string[] = [];
+  let redact: Redactor = NOOP_REDACTOR;
+  if (secrets.length > 0) {
+    const seen = new Set<string>();
+    for (const value of secrets) for (const form of echoed(value)) seen.add(form);
+    for (const value of injected) for (const form of echoed(value)) seen.add(form);
+    echoes = [...seen];
+    redact = redactor(echoes);
+  }
 
   const upload = streamed ? scanned(request.body!, Number(declared), secret, digest) : null;
   let upstream: Response;
@@ -1706,7 +1747,7 @@ async function send(request: Request, credential: Located, out: Sending): Promis
   } catch (error) {
     const refused = upload?.refused() ?? null;
     if (refused !== null) return failure(400, refused);
-    const said = binary(new TextEncoder().encode(error instanceof Error ? error.message : String(error)));
+    const said = binary(ENCODER.encode(error instanceof Error ? error.message : String(error)));
     const message = new TextDecoder().decode(Buffer.from(redact.whole(said), 'latin1'));
     return failure(502, `${target.host} did not answer${credential.egress === undefined ? '' : ` through ${credential.name}'s egress`}: ${message}`);
   }
@@ -1718,13 +1759,13 @@ async function send(request: Request, credential: Located, out: Sending): Promis
     const inside = to !== null && to.origin === credential.base.origin && (to.pathname === under || to.pathname.startsWith(`${under}/`));
     if (inside) {
       const moved = new URL(`${out.proxied}${swap === null ? to.pathname.slice(under.length) : swappedBack(to.pathname.slice(under.length), swap)}${to.search}`);
-      if (inject.kind === 'query' && out.back !== null) moved.searchParams.set(inject.name, out.back);
+      strategy.rewriteRedirect?.(moved, out.back, inject);
       at = swap === null ? moved.href : redact.whole(moved.href);
     } else if (upstream.status >= 300 && upstream.status < 400) {
       await upstream.body?.cancel();
       return failure(502, `the upstream redirected outside ${credential.name}'s, where its key does not go`);
     } else at = redact.whole(raw!);
-    if (swap !== null && at !== null) {
+    if (swap !== null && at !== null && redact.any) {
       const read = readAsURL(at);
       if (redactor(echoes.flatMap((form) => [form, readAsURL(form)])).whole(read) !== read) {
         await upstream.body?.cancel();
@@ -1740,16 +1781,11 @@ async function send(request: Request, credential: Located, out: Sending): Promis
   return redacted(upstream, redact, at);
 }
 
-function readAsURL(text: string): string {
-  return bytesOf(text).replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
-}
+const readAsURL = (text: string) => bytesOf(text).replace(/[\t\n\r]/g, '').replaceAll('\\', '/');
 
 function swappedBack(path: string, { sent, app }: { sent: string; app: string }): string {
   const value = bytesOf(sent);
-  return path
-    .split('/')
-    .map((segment) => (bytesOf(segment) === value ? app : segment))
-    .join('/');
+  return path.split('/').map((segment) => (bytesOf(segment) === value ? app : segment)).join('/');
 }
 
 function echoed(value: string): string[] {
@@ -1768,12 +1804,8 @@ function echoed(value: string): string[] {
   ];
 }
 
-function binary(bytes: Uint8Array): string {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
-}
-
+const binary = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('latin1');
 const binaryBytes = (text: string) => Buffer.from(text, 'latin1');
-
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 function scanned(body: ReadableStream<Uint8Array>, length: number, secret: Sending['secret'], digest: string | null): { body: ReadableStream<Uint8Array>; refused: () => string | null } {
@@ -1834,69 +1866,35 @@ function carries(value: string, pattern: RegExp = HANDLE): boolean {
   }
 }
 
-function bytesOf(text: string): string {
-  return text.replace(/%([0-9a-f]{2})/gi, (_, byte: string) => String.fromCharCode(parseInt(byte, 16)));
-}
-
-function sentTo(credential: Resolved, target: URL): Upstream {
-  return { credential: credential.name, host: target.hostname, ...(credential.egress === undefined ? {} : { egress: true }) };
-}
+const bytesOf = (text: string) => text.replace(/%([0-9a-f]{2})/gi, (_, byte: string) => String.fromCharCode(parseInt(byte, 16)));
+const sentTo = (credential: Resolved, target: URL): Upstream => ({ credential: credential.name, host: target.hostname, ...(credential.egress === undefined ? {} : { egress: true }) });
 
 function handleIn(request: Request, credential: Resolved, target: URL, relative: string | null, field: string | null = null): string | null {
   const explicit = request.headers.get('x-coffre-handle');
   if (explicit !== null) return HANDLE.exec(explicit)?.[0] ?? null;
-  const inject = credential.inject;
-  let slot: string | null = null;
-  if (inject.kind === 'header') slot = request.headers.get(inject.name);
-  if (inject.kind === 'query') slot = target.searchParams.get(inject.name);
-  if (inject.kind === 'form' || inject.kind === 'json') slot = field;
-  if (inject.kind === 'path') slot = relative === null ? null : appSegment(credential, relative);
-  if (inject.kind === 'sigv4') slot = /Credential=([^/,\s]+)\//.exec(request.headers.get('authorization') ?? '')?.[1] ?? null;
-  if (inject.kind === 'basic') {
-    const basic = /^Basic\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '');
-    try {
-      slot = basic === null ? null : atob(basic[1]!);
-    } catch {
-      slot = null;
-    }
-  }
+  const slot = injectorOf(credential.inject).extract(request, target, credential, credential.inject, relative, field);
   return slot === null ? null : handleOf(credential, slot);
 }
 
-function handleOf(credential: Resolved, slot: string): string | null {
-  return credential.shape === undefined ? (HANDLE.exec(slot)?.[0] ?? null) : (credential.shape.exec(slot)?.[1] ?? null);
-}
+const handleOf = (credential: Resolved, slot: string) =>
+  credential.shape === undefined ? (HANDLE.exec(slot)?.[0] ?? null) : (credential.shape.exec(slot)?.[1] ?? null);
 
 function appSegment(credential: Resolved, relative: string): string | null {
   const at = credential.framed === undefined ? -1 : pathSlot(credential.framed, relative);
   return at === -1 ? null : bytesOf(relative.split('/')[at]!);
 }
 
-function bearer(request: Request): string | null {
-  return /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] ?? null;
-}
-
-type BodyRule = Extract<Inject, { kind: 'form' | 'json' }>;
-
-function inBody(inject: Inject): inject is BodyRule {
-  return inject.kind === 'form' || inject.kind === 'json';
-}
-
-type Field = { value: string; rest: string; fill: (value: string) => Uint8Array<ArrayBuffer> };
+const bearer = (request: Request) => /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] ?? null;
 
 function fieldIn(request: Request, body: Uint8Array | undefined, name: string, inject: BodyRule): Field | Response {
   const type = inject.kind === 'form' ? 'application/x-www-form-urlencoded' : 'application/json';
   if (body === undefined || body.length === 0) return failure(400, `${name} takes its key in the ${inject.name} field of the body: send one, ${type}, with a POST or the like`);
-  if (parseContentType(request) !== type) {
-    return failure(415, `${name} takes its key in the ${inject.name} field of an ${type} body, UTF-8 and not compressed`);
-  }
+  if (parseContentType(request) !== type) return failure(415, `${name} takes its key in the ${inject.name} field of an ${type} body, UTF-8 and not compressed`);
   const found = (inject.kind === 'form' ? formField : jsonField)(body, inject.name);
   return typeof found === 'string' ? failure(400, `the body ${found}, where ${name} takes its key`) : found;
 }
 
-function alike(name: string): string {
-  return name.split('[', 1)[0]!.toUpperCase().toLowerCase().replace(/[^a-z0-9]/g, '');
-}
+const alike = (name: string) => name.split('[', 1)[0]!.toUpperCase().toLowerCase().replace(/[^a-z0-9]/g, '');
 
 function formField(bytes: Uint8Array, name: string): Field | string {
   const pairs = binary(bytes).split('&', MAX_FIELDS + 1);
@@ -1973,10 +1971,8 @@ function jsonField(bytes: Uint8Array, name: string): Field | string {
   if (named) return `gives ${name} as no string`;
   if (found === null) return `has no ${name} field at its top`;
   const { start, end, value } = found;
-  return { value, rest: rest.join('\n'), fill: (filled) => new TextEncoder().encode(`${text.slice(0, start)}${JSON.stringify(filled)}${text.slice(end)}`) };
+  return { value, rest: rest.join('\n'), fill: (filled) => ENCODER.encode(`${text.slice(0, start)}${JSON.stringify(filled)}${text.slice(end)}`) };
 }
-
-type Fillable = { content: Carried; field: Field };
 
 async function fillable(request: Request, credential: Resolved, inject: BodyRule): Promise<Fillable | Response> {
   const content = await carried(request, credential, null);
@@ -1996,7 +1992,7 @@ async function peekField(request: Request, credential: Resolved): Promise<Fillab
   }
 }
 
-async function boundedBody(request: Request, max = MAX_BODY_BYTES): Promise<Uint8Array<ArrayBuffer> | undefined | null> {
+async function boundedBody(request: Request, max = MAX_BODY_BYTES): Promise<Bytes | undefined | null> {
   if (Number(request.headers.get('content-length') ?? '0') > max) return null;
   if (request.body === null) return undefined;
   const reader = request.body.getReader();
@@ -2021,11 +2017,10 @@ async function boundedBody(request: Request, max = MAX_BODY_BYTES): Promise<Uint
   return body;
 }
 
-function render(template: string, values: Record<string, string>): string {
-  return template.replace(TEMPLATE_KEY, (_, key: string) => values[key]!);
-}
+const render = (template: string, values: Record<string, string>) => template.replace(TEMPLATE_KEY, (_, key: string) => values[key]!);
 
 type Redactor = { scrub: (text: string, final: boolean) => { done: string; rest: string }; whole: (text: string) => string; any: boolean };
+const NOOP_REDACTOR: Redactor = { scrub: (text) => ({ done: text, rest: '' }), whole: (text) => text, any: false };
 
 function redactor(values: string[]): Redactor {
   const forms = values.filter((value) => value.length >= MIN_REDACTED).flatMap((value) => {
@@ -2033,10 +2028,10 @@ function redactor(values: string[]): Redactor {
     return /^[\u0000-\u00ff]*$/.test(value) && value !== utf8 ? [utf8, value] : [utf8];
   });
   const secrets = [...new Set(forms)].sort((a, b) => b.length - a.length);
-  const pattern = secrets.length === 0 ? null : new RegExp(secrets.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-  const longest = secrets[0]?.length ?? 0;
+  if (secrets.length === 0) return NOOP_REDACTOR;
+  const pattern = new RegExp(secrets.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  const longest = secrets[0]!.length;
   const scrub = (text: string, final: boolean): { done: string; rest: string } => {
-    if (pattern === null) return { done: text, rest: '' };
     const settled = final ? text.length : Math.max(0, text.length - longest + 1);
     let done = '';
     let from = 0;
@@ -2051,18 +2046,18 @@ function redactor(values: string[]): Redactor {
     while (hold < text.length && !secrets.some((secret) => secret.startsWith(text.slice(hold)) || text.startsWith(secret, hold))) hold += 1;
     return { done: done + text.slice(from, hold), rest: text.slice(hold) };
   };
-  return { scrub, whole: (text) => scrub(text, true).done, any: pattern !== null };
+  return { scrub, whole: (text) => scrub(text, true).done, any: true };
 }
 
 function redacted(upstream: Response, { scrub, whole, any }: Redactor, location: string | null): Response {
   const headers = new Headers();
-  for (const [name, value] of upstream.headers) if (!DROPPED_ANSWER.has(name)) headers.set(name, whole(value));
+  for (const [name, value] of upstream.headers) if (!DROPPED_ANSWER.has(name)) headers.set(name, any ? whole(value) : value);
   if (location !== null) headers.set('location', location);
   for (const name of ['expires', 'pragma', 'age', 'surrogate-control', 'cdn-cache-control', 'cloudflare-cdn-cache-control']) headers.delete(name);
   headers.set('cache-control', 'no-store');
   headers.set('content-security-policy', "sandbox; default-src 'none'; frame-ancestors 'none'");
   headers.set('x-content-type-options', 'nosniff');
-  const init = { status: upstream.status, statusText: whole(upstream.statusText), headers };
+  const init = { status: upstream.status, statusText: any ? whole(upstream.statusText) : upstream.statusText, headers };
   const type = upstream.headers.get('content-type') ?? '';
   const text = /^text\/|json|xml|javascript|x-www-form-urlencoded|event-stream/i.test(type);
   if (upstream.body === null || !text || !any) return new Response(upstream.body, init);
@@ -2096,16 +2091,9 @@ function resolve(name: string, credential: Credential, insecure: boolean): Resol
     }));
   }
   const inject = credential.inject;
-  const templates = inject.kind === 'basic' ? [inject.user, inject.password]
-    : inject.kind === 'sigv4' ? [inject.accessKeyId, inject.secretAccessKey, ...(inject.sessionToken === undefined ? [] : [inject.sessionToken])]
-    : [inject.template];
-  if ((inject.kind === 'header' || inject.kind === 'query') && !/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(inject.name)) throw new Error(`credentialProxy: ${name} injects into ${JSON.stringify(inject.name)}, which is no header or parameter name`);
-  if (inBody(inject) && !/^(?=.*[A-Za-z0-9])[A-Za-z0-9_.-]{1,128}$/.test(inject.name)) throw new Error(`credentialProxy: ${name} fills the field ${JSON.stringify(inject.name)}, which is no field name: letters, digits and _.-, a letter or digit among them, at the top of the body`);
-  const framed = inject.kind === 'path' ? (typeof inject.template === 'string' ? PATH_TEMPLATE.exec(inject.template) : null) : undefined;
-  if (framed === null) throw new Error(`credentialProxy: ${name}'s path() is one segment naming one key once, path('bot{TELEGRAM_BOT_TOKEN}'), the text around it letters, digits and -._~!$&'()*+,=:@; got ${JSON.stringify((inject as { template: unknown }).template)}`);
-  if (framed !== undefined && credential.placeholder?.kind === 'prefix' && credential.placeholder.prefix.includes('/')) throw new Error(`credentialProxy: ${name}'s prefix() has a /, and its path() rule takes the placeholder in one segment`);
-  if (inject.kind === 'sigv4' && (!/^[a-z0-9-]{1,32}$/.test(inject.region) || !/^[a-z0-9-]{1,32}$/.test(inject.service))) throw new Error(`credentialProxy: ${name} signs for a region and a service, eu-west-3 and s3`);
-  const keys = [...new Set(templates.flatMap((template) => [...template.matchAll(TEMPLATE_KEY)].map((match) => match[1]!)))];
+  const strategy = injectorOf(inject);
+  const { framed } = strategy.validate(name, inject, credential);
+  const keys = [...new Set(strategy.templates(inject).flatMap((template) => [...template.matchAll(TEMPLATE_KEY)].map((match) => match[1]!)))];
   if (keys.length === 0) throw new Error(`credentialProxy: ${name}'s rule names no key: write it as {KEY}, as header('x-api-key', '{SCHUMANN_API_KEY}')`);
   if ('egress' in credential && typeof credential.egress?.fetch !== 'function') {
     throw new Error(credential.egress === undefined
@@ -2114,15 +2102,13 @@ function resolve(name: string, credential: Credential, insecure: boolean): Resol
   }
   if (credential.paths !== undefined && credential.paths.some((path) => !path.startsWith('/'))) throw new Error(`credentialProxy: ${name}'s paths start with /`);
   const ruled = credential.rules === undefined ? undefined : rulesOf(name, credential.rules);
-  if (ruled?.some((rule) => rule.body !== undefined) && (inBody(inject) || inject.kind === 'sigv4')) {
+  if (ruled?.some((rule) => rule.body !== undefined) && strategy.forbidsBodyCheck === true) {
     throw new Error(`credentialProxy: ${name}'s rules check a body, which a ${inject.kind} rule's key would change or sign as the app sent it: check bodies on a credential whose key goes in a header, the query, the path or Basic`);
   }
   const shape = credential.placeholder === undefined && framed === undefined ? undefined : placeholderShape(name, credential.placeholder, inject);
   limited(name, credential.limit);
-  return { ...credential, ...(ruled === undefined ? {} : { ruled }), ...(shape === undefined ? {} : { shape }), ...(framed === undefined ? {} : { framed: { before: framed[1]!, after: framed[3]! } }), name, base, keys };
+  return { ...credential, ...(ruled === undefined ? {} : { ruled }), ...(shape === undefined ? {} : { shape }), ...(framed === undefined ? {} : { framed }), name, base, keys };
 }
-
-const ENVIRONMENT = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 function upstreamOf(what: string, upstream: unknown, insecure: boolean): URL {
   let base: URL;
@@ -2165,60 +2151,53 @@ async function open(request: Request, coffre: PluginContext, proxy: Proxy): Prom
     return failure(400, 'the path is not valid percent-encoding');
   }
   const name = place[2]!;
-  const tunnel = proxy.tunnels.get(name);
+  const tunnel = getKind(proxy, name, 'tunnel');
   if (tunnel === undefined) return failure(404, `this instance has no tunnel ${JSON.stringify(name)}: its deployment's credentialProxy names them`);
   const path = `${place[0]}/${place[1]}`;
   const caller = await workloadOf(request, coffre, { place: path });
   if (caller instanceof Response) return caller;
-  if (caller !== null) return workloadTunnel(request, coffre, proxy, caller, name, tunnel);
+  if (caller !== null) {
+    const token = sessionToken(request);
+    if (token === null || caller.path === null) return nonced(failure(403, "a tunnel is a session's, which names its environment"), caller);
+    let opened: Used;
+    try {
+      opened = await coffre.use(caller, { path: caller.path, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
+    } catch (error) {
+      if (!(error instanceof CoffreError)) throw error;
+      return nonced(relayed(error), caller);
+    }
+    if (!constraintsAllow(opened.workload?.constraints ?? null, { place: caller.path, credential: name })) return nonced(failure(403, `this narrowed session may not open ${name}`, 'narrowed'), caller);
+    const bound = Math.min(proxy.recheckMs, WORKLOAD_RECHECK_MS);
+    const result = openTunnelSession(coffre, proxy, tunnel, { path: caller.path, read: caller.path, name, who: caller, handle: null, group: groupKey(`dpop\n${token}`, caller.path, name), url: opened.values[tunnel.key]!, every: (bound * 2) / 3, bound, until: null });
+    return result instanceof Response ? nonced(result, caller) : result;
+  }
   const handle = bearer(request);
   if (handle === null || !WHOLE_HANDLE.test(handle)) return failure(401, 'send the handle `coffre run` made as a bearer token');
   const { expiresAt } = await coffre.handle(handle);
   const read = readOf(proxy, path);
-  const used = await coffre.use(handle, { path: read, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
-  const db = dialled(proxy, path, name, tunnel, used.values[tunnel.key]!);
-  if (db instanceof Response) return db;
-  const key = groupKey(handle, path, name);
-  const stands = () => coffre.stands(handle, { path: read, keys: [tunnel.key], upstream: name });
-  return session(tunnel, {
-    handle,
-    group: key,
-    database: db,
-    stands: async () => (proxy.groups.get(key)?.stands ?? true) && (await stands().catch(() => false)),
-    watch: (end) => watch(proxy, key, { route: proxy.stored?.get(name)?.digest, check: { every: proxy.recheckMs, run: stands }, bound: proxy.recheckMs + Math.min(proxy.recheckMs, RECHECK_DEADLINE_MS), until: Date.parse(expiresAt) }, end),
-  });
+  const opened = await coffre.use(handle, { path: read, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
+  return openTunnelSession(coffre, proxy, tunnel, { path, read, name, who: handle, handle, group: groupKey(handle, path, name), url: opened.values[tunnel.key]!, every: proxy.recheckMs, bound: proxy.recheckMs + Math.min(proxy.recheckMs, RECHECK_DEADLINE_MS), until: Date.parse(expiresAt) });
 }
 
-async function workloadTunnel(request: Request, coffre: PluginContext, proxy: Proxy, caller: WorkloadUse, name: string, tunnel: Tunnel): Promise<Response | SocketSession> {
-  const token = sessionToken(request);
-  if (token === null || caller.path === null) return nonced(failure(403, "a tunnel is a session's, which names its environment"), caller);
-  const path = caller.path;
-  let used;
-  try {
-    used = await coffre.use(caller, { path, keys: [tunnel.key], purpose: 'use', upstream: { credential: name } });
-  } catch (error) {
-    if (!(error instanceof CoffreError)) throw error;
-    return nonced(relayed(error), caller);
-  }
-  if (!constraintsAllow(used.workload?.constraints ?? null, { place: path, credential: name })) return nonced(failure(403, `this narrowed session may not open ${name}`, 'narrowed'), caller);
-  const db = dialled(proxy, path, name, tunnel, used.values[tunnel.key]!);
-  if (db instanceof Response) return nonced(db, caller);
-  const key = groupKey(`dpop\n${token}`, path, name);
-  const bound = Math.min(proxy.recheckMs, WORKLOAD_RECHECK_MS);
-  const stands = () => coffre.stands(caller, { path, keys: [tunnel.key], upstream: name });
-  return session(tunnel, {
-    handle: null,
-    group: key,
+function openTunnelSession(
+  coffre: PluginContext, proxy: Proxy, tunnel: Tunnel,
+  cfg: { path: string; read: string; name: string; who: User; handle: string | null; group: string; url: string; every: number; bound: number; until: number | null },
+): Response | SocketSession {
+  const db = dialled(proxy, cfg.path, cfg.name, tunnel, cfg.url);
+  if (db instanceof Response) return db;
+  const stands = () => coffre.stands(cfg.who, { path: cfg.read, keys: [tunnel.key], upstream: cfg.name });
+  const network = tunnel.connect;
+  const given = {
+    handle: cfg.handle,
+    group: cfg.group,
     database: db,
-    stands: async () => (proxy.groups.get(key)?.stands ?? true) && (await stands().catch(() => false)),
-    watch: (end) => watch(proxy, key, { route: proxy.stored?.get(name)?.digest, check: { every: (bound * 2) / 3, run: stands }, bound, until: null }, end),
-  });
+    stands: async () => (proxy.groups.get(cfg.group)?.stands ?? true) && (await stands().catch(() => false)),
+    watch: (end: () => void) => watch(proxy, cfg.group, { route: proxy.stored?.get(cfg.name)?.digest, check: { every: cfg.every, run: stands }, bound: cfg.bound, until: cfg.until }, end),
+  };
+  return (client, connect) => tunnelPostgres(client, { ...given, connect: network === undefined ? connect : through(network) });
 }
 
 const groupKey = (credential: string, path: string, name: string) => `${credential}\0${path}\0${name}`;
-
-const RECHECK_DEADLINE_MS = 10_000;
-const WORKLOAD_RECHECK_MS = 15_000;
 
 function dialled(proxy: Proxy, path: string, name: string, tunnel: Tunnel, url: string): Database | Response {
   let db: Database;
@@ -2236,11 +2215,6 @@ function dialled(proxy: Proxy, path: string, name: string, tunnel: Tunnel, url: 
     return failure(403, `${path}'s ${tunnel.key} names its host by name, which the tunnel ${name} dials only when its hosts list it: a name may resolve to a private address`);
   }
   return db;
-}
-
-function session(tunnel: Tunnel, given: Omit<Parameters<typeof tunnelPostgres>[1], 'connect'>): SocketSession {
-  const network = tunnel.connect;
-  return (client, connect) => tunnelPostgres(client, { ...given, connect: network === undefined ? connect : through(network) });
 }
 
 function through(network: Network): Connect {
@@ -2336,8 +2310,8 @@ function checkTunnel(name: string, tunnel: Tunnel, insecure: boolean): Tunnel {
 function checkSigner<T extends Signer | Cipher>(name: string, signer: T, what: 'signer' | 'verifier' | 'cipher'): T {
   if (!NAME.test(name)) throw new Error(`credentialProxy: a ${what}'s name is lowercase letters, digits and dashes; got ${JSON.stringify(name)}`);
   if (!KEY.test(signer.key)) throw new Error(`credentialProxy: ${what} ${name} names the key that holds its ${{ hmac: 'secret, YOUSIGN_WEBHOOK_SECRET', 'private-key': 'private key, DFNS_PRIVATE_KEY', 'aes-gcm': 'key, BILLING_TOKEN_KEY' }[signer.kind]}`);
-  if (signer.kind === 'aes-gcm') {
-    if (signer.maxBytes !== undefined && !(Number.isInteger(signer.maxBytes) && signer.maxBytes >= 1 && signer.maxBytes <= MAX_MESSAGE_BYTES)) throw new Error(`credentialProxy: cipher ${name}'s maxBytes is a whole number of bytes, ${sized(MAX_MESSAGE_BYTES)} at most`);
+  if (signer.kind === 'aes-gcm' && signer.maxBytes !== undefined && !(Number.isInteger(signer.maxBytes) && signer.maxBytes >= 1 && signer.maxBytes <= MAX_MESSAGE_BYTES)) {
+    throw new Error(`credentialProxy: cipher ${name}'s maxBytes is a whole number of bytes, ${sized(MAX_MESSAGE_BYTES)} at most`);
   }
   if (signer.kind === 'hmac') {
     const most = what === 'signer' ? MAX_RAW_MESSAGE_BYTES : MAX_MESSAGE_BYTES;
@@ -2356,19 +2330,9 @@ function checkListed(option: 'generate', listed: Record<string, 'all' | readonly
   return new Map(Object.entries(listed));
 }
 
-function answer(body: unknown): Response {
-  return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-}
-
-export type ProxyReason = 'bound' | 'late' | 'narrowed' | 'no_upstream' | 'rule' | 'unsigned_upload';
-
-function failure(status: number, message: string, reason?: ProxyReason): Response {
-  return proxyRefusal(status, message, reason);
-}
-
-function relayed(error: CoffreError): Response {
-  return proxyRefusal(error.status, error.message, error.reason ?? error.code);
-}
+const answer = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+const failure = (status: number, message: string, reason?: ProxyReason) => proxyRefusal(status, message, reason);
+const relayed = (error: CoffreError) => proxyRefusal(error.status, error.message, error.reason ?? error.code);
 
 function proxyRefusal(status: number, message: string, reason?: string): Response {
   return new Response(JSON.stringify({ error: 'credential_proxy', message, ...(reason === undefined ? {} : { reason }) }), {
@@ -2401,6 +2365,6 @@ function checkLimit(name: string, limit: Limit | undefined): Limit {
   return limit;
 }
 
-function limited(name: string, limit: Limits | undefined): void {
+const limited = (name: string, limit: Limits | undefined) => {
   if (typeof limit !== 'function') checkLimit(name, limit);
-}
+};

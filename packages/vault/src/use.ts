@@ -201,36 +201,37 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
   const at = vault.now();
   const keyed = (key: SQL) => (ask.keys === null ? sql`true` : sql`${key} = ANY(${sql.param(ask.keys)}::text[])`);
   const service = ask.bound;
+  const personal = service === null && ask.mine;
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
   const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
   const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
+  const cCte = service === null ? sql`c AS (SELECT * FROM credentials WHERE token_hash = decode(${ask.token!.toString('hex')}, 'hex')),` : sql``;
+  const mineCte = personal ? sql`mine AS (SELECT e.* FROM environments e, base, c WHERE e.parent_id = base.id AND e.owner = c.principal AND strpos(e.slug, '~') = 0),` : sql``;
+  const mineArm = personal ? sql` UNION SELECT * FROM mine` : sql``;
+  const lineageCte = service === null ? sql`,
+      lineage AS (SELECT t.* FROM credentials t WHERE t.id = ANY(ARRAY(SELECT above.id::uuid FROM c, jsonb_array_elements_text(CASE WHEN c.kind IN ('workload', 'mcp', 'handle') AND c.ancestors ~ '^[[]("${ID}"(,"${ID}")*)?[]]$' THEN c.ancestors::jsonb END) AS above(id))))` : sql``;
+  const tokenParts = service === null ? sql`
+    UNION ALL SELECT 'credential', to_jsonb(c) FROM c
+    UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
+    UNION ALL SELECT 'ancestor', to_jsonb(t) FROM lineage t` : sql``;
   const started = performance.now();
   const found = await rowsOf<{ part: keyof Seen | 'route'; row: Wire; read_at: number }>(vault.db, sql`
     WITH RECURSIVE
-      c AS (SELECT * FROM credentials WHERE ${ask.token === null ? sql`false` : sql`token_hash = decode(${ask.token.toString('hex')}, 'hex')`}),
+      ${cCte}
       caller_grants AS (SELECT t.* FROM ${of('grants', 'principal')}),
       p AS (SELECT * FROM projects WHERE slug = ${ask.project}),
       base AS (SELECT e.* FROM environments e, p WHERE e.project_id = p.id AND e.slug = ${ask.environment}),
-      mine AS (SELECT e.* FROM environments e, base, c WHERE ${ask.mine} AND e.parent_id = base.id AND e.owner = c.principal AND strpos(e.slug, '~') = 0),
-      -- UNION, not UNION ALL: a loop someone wrote around the vault ends where it closes.
-      chain AS (SELECT * FROM base UNION SELECT * FROM mine UNION SELECT e.* FROM environments e JOIN chain ON e.id = chain.parent_id),
-      -- By the project too: the index on secrets leads with it, and an environment's parents are its project's.
+      ${mineCte}
+      chain AS (SELECT * FROM base${mineArm} UNION SELECT e.* FROM environments e JOIN chain ON e.id = chain.parent_id),
       keyed AS (SELECT s.* FROM secrets s WHERE s.project_id = (SELECT id FROM p) AND s.environment_id IN (SELECT id FROM chain) AND ${keyed(sql`s.key`)}),
-      held AS (SELECT * FROM keyed UNION SELECT s.* FROM secrets s WHERE s.id IN (SELECT source_id FROM keyed)),
-      -- A narrowed session's sessions above it, an MCP token's connection and a handle's maker: an array the statement works out once, so each id is one lookup by the key.
-      -- Read before its MAC is checked, so only what is shaped like ids is cast: a row someone else wrote is no row, not an error.
-      lineage AS (SELECT t.* FROM credentials t WHERE t.id = ANY(ARRAY(SELECT above.id::uuid FROM c, jsonb_array_elements_text(CASE WHEN c.kind IN ('workload', 'mcp', 'handle') AND c.ancestors ~ '^[[]("${ID}"(,"${ID}")*)?[]]$' THEN c.ancestors::jsonb END) AS above(id))))
+      held AS (SELECT * FROM keyed UNION SELECT s.* FROM secrets s WHERE s.id IN (SELECT source_id FROM keyed))${lineageCte}
     SELECT part, row, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (
-    SELECT 'credential' AS part, to_jsonb(c) AS row FROM c
-    UNION ALL SELECT 'principal', to_jsonb(t) FROM ${of('principals', 'id')}
-    UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
+    SELECT 'principal' AS part, to_jsonb(t) AS row FROM ${of('principals', 'id')}
+    ${tokenParts}
     ${routePart}
     UNION ALL SELECT 'grant', to_jsonb(t) FROM caller_grants t
-    -- Scopes carry their issued permissions. Only grants need current project roles, including grants at a reference's source.
     UNION ALL SELECT 'role', to_jsonb(t) FROM roles t WHERE t.instance OR t.id IN (SELECT role FROM caller_grants)
-    -- What a trust binding issued names it, by its id, and only for a row that has one: cast only when shaped like one, as above.
     UNION ALL SELECT 'binding', to_jsonb(t) FROM ${service === null ? sql`bindings t, c WHERE t.id = CASE WHEN c.created_by ~ '^binding:${ID}$' THEN substr(c.created_by, 9)::uuid END` : sql`bindings t WHERE t.principal = ${service} AND t.profile = 'cloudflare' AND t.revoked_at IS NULL`}
-    UNION ALL SELECT 'ancestor', to_jsonb(t) FROM lineage t
     UNION ALL SELECT 'policy', to_jsonb(t) FROM ${service === null ? sql`policy t, c WHERE c.kind = 'workload'` : sql`policy t`}
     UNION ALL SELECT 'project', to_jsonb(t) FROM projects t WHERE t.id IN (SELECT project_id FROM held UNION ALL SELECT id FROM p)
     UNION ALL SELECT 'environment', to_jsonb(t) FROM environments t WHERE t.id IN (SELECT environment_id FROM held UNION ALL SELECT id FROM chain)

@@ -12,7 +12,9 @@ test('definitions have canonical JSON, with header names and methods normalized 
   const b = parse({ methods: ['POST'], rules: [{ verdict: 'allow', methods: ['GET'], path: '/**' }], upstream: { dev: upstream.dev, prod: upstream.prod }, name: row.name, kind: row.kind, inject: { template: '{KEY}', name: 'x-key', kind: 'header' } });
   assert.equal(JSON.stringify(a.definition), JSON.stringify(b.definition));
   assert.deepEqual(Object.keys(a.definition), ['inject', 'kind', 'methods', 'name', 'rules', 'upstream']);
-  const compiled = proxyOf([a]).credentials.get(row.name)!;
+  const entry = proxyOf([a]).entries.get(row.name)!;
+  assert.equal(entry.kind, 'credential');
+  const compiled = entry.value;
   assert.deepEqual(compiled.keys, ['KEY']);
   assert.deepEqual(compiled.methods, ['POST']);
   assert.deepEqual(compiled.ruled?.[0]?.methods, new Set(['GET']));
@@ -67,9 +69,10 @@ test('hmac stored definitions accept boolean multiVersion and reject non-boolean
   const signer = parse({ name: 'tok', kind: 'signer', signer: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: true } });
   const verifier = parse({ name: 'hook', kind: 'verifier', verifier: { kind: 'hmac', key: 'K', encoding: 'base64', keyEncoding: 'base64', multiVersion: false } });
   const maps = proxyOf([signer, verifier]);
-  const tok = maps.signers.get('tok');
-  assert.equal(tok?.kind === 'hmac' && tok.multiVersion, true);
-  assert.equal(maps.verifiers.get('hook')?.multiVersion, false);
+  const tok = maps.entries.get('tok');
+  const hook = maps.entries.get('hook');
+  assert.equal(tok?.kind === 'signer' && tok.value.kind === 'hmac' && tok.value.multiVersion, true);
+  assert.equal(hook?.kind === 'verifier' && hook.value.multiVersion, false);
   assert.throws(() => parse({ name: 'bad', kind: 'verifier', verifier: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: 'yes' } }), /verifier\.multiVersion/);
   assert.throws(() => parse({ name: 'bad', kind: 'signer', signer: { kind: 'hmac', key: 'K', encoding: 'hex', multiVersion: 1 } }), /signer\.multiVersion/);
 });

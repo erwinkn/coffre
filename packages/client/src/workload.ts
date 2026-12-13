@@ -2,11 +2,11 @@ import type { JsonObject } from './json.ts';
 import { computeFailure, computeMethods, signMethod } from './compute.ts';
 import { credentialPath, type ProxiedCredential } from './credential.ts';
 import type {
-  BatchOptions, Decrypted, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, RewrapBatchItem,
+  BatchOptions, Decrypted, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, PresignOptions, RewrapBatchItem,
   Rewrapped, RewrapOptions, Sealed, SignatureFormat, SignBatchItem, Signed, VerifyBatchItem, Verified,
 } from './credential.ts';
 export type {
-  BatchOptions, DecryptBatchItem, Decrypted, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, JwksKey, RewrapBatchItem,
+  BatchOptions, DecryptBatchItem, Decrypted, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, JwksKey, PresignOptions, RewrapBatchItem,
   Rewrapped, RewrapOptions, Sealed, SignatureFormat, SignBatchItem, Signed, SignOptions, VerifyBatchItem, Verified, VerifyOptions,
 } from './credential.ts';
 import { bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, generateProofKey, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
@@ -16,6 +16,11 @@ import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 export { aws, azure, enrollment, fly, gcp, github, keyAudience, kubernetes, KUBERNETES_TOKEN, oidc, vercel } from './workload-proofs.ts';
 export type { AwsCredentials, PlatformProof, Proof, ProofContext } from './workload-proofs.ts';
 export { CoffreError } from './index.ts';
+export {
+  bytesInput, COMPUTE_BATCH_FIELDS, COMPUTE_OPERATIONS, decodePlaintext, decodeRewrapped, isVersion, measureWireBytes,
+  namedCredential, parseAesByteItem, parseBatchByteCall, parsePresignByteCall, parseSealedByteCall, plainObject, rawSignQuery,
+  type AesOp, type BatchOp, type ByteCall, type ByteItem, type ComputeOp,
+} from './compute.ts';
 
 type Fetch = typeof fetch;
 
@@ -55,8 +60,6 @@ export interface Workload {
 export interface UsedCredential extends Omit<ProxiedCredential, 'url'> {
   mint<T = Record<string, string>>(): Promise<T & { expiresAt: string }>;
 }
-
-export type PresignOptions = { expiresIn?: number; method?: 'GET' | 'HEAD'; query?: Record<string, string> };
 
 export interface CoffreBinding {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;

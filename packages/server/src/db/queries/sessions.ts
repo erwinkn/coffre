@@ -2,14 +2,14 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
-export type RoutedSession = { id: string; principal: string; jkt: string };
+export type RoutedSession = { id: string; principal: string; jkt: string; expiresAt: Date };
 
 export async function routedSession(db: Queryable, tokenHash: Buffer): Promise<RoutedSession | null> {
-  const [row] = await rowsOf<RoutedSession>(db, sql`
-    SELECT id, principal, jkt FROM credentials
+  const [row] = await rowsOf<Omit<RoutedSession, 'expiresAt'> & { expiresAt: Date | string }>(db, sql`
+    SELECT id, principal, jkt, expires_at AS "expiresAt" FROM credentials
     WHERE token_hash = ${tokenHash} AND kind = 'workload' AND jkt IS NOT NULL
-  `);
-  return row ?? null;
+  `, { prepare: true });
+  return row === undefined ? null : { ...row, expiresAt: new Date(row.expiresAt) };
 }
 
 export type RoutedPlace = { path: string; personal: boolean } | null;
@@ -44,6 +44,6 @@ export async function routedBinding(db: Queryable, principal: string): Promise<s
       AND e.slug NOT LIKE '%~%'
     LEFT JOIN projects p ON p.id = e.project_id AND p.slug NOT LIKE '%~%'
     WHERE b.principal = ${principal} AND b.profile = 'cloudflare' AND b.revoked_at IS NULL
-  `);
+  `, { prepare: true });
   return found.length === 0 ? undefined : found.length === 1 ? found[0]!.path : null;
 }

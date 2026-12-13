@@ -11,7 +11,7 @@ import { sql } from 'drizzle-orm';
 import { processGates, type Gates } from '../src/gate.ts';
 import { basic, header, sigv4, type Egress } from '../src/plugins/credential-proxy.ts';
 import { routedCredential } from '../src/db/queries/sessions.ts';
-import { bindingCompute, bindingRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
+import { bindingCompute, bindingRoute, pluginRoute, routed, WorkloadRefused, type CoffrePlugin } from '../src/plugins.ts';
 import { createRuntime, type CoffreRuntime } from '../src/runtime.ts';
 import { resolveConfig } from '../src/config.ts';
 import { processLimits } from '../src/workloads/limits.ts';
@@ -487,4 +487,58 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
     assert.equal(await (await request()).json(), 'market/current');
   }
   await assert.rejects(ask('token:other'), (error) => error === unreachable);
+});
+
+test('explicit-place DPoP calls use flat routedSession with an outage cache isolated from implicit-place routes.rows', async () => {
+  const key = await generateProofKey();
+  const jkt = await thumbprint(key.jwk);
+  const token = generateToken('workload');
+  const expiresAt = new Date(Date.now() + 60_000);
+  const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: '08006' });
+  const seenSql: string[] = [];
+  let down = false;
+  const db = {
+    execute: async (query?: { queryChunks?: unknown[] }): Promise<unknown[]> => {
+      const text = JSON.stringify(query);
+      seenSql.push(text);
+      if (down) throw unreachable;
+      if (text.includes('jsonb_array_elements')) {
+        return [{ id: 's1', kind: 'workload', principal: DEPLOY, jkt, expiresAt, places: [{ path: 'market/prod', personal: false }] }];
+      }
+      return [{ id: 's1', principal: DEPLOY, jkt, expiresAt }];
+    },
+  };
+  const plugins: CoffrePlugin[] = [{
+    name: 'routing',
+    routes: {
+      prefix: '/routing',
+      fetch: async (request, coffre) => {
+        const place = new URL(request.url).searchParams.get('place');
+        return Response.json((await coffre.workload(request, { place }))?.path);
+      },
+    },
+  }];
+  const runtime = routingRuntime(db, routingConfig(plugins));
+  const gates = processGates();
+  const signedRuntime: CoffreRuntime = { ...runtime, gates };
+  const nonce = await gates(DEPLOY).nonce();
+  const call = async (place: string | null) => {
+    const url = place === null ? `${PUBLIC_URL}/routing/implicit` : `${PUBLIC_URL}/routing/explicit?place=${encodeURIComponent(place)}`;
+    const dpop = await createProof(key, { method: 'GET', url, token, nonce });
+    return pluginRoute(new Request(url, { headers: { authorization: `DPoP ${token}`, dpop } }), signedRuntime, null)!;
+  };
+
+  const explicit = await call('market/prod');
+  assert.equal(explicit.status, 200);
+  assert.equal(await explicit.json(), 'market/prod');
+  assert.equal(seenSql.length, 1);
+  assert.equal(seenSql[0]!.includes('jsonb_array_elements'), false, 'explicit-place DPoP uses flat routedSession');
+  assert.equal(signedRuntime.routes.rows.size, 0, 'explicit-place read never pollutes implicit-place routes.rows');
+  assert.equal(signedRuntime.routes.sessions?.size, 1);
+
+  down = true;
+  const duringOutage = await call('market/prod');
+  assert.equal(duringOutage.status, 200);
+  assert.equal(await duringOutage.json(), 'market/prod');
+  await assert.rejects(call(null), (error) => error === unreachable, 'implicit-place outage must not reuse partial explicit-place session row');
 });
