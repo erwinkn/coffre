@@ -6,7 +6,7 @@ import { generate, shareTypes } from '../scripts/generate-api.ts';
 
 test('api.ts is what the route table says today', () => {
   const written = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8');
-  assert.ok(written === generate(), 'packages/client/src/api.ts is out of date: run `pnpm --filter @coffre/client generate`');
+  assert.equal(written, generate(), 'packages/client/src/api.ts is out of date: run `pnpm --filter @coffre/client generate`');
 });
 
 test('wire aliases keep recursive names, tuples and the distinction between absent and nullable', () => {

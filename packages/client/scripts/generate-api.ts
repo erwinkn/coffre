@@ -75,6 +75,7 @@ function program(probe: string): ts.Program {
     noEmit: true,
     skipLibCheck: true,
     types: ['node'],
+    typeRoots: [fileURLToPath(new URL('../node_modules/@types', import.meta.url))],
     customConditions: ['coffre:source'],
   };
   const host = ts.createCompilerHost(options);
