@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.16.21 (2026-12-13)
+
+- **Settings UI in-browser key verifier:** Settings → Keys now includes a collapsible client-side WebCrypto verifier matching `coffre verify keys` (never sends the key over the network, clears the input immediately, and zeroes byte buffers).
+- **3–4× faster hot-path `/use` and `/compute`:** Bounded warm route reuse (0 app DB queries on warm DPoP/handle/binding hits), settled isolate LRUs for CryptoKey/HKDF/JWK/thumbprints and P-256 DPoP keys, memoized vault `ReadIndex`/decision with parallel KMS opens, single-row `clock_timestamp()` CTE, and wired `cacheSeconds` for proxy route polling.
+- **Concurrency fix:** Serialized `vault.use` `exposures` accounting per principal with a transaction-scoped advisory lock (`pg_advisory_xact_lock`) so concurrent `use` calls cannot race past `bulkLimit`.
+- **Architecture & verification:** Unified composable primitives across all 8 packages (`ComputeSpec`, `ProxyCatalog`, `PROFILE_SPECS`, `authenticatedOp`, `ServiceAuthority`, `ApprovedTool`, `<SurfaceHost>`, `<ResourceSection>`, `<ReviewedModal>`, `CommandSpec`, `Oracle`), migrated linting to type-aware `bun lint`, wired Quint (`change.qnt`, `log.qnt`) + Postgres ITF replay into CI, and cut Workers conformance runtime 3–4×.
+
+No database migrations.
+
 ## 0.16.20 (2026-12-13)
 
 - Pinned AES/HMAC decrypt, verify, and rewrap operations now fetch only the requested secret versions from the vault instead of loading up to 32 recent versions (deploy the vault before the app; roll back the app first).
