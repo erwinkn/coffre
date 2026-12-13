@@ -1,20 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from '@tanstack/react-router';
-import { useShell } from '../lib/use-shell';
 import { toast } from 'sonner';
 import { useCoffre } from '../lib/coffre';
-import { affects } from '../lib/queries';
-import { useAction } from '../lib/use-action';
-import type { ProjectSummary } from '../shared/models';
-import { ArchivePlace } from '../components/references';
-import { folderProblem, slugProblem } from '../lib/validation';
-import { ErrorLine, Spinner, TextField } from '../components/ui';
-import { Card } from '../components/page';
-import { DeletePlaceDialog } from '../components/delete-place';
-import { Archive, RotateBack, Trash } from '../components/icons';
 import { pageRoute } from '../lib/page-route';
 import { useProject } from '../lib/project-page';
+import { affects } from '../lib/queries';
+import { useAction } from '../lib/use-action';
+import { useShell } from '../lib/use-shell';
+import { folderProblem, slugProblem } from '../lib/validation';
 import type { projectSettings } from '../options';
+import type { ProjectSummary } from '../shared/models';
+import { DeletePlaceDialog } from '../components/delete-place';
+import { Archive, RotateBack, Trash } from '../components/icons';
+import { Card } from '../components/page';
+import { ArchivePlace } from '../components/references';
+import { ErrorLine, Form, Spinner, TextField } from '../components/ui';
 
 const Route = pageRoute<typeof projectSettings>();
 
@@ -46,14 +46,11 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
 
   return (
     <section className="plain-form" aria-label="General">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
+      <Form
+        className=""
+        onSubmit={() => {
           run(
-            () => coffre.projects.update(project.slug, {
-              slug,
-              ...(nextFolder === project.folder ? {} : { folder: nextFolder }),
-            }),
+            () => coffre.projects.update(project.slug, { slug, ...(nextFolder === project.folder ? {} : { folder: nextFolder }) }),
             {
               affects: affects.places(),
               onSuccess: async () => {
@@ -73,21 +70,13 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
             problem={folderError} hint="Where Projects lists it. Changes nothing else." />
         </div>
         <div className="form-actions">
-          <button
-            className="btn btn-primary"
-            type="submit"
-            disabled={!dirty || pending || slug === '' || slugError !== null || folderError !== null}
-          >
+          <button className="btn btn-primary" type="submit" disabled={!dirty || pending || slug === '' || slugError !== null || folderError !== null}>
             {pending && <Spinner />}
             Save
           </button>
-          {error !== null && (
-            <span className="hint">
-              <ErrorLine error={error} />
-            </span>
-          )}
+          {error !== null && <span className="hint"><ErrorLine error={error} /></span>}
         </div>
-      </form>
+      </Form>
     </section>
   );
 }
@@ -107,27 +96,11 @@ function DangerZone({ project }: { project: ProjectSummary }) {
       <div className="card-row">
         <div>
           <p className="card-row-title">{isArchived ? 'Restore project' : 'Archive project'}</p>
-          {!isArchived && (
-            <p className="card-row-desc">Stops every read until restored; nothing is deleted.</p>
-          )}
-          {error !== null && (
-            <div style={{ marginTop: '0.5rem' }}>
-              <ErrorLine error={error} />
-            </div>
-          )}
+          {!isArchived && <p className="card-row-desc">Stops every read until restored; nothing is deleted.</p>}
+          {error !== null && <div style={{ marginTop: '0.5rem' }}><ErrorLine error={error} /></div>}
         </div>
-        <button
-          className={`btn ${isArchived ? '' : 'btn-danger-outline'}`}
-          onClick={() => show('archive')}
-          disabled={pending}
-        >
-          {pending ? (
-            <Spinner />
-          ) : isArchived ? (
-            <RotateBack size={14} />
-          ) : (
-            <Archive size={14} />
-          )}
+        <button className={`btn ${isArchived ? '' : 'btn-danger-outline'}`} onClick={() => show('archive')} disabled={pending}>
+          {pending ? <Spinner /> : isArchived ? <RotateBack size={14} /> : <Archive size={14} />}
           {isArchived ? `Restore ${project.slug}` : `Archive ${project.slug}…`}
         </button>
       </div>
@@ -136,9 +109,7 @@ function DangerZone({ project }: { project: ProjectSummary }) {
         <div className="card-row">
           <div>
             <p className="card-row-title">Delete project</p>
-            <p className="card-row-desc">
-              Erases its values for good and frees its name. The audit log keeps the names.
-            </p>
+            <p className="card-row-desc">Erases its values for good and frees its name. The audit log keeps the names.</p>
           </div>
           <button className="btn btn-danger-outline" onClick={() => show('delete')}>
             <Trash size={14} />
@@ -149,7 +120,8 @@ function DangerZone({ project }: { project: ProjectSummary }) {
       {canDelete && (
         <DeletePlaceDialog
           path={project.slug}
-          open={dialog === 'delete'} onOpenChange={close}
+          open={dialog === 'delete'}
+          onOpenChange={close}
           onDeleted={async () => {
             toast.success(`${project.slug} deleted`);
             await router.navigate({ to: '/projects' });
@@ -157,11 +129,16 @@ function DangerZone({ project }: { project: ProjectSummary }) {
         />
       )}
 
-      <ArchivePlace path={project.slug} open={dialog === 'archive'} close={close} archived={isArchived}
+      <ArchivePlace
+        path={project.slug}
+        open={dialog === 'archive'}
+        close={close}
+        archived={isArchived}
         onConfirm={() => run(() => coffre.projects.update(project.slug, { archived: !isArchived }), {
           affects: affects.places(),
           onSuccess: () => toast.success(isArchived ? `${project.slug} restored` : `${project.slug} archived`),
-        })}>
+        })}
+      >
         {isArchived ? 'Its environments serve reads again, to everyone with a grant on it.' : (
           <>
             Every environment in <span className="mono">{project.slug}</span> stops serving

@@ -1,4 +1,3 @@
-import { Table } from './table';
 import { MAX_PASSKEYS, isPasskeyAlgorithm } from '@coffre/core/passkey-policy';
 import type { Me, RouteOutput } from '@coffre/client';
 import { Link } from '@tanstack/react-router';
@@ -12,12 +11,15 @@ import { affects, keys, queries } from '../lib/queries';
 import { freshBeforehand } from '../lib/step-up';
 import { useAction } from '../lib/use-action';
 import { ALGORITHM_NAMES } from '../lib/webauthn';
-import { Card } from './page';
 import { Passkey, Pencil, Plus, X } from './icons';
-import { ConfirmButton, EmptyState, ErrorLine, Form, FormActions, Modal, Notice, Spinner, Timestamp } from './ui';
+import { Card } from './page';
+import { AccountCell, col, ResourceSection, timeCol, type ResourceColumn } from './resource-section';
+import { ActionModal } from './reviewed-modal';
+import { ConfirmButton, ErrorLine, Notice, Spinner, TextField, Timestamp } from './ui';
 
 type Passkeys = NonNullable<Me['passkeys']>;
 type Listed = RouteOutput<'GET /passkeys'>;
+type PasskeyItem = Listed['passkeys'][number];
 
 const DESCRIPTION: Record<Passkeys['policy'], string> = {
   off: 'Passkeys are off on this instance: you sign in with your account alone. Remove one you no longer use.',
@@ -26,6 +28,18 @@ const DESCRIPTION: Record<Passkeys['policy'], string> = {
   required:
     'This instance asks for a passkey at every sign-in, beside your account, and to confirm sensitive changes. One touch covers 30 minutes, renewed while you stay active.',
 };
+
+const COLUMNS: readonly ResourceColumn<PasskeyItem>[] = [
+  col('Name', (key) => (
+    <AccountCell
+      icon={<Passkey size={15} />}
+      title={key.name}
+      detail={isPasskeyAlgorithm(key.algorithm) ? ALGORITHM_NAMES[key.algorithm] : `algorithm ${key.algorithm}`}
+    />
+  )),
+  timeCol('Added (UTC)', (key) => key.createdAt, { display: 'absolute', label: true }),
+  timeCol('Last used', (key) => key.lastTouchedAt, { label: true }),
+];
 
 function useAddPasskey(count: number) {
   const client = useCoffre();
@@ -53,13 +67,13 @@ function useAddPasskey(count: number) {
 export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed: Listed }) {
   const client = useCoffre();
   const adding = useAddPasskey(listed.passkeys.length);
-  const { pending } = adding;
   const removal = useAction();
   const [removing, setRemoving] = useState<string | null>(null);
-  const add = () => {
-    removal.setError(null);
-    void adding.add();
-  };
+  const error = adding.error ?? removal.error;
+  const full = listed.passkeys.length >= MAX_PASSKEYS;
+  const last = passkeys.policy === 'required' && listed.passkeys.length === 1;
+  const supported = useWebAuthnSupported();
+
   const remove = ({ id, name }: { id: string; name: string }) => {
     adding.setError(null);
     setRemoving(id);
@@ -67,136 +81,101 @@ export function PasskeysCard({ passkeys, listed }: { passkeys: Passkeys; listed:
       .run(() => client.passkeys.remove(id), { affects: affects.passkeys(), onSuccess: () => toast.success(`${name} removed`) })
       .finally(() => setRemoving(null));
   };
-  const error = adding.error ?? removal.error;
-  const full = listed.passkeys.length >= MAX_PASSKEYS;
-  const last = passkeys.policy === 'required' && listed.passkeys.length === 1;
-  const supported = useWebAuthnSupported();
 
   return (
-    <Card
-      labelledBy="passkeys"
+    <ResourceSection
+      id="passkeys"
       title="Passkeys"
       description={DESCRIPTION[passkeys.policy]}
-      actions={
+      cardActions={
         passkeys.policy !== 'off' && (
           <button
             type="button"
             className="btn"
-            disabled={pending || full || !supported}
+            disabled={adding.pending || full || !supported}
             title={full ? `coffre keeps at most ${MAX_PASSKEYS} passkeys a person` : !supported ? 'This browser cannot use passkeys here' : undefined}
-            onClick={() => void add()}
+            onClick={() => {
+              removal.setError(null);
+              void adding.add();
+            }}
           >
-            {pending ? <Spinner /> : <Plus size={14} />}
+            {adding.pending ? <Spinner /> : <Plus size={14} />}
             Add passkey
           </button>
         )
       }
-    >
-      {(listed.resetNotice !== null || error !== null) && (
-        <div className="card-body">
-          {listed.resetNotice !== null && (
-            <Notice tone="warn">
-              <span className="mono">{listed.resetNotice.by.replace(/^user:/, '')}</span> reset your passkeys on{' '}
-              <Timestamp iso={listed.resetNotice.at} />.{passkeys.policy === 'off' ? '' : ' Add one to use passkeys again.'}
-            </Notice>
-          )}
-          <ErrorLine error={error} />
-        </div>
+      banner={
+        (listed.resetNotice !== null || error !== null) && (
+          <div className="card-body">
+            {listed.resetNotice !== null && (
+              <Notice tone="warn">
+                <span className="mono">{listed.resetNotice.by.replace(/^user:/, '')}</span> reset your passkeys on{' '}
+                <Timestamp iso={listed.resetNotice.at} />.{passkeys.policy === 'off' ? '' : ' Add one to use passkeys again.'}
+              </Notice>
+            )}
+            <ErrorLine error={error} />
+          </div>
+        )
+      }
+      items={listed.passkeys}
+      idOf={(key) => key.id}
+      tableClassName="dt stacks stacks-inline"
+      columns={COLUMNS}
+      empty={{
+        title: 'No passkeys',
+        body: passkeys.policy === 'off'
+          ? 'You have none here.'
+          : 'Add one from this device: your fingerprint, face or PIN then unlocks it, here or in your password manager.',
+      }}
+      actions={(key) => (
+        <>
+          <RenamePasskey id={key.id} name={key.name} />
+          <ConfirmButton
+            trigger={
+              <button
+                type="button"
+                className="act"
+                disabled={removing !== null || last}
+                title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}
+              >
+                {removing === key.id ? <Spinner size={13} /> : <X size={13} />}
+                Remove
+              </button>
+            }
+            disabled={removing !== null || last}
+            title={`Remove ${key.name}?`}
+            body="It stops signing you in and confirming changes here. Your other browsers are signed out; this one stays signed in."
+            confirmLabel="Remove passkey"
+            onConfirm={() => remove(key)}
+          />
+        </>
       )}
-      {listed.passkeys.length === 0 ? (
-        <EmptyState title="No passkeys">
-          {passkeys.policy === 'off'
-            ? 'You have none here.'
-            : 'Add one from this device: your fingerprint, face or PIN then unlocks it, here or in your password manager.'}
-        </EmptyState>
-      ) : (
-        <div className="dt-wrap">
-          <Table className="dt stacks stacks-inline" actions="Actions" headings={<>
-            <th>Name</th>
-            <th className="col-shrink">Added (UTC)</th>
-            <th className="col-shrink">Last used</th>
-          </>}>
-            {listed.passkeys.map((key) => (
-              <tr key={key.id}>
-                <td>
-                  <span className="cell-account">
-                    <Passkey size={15} />
-                    <span className="cell-stack">
-                      <span>{key.name}</span>
-                      <small>{isPasskeyAlgorithm(key.algorithm) ? ALGORITHM_NAMES[key.algorithm] : `algorithm ${key.algorithm}`}</small>
-                    </span>
-                  </span>
-                </td>
-                <td className="nowrap" data-label="Added (UTC)">
-                  <Timestamp iso={key.createdAt} />
-                </td>
-                <td className="nowrap cell-muted" data-label="Last used">
-                  {key.lastTouchedAt === null ? 'Never' : <Timestamp iso={key.lastTouchedAt} display="relative" />}
-                </td>
-                <td className="col-actions">
-                  <RenamePasskey id={key.id} name={key.name} />
-                  <RemovePasskey name={key.name} last={last} pending={removing === key.id} disabled={removing !== null} onRemove={() => remove(key)} />
-                </td>
-              </tr>
-            ))}
-          </Table>
-        </div>
-      )}
-    </Card>
+    />
   );
 }
 
 function RenamePasskey({ id, name }: { id: string; name: string }) {
   const client = useCoffre();
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(name);
-  const { run, pending, error, setError } = useAction();
-  const trimmed = value.trim();
   return (
-    <>
-      <button
-        type="button"
-        className="act"
-        onClick={() => {
-          setValue(name);
-          setError(null);
-          setOpen(true);
-        }}
-      >
-        <Pencil size={13} />
-        Rename
-      </button>
-      <Modal open={open} onOpenChange={setOpen} title="Rename passkey" description="A name you will recognize it by, such as the device it is on.">
-        <Form onSubmit={() => {
-          void run(() => client.passkeys.rename(id, trimmed), { affects: [keys.passkeys], onSuccess: () => setOpen(false) });
-        }}>
-          <label className="field">
-            <span className="label">Name</span>
-            <input className="input" name="name" autoComplete="off" maxLength={64} value={value} onChange={(event) => setValue(event.target.value)} />
-          </label>
-          <ErrorLine error={error} />
-          <FormActions cancel={() => setOpen(false)} pending={pending} disabled={trimmed === '' || trimmed === name}>Rename</FormActions>
-        </Form>
-      </Modal>
-    </>
-  );
-}
-
-function RemovePasskey({ name, last, pending, disabled, onRemove }: { name: string; last: boolean; pending: boolean; disabled: boolean; onRemove: () => void }) {
-  return (
-    <ConfirmButton
-      trigger={
-        <button type="button" className="act" disabled={disabled || last} title={last ? 'This instance requires a passkey: add another before you remove this one' : undefined}>
-          {pending ? <Spinner size={13} /> : <X size={13} />}
-          Remove
+    <ActionModal
+      initial={name}
+      trigger={(open) => (
+        <button type="button" className="act" onClick={open}>
+          <Pencil size={13} />
+          Rename
         </button>
-      }
-      disabled={disabled || last}
-      title={`Remove ${name}?`}
-      body="It stops signing you in and confirming changes here. Your other browsers are signed out; this one stays signed in."
-      confirmLabel="Remove passkey"
-      onConfirm={onRemove}
-    />
+      )}
+      title="Rename passkey"
+      description="A name you will recognize it by, such as the device it is on."
+      submitLabel="Rename"
+      disabled={(value) => value.trim() === '' || value.trim() === name}
+      affects={[keys.passkeys]}
+      run={(value) => client.passkeys.rename(id, value.trim())}
+    >
+      {(value, setValue) => (
+        <TextField label="Name" name="name" autoComplete="off" maxLength={64} value={value} onChange={setValue} />
+      )}
+    </ActionModal>
   );
 }
 
@@ -209,15 +188,9 @@ export function MemberPasskeys({ member, email, count, resets }: { member: strin
       title="Passkeys"
       description={count === 0 ? 'None added.' : `${count} passkey${count === 1 ? '' : 's'}.`}
       actions={
-        resets &&
-        count > 0 && (
+        resets && count > 0 && (
           <ConfirmButton
-            trigger={
-              <button type="button" className="btn" disabled={pending}>
-                {pending && <Spinner />}
-                Reset passkeys…
-              </button>
-            }
+            trigger={<button type="button" className="btn" disabled={pending}>{pending && <Spinner />}Reset passkeys…</button>}
             title={`Reset ${email}’s passkeys?`}
             body="Every passkey they added is removed, and their browsers are signed out. They sign in again with their account, and add a passkey where the instance asks for one. Do this for someone who lost their device."
             confirmLabel="Reset passkeys"
@@ -231,11 +204,7 @@ export function MemberPasskeys({ member, email, count, resets }: { member: strin
         )
       }
     >
-      {error !== null && (
-        <div className="card-body">
-          <ErrorLine error={error} />
-        </div>
-      )}
+      {error !== null && <div className="card-body"><ErrorLine error={error} /></div>}
     </Card>
   );
 }
@@ -246,9 +215,7 @@ export function PasskeyPrompt() {
   return (
     <div className="report-notice">
       <Notice tone="info">
-        <p>
-          <strong>Add a passkey.</strong> It confirms sensitive changes with a touch, and signs you in beside your account.
-        </p>
+        <p><strong>Add a passkey.</strong> It confirms sensitive changes with a touch, and signs you in beside your account.</p>
         <div className="form-actions notice-actions">
           <button
             type="button"
@@ -260,9 +227,7 @@ export function PasskeyPrompt() {
             {pending ? <Spinner /> : <Passkey size={14} />}
             Add passkey
           </button>
-          <Link className="btn btn-sm btn-quiet" to="/account/passkeys">
-            Manage passkeys
-          </Link>
+          <Link className="btn btn-sm btn-quiet" to="/account/passkeys">Manage passkeys</Link>
         </div>
         <ErrorLine error={error} />
       </Notice>

@@ -21,16 +21,7 @@ export const PERMISSION_WORDS: Record<Permission, { label: string; note?: string
   'project.manage': { label: 'Manage the project', verb: 'manage the project' },
 };
 
-export const GRID_PERMISSIONS: readonly Permission[] = [
-  'secret.read',
-  'secret.use',
-  'secret.write',
-  'secret.archive',
-  'audit.read',
-  'environment.manage',
-  'grant.manage',
-  'project.manage',
-];
+export const GRID_PERMISSIONS: readonly Permission[] = PERMISSIONS;
 
 export function projectWide(permission: Permission): boolean {
   return PROJECT_ONLY_PERMISSIONS.includes(permission);

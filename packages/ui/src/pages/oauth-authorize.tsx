@@ -1,4 +1,5 @@
-import { ConsentClient, DecisionActions, SignInCard, useDecision } from '../components/consent';
+import { ConsentClient, DecisionActions, useDecision } from '../components/consent';
+import { SoloCard } from '../components/solo-card';
 import { useState } from 'react';
 import type { AuthorizationView, RouteInput } from '@coffre/client';
 import { MCP_SCOPE_INFO, MCP_SCOPES, supersedes, type McpScope } from '@coffre/core/mcp';
@@ -92,7 +93,7 @@ function Approve({
   }
 
   return (
-    <SignInCard id="consent-title" title={<>Connect {client.name} to coffre?</>}>
+    <SoloCard id="consent-title" title={<>Connect {client.name} to coffre?</>}>
 
       <ConsentClient client={client} explain />
 
@@ -157,6 +158,6 @@ function Approve({
       </div>
 
       <DecisionActions answer={answer} />
-    </SignInCard>
+    </SoloCard>
   );
 }

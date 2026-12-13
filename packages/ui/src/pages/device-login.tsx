@@ -1,4 +1,5 @@
-import { SignInError, DecisionActions, SignInCard, useDecision } from '../components/consent';
+import { DecisionActions, useDecision } from '../components/consent';
+import { SoloCard, SoloError } from '../components/solo-card';
 import { useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useCoffre } from '../lib/coffre';
@@ -45,7 +46,7 @@ function CodeEntry({ error = null }: { error?: string | null }) {
   const navigate = useNavigate();
   const [code, setCode] = useState('');
   return (
-    <SignInCard id="device-title" title="Sign in the coffre CLI"
+    <SoloCard id="device-title" title="Sign in the coffre CLI"
       lead={<>
         Enter the code your terminal shows after <span className="mono">coffre login</span>.
       </>}>
@@ -58,8 +59,8 @@ function CodeEntry({ error = null }: { error?: string | null }) {
           Continue
         </button>
       </Form>
-      <SignInError error={error} />
-    </SignInCard>
+      <SoloError error={error} />
+    </SoloCard>
   );
 }
 
@@ -79,7 +80,7 @@ function Approve({
   }, 'The decision could not be sent. Nothing was approved.', 'That code is unknown, already used, or expired. Run coffre login again.');
 
   return (
-    <SignInCard id="device-title" title="Approve this terminal?"
+    <SoloCard id="device-title" title="Approve this terminal?"
       lead={<>
         Only if you just ran <span className="mono">coffre login</span> yourself and it shows
         this code. It gets your access for {sessionDays} days.
@@ -100,11 +101,11 @@ function Approve({
         <Fact label="Requested (UTC)"><Timestamp iso={request.createdAt} /></Fact>
       </dl>
 
-      <SignInError error={answer.error} />
+      <SoloError error={answer.error} />
 
       <DecisionActions answer={answer}>
         <Link className="btn btn-quiet" to="/projects">Cancel</Link>
       </DecisionActions>
-    </SignInCard>
+    </SoloCard>
   );
 }

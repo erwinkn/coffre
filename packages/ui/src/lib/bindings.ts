@@ -9,10 +9,19 @@ import {
   gitlabProject,
   isClaimPrefix,
   POLICY_DEFAULTS,
+  PROFILE_SPECS,
   type BearerProfile,
   type BindingClaims,
   type ClaimValue,
+  type WorkloadProfile,
 } from '@coffre/core/workloads';
+
+export function profilePlatform(profile: string): 'GitHub' | 'GitLab' | 'OIDC' {
+  const spec = Object.hasOwn(PROFILE_SPECS, profile) ? PROFILE_SPECS[profile as WorkloadProfile] : undefined;
+  if (spec === undefined) return 'OIDC';
+  if (profile.startsWith('github')) return 'GitHub';
+  return profile === 'gitlab' ? 'GitLab' : 'OIDC';
+}
 
 export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims'>): { title: string; detail: string } {
   const claims = binding.claims as Record<string, string | undefined>;
