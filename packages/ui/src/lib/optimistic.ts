@@ -5,9 +5,7 @@ import { failureMessage } from './coffre.ts';
 import { refresh } from './queries.ts';
 
 export type Pending = 'saving' | 'removing';
-
 export type Target = { id: string; kind: Pending };
-
 export type Words = { pending: string; done: string; failed: string };
 
 const WORDS: Record<Pending, Words> = {
@@ -30,16 +28,91 @@ export type Change<TData, TItem, TVars, TResult> = {
   removing?: Words;
   apply?: (items: TItem[], vars: TVars) => TItem[];
   confirmed?: (items: TItem[], vars: TVars, removed: ReadonlySet<string>) => TItem[];
-  affects: (vars: TVars, result: TResult | undefined) => QueryKey[];
+  affects: (vars: TVars) => QueryKey[];
   run: (vars: TVars) => Promise<TResult>;
 };
 
 export type ChangeContext = { previous: unknown; targets: Target[]; words: Record<Pending, Words> };
-
 export const CHANGE = 'change';
+export const changeKey = (list: QueryKey): QueryKey => [CHANGE, ...list];
+export const saving = (id: string): Target => ({ id, kind: 'saving' });
+export const removing = (id: string): Target => ({ id, kind: 'removing' });
 
-export function changeKey(list: QueryKey): QueryKey {
-  return [CHANGE, ...list];
+type Affected<TVars> = QueryKey[] | ((vars: TVars) => QueryKey[]);
+const affectedBy = <TVars>(affects: Affected<TVars>) => (typeof affects === 'function' ? affects : () => affects);
+
+type BaseSpec<TData, TItem, TVars, TResult> = {
+  list: ListShape<TData, TItem>;
+  label: (vars: NoInfer<TVars>) => string;
+  run: (vars: TVars) => Promise<TResult>;
+  affects: Affected<NoInfer<TVars>>;
+  words?: Words;
+};
+
+export function optimisticAdd<TData, TItem, TVars, TResult = unknown>(
+  spec: BaseSpec<TData, TItem, TVars, TResult> & {
+    id: (vars: NoInfer<TVars>) => string;
+    create: (vars: NoInfer<TVars>, existing: TItem | undefined, items: TItem[]) => TItem | null;
+  },
+): Change<TData, TItem, TVars, TResult> {
+  const { list, id, label, create, run, words } = spec;
+  return {
+    list, label, saving: words, run,
+    targets: (vars) => [saving(id(vars))],
+    apply: (items, vars) => {
+      const target = id(vars);
+      const existing = items.find((item) => list.id(item) === target);
+      const next = create(vars, existing, items);
+      if (next === null) return items;
+      return existing === undefined ? [...items, next] : items.map((item) => (list.id(item) === target ? next : item));
+    },
+    affects: affectedBy(spec.affects),
+  };
+}
+
+export function optimisticUpdate<TData, TItem, TVars, TResult = unknown>(
+  spec: BaseSpec<TData, TItem, TVars, TResult> & {
+    id: (vars: NoInfer<TVars>) => string | string[];
+    match?: (item: TItem, vars: NoInfer<TVars>) => boolean;
+    patch: (item: TItem, vars: NoInfer<TVars>) => TItem | null;
+  },
+): Change<TData, TItem, TVars, TResult> {
+  const { list, id, match, label, patch, run, words } = spec;
+  const ids = (vars: TVars) => {
+    const value = id(vars);
+    return Array.isArray(value) ? value : [value];
+  };
+  return {
+    list, label, saving: words, run,
+    targets: (vars) => ids(vars).map(saving),
+    apply: (items, vars) => {
+      const targets = match ? null : new Set(ids(vars));
+      return items.flatMap((item) => {
+        if (match ? !match(item, vars) : !targets!.has(list.id(item))) return [item];
+        const next = patch(item, vars);
+        return next === null ? [] : [next];
+      });
+    },
+    affects: affectedBy(spec.affects),
+  };
+}
+
+type RemoveSpec<TData, TItem, TVars, TResult> = BaseSpec<TData, TItem, TVars, TResult> & {
+  confirmed?: Change<TData, TItem, NoInfer<TVars>, TResult>['confirmed'];
+};
+
+export function optimisticRemove<TData, TItem, TVars = TItem, TResult = unknown>(
+  _spec: RemoveSpec<TData, TItem, TVars, TResult> & { id: (vars: NoInfer<TVars>) => string },
+): Change<TData, TItem, TVars, TResult>;
+export function optimisticRemove<TData, TItem, TVars extends TItem = TItem, TResult = unknown>(
+  _spec: RemoveSpec<TData, TItem, TVars, TResult>,
+): Change<TData, TItem, TVars, TResult>;
+export function optimisticRemove<TData, TItem, TVars extends TItem, TResult>(
+  spec: RemoveSpec<TData, TItem, TVars, TResult> & { id?: (vars: TVars) => string },
+): Change<TData, TItem, TVars, TResult> {
+  const { list, label, confirmed, run, words } = spec;
+  const id = spec.id ?? list.id;
+  return { list, label, removing: words, confirmed, run, targets: (vars) => [removing(id(vars))], affects: affectedBy(spec.affects) };
 }
 
 export function changeOptions<TData, TItem, TVars, TResult>(
@@ -67,44 +140,31 @@ export function changeOptions<TData, TItem, TVars, TResult>(
     },
     onError: (error, vars, context) => {
       if (context === undefined) return;
-      announce(
-        `${change.label(vars)}: ${context.words[mainKind(context.targets)].failed} ${failureMessage(error)}`,
-        { urgent: true },
-      );
+      announce(`${change.label(vars)}: ${context.words[mainKind(context.targets)].failed} ${failureMessage(error)}`, { urgent: true });
       if (context.previous === undefined || change.apply === undefined) return;
       const previous = context.previous as TData;
       const saved = context.targets.filter((target) => target.kind === 'saving').map((target) => target.id);
-      queryClient.setQueryData<TData>(list.queryKey, (current) =>
-        current === undefined ? current : revert(list, current, previous, saved),
-      );
+      queryClient.setQueryData<TData>(list.queryKey, (current) => (current === undefined ? current : revert(list, current, previous, saved)));
     },
     onSuccess: (_result, vars, context) => {
       if (context === undefined) return;
       announce(`${capitalize(change.label(vars))} ${context.words[mainKind(context.targets)].done}`);
-      const gone = new Set(
-        context.targets.filter((target) => target.kind === 'removing').map((target) => target.id),
-      );
+      const gone = new Set(context.targets.filter((target) => target.kind === 'removing').map((target) => target.id));
       if (gone.size > 0) {
-        const confirmed =
-          change.confirmed ?? ((items: TItem[]) => items.filter((item) => !gone.has(list.id(item))));
+        const confirmed = change.confirmed ?? ((items: TItem[]) => items.filter((item) => !gone.has(list.id(item))));
         queryClient.setQueryData<TData>(list.queryKey, (current) =>
           current === undefined ? current : list.withItems(current, confirmed(list.items(current), vars, gone)),
         );
       }
     },
-    onSettled: (result, _error, vars) => {
+    onSettled: (_result, _error, vars) => {
       if (queryClient.isMutating({ mutationKey }) > 1) return;
-      void refresh(queryClient, [list.queryKey, ...change.affects(vars, result)]);
+      void refresh(queryClient, [list.queryKey, ...change.affects(vars)]);
     },
   };
 }
 
-export function revert<TData, TItem>(
-  list: ListShape<TData, TItem>,
-  current: TData,
-  previous: TData,
-  targets: string[],
-): TData {
+export function revert<TData, TItem>(list: ListShape<TData, TItem>, current: TData, previous: TData, targets: string[]): TData {
   const restore = new Set(targets);
   const kept = list.items(current).filter((item) => !restore.has(list.id(item)));
   const present = new Set(kept.map(list.id));
@@ -118,15 +178,15 @@ export function revert<TData, TItem>(
   return list.withItems(current, items.concat(kept.slice(cursor)));
 }
 
-function mainKind(targets: Target[]): Pending {
-  return targets.length > 0 && targets.every((target) => target.kind === 'removing') ? 'removing' : 'saving';
-}
+const mainKind = (targets: Target[]): Pending =>
+  targets.length > 0 && targets.every((target) => target.kind === 'removing') ? 'removing' : 'saving';
 
 export type ItemStatus =
   | { state: 'idle' }
   | { state: 'pending'; kind: Pending; words: Words }
   | { state: 'failed'; kind: Pending; words: Words; error: string; mutationId: number };
 
+const IDLE: ItemStatus = { state: 'idle' };
 type Tracked = Pick<Mutation<unknown, unknown, unknown, ChangeContext>, 'mutationId' | 'state'>;
 
 export function statusIndex(changes: readonly Tracked[]) {
@@ -137,34 +197,26 @@ export function statusIndex(changes: readonly Tracked[]) {
       if (!prior || (prior !== change && change.state.submittedAt >= prior.state.submittedAt)) latest.set(id, { change, kind });
     }
   }
-  return (id: string): ItemStatus => {
-    const target = latest.get(id);
-    return target ? statusOf(target.change, target.kind) : { state: 'idle' };
-  };
+  const statuses = new Map<string, ItemStatus>();
+  for (const [id, { change, kind }] of latest) {
+    const status = statusOf(change, kind);
+    if (status.state !== 'idle') statuses.set(id, status);
+  }
+  return (id: string): ItemStatus => statuses.get(id) ?? IDLE;
 }
 
-export function itemStatus(changes: readonly Tracked[], id: string): ItemStatus {
-  return statusIndex(changes)(id);
-}
+export const itemStatus = (changes: readonly Tracked[], id: string): ItemStatus => statusIndex(changes)(id);
 
 function statusOf(latest: Tracked, kind: Pending): ItemStatus {
   const context = latest.state.context;
-  if (context === undefined) return { state: 'idle' };
+  if (context === undefined) return IDLE;
   const words = context.words[kind];
   if (latest.state.status === 'pending') return { state: 'pending', kind, words };
-  if (latest.state.status === 'error') {
-    const error = failureMessage(latest.state.error);
-    return { state: 'failed', kind, words, error, mutationId: latest.mutationId };
-  }
-  return { state: 'idle' };
+  if (latest.state.status === 'error') return { state: 'failed', kind, words, error: failureMessage(latest.state.error), mutationId: latest.mutationId };
+  return IDLE;
 }
 
-export type FailedAdd<TVars> = {
-  mutationId: number;
-  vars: TVars;
-  ids: string[];
-  status: Extract<ItemStatus, { state: 'failed' }>;
-};
+export type FailedAdd<TVars> = { mutationId: number; vars: TVars; ids: string[]; status: Extract<ItemStatus, { state: 'failed' }> };
 
 export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly string[], lookup = statusIndex(changes)): FailedAdd<TVars>[] {
   const listed = new Set(present);
@@ -175,8 +227,7 @@ export function failedAdds<TVars>(changes: readonly Tracked[], present: readonly
     if (added.length === 0 || added.length < context.targets.length) return [];
     const status = lookup(added[0]!.id);
     if (status.state !== 'failed' || status.mutationId !== change.mutationId) return [];
-    const ids = added.map((target) => target.id);
-    return [{ mutationId: change.mutationId, vars: change.state.variables as TVars, ids, status }];
+    return [{ mutationId: change.mutationId, vars: change.state.variables as TVars, ids: added.map((target) => target.id), status }];
   });
 }
 
@@ -186,6 +237,4 @@ export function dismiss(queryClient: QueryClient, mutationId: number): void {
   if (mutation !== undefined) cache.remove(mutation);
 }
 
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
+const capitalize = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);

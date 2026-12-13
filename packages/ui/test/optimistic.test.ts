@@ -7,7 +7,18 @@ import { MutationObserver, QueryObserver, type QueryClient } from '@tanstack/rea
 import { announcements } from '../src/lib/announce.ts';
 import { failureMessage } from '../src/lib/coffre.ts';
 import { grantAccess, grantId, invite, revokeGrant, type GrantVars } from '../src/lib/changes.ts';
-import { changeKey, changeOptions, failedAdds, itemStatus, revert, type ChangeContext } from '../src/lib/optimistic.ts';
+import {
+  changeKey,
+  changeOptions,
+  failedAdds,
+  itemStatus,
+  optimisticAdd,
+  optimisticRemove,
+  optimisticUpdate,
+  revert,
+  statusIndex,
+  type ChangeContext,
+} from '../src/lib/optimistic.ts';
 import { createQueryClient, keys, queries } from '../src/lib/queries.ts';
 import type { GrantRow } from '../src/shared/models.ts';
 
@@ -311,4 +322,61 @@ test('rollback preserves concurrent changes when a pending rename and a creation
   const current = ['B2', 'C', 'E'];
   assert.deepEqual(revert(list, current, before, ['D', 'B2', 'B']), ['B', 'C', 'D', 'E']);
   assert.deepEqual(revert(list, ['A', 'C'], ['A', 'A', 'B', 'C'], ['B']), ['A', 'B', 'C']);
+});
+
+test('optimistic combinators add, update, drop, and remove with stable idle status references', () => {
+  type Row = { id: string; value: string };
+  const list = {
+    queryKey: ['items'],
+    items: (rows: Row[]) => rows,
+    withItems: (_rows: Row[], next: Row[]) => next,
+    id: (row: Row) => row.id,
+  };
+  const add = optimisticAdd({
+    list,
+    id: (vars: Row) => vars.id,
+    label: (vars) => vars.id,
+    create: (vars, existing) => (existing ? { ...existing, value: vars.value } : vars),
+    run: async (_vars: Row) => undefined,
+    affects: [['other']],
+  });
+  assert.deepEqual(add.apply!([{ id: 'a', value: '1' }], { id: 'b', value: '2' }), [{ id: 'a', value: '1' }, { id: 'b', value: '2' }]);
+  assert.deepEqual(add.apply!([{ id: 'a', value: '1' }], { id: 'a', value: '2' }), [{ id: 'a', value: '2' }]);
+  assert.deepEqual(add.affects({ id: 'a', value: '1' }), [['other']]);
+
+  const update = optimisticUpdate({
+    list,
+    id: (vars: { from: string; to: string; drop?: boolean }) => (vars.from === vars.to ? vars.from : [vars.from, vars.to]),
+    match: (item, vars) => item.id === vars.from,
+    label: (vars) => vars.from,
+    patch: (item, vars) => (vars.drop ? null : { ...item, id: vars.to }),
+    run: async (_vars: { from: string; to: string; drop?: boolean }) => undefined,
+    affects: [],
+  });
+  assert.deepEqual(update.targets({ from: 'a', to: 'b' }).map((t) => t.id), ['a', 'b']);
+  assert.deepEqual(update.apply!([{ id: 'a', value: '1' }, { id: 'b', value: '2' }], { from: 'a', to: 'b' }), [
+    { id: 'b', value: '1' },
+    { id: 'b', value: '2' },
+  ]);
+  assert.deepEqual(update.apply!([{ id: 'a', value: '1' }], { from: 'a', to: 'a', drop: true }), []);
+
+  const removeByItem = optimisticRemove({
+    list,
+    label: (row) => row.id,
+    run: async (_row: Row) => undefined,
+    affects: [],
+  });
+  assert.deepEqual(removeByItem.targets({ id: 'a', value: '1' }), [{ id: 'a', kind: 'removing' }]);
+
+  const removeById = optimisticRemove({
+    list,
+    id: (vars: { id: string }) => vars.id,
+    label: (vars) => vars.id,
+    run: async (_vars: { id: string }) => undefined,
+    affects: [],
+  });
+  assert.deepEqual(removeById.targets({ id: 'z' }), [{ id: 'z', kind: 'removing' }]);
+
+  const lookup = statusIndex([]);
+  assert.strictEqual(lookup('ROW_1'), lookup('ROW_500'), 'untouched idle rows share one object reference for memoization');
 });

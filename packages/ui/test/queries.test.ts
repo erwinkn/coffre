@@ -321,3 +321,33 @@ test('an environment of an archived project asks its secrets alone, though you r
   assert.equal(loaded.ok, false);
   assert.deepEqual(calls, ['GET /projects', 'GET /secrets/market/dev']);
 });
+
+test('secretVersions caches history per version, preserves error messages, and invalidates on secret changes', async () => {
+  const place = { project: 'market', environment: 'dev' };
+  const queryClient = createQueryClient();
+  let mode: 'ok' | 'api' | 'net' = 'ok';
+  const client = {
+    secrets: {
+      history: async (path: string) => {
+        if (mode === 'api') throw new CoffreError(404, 'not_found', 'missing');
+        if (mode === 'net') throw new TypeError('offline');
+        return { versions: [{ version: 2, current: true, createdAt: '2026-12-01T00:00:00.000Z', createdBy: 'ada@acme.example', kek: 'k1', recipe: null, sensitivity: 'secret' as const, path }] };
+      },
+    },
+  } as CoffreClient;
+
+  const ok = await queryClient.fetchQuery(queries.secretVersions(client, place, 'API_KEY', 2));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.ok && ok.versions.length, 1);
+
+  await refresh(queryClient, affects.secrets(place));
+  assert.equal(queryClient.getQueryState(keys.secretVersions(place, 'API_KEY', 2))?.isInvalidated, true);
+
+  mode = 'api';
+  const apiFail = await queryClient.fetchQuery(queries.secretVersions(client, place, 'API_KEY', 3));
+  assert.deepEqual(apiFail, { ok: false, error: 'Not found. It may have been renamed or archived.' });
+
+  mode = 'net';
+  const netFail = await queryClient.fetchQuery(queries.secretVersions(client, place, 'API_KEY', 4));
+  assert.deepEqual(netFail, { ok: false, error: 'The version history could not be loaded.' });
+});
