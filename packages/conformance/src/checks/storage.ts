@@ -64,7 +64,7 @@ export const LOG_REFUSAL = 'coffre-conformance: the log refuses writes';
 export async function logRefuses<T>(sql: Sql, work: () => Promise<T>, action?: string): Promise<T> {
   const when = action === undefined ? '' : ` WHEN ((NEW.body::jsonb)->>'action' = '${action}')`;
   await sql.exec(`CREATE FUNCTION conformance_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN RAISE EXCEPTION '${LOG_REFUSAL}'; END $$;
+    BEGIN RAISE EXCEPTION '${LOG_REFUSAL}' USING CONSTRAINT = '${LOG_REFUSAL}'; END $$;
     CREATE TRIGGER conformance_refuse BEFORE INSERT ON log_pending FOR EACH ROW${when} EXECUTE FUNCTION conformance_refuse();`);
   try {
     return await work();

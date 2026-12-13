@@ -47,11 +47,12 @@ export class KeyedIssuer {
     const now = Math.floor(Date.now() / 1000);
     const jwt = new SignJWT(claims)
       .setProtectedHeader({ alg: chosen.alg, kid: chosen.kid, ...(opts.typ === undefined ? {} : { typ: opts.typ }) })
-      .setIssuedAt(now)
+      .setIssuedAt(typeof claims.iat === 'number' ? claims.iat : now)
       .setIssuer(opts.issuer)
       .setAudience(opts.audience)
-      .setExpirationTime(now + (opts.expiresIn ?? 900));
-    if (opts.notBefore !== undefined) jwt.setNotBefore(now + opts.notBefore);
+      .setExpirationTime(typeof claims.exp === 'number' ? claims.exp : now + (opts.expiresIn ?? 900));
+    if (typeof claims.nbf === 'number') jwt.setNotBefore(claims.nbf);
+    else if (opts.notBefore !== undefined) jwt.setNotBefore(now + opts.notBefore);
     return jwt.sign(opts.key ?? chosen.privateKey);
   }
 }

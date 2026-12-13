@@ -112,7 +112,8 @@ export async function pagesInBrowser(deployment: Deployment, admin: Person, brow
       }
     };
     const passive = pages.filter(([path]) => path !== account);
-    for (let i = 0; i < passive.length; i += 4) {
+    await check(passive[0]!);
+    for (let i = 1; i < passive.length; i += 4) {
       const tabs = await Promise.allSettled(passive.slice(i, i + 4).map(check));
       for (const tab of tabs) if (tab.status === 'rejected') throw tab.reason;
     }

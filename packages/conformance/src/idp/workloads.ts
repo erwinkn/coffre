@@ -32,10 +32,9 @@ export class WorkloadIssuer {
   }
 
   async mint(audience: string, claims: JsonObject = {}, alg: SigningAlg = 'RS256'): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
     return this.#keys.sign(
-      { ...GITHUB_RUN, iss: this.issuer, aud: audience, iat: now, nbf: now - 5, exp: now + 300, jti: crypto.randomUUID(), ...claims },
-      { alg, issuer: typeof claims.iss === 'string' ? claims.iss : this.issuer, audience, expiresIn: typeof claims.exp === 'number' ? claims.exp - now : 300, notBefore: typeof claims.nbf === 'number' ? claims.nbf - now : -5, typ: 'JWT' },
+      { ...GITHUB_RUN, jti: crypto.randomUUID(), ...claims },
+      { alg, issuer: typeof claims.iss === 'string' ? claims.iss : this.issuer, audience, expiresIn: 300, notBefore: -5, typ: 'JWT' },
     );
   }
 

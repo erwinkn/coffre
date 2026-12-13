@@ -46,13 +46,13 @@ export async function conform(deployment: Deployment, options: { bulkLimit: numb
   await report.check('missing keys', { people }, ({ people }) => missingKeys(people));
   await report.check('MCP connect', { people }, ({ people }) => mcpConnect(deployment, people));
   await report.check('MCP read', all, ({ people, canaries }) => mcpRead(deployment, people, canaries));
+  const kept = people && await cutAndRestore(deployment, people, 'kept').catch((error: unknown) => ({ error }));
   await report.check('MCP changes', all, ({ people, canaries }) => mcpChanges(deployment, people, canaries));
   await report.check('MCP values', all, ({ people, canaries }) => mcpValues(deployment, people, canaries));
   await report.check('reveals audited', all, ({ people, canaries }) => revealAudited(deployment, people, canaries, 'reveal'));
   await report.check('runs audited', all, ({ people, canaries }) => revealAudited(deployment, people, canaries, 'run'));
   await report.check('cross-site', all, ({ people, canaries }) => crossSite(people, canaries));
   const live = await report.check('live setup', { admin, canaries }, ({ admin, canaries }) => setUpLive(admin, canaries));
-  const kept = people && await cutAndRestore(deployment, people, 'kept').catch((error: unknown) => ({ error }));
   const clis = [new Cli(deployment.origin), new Cli(deployment.origin), new Cli(deployment.origin)] as const;
   try {
     const [user] = await Promise.all([
