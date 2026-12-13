@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 
 import { APPROVAL_SECONDS, MAX_ASK_ARGUMENTS, MAX_PENDING } from '@coffre/core/mcp';
 
+import type { Decide } from '../api/routes/approvals.ts';
 import { changed } from '../api/change.ts';
 import type { ApiContext } from '../api/context.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound, refusal } from '../api/errors.ts';
@@ -39,7 +40,7 @@ export type ApprovalView = {
 
 export type Decision = { status: ApprovalStatus; outcome: Outcome; shown: Detail[] };
 
-export type Decide = { approve: boolean; digest: string; basis?: string | null; value?: string };
+export type { Decide };
 
 export function callDigest(tool: string, args: unknown): string {
   return createHash('sha256').update(canonical([tool, args])).digest('hex');
@@ -122,10 +123,8 @@ function ago(at: Date, now: Date): string {
 }
 
 export async function viewApproval(ctx: ApiContext, id: string): Promise<ApprovalView> {
-  const { row, tool, client } = await mine(ctx, id);
+  const { row, tool, client, change, args } = await mine(ctx, id);
   const status = statusOf(row);
-  const args = parseJsonObject(row.arguments);
-  const change = tool.change!;
   const viewing: Viewing = { reveals: client.scopes.includes('reveal'), transport: ctx.transport };
   let details: Detail[] = [];
   let basis: string | null = null;
@@ -170,9 +169,7 @@ function unread(error: unknown): Detail[] {
 }
 
 export async function decide(ctx: ApiContext, id: string, input: Decide): Promise<Decision> {
-  const { row, tool, client } = await mine(ctx, id);
-  const change = tool.change!;
-  const args = parseJsonObject(row.arguments);
+  const { row, tool, client, change, args } = await mine(ctx, id);
   if (input.digest !== row.digest || row.digest !== callDigest(tool.name, args)) throw conflict('this change is not the one the page showed: open the approval again');
   const status = statusOf(row);
   if (status !== 'pending') throw conflict(`this approval is ${status} already`);
@@ -218,7 +215,7 @@ export async function decide(ctx: ApiContext, id: string, input: Decide): Promis
 
 export const STALE = 'this changed since you were asked, so nothing was changed: open the approval again to see it as it is now';
 
-async function mine(ctx: ApiContext, id: string): Promise<{ row: FoundApproval; tool: Tool; client: ReturnType<typeof clientShown> }> {
+async function mine(ctx: ApiContext, id: string) {
   if (ctx.crossSite) throw new ApiError('cross_origin', "an app's change is decided on coffre's own page");
   const who = await ctx.caller();
   if (who.credential.kind !== 'browser') throw forbidden("an app's change is decided on coffre's page, in the browser you signed in with");
@@ -228,5 +225,5 @@ async function mine(ctx: ApiContext, id: string): Promise<{ row: FoundApproval; 
   if (row.connection.principal !== who.principal) throw forbidden('this approval is for someone else');
   const client = clientShown(row.connection);
   if (!row.connection.live) throw conflict(`${client.name} is disconnected: this approval can no longer be decided`);
-  return { row, tool, client };
+  return { row, tool, client, change: tool.change, args: parseJsonObject(row.arguments) };
 }

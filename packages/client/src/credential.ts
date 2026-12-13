@@ -1,6 +1,5 @@
 import type { JsonObject } from './json.ts';
-import { computeFailure, computeMethods, decodeSignature, signRequest } from './compute.ts';
-import { JSON_MESSAGE_BYTES } from './dpop.ts';
+import { computeFailure, computeMethods, signMethod } from './compute.ts';
 
 export type Sealed = { iv: Uint8Array; ciphertext: Uint8Array; tag: Uint8Array; version?: number; alg?: 'a256gcm' };
 
@@ -104,36 +103,20 @@ export function credential(
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/json' },
       body: JSON.stringify(asked),
     });
-    return {
-      answer,
-      body: (await credentialAnswer(answer)) as {
-        url?: string;
-        expiresAt?: string;
-        signature?: string;
-        version?: number;
-        alg?: string;
-        kid?: string;
-        message?: string;
-      },
-    };
+    return { answer, body: (await credentialAnswer(answer)) as JsonObject };
   };
-  const raw = async (bytes: Uint8Array, purpose?: string, format?: SignatureFormat) => {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
-    const query = `?sign=${encodeURIComponent(name)}${purpose === undefined ? '' : `&purpose=${encodeURIComponent(purpose)}`}${format === undefined ? '' : `&format=${encodeURIComponent(format)}`}`;
+  const signed = ({ answer, body }: { answer: Response; body: JsonObject }) => {
+    if (!answer.ok || body.signature === undefined) throw new Error(`coffre signed nothing: ${body.message ?? answer.status}`);
+    return body;
+  };
+  const raw = async (query: string, bytes: Uint8Array<ArrayBuffer>) => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const answer = await fetcher(`${place}${query}`, {
       method: 'POST',
       headers: { authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream', 'content-length': String(bytes.length), 'content-digest': `sha-256=:${btoa(String.fromCharCode(...digest))}:` },
-      body: bytes as Uint8Array<ArrayBuffer>,
+      body: bytes,
     });
-    return { answer, body: (await credentialAnswer(answer)) as { signature?: string; version?: number; alg?: string; kid?: string; message?: string } };
-  };
-  const signImpl = async (message: Uint8Array | string, options: SignOptions & { details?: boolean } = {}) => {
-    const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
-    const { answer, body } = bytes.length > JSON_MESSAGE_BYTES
-      ? await raw(bytes, options.purpose, options.format)
-      : await compute(signRequest(name, bytes, options));
-    if (!answer.ok || body.signature === undefined) throw new Error(`coffre signed nothing: ${body.message ?? answer.status}`);
-    return decodeSignature(body.signature, body, options.details);
+    return signed({ answer, body: (await credentialAnswer(answer)) as JsonObject });
   };
   return {
     url,
@@ -145,9 +128,9 @@ export function credential(
     presign: async (path, options = {}) => {
       const { answer, body } = await compute({ presign: { credential: name, path, ...options } });
       if (!answer.ok || body.url === undefined) throw new Error(`coffre presigned nothing: ${body.message ?? answer.status}`);
-      return { url: body.url, expiresAt: body.expiresAt! };
+      return { url: body.url as string, expiresAt: body.expiresAt as string };
     },
-    sign: signImpl as ProxiedCredential['sign'],
+    sign: signMethod(name, async (asked) => signed(await compute(asked)), raw, body => body.signature as string),
     ...computeMethods(name, async (asked, what) => {
       const { answer, body } = await compute(asked);
       const invalid = (detail?: string) => new Error(`${computeFailure(what)}: ${detail ?? body.message ?? answer.status}`);

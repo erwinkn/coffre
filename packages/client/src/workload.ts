@@ -1,50 +1,15 @@
 import type { JsonObject } from './json.ts';
-import { computeFailure, computeMethods, decodeSignature, signRequest } from './compute.ts';
-import {
-  credentialPath,
-  type BatchOptions,
-  type DecryptBatchItem,
-  type Decrypted,
-  type DecryptOptions,
-  type EncryptBatchItem,
-  type EncryptOptions,
-  type Jwks,
-  type JwksKey,
-  type RewrapBatchItem,
-  type Rewrapped,
-  type RewrapOptions,
-  type Sealed,
-  type SignatureFormat,
-  type SignBatchItem,
-  type Signed,
-  type SignOptions,
-  type VerifyBatchItem,
-  type Verified,
-  type VerifyOptions,
+import { computeFailure, computeMethods, signMethod } from './compute.ts';
+import { credentialPath, type ProxiedCredential } from './credential.ts';
+import type {
+  BatchOptions, Decrypted, DecryptBatchItem, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, RewrapBatchItem,
+  Rewrapped, RewrapOptions, Sealed, SignatureFormat, SignBatchItem, Signed, VerifyBatchItem, Verified,
 } from './credential.ts';
-
 export type {
-  BatchOptions,
-  DecryptBatchItem,
-  Decrypted,
-  DecryptOptions,
-  EncryptBatchItem,
-  EncryptOptions,
-  Jwks,
-  JwksKey,
-  RewrapBatchItem,
-  Rewrapped,
-  RewrapOptions,
-  Sealed,
-  SignatureFormat,
-  SignBatchItem,
-  Signed,
-  SignOptions,
-  VerifyBatchItem,
-  Verified,
-  VerifyOptions,
-};
-import { bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, generateProofKey, JSON_MESSAGE_BYTES, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
+  BatchOptions, DecryptBatchItem, Decrypted, DecryptOptions, EncryptBatchItem, EncryptOptions, Jwks, JwksKey, RewrapBatchItem,
+  Rewrapped, RewrapOptions, Sealed, SignatureFormat, SignBatchItem, Signed, SignOptions, VerifyBatchItem, Verified, VerifyOptions,
+} from './credential.ts';
+import { bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, generateProofKey, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError, createClient, type CoffreClient } from './index.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 
@@ -87,24 +52,7 @@ export interface Workload {
   close(): Promise<void>;
 }
 
-export interface UsedCredential {
-  fetch(path: string, init?: RequestInit): Promise<Response>;
-  sign(message: string | Uint8Array, options?: SignOptions & { details?: false }): Promise<string>;
-  sign(message: string | Uint8Array, options: SignOptions & { details: true }): Promise<Signed>;
-  verify(message: string | Uint8Array, signature: string, options?: VerifyOptions & { details?: false }): Promise<boolean>;
-  verify(message: string | Uint8Array, signature: string, options: VerifyOptions & { details: true }): Promise<Verified>;
-  signBatch(items: readonly SignBatchItem[], options?: BatchOptions): Promise<Signed[]>;
-  verifyBatch(items: readonly VerifyBatchItem[], options?: BatchOptions): Promise<Verified[]>;
-  encrypt(plaintext: string | Uint8Array, aadOrOptions?: string | Uint8Array | EncryptOptions): Promise<Sealed>;
-  decrypt(sealed: Sealed, aadOrOptions?: string | Uint8Array | (DecryptOptions & { details?: false })): Promise<Uint8Array | null>;
-  decrypt(sealed: Sealed, options: DecryptOptions & { details: true }): Promise<Decrypted | null>;
-  rewrap(sealed: Sealed, aadOrOptions?: string | Uint8Array | RewrapOptions): Promise<Rewrapped | null>;
-  encryptBatch(items: readonly EncryptBatchItem[], options?: BatchOptions): Promise<Rewrapped[]>;
-  decryptBatch(items: readonly DecryptBatchItem[], options?: BatchOptions & { details?: false }): Promise<(Uint8Array | null)[]>;
-  decryptBatch(items: readonly DecryptBatchItem[], options: BatchOptions & { details: true }): Promise<(Decrypted | null)[]>;
-  rewrapBatch(items: readonly RewrapBatchItem[], options?: BatchOptions): Promise<(Rewrapped | null)[]>;
-  jwks(): Promise<Jwks>;
-  presign(path: string, options?: PresignOptions): Promise<{ url: string; expiresAt: string }>;
+export interface UsedCredential extends Omit<ProxiedCredential, 'url'> {
   mint<T = Record<string, string>>(): Promise<T & { expiresAt: string }>;
 }
 
@@ -175,9 +123,11 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       const proof = await options.proof.prove(context);
       const url = `${origin}/api/auth/workload`;
       const sent = dispatch(nonces);
+      const dpop = await createProof(key, { method: 'POST', url });
+      lifetime.signal.throwIfAborted();
       const response = await base(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json', dpop: await createProof(key, { method: 'POST', url }) },
+        headers: { 'content-type': 'application/json', accept: 'application/json', dpop },
         body: JSON.stringify({ service: options.service, proof }),
         signal: lifetime.signal,
         redirect: 'error',
@@ -191,15 +141,17 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
         return { token: body.token, expiresAt, notAfter, places, issuedAt: Date.now() };
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
-      if (response.status === 202 && Date.now() - start < PENDING_MS) {
-        say(`coffre: ${options.service}'s session waits for a person to approve it in coffre`);
-        await sleep(5000, lifetime.signal);
-        continue;
-      }
-      if (response.status === 429 && reason === 'full' && Date.now() - start < FULL_MS) {
-        say(`coffre: ${options.service}'s enrollment code holds all the sessions it admits; waiting for one to end, up to 5 minutes`);
-        await sleep(retryAfter(response, 30_000), lifetime.signal);
-        continue;
+      const pending = response.status === 202;
+      if (pending || (response.status === 429 && reason === 'full')) {
+        const delay = retryAfter(response, pending ? 5000 : 30_000);
+        const deadline = start + (pending ? PENDING_MS : FULL_MS);
+        if (Date.now() + delay <= deadline) {
+          say(pending
+            ? `coffre: ${options.service}'s session waits for a person to approve it in coffre`
+            : `coffre: ${options.service}'s enrollment code holds all the sessions it admits; waiting for one to end, up to 5 minutes`);
+          await sleep(delay, lifetime.signal);
+          if (Date.now() <= deadline) continue;
+        }
       }
       if (reason === 'replayed' && options.proof.spent !== undefined && (await options.proof.spent(context))) continue;
       toldToWait = retryAfter(response, 0);
@@ -216,27 +168,37 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
   let roots: Session[] = [session];
   let closed = false;
   let attempt: Promise<Session> | null = null;
-  let failure: unknown = null;
-  let final: unknown = null;
+  let failure: { error: unknown; terminal: boolean } | null = null;
   let tries = 0;
   const renewals = new WeakMap<Session, Promise<void>>();
-  const timers = { renew: undefined as Timer | undefined, prove: undefined as Timer | undefined, retry: undefined as Timer | undefined };
+  const timers: Partial<Record<'renew' | 'prove', Timer>> = {};
   const at = (which: keyof typeof timers, when: number, run: () => void) => {
     clearTimeout(timers[which]);
     if (closed) return;
-    timers[which] = setTimeout(() => void run(), Math.max(0, when - Date.now()));
+    const delay = Math.max(0, when - Date.now());
+    timers[which] = delay > 2_147_483_647
+      ? setTimeout(() => at(which, when, run), 2_147_483_647)
+      : setTimeout(run, delay);
     (timers[which] as { unref?: () => void }).unref?.();
   };
 
-  const plan = (held: Session) => {
+  const planRenewal = (held: Session) => {
     const now = Date.now();
     at('renew', enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (held.expiresAt - now) / 2), renew);
-    if (!enrolled) at('prove', held.notAfter - (held.notAfter - held.issuedAt) / 10, () => prove().catch(() => undefined));
+  };
+
+  const reprove = () => void Promise.allSettled([prove()]);
+  const plan = (held: Session) => {
+    clearTimeout(timers.prove);
+    planRenewal(held);
+    if (!enrolled) at('prove', held.notAfter - (held.notAfter - held.issuedAt) / 10, reprove);
   };
 
   const prove = (): Promise<Session> => {
-    if (final !== null) return Promise.reject(final);
-    attempt ??= exchange()
+    if (attempt !== null) return attempt;
+    if (failure?.terminal === true) return Promise.reject(failure.error);
+    clearTimeout(timers.prove);
+    attempt = exchange()
       .then((next) => {
         if (closed) {
           void Promise.allSettled([logout(api, next.token)]);
@@ -251,12 +213,12 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
         return next;
       })
       .catch((error: unknown) => {
-        failure = error;
+        if (closed) throw error;
         const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.singleUse === true;
         if (spent) log(`coffre: ${options.service}'s ${options.proof.name} proof was spent, and it gives no fresh one: the session ends at its expiry`);
         const expired = enrolled && options.proof.fixedCode === true && error instanceof CoffreError && error.reason === 'expired';
-        if (spent || expired || (error instanceof CoffreError && error.reason === 'superseded')) final = error;
-        else if (!closed) at('retry', Date.now() + Math.max(backoff(tries++), toldToWait * (1 + Math.random() / 2)), () => prove().catch(() => undefined));
+        failure = { error, terminal: spent || expired || (error instanceof CoffreError && error.reason === 'superseded') };
+        if (!failure.terminal) at('prove', Date.now() + Math.max(backoff(tries++), toldToWait * (1 + Math.random() / 2)), reprove);
         throw error;
       })
       .finally(() => (attempt = null));
@@ -270,10 +232,10 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     if (running !== undefined) return running;
     const renewal = (async () => {
       try {
-        const { response, body } = await api('/api/auth/workload/renew', held.token);
+        const { response, body } = await api('/api/auth/workload/renew', held.token, undefined, lifetime.signal);
         if (response.ok && typeof body?.expiresAt === 'string') {
           held.expiresAt = Date.parse(body.expiresAt);
-          if (session === held) at('renew', enrolled ? Date.now() + ENROLLMENT_RENEW_MS : Date.now() + Math.max(1000, (held.expiresAt - Date.now()) / 2), renew);
+          if (session === held) planRenewal(held);
           return;
         }
         if ((response.status !== 401 && response.status !== 403) || askedNonce(response)) throw new Error(`renewal answered ${response.status}`);
@@ -292,15 +254,14 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     if (closed) return;
     session = null;
     clearTimeout(timers.renew);
-    clearTimeout(timers.prove);
-    void Promise.allSettled([prove()]);
+    reprove();
   };
 
   const current = async (): Promise<Session> => {
     if (closed) throw new Error(`${options.service}'s session with coffre is closed`);
     if (session !== null && Date.now() < session.expiresAt - 5000) return session;
     if (attempt !== null) return attempt;
-    if (failure !== null) throw failure;
+    if (failure !== null) throw failure.error;
     return prove();
   };
 
@@ -466,21 +427,20 @@ function surface(core: Core): Workload {
     fetch: signed,
     url,
     credential: (name) => {
-      const signImpl = async (message: string | Uint8Array, options: SignOptions & { details?: boolean } = {}) => {
-        const bytes = typeof message === 'string' ? new TextEncoder().encode(message) : message;
-        const query = `?sign=${encodeURIComponent(name)}${options.purpose === undefined ? '' : `&purpose=${encodeURIComponent(options.purpose)}`}${options.format === undefined ? '' : `&format=${encodeURIComponent(options.format)}`}`;
-        const body = await (bytes.length > JSON_MESSAGE_BYTES
-          ? computed(query, { 'content-type': 'application/octet-stream' }, bytes as Uint8Array<ArrayBuffer>, 'signed')
-          : compute(signRequest(name, bytes, options), 'signed'));
-        if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
-        return decodeSignature(body.signature, body, options.details);
-      };
       return {
         fetch: async (path, init) => {
           if (name.startsWith('_')) throw new TypeError(`${JSON.stringify(name)} is no credential's name`);
           return signed(credentialPath(url(name), path, name), init);
         },
-        sign: signImpl as UsedCredential['sign'],
+        sign: signMethod(
+          name,
+          (asked) => compute(asked, 'signed'),
+          (query, bytes) => computed(query, { 'content-type': 'application/octet-stream' }, bytes, 'signed'),
+          body => {
+            if (typeof body.signature !== 'string') throw new Error('coffre signed nothing');
+            return body.signature;
+          },
+        ),
         ...computeMethods(name, async (asked, what) => ({
           body: await compute(asked, what),
           invalid: () => new Error(computeFailure(what)),
@@ -680,7 +640,7 @@ function refused(status: number, error: unknown, reason: unknown, what: string):
 
 function retryAfter(response: Response, fallback: number): number {
   const seconds = Number(response.headers.get('retry-after'));
-  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) * 1000 : fallback;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : fallback;
 }
 
 function backoff(tries: number): number {

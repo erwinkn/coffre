@@ -49,7 +49,7 @@ export const IDENTITIES_LISTED = 50;
 
 const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
 
-export async function liveSessions(db: Queryable, principal: string, at: Date, policy: PasskeyPolicy): Promise<{ sessions: Omit<SessionRow, 'current'>[]; more: boolean }> {
+export async function liveSessions(db: Queryable, principal: string, at: Date, policy: PasskeyPolicy, current: string): Promise<{ sessions: SessionRow[]; more: boolean }> {
   const rows = await rowsOf<{
     id: string; kind: 'browser' | 'cli'; label: string | null; confirmed_at: Date | string | null; token_hint: string | null; provider: string | null;
     created_at: Date | string; expires_at: Date | string; last_used_at: Date | string | null; last_used_ip: string | null;
@@ -80,6 +80,7 @@ export async function liveSessions(db: Queryable, principal: string, at: Date, p
     expiresAt: iso(row.expires_at)!,
     lastUsedAt: iso(row.last_used_at),
     lastUsedIp: row.last_used_ip,
+    current: row.id === current,
   }));
   return { sessions, more: rows.length > SESSIONS_LISTED };
 }

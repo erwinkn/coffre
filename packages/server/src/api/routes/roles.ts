@@ -27,8 +27,8 @@ import { roleRows, rolesWeighed, type RoleRow } from '../../db/queries/policy.ts
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, notFound, refusal } from '../errors.ts';
-import { route } from '../route.ts';
-import { roleOf, standingOf, typeOf } from './members.ts';
+import { dryRunFlag, route } from '../route.ts';
+import { grantPlace, roleOf, standingOf, typeOf } from './members.ts';
 
 export type RoleView = RoleDefinition & {
   id: string;
@@ -66,7 +66,7 @@ const roleDefinition = z.object({
   protected: z.array(z.enum(PERMISSIONS)).max(PERMISSIONS.length),
 }).strict();
 
-const roleChange = z.object({ dryRun: z.enum(['1', 'true']).optional(), revision: z.string().regex(ROLE_REVISION, 'a revision is what a preview of the change answered').optional() }).strict();
+const roleChange = dryRunFlag.extend({ revision: z.string().regex(ROLE_REVISION, 'a revision is what a preview of the change answered').optional() }).strict();
 
 const editsRoles = ({ principal, holds }: Called) => typeOf(principal) === 'user' && runsInstance(holds) && ownsInstance(holds);
 
@@ -116,13 +116,9 @@ async function changeRole(ctx: ApiContext, kind: Kind, id: string, definition: R
   const next = asked(kind, id, definition);
   if (query.dryRun !== undefined) return weigh(ctx, kind, id, next);
   const instance = kind === 'instance-role';
-  let answer;
-  try {
-    answer = await changed(ctx, { op: 'policy.change', instance, role: id, definition: next, ...(query.revision === undefined ? {} : { revision: query.revision }) }, id);
-  } catch (error) {
-    if (next === null && shippedAs(kind, id) === null && error instanceof ApiError && error.reason === 'invalid') throw notFound(`no role ${id}`);
-    throw error;
-  }
+  const change = { op: 'policy.change', instance, role: id, definition: next, ...(query.revision === undefined ? {} : { revision: query.revision }) } as const;
+  const absent = next === null && shippedAs(kind, id) === null;
+  const answer = await changed(ctx, change, id, absent ? { invalid: () => notFound(`no role ${id}`) } : undefined);
   return { role: answer.role === null ? null : view(kind, id, answer.role, null) };
 }
 
@@ -192,7 +188,7 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
   for (const row of held) {
     const member = { principal: row.id, service: typeOf(row.id) === 'service' };
     const role = roleOf(row);
-    const grants = row.grants.map((grant) => ({ projectId: grant.project.id, environmentId: grant.environment?.id ?? null, role: grant.role }));
+    const grants = row.grants.map(grantPlace);
     const reached = kind === 'instance-role'
       ? (role === id ? known : [])
       : known.filter((project) => grants.some((grant) => grant.role === id && grant.projectId === project.id));

@@ -1,7 +1,7 @@
 import type { JsonObject } from '@coffre/client';
 import { readsWholeLog } from '@coffre/core/access';
 import { inclusionProof, leafHash, nodesFrom, tileKey, tilesFor, verifyInclusion, type Hash, type Nodes } from '@coffre/core/log';
-import { personalOf } from '@coffre/core/schemas';
+import { personalOf, ROW_ID } from '@coffre/core/schemas';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 
 import { logPlaces, logProofs, logStretch, MOST_OBJECTS, type LogPlaces, type LogRow, type TileAt } from '../db/queries/audit.ts';
@@ -78,7 +78,6 @@ export type AuditQuery = {
 type Body = { at?: unknown; action?: unknown; actor?: unknown; credential?: unknown; request?: unknown; objects?: unknown; detail?: unknown };
 
 const DETAIL = new Set<string>(DETAIL_ACTIONS);
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const READ_PER_SHOWN = 2;
 const MOST_READ = 1000;
 
@@ -111,7 +110,7 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
   const anchor = anchored && read[0]?.seq === query.before ? read.shift()! : null;
   if (anchor === null && anchored && read.length > reading) read.pop();
 
-  const shown: { row: LogRow; body: Body }[] = [];
+  const shown: Shown[] = [];
   const hidden = new Map<string, number>();
   let taken = 0;
   for (const row of read) {
@@ -125,27 +124,27 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
     if (query.decision !== undefined && decisionOf(body) !== query.decision) continue;
     const action = actionOf(body);
     if (query.detail !== true && DETAIL.has(action)) hidden.set(action, (hidden.get(action) ?? 0) + 1);
-    else shown.push({ row, body });
+    else {
+      const first = typeof body.credential === 'string' ? firsts.get(body.credential) : undefined;
+      shown.push({ row, body, mentions, action, first });
+    }
   }
   const stretch = read.slice(0, taken);
   const more = (taken < read.length || beyond) && stretch.at(-1)?.seq !== 0;
   const next = more && stretch.length > 0 ? stretch.at(-1)!.seq : null;
 
   const ids = { projects: new Set<string>(), environments: new Set<string>(), secrets: new Set<string>(), credentials: new Set<string>() };
-  for (const { body } of shown) {
-    for (const object of mentionsOf(body)) {
+  for (const { body, mentions } of shown) {
+    for (const object of mentions) {
       const [kind, id] = [object.slice(0, object.indexOf(':')), object.slice(object.indexOf(':') + 1)];
-      if (!UUID.test(id)) continue;
+      if (!ROW_ID.test(id)) continue;
       if (kind === 'project') ids.projects.add(id);
       else if (kind === 'environment') ids.environments.add(id);
       else if (kind === 'secret') ids.secrets.add(id);
     }
-    if (typeof body.credential === 'string' && UUID.test(body.credential)) ids.credentials.add(body.credential);
+    if (typeof body.credential === 'string' && ROW_ID.test(body.credential)) ids.credentials.add(body.credential);
   }
-  const exchanges = shown.flatMap(({ body }) => {
-    const first = typeof body.credential === 'string' ? firsts.get(body.credential) : undefined;
-    return first === undefined ? [] : [first];
-  });
+  const exchanges = shown.flatMap(({ first }) => first === undefined ? [] : [first]);
   const proving = head === null ? [] : [...shown.map(({ row }) => row), ...exchanges].filter((row) => placed(head, row) === 'within');
   const found = await logProofs(ctx.db, tilesOf(head, proving), {
     projects: [...ids.projects],
@@ -154,9 +153,9 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
     credentials: [...ids.credentials],
   });
   const proofOf = prover(head, found.tiles);
-  const entries = shown.map(({ row, body }) => {
-    const proof = proofOf(row);
-    return { ...viewOf(row, body, found, firsts, (exchange) => standsBy(proofOf(exchange), proof)), proof };
+  const entries = shown.map(item => {
+    const proof = proofOf(item.row);
+    return { ...viewOf(item, found, (exchange) => standsBy(proofOf(exchange), proof)), proof };
   });
   const holes = head !== null && unfiltered ? holesOf(head, query.before === undefined ? 'head' : anchor, stretch, more) : null;
   const page: AuditPage = { entries, more, next, head: head === null ? null : { size: head.size, signedAt: head.signedAt }, holes };
@@ -302,9 +301,10 @@ export function holesOf(head: SignedHead, top: 'head' | LogRow | null, stretch: 
   return holes;
 }
 
-function viewOf(row: LogRow, body: Body, names: Awaited<ReturnType<typeof logProofs>>, firsts: ReadonlyMap<string, LogRow>, stands: (exchange: LogRow) => boolean): Omit<AuditEntryView, 'proof'> {
+type Shown = { row: LogRow; body: Body; mentions: string[]; action: string; first: LogRow | undefined };
+
+function viewOf({ row, body, mentions, action, first: exchange }: Shown, names: Awaited<ReturnType<typeof logProofs>>, stands: (exchange: LogRow) => boolean): Omit<AuditEntryView, 'proof'> {
   const detail = detailOf(body);
-  const mentions = mentionsOf(body);
   const ids = (kind: string) => mentions.filter((object) => object.startsWith(`${kind}:`)).map((object) => object.slice(kind.length + 1));
   const [first] = (body.action === 'access.grant' || body.action === 'access.revoke') && Array.isArray(detail.changes) ? (detail.changes as unknown[]) : [];
   const { environment: changed, project: changedIn } = (first ?? {}) as { environment?: unknown; project?: unknown };
@@ -329,10 +329,10 @@ function viewOf(row: LogRow, body: Body, names: Awaited<ReturnType<typeof logPro
     author: 'vault',
     occurredAt: timeOf(body.at),
     ...actorParts(actor),
-    action: actionOf(body),
+    action,
     decision: decisionOf(body),
     reason: typeof detail.refused === 'string' ? detail.refused : null,
-    detail: DETAIL.has(actionOf(body)),
+    detail: DETAIL.has(action),
     subject,
     project: projectId === undefined ? null : (names.projects.get(projectId) ?? null),
     environment: environment?.slug ?? null,
@@ -342,7 +342,7 @@ function viewOf(row: LogRow, body: Body, names: Awaited<ReturnType<typeof logPro
     operationId: request,
     relatedSeq: null,
     requestId: request,
-    run: body.action === 'token.exchange' ? { exchangeSeq: row.seq, claims: runClaims(detail.run) } : runOf(body, firsts, stands),
+    run: body.action === 'token.exchange' ? { exchangeSeq: row.seq, claims: runClaims(detail.run) } : runOf(body, exchange, stands),
     token: credential?.kind === 'personal' ? { id: body.credential as string, label: credential.label ?? '' } : null,
     metadata: detail,
   };
@@ -355,8 +355,7 @@ function actorParts(actor: string | null): Pick<AuditEntryView, 'actorType' | 'a
   return { actorType: 'system', actorId: actor };
 }
 
-function runOf(body: Body, firsts: ReadonlyMap<string, LogRow>, stands: (exchange: LogRow) => boolean): AuditEntryView['run'] {
-  const first = typeof body.credential === 'string' ? firsts.get(body.credential) : undefined;
+function runOf(body: Body, first: LogRow | undefined, stands: (exchange: LogRow) => boolean): AuditEntryView['run'] {
   if (first === undefined || !stands(first)) return null;
   const exchange = parsed(first.body);
   if (actionOf(exchange) !== 'token.exchange' || actorOf(exchange) !== actorOf(body) || exchange.credential !== body.credential) return null;

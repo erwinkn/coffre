@@ -1,6 +1,6 @@
 import type { JsonObject } from '@coffre/client';
 import { runsInstance } from '@coffre/core/access';
-import { BindingInvalid, checkFetchUrl, GITLAB_ISSUER, GitHubAppUnavailable, type GitHubAppRepositories } from '@coffre/core/identity';
+import { checkFetchUrl, GITLAB_ISSUER, GitHubAppUnavailable, type GitHubAppRepositories } from '@coffre/core/identity';
 import { z } from 'zod';
 
 import { placesWithSetup } from '../../db/queries/places.ts';
@@ -9,7 +9,7 @@ import { projectsReached, settingOf, setsUpAnywhere } from '../caller.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
 import { route } from '../route.ts';
-import { workloadsOf } from './bindings.ts';
+import { checkedBinding, workloadsOf } from './bindings.ts';
 
 export const GITHUB_DEADLINE_MS = 20_000;
 
@@ -98,12 +98,7 @@ export const workloadRoutes = {
       if (gitlab !== undefined) {
         if (!GITLAB_PROJECT.test(gitlab)) throw badRequest('a GitLab project is <group>/<name>');
         const base = input.gitlabUrl ?? GITLAB_ISSUER;
-        try {
-          checkFetchUrl(base, 'the GitLab URL', { allowLoopback: workloads.allowLoopback, path: true, query: false });
-        } catch (error) {
-          if (error instanceof BindingInvalid) throw badRequest(error.message);
-          throw error;
-        }
+        checkedBinding(() => checkFetchUrl(base, 'the GitLab URL', { allowLoopback: workloads.allowLoopback, path: true, query: false }));
         const project = await askPublic(ctx, new URL(`${base.replace(/\/$/, '')}/api/v4/projects/${encodeURIComponent(gitlab)}`));
         const [projectId, namespaceId] = [idOf(project.id), idOf(record(project.namespace).id)];
         if (projectId === null || namespaceId === null) throw notFound(`GitLab does not know ${gitlab}`);

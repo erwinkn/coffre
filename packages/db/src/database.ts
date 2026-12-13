@@ -15,7 +15,7 @@ import { PostgresJsSession, PostgresJsTransaction } from 'drizzle-orm/postgres-j
 
 import { trackCommits } from './commits.ts';
 import type { Row, RowList } from './postgres-js/index.ts';
-import { textTypes, type PostgresClient } from './postgres.ts';
+import { asksDatabase, textTypes, type PostgresClient } from './postgres.ts';
 import * as schema from './schema.ts';
 
 export { schema };
@@ -40,8 +40,6 @@ export class QueryOutsideTransaction extends Error {
 
 const inside = new AsyncLocalStorage<{ client: Client; open: boolean }>();
 
-const ASKS = new Set<PropertyKey>(['unsafe', 'begin', 'reserve']);
-
 const preparing = new AsyncLocalStorage<true>();
 
 export function sentPrepared<T>(work: () => Promise<T>): Promise<T> {
@@ -56,7 +54,7 @@ function guarded(client: Client): Client {
   return new Proxy(client, {
     get(target, key) {
       const value: unknown = target[key as keyof typeof target];
-      if (typeof value !== 'function' || !ASKS.has(key)) return value;
+      if (typeof value !== 'function' || !asksDatabase(key)) return value;
       return (...args: unknown[]) => {
         refuse(target);
         if (key === 'unsafe' && preparing.getStore() === true) args = [args[0], args[1] ?? [], { ...(args[2] as object | undefined), prepare: true }];

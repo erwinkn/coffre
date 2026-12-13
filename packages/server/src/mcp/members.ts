@@ -6,14 +6,14 @@ import { z } from 'zod';
 import type { ApiContext } from '../api/context.ts';
 import { changed } from '../api/change.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../api/errors.ts';
-import { grantsAsked, memberOf } from '../api/routes/members.ts';
+import { grantChange, grantsAsked, memberOf } from '../api/routes/members.ts';
 import { runRoute } from '../api/router.ts';
 import { approved, changeTool, type Replaced } from './changes.ts';
 import type { Tool, ToolContext } from './tools.ts';
 
 export const member = z.string().min(1).max(320).describe('A member: user:ada@acme.example, or service:ci-deploy for a service account');
 const canonical = (raw: string): string => memberOf(apiMember(raw));
-const environment = z.string().min(1).max(200).describe('An environment, as project/environment: market/prod');
+export const environment = z.string().min(1).max(200).describe('An environment, as project/environment: market/prod');
 const name = z.string().trim().min(1).max(100).optional().describe('Ignored: it goes by its slug');
 
 function splitEnvironment(path: string): { project: string; environment: string } {
@@ -112,8 +112,8 @@ async function granted(ctx: ApiContext, member: string, changes: Record<string, 
   const places = Object.keys(changes);
   if (held === undefined || !places.every((place) => Object.hasOwn(held, place))) throw conflict('coffre could not read what this replaces: open the approval again');
   const principal = canonical(member);
-  const wanted = grantsAsked(changes).map(({ path: _, ...change }, i) => ({ ...change, was: held[places[i]!]! }));
-  await changed(ctx, { op: 'access.grant', principal, changes: wanted, ...(admit ? { admit } : {}) }, principal);
+  const wanted = grantsAsked(changes).map((change, i) => ({ ...change, was: held[places[i]!]! }));
+  await changed(ctx, grantChange(principal, wanted, admit), principal);
 }
 
 const CREATE_PROJECT = changeTool({

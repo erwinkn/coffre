@@ -1,18 +1,31 @@
 import type { Answers, Asked, Change, ForConnection, McpUnasked, Presented, Unasked, WorkloadsUnasked } from '@coffre/core/vault';
 
 import type { ApiContext } from './context.ts';
-import { refusal } from './errors.ts';
+import { refusal, type ApiError } from './errors.ts';
 
-export async function changed<O extends Exclude<Change['op'], Unasked>>(ctx: ApiContext, change: Extract<Change, { op: O }>, what: string): Promise<Answers[O]> {
-  const answer = await ctx.vault.change<O>({ ...asking(ctx), ...change } as Asked<O>);
-  if ('refused' in answer) throw refusal(answer.refused, what);
-  return answer.answer;
+type Refusals = Readonly<Record<string, (what: string) => ApiError>>;
+type Previewable = Exclude<Change['op'], Unasked | WorkloadsUnasked | McpUnasked>;
+
+function answerOf<A>(result: { answer: A } | { refused: string }, what: string, errors?: Refusals): A {
+  if (!('refused' in result)) return result.answer;
+  if (errors && Object.hasOwn(errors, result.refused)) throw errors[result.refused]!(what);
+  throw refusal(result.refused, what);
 }
 
-export async function weighed<O extends Exclude<Change['op'], Unasked | WorkloadsUnasked | McpUnasked>>(ctx: ApiContext, change: Extract<Change, { op: O }>, what: string): Promise<Answers[O]> {
+export async function changed<O extends Exclude<Change['op'], Unasked>>(ctx: ApiContext, change: Extract<Change, { op: O }>, what: string, errors?: Refusals): Promise<Answers[O]> {
+  const answer = await ctx.vault.change<O>({ ...asking(ctx), ...change } as Asked<O>);
+  return answerOf(answer, what, errors);
+}
+
+export async function weighed<O extends Previewable>(ctx: ApiContext, change: Extract<Change, { op: O }>, what: string, errors?: Refusals): Promise<Answers[O]> {
   const answer = await ctx.vault.weigh<O>({ ...asking(ctx), ...change } as Asked<O>);
-  if ('refused' in answer) throw refusal(answer.refused, what);
-  return answer.answer;
+  return answerOf(answer, what, errors);
+}
+
+export function reviewed<O extends Previewable>(
+  ctx: ApiContext, change: Extract<Change, { op: O }>, what: string, dryRun: boolean, errors?: Refusals,
+): Promise<Answers[O]> {
+  return dryRun ? weighed<O>(ctx, change, what, errors) : changed<O>(ctx, change, what, errors);
 }
 
 export function asking(ctx: ApiContext): Presented & ForConnection {

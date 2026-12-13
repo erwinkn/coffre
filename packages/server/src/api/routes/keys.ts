@@ -171,15 +171,19 @@ function forksBelow(environments: readonly EnvironmentRow[], environmentId: stri
   return below;
 }
 
+function keyLocation(who: Called, { project, environment: slug }: { project: string; environment: string }) {
+  const { environment, mine } = environmentOf(slug);
+  return { path: `${project}/${slug}`, environment, owner: mine ? who.principal : null };
+}
+
 const HISTORY_PAGE = 20;
 
 export const keyRoutes = {
   ...route('GET /secrets/:project/:environment', {
     run: async (ctx, { params }) => {
       const who = await ctx.caller();
-      const { environment, mine } = environmentOf(params.environment);
-      const path = `${params.project}/${params.environment}`;
-      const read = await chainOf(ctx.db, params.project, environment, mine ? who.principal : null);
+      const { path, environment, owner } = keyLocation(who, params);
+      const read = await chainOf(ctx.db, params.project, environment, owner);
       const { project, base, here } = resolvedHere(read, path);
       const { environments } = read;
       const at = placeAt(project, here, environments);
@@ -287,7 +291,7 @@ export const keyRoutes = {
         permissions: permissionsAt(who, at) as Permission[],
         keys,
         parents: parents.map((parent) => parent.slug),
-        personal: mine ? { of: base.slug, fallback: !personal } : null,
+        personal: owner !== null ? { of: base.slug, fallback: !personal } : null,
         protected: guarded(who, personal ? base : here),
         unprotectable: !personal && ownsProject(who.holds, project.id),
         loosenable: ownsProject(who.holds, project.id),
@@ -300,9 +304,8 @@ export const keyRoutes = {
     input: z.object({ before: z.string().regex(/^[1-9][0-9]{0,8}$/, 'before is a version: a whole number from 1').transform(Number).optional() }).strict(),
     run: async (ctx, { params, input }) => {
       const who = await ctx.caller();
-      const { environment, mine } = environmentOf(params.environment);
-      const path = `${params.project}/${params.environment}`;
-      const found = await historyOf(ctx.db, { project: params.project, environment, owner: mine ? who.principal : null, key: params.key }, input.before ?? null, HISTORY_PAGE + 1);
+      const { path, environment, owner } = keyLocation(who, params);
+      const found = await historyOf(ctx.db, { project: params.project, environment, owner, key: params.key }, input.before ?? null, HISTORY_PAGE + 1);
       const { project, here } = resolvedHere(found, path);
       const environments = new Map([found.base!, ...[found.parent, found.mine].filter((row) => row !== null)].map((row) => [row.id, row]));
       if (!readsAt(here, environments) || !lists(who, placeAt(project, here, environments))) throw refusal('no_access', path);
@@ -374,9 +377,8 @@ export const keyRoutes = {
   ...route('GET /projects/:project/:environment/missing', {
     run: async (ctx, { params }) => {
       const who = await ctx.caller();
-      const { environment, mine } = environmentOf(params.environment);
-      const path = `${params.project}/${params.environment}`;
-      const found = await keyNamesOf(ctx.db, params.project, mine ? who.principal : null);
+      const { path, environment, owner } = keyLocation(who, params);
+      const found = await keyNamesOf(ctx.db, params.project, owner);
       const base = found.environments.find((row) => row.slug === environment && row.owner === null) ?? null;
       const config = base === null ? null : (found.environments.find((row) => row.parentId === base.id && row.owner === who.principal && live(row)) ?? null);
       const { project, here } = resolvedHere({ project: found.project, base, mine: config }, path);

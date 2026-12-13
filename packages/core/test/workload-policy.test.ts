@@ -9,6 +9,8 @@ import {
   addressWithin,
   BEARER_PROFILES,
   BindingInvalid,
+  type BindingPolicy,
+  type WorkloadProfile,
   checkBinding,
   checkPolicy,
   defaultIssuer,
@@ -209,4 +211,28 @@ test("a child's constraints are checked and canonical, and its operations held t
   assert.deepEqual(intersect({ credentials: ['stripe', 'openai'], paths: ['/v1'] }, child), { credentials: ['stripe'], methods: ['POST'], paths: ['/v1/refunds'] });
   assert.deepEqual(intersect({ paths: ['/v1/refunds/re_1'] }, { paths: ['/v1'] }), { paths: ['/v1/refunds/re_1'] });
   assert.deepEqual(intersect({ credentials: ['stripe'] }, { credentials: ['openai'] }), { credentials: [] });
+});
+
+test('every policy field is confined to the platforms that support it', () => {
+  const examples = {
+    reads: {}, sources: [], sessionHours: 2, keyAudience: true, unsignedUploads: true, audience: 'app',
+    repeats: true, tokenMinutes: 1, replicas: 1, sessionDays: 1, overlapMinutes: 1, mintedBy: 'other', approve: true, onContention: 'alert',
+  } satisfies Required<BindingPolicy>;
+  const sessions = ['reads', 'sources', 'sessionHours', 'unsignedUploads'];
+  const bound = [...sessions, 'keyAudience'];
+  const expected: Record<WorkloadProfile, string[]> = {
+    github: bound, 'github-reusable': bound, 'github-reusable-organization': bound,
+    gitlab: sessions, kubernetes: sessions, aws: sessions, gcp: bound, fly: bound, vercel: bound,
+    custom: [...bound, 'repeats', 'tokenMinutes'], azure: [...sessions, 'audience'], cloudflare: ['reads'],
+    enrollment: ['reads', 'sources', 'unsignedUploads', 'replicas', 'sessionDays', 'overlapMinutes', 'mintedBy', 'approve', 'onContention'],
+  };
+  for (const profile of WORKLOAD_PROFILES) {
+    const required = profile === 'enrollment' ? { replicas: 1 } : profile === 'azure' ? { audience: 'app' } : {};
+    for (const [field, value] of Object.entries(examples)) {
+      const policy = { ...required, ...(field === 'tokenMinutes' && profile === 'custom' ? { repeats: true } : {}), [field]: value };
+      const check = () => checkPolicy(profile, policy, { service: SERVICE });
+      if (expected[profile].includes(field)) assert.doesNotThrow(check, `${profile}.${field}`);
+      else assert.throws(check, BindingInvalid, `${profile}.${field}`);
+    }
+  }
 });

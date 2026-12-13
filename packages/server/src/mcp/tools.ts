@@ -8,8 +8,8 @@ import { canAnywhere } from '../api/caller.ts';
 import type { ApiContext } from '../api/context.ts';
 import { badRequest } from '../api/errors.ts';
 import { runRoute } from '../api/router.ts';
-import { SECRET_TOOLS, type Change } from './changes.ts';
-import { MEMBER_TOOLS } from './members.ts';
+import { secret, SECRET_TOOLS, type Change } from './changes.ts';
+import { environment, member, MEMBER_TOOLS } from './members.ts';
 import { SERVICE_TOOLS } from './services.ts';
 
 export type ToolResult = { structured: object; text?: string };
@@ -32,10 +32,6 @@ export type Tool<I extends z.ZodObject = z.ZodObject> = {
   run?: (tool: ToolContext, args: z.infer<I>) => Promise<ToolResult>;
   change?: Change<I>;
 };
-
-const environment = z.string().min(1).max(200).describe('An environment, as project/environment: market/prod');
-const secret = z.string().min(1).max(300).describe('A secret, as project/environment/KEY: market/prod/STRIPE_KEY');
-const member = z.string().min(1).max(320).describe('A member: user:ada@acme.example, or service:ci-deploy for a service account');
 
 const object = (properties: JsonObject, required = Object.keys(properties)) => ({ type: 'object', properties, required });
 const list = { type: 'array' };
