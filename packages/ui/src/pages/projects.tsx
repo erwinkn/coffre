@@ -1,37 +1,37 @@
-import { Column, Table } from '../components/table';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { byFolder } from '@coffre/client';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { toast } from 'sonner';
 import { createProject, projectsList } from '../lib/changes';
 import { useCoffre } from '../lib/coffre';
 import type { ItemStatus } from '../lib/optimistic';
-import { queries } from '../lib/queries';
-import { useChange, useChangeStatus } from '../lib/use-change';
-import { useShell } from '../lib/use-shell';
-import type { ProjectSummary } from '../shared/models';
 import { isActiveAccessibleEnvironment } from '../lib/project-environments';
-import { slugProblem } from '../lib/validation';
-import { RowFailure, RowPending, rowClass } from '../components/row-state';
-import { AddDialog, EmptyState, ErrorLine, TextField } from '../components/ui';
-import { FolderMenu, FolderRow } from '../components/folders';
-import { toast } from 'sonner';
-import { affects } from '../lib/queries';
+import { affects, queries } from '../lib/queries';
 import { useAction } from '../lib/use-action';
-import { ClosedDoor, PageHeader } from '../components/page';
-import { Tile } from '../components/tile';
+import { useChange } from '../lib/use-change';
+import { useShell } from '../lib/use-shell';
+import { slugProblem } from '../lib/validation';
+import type { ProjectSummary } from '../shared/models';
+import { ProjectEmptyStateCopy } from '../components/affordances';
+import { FolderMenu, FolderRow } from '../components/folders';
 import { AlertTriangle, Folder, Hash, Layers, Lock } from '../components/icons';
+import { ClosedDoor, PageHeader } from '../components/page';
 import { PasskeyPrompt } from '../components/passkeys';
-import {
-  ProjectEmptyStateCopy,
-  MakesProjectsOnly,
-} from '../components/affordances';
+import { ResourceSection, type ResourceColumn } from '../components/resource-section';
+import { ResourceRow, RowPending } from '../components/row-state';
+import { Tile } from '../components/tile';
+import { AddDialog, ErrorLine, TextField } from '../components/ui';
+
+const PROJECT_COLUMNS: readonly ResourceColumn<ProjectSummary>[] = [
+  { id: 'project', header: 'Project', icon: Folder, headerClassName: 'col-project', render: () => null },
+  { id: 'environments', header: 'Environments', icon: Layers, render: () => null },
+  { id: 'secrets', header: 'Secrets', icon: Hash, headerClassName: 'col-shrink col-secrets', render: () => null },
+];
 
 export function ProjectsPage() {
   const { data: result, refetch } = useSuspenseQuery(queries.projects(useCoffre()));
   const { capabilities, passkeys } = useShell();
-  const { failedAdds } = useChangeStatus(projectsList.queryKey);
-  const refusedProjects = result.ok ? failedAdds(result.projects.map((project) => project.slug)) : [];
 
   if (!result.ok) {
     return (
@@ -40,13 +40,9 @@ export function ProjectsPage() {
         title="Projects could not be listed"
         actions={
           result.signedOut ? (
-            <Link className="btn" to="/login">
-              Sign in again
-            </Link>
+            <Link className="btn" to="/login">Sign in again</Link>
           ) : (
-            <button type="button" className="btn" onClick={() => void refetch()}>
-              Try again
-            </button>
+            <button type="button" className="btn" onClick={() => void refetch()}>Try again</button>
           )
         }
       >
@@ -63,48 +59,40 @@ export function ProjectsPage() {
       <PageHeader title="Projects" />
       {passkeys?.policy === 'optional' && !passkeys.enrolled && <PasskeyPrompt />}
 
-      {active.length === 0 && refusedProjects.length === 0 ? (
-        <div className="card">
-          <EmptyState title="Nothing here for you yet">
-            <ProjectEmptyStateCopy
-              capabilities={capabilities}
-              hasArchivedProjects={archived.length > 0}
-            />
-          </EmptyState>
-        </div>
-      ) : (
-        <section className="card" aria-label="Projects">
-          <ProjectTable projects={active} refused />
-        </section>
-      )}
-
-      <MakesProjectsOnly capabilities={capabilities}>
-        <div className="table-actions">
-          <NewProject />
-        </div>
-      </MakesProjectsOnly>
+      <ProjectSection
+        projects={active}
+        ariaLabel="Projects"
+        refused
+        empty={{
+          title: 'Nothing here for you yet',
+          body: <ProjectEmptyStateCopy capabilities={capabilities} hasArchivedProjects={archived.length > 0} />,
+        }}
+        tableActions={capabilities.canCreateProject && <NewProject />}
+      />
 
       {archived.length > 0 && (
         <section aria-labelledby="archived-projects">
-          <h2 className="section-title" id="archived-projects">
-            Archived
-          </h2>
-          <div className="card">
-            <ProjectTable projects={archived} />
-          </div>
+          <h2 className="section-title" id="archived-projects">Archived</h2>
+          <ProjectSection projects={archived} />
         </section>
       )}
     </>
   );
 }
 
-function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[]; refused?: boolean }) {
-  const { status, failedAdds, dismiss } = useChangeStatus(projectsList.queryKey);
+function ProjectSection({ projects, ariaLabel, refused = false, empty, tableActions }: {
+  projects: ProjectSummary[];
+  ariaLabel?: string;
+  refused?: boolean;
+  empty?: { title: string; body?: ReactNode };
+  tableActions?: ReactNode;
+}) {
   const groups = byFolder(projects);
   const numbers = new Map(groups.flatMap(([, inFolder]) => inFolder).map((project, index) => [project.slug, index]));
   const coffre = useCoffre();
   const refile = useAction();
   const folders = groups.flatMap(([folder]) => (folder === null ? [] : [folder]));
+
   const folderMenu = (folder: string, inFolder: ProjectSummary[]) =>
     inFolder.every((project) => project.permissions.includes('project.manage')) && (
       <FolderMenu
@@ -116,25 +104,33 @@ function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[
           void refile.run(() => coffre.folders.rename(folder, name), {
             affects: affects.places(),
             onSuccess: () => toast.success(`${folder} is ${name} now`),
-          })}
+          })
+        }
         onRemove={() =>
           void refile.run(() => coffre.folders.remove(folder), {
             affects: affects.places(),
             onSuccess: () => toast.success(`${folder} removed: its projects are in no folder`),
-          })}
+          })
+        }
       />
     );
+
   return (
-    <div className="dt-wrap">
-      {refile.error !== null && <ErrorLine error={refile.error} />}
-      <Table className="dt projects stacks" headings={<>
-        <th className="n">#</th>
-        <Column className="col-project" icon={Folder}>Project</Column>
-        <Column icon={Layers}>Environments</Column>
-        <Column className="col-shrink col-secrets" icon={Hash}>Secrets</Column>
-      </>}>
-        {groups.flatMap(([folder, inFolder]) => [
-          ...(folder === null ? [] : [<FolderRow key={`folder:${folder}`} folder={folder} count={inFolder.length} columns={4} actions={folderMenu(folder, inFolder)} />]),
+    <ResourceSection<ProjectSummary, { slug: string }>
+      ariaLabel={ariaLabel}
+      items={projects}
+      idOf={(project) => project.slug}
+      queryKey={projectsList.queryKey}
+      tableClassName="dt projects stacks"
+      columns={PROJECT_COLUMNS}
+      numbered
+      banner={refile.error !== null && <ErrorLine error={refile.error} />}
+      empty={empty}
+      tableActions={tableActions}
+      failedAdd={refused ? { render: (vars) => `Project ${vars.slug} was not created.` } : undefined}
+      renderBody={({ status, dismiss, colCount }) =>
+        groups.flatMap(([folder, inFolder]) => [
+          ...(folder === null ? [] : [<FolderRow key={`folder:${folder}`} folder={folder} count={inFolder.length} columns={colCount} actions={folderMenu(folder, inFolder)} />]),
           ...inFolder.map((project) => (
             <ProjectRow
               key={project.slug}
@@ -144,26 +140,13 @@ function ProjectTable({ projects, refused = false }: { projects: ProjectSummary[
               onDismiss={dismiss}
             />
           )),
-        ])}
-        {refused &&
-          failedAdds<{ slug: string }>(projects.map((project) => project.slug)).map(
-            ({ mutationId, vars, status: failed }) => (
-              <RowFailure key={mutationId} status={failed} columns={4} onDismiss={() => dismiss(mutationId)}>
-                Project {vars.slug} was not created.
-              </RowFailure>
-            ),
-          )}
-      </Table>
-    </div>
+        ])
+      }
+    />
   );
 }
 
-function ProjectRow({
-  number,
-  project,
-  status,
-  onDismiss,
-}: {
+function ProjectRow({ number, project, status, onDismiss }: {
   number: number;
   project: ProjectSummary;
   status: ItemStatus;
@@ -173,84 +156,59 @@ function ProjectRow({
   const pending = status.state === 'pending';
   const isArchived = project.archivedAt !== null;
   const listedEnvironments = project.environments.filter(
-    (environment) =>
-      environment.details === null || environment.details.archivedAt === null,
+    (environment) => environment.details === null || environment.details.archivedAt === null,
   );
 
   return (
-    <>
-      <tr className={`row-link ${rowClass(status)}`}>
-        <td className="n">{number}</td>
-        <td className="col-project">
-          <span className="cell-project">
-            <Tile name={project.slug} />
-            {pending ? (
-              <span>{project.slug}</span>
-            ) : (
-              <Link
-                className="cell-link stretch"
-                to="/projects/$project"
-                params={{ project: project.slug }}
-              >
-                {project.slug}
-              </Link>
+    <ResourceRow status={status} columns={4} dismiss={onDismiss} link>
+      <td className="n">{number}</td>
+      <td className="col-project">
+        <span className="cell-project">
+          <Tile name={project.slug} />
+          {pending ? <span>{project.slug}</span> : (
+            <Link className="cell-link stretch" to="/projects/$project" params={{ project: project.slug }}>{project.slug}</Link>
+          )}
+        </span>
+      </td>
+      <td className="col-envs" data-label="Environments">
+        {isArchived || listedEnvironments.length === 0 ? (
+          <span className="cell-muted">
+            {listedEnvironments.length === 0
+              ? 'No environments yet'
+              : `${listedEnvironments.length} environment${listedEnvironments.length === 1 ? '' : 's'}`}
+          </span>
+        ) : (
+          <span className="env-links" aria-label={`Environments in ${project.slug}`}>
+            {listedEnvironments.map((environment) =>
+              isActiveAccessibleEnvironment(environment) ? (
+                <Link
+                  key={environment.slug}
+                  className="env-link"
+                  to="/projects/$project/$environment"
+                  params={{ project: project.slug, environment: environment.slug }}
+                >
+                  {environment.slug}
+                  {environment.protected && <Lock size={11} className="env-link-lock" label="protected" />}
+                  <span className="count">{environment.details.secretCount}</span>
+                </Link>
+              ) : (
+                <span key={environment.slug} className="env-link" title="You can't open this environment">
+                  {environment.slug}
+                  {environment.protected && <Lock size={11} className="env-link-lock" label="protected" />}
+                </span>
+              ),
             )}
           </span>
-        </td>
-        <td className="col-envs" data-label="Environments">
-          {isArchived || listedEnvironments.length === 0 ? (
-            <span className="cell-muted">
-              {listedEnvironments.length === 0
-                ? 'No environments yet'
-                : `${listedEnvironments.length} environment${listedEnvironments.length === 1 ? '' : 's'}`}
-            </span>
-          ) : (
-            <span className="env-links" aria-label={`Environments in ${project.slug}`}>
-              {listedEnvironments.map((environment) =>
-                isActiveAccessibleEnvironment(environment) ? (
-                  <Link
-                    key={environment.slug}
-                    className="env-link"
-                    to="/projects/$project/$environment"
-                    params={{ project: project.slug, environment: environment.slug }}
-                  >
-                    {environment.slug}
-                    {environment.protected && <Lock size={11} className="env-link-lock" label="protected" />}
-                    <span className="count">{environment.details.secretCount}</span>
-                  </Link>
-                ) : (
-                  <span
-                    key={environment.slug}
-                    className="env-link"
-                    title="You can't open this environment"
-                  >
-                    {environment.slug}
-                    {environment.protected && <Lock size={11} className="env-link-lock" label="protected" />}
-                  </span>
-                ),
-              )}
-            </span>
-          )}
-        </td>
-        <td className="col-secrets num nowrap">
-          {pending ? (
-            <RowPending status={status} />
-          ) : secrets !== null && !isArchived ? (
-            <>
-              {secrets}
-              <span className="narrow-only"> secret{secrets === 1 ? '' : 's'}</span>
-            </>
-          ) : (
-            <span className="cell-muted wide-only">—</span>
-          )}
-        </td>
-      </tr>
-      <RowFailure
-        status={status}
-        columns={4}
-        onDismiss={() => status.state === 'failed' && onDismiss(status.mutationId)}
-      />
-    </>
+        )}
+      </td>
+      <td className="col-secrets num nowrap">
+        {pending ? <RowPending status={status} /> : secrets !== null && !isArchived ? (
+          <>{secrets}<span className="narrow-only"> secret{secrets === 1 ? '' : 's'}</span></>
+        ) : (
+          <span className="cell-muted wide-only">—</span>
+        )}
+      </td>
+    </ResourceRow>
   );
 }
 
@@ -260,14 +218,29 @@ function NewProject() {
   const slugError = slug === '' ? null : slugProblem(slug);
 
   return (
-    <AddDialog trigger="New project" action="Create project" description="A project holds environments."
-      disabled={slug === '' || slugError !== null} submit={() => {
+    <AddDialog
+      trigger="New project"
+      action="Create project"
+      description="A project holds environments."
+      disabled={slug === '' || slugError !== null}
+      submit={() => {
         create({ slug });
         setSlug('');
-      }}>
-      <TextField label="Slug" className="input input-mono" autoFocus spellCheck={false} autoComplete="off"
-        placeholder="market" value={slug} onChange={setSlug} problem={slugError}
-        hintId="new-project-slug-hint" hint="Used in paths, as in market/prod." />
+      }}
+    >
+      <TextField
+        label="Slug"
+        className="input input-mono"
+        autoFocus
+        spellCheck={false}
+        autoComplete="off"
+        placeholder="market"
+        value={slug}
+        onChange={setSlug}
+        problem={slugError}
+        hintId="new-project-slug-hint"
+        hint="Used in paths, as in market/prod."
+      />
     </AddDialog>
   );
 }

@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { RouteOutput } from '@coffre/client';
 import { scopeInWords, unscoped, type Scope } from '@coffre/core/access';
 import { useSuspenseQuery } from '@tanstack/react-query';
@@ -6,13 +5,13 @@ import { Link } from '@tanstack/react-router';
 import { toast } from 'sonner';
 import { useCoffre } from '../lib/coffre';
 import { affects, queries } from '../lib/queries';
-import { useAction } from '../lib/use-action';
 import { useShell } from '../lib/use-shell';
-import { Card, Fact, PageHeader } from '../components/page';
-import { ScopeField } from '../components/role-field';
-import { RolesSettings } from '../components/role-editor';
-import { ErrorLine, Form, FormActions, Modal, Toggletip } from '../components/ui';
 import { Info, Pencil } from '../components/icons';
+import { Card, Fact, PageHeader } from '../components/page';
+import { ActionModal } from '../components/reviewed-modal';
+import { RolesSettings } from '../components/role-editor';
+import { ScopeField } from '../components/role-field';
+import { Toggletip } from '../components/ui';
 
 export function SettingsPage() {
   const { auth, capabilities } = useShell();
@@ -30,11 +29,7 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings" />
 
-      <Card
-        labelledBy="instance"
-        title="Instance"
-        description="Set in the deployment's configuration, not here."
-      >
+      <Card labelledBy="instance" title="Instance" description="Set in the deployment's configuration, not here.">
         <dl className="facts">
           <Fact label="Sign-in">
             <span>
@@ -53,19 +48,13 @@ export function SettingsPage() {
             </span>
           </Fact>
           {principals !== null && (
-            <>
-              <Fact label="Directory">
-                <span>
-                  <Link to="/users">
-                    {users} user{users === 1 ? '' : 's'}
-                  </Link>
-                  {' · '}
-                  <Link to="/service-accounts">
-                    {tokens} service account{tokens === 1 ? '' : 's'}
-                  </Link>
-                </span>
-              </Fact>
-            </>
+            <Fact label="Directory">
+              <span>
+                <Link to="/users">{users} user{users === 1 ? '' : 's'}</Link>
+                {' · '}
+                <Link to="/service-accounts">{tokens} service account{tokens === 1 ? '' : 's'}</Link>
+              </span>
+            </Fact>
           )}
         </dl>
       </Card>
@@ -79,24 +68,29 @@ export function SettingsPage() {
 
 function ServiceSetup({ scope }: { scope: Scope }) {
   const client = useCoffre();
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(scope);
-  const { pending, error, setError, run } = useAction();
-  const close = () => {
-    setOpen(false);
-    setDraft(scope);
-    setError(null);
-  };
   return (
     <Card
       labelledBy="service-setup"
       title="Service accounts"
       description="Anyone who holds access sets up service accounts for CI where this lets them: the account, its tokens and its OIDC trust, giving it at most what they hold. Elsewhere, an Admin whose scope reaches it does."
       actions={
-        <button className="btn" type="button" onClick={() => setOpen(true)}>
-          <Pencil size={14} />
-          Edit
-        </button>
+        <ActionModal
+          initial={scope}
+          trigger={(open) => (
+            <button className="btn" type="button" onClick={open}>
+              <Pencil size={14} />
+              Edit
+            </button>
+          )}
+          title="Who sets up service accounts"
+          description="People set up service accounts, and give them what they hold, in these projects and environments. All except prod keeps prod's to Admins."
+          submitLabel="Save"
+          affects={affects.settings()}
+          run={(draft) => client.settings.set({ serviceAccounts: draft })}
+          onSuccess={() => { toast.success('Saved where people set up service accounts'); }}
+        >
+          {(draft, setDraft) => <ScopeField legend="Where" scope={draft} onChange={setDraft} />}
+        </ActionModal>
       }
     >
       <dl className="facts">
@@ -104,27 +98,6 @@ function ServiceSetup({ scope }: { scope: Scope }) {
           <span>{unscoped(scope) ? 'Every project and environment' : scopeInWords(scope)}</span>
         </Fact>
       </dl>
-      <Modal
-        open={open}
-        onOpenChange={(next) => (next ? setOpen(true) : close())}
-        title="Who sets up service accounts"
-        description="People set up service accounts, and give them what they hold, in these projects and environments. All except prod keeps prod's to Admins."
-      >
-        <Form onSubmit={() => {
-          run(() => client.settings.set({ serviceAccounts: draft }), {
-            affects: affects.settings(),
-            onSuccess: () => {
-              toast.success('Saved where people set up service accounts');
-              setOpen(false);
-              setError(null);
-            },
-          });
-        }}>
-          <ScopeField legend="Where" scope={draft} onChange={setDraft} />
-          <ErrorLine error={error} />
-          <FormActions cancel={close} pending={pending}>Save</FormActions>
-        </Form>
-      </Modal>
     </Card>
   );
 }
@@ -143,9 +116,7 @@ function Keys({ keys }: { keys: RouteOutput<'GET /audit/keys'> }) {
       }
     >
       <dl className="facts">
-        <Fact label="Vault ID">
-          <span className="mono">{kek.id}</span>
-        </Fact>
+        <Fact label="Vault ID"><span className="mono">{kek.id}</span></Fact>
         <Fact label="Vault key">
           <span>
             Held by <span className="mono">{kek.provider}</span>

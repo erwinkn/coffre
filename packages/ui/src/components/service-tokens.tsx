@@ -1,35 +1,31 @@
 import type { TokenRow } from '@coffre/client';
-import { TokenTable } from './personal-tokens';
-import { useForm } from '../lib/form';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { revokeCredential } from '../lib/changes';
 import { memberRef, useCoffre } from '../lib/coffre';
+import { useForm } from '../lib/form';
 import { affects, queries } from '../lib/queries';
 import { withheldInWords } from '../lib/service-setup';
 import { useAction } from '../lib/use-action';
-import { Card } from './page';
-import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
-import { Choice, CopyButton, EmptyState, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
 import { Plus } from './icons';
+import { TokenSection } from './personal-tokens';
+import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
+import { Choice, CopyButton, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
 
 const LIFETIMES = [30, 90, 180, 365] as const;
 
 export function ServiceTokens({ serviceId, tokens, grants }: { serviceId: string; tokens: TokenRow[]; grants: HeldGrant[] }) {
   const change = revokeCredential(useCoffre(), memberRef('service', serviceId));
   return (
-    <>
-      <Card labelledBy="service-tokens" title="Bearer tokens">
-        {tokens.length === 0 ? (
-          <EmptyState title="No bearer tokens" />
-        ) : (
-          <TokenTable tokens={tokens} change={change} service />
-        )}
-      </Card>
-      <div className="table-actions">
-        <IssueToken serviceId={serviceId} grants={grants} />
-      </div>
-    </>
+    <TokenSection
+      id="service-tokens"
+      title="Bearer tokens"
+      tokens={tokens}
+      change={change}
+      service
+      empty={{ title: 'No bearer tokens' }}
+      tableActions={<IssueToken serviceId={serviceId} grants={grants} />}
+    />
   );
 }
 
@@ -57,24 +53,12 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
         <Plus size={14} />
         Issue token
       </button>
-      <Modal
-        open={open}
-        onOpenChange={(next) => (next ? show({ kind: 'editing' }) : close())}
-        title={issued === null ? 'Issue a token' : 'Copy the token now'}
-      >
+      <Modal open={open} onOpenChange={(next) => (next ? show({ kind: 'editing' }) : close())} title={issued === null ? 'Issue a token' : 'Copy the token now'}>
         {issued === null ? (
           <Form onSubmit={() => {
             run(
-              () =>
-                coffre.tokens.issue(member, {
-                  label: label.trim() === '' ? null : label.trim(),
-                  expiresInDays: days,
-                  scope,
-                }),
-              {
-                affects: affects.credentials(member),
-                onSuccess: (credential) => show({ kind: 'issued', token: credential.token, expiresAt: credential.expiresAt }),
-              },
+              () => coffre.tokens.issue(member, { label: label.trim() === '' ? null : label.trim(), expiresInDays: days, scope }),
+              { affects: affects.credentials(member), onSuccess: (credential) => show({ kind: 'issued', token: credential.token, expiresAt: credential.expiresAt }) },
             );
           }}>
             <div className="form-row">
@@ -100,13 +84,10 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
               <CopyButton value={issued.token} label="Copy token" />
             </div>
             <p className="hint">
-              Expires <Timestamp iso={issued.expiresAt} />. Send it as{' '}
-              <span className="mono">Authorization: Bearer …</span>
+              Expires <Timestamp iso={issued.expiresAt} />. Send it as <span className="mono">Authorization: Bearer …</span>
             </p>
             <div className="dialog-actions">
-              <button className="btn btn-primary" type="button" onClick={close}>
-                Done
-              </button>
+              <button className="btn btn-primary" type="button" onClick={close}>Done</button>
             </div>
           </div>
         )}

@@ -205,15 +205,15 @@ export function AddDialog({ trigger, title = trigger, description, wide, action,
   );
 }
 
-export function FormActions({ cancel, cancelLabel = 'Cancel', pending, disabled, submit, children }: {
+export function FormActions({ cancel, cancelLabel = 'Cancel', pending, disabled, submit, danger, icon, children }: {
   cancel: () => void; cancelLabel?: string; pending?: boolean; disabled?: boolean;
-  submit?: () => void; children: ReactNode;
+  submit?: () => void; danger?: boolean; icon?: ReactNode; children: ReactNode;
 }) {
   return (
     <div className="dialog-actions">
       <button className="btn" type="button" onClick={cancel}>{cancelLabel}</button>
-      <button className="btn btn-primary" type={submit ? 'button' : 'submit'} disabled={pending || disabled} onClick={submit}>
-        {pending && <Spinner />}{children}
+      <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} type={submit ? 'button' : 'submit'} disabled={pending || disabled} onClick={submit}>
+        {pending ? <Spinner /> : icon}{children}
       </button>
     </div>
   );

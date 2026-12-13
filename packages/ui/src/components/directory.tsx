@@ -1,24 +1,25 @@
-import { Column, Table } from './table';
-import { useForm } from '../lib/form';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Menu } from '@base-ui/react/menu';
 import { EVERYWHERE, scopeInWords, unscoped } from '@coffre/core/access';
+import { profilePlatform } from '../lib/bindings';
 import { changeRole, directoryList, invite, removeMember, type InviteVars, type RoleVars } from '../lib/changes';
 import { memberRef, useCoffre } from '../lib/coffre';
-import { scopeComplete } from '../lib/validation';
+import { useForm } from '../lib/form';
 import { queries, waysFor } from '../lib/queries';
-import { useShell } from '../lib/use-shell';
 import { roleNameOf } from '../lib/roles';
-import { useRoles } from '../lib/use-roles';
 import { useChange, useChangeStatus } from '../lib/use-change';
+import { useRoles } from '../lib/use-roles';
+import { useShell } from '../lib/use-shell';
+import { scopeComplete } from '../lib/validation';
 import type { DirectoryPrincipal } from '../shared/models';
 import { setByDeployment } from './affordances';
-import { ActionCell, ResourceRow, RowFailure } from './row-state';
-import { AddDialog, ConfirmDialog, EmptyState, Form, FormActions, MenuAction, MenuPopup, Modal, Spinner, TextField, Timestamp, Toggletip } from './ui';
-import { PrincipalLink } from './principal';
-import { RoleField } from './role-field';
 import { Clock, Folder, GitHub, Key, Link, Lock, MoreHorizontal, Pencil, ShieldCheck, User, X } from './icons';
+import { PrincipalLink } from './principal';
+import { ResourceSection, type ResourceColumn } from './resource-section';
+import { RoleField } from './role-field';
+import { ActionCell, ResourceRow } from './row-state';
+import { AddDialog, ConfirmDialog, Form, FormActions, MenuAction, MenuPopup, Modal, Spinner, TextField, Timestamp, Toggletip } from './ui';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 
@@ -26,7 +27,6 @@ export const memberOf = (principal: Pick<DirectoryPrincipal, 'principalType' | '
   memberRef(principal.principalType, principal.principalId);
 
 const MEMBER: RoleVars = { role: 'member', scope: EVERYWHERE };
-
 const roleOf = (principal: DirectoryPrincipal): RoleVars => ({ role: principal.instanceRole, scope: principal.scope ?? EVERYWHERE });
 
 export const KIND: Record<PrincipalType, string> = {
@@ -34,116 +34,80 @@ export const KIND: Record<PrincipalType, string> = {
   service: 'service account',
 };
 
-export function DirectoryTable({
-  principalType,
-  principals,
-  hasRemoved = false,
-}: {
+export function DirectoryTable({ principalType, principals, hasRemoved = false }: {
   principalType: PrincipalType;
   principals: DirectoryPrincipal[];
   hasRemoved?: boolean;
 }) {
   const users = principalType === 'user';
-  const columns = users ? 4 : 6;
   const { capabilities } = useShell();
-  const { status, failedAdds, dismiss } = useChangeStatus(directoryList.queryKey);
-  const refused = failedAdds<InviteVars>(principals.map(memberOf)).filter(
-    ({ vars }) => vars.principalType === principalType,
-  );
+  const label = users ? 'Email' : 'Name';
+
+  const columns: ResourceColumn<DirectoryPrincipal>[] = [
+    {
+      id: 'principal',
+      header: label,
+      icon: users ? User : Key,
+      headerClassName: 'col-principal',
+      cellClassName: 'col-lead',
+      cellLabel: label,
+      render: (principal) => <PrincipalLink type={principal.principalType} id={principal.principalId} stretch />,
+    },
+    ...(users ? [{
+      id: 'role',
+      header: 'Role',
+      icon: ShieldCheck,
+      headerClassName: 'col-role',
+      cellClassName: 'col-role',
+      cellLabel: 'Role',
+      render: (principal: DirectoryPrincipal) => <InstanceRole principal={principal} />,
+    }] : [
+      { id: 'signin', header: 'Signs in with', icon: Link, headerClassName: 'col-signin', render: () => null },
+      { id: 'access', header: 'Access', icon: Folder, headerClassName: 'col-access', render: () => null },
+      { id: 'used', header: 'Last used', icon: Clock, headerClassName: 'col-used', render: () => null },
+    ]),
+  ];
+
   return (
-    <>
-      <section className="card" aria-label={users ? 'Users' : 'Service accounts'}>
-        {principals.length === 0 && refused.length === 0 ? (
-          <EmptyState
-            title={
-              hasRemoved
-                ? `No active ${KIND[principalType]}s`
-                : users
-                  ? 'Nobody is registered'
-                  : 'No service accounts yet'
-            }
-          >
-            {hasRemoved ? `Add a ${KIND[principalType]}` : `Add the first ${KIND[principalType]}`}, then
-            grant it project access from each project's page.
-          </EmptyState>
-        ) : (
-          <div className="dt-wrap">
-            <Table className={`dt directory directory-${principalType} stacks${users ? '' : ' stacks-inline'}`} actions="Actions" headings={<>
-              <th className="n">#</th>
-              <th className="col-principal">
-                <span className="th">
-                  {users ? <User size={14} /> : <Key size={14} />}
-                  {users ? 'Email' : 'Name'}
-                </span>
-              </th>
-              {users ? (
-                <Column className="col-role" icon={ShieldCheck}>Role</Column>
-              ) : (
-                <>
-                  <Column className="col-signin" icon={Link}>Signs in with</Column>
-                  <Column className="col-access" icon={Folder}>Access</Column>
-                  <Column className="col-used" icon={Clock}>Last used</Column>
-                </>
-              )}
-            </>}>
-              {principals.map((principal, index) => {
-                const state = status(memberOf(principal));
-                return (
-                  <ResourceRow key={principal.principalId} status={state} columns={columns} dismiss={dismiss} link>
-                    <td className="n">{index + 1}</td>
-                    <td
-                      className="col-lead"
-                      data-label={principal.principalType === 'user' ? 'Email' : 'Name'}
-                    >
-                      <PrincipalLink
-                        type={principal.principalType}
-                        id={principal.principalId}
-                        stretch
-                      />
-                    </td>
-                    {users ? (
-                      <td className="col-role" data-label="Role">
-                        <InstanceRole principal={principal} />
-                      </td>
-                    ) : (
-                      <ServiceCells principal={principal} adding={state.state === 'pending' && state.kind === 'saving'} />
-                    )}
-                    <ActionCell status={state}>
-                      <PrincipalActions principal={principal} />
-                    </ActionCell>
-                  </ResourceRow>
-                );
-              })}
-              {refused.map(({ mutationId, vars, status: failed }) => (
-                <RowFailure
-                  key={mutationId}
-                  status={failed}
-                  columns={columns}
-                  onDismiss={() => dismiss(mutationId)}
-                >
-                  {vars.principalId} was not added.
-                </RowFailure>
-              ))}
-            </Table>
-          </div>
-        )}
-      </section>
-      {(capabilities.runsInstance || (!users && capabilities.setsUpServices)) && (
-        <div className="table-actions">
-          <AddPrincipal principalType={principalType} />
-        </div>
-      )}
-    </>
+    <ResourceSection<DirectoryPrincipal, InviteVars>
+      ariaLabel={users ? 'Users' : 'Service accounts'}
+      items={principals}
+      idOf={memberOf}
+      queryKey={directoryList.queryKey}
+      tableClassName={`dt directory directory-${principalType} stacks${users ? '' : ' stacks-inline'}`}
+      columns={columns}
+      numbered
+      linkRow
+      actions={(principal) => <PrincipalActions principal={principal} />}
+      failedAdd={{
+        filter: ({ vars }) => vars.principalType === principalType,
+        render: (vars) => `${vars.principalId} was not added.`,
+      }}
+      empty={{
+        title: hasRemoved ? `No active ${KIND[principalType]}s` : users ? 'Nobody is registered' : 'No service accounts yet',
+        body: <>{hasRemoved ? `Add a ${KIND[principalType]}` : `Add the first ${KIND[principalType]}`}, then grant it project access from each project's page.</>,
+      }}
+      tableActions={(capabilities.runsInstance || (!users && capabilities.setsUpServices)) && <AddPrincipal principalType={principalType} />}
+      renderBody={users ? undefined : ({ items, status, dismiss, colCount }) =>
+        items.map((principal, index) => {
+          const state = status(memberOf(principal));
+          return (
+            <ResourceRow key={principal.principalId} status={state} columns={colCount} dismiss={dismiss} link>
+              <td className="n">{index + 1}</td>
+              <td className="col-lead" data-label="Name">
+                <PrincipalLink type={principal.principalType} id={principal.principalId} stretch />
+              </td>
+              <ServiceCells principal={principal} adding={state.state === 'pending' && state.kind === 'saving'} />
+              <ActionCell status={state}>
+                <PrincipalActions principal={principal} />
+              </ActionCell>
+            </ResourceRow>
+          );
+        })
+      }
+    />
   );
 }
-
-const PLATFORM: Record<string, string> = {
-  github: 'GitHub',
-  'github-reusable': 'GitHub',
-  'github-reusable-organization': 'GitHub',
-  gitlab: 'GitLab',
-  custom: 'OIDC',
-};
 
 function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; adding: boolean }) {
   const client = useCoffre();
@@ -156,7 +120,7 @@ function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; ad
   const platforms = new Map<string, number>();
   const bindingList = bindings?.ok === true ? bindings.bindings : [];
   for (const binding of bindingList) {
-    const platform = PLATFORM[binding.profile] ?? 'OIDC';
+    const platform = profilePlatform(binding.profile);
     platforms.set(platform, (platforms.get(platform) ?? 0) + 1);
   }
   const now = Date.now();
@@ -168,13 +132,7 @@ function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; ad
     .sort()
     .at(-1);
 
-  const places = [
-    ...new Set(
-      (principal.grants ?? []).map(({ project, environment }) =>
-        environment === null ? project : `${project}/${environment}`,
-      ),
-    ),
-  ];
+  const places = [...new Set((principal.grants ?? []).map(({ project, environment }) => (environment === null ? project : `${project}/${environment}`)))];
   const projects = new Set((principal.grants ?? []).map((grant) => grant.project));
   const loaded = bindings !== undefined && credentials !== undefined;
 
@@ -222,14 +180,7 @@ export function InstanceRole({ principal }: { principal: DirectoryPrincipal }) {
   const { instanceRoles } = useRoles();
   if (principal.tampered === true) {
     return (
-      <Toggletip
-        label={
-          <>
-            Their record was changed outside coffre, so the vault refuses them
-            everything. To start over, remove them and add them again.
-          </>
-        }
-      >
+      <Toggletip label="Their record was changed outside coffre, so the vault refuses them everything. To start over, remove them and add them again.">
         <button type="button" className="tag tag-red tag-button">
           <Lock size={11} />
           Integrity check failed
@@ -242,9 +193,7 @@ export function InstanceRole({ principal }: { principal: DirectoryPrincipal }) {
     <>
       {setByDeployment(principal, capabilities) ? (
         <Toggletip label="Set by deployment">
-          <button type="button" className="tag tag-button" aria-label={`${name}, set by deployment`}>
-            {name}
-          </button>
+          <button type="button" className="tag tag-button" aria-label={`${name}, set by deployment`}>{name}</button>
         </Toggletip>
       ) : (
         <span className={`tag${principal.instanceRole === 'member' ? '' : ' tag-violet'}`}>{name}</span>
@@ -256,10 +205,7 @@ export function InstanceRole({ principal }: { principal: DirectoryPrincipal }) {
   );
 }
 
-export function PrincipalActions({
-  principal,
-  trigger = 'act act-quiet act-menu',
-}: {
+export function PrincipalActions({ principal, trigger = 'act act-quiet act-menu' }: {
   principal: DirectoryPrincipal;
   trigger?: string;
 }) {
@@ -279,18 +225,14 @@ export function PrincipalActions({
   const self = me?.type === principal.principalType && me.id === principal.principalId;
   const yours = principal.principalType === 'service' && principal.managed === true;
   if (!(capabilities.runsInstance || yours)) return null;
-  if (principal.declared === true) {
+  const locked = principal.declared === true
+    ? 'Owner defined by the deployment configuration.'
+    : principal.instanceRole === 'owner' && !capabilities.ownsInstance
+      ? 'Only an Owner of the whole instance changes or removes an Owner.'
+      : null;
+  if (locked !== null) {
     return (
-      <Toggletip label="Owner defined by the deployment configuration." align="end">
-        <button type="button" className={trigger} aria-label={`Why ${principal.principalId} can't be changed`}>
-          <Lock size={14} />
-        </button>
-      </Toggletip>
-    );
-  }
-  if (principal.instanceRole === 'owner' && !capabilities.ownsInstance) {
-    return (
-      <Toggletip label="Only an Owner of the whole instance changes or removes an Owner." align="end">
+      <Toggletip label={locked} align="end">
         <button type="button" className={trigger} aria-label={`Why ${principal.principalId} can't be changed`}>
           <Lock size={14} />
         </button>
@@ -301,19 +243,13 @@ export function PrincipalActions({
   return (
     <>
       <Menu.Root>
-        <Menu.Trigger
-          className={trigger}
-          aria-label={`Actions for ${principal.principalId}`}
-          disabled={pending}
-        >
+        <Menu.Trigger className={trigger} aria-label={`Actions for ${principal.principalId}`} disabled={pending}>
           {pending ? <Spinner size={13} /> : <MoreHorizontal size={16} />}
         </Menu.Trigger>
         <MenuPopup align="end">
           {principal.principalType === 'user' && (!self || capabilities.ownsInstance) && capabilities.runsInstance && (
             <>
-              <MenuAction icon={Pencil} onClick={() => {
-                  show({ kind: 'role', role: roleOf(principal) });
-                }}>Change role</MenuAction>
+              <MenuAction icon={Pencil} onClick={() => show({ kind: 'role', role: roleOf(principal) })}>Change role</MenuAction>
               <Menu.Separator className="menu-sep" />
             </>
           )}
@@ -322,20 +258,12 @@ export function PrincipalActions({
       </Menu.Root>
 
       {principal.principalType === 'user' && (
-        <Modal
-          open={dialog?.kind === 'role'}
-          onOpenChange={close}
-          title={
-            <>
-              Role of <span className="mono">{principal.principalId}</span>
-            </>
-          }
-        >
+        <Modal open={dialog?.kind === 'role'} onOpenChange={close} title={<>Role of <span className="mono">{principal.principalId}</span></>}>
           <Form onSubmit={() => {
             saveRole({ principalId: principal.principalId, ...role });
             close();
           }}>
-            <RoleField value={role} onChange={(role) => show({ kind: 'role', role })} />
+            <RoleField value={role} onChange={(next) => show({ kind: 'role', role: next })} />
             <FormActions cancel={close} disabled={!scopeComplete(role)}>Save</FormActions>
           </Form>
         </Modal>
@@ -344,11 +272,7 @@ export function PrincipalActions({
       <ConfirmDialog
         open={confirming}
         onOpenChange={close}
-        title={
-          <>
-            Remove <span className="mono">{principal.principalId}</span>?
-          </>
-        }
+        title={<>Remove <span className="mono">{principal.principalId}</span>?</>}
         body={<RemovalPreview principal={principal} open={confirming} />}
         confirmLabel={`Remove ${kind}`}
         onConfirm={() => remove(principal)}
@@ -368,11 +292,7 @@ function RemovalPreview({ principal, open }: { principal: DirectoryPrincipal; op
   });
   const report = data?.ok === true ? data.report : null;
   if (isPending) {
-    return (
-      <>
-        <Spinner size={13} /> Reading what {person ? 'they hold' : 'it holds'}…
-      </>
-    );
+    return <><Spinner size={13} /> Reading what {person ? 'they hold' : 'it holds'}…</>;
   }
   if (report === null) {
     return person

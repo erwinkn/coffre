@@ -1,48 +1,24 @@
 import { useShell } from '../lib/use-shell';
-
 import { ClosedDoor } from '../components/page';
 import { User } from '../components/icons';
 
 export function UnregisteredPage() {
   const { principal, accessTampered } = useShell();
+  const identity = principal === null ? null : <> (<span className="mono">{principal.id}</span>)</>;
 
   if (accessTampered) {
     return (
       <ClosedDoor icon={<User size={18} />} label="Integrity check failed" title="Your access is on hold">
-        <p>
-          Your access record
-          {principal !== null && (
-            <>
-              {' '}
-              (<span className="mono">{principal.id}</span>)
-            </>
-          )}{' '}
-          was changed outside coffre, so the vault refuses it and you have no access.
-        </p>
+        <p>Your access record{identity} was changed outside coffre, so the vault refuses it and you have no access.</p>
         <p>To start over, ask a coffre admin to remove you under Users and add you again.</p>
       </ClosedDoor>
     );
   }
 
   return (
-    <ClosedDoor
-      icon={<User size={18} />}
-      label="Registration required"
-      title="You are not a member yet"
-    >
-      <p>
-        Cloudflare Access knows who you are
-        {principal !== null && (
-          <>
-            {' '}
-            (<span className="mono">{principal.id}</span>)
-          </>
-        )}
-        , but coffre has not added you.
-      </p>
-      <p>
-        Ask a coffre admin or owner to add your Access email under Users.
-      </p>
+    <ClosedDoor icon={<User size={18} />} label="Registration required" title="You are not a member yet">
+      <p>Cloudflare Access knows who you are{identity}, but coffre has not added you.</p>
+      <p>Ask a coffre admin or owner to add your Access email under Users.</p>
     </ClosedDoor>
   );
 }

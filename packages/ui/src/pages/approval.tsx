@@ -1,4 +1,5 @@
-import { ConsentClient, DecisionActions, SignInCard, useDecision } from '../components/consent';
+import { ConsentClient, DecisionActions, useDecision } from '../components/consent';
+import { SoloCard } from '../components/solo-card';
 import { useState } from 'react';
 import type { ApprovalView, Decision } from '@coffre/client';
 
@@ -86,7 +87,7 @@ function Approve({ view, onDecided }: { view: ApprovalView; onDecided: (decision
   }, 'The answer could not be sent. Nothing changed.');
 
   return (
-    <SignInCard id="approval-title" title={reveal ? 'Show this value?' : 'Approve this change?'}
+    <SoloCard id="approval-title" title={reveal ? 'Show this value?' : 'Approve this change?'}
       lead={<>
         {client.name} asks to <strong>{view.summary}</strong>.{' '}
         {reveal
@@ -137,6 +138,6 @@ function Approve({ view, onDecided }: { view: ApprovalView; onDecided: (decision
       </div>
 
       <DecisionActions answer={answer} label={reveal ? 'Reveal' : 'Approve'} disabled={!view.ready || (asksValue !== null && value === '')} />
-    </SignInCard>
+    </SoloCard>
   );
 }
