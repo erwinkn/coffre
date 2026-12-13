@@ -40,7 +40,7 @@ export async function inTerminal(
   };
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
     output += chunk;
-    for (const waiter of [...waiters]) {
+    for (const waiter of Array.from(waiters)) {
       const index = match(waiter.texts);
       if (index !== -1) {
         waiters.splice(waiters.indexOf(waiter), 1);

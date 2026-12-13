@@ -55,7 +55,8 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
   const home = mkdtempSync(join(tmpdir(), 'coffre-run-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const requests: string[] = [];
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
     assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
@@ -93,6 +94,7 @@ async function instance(t: test.TestContext, environments: Record<string, Enviro
     const { keys } = asked;
     send(200, { operationId: 'op', values: keys === undefined || environment.whole ? environment.values : Object.fromEntries(Object.entries(environment.values).filter(([key]) => keys.includes(key))) });
     return undefined;
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -671,7 +673,8 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
   const handle = `coffre_use_${'h'.repeat(43)}`;
   const requests: string[] = [];
   const labels: string[] = [];
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     let body = '';
     for await (const chunk of req) body += String(chunk);
     if (req.url === '/api/handles') labels.push((parseJson(body) as { label: string }).label);
@@ -686,6 +689,7 @@ test("a person's run, on an instance with the credential proxy, gets placeholder
     }
     send(404, { error: 'not_found', message: `no route for ${req.url}` });
     return undefined;
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -724,7 +728,8 @@ async function withHandle(t: test.TestContext, command: string[], revoke: (res: 
   const handle = `coffre_use_${'h'.repeat(43)}`;
   const expiresAt = new Date(Date.now() + lifeMs).toISOString();
   let deletes = 0;
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     for await (const chunk of req) void chunk;
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.url === '/use') return send(200, { proxy: 'coffre', credentials: ['schumann'] });
@@ -733,6 +738,7 @@ async function withHandle(t: test.TestContext, command: string[], revoke: (res: 
     if (req.method === 'DELETE' && req.url === '/api/handles/h1') return revoke(res);
     if (req.url === '/use/market/dev') return send(200, { environment: 'market/dev', env: { SCHUMANN_API_KEY: handle }, credentials: { schumann: `http://${req.headers.host}/use/market/dev/schumann` }, left: [] });
     send(404, { error: 'not_found', message: `no route for ${req.url}` });
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');
@@ -825,7 +831,8 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const pat = `coffre_pat_${'p'.repeat(43)}`;
   const handle = `coffre_use_${'t'.repeat(43)}`;
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     for await (const _ of req);
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (req.url === '/use') return send(200, { proxy: 'coffre', credentials: [] });
@@ -833,6 +840,7 @@ test("a person's run carries each tunnel's connections to coffre, with the handl
     if (req.url === '/use/market/dev') return send(200, { environment: 'market/dev', env: {}, credentials: {}, tunnels: { db: { key: 'DATABASE_URL', url: `ws://${req.headers.host}/use/market/dev/db` } }, left: [] });
     send(404, { error: 'not_found', message: req.url });
     return undefined;
+    })();
   });
   const sockets = new WebSocketServer({ noServer: true });
   const asked: string[] = [];
@@ -893,7 +901,8 @@ for (const raced of [false, true]) {
     const requests: string[] = [];
     const written: Record<string, { value: string; generated: { recipe: string }; replaces: string }>[] = [];
     let mine: string | null = null;
-    const server = createServer(async (req, res) => {
+    const server = createServer((req, res) => {
+      void (async () => {
       let body = '';
       for await (const chunk of req) body += String(chunk);
       const url = urlComponent(req.url ?? '');
@@ -918,6 +927,7 @@ for (const raced of [false, true]) {
       }
       send(404, { error: 'not_found', message: `no route for ${url}` });
       return undefined;
+      })();
     });
     t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
     server.listen(0, '127.0.0.1');
@@ -949,7 +959,8 @@ test("a person's run says why their own value could not be made, rather than ret
   const pat = `coffre_pat_${'p'.repeat(43)}`;
   const handle = `coffre_use_${'h'.repeat(43)}`;
   let patches = 0;
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
+    void (async () => {
     for await (const chunk of req) void chunk;
     const url = urlComponent(req.url ?? '');
     const send = (status: number, value: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
@@ -962,6 +973,7 @@ test("a person's run says why their own value could not be made, rather than ret
     }
     send(404, { error: 'not_found', message: `no route for ${url}` });
     return undefined;
+    })();
   });
   t.after(() => new Promise<void>((resolve) => (server.close(() => resolve()), server.closeAllConnections())));
   server.listen(0, '127.0.0.1');

@@ -7,7 +7,8 @@ const DIRECTIVES = [
   /^\/ <reference /,
   /^\s*[#@]__(PURE|NO_SIDE_EFFECTS)__\s*$/,
   /^\s*@vite-ignore\s*$/,
-  /^\s*eslint-(disable|enable)\b/,
+  /^\s*(oxfmt|prettier)-ignore\b/,
+  /^\s*(oxlint|eslint)-(disable|enable)\b/,
   /^\s*@ts-(expect-error|ignore|nocheck|check)\b/,
 ];
 const LICENSE =
@@ -153,14 +154,14 @@ const allowlist = {
       comment:
         'Comments are deleted. Allowed: a license header, a directive or suppression, `// Issue: <GitHub URL>`, `// External(<party>): <reason>` on at most two lines, `// Safety: <reason>` on at most two lines directly above, or trailing, a non-const type assertion. Say the rest in code: a name, a type, a check.',
       party:
-        'External({{party}}) names a party missing from the list in `eslint.config.js` (`comments/allowlist`). An External comment stays only when the code would look wrong without it: add the party to the list in this change, or delete the comment.',
+        'External({{party}}) names a party missing from the list in `bunfig.toml` (`comments/allowlist`). An External comment stays only when the code would look wrong without it: add the party to the list in this change, or delete the comment.',
     },
   },
   create(context) {
     const { sourceCode } = context;
     const text = sourceCode.text;
     if (!text.includes('//') && !text.includes('/*')) return {};
-    const comments = sourceCode.getAllComments().map(c => ({ ...c, start: c.range[0], end: c.range[1] }));
+    const comments = sourceCode.getAllComments().map((c) => ({ ...c, start: c.start ?? c.range[0], end: c.end ?? c.range[1] }));
     if (comments.length === 0) return {};
     const { keep, unknown } = allowed(
       comments,
@@ -261,8 +262,8 @@ const allowlist = {
         const siblings = node.parent.children ?? [];
         const at = siblings.indexOf(node);
         containers.push({
-          start: node.range[0],
-          end: node.range[1],
+          start: node.start ?? node.range[0],
+          end: node.end ?? node.range[1],
           safe:
             at === -1 ||
             !(visible(siblings[at - 1]) || visible(siblings[at + 1])),

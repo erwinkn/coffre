@@ -482,7 +482,7 @@ export class Signer {
       await this.move();
       this.#behind = !snapshot.drained;
       if (failed !== null || (snapshot.drained && snapshot.rows !== null)) this.#owed = false;
-      if (failed !== null) throw failed;
+      if (failed !== null) throw failed instanceof Error ? failed : new Error('signer read failed', { cause: failed });
       const waits = snapshot.drained && snapshot.rows !== null && (await this.#upkeep(snapshot.at, snapshot.databaseAt));
       return this.#behind || this.#owed || waits;
     } finally {

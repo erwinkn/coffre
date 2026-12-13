@@ -231,7 +231,7 @@ test('a query on the database from inside its own transaction is refused at once
       await tx.execute(sql`insert into turns values ('rolled back')`);
       await db.execute(sql`select 1`);
     }),
-    (error: Error) => error instanceof QueryOutsideTransaction && /^query outside its transaction: use tx/.test(error.message),
+    (error: Error) => error instanceof QueryOutsideTransaction && error.message.startsWith('query outside its transaction: use tx'),
   );
   await assert.rejects(db.transaction(async () => db.transaction(async (inner) => inner.execute(sql`select 1`))), QueryOutsideTransaction);
 
@@ -408,7 +408,7 @@ test("a statement asked of the pool is a statement as postgres.js's is: started 
     }
     assert.equal(n((await started) as JsonObject[]), 1);
     let finished = false;
-    assert.match(String(await pool.unsafe('select nonsense').catch((error: Error) => error.message)), /nonsense/);
+    assert.match(await pool.unsafe('select nonsense').then(() => '', (error: unknown) => (error instanceof Error ? error.message : '')), /nonsense/);
     await pool.unsafe('select 2').finally(() => (finished = true));
     assert.equal(finished, true);
   } finally {

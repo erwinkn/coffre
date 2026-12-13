@@ -1,4 +1,4 @@
-import { useId, useEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
+import { useId, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Dialog } from '@base-ui/react/dialog';
 import { Menu } from '@base-ui/react/menu';
@@ -194,7 +194,7 @@ export function AddDialog({ trigger, title = trigger, description, wide, action,
   }
   return (
     <>
-      <button className="btn btn-primary" onClick={() => setOpen(true)}><Plus size={14} />{trigger}</button>
+      <button type="button" className="btn btn-primary" onClick={() => setOpen(true)}><Plus size={14} />{trigger}</button>
       <Modal open={open} onOpenChange={(next) => !next && close()} title={title} description={description} wide={wide}>
         <Form onSubmit={() => { submit(); close(); }}>
           {children}
@@ -275,9 +275,15 @@ export function EmptyState({
 }
 
 export function breakAfterUnderscores(text: string): ReactNode {
-  return text
-    .split('_')
-    .flatMap((part, index) => (index === 0 ? [part] : ['_', <wbr key={index} />, part]));
+  const parts = text.split('_');
+  const nodes: ReactNode[] = [];
+  let offset = 0;
+  for (const part of parts) {
+    if (offset > 0) nodes.push('_', <wbr key={offset} />);
+    nodes.push(part);
+    offset += part.length + 1;
+  }
+  return nodes;
 }
 
 export function CopyButton({
@@ -366,7 +372,7 @@ export function ConfirmButton({
   return (
     <AlertDialog.Root onOpenChange={underPrompt}>
       <AlertDialog.Trigger disabled={disabled} render={typeof trigger === 'string'
-        ? <button className="act"><X size={13} />{trigger}</button>
+        ? <button type="button" className="act"><X size={13} />{trigger}</button>
         : trigger} />
       <ConfirmContent {...confirm} />
     </AlertDialog.Root>
@@ -485,14 +491,14 @@ export function Timestamp({
   precise?: boolean;
   display?: 'absolute' | 'relative';
 }) {
-  const [now, setNow] = useState<number | null>(null);
-  useEffect(() => setNow(Date.now()), [iso]);
+  const mounted = useHydrated(false);
+  const [now] = useState(() => Date.now());
 
   if (display === 'relative') {
     return (
       <Tip label={`${absolute(iso, precise)} UTC`}>
         <time dateTime={iso} suppressHydrationWarning>
-          {relative(iso, now ?? Date.now(), 'narrow')}
+          {relative(iso, now, 'narrow')}
         </time>
       </Tip>
     );
@@ -503,6 +509,6 @@ export function Timestamp({
       {absolute(iso, precise)}
     </time>
   );
-  if (now === null) return body;
+  if (!mounted) return body;
   return <Tip label={relative(iso, now)}>{body}</Tip>;
 }

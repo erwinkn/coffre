@@ -218,7 +218,7 @@ test('a fresh database is adopted with the roles as they ship and the Owners the
 
   const market = project('market');
   const prod = environment(market, 'prod');
-  await write(vault, ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', await value(vault, secret(prod, 'API_KEY'), 'k')), ...rows('credentials', credential('root', root)));
+  await write(vault, ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', value(vault, secret(prod, 'API_KEY'), 'k')), ...rows('credentials', credential('root', root)));
   assert.deepEqual(await reveal('root', 'market/prod', ['API_KEY']), { API_KEY: 'k' });
   assert.deepEqual(await signed(running), []);
   assert.deepEqual(await signed(running, true), []);

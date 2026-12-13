@@ -95,7 +95,7 @@ export function raw(token: string, body: JsonObject, headers: Record<string, str
     'content-type': 'application/json',
     accept: 'application/json, text/event-stream',
     'mcp-protocol-version': '2026-07-28',
-    'mcp-method': String(body.method),
+    'mcp-method': typeof body.method === 'string' ? body.method : '',
   };
   for (const [name, value] of Object.entries(headers)) {
     if (value === null) delete base[name];

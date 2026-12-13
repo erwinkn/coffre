@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { dateFromExpiry, expiryFromDate } from '../lib/access-plan';
 import { X } from './icons';
 
@@ -10,6 +11,7 @@ export function ExpiryField({
   expiresAt: string | null;
   onChange: (expiresAt: string | null) => void;
 }) {
+  const [today] = useState(() => new Date().toISOString().slice(0, 10));
   const date = dateFromExpiry(expiresAt);
   return (
     <span className={`expiry${date === '' ? ' is-never' : ''}`}>
@@ -17,7 +19,7 @@ export function ExpiryField({
         className="input select-sm"
         type="date"
         aria-label={label}
-        min={new Date().toISOString().slice(0, 10)}
+        min={today}
         value={date}
         onChange={(event) => onChange(expiryFromDate(event.target.value))}
       />

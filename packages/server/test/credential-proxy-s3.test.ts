@@ -63,7 +63,8 @@ async function verified(request: IncomingMessage, body: Buffer): Promise<boolean
   return bodyOk && expected.headers.authorization === authorization;
 }
 
-const s3: Server = createServer(async (request, response) => {
+const s3: Server = createServer((request, response) => {
+  void (async () => {
   const chunks: Buffer[] = [];
   try {
     for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -92,6 +93,7 @@ const s3: Server = createServer(async (request, response) => {
   }
   response.writeHead(400).end();
   return undefined;
+  })();
 });
 await new Promise<void>((resolve) => s3.listen(0, '127.0.0.1', resolve));
 const s3Url = `http://127.0.0.1:${(s3.address() as AddressInfo).port}`;
@@ -109,7 +111,8 @@ const app = await openApp({
 const { world } = app;
 const route = (path: string, init?: RequestInit) => app.request(path, init);
 
-const coffre: Server = createServer(async (request, response) => {
+const coffre: Server = createServer((request, response) => {
+  void (async () => {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk as Buffer);
   const headers = new Headers();
@@ -118,6 +121,7 @@ const coffre: Server = createServer(async (request, response) => {
   const answer = await route(request.url!, { method: request.method!, headers, ...(body === undefined ? {} : { body }) });
   response.writeHead(answer.status, Object.fromEntries(answer.headers));
   response.end(Buffer.from(await answer.arrayBuffer()));
+  })();
 });
 await new Promise<void>((resolve) => coffre.listen(0, '127.0.0.1', resolve));
 const coffreUrl = `http://127.0.0.1:${(coffre.address() as AddressInfo).port}`;

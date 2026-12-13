@@ -139,7 +139,8 @@ const definitions = {
       }
     },
     checkToken(claims) {
-      const sub = SERVICE_ACCOUNT_SUB.exec(String(claims.sub));
+      if (typeof claims.sub !== 'string') return 'the token\'s sub is no service account\'s';
+      const sub = SERVICE_ACCOUNT_SUB.exec(claims.sub);
       if (sub === null) return 'the token\'s sub is no service account\'s';
       const namespace = claimAt(claims, 'kubernetes.io.namespace');
       const name = claimAt(claims, 'kubernetes.io.serviceaccount.name');

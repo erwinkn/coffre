@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { IdentityRow, SessionRow } from '@coffre/client';
 import { isFresh } from '@coffre/core/passkey-policy';
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
@@ -312,13 +312,12 @@ function Sessions({ sessions, providers, passkeys }: {
 }
 
 function PasskeyConfirmation({ confirmedAt }: { confirmedAt: string | null }) {
-  const [now, setNow] = useState<number | null>(null);
-  useEffect(() => setNow(Date.now()), [confirmedAt]);
+  const [now] = useState(() => Date.now());
   if (confirmedAt === null) return <>{' · no passkey yet'}</>;
   return (
     <>
       {' · '}
-      <span suppressHydrationWarning>{isFresh(Date.parse(confirmedAt), now ?? Date.now()) ? 'passkey confirmed ' : 'passkey last confirmed '}</span>
+      <span suppressHydrationWarning>{isFresh(Date.parse(confirmedAt), now) ? 'passkey confirmed ' : 'passkey last confirmed '}</span>
       <Timestamp iso={confirmedAt} display="relative" />
     </>
   );

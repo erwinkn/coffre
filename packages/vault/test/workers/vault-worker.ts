@@ -15,7 +15,7 @@ export class CoffreSigner extends Signer {
     this.#asked += 1;
     return super.adopt();
   }
-  asked(): number {
+  async asked(): Promise<number> {
     return this.#asked;
   }
   async kept() {

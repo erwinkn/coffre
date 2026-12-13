@@ -30,7 +30,7 @@ beforeEach(async () => {
   world.woken.length = 0;
   const market = project('market');
   const prod = environment(market, 'prod');
-  const url = await value(world, secret(prod, 'DATABASE_URL'), 'postgres://märkt:p€ss@db');
+  const url = value(world, secret(prod, 'DATABASE_URL'), 'postgres://märkt:p€ss@db');
   await write(world, ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', url, secret(prod, 'EMPTY')), ...rows('roles', role(false, 'viewer', ['secret.read'])),
     ...rows('principals', principal(ada)), ...rows('grants', grant(ada, 'viewer', { project: market })), ...rows('credentials', credential('ada-cli', ada)));
   world.woken.length = 0;

@@ -64,7 +64,7 @@ export interface Settings {
   shared: { retries: number };
 }
 
-export type Row = Record<string, any>;
+export type Row = Record<string, unknown>;
 
 export interface ResultMeta {
   readonly count: number | null;
@@ -233,7 +233,7 @@ export default function postgres(given: Options): Sql {
           Promise.resolve(Array.isArray(x) ? Promise.all(x) : x).then(resolve as (value: unknown) => void, reject);
         });
         if (!name) await settleWithCommit();
-        if (uncaughtError) throw uncaughtError;
+        if (uncaughtError !== undefined) throw uncaughtError instanceof Error ? uncaughtError : new Error(JSON.stringify(uncaughtError), { cause: uncaughtError });
         if (!name && unfinished) throw unfinished;
       } catch (e) {
         if (!name) await settle();
@@ -245,7 +245,7 @@ export default function postgres(given: Options): Sql {
       if (!name && first !== null) {
         committed ??= (await last('commit')) as ResultMeta;
         if (committed.command === 'ROLLBACK') {
-          throw failure ?? Errors.generic('TRANSACTION_ROLLED_BACK', 'Postgres rolled the transaction back at its COMMIT');
+          throw failure instanceof Error ? failure : Errors.generic('TRANSACTION_ROLLED_BACK', 'Postgres rolled the transaction back at its COMMIT');
         }
       }
 
@@ -267,7 +267,7 @@ export default function postgres(given: Options): Sql {
         if (!q.later) {
           unanswered.add(q);
           const answered = () => void unanswered.delete(q);
-          Promise.prototype.then.call(q, answered, answered);
+          void Promise.prototype.then.call(q, answered, answered);
         }
         send(q);
       }
@@ -327,8 +327,14 @@ export default function postgres(given: Options): Sql {
       sending = null;
       const members = gathered.splice(0).sort((a, b) => a.made - b.made);
       if (members.length === 0) return;
-      if (stopped) return void members.forEach((q) => q.reject(stopped));
-      if (members.length === 1 || members.some(alone)) return void members.forEach(dispatch);
+      if (stopped) {
+        members.forEach((q) => q.reject(stopped));
+        return;
+      }
+      if (members.length === 1 || members.some(alone)) {
+        members.forEach(dispatch);
+        return;
+      }
       dispatch(together(members));
     }
 
@@ -338,7 +344,7 @@ export default function postgres(given: Options): Sql {
       group.group = members.map((q) => ({ text: q.text, args: q.args, arrays: q.arrays, parameters: [], statement: null }));
       group.unread = new Map();
       const unreadOf = (q: Query, i: number) => (q.text === 'commit' && q.executed && !q.options.simple ? undefined : group.unread!.get(i));
-      Promise.prototype.then.call(
+      void Promise.prototype.then.call(
         group,
         (answers) => members.forEach((q, i) => (unreadOf(q, i) === undefined ? q.resolve((answers as unknown[])[i]) : q.reject(unreadOf(q, i)))),
         (error: unknown) => {
@@ -407,18 +413,18 @@ export default function postgres(given: Options): Sql {
   async function end({ timeout = null }: { timeout?: number | null } = {}): Promise<void> {
     if (ending) return ending;
 
-    await null;
+    await Promise.resolve();
     let timer: ReturnType<typeof setTimeout> | undefined;
     return (ending = Promise.race([
       new Promise<void>((resolve) => {
-        if (timeout !== null) timer = setTimeout(() => void destroy(resolve), timeout * 1000);
+        if (timeout !== null) timer = setTimeout(() => destroy(resolve), timeout * 1000);
       }),
       Promise.all(connections.map((c) => c.end())).then(() => undefined),
     ]).then(() => clearTimeout(timer)));
   }
 
-  async function destroy(resolve: () => void): Promise<void> {
-    await Promise.all(connections.map((c) => c.terminate(true)));
+  function destroy(resolve: () => void): void {
+    for (const c of connections) c.terminate(true);
     while (queries.length) queries.shift()!.reject(Errors.connection('CONNECTION_DESTROYED', options));
     resolve();
   }
@@ -441,7 +447,10 @@ export default function postgres(given: Options): Sql {
 
     while (ready && queries.length && max-- > 0) {
       const query = queries.shift()!;
-      if ('reserve' in query) return void query.reserve(move(c, reserved));
+      if ('reserve' in query) {
+        query.reserve(move(c, reserved));
+        return;
+      }
 
       ready = c.execute(query);
     }

@@ -21,7 +21,7 @@ async function world() {
   const [market, billing] = [project('market'), project('billing')];
   const [prod, staging, dev] = [environment(market, 'prod'), environment(market, 'staging'), environment(market, 'dev')];
   const billed = environment(billing, 'prod');
-  const values = await Promise.all([prod, staging, dev, billed].map((place) => value(vault, secret(place, 'DATABASE_URL'), `postgres://${place.slug}`)));
+  const values = [prod, staging, dev, billed].map((place) => value(vault, secret(place, 'DATABASE_URL'), `postgres://${place.slug}`));
   const flag = value(vault, secret(prod, 'FLAG'), 'on', { plain: true });
   const scoped = (...places: { id: string; projectId: string }[]) => JSON.stringify(places.map((place) => ({ projectId: place.projectId, environmentId: place.id, role: 'viewer' })));
   const cloudflare = (scope: string) => binding(EDGE, { profile: 'cloudflare', issuer: 'urn:coffre:cloudflare', jwksUri: 'urn:coffre:cloudflare', policy: '{}', scope });

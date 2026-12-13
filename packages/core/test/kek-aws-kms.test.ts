@@ -59,11 +59,11 @@ function fakeKms(canned: Canned[] = []) {
   let inFlight = 0;
   let mostInFlight = 0;
   const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    assert.equal(String(input), 'https://kms.eu-west-3.amazonaws.com/');
+    assert.equal(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, 'https://kms.eu-west-3.amazonaws.com/');
     assert.equal(init?.method, 'POST');
     const headers = new Headers(init?.headers);
     assert.equal(headers.get('content-type'), 'application/x-amz-json-1.1');
-    const body = parseJson(String(init?.body)) as { KeyId: string; EncryptionContext: object; Plaintext: string; CiphertextBlob: string };
+    const body = parseJson(typeof init?.body === 'string' ? init.body : '') as { KeyId: string; EncryptionContext: object; Plaintext: string; CiphertextBlob: string };
     calls.push({
       target: headers.get('x-amz-target') ?? '',
       context: body.EncryptionContext,
@@ -246,7 +246,7 @@ test('the key is named by its ARN, whose region is where coffre calls', async ()
     assert.throws(() => awsKms({ keyArn, credentials: CREDENTIALS }), /must be a key ARN/, keyArn);
   }
   const urls: string[] = [];
-  const record = (async (input: RequestInfo | URL) => (urls.push(String(input)), kmsError('AccessDeniedException'))) as typeof fetch;
+  const record = (async (input: RequestInfo | URL) => (urls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url), kmsError('AccessDeniedException'))) as typeof fetch;
   for (const keyArn of [
     'arn:aws:kms:us-east-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab',
     'arn:aws-cn:kms:cn-north-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab',

@@ -3,7 +3,7 @@ import { KekUnavailableError, type KekRegistry } from '@coffre/core/kek';
 import type { Database } from '@coffre/db';
 import { gaveUpCode, logged } from '@coffre/db/dialect';
 import { later, laterRows } from '@coffre/db/later';
-import { bindings, credentials, environments, grants, mcpApprovals, projects, secrets, secretVersions } from '@coffre/db/schema';
+import { bindings, credentials, environments, grants, type mcpApprovals, type projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
 
@@ -188,8 +188,9 @@ export async function readParts<P extends Parts, B extends string = never>(
       const { table } = read[name]!;
       tokens.push(`${name}:${token}`);
       if (read[name]!.rootTimes) {
+        if (typeof wire.id !== 'string' || token === null) throw new Error('expected string credential id and mac token');
         const refs = roots.get(name) ?? [];
-        refs.push({ id: String(wire.id), mac: token!, bytes: Number(wire.bytes) });
+        refs.push({ id: wire.id, mac: token, bytes: Number(wire.bytes) });
         roots.set(name, refs);
         continue;
       }

@@ -59,7 +59,7 @@ let sts: { calls: number; answer?: () => Response };
 const fakeSts: typeof fetch = async (input, init) => {
   sts.calls++;
   if (sts.answer !== undefined) return sts.answer();
-  const url = new URL(String(input));
+  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
   const sent = init!.headers as Record<string, string>;
   const signedHeaders = /SignedHeaders=([^,]+)/.exec(sent.authorization ?? '')?.[1]?.split(';') ?? [];
   const headers: Record<string, string> = {};

@@ -181,7 +181,9 @@ test("a call names its approval by requestState or by its argument, alike: anoth
 
   const cancelled = await callRaw(token, 'request_secret_value', SET, { requestState: state, inputResponses: { approve: { action: 'cancel' } } }, CAPABLE);
   assert.equal(cancelled.body.result!.structuredContent!.status, 'pending');
-  assert.match(String(cancelled.body.result!.structuredContent!.message), /Show the person the approval's url/);
+  const cancelledMessage = cancelled.body.result?.structuredContent?.message;
+  assert.ok(typeof cancelledMessage === 'string');
+  assert.match(cancelledMessage, /Show the person the approval's url/);
 
   const before = await written();
   const declined = await callRaw(token, 'request_secret_value', SET, { requestState: state, inputResponses: { approve: { action: 'decline' } } }, CAPABLE);

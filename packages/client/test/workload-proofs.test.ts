@@ -92,7 +92,8 @@ test("gcp(), github() and vercel() ask for a token whose audience names the key;
     const exchanged = context(() => Response.json({ token: 'vercel-token' }));
     assert.deepEqual(await vercel().prove(exchanged.given), { oidc: 'vercel-token' });
     assert.equal(exchanged.asked[0]!.url, 'https://oidc.vercel.com/~token');
-    assert.deepEqual(parseJson(String(exchanged.asked[0]!.init.body)), { token: 'function-token', aud: audience });
+    const body = exchanged.asked[0]?.init.body;
+    assert.deepEqual(parseJson(typeof body === 'string' ? body : ''), { token: 'function-token', aud: audience });
 
     delete process.env.IDENTITY_ENDPOINT;
     const imds = context(() => Response.json({ access_token: 'azure-token' }));
@@ -202,8 +203,8 @@ async function sidecar(t: test.TestContext, answer: (token: string) => Response 
   const said: string[] = [];
   let end = '';
   const fetch = async (input: string | URL | Request, init: RequestInit = {}) => {
-    if (new URL(String(input)).pathname !== '/api/auth/workload') return Response.json({ expiresAt: end });
-    const token = (parseJson(String(init.body)) as { proof: { oidc: string } }).proof.oidc;
+    if (new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname !== '/api/auth/workload') return Response.json({ expiresAt: end });
+    const token = (parseJson(typeof init.body === 'string' ? init.body : '') as { proof: { oidc: string } }).proof.oidc;
     sent.push(token);
     end = new Date(Date.now() + 100_000).toISOString();
     return answer(token) ?? Response.json({ token: `coffre_wl_${sent.length}`, tokenType: 'DPoP', expiresAt: end, notAfter: end, places: [] });
@@ -235,10 +236,10 @@ for (const fixed of [true, false]) {
       url: 'https://secrets.acme.example', service: 'api-prod', sigterm: false,
       proof: fixed ? enrollment(code) : { name: 'rotating', kind: 'enrollment', prove: async () => ({ enrollment: code }) },
       fetch: async (input, init) => {
-        const path = new URL(String(input)).pathname;
+        const path = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname;
         if (path === '/api/auth/workload/renew') return expired();
         if (path !== '/api/auth/workload') return Response.json({});
-        const { proof } = parseJson(String(init?.body)) as { proof: { enrollment: string } };
+        const { proof } = parseJson(typeof init?.body === 'string' ? init.body : '') as { proof: { enrollment: string } };
         if (++exchanges >= 3 && proof.enrollment === 'coffre_enr_first') return expired();
         const end = new Date(Date.now() + 90_000).toISOString();
         return Response.json({ token: `coffre_wl_${exchanges}`, expiresAt: end, notAfter: end, places: [`app/deploy-${exchanges}`] });

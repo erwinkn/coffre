@@ -213,7 +213,7 @@ export const github = (): Proof => oidcProof('github', async (context) => {
 });
 
 export const oidc = (token: string | (() => string | Promise<string>), name = 'oidc'): Proof =>
-  oidcProof(name, async () => (typeof token === 'function' ? await token() : token), { singleUse: typeof token === 'string' });
+  oidcProof(name, async () => (typeof token === 'function' ? token() : token), { singleUse: typeof token === 'string' });
 
 export function enrollment(code: string | undefined): Proof {
   if (code === undefined || !code.startsWith('coffre_enr_')) throw new Error('enrollment(): no enrollment code supplied from coffre enroll');

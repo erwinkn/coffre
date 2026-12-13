@@ -265,7 +265,10 @@ function stalled(first: number): { body: ReadableStream<Uint8Array>; pulled: () 
 
 function signRaw(handle: string, name: string, body: BodyInit, headers: Record<string, string | null> = {}, place = 'market/dev'): Promise<Response> {
   const sent = new Headers({ authorization: `Bearer ${handle}`, 'content-type': 'application/octet-stream' });
-  for (const [header, value] of Object.entries(headers)) value === null ? sent.delete(header) : sent.set(header, value);
+  for (const [header, value] of Object.entries(headers)) {
+    if (value === null) sent.delete(header);
+    else sent.set(header, value);
+  }
   return route(`/use/${place}?sign=${encodeURIComponent(name)}`, { method: 'POST', headers: sent, body, duplex: 'half' } as RequestInit);
 }
 

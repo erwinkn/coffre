@@ -1,0 +1,58 @@
+# Changed-lines debt ratchet. scripts/lint/debt.mjs runs these rules on the
+# files a change touches and refuses only what fires on added lines: no new or
+# rewritten line may introduce a non-const type assertion, non-null assertion,
+# unsafe `any` flow, deprecated API call, or `await` in a hot-path loop.
+# Every rule here will be promoted to the root bunfig.toml as Round 2 drives
+# existing hits to zero.
+[lint]
+flavor = "oxlint"
+disableNestedConfig = true
+typeAware = true
+plugins = ["typescript"]
+ignorePatterns = [
+  "**/dist/**",
+  "**/.wrangler/**",
+  "**/.tanstack/**",
+  "**/.output/**",
+  "**/routeTree.gen.ts",
+  "dev/**",
+  "examples/**",
+  "formal/**",
+  "scripts/**",
+  "terraform-provider/**",
+  "packages/*/bin/**",
+  "packages/*/tsdown.config.ts",
+  "packages/*/vite.config.ts",
+  "packages/*/drizzle.config.ts",
+  "packages/server/src/node.ts",
+  "packages/server/src/node-sockets.ts",
+]
+
+[lint.categories]
+correctness = "off"
+
+[[lint.overrides]]
+files = ["packages/*/src/**/*.{ts,tsx}"]
+excludeFiles = [
+  "packages/core/src/brands.ts",
+  "packages/vault/src/rows.ts",
+  "packages/db/src/postgres-js/**",
+]
+[lint.overrides.rules]
+"typescript/consistent-type-assertions" = ["error", { assertionStyle = "never" }]
+"typescript/no-non-null-assertion" = "error"
+"typescript/no-unsafe-assignment" = "error"
+"typescript/no-unsafe-return" = "error"
+"typescript/no-unsafe-member-access" = "error"
+"typescript/no-unsafe-argument" = "error"
+"typescript/no-unsafe-call" = "error"
+"typescript/no-deprecated" = "error"
+
+[[lint.overrides]]
+files = [
+  "packages/server/src/**/*.ts",
+  "packages/vault/src/**/*.ts",
+  "packages/ui/src/**/*.{ts,tsx}",
+]
+[lint.overrides.rules]
+no-await-in-loop = "error"

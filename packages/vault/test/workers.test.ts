@@ -31,7 +31,7 @@ async function instance(): Promise<{ id: string }> {
   await emptyDatabase(world.owner);
   const market = project('market');
   const prod = environment(market, 'prod');
-  const secrets = await Promise.all(KEYS.map((key) => value(world, secret(prod, key), `value of ${key}`)));
+  const secrets = KEYS.map((key) => value(world, secret(prod, key), `value of ${key}`));
   await write(world, ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', ...secrets), ...rows('roles', role(false, 'viewer', ['secret.read']), role(false, 'developer', ['secret.read', 'secret.write'])),
     ...rows('principals', principal(ada), principal(bo)), ...rows('grants', grant(ada, 'viewer', { project: market }), grant(bo, 'developer', { project: market })), ...rows('credentials', credential('ada-cli', ada), credential('bo-cli', bo)));
   return market;

@@ -144,9 +144,13 @@ export function guard(): void {
       restoreTerminal();
       const running = [...live.tools];
       for (const tool of running) stopTool(tool);
-      void Promise.all(running.map((tool) => (tool.pid !== undefined && tool.exitCode === null && tool.signalCode === null ? new Promise((resolve) => tool.once('exit', resolve)) : null))).then(() =>
-        process.exit(128 + constants.signals[signal]),
-      );
+      void Promise.all(
+        running.flatMap((tool) =>
+          tool.pid !== undefined && tool.exitCode === null && tool.signalCode === null
+            ? [new Promise((resolve) => tool.once('exit', resolve))]
+            : [],
+        ),
+      ).then(() => process.exit(128 + constants.signals[signal]));
     });
   }
 }

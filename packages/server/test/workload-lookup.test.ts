@@ -169,7 +169,7 @@ test("past the deadline, all of a call's requests to the App end, and it is 503 
     fetch: (input, init) =>
       new Promise((_, reject) => {
         init?.signal?.addEventListener('abort', () => {
-          ended.push(String(input));
+          ended.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
           reject(init.signal!.reason);
         });
       }),

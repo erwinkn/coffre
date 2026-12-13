@@ -53,7 +53,7 @@ Running a package's `.ts` with plain `node` outside those scripts needs the flag
 
 ## Setup
 
-**Toolchain.** Node **>= 24** and pnpm 12.18.0 (via corepack). Node 24 is a hard requirement
+**Toolchain.** Node **>= 24**, pnpm 12.18.0 (via corepack), and Bun pinned in `.tool-versions` (`scripts/install-bun.sh` verifies its SHA-256 and installs it into `~/.bun/bin` for `bun lint` / `bun fmt` / `bun check`). Node 24 is a hard requirement
 for workspace source, not just an `engines` field: the CLI, dev IdP, migrations, and the
 `node --test` suite all execute TypeScript source (`*.ts`) directly with plain `node`,
 which relies on native type-stripping (default only in Node 23.6+/24). The
@@ -183,7 +183,7 @@ Action's literal CLI pin and the release notes' heading for the new version.
 The detector and gate tests run even on that fast path. Parse errors or an
 unsupported diff select full validation.
 
-- `pnpm lint` enforces strict types, plain control flow and `comments/allowlist`. Use exhaustive unions and parse inputs at the boundary. Keep only licenses, directives, `// Issue: https://github.com/…`, or up to two lines of `// Safety: …` beside a necessary assertion or `// External(party): …` for a surprising external constraint. See `eslint.config.js` for parties. Fix violations in code.
+- `pnpm lint` runs Bun's type-aware linter (`bunfig.toml`, `flavor = "oxlint"`, `typeAware = true`), enforcing strict types, exhaustive switches, async correctness, React/JSX rules in `packages/ui`, Coffre's boundary plugins (`scripts/lint/coffre.mjs`), plain control flow and `comments/allowlist`. Keep only licenses, directives, `// Issue: https://github.com/…`, or up to two lines of `// Safety: …` beside a necessary assertion or `// External(party): …` for a surprising external constraint. See `bunfig.toml` for parties. Fix violations in code. `pnpm lint:debt` (`scripts/lint/debt.mjs` + `scripts/lint/debt.toml`) ratchets changed lines against non-const type assertions, non-null assertions, unsafe `any` flows, deprecated calls and hot-path `await` in loops.
 - `pnpm test` = lint + migrate a scratch template + `node --test --test-concurrency=4`.
   Each file gets a private Postgres clone; cases within a file remain
   sequential and reset per test. Templates and clones are removed after the run.
@@ -256,7 +256,7 @@ unsupported diff select full validation.
   vault apart. `--entries` and `--members` grow the instance first. Workers' Free plan
   gives an invocation 10 ms of CPU; `request-cost.test.ts` holds a request's
   statements and rows to the same however the instance grows.
-- `pnpm formal` model-checks the locking protocol, `formal/Coffre.tla`, and
+- `pnpm formal` model-checks the 0.14 locking protocol, `formal/Coffre.tla`, and
   the credentials, issuing, bulk-limit, tunnel and workload-access
   protocols beside it, with TLC
   (`docs/formal.md`): every scenario must hold, and each again without one
@@ -266,6 +266,13 @@ unsupported diff select full validation.
   it when the model's inputs are unchanged (`scripts/formal-key.sh`), and
   otherwise runs it as two shards (`scripts/formal.sh --shard`;
   `docs/formal.md`, "In CI").
+- `pnpm formal:quint` (`scripts/formal-quint.sh`) typechecks the 0.16 Quint
+  protocol models (`formal/quint/change.qnt`, `log.qnt`, `rotate.qnt`) with
+  the pinned `@informalsystems/quint`, verifies positive runs and negative
+  mutations (each protection off must violate `safe`), and replays generated
+  ITF traces against real Postgres through `packages/vault/test/replay-change.ts`
+  and `packages/vault/test/replay-log.ts`. It needs Postgres and runs in CI on
+  every change.
 - `pnpm formal:lean` checks the Lean proofs in `formal/lean` (`docs/formal.md`,
   "Proofs in Lean") and holds their model to `@coffre/core/access`, the AAD
   and 0.14's chain verifier on about 100,000 generated cases (`--long`,

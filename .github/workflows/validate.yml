@@ -45,10 +45,15 @@ jobs:
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/prepare
       - name: Checks
+        env:
+          DEBT_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           pnpm lint
+          pnpm lint:debt
           pnpm typecheck
           pnpm check:pins
           pnpm check:contrast
@@ -248,6 +253,21 @@ jobs:
         # Lean, pinned by its checksum in the script (docs/formal.md).
         run: pnpm formal:lean
 
+  quint:
+    needs: changes
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.version_only != 'true') }}
+    name: Formal Quint & ITF replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/prepare
+        with:
+          build: 'false'
+      - name: Check the Quint models and replay ITF traces on Postgres
+        run: pnpm formal:quint
+
   workers:
     needs: changes
     if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.version_only != 'true') }}
@@ -363,7 +383,7 @@ jobs:
   validate:
     name: Validate
     runs-on: ubuntu-24.04
-    needs: [changes, checks, tests, schema, formal, proofs, workers, node, consumer, compat, image]
+    needs: [changes, checks, tests, schema, formal, proofs, quint, workers, node, consumer, compat, image]
     if: always()
     steps:
       - name: Require full validation or a proven version-only bump
@@ -378,6 +398,6 @@ jobs:
             (.compat.result == (if $fast or $unchanged then "skipped" else "success" end)) and
             ($fast or .tests.outputs == {shard_1: "passed", shard_2: "passed", shard_3: "passed", shard_4: "passed"}) and
             (del(.changes, .compat) |
-              keys == ["checks", "consumer", "formal", "image", "node", "proofs", "schema", "tests", "workers"] and
+              keys == ["checks", "consumer", "formal", "image", "node", "proofs", "quint", "schema", "tests", "workers"] and
               all(.[]; .result == (if $fast then "skipped" else "success" end)))
           ' <<< "$RESULTS"

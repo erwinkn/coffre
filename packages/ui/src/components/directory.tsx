@@ -123,7 +123,7 @@ function ServiceCells({ principal, adding }: { principal: DirectoryPrincipal; ad
     const platform = profilePlatform(binding.profile);
     platforms.set(platform, (platforms.get(platform) ?? 0) + 1);
   }
-  const now = Date.now();
+  const [now] = useState(() => Date.now());
   const tokenList = credentials?.ok === true ? credentials.tokens : [];
   const activeTokens = tokenList.filter((token) => new Date(token.expiresAt).getTime() > now).length;
   const lastUsed = [...bindingList, ...tokenList]

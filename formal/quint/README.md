@@ -1,9 +1,11 @@
 # 0.16's models
 
-Three [Quint](https://quint.sh) models of the 0.16 vault. No script runs them yet:
-`pnpm formal` still checks 0.14's TLA+ models, and takes these over when
-0.16's vault is built. Until then, run them from a folder with
-`@informalsystems/quint` 0.33.1 installed, and a Java runtime for TLC.
+Three [Quint](https://quint.sh) models of the 0.16 vault. `pnpm formal:quint`
+(`scripts/formal-quint.sh`) runs them in CI with the pinned
+`@informalsystems/quint` 0.33.1 (typecheck, positive simulation, negative
+mutations with each protection off, and Postgres ITF trace replay through
+`packages/vault/test/replay-change.ts` and `packages/vault/test/replay-log.ts`).
+Exhaustive TLC runs additionally need a Java runtime.
 
 - `change.qnt`: a change (read, decide, one write that compares every row it
   read), "always an Owner", and revocation against the vault's short memory.

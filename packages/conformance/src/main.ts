@@ -55,7 +55,9 @@ try {
     vaultRuntime: values['vault-runtime'],
   });
 } catch (error) {
-  const detail = error instanceof Failure && error.detail !== undefined ? `\n${String(error.detail)}` : '';
+  const detail = error instanceof Failure && error.detail !== undefined
+    ? `\n${typeof error.detail === 'string' ? error.detail : JSON.stringify(error.detail)}`
+    : '';
   exit(1, `the deployment did not start: ${error instanceof Error ? error.message : String(error)}${detail}`);
 }
 console.log(`  up on ${deployment.origin}`);

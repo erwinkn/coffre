@@ -41,7 +41,7 @@ export function OauthAuthorizePage() {
         label="Connect an app"
         title="This request can't be approved"
         actions={
-          <button className="btn" onClick={() => leave(view.redirect)}>
+          <button type="button" className="btn" onClick={() => leave(view.redirect)}>
             Back to the app
           </button>
         }

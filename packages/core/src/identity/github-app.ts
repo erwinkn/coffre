@@ -227,7 +227,7 @@ function spend(budget: Budget | undefined): boolean {
   }
   return false;
 }
-const SPENT = Symbol('spent');
+const SPENT = new Error('GitHub App listing request budget spent');
 
 export function pkcs8Of(pem: string): Uint8Array<ArrayBuffer> {
   const text = typeof pem === 'string' ? pem.replaceAll('\\n', '\n').trim() : '';
@@ -272,6 +272,6 @@ function record(value: unknown): JsonObject {
 function repository(value: unknown): GitHubRepository | null {
   const { id, full_name: name, owner, private: hidden } = record(value);
   const ownerId = record(owner).id;
-  if (typeof name !== 'string' || !Number.isSafeInteger(id) || !Number.isSafeInteger(ownerId)) return null;
+  if (typeof name !== 'string' || typeof id !== 'number' || !Number.isSafeInteger(id) || typeof ownerId !== 'number' || !Number.isSafeInteger(ownerId)) return null;
   return { github: name, repositoryId: String(id), ownerId: String(ownerId), private: hidden === true };
 }

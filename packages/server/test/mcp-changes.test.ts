@@ -398,7 +398,9 @@ test("trust_workload ends what the page listed and no other: a binding on its is
   const page = await view(id, 'dev-web');
   assert.ok(!page.details.some((line) => line.label === 'Ends'), JSON.stringify(page.details));
   const old = moved();
-  app.beforeChange.next = async () => void (await write(world, ...rows('bindings', old)));
+  app.beforeChange.next = async () => {
+    await write(world, ...rows('bindings', old));
+  };
   const decided = await approve(id, 'dev-web', page);
   assert.equal(app.beforeChange.next, null, 'the binding came between');
   assert.deepEqual([decided.status, decided.body.message], [409, STALE]);

@@ -594,7 +594,8 @@ test("narrow's body is signed with its proof: a copy of the request carrying ano
     proof: oidc('t'),
     log: quiet,
     fetch: async (input, init) => {
-      if (String(input).endsWith('/narrow')) seen.push({ url: String(input), headers: new Headers(init?.headers), body: String(init?.body) });
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/narrow')) seen.push({ url, headers: new Headers(init?.headers), body: typeof init?.body === 'string' ? init.body : '' });
       return fetch(input, init);
     },
   });

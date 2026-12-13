@@ -247,7 +247,7 @@ export async function manageByCli(cli: Cli): Promise<string> {
     const file = join(cli.home, 'ci-token');
     const wrote = await coffre(['tokens', 'issue', 'conformance-deploy', '--label', 'conformance', '--expires-in', '1', '--output-file', file]);
     const token = readFileSync(file, 'utf8').trim();
-    expect(/^coffre_svc_/.test(token) && (statSync(file).mode & 0o777) === 0o600, 'the token file is not a 0600 file holding a service token', statSync(file).mode);
+    expect(token.startsWith('coffre_svc_') && (statSync(file).mode & 0o777) === 0o600, 'the token file is not a 0600 file holding a service token', statSync(file).mode);
     expect(!wrote.includes(token), 'tokens issue --output-file printed the token');
     const signedIn = await service(['login', cli.origin, '--token'], `${token}\n`);
     expect(!signedIn.includes(token), 'coffre login --token printed the token');
@@ -265,7 +265,7 @@ export async function manageByCli(cli: Cli): Promise<string> {
     const personal = join(cli.home, 'agent-token');
     await coffre(['tokens', 'issue', '--label', 'conformance-agent', '--scope', 'conformance-cli/ci=viewer', '--expires-in', '30m', '--output-file', personal]);
     const pat = readFileSync(personal, 'utf8').trim();
-    expect(/^coffre_pat_/.test(pat) && (statSync(personal).mode & 0o777) === 0o600, 'the personal token file is not a 0600 file holding a personal token', statSync(personal).mode);
+    expect(pat.startsWith('coffre_pat_') && (statSync(personal).mode & 0o777) === 0o600, 'the personal token file is not a 0600 file holding a personal token', statSync(personal).mode);
     const loggedIn = await agent(['login', cli.origin, '--token'], `${pat}\n`);
     expect(!loggedIn.includes(pat), 'coffre login --token printed a personal token');
     const whoami = await agent(['whoami']);

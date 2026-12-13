@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useCoffre } from './coffre';
 import { answered, lookupable, lookupFailure, lookupKey, lookupOf, type GitHubIds, type GitHubLookup, type GitHubLookups } from './bindings';
 
@@ -14,18 +14,19 @@ export function useGitHubLookup(target: { kind: 'repository' | 'owner'; name: st
   const key = lookupKey(target.name);
   const valid = lookupable(target);
   const lookup = lookupOf(known, target);
+  const missing = lookup === null;
 
-  const record = (name: string, answer: GitHubLookup) => setKnown((current) => answered(current, name, answer));
+  const record = useCallback((name: string, answer: GitHubLookup) => setKnown((current) => answered(current, name, answer)), []);
 
-  function remember(...found: GitHubIds[]) {
+  const remember = useCallback((...found: GitHubIds[]) => {
     setKnown((current) => {
       const next = new Map(current);
       for (const ids of found) next.set(lookupKey(ids.github), { state: 'found', ids });
       return next;
     });
-  }
+  }, []);
 
-  function ask(name: string) {
+  const ask = useCallback((name: string) => {
     record(name, { state: 'looking' });
     coffre.bindings.lookup({ github: name }).then(
       (ids) => {
@@ -35,13 +36,13 @@ export function useGitHubLookup(target: { kind: 'repository' | 'owner'; name: st
       },
       (failure: unknown) => record(name, lookupFailure(name, failure)),
     );
-  }
+  }, [coffre, record, remember]);
 
   useEffect(() => {
-    if (!valid || lookup !== null) return;
+    if (!valid || !missing) return;
     const timer = setTimeout(() => ask(target.name), LOOKUP_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [key, valid, lookup === null]);
+  }, [key, valid, missing, target.name, ask]);
 
   return {
     lookup,

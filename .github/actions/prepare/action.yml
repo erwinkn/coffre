@@ -46,6 +46,11 @@ runs:
       if: inputs.client-smoke == 'true'
       shell: bash
       run: echo "COFFRE_CLIENT_NODES=$COFFRE_CLIENT_NODES $(command -v node)" >> "$GITHUB_ENV"
+    - name: Install Bun
+      shell: bash
+      run: |
+        sh scripts/install-bun.sh "$HOME/.bun/bin"
+        echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
     - name: Install frozen dependencies
       shell: bash
       run: pnpm install --frozen-lockfile

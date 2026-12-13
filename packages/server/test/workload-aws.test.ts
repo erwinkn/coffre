@@ -166,7 +166,7 @@ const CHECKED: CheckedAwsRequest = { url: 'https://sts.amazonaws.com/', region: 
 test('stsFetch follows no redirect, hands one back as the status it is, and sends what was checked to the URL checked', async () => {
   const sent: [string, RequestInit][] = [];
   const transport = stsFetch(async (url, init) => {
-    sent.push([String(url), init!]);
+    sent.push([typeof url === 'string' ? url : url instanceof URL ? url.href : url.url, init!]);
     return new Response('<x/>', { status: 302, headers: { location: 'https://evil.example/' } });
   });
   assert.deepEqual(await transport(CHECKED), { status: 302, body: '<x/>' });

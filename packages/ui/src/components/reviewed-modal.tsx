@@ -63,7 +63,7 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
   const { draft, preview, edit, reset, found, reviewed } = useReview<Draft, Preview>(props.initial);
   const weighAction = useAction();
   const applyAction = useAction();
-  const lastAction = useRef<Action>(undefined as Action);
+  const [lastAction, setLastAction] = useState<{ set: false } | { set: true; value: Action }>({ set: false });
   const busy = weighAction.pending || applyAction.pending;
   const error = weighAction.error ?? applyAction.error;
   const clearErrors = () => {
@@ -85,13 +85,15 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
   }
 
   function ask(action: Action, again = false) {
-    lastAction.current = action;
+    setLastAction({ set: true, value: action });
     applyAction.setError(null);
     void weighAction.run(() => props.weigh(draft, action, again), { affects: [], onSuccess: reviewed });
   }
 
   const latestAsk = useRef(ask);
-  latestAsk.current = ask;
+  useEffect(() => {
+    latestAsk.current = ask;
+  });
 
   function confirmApply(current: Preview) {
     weighAction.setError(null);
@@ -108,8 +110,8 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
       {
         affects: typeof props.affects === 'function' ? props.affects(current) : props.affects,
         onSuccess: (saved) => {
-          if (!saved) {
-            latestAsk.current(lastAction.current, true);
+          if (!saved && lastAction.set) {
+            latestAsk.current(lastAction.value, true);
             return;
           }
           props.onApplied?.(current);
@@ -199,43 +201,45 @@ type ActionModalProps<Draft, Result = unknown> = OpenControl & {
 
 export function ActionModal<Draft, Result = unknown>(props: ActionModalProps<Draft, Result>) {
   const modal = useModalOpen(props);
+  return (
+    <>
+      {modal.trigger}
+      <Modal open={modal.open} onOpenChange={(next) => (next ? modal.show() : modal.hide())} title={props.title} description={props.description} wide={props.wide}>
+        {modal.open && <ActionModalBody {...props} onCloseModal={modal.hide} />}
+      </Modal>
+    </>
+  );
+}
+
+function ActionModalBody<Draft, Result = unknown>(props: ActionModalProps<Draft, Result> & { onCloseModal: () => void }) {
   const [draft, setDraft] = useState<Draft>(props.initial);
   const { pending, error, setError, run } = useAction();
 
-  useEffect(() => {
-    if (!modal.open) return;
-    setDraft(props.initial);
-    setError(null);
-  }, [modal.open, setError]);
-
   function close() {
-    modal.hide();
+    props.onCloseModal();
     setDraft(props.initial);
     setError(null);
   }
 
   return (
     <>
-      {modal.trigger}
-      <Modal open={modal.open} onOpenChange={(next) => (next ? modal.show() : close())} title={props.title} description={props.description} wide={props.wide}>
-        {props.beforeForm}
-        <Form onSubmit={() => {
-          if (props.disabled?.(draft)) return;
-          void run(() => props.run(draft), {
-            affects: (result) => (typeof props.affects === 'function' ? props.affects(result, draft) : props.affects),
-            onSuccess: async (result) => {
-              close();
-              await props.onSuccess?.(result, draft);
-            },
-          });
-        }}>
-          {props.children(draft, setDraft)}
-          <ErrorLine error={error} />
-          <FormActions cancel={close} pending={pending} disabled={props.disabled?.(draft)} danger={props.danger} icon={props.submitIcon}>
-            {props.submitLabel}
-          </FormActions>
-        </Form>
-      </Modal>
+      {props.beforeForm}
+      <Form onSubmit={() => {
+        if (props.disabled?.(draft)) return;
+        void run(() => props.run(draft), {
+          affects: (result) => (typeof props.affects === 'function' ? props.affects(result, draft) : props.affects),
+          onSuccess: async (result) => {
+            close();
+            await props.onSuccess?.(result, draft);
+          },
+        });
+      }}>
+        {props.children(draft, setDraft)}
+        <ErrorLine error={error} />
+        <FormActions cancel={close} pending={pending} disabled={props.disabled?.(draft)} danger={props.danger} icon={props.submitIcon}>
+          {props.submitLabel}
+        </FormActions>
+      </Form>
     </>
   );
 }

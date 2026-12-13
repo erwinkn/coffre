@@ -2247,7 +2247,7 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
     const made: Group = { revisionChanged, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
     const close = () => {
       made.stands = false;
-      for (const ending of [...made.ends]) ending();
+      for (const ending of Array.from(made.ends)) ending();
     };
     const arm = (from: number) => {
       clearTimeout(made.watchdog);

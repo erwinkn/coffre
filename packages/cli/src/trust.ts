@@ -137,7 +137,7 @@ export function describeEvents(binding: Pick<BindingPlan, 'profile' | 'claims'>)
   if (spec?.eventClaim === undefined) return null;
   const gitlab = binding.profile === 'gitlab';
   const chosen = claimValues(binding.claims[spec.eventClaim.name]);
-  const tag = gitlab ? binding.claims.ref_type === 'tag' : String(binding.claims.ref).startsWith('refs/tags/');
+  const tag = gitlab ? binding.claims.ref_type === 'tag' : typeof binding.claims.ref === 'string' && binding.claims.ref.startsWith('refs/tags/');
   const all: readonly string[] = gitlab ? spec.eventClaim.values : githubEventsAt(tag ? 'tag' : 'branch').filter((event) => EVENT_EXPOSURE[event] === undefined);
   const others = all.filter((value) => !chosen.includes(value));
   const [what, flagName] = gitlab ? ['pipelines', '--source'] : ['runs', '--event'];

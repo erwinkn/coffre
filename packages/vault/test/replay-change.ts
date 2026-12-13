@@ -57,13 +57,13 @@ try {
     const prod = environment(market, 'prod');
     await write(
       vault,
-      ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', await value(vault, secret(prod, 'FLAG'), 'on')),
-      ...rows('roles', role(true, 'owner', []), role(true, 'member', []), role(false, 'viewer', ['secret.read'])),
+      ...rows('projects', market), ...rows('environments', prod), ...rows('secrets', value(vault, secret(prod, 'FLAG'), 'on')),
+      ...rows('roles', role(true, 'owner', []), role(true, 'member', []), role(false, 'viewer', ['secret.read', 'secret.use'])),
       ...rows('grants', ...people.map((person) => grant(id(person), 'viewer', { project: market }))),
     );
     Object.assign(vault, { memory: memoryOf(2) });
     const session = new Map<string, { label: string; generation: number }>();
-    const asking = (person: string) => ask(session.get(person)?.label ?? 'none', 'market/prod', ['FLAG']);
+    const asking = (person: string) => ask(session.get(person)?.label ?? 'none', 'market/prod', ['FLAG'], { purpose: 'use' });
     const reading = new Map<string, Read>();
     const decided = new Map<string, Prepared<null>>();
     for (const [i, state] of states.entries()) {

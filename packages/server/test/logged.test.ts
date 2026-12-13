@@ -35,7 +35,9 @@ test("an unhandled database error is logged with its query and Postgres's code, 
   assert.equal(label, 'unhandled API error');
   assert.ok(!inspect(logged, { depth: null }).includes('coffre-canary'), 'a parameter in the log');
   assert.ok(!inspect(logged, { depth: null }).includes('private-request-value'), 'a parameter in the stack');
-  assert.match(String(line.message), /^Failed query: select \$1 from no_such_table$/);
+  const message = line.message;
+  assert.ok(typeof message === 'string');
+  assert.match(message, /^Failed query: select \$1 from no_such_table$/);
   assert.ok(typeof line.stack === 'string' && line.stack.includes('logged.test.ts'), 'no stack');
   assert.ok(!String(line.stack).includes('Failed query'), 'the stack repeats the message');
   const cause = line.cause as JsonObject;

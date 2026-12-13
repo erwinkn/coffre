@@ -17,10 +17,11 @@ for (const transport of ['handle', 'workload']) {
     let request = '';
     const url = 'https://proxy.example';
     const send: typeof fetch = async (input, init) => {
-      if (String(input).endsWith('/api/auth/workload')) {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/api/auth/workload')) {
         return Response.json({ token: 'coffre_wl_x', tokenType: 'DPoP', expiresAt: new Date(Date.now() + 3600e3), notAfter: new Date(Date.now() + 86400e3), places: ['p/dev'] });
       }
-      if (!String(input).includes('/compute')) return Response.json({});
+      if (!url.includes('/compute')) return Response.json({});
       request = await new Request(input, init).text();
       return reply === undefined ? new Response('bad JSON', { status }) : Response.json(reply, { status });
     };

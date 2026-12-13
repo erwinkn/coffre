@@ -16,7 +16,7 @@ export function useAction() {
       onSuccess,
     }: {
       affects: QueryKey[] | ((result: T) => QueryKey[]);
-      onSuccess?: (result: T) => void;
+      onSuccess?: ((result: T) => Promise<void>) | ((result: T) => void);
     },
   ): Promise<void> {
     count('start');

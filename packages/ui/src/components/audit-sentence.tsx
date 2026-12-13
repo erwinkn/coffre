@@ -5,19 +5,25 @@ import type { Part } from '../lib/audit-sentences';
 import { breakAfterUnderscores } from './ui';
 
 export function Sentence({ parts }: { parts: Part[] }) {
+  const seen = new Map<string, number>();
   return (
     <>
-      {parts.map((part, index) => (
-        <Fragment key={index}>
-          {typeof part === 'string' ? (
-            part
-          ) : 'place' in part ? (
-            <PlaceLink path={part.place} />
-          ) : (
-            <MemberLink member={part.member} />
-          )}
-        </Fragment>
-      ))}
+      {parts.map((part) => {
+        const base = typeof part === 'string' ? `t:${part}` : 'place' in part ? `p:${part.place}` : `m:${part.member}`;
+        const n = seen.get(base) ?? 0;
+        seen.set(base, n + 1);
+        return (
+          <Fragment key={`${base}#${n}`}>
+            {typeof part === 'string' ? (
+              part
+            ) : 'place' in part ? (
+              <PlaceLink path={part.place} />
+            ) : (
+              <MemberLink member={part.member} />
+            )}
+          </Fragment>
+        );
+      })}
     </>
   );
 }

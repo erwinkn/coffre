@@ -88,7 +88,7 @@ test('an account bound signs its member in again: a session, the identity\'s las
   assert.deepEqual((await accounts()).find((row) => row.subject === 'gh-bo'), { principal: bo, subject: 'gh-bo', email: 'bo@acme.example', generation: 0, signed: true, revoked: false });
   const entry = (await entries()).at(-1)!;
   assert.deepEqual([entry.kept, entry.action, entry.actor, entry.detail.bound, typeof entry.detail.replaced], [false, 'sign_in', bo, undefined, 'string']);
-  assert.ok(entry.objects.includes(`credential:${String(entry.detail.replaced)}`), entry.objects.join());
+  assert.ok(entry.objects.includes(`credential:${typeof entry.detail.replaced === 'string' ? entry.detail.replaced : ''}`), entry.objects.join());
   assert.ok(!('refused' in await vault.change(signin(github('gh-bo', 'ada@acme.example'), 'bo-web-3'))));
   assert.equal(await who('bo-web-3'), `${bo} member browser`);
   assert.ok(!('refused' in await vault.change(signin(github('gh-bo'), 'bo-web-4'))));

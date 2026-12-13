@@ -107,8 +107,10 @@ export function credential(
     });
     return { answer, body: (await credentialAnswer(answer)) as JsonObject };
   };
+  const messageOf = (body: JsonObject, status: number, detail?: string) =>
+    detail ?? (typeof body.message === 'string' ? body.message : String(status));
   const signed = ({ answer, body }: { answer: Response; body: JsonObject }) => {
-    if (!answer.ok || body.signature === undefined) throw new Error(`coffre signed nothing: ${body.message ?? answer.status}`);
+    if (!answer.ok || body.signature === undefined) throw new Error(`coffre signed nothing: ${messageOf(body, answer.status)}`);
     return body;
   };
   const raw = async (query: string, bytes: Uint8Array<ArrayBuffer>) => {
@@ -129,13 +131,13 @@ export function credential(
     },
     presign: async (path, options = {}) => {
       const { answer, body } = await compute({ presign: { credential: name, path, ...options } });
-      if (!answer.ok || body.url === undefined) throw new Error(`coffre presigned nothing: ${body.message ?? answer.status}`);
+      if (!answer.ok || body.url === undefined) throw new Error(`coffre presigned nothing: ${messageOf(body, answer.status)}`);
       return { url: body.url as string, expiresAt: body.expiresAt as string };
     },
     sign: signMethod(name, async (asked) => signed(await compute(asked)), raw, body => body.signature as string),
     ...computeMethods(name, async (asked, what) => {
       const { answer, body } = await compute(asked);
-      const invalid = (detail?: string) => new Error(`${computeFailure(what)}: ${detail ?? body.message ?? answer.status}`);
+      const invalid = (detail?: string) => new Error(`${computeFailure(what)}: ${messageOf(body, answer.status, detail)}`);
       if (!answer.ok) throw invalid();
       return { body, invalid };
     }),

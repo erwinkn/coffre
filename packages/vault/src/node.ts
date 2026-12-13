@@ -34,7 +34,7 @@ export type VaultServer = { socket: string; close(): Promise<void> };
 
 export async function serveVault(config: NodeVaultConfig & { socket: string }, options: VaultOptions): Promise<VaultServer> {
   const vault = await localVault(config, options);
-  const server = createServer(async (req, res) => {
+  async function handle(req: IncomingMessage, res: import('node:http').ServerResponse): Promise<void> {
     const name = (req.url ?? '').slice(1);
     const reply = (status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' });
@@ -52,6 +52,9 @@ export async function serveVault(config: NodeVaultConfig & { socket: string }, o
       const { status, body } = failureOf(error);
       reply(status, body);
     }
+  }
+  const server = createServer((req, res) => {
+    void handle(req, res);
   });
 
   server.keepAliveTimeout = 0;

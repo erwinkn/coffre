@@ -40,7 +40,7 @@ beforeEach(async () => {
   const prod = environment(market, 'prod');
   const adas = identity(ada, { provider: 'github', issuerHash: 'issuer-of-github', subject: 'gh-ada' });
   const bos = identity(bo, { provider: 'github', issuerHash: 'issuer-of-github', subject: 'gh-bo' });
-  const database = await value(world, secret(prod, 'DATABASE_URL'), 'postgres://market');
+  const database = value(world, secret(prod, 'DATABASE_URL'), 'postgres://market');
   cursor = oauthClient('Cursor', { redirectUris: '["http://127.0.0.1/callback","https://cursor.example/cb"]' });
   await write(
     world,

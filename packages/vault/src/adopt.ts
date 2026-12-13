@@ -57,7 +57,18 @@ export async function adopt(signer: Signer, vault: Pick<Running, 'db' | 'keys' |
         FROM jsonb_to_recordset(${JSON.stringify(wrapped)}::jsonb) AS j(id uuid, dek text, provider text, kek text, version text) WHERE v.id = j.id`);
     }
     const opened = new Map(wrapped.map(({ secret, number, nature }) => [`${secret} ${number}`, nature]));
-    const natures: Amend = { columns: ['nature'], row: (row) => ({ ...row, nature: row.currentVersion === null ? null : (opened.get(`${String(row.id)} ${String(row.currentVersion)}`) ?? 'sensitive') }) };
+    const natures: Amend = {
+      columns: ['nature'],
+      row: (row) => ({
+        ...row,
+        nature:
+          row.currentVersion === null
+            ? null
+            : typeof row.id === 'string' && typeof row.currentVersion === 'number'
+              ? (opened.get(`${row.id} ${row.currentVersion}`) ?? 'sensitive')
+              : 'sensitive',
+      }),
+    };
     const counts: Record<string, number> = { secret_versions: wrapped.length };
     for (const table of MIRRORED) counts[shapeOf(table).name] = await sealAll(tx, vault.keys[0]!, table, table === secrets ? natures : undefined);
     const [last] = await tx.select({ seq: auditArchive.seq, hash: auditArchive.hash }).from(auditArchive).orderBy(desc(auditArchive.seq)).limit(1);

@@ -36,7 +36,7 @@ async function coffre(args: string[], home?: string): Promise<Run> {
 }
 
 async function each<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+  const results: R[] = Array.from({ length: items.length });
   let next = 0;
   await Promise.all(Array.from({ length: 6 }, async () => {
     while (next < items.length) {

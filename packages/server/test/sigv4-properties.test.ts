@@ -95,7 +95,7 @@ test(`a request coffre signs carries the SDK's own signature for it, S3's and ev
   const path = tc.draw(service === 's3' ? s3Path : otherPath);
   const url = new URL(`https://${tc.draw(host)}${path}${tc.draw(queryString)}`);
   if (service === 's3') assert.equal(url.pathname, path);
-  for (const name of [...url.searchParams.keys()]) if (name.toLowerCase() === 'x-amz-signature') url.searchParams.delete(name);
+  for (const name of Array.from(url.searchParams.keys())) if (name.toLowerCase() === 'x-amz-signature') url.searchParams.delete(name);
   const sent = new Headers();
   for (const [name, value] of tc.draw(gs.arrays(gs.tuples(headerName, headerValue), { maxSize: 6 }))) sent.append(name, value);
   const hash = tc.draw(payloadHash);
@@ -136,7 +136,7 @@ test(`a URL coffre presigns is the SDK's presigned URL, parameter for parameter,
   const ours = await presignV4(verb, url, credentials, scope, expires, now);
   assert.equal(ours.origin + ours.pathname, url.origin + url.pathname, 'the path goes as it was asked');
   const asked = new URL(url);
-  for (const name of [...asked.searchParams.keys()]) if (name.toLowerCase().startsWith('x-amz-')) asked.searchParams.delete(name);
+  for (const name of Array.from(asked.searchParams.keys())) if (name.toLowerCase().startsWith('x-amz-')) asked.searchParams.delete(name);
   const theirs = await signer(service, scope.region, credentials).presign(
     { method: verb, protocol: 'https:', hostname: url.hostname, path: url.pathname, query: queryOf(asked), headers: service === 's3' ? { host: url.host, 'x-amz-content-sha256': 'UNSIGNED-PAYLOAD' } : { host: url.host } },
     { signingDate: now, expiresIn: expires, ...(service === 's3' ? { unsignableHeaders: new Set(['x-amz-content-sha256']), unhoistableHeaders: new Set(['x-amz-content-sha256']) } : {}) },
@@ -159,7 +159,7 @@ test(`core's KMS calls carry the SDK's signature for them, seed ${settings.seed}
     keyArn: arn,
     credentials,
     fetch: async (input, init) => {
-      const url = new URL(String(input));
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       assert.equal(url.href, `https://kms.${where}.amazonaws.com${partition === 'aws-cn' ? '.cn' : ''}/`);
       const sent = init!.headers as Record<string, string>;
       const names = /SignedHeaders=([^,]+),/.exec(sent.authorization!)![1]!.split(';');

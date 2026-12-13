@@ -193,7 +193,9 @@ test('Claude Code connects: its document fetched, any loopback port, consent, th
 
   const [again, replayed] = await token(redeem);
   assert.deepEqual([again, replayed.error], [400, 'invalid_grant']);
-  assert.match(String(replayed.error_description), /used already; the connection it made is ended/);
+  const replayedDescription = replayed.error_description;
+  assert.ok(typeof replayedDescription === 'string');
+  assert.match(replayedDescription, /used already; the connection it made is ended/);
   assert.deepEqual(await standing(ada), []);
   assert.deepEqual((await refresh({ ...tokens, client: CLAUDE_CODE }))[1].error, 'invalid_grant');
 });
@@ -301,7 +303,9 @@ test('refresh tokens rotate, may narrow the scopes, never widen them, and a repl
   assert.equal((await standing(ada)).length, 1);
   const [reused, again] = await refresh(second);
   assert.deepEqual([reused, again.error], [400, 'invalid_grant']);
-  assert.match(String(again.error_description), /used already; the connection it made is ended/);
+  const againDescription = again.error_description;
+  assert.ok(typeof againDescription === 'string');
+  assert.match(againDescription, /used already; the connection it made is ended/);
   assert.deepEqual(await standing(ada), [], 'and so the connection ended');
 
   const other = await connect({ scope: 'read' });
@@ -342,7 +346,9 @@ test('a code is for its client, its redirect and its verifier only (its minute, 
   ] as const) {
     const [status, body] = await token({ ...redeem, ...wrong });
     assert.equal(status, 400, JSON.stringify(wrong));
-    assert.match(String(body.error_description), new RegExp(words), JSON.stringify(wrong));
+    const errorDescription = body.error_description;
+    assert.ok(typeof errorDescription === 'string', JSON.stringify(wrong));
+    assert.match(errorDescription, new RegExp(words), JSON.stringify(wrong));
   }
   assert.deepEqual((await token({ ...redeem, grant_type: 'password' }))[1].error, 'unsupported_grant_type');
   assert.deepEqual((await token({ grant_type: 'authorization_code', code })).slice(0, 1), [400]);
@@ -374,11 +380,13 @@ test('registration keeps the redirects coffre accepts and leaves out the rest, a
   const [response, calls, statements] = await cost(() => register({ client_name: 'Cursor', redirect_uris: ['cursor://anysphere.cursor-retrieval/oauth/callback', 'http://127.0.0.1/callback', 'https://cursor.example/cb'], token_endpoint_auth_method: 'none' }));
   assert.deepEqual([response.status, calls, statements], [201, ['change'], 0]);
   const registered = (await response.json()) as JsonObject;
-  assert.match(String(registered.client_id), /^[0-9a-f-]{36}$/);
+  const registeredClientId = registered.client_id;
+  assert.ok(typeof registeredClientId === 'string');
+  assert.match(registeredClientId, /^[0-9a-f-]{36}$/);
   assert.deepEqual([registered.client_name, registered.redirect_uris, registered.token_endpoint_auth_method], ['Cursor', ['http://127.0.0.1/callback', 'https://cursor.example/cb'], 'none']);
   assert.equal(typeof registered.client_id_issued_at, 'number');
 
-  const client = String(registered.client_id);
+  const client = registeredClientId;
   const { challenge } = pkce();
   const view = await describe(request(client, 'http://127.0.0.1:9999/callback', challenge));
   assert.deepEqual([view.status, view.client, view.loopbackOnly], ['ready', { id: client, name: 'Cursor', host: null, registration: 'dcr' }, false]);
@@ -440,7 +448,7 @@ test("Connected apps lists a person's redeemed connections, and Disconnect ends 
   for (const one of apps) assert.deepEqual(Object.keys(one).sort(), ['createdAt', 'expiresAt', 'host', 'id', 'lastUsedAt', 'lastUsedIp', 'name', 'registration', 'scopes']);
   assert.deepEqual(await list('bo-web'), []);
 
-  const [newest, oldest] = apps.map((one) => String(one.id));
+  const [newest, oldest] = apps.map((one) => (typeof one.id === 'string' ? one.id : ''));
   const refused = await app.request(`/api/apps/${newest}`, { method: 'DELETE', headers: as('bo-web') });
   assert.deepEqual([refused.status, ((await refused.json()) as { error: string }).error], [404, 'not_found']);
   const [ended, endCalls, endStatements] = await cost(() => app.request(`/api/apps/${newest!.toUpperCase()}`, { method: 'DELETE', headers: as('ada-web') }));

@@ -92,7 +92,7 @@ export function CommandPalette({ projects, capabilities }: { projects: ProjectSu
           label: <span className="mono">{project.slug}/{environment.slug}</span>,
           hint: `${environment.details.secretCount} secret${environment.details.secretCount === 1 ? '' : 's'}`,
           path: '/projects/$project/$environment',
-          run: closing(() => navigate({ to: '/projects/$project/$environment', params: { project: project.slug, environment: environment.slug } })),
+          run: closing(() => { void navigate({ to: '/projects/$project/$environment', params: { project: project.slug, environment: environment.slug } }); }),
         })),
       ),
     },
@@ -103,7 +103,7 @@ export function CommandPalette({ projects, capabilities }: { projects: ProjectSu
         icon: <Folder size={15} />,
         label: <span className="mono">{project.slug}</span>,
         path: '/projects/$project',
-        run: closing(() => navigate({ to: '/projects/$project', params: { project: project.slug } })),
+        run: closing(() => { void navigate({ to: '/projects/$project', params: { project: project.slug } }); }),
       })),
     },
     {
@@ -113,11 +113,11 @@ export function CommandPalette({ projects, capabilities }: { projects: ProjectSu
         label,
         value: keywords,
         icon: <Icon size={15} />,
-        run: closing(() =>
-          path === '/audit'
+        run: closing(() => {
+          void (path === '/audit'
             ? navigate({ to: path, search: denied ? { decision: 'deny', detail: '1' } : {} })
-            : navigate({ to: path }),
-        ),
+            : navigate({ to: path }));
+        }),
       })),
     },
     {

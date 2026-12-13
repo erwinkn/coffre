@@ -99,7 +99,9 @@ export type Platform = 'github' | 'gitlab' | 'other';
 export type RefKind = 'branch' | 'tag';
 export type ClaimMatch = 'exact' | 'prefix';
 
-export type ClaimField = { name: string; match: ClaimMatch; value: string };
+export type ClaimField = { id?: string; name: string; match: ClaimMatch; value: string };
+
+const INITIAL_CLAIMS: ClaimField[] = [{ id: 'sub', name: 'sub', match: 'exact', value: '' }];
 
 export const EMPTY_FORM = {
   platform: 'github' as Platform,
@@ -124,7 +126,7 @@ export const EMPTY_FORM = {
   namespaceId: '',
   sources: ['push'] as string[],
   issuer: '',
-  claims: [{ name: 'sub', match: 'exact', value: '' }] as ClaimField[],
+  claims: INITIAL_CLAIMS,
   repeats: false,
   jwks: '',
 };
