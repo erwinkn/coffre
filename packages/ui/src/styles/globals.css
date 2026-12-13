@@ -856,6 +856,10 @@ a.crumb-link:hover {
   padding: 1rem;
 }
 
+.facts + .card-body {
+  border-top: 1px solid var(--border);
+}
+
 .card-foot {
   display: flex;
   align-items: center;
