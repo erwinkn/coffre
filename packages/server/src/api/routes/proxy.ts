@@ -7,17 +7,18 @@ import { z } from 'zod';
 import { storedProxyRoutes } from '../../db/queries/proxy.ts';
 import { definitionSchema, keyReference, type Definition } from '../../plugins/definition.ts';
 import { mergeProxyRows, proxyConfig, proxyOf } from '../../proxy.ts';
+import { isOwnSession } from '../authority.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { badRequest, conflict, refusal } from '../errors.ts';
-import { route } from '../route.ts';
+import { route, sha256Hex } from '../route.ts';
 
-const revision = z.strictObject({ digest: z.string().regex(/^[0-9a-f]{64}$/) });
+const revision = z.strictObject({ digest: sha256Hex });
 const saveProxy = revision.extend({ definition: definitionSchema });
 
 async function owner(ctx: ApiContext) {
   const who = await ctx.caller();
-  if (!who.principal.startsWith('user:') || !['cli', 'browser'].includes(who.credential.kind) || who.holds.credentialScope != null || !ownsInstance(who.holds)) throw refusal('no_access');
+  if (!isOwnSession(who) || !['cli', 'browser'].includes(who.credential.kind) || !ownsInstance(who.holds)) throw refusal('no_access');
   return proxyConfig(ctx.plugins);
 }
 
@@ -37,7 +38,7 @@ function shown(definition: Definition): Definition {
     return { ...definition, inject: { ...inject, password: '[redacted]' } };
   }
   if (inject.kind === 'sigv4') {
-    const reference = (text: string) => keyReference.test(text) ? text : '[redacted]';
+    const reference = (text: string) => (keyReference.test(text) ? text : '[redacted]');
     return { ...definition, inject: { ...inject, secretAccessKey: reference(inject.secretAccessKey), ...(inject.sessionToken === undefined ? {} : { sessionToken: reference(inject.sessionToken) }) } };
   }
   return definition;
@@ -52,9 +53,11 @@ export const proxyManagementRoutes = {
       const routes = entries.map(({ definition }) => {
         const { name, kind } = definition;
         const row = stored.get(name);
-        return { name, kind, definition: shown(definition), source: row ? 'database' as const : 'code' as const,
-          digest: row?.digest ?? null, savedBy: row?.savedBy ?? null, savedAt: row ? new Date(row.savedAt).toISOString() : null };
-      }).sort((a, b) => a.name < b.name ? -1 : 1);
+        return {
+          name, kind, definition: shown(definition), source: row ? 'database' as const : 'code' as const,
+          digest: row?.digest ?? null, savedBy: row?.savedBy ?? null, savedAt: row ? new Date(row.savedAt).toISOString() : null,
+        };
+      }).sort((a, b) => (a.name < b.name ? -1 : 1));
       return { digest: proxyRoutesDigest(rows), routes };
     },
   }),

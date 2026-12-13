@@ -2,14 +2,14 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { uuidIn, withinProjects } from './sql.ts';
+
 export type LogRow = { seq: number; kept: boolean; leaf: number; body: string };
-
 export type LogEnvironment = { id: string; projectId: string; slug: string; protected: boolean; owner: string | null; parent: { id: string; slug: string; protected: boolean } | null };
-
 export type LogPlaces = { projects: Map<string, string>; environments: Map<string, LogEnvironment> };
 
 export async function logPlaces(db: Queryable, at: { slug: string; key?: string; within?: readonly string[] | null } | { within: readonly string[] | null }): Promise<LogPlaces & { secrets: { id: string; environmentId: string }[] }> {
-  const within = at.within === undefined ? null : at.within === null ? sql`true` : sql`p.id = ANY(${sql.param([...at.within])}::uuid[])`;
+  const within = at.within === undefined ? null : withinProjects(sql`p.id`, at.within);
   const named = 'slug' in at ? sql`p.slug = ${at.slug}` : null;
   const where = named === null ? within! : within === null ? named : sql`(${named} OR ${within})`;
   const keyed = 'slug' in at && at.key !== undefined
@@ -41,7 +41,6 @@ export async function logPlaces(db: Queryable, at: { slug: string; key?: string;
 }
 
 export const MOST_OBJECTS = 1000;
-
 const COPIES = 2;
 
 export type Stretch = { rows: LogRow[]; more: boolean; firsts: Map<string, LogRow> };
@@ -92,15 +91,14 @@ export async function logProofs(
   ids: { projects: readonly string[]; environments: readonly string[]; secrets: readonly string[]; credentials: readonly string[] },
 ): Promise<{ tiles: { kept: Map<string, Buffer>; aging: Map<string, Buffer> }; projects: Map<string, string>; environments: Map<string, { slug: string; projectId: string }>; secrets: Map<string, string>; credentials: Map<string, { kind: string; label: string | null }> }> {
   const tiled = tiles.length === 0 ? sql`false` : sql`(t.kept, t.level, t.number) IN (${sql.join(tiles.map(({ kept, level, index }) => sql`(${kept}, ${level}, ${index})`), sql`, `)})`;
-  const list = (values: readonly string[]) => sql`ANY(${sql.param([...values])}::uuid[])`;
   const rows = await rowsOf<{ kind: 'tile' | 'project' | 'environment' | 'secret' | 'credential'; kept: boolean | null; level: number | null; number: number | null; hashes: Buffer | null; id: string | null; name: string | null; more: string | null }>(
     db,
     sql`
       SELECT 'tile' AS kind, t.kept, t.level::int AS level, t.number::float8 AS number, t.hashes, NULL AS id, NULL AS name, NULL AS more FROM log_tiles t WHERE ${tiled}
-      UNION ALL SELECT 'project', NULL, NULL, NULL, NULL, p.id::text, p.slug, NULL FROM projects p WHERE p.id = ${list(ids.projects)}
-      UNION ALL SELECT 'environment', NULL, NULL, NULL, NULL, e.id::text, e.slug, e.project_id::text FROM environments e WHERE e.id = ${list(ids.environments)}
-      UNION ALL SELECT 'secret', NULL, NULL, NULL, NULL, s.id::text, s.key, NULL FROM secrets s WHERE s.id = ${list(ids.secrets)}
-      UNION ALL SELECT 'credential', NULL, NULL, NULL, NULL, c.id::text, c.label, c.kind FROM credentials c WHERE c.id = ${list(ids.credentials)}`,
+      UNION ALL SELECT 'project', NULL, NULL, NULL, NULL, p.id::text, p.slug, NULL FROM projects p WHERE p.id = ${uuidIn(ids.projects)}
+      UNION ALL SELECT 'environment', NULL, NULL, NULL, NULL, e.id::text, e.slug, e.project_id::text FROM environments e WHERE e.id = ${uuidIn(ids.environments)}
+      UNION ALL SELECT 'secret', NULL, NULL, NULL, NULL, s.id::text, s.key, NULL FROM secrets s WHERE s.id = ${uuidIn(ids.secrets)}
+      UNION ALL SELECT 'credential', NULL, NULL, NULL, NULL, c.id::text, c.label, c.kind FROM credentials c WHERE c.id = ${uuidIn(ids.credentials)}`,
   );
   const found = { tiles: { kept: new Map<string, Buffer>(), aging: new Map<string, Buffer>() }, projects: new Map<string, string>(), environments: new Map<string, { slug: string; projectId: string }>(), secrets: new Map<string, string>(), credentials: new Map<string, { kind: string; label: string | null }>() };
   for (const row of rows) {

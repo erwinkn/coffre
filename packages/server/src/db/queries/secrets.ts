@@ -3,12 +3,11 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
+import { iso, isoOrNull, liveSlug } from './sql.ts';
+
 export type Nature = 'plain' | 'secret' | 'sensitive';
-
 export type ProjectRow = { id: string; slug: string; archived: boolean; deleted: boolean };
-
 export type EnvironmentRow = { id: string; projectId: string; slug: string; parentId: string | null; owner: string | null; archived: boolean; deleted: boolean; protected: boolean };
-
 export type SecretRow = {
   id: string;
   projectId: string;
@@ -39,8 +38,6 @@ export type ChainRead = {
 
 type Wire = JsonObject;
 
-const iso = (value: unknown): string => new Date(value as string).toISOString();
-
 export const PROJECT = sql`jsonb_build_object('id', t.id, 'slug', t.slug, 'archived', t.archived_at IS NOT NULL)`;
 export const ENVIRONMENT = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'slug', t.slug, 'parentId', t.parent_id, 'owner', t.owner, 'archived', t.archived_at IS NOT NULL, 'protected', t.protected)`;
 export const SECRET = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'environmentId', t.environment_id, 'key', t.key, 'archived', t.archived_at IS NOT NULL, 'folder', t.folder,
@@ -67,24 +64,27 @@ export const secretOf = (row: Wire): SecretRow => {
     folder: row.folder as string | null,
     sourceId: row.sourceId as string | null,
     sourceSetBy: row.sourceSetBy as string | null,
-    sourceSetAt: row.sourceSetAt == null ? null : iso(row.sourceSetAt),
+    sourceSetAt: isoOrNull((row.sourceSetAt ?? null) as string | null),
     currentVersion: row.currentVersion as number | null,
     nature: row.nature as Nature | null,
     recipe: row.recipe as string | null,
     pairId: row.pairId as string | null,
     pairHalf: row.pairHalf as SecretRow['pairHalf'],
-    current: current === null ? null : { id: current.id as string, createdAt: iso(current.createdAt), createdBy: current.createdBy as string, plaintext: (current.plaintext ?? null) as string | null },
+    current: current === null ? null : { id: current.id as string, createdAt: iso(current.createdAt as string), createdBy: current.createdBy as string, plaintext: (current.plaintext ?? null) as string | null },
   };
 };
+
+const placeTargetCtes = (project: string, environment: string, owner: string | null) => sql`
+  p AS (SELECT * FROM projects WHERE slug = ${project}),
+  base AS (SELECT e.* FROM environments e, p WHERE e.project_id = p.id AND e.slug = ${environment}),
+  mine AS (SELECT e.* FROM environments e, base WHERE ${owner}::text IS NOT NULL AND e.parent_id = base.id AND e.owner = ${owner}::text AND ${liveSlug(sql`e.slug`)} AND e.archived_at IS NULL)`;
 
 export async function chainOf(db: Queryable, project: string, environment: string, owner: string | null): Promise<ChainRead> {
   const rows = await rowsOf<{ part: 'project' | 'base' | 'mine' | 'environment' | 'secret' | 'dismissed'; row: Wire }>(
     db,
     sql`
       WITH RECURSIVE
-        p AS (SELECT * FROM projects WHERE slug = ${project}),
-        base AS (SELECT e.* FROM environments e, p WHERE e.project_id = p.id AND e.slug = ${environment}),
-        mine AS (SELECT e.* FROM environments e, base WHERE ${owner}::text IS NOT NULL AND e.parent_id = base.id AND e.owner = ${owner}::text AND strpos(e.slug, '~') = 0 AND e.archived_at IS NULL),
+        ${placeTargetCtes(project, environment, owner)},
         -- UNION, not UNION ALL: a loop written around the vault ends where it closes.
         chain AS (SELECT id, parent_id FROM base UNION SELECT id, parent_id FROM mine UNION SELECT e.id, e.parent_id FROM environments e JOIN chain ON e.id = chain.parent_id),
         keyed AS (SELECT s.* FROM secrets s WHERE s.project_id = (SELECT id FROM p) AND s.environment_id IN (SELECT id FROM chain)),
@@ -121,10 +121,8 @@ export async function historyOf(
     db,
     sql`
       WITH
-        p AS (SELECT * FROM projects WHERE slug = ${at.project}),
-        base AS (SELECT e.* FROM environments e, p WHERE e.project_id = p.id AND e.slug = ${at.environment}),
+        ${placeTargetCtes(at.project, at.environment, at.owner)},
         parent AS (SELECT e.* FROM environments e, base WHERE e.id = base.parent_id),
-        mine AS (SELECT e.* FROM environments e, base WHERE ${at.owner}::text IS NOT NULL AND e.parent_id = base.id AND e.owner = ${at.owner}::text AND strpos(e.slug, '~') = 0 AND e.archived_at IS NULL),
         k AS (SELECT s.* FROM secrets s, p WHERE s.project_id = p.id AND s.key = ${at.key} AND s.environment_id = coalesce((SELECT id FROM mine), (SELECT id FROM base)))
       SELECT 'project' AS part, ${PROJECT} AS row FROM p t
       UNION ALL SELECT 'base', ${ENVIRONMENT} FROM base t
@@ -144,7 +142,7 @@ export async function historyOf(
     else if (part === 'parent') found.parent = environmentOf(row);
     else if (part === 'mine') found.mine = environmentOf(row);
     else if (part === 'secret') found.secret = secretOf(row);
-    else found.versions.push({ version: row.version as number, createdAt: iso(row.createdAt), createdBy: row.createdBy as string, kek: row.kek as string, plain: row.plain as boolean, sensitive: row.sensitive as boolean });
+    else found.versions.push({ version: row.version as number, createdAt: iso(row.createdAt as string), createdBy: row.createdBy as string, kek: row.kek as string, plain: row.plain as boolean, sensitive: row.sensitive as boolean });
   }
   found.versions.sort((a, b) => b.version - a.version);
   return found;
@@ -197,7 +195,7 @@ export async function keyNamesOf(db: Queryable, project: string, owner: string |
     if (part === 'project') found.project = projectOf(row);
     else if (part === 'environment') found.environments.push(environmentOf(row));
     else if (part === 'key') found.keys.push({ environmentId: row.environmentId as string, key: row.key as string, folder: row.folder as string | null, archived: row.archived as boolean });
-    else found.dismissed.push({ environmentId: row.environmentId as string, key: row.key as string, dismissedBy: row.dismissedBy as string, dismissedAt: iso(row.dismissedAt) });
+    else found.dismissed.push({ environmentId: row.environmentId as string, key: row.key as string, dismissedBy: row.dismissedBy as string, dismissedAt: iso(row.dismissedAt as string) });
   }
   return found;
 }

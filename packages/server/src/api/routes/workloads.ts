@@ -1,15 +1,13 @@
 import type { JsonObject } from '@coffre/client';
-import { runsInstance } from '@coffre/core/access';
 import { checkFetchUrl, GITLAB_ISSUER, GitHubAppUnavailable, type GitHubAppRepositories } from '@coffre/core/identity';
 import { z } from 'zod';
 
-import { placesWithSetup } from '../../db/queries/places.ts';
 import { FetchRefused } from '../../workloads/transport.ts';
-import { projectsReached, settingOf, setsUpAnywhere } from '../caller.ts';
+import { requireSetsUpServices, requireWorkloads } from '../authority.ts';
 import type { ApiContext } from '../context.ts';
-import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
+import { ApiError, badRequest, notFound } from '../errors.ts';
 import { route } from '../route.ts';
-import { checkedBinding, workloadsOf } from './bindings.ts';
+import { checkedBinding } from './bindings.ts';
 
 export const GITHUB_DEADLINE_MS = 20_000;
 
@@ -24,13 +22,7 @@ const GITLAB_PROJECT = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+){1,20}$/;
 
 async function setsUp(ctx: ApiContext): Promise<void> {
   if (ctx.crossSite) throw new ApiError('cross_origin', "a workload's repository is looked up on coffre's own page");
-  const who = await ctx.caller();
-  if (runsInstance(who.holds)) return;
-  if (who.principal.startsWith('user:') && who.holds.credentialScope == null) {
-    const { places: known, setting, roles } = await placesWithSetup(ctx.db, projectsReached(who), true);
-    if (setsUpAnywhere(who, settingOf(setting), roles, known)) return;
-  }
-  throw forbidden('only those who set up service accounts may trust workloads');
+  await requireSetsUpServices(ctx, 'only those who set up service accounts may trust workloads');
 }
 
 export async function asApp<T>(ask: (signal: AbortSignal) => Promise<T>, ms = GITHUB_DEADLINE_MS): Promise<T> {
@@ -63,13 +55,9 @@ async function askPublic(ctx: ApiContext, url: URL, missing: ApiError = notFound
 
 export const workloadRoutes = {
   ...route('GET /workloads/lookup', {
-    input: z.object({
-      github: z.string().max(200).optional(),
-      gitlab: z.string().max(400).optional(),
-      gitlabUrl: z.string().max(400).optional(),
-    }).strict(),
+    input: z.object({ github: z.string().max(200).optional(), gitlab: z.string().max(400).optional(), gitlabUrl: z.string().max(400).optional() }).strict(),
     run: async (ctx, { input }): Promise<WorkloadIds> => {
-      const workloads = workloadsOf(ctx);
+      const workloads = requireWorkloads(ctx);
       await setsUp(ctx);
       const { github, gitlab } = input;
       if (github !== undefined && GITHUB_OWNER.test(github)) {
@@ -85,11 +73,10 @@ export const workloadRoutes = {
           const found = await asApp((signal) => app.repository(github, { signal }));
           if (found !== null) return { github: found.github, repositoryId: found.repositoryId, ownerId: found.ownerId };
         }
-        const owner = github.split('/')[0]!;
         const repository = await askPublic(
           ctx,
           new URL(`https://api.github.com/repos/${github}`),
-          app === null ? undefined : new ApiError('not_found', `GitHub did not find it, and the GitHub App is not installed on it: install it on ${owner}, or type its IDs`, 'not_installed'),
+          app === null ? undefined : new ApiError('not_found', `GitHub did not find it, and the GitHub App is not installed on it: install it on ${github.split('/')[0]!}, or type its IDs`, 'not_installed'),
         );
         const [repositoryId, ownerId] = [idOf(repository.id), idOf(record(repository.owner).id)];
         if (repositoryId === null || ownerId === null) throw notFound(`GitHub does not know ${github}`);
@@ -110,7 +97,7 @@ export const workloadRoutes = {
 
   ...route('GET /workloads/repositories', {
     run: async (ctx): Promise<GitHubAppRepositories | { app: null }> => {
-      const app = workloadsOf(ctx).github;
+      const app = requireWorkloads(ctx).github;
       await setsUp(ctx);
       return app === null ? { app: null } : asApp((signal) => app.repositories({ signal }));
     },

@@ -1,17 +1,15 @@
 import { z } from 'zod';
 
 import { decide, viewApproval, type ApprovalView, type Decision } from '../../mcp/approvals.ts';
-import { route } from '../route.ts';
+import { route, sha256Hex } from '../route.ts';
 import { secretValue } from './secrets.ts';
 
 export type { ApprovalView, Decision } from '../../mcp/approvals.ts';
 
-const SHA256 = /^[0-9a-f]{64}$/;
-
 const decision = z.object({
   approve: z.boolean(),
-  digest: z.string().regex(SHA256),
-  basis: z.string().regex(SHA256).nullable().optional(),
+  digest: sha256Hex,
+  basis: sha256Hex.nullable().optional(),
   value: secretValue.optional(),
 }).strict();
 

@@ -7,12 +7,12 @@ import { sessionCookieName } from '../../auth.ts';
 import { listPasskeys } from '../../db/queries/signin.ts';
 import { challengeOptions, registrationBody, touchBody } from '../../passkeys.ts';
 import { browserCredential, cookieHeader } from '../../signin.ts';
+import { requireOwnSession } from '../authority.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, forbidden, refusal } from '../errors.ts';
+import { memberOf } from '../paths.ts';
 import { route } from '../route.ts';
-import { memberOf } from './members.ts';
-import { ownSession } from './signin.ts';
 
 const unsupported = () => new ApiError('not_found', 'this vault does not support passkeys', 'passkeys_unsupported');
 
@@ -35,7 +35,7 @@ async function change<O extends PasskeyChanges['op']>(ctx: ApiContext, input: Ex
     return await changed<O>(ctx, input, 'passkey');
   } catch (error) {
     const unknownOp = 'a change names an operation the contract has';
-    if ((error instanceof TypeError && error.message === unknownOp) || (error instanceof Error && error.message === 'vault change: ' + unknownOp)) throw unsupported();
+    if ((error instanceof TypeError && error.message === unknownOp) || (error instanceof Error && error.message === `vault change: ${unknownOp}`)) throw unsupported();
     throw error;
   }
 }
@@ -56,7 +56,7 @@ export const passkeyRoutes = {
       return change<'passkey.confirm'>(ctx, { op: 'passkey.confirm', origin: browser.origin, touch: input.touch });
     },
   }),
-  ...route('GET /passkeys', { run: async (ctx) => listPasskeys(ctx.db, (await ownSession(ctx)).principal) }),
+  ...route('GET /passkeys', { run: async (ctx) => listPasskeys(ctx.db, (await requireOwnSession(ctx)).principal) }),
   ...route('POST /passkeys', {
     input: registrationBody,
     run: async (ctx, { input }) => {
@@ -66,16 +66,15 @@ export const passkeyRoutes = {
     },
   }),
   ...route('PATCH /passkeys/:id', {
-    input: z.object({ name: z.string().trim().min(1).refine(name => [...name].length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(name), 'invalid passkey name') }),
-    run: async (ctx, { params, input }) => {
-      return change<'passkey.rename'>(ctx, { op: 'passkey.rename', passkey: params.id, name: input.name });
-    },
+    input: z.object({ name: z.string().trim().min(1).refine((name) => [...name].length <= 64 && !/[\p{Cc}\p{Cs}]/u.test(name), 'invalid passkey name') }),
+    run: (ctx, { params, input }) => change<'passkey.rename'>(ctx, { op: 'passkey.rename', passkey: params.id, name: input.name }),
   }),
   ...route('DELETE /passkeys/:id', {
     run: async (ctx, { params }) => {
       const { who, browser } = await browserSession(ctx);
       const token = generateToken('browser');
-      const result = await change<'passkey.remove'>(ctx, { op: 'passkey.remove', member: who.principal, passkey: params.id,
+      const result = await change<'passkey.remove'>(ctx, {
+        op: 'passkey.remove', member: who.principal, passkey: params.id,
         session: browserCredential(token, browser.hours, who.credential.label),
       });
       const seconds = who.credential.expiresAt ? (Date.parse(who.credential.expiresAt) - Date.now()) / 1000 : browser.hours * 3600;

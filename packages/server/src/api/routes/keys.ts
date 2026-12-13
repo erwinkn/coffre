@@ -5,20 +5,18 @@ import type { Called } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import { chainOf, historyOf, keyNamesOf, referencesOf, type EnvironmentRow, type Nature, type ProjectRow, type SecretRow } from '../../db/queries/secrets.ts';
-import { can, permissionsAt, placeOf, type Place } from '../caller.ts';
+import { can, guarded, lists, permissionsAt, placeOf, type Place } from '../caller.ts';
 import { badRequest, refusal } from '../errors.ts';
-import { parsePath } from '../paths.ts';
+import { compareText, parsePath } from '../paths.ts';
 import { route } from '../route.ts';
 import { readersAt } from './members.ts';
 import { environmentOf, stopOf, versionOf } from './secrets.ts';
 
 const MAX_PARENTS = 3;
-
 const live = (row: { archived: boolean; deleted: boolean }) => !row.archived && !row.deleted;
 
 function placeAt(project: { id: string }, environment: EnvironmentRow, environments: ReadonlyMap<string, EnvironmentRow>): Place {
-  const parent = environment.parentId === null ? null : (environments.get(environment.parentId) ?? null);
-  return placeOf(project, { ...environment, parent });
+  return placeOf(project, { ...environment, parent: environment.parentId === null ? null : (environments.get(environment.parentId) ?? null) });
 }
 
 function readsAt(row: EnvironmentRow, environments: ReadonlyMap<string, EnvironmentRow>): boolean {
@@ -36,8 +34,6 @@ function parentsOf(first: EnvironmentRow, environments: ReadonlyMap<string, Envi
   }
   return parents;
 }
-
-const lists = (who: Called, place: Place) => can(who, 'secret.read', place) || can(who, 'secret.use', place);
 
 type ReferenceState = 'live' | 'broken' | 'source_archived' | 'source_deleted' | 'source_is_reference' | 'source_empty';
 
@@ -70,7 +66,7 @@ type ListedKey = {
   parent: { from: string; state: 'inherited' | 'overridden' | 'removed'; changed: boolean; reset: boolean; held: boolean } | null;
 };
 
-const guarded = (who: Called, row: { id: string; protected: boolean }) => row.protected || who.holds.policy.protected.includes(row.id);
+const HIDDEN_META = { reference: null, version: null, versionId: null, secret: null, updatedAt: null, updatedBy: null, generated: null, value: null, sensitivity: null } as const;
 
 function resolvedHere(read: { project: ProjectRow | null; base: EnvironmentRow | null; mine: EnvironmentRow | null }, path: string): { project: ProjectRow; base: EnvironmentRow; here: EnvironmentRow } {
   const { project, base, mine } = read;
@@ -104,11 +100,12 @@ function generations(rows: readonly SecretRow[]): Map<string, Generation> {
   return out;
 }
 
-function pathIn(places: { projects: ReadonlyMap<string, ProjectRow>; environments: ReadonlyMap<string, EnvironmentRow> }, secret: SecretRow): string {
-  return `${places.projects.get(secret.projectId)?.slug ?? '?'}/${places.environments.get(secret.environmentId)?.slug ?? '?'}/${secret.key}`;
-}
+type Places = { projects: ReadonlyMap<string, ProjectRow>; environments: ReadonlyMap<string, EnvironmentRow> };
 
-function stateOf(places: { projects: ReadonlyMap<string, ProjectRow>; environments: ReadonlyMap<string, EnvironmentRow> }, holder: SecretRow, source: SecretRow | undefined): ReferenceState {
+const pathIn = (places: Places, secret: SecretRow): string =>
+  `${places.projects.get(secret.projectId)?.slug ?? '?'}/${places.environments.get(secret.environmentId)?.slug ?? '?'}/${secret.key}`;
+
+function stateOf(places: Places, holder: SecretRow, source: SecretRow | undefined): ReferenceState {
   const where = source && places.environments.get(source.environmentId);
   const whose = source && places.projects.get(source.projectId);
   if (source === undefined || where === undefined || whose === undefined || where.deleted || whose.deleted) return 'source_deleted';
@@ -116,11 +113,10 @@ function stateOf(places: { projects: ReadonlyMap<string, ProjectRow>; environmen
   if (source.sourceId !== null) return 'source_is_reference';
   const held = places.environments.get(holder.environmentId);
   if (where.owner !== null || (held !== undefined && held.owner !== null)) return 'broken';
-  if (source.currentVersion === null) return 'source_empty';
-  return 'live';
+  return source.currentVersion === null ? 'source_empty' : 'live';
 }
 
-export function referenceView(places: Parameters<typeof stateOf>[0], holder: SecretRow, source: SecretRow | undefined): ReferenceView {
+export function referenceView(places: Places, holder: SecretRow, source: SecretRow | undefined): ReferenceView {
   const state = stateOf(places, holder, source);
   return {
     id: holder.id,
@@ -145,16 +141,15 @@ function resolveKeys(
   for (const row of keys) if (!row.archived) own.get(row.environmentId)?.set(row.key, row.folder);
   const removed = new Map<string, Set<string>>();
   for (const row of dismissed) removed.set(row.environmentId, (removed.get(row.environmentId) ?? new Set()).add(row.key));
-  const resolve = (environment: EnvironmentRow): Map<string, string | null> => {
+  return new Map(environments.map((environment) => {
     const found = new Map(own.get(environment.id));
     const without = new Set(removed.get(environment.id));
     for (const parent of parentsOf(environment, byId, environment.owner !== null) ?? []) {
       for (const [key, folder] of own.get(parent.id) ?? []) if (!found.has(key) && !without.has(key)) found.set(key, folder);
       for (const key of removed.get(parent.id) ?? []) without.add(key);
     }
-    return found;
-  };
-  return new Map(environments.map((environment) => [environment.id, resolve(environment)]));
+    return [environment.id, found];
+  }));
 }
 
 function forksBelow(environments: readonly EnvironmentRow[], environmentId: string): Set<string> {
@@ -171,9 +166,9 @@ function forksBelow(environments: readonly EnvironmentRow[], environmentId: stri
   return below;
 }
 
-function keyLocation(who: Called, { project, environment: slug }: { project: string; environment: string }) {
-  const { environment, mine } = environmentOf(slug);
-  return { path: `${project}/${slug}`, environment, owner: mine ? who.principal : null };
+function keyLocation(who: Called, { project, environment: envSlug }: { project: string; environment: string }) {
+  const { environment, mine } = environmentOf(envSlug);
+  return { path: `${project}/${envSlug}`, environment, owner: mine ? who.principal : null };
 }
 
 const HISTORY_PAGE = 20;
@@ -226,7 +221,6 @@ export const keyRoutes = {
         return row.sourceId !== null && stateOf(read, row, source) === 'live' ? source! : null;
       };
       const writtenAt = (row: SecretRow): string | null => row.current?.createdAt ?? liveSource(row)?.current?.createdAt ?? null;
-      const plainOf = (row: SecretRow): string | null => (row.sourceId === null ? (row.current?.plaintext ?? null) : (liveSource(row)?.current?.plaintext ?? null));
       const view = (row: SecretRow): Omit<ListedKey, 'parent' | 'readable'> => {
         const source = sourceOf(row);
         const reference = row.sourceId === null ? null : referenceView(read, row, source);
@@ -242,50 +236,45 @@ export const keyRoutes = {
           updatedAt: writtenAt(row),
           updatedBy: row.current?.createdBy ?? null,
           generated: made.get(row.id) ?? null,
-          value: plainOf(row),
+          value: (row.sourceId === null ? row.current?.plaintext : liveSource(row)?.current?.plaintext) ?? null,
           sensitivity: row.nature ?? liveSource(row)?.nature ?? null,
         };
       };
-      const told = (from: EnvironmentRow) => lists(who, placeAt(project, from, environments));
       const readsHere = can(who, 'secret.read', at);
-      const readsFrom = (from: EnvironmentRow) => can(who, 'secret.read', placeAt(project, from, environments));
       const readable = (key: Pick<ListedKey, 'value' | 'sensitivity'>, reader: boolean) => key.sensitivity !== null && key.sensitivity !== 'sensitive' && (key.value !== null || reader);
-
       const reset = new Set(rows.filter((row) => row.archived && (held.has(row.key) || (removed.has(row.key) && cut.has(row.key)))).map((row) => row.key));
+
       const keys: ListedKey[] = rows.filter((row) => !reset.has(row.key)).map((row) => {
         const shown = view(row);
         const listed = { ...shown, readable: !row.archived && readable(shown, readsHere) };
         const parent = row.archived ? undefined : held.get(row.key);
         if (parent === undefined) return { ...listed, parent: null };
         const [mine, theirs] = [writtenAt(row), writtenAt(parent.row)];
-        const changed = told(parent.from) && mine !== null && theirs !== null && Date.parse(theirs) > Date.parse(mine);
+        const changed = lists(who, placeAt(project, parent.from, environments)) && mine !== null && theirs !== null && Date.parse(theirs) > Date.parse(mine);
         return { ...listed, parent: { from: parent.from.slug, state: 'overridden', changed, reset: false, held: true } };
       });
       for (const [key, { row, from }] of held) {
         if (own.has(key)) continue;
         const isRemoved = removed.has(key);
-        const shown = !isRemoved && told(from);
+        const shown = !isRemoved && lists(who, placeAt(project, from, environments));
         const listed = {
           ...view(row),
-          ...(shown ? {} : { reference: null, version: null, versionId: null, secret: null, updatedAt: null, updatedBy: null, generated: null, value: null, sensitivity: null }),
+          ...(shown ? {} : HIDDEN_META),
           ...(isRemoved ? { generated: null, value: null, sensitivity: null } : {}),
         };
         keys.push({
           ...listed,
           archived: false,
-          readable: readable(listed, readsHere && readsFrom(from)),
+          readable: readable(listed, readsHere && can(who, 'secret.read', placeAt(project, from, environments))),
           parent: { from: from.slug, state: isRemoved ? 'removed' : 'inherited', changed: false, reset: reset.has(key), held: true },
         });
       }
       for (const key of removed) {
         const from = cut.get(key);
         if (from === undefined || own.has(key)) continue;
-        keys.push({
-          key, reference: null, folder: null, archived: false, version: null, versionId: null, secret: null, updatedAt: null, updatedBy: null, generated: null, value: null, sensitivity: null, readable: false,
-          parent: { from: from.slug, state: 'removed', changed: false, reset: reset.has(key), held: false },
-        });
+        keys.push({ key, folder: null, archived: false, ...HIDDEN_META, readable: false, parent: { from: from.slug, state: 'removed', changed: false, reset: reset.has(key), held: false } });
       }
-      keys.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      keys.sort((a, b) => compareText(a.key, b.key));
       const personal = here.owner !== null;
       return {
         permissions: permissionsAt(who, at) as Permission[],
@@ -367,7 +356,7 @@ export const keyRoutes = {
         }];
       });
       if (!holds && references.length === 0) throw refusal('no_access', input.path);
-      references.sort((a, b) => (a.holder < b.holder ? -1 : a.holder > b.holder ? 1 : 0));
+      references.sort((a, b) => compareText(a.holder, b.holder));
       const readers = await readersAt(ctx.db, who, references.flatMap(({ readAt }) => (readAt === null ? [] : [readAt])), new Date());
       let next = 0;
       return { references: references.map(({ readAt, ...reference }) => ({ ...reference, readers: readAt === null ? null : readers[next++]! })) };
@@ -400,7 +389,7 @@ export const keyRoutes = {
       }
       const keys = [...missing.entries()]
         .map(([key, entry]) => ({ key, in: entry.in.sort(), folder: entry.folders.size === 1 ? [...entry.folders][0]! : null }))
-        .sort((a, b) => (a.key < b.key ? -1 : 1));
+        .sort((a, b) => compareText(a.key, b.key));
       const dismissedBy = new Map(found.dismissed.filter((row) => row.environmentId === here.id).map((row) => [row.key, row]));
       return {
         missing: keys.filter((entry) => !dismissedBy.has(entry.key)),

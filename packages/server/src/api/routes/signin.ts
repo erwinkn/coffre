@@ -1,36 +1,23 @@
 import { z } from 'zod';
 
-import type { Called } from '@coffre/core/vault';
-
 import { linkedIdentities, liveSessions, waitingDeviceLogin, type DeviceLoginRow, type IdentityRow, type SessionRow } from '../../db/queries/signin.ts';
 import { normalizeUserCode } from '../../signin.ts';
+import { isOwnSession, requireOwnSession } from '../authority.ts';
 import { changed } from '../change.ts';
-import type { ApiContext } from '../context.ts';
-import { forbidden, refusal } from '../errors.ts';
+import { refusal } from '../errors.ts';
 import { route } from '../route.ts';
-import { signsIn } from './tokens.ts';
 
-const onOwnSession = (who: Called) => who.principal.startsWith('user:') && who.holds.credentialScope == null;
-
-export async function ownSession(ctx: ApiContext): Promise<Called> {
-  signsIn(ctx);
-  const who = await ctx.caller();
-  if (!onOwnSession(who)) throw forbidden('only a person, signed in as themselves, lists their sessions and accounts');
-  return who;
-}
+export { requireOwnSession as ownSession } from '../authority.ts';
 
 export const signinRoutes = {
   ...route('GET /sessions', {
     run: async (ctx): Promise<{ sessions: SessionRow[]; more: boolean }> => {
-      const who = await ownSession(ctx);
+      const who = await requireOwnSession(ctx);
       return liveSessions(ctx.db, who.principal, new Date(), who.passkeys?.policy ?? 'off', who.credential.id);
     },
   }),
   ...route('GET /identities', {
-    run: async (ctx): Promise<{ identities: IdentityRow[]; more: boolean }> => {
-      const who = await ownSession(ctx);
-      return linkedIdentities(ctx.db, who.principal);
-    },
+    run: async (ctx): Promise<{ identities: IdentityRow[]; more: boolean }> => linkedIdentities(ctx.db, (await requireOwnSession(ctx)).principal),
   }),
   ...route('DELETE /identities/:id', {
     run: async (ctx, { params }): Promise<{ unlinked: true }> => {
@@ -40,7 +27,7 @@ export const signinRoutes = {
   }),
   ...route('GET /device-logins/:code', {
     run: async (ctx, { params }): Promise<{ request: DeviceLoginRow | null; sessionDays: number }> => {
-      if (!onOwnSession(await ctx.caller())) throw refusal('no_access');
+      if (!isOwnSession(await ctx.caller())) throw refusal('no_access');
       const code = normalizeUserCode(params.code);
       const request = code === null ? null : await waitingDeviceLogin(ctx.db, code, new Date());
       return { request, sessionDays: ctx.auth.mode === 'signin' ? ctx.auth.signin.cliSessionDays : 0 };

@@ -7,14 +7,14 @@ import { z } from 'zod';
 import type { ApiContext } from '../api/context.ts';
 import { ApiError, keyServiceDown, toErrorBody } from '../api/errors.ts';
 import { bearerToken, presented } from '../auth.ts';
+import { findApproval } from '../db/queries/approvals.ts';
 import { errorResponse, jsonResponse, readLimitedJson } from '../http.ts';
 import type { CoffreRuntime } from '../runtime.ts';
 import { COFFRE_VERSION } from '../version.ts';
+import { approvalUrl, approvalWait, ask, askable, MAX_PENDING, named, OUTCOME_SECONDS, outcomeOf, settle, statusOf } from './approvals.ts';
 import { resourceMetadataUrl } from './http.ts';
 import { mcpOf } from './oauth.ts';
-import { findApproval } from '../db/queries/approvals.ts';
-import { approvalUrl, approvalWait, ask, askable, MAX_PENDING, named, OUTCOME_SECONDS, outcomeOf, settle, statusOf } from './approvals.ts';
-import { INSTRUCTIONS, listed, TOOL_BY_NAME, TOOLS, type Connection, type Tool, type ToolContext, usable } from './tools.ts';
+import { INSTRUCTIONS, listed, TOOL_BY_NAME, TOOLS, usable, type Connection, type Tool, type ToolContext } from './tools.ts';
 
 export const PROTOCOL_VERSION = '2026-07-28';
 export const LEGACY_VERSIONS = ['2025-11-25', '2025-06-18'] as const;
@@ -44,9 +44,8 @@ type RpcError = { code: number; message: string; data?: unknown };
 
 const SERVER_INFO = { name: 'coffre', title: 'coffre', version: COFFRE_VERSION };
 
-function rpc(id: JsonRpcId | null, body: { result: unknown } | { error: RpcError }, status = 200, headers: Record<string, string> = {}): Response {
-  return Response.json({ jsonrpc: '2.0', id, ...body }, { status, headers: { 'cache-control': 'no-store', ...headers } });
-}
+const rpc = (id: JsonRpcId | null, body: { result: unknown } | { error: RpcError }, status = 200, headers: Record<string, string> = {}) =>
+  Response.json({ jsonrpc: '2.0', id, ...body }, { status, headers: { 'cache-control': 'no-store', ...headers } });
 
 const failure = (id: JsonRpcId | null, status: number, error: RpcError, headers?: Record<string, string>) => rpc(id, { error }, status, headers);
 
@@ -76,8 +75,6 @@ function parseMessage(body: unknown): Message | RpcError {
   return message as Message;
 }
 
-const errorOf = (value: Message | RpcError): value is RpcError => !('method' in value);
-
 export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sourceIp: string | null): Promise<Response> {
   const caller = await connectionOf(request, runtime, sourceIp);
   if (caller instanceof Response) return caller;
@@ -90,7 +87,7 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
       : failure(null, 400, { code: CODE.parse, message: 'Parse error: the body is not JSON' });
   }
   const message = parseMessage(body);
-  if (errorOf(message)) return failure(null, 400, message);
+  if (!('method' in message)) return failure(null, 400, message);
   const id = message.id ?? null;
   if (id === null) return new Response(null, { status: 202 });
 
@@ -98,8 +95,9 @@ export async function mcpEndpoint(request: Request, runtime: CoffreRuntime, sour
   const header = request.headers.get('mcp-protocol-version');
   const claimed = meta?.[META.protocolVersion];
   try {
-    if (claimed !== undefined) return await modern(request, runtime, caller, message, id, claimed, header);
-    return await legacy(runtime, caller, message, id, header);
+    return claimed !== undefined
+      ? await modern(request, runtime, caller, message, id, claimed, header)
+      : await legacy(runtime, caller, message, id, header);
   } catch (error) {
     console.error('mcp request failed', logged(error));
     return failure(id, 500, { code: CODE.internal, message: 'Internal error: see the server log' });
@@ -116,11 +114,7 @@ async function modern(
   header: string | null,
 ): Promise<Response> {
   if (typeof claimed !== 'string' || claimed !== PROTOCOL_VERSION) {
-    return failure(id, 400, {
-      code: CODE.unsupportedVersion,
-      message: `Unsupported protocol version: coffre speaks ${PROTOCOL_VERSION}`,
-      data: { supported: [PROTOCOL_VERSION], requested: claimed },
-    });
+    return failure(id, 400, { code: CODE.unsupportedVersion, message: `Unsupported protocol version: coffre speaks ${PROTOCOL_VERSION}`, data: { supported: [PROTOCOL_VERSION], requested: claimed } });
   }
   const mismatch = (detail: string) => failure(id, 400, { code: CODE.headerMismatch, message: `Header mismatch: ${detail}` });
   if (header === null) return mismatch('MCP-Protocol-Version is required');
@@ -136,23 +130,15 @@ async function modern(
       if (decodeHeaderValue(sent) !== name) return mismatch('Mcp-Name does not name the tool the body calls');
     }
   }
-  const meta = message.params!._meta as JsonObject;
-  const capabilities = meta[META.clientCapabilities];
+  const capabilities = (message.params!._meta as JsonObject)[META.clientCapabilities];
   if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
     return failure(id, 400, { code: CODE.invalidParams, message: `Invalid params: _meta needs ${META.clientCapabilities}` });
   }
 
-  const complete = (result: object) =>
-    rpc(id, { result: { resultType: 'complete', ...result, _meta: { [META.serverInfo]: SERVER_INFO } } });
+  const complete = (result: object) => rpc(id, { result: { resultType: 'complete', ...result, _meta: { [META.serverInfo]: SERVER_INFO } } });
   switch (message.method) {
     case 'server/discover':
-      return complete({
-        supportedVersions: [PROTOCOL_VERSION],
-        capabilities: { tools: {} },
-        instructions: INSTRUCTIONS,
-        ttlMs: TTL_MS,
-        cacheScope: 'public',
-      });
+      return complete({ supportedVersions: [PROTOCOL_VERSION], capabilities: { tools: {} }, instructions: INSTRUCTIONS, ttlMs: TTL_MS, cacheScope: 'public' });
     case 'tools/list':
       return complete({ tools: toolsFor(caller), ttlMs: LIST_TTL_MS, cacheScope: 'private' });
     case 'tools/call':
@@ -162,13 +148,7 @@ async function modern(
   }
 }
 
-async function legacy(
-  runtime: CoffreRuntime,
-  caller: Connection,
-  message: Message,
-  id: JsonRpcId,
-  header: string | null,
-): Promise<Response> {
+async function legacy(runtime: CoffreRuntime, caller: Connection, message: Message, id: JsonRpcId, header: string | null): Promise<Response> {
   if (message.method === 'initialize') {
     const asked = message.params?.protocolVersion;
     const version = (LEGACY_VERSIONS as readonly unknown[]).includes(asked) ? (asked as string) : LEGACY_VERSIONS[0];
@@ -178,10 +158,7 @@ async function legacy(
     return failure(id, 400, { code: CODE.invalidParams, message: `Invalid params: a ${PROTOCOL_VERSION} request carries its _meta envelope` });
   }
   if (header === null || !(LEGACY_VERSIONS as readonly string[]).includes(header)) {
-    return failure(id, 400, {
-      code: CODE.invalidRequest,
-      message: `coffre needs MCP-Protocol-Version ${PROTOCOL_VERSION}, or ${LEGACY_VERSIONS.join(' or ')} after initialize`,
-    });
+    return failure(id, 400, { code: CODE.invalidRequest, message: `coffre needs MCP-Protocol-Version ${PROTOCOL_VERSION}, or ${LEGACY_VERSIONS.join(' or ')} after initialize` });
   }
   switch (message.method) {
     case 'ping':
@@ -195,18 +172,16 @@ async function legacy(
   }
 }
 
-function toolsFor(connection: Connection) {
-  return TOOLS.filter((tool) => usable(connection.called, tool)).map(listed);
-}
+const toolsFor = (connection: Connection) => TOOLS.filter((tool) => usable(connection.called, tool)).map(listed);
 
-function unauthorized(runtime: CoffreRuntime, presented: boolean): Response {
+function unauthorized(runtime: CoffreRuntime, presentedToken: boolean): Response {
   const challenge = [
-    ...(presented ? ['error="invalid_token"', 'error_description="the token is unknown, expired or revoked"'] : []),
+    ...(presentedToken ? ['error="invalid_token"', 'error_description="the token is unknown, expired or revoked"'] : []),
     `resource_metadata="${resourceMetadataUrl(runtime)}"`,
     'scope="read"',
   ];
   return jsonResponse(
-    { error: presented ? 'invalid_token' : 'unauthorized', error_description: presented ? 'the token is unknown, expired or revoked' : 'connect with OAuth first' },
+    { error: presentedToken ? 'invalid_token' : 'unauthorized', error_description: presentedToken ? 'the token is unknown, expired or revoked' : 'connect with OAuth first' },
     401,
     { 'www-authenticate': `Bearer ${challenge.join(', ')}` },
   );
@@ -240,10 +215,8 @@ const CallParams = z
 
 type ClientSays = { era: 'modern' | 'legacy'; elicitsUrl: boolean };
 
-function elicitsUrl(capabilities: JsonObject): boolean {
-  const elicitation = capabilities.elicitation;
-  return typeof elicitation === 'object' && elicitation !== null && typeof (elicitation as JsonObject).url === 'object';
-}
+const elicitsUrl = (capabilities: JsonObject): boolean =>
+  typeof capabilities.elicitation === 'object' && capabilities.elicitation !== null && typeof (capabilities.elicitation as JsonObject).url === 'object';
 
 async function admitCall(runtime: CoffreRuntime, connection: Connection): Promise<boolean> {
   try {
@@ -269,23 +242,13 @@ async function call(runtime: CoffreRuntime, connection: Connection, message: Mes
   if (!connection.scopes.includes(tool.scope)) return insufficientScope(runtime, connection, tool, id, tool.scope);
 
   const ctx: ApiContext = {
-    db: runtime.db,
-    vault: runtime.vault,
-    shown: connection.shown,
-    caller: async () => connection.called,
-    crossSite: false,
-    auth: runtime.auth,
-    plugins: runtime.plugins,
-    rotateAfterDays: runtime.rotateAfterDays,
-    transport: runtime.transport,
+    db: runtime.db, vault: runtime.vault, shown: connection.shown, caller: async () => connection.called,
+    crossSite: false, auth: runtime.auth, plugins: runtime.plugins, rotateAfterDays: runtime.rotateAfterDays, transport: runtime.transport,
   };
   try {
     if (tool.change !== undefined) return await change(runtime, { ctx, connection }, tool, args.data, params.data, { answer, client, id });
     const result = await tool.run!({ ctx, connection }, args.data);
-    return answer({
-      content: [{ type: 'text', text: result.text ?? JSON.stringify(result.structured, null, 2) }],
-      structuredContent: result.structured,
-    });
+    return answer({ content: [{ type: 'text', text: result.text ?? JSON.stringify(result.structured, null, 2) }], structuredContent: result.structured });
   } catch (error) {
     const refused = refusalOf(error);
     if (refused === null) throw error;
@@ -304,12 +267,11 @@ async function change(
 ): Promise<Response> {
   const { approval: argued, ...args } = input as JsonObject & { approval?: string };
   const url = (approval: string) => approvalUrl(runtime.publicUrl, approval);
-  const prompt = (approval: string, ask: boolean) =>
-    answer({
-      resultType: 'input_required',
-      ...(ask ? { inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'url', url: url(approval), message: `Approve on coffre: ${tool.change!.summary(args)}` } } } } : {}),
-      requestState: approval,
-    });
+  const prompt = (approval: string, askUser: boolean) => answer({
+    resultType: 'input_required',
+    ...(askUser ? { inputRequests: { approve: { method: 'elicitation/create', params: { mode: 'url', url: url(approval), message: `Approve on coffre: ${tool.change!.summary(args)}` } } } } : {}),
+    requestState: approval,
+  });
 
   let row;
   const naming = (client.era === 'modern' ? params.requestState : undefined) ?? argued;
@@ -320,7 +282,7 @@ async function change(
     if (found.createdAt.getTime() + OUTCOME_SECONDS * 1000 <= found.now.getTime()) return answer(toolError(`This approval has expired: call ${tool.name} again without approval to ask the person anew.`));
     const response = params.inputResponses?.approve as { action?: unknown } | undefined;
     if (statusOf(found) === 'pending') {
-      if (response?.action === 'decline') return answer(toolError(`The person declined to open coffre's page: nothing changed. Don't ask again unless they want you to.`));
+      if (response?.action === 'decline') return answer(toolError("The person declined to open coffre's page: nothing changed. Don't ask again unless they want you to."));
       if (response?.action === 'cancel') return answer(pending(url(found.id), found, tool, 'asked'));
     }
     row = found;
@@ -347,39 +309,32 @@ async function change(
 }
 
 function pending(url: string, approval: { id: string; expiresAt: Date }, tool: Tool, state: 'asked' | 'waiting'): JsonObject {
-  const shown = { id: approval.id, url, expiresAt: approval.expiresAt.toISOString() };
   const expires = approval.expiresAt.toISOString().replace(/\.\d+Z$/, 'Z');
   const lead = state === 'waiting' ? 'The person has not decided yet. Nothing has changed.' : 'Nothing has changed yet: coffre asks the person to approve this on its own page.';
   const next = `Once they have approved or denied it, call ${tool.name} again with the same arguments and approval: "${approval.id}". It answers what became of it.`;
   return {
     content: [{ type: 'text', text: [lead, `Show them this link, to open signed in to coffre (it expires at ${expires}):`, '', `  ${url}`, '', next].join('\n') }],
-    structuredContent: { status: 'pending', message: `${lead} Show the person the approval's url, to open signed in to coffre. ${next}`, approval: shown },
+    structuredContent: { status: 'pending', message: `${lead} Show the person the approval's url, to open signed in to coffre. ${next}`, approval: { id: approval.id, url, expiresAt: approval.expiresAt.toISOString() } },
   };
 }
 
 function refusalOf(error: unknown): { message: string; reason: string | undefined } | null {
   if (!(error instanceof ApiError) && !(error instanceof z.ZodError) && !isUnavailable(error) && !keyServiceDown(error)) return null;
   const { status, body } = toErrorBody(error);
-  if (status >= 500 && status !== 501 && status !== 503) return null;
-  return { message: body.message, reason: body.reason };
+  return status >= 500 && status !== 501 && status !== 503 ? null : { message: body.message, reason: body.reason };
 }
 
-function toolError(text: string): JsonObject {
-  return { content: [{ type: 'text', text }], isError: true };
-}
+const toolError = (text: string): JsonObject => ({ content: [{ type: 'text', text }], isError: true });
 
 function insufficientScope(runtime: CoffreRuntime, connection: Connection, tool: Tool, id: JsonRpcId, needed: McpScope): Response {
   const scope = scopeString(connection.scopes.includes(needed) ? connection.scopes : [...connection.scopes, needed]);
-  return rpc(id, { result: toolError(missingScope(tool, needed)) }, 403, {
-    'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${resourceMetadataUrl(runtime)}", error_description="${tool.name} needs ${needed}"`,
-  });
-}
-
-function missingScope(tool: Tool, needed: McpScope): string {
   const { label } = MCP_SCOPE_INFO[needed];
-  return [
+  const text = [
     `${tool.name} needs coffre's ${label} scope, which this connection was not given. Nothing was done.`,
     `Only the person can grant it: they disconnect coffre in this app and connect it again, ticking ${label} on coffre's consent page. The new connection replaces this one.`,
     'In Claude (claude.ai, Desktop): disconnect coffre under Customize > Connectors, then connect it again. In Claude Code: /mcp, coffre, then Re-authenticate.',
   ].join('\n');
+  return rpc(id, { result: toolError(text) }, 403, {
+    'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", resource_metadata="${resourceMetadataUrl(runtime)}", error_description="${tool.name} needs ${needed}"`,
+  });
 }
