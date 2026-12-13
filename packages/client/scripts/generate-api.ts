@@ -108,8 +108,8 @@ function byKind(a: string, b: string): number {
   const rank = (part: string) => (/^["\d-]/.test(part) ? 0 : KEYWORDS.includes(part) ? 1 : 2);
   const ranked = rank(a) - rank(b);
   if (ranked !== 0) return ranked;
-  if (rank(a) === 0) return a < b ? -1 : a > b ? 1 : 0;
-  return rank(a) === 1 ? KEYWORDS.indexOf(a) - KEYWORDS.indexOf(b) : 0;
+  if (rank(a) === 1) return KEYWORDS.indexOf(a) - KEYWORDS.indexOf(b);
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function printer(checker: ts.TypeChecker) {
@@ -119,7 +119,11 @@ function printer(checker: ts.TypeChecker) {
 
   function suggest(type: ts.Type, text: string): string {
     const name = type.aliasSymbol?.name ?? type.symbol?.name;
-    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && (text.includes('\n') || text.length >= 24)) hints.set(shapeKey(text), name);
+    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && (text.includes('\n') || text.length >= 24)) {
+      const key = shapeKey(text);
+      const existing = hints.get(key);
+      if (existing === undefined || name < existing) hints.set(key, name);
+    }
     return text;
   }
 

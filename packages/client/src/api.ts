@@ -127,12 +127,12 @@ export type Api = {
   "GET /workloads/lookup": { input: { github?: string; gitlab?: string; gitlabUrl?: string; }; output: WorkloadIds; };
   "GET /workloads/repositories": {
     input: undefined;
-    output: {
+    output: { app: null; } | {
       app: { installUrl: string; name: string; };
       installations: string[];
       repositories: { github: string; ownerId: string; private: boolean; repositoryId: string; }[];
       truncated: boolean;
-    } | { app: null; };
+    };
   };
   "PATCH /access/:member": { input: WireRole; output: { changes: WireChanges; }; };
   "PATCH /folders/:folder": { input: WireName; output: { folder: string; moved: string[]; }; };
@@ -152,7 +152,7 @@ export type Api = {
   };
   "PATCH /secrets/:project/:environment": {
     input: {
-      [key: string]: string | null | { generated: Generation; replaces?: string | null; sensitivity?: "secret" | "sensitive"; value: string; } | { replaces?: string | null; sensitivity: Nature; value: string; } | { ref: string; } | { sensitivity: Nature; };
+      [key: string]: string | null | { generated: Generation; replaces?: string | null; sensitivity?: "secret" | "sensitive"; value: string; } | { ref: string; } | { replaces?: string | null; sensitivity: Nature; value: string; } | { sensitivity: Nature; };
     };
     output: DryRunResult | SetResult;
   };
@@ -207,7 +207,7 @@ export type Api = {
     };
   };
   "POST /members/:member/bindings/:id/enrollments/:enrollment/promote": { input: { [key: string]: never; }; output: { promoted: string; promotedAt: string; superseded: string[]; }; };
-  "POST /members/:member/bindings/keys": { input: { issuer: string; jwks: WireJwks; }; output: KeysPlan | { bindings: BindingMade[]; replaced: string[]; }; };
+  "POST /members/:member/bindings/keys": { input: { issuer: string; jwks: WireJwks; }; output: { bindings: BindingMade[]; replaced: string[]; } | KeysPlan; };
   "POST /members/:member/tokens": {
     input: { expiresInDays?: number; expiresInMinutes?: number; label?: string | null; scope?: WireValues; };
     output: IssuedToken | TokenPlan;
@@ -344,7 +344,7 @@ export type PendingPasskeyInfo = {
   };
 };
 
-export type AuthorizationView = { message: string; status: "invalid"; } | { message: string; redirect: string; status: "refused"; } | {
+export type AuthorizationView = {
   client: { host: string | null; id: string; name: string; registration: "cimd" | "dcr"; };
   connections: WireConnections[][];
   days: number;
@@ -352,7 +352,7 @@ export type AuthorizationView = { message: string; status: "invalid"; } | { mess
   redirectHost: string;
   scopes: WireConnections[];
   status: "ready";
-};
+} | { message: string; redirect: string; status: "refused"; } | { message: string; status: "invalid"; };
 
 export type BindingPlan = {
   claims: BindingClaims;
@@ -677,7 +677,7 @@ export type SessionRow = {
   provider: string | null;
 };
 
-export type SetResult = WithOp<{ keys: { [key: string]: { sensitivity: Nature; version: number; } | { archived: true; } | { reference: string; }; }; }>;
+export type SetResult = WithOp<{ keys: { [key: string]: { archived: true; } | { reference: string; } | { sensitivity: Nature; version: number; }; }; }>;
 
 export type SettingsView = { serviceAccounts: Scope; };
 
@@ -712,7 +712,7 @@ type Detail = {
   warn?: true;
 };
 
-type Filter = "all" | { only: string[]; } | { except: string[]; };
+type Filter = "all" | { except: string[]; } | { only: string[]; };
 
 type Frozen = { frozenAt: string | null; target: string; };
 
@@ -774,14 +774,25 @@ type WireClientId = {
 type WireConnections = "manage-access" | "read" | "reveal" | "write";
 
 type WireDefinition = {
-  inject: { kind: "header"; name: string; template: string; } | { kind: "form" | "json" | "query"; name: string; template: string; } | { kind: "path"; template: string; } | { kind: "basic"; password: string; user: string; } | {
+  cipher: {
+    hkdf?: boolean;
+    key: string;
+    keyEncoding: WireKeyEncoding;
+    kind: "aes-gcm";
+    limit?: WireLimit;
+    maxBytes?: number;
+  };
+  kind: "cipher";
+  name: string;
+} | { hosts?: string[]; key: string; kind: "tunnel"; name: string; } | {
+  inject: {
     accessKeyId: string;
     kind: "sigv4";
     region: string;
     secretAccessKey: string;
     service: string;
     sessionToken?: string;
-  };
+  } | { kind: "basic"; password: string; user: string; } | { kind: "form" | "json" | "query"; name: string; template: string; } | { kind: "header"; name: string; template: string; } | { kind: "path"; template: string; };
   kind: "credential";
   limit?: WireLimit;
   methods?: string[];
@@ -790,27 +801,14 @@ type WireDefinition = {
   placeholder?: { claims: string[]; kind: "jwt"; } | { kind: "prefix"; prefix: string; };
   rules?: { methods: "*" | string[]; path: string; verdict: "allow" | "deny"; }[];
   upstream: string | WireValues;
-} | { hosts?: string[]; key: string; kind: "tunnel"; name: string; } | { kind: "signer"; name: string; signer: WireEncoding2 | { key: string; kind: "private-key"; limit?: WireLimit; }; } | { kind: "verifier"; name: string; verifier: WireEncoding2; } | {
-  cipher: {
-    hkdf?: boolean;
-    key: string;
-    keyEncoding: WireEncoding;
-    kind: "aes-gcm";
-    limit?: WireLimit;
-    maxBytes?: number;
-  };
-  kind: "cipher";
-  name: string;
-};
+} | { kind: "signer"; name: string; signer: WireEncoding | { key: string; kind: "private-key"; limit?: WireLimit; }; } | { kind: "verifier"; name: string; verifier: WireEncoding; };
 
-type WireEncoding = "base64" | "base64url" | "hex";
-
-type WireEncoding2 = {
-  encoding: WireEncoding;
+type WireEncoding = {
+  encoding: WireKeyEncoding;
   hash?: "sha256" | "sha512";
   hkdf?: boolean;
   key: string;
-  keyEncoding?: WireEncoding;
+  keyEncoding?: WireKeyEncoding;
   kind: "hmac";
   limit?: WireLimit;
   maxBytes?: number;
@@ -837,6 +835,8 @@ type WireImpact = RoleImpact | {
 type WireJwks = { [key: string]: unknown; keys: WireUnknownMap[]; };
 
 type WireKek = { id: string; provider: string; };
+
+type WireKeyEncoding = "base64" | "base64url" | "hex";
 
 type WireLimit = { perDay?: number; perMinute?: number; };
 
