@@ -38,20 +38,35 @@ export class SessionLost extends Error {
 
 export const asksDatabase = (key: PropertyKey) => key === 'unsafe' || key === 'begin' || key === 'reserve';
 
+type TransactionGuard = (key: PropertyKey, args: unknown[]) => Promise<never> | undefined;
+
+export function guarded<T extends object>(client: T, guard: TransactionGuard): T {
+  return new Proxy(client, {
+    get(target, key) {
+      const value: unknown = target[key as keyof T];
+      if (typeof value !== 'function' || !asksDatabase(key)) return value;
+      return (...args: unknown[]) => guard(key, args) ?? value.apply(target, args);
+    },
+  });
+}
+
+export function* causes(error: unknown): Generator<{ cause?: unknown; code?: unknown; message?: unknown }> {
+  const seen = new Set<object>();
+  while (typeof error === 'object' && error !== null && !seen.has(error)) {
+    seen.add(error);
+    yield error;
+    error = 'cause' in error ? error.cause : undefined;
+  }
+}
+
 export function postgresSession(url: string, options: Omit<ClientOptions, 'max'> = {}): PostgresClient {
   let lost = false;
   const client = postgresClient(url, { ...options, max: 1, onclose: (id) => ((lost = true), options.onclose?.(id)) });
-  const refused = () => {
+  return guarded(client, () => {
+    if (!lost) return undefined;
     const answer = Promise.reject(new SessionLost());
     void Promise.allSettled([answer]);
     return Object.assign(answer, { values: () => answer, execute: () => answer });
-  };
-  return new Proxy(client, {
-    get(target, key) {
-      const value: unknown = target[key as keyof typeof target];
-      if (typeof value !== 'function' || !asksDatabase(key)) return value;
-      return (...args: unknown[]) => (lost ? refused() : value.apply(target, args));
-    },
   });
 }
 

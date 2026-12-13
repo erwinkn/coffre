@@ -1,7 +1,7 @@
 export { decodeJson, parseJson, parseJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
 import { z } from 'zod';
 
-import { INSTANCE_ROLE_NAMES, ROLE_ID, type InstanceRole } from './access.ts';
+import { INSTANCE_ROLE_NAMES, MAX_SCOPE_PLACES, ROLE_ID, type InstanceRole } from './access.ts';
 import { PROJECT_PAGES } from './pages.ts';
 
 export const bindingFields = z.record(z.string(), z.unknown());
@@ -41,7 +41,7 @@ export const SECRET_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const secretKey = z.string().regex(SECRET_KEY);
 export const SERVICE_MEMBER = /^token:[^\s:]\S*$/;
 export function isServiceMember(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 256 && !/[\0\p{Cs}]/u.test(value) && SERVICE_MEMBER.test(value);
+  return isWellFormedText(value, 256) && SERVICE_MEMBER.test(value);
 }
 export const ROW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const rowId = z.uuid().transform((id) => id.toLowerCase());
@@ -65,3 +65,33 @@ export const scopeFilter = z.union([
 export const scopeInput = z.object({ projects: scopeFilter.optional(), environments: scopeFilter.optional() }).strict();
 export const grantId = z.string().uuid();
 export const emailAddress = z.string().email().max(320);
+
+export function isWellFormedText(value: unknown, max: number): value is string {
+  return typeof value === 'string' && value.length <= max && !/[\0\p{Cs}]/u.test(value);
+}
+
+export const wellFormedText = (max: number) => z.string().max(max).refine(value => isWellFormedText(value, max), 'well-formed text, with no NUL');
+export const MEMBER = /^(user|token):[^\s:]\S*$/;
+export const memberRef = wellFormedText(256).regex(MEMBER);
+export const timestamp = z.iso.datetime({ offset: true });
+export const isLabel = (value: unknown): value is string => isWellFormedText(value, 120) && value !== '' && value === value.trim() && !/\p{Cc}/u.test(value);
+export const labelText = wellFormedText(120).refine(isLabel, 'a label is 1 to 120 characters, with no control character and no space around it');
+
+export function parsePlacePath(path: string) {
+  const [project, environment, ...more] = path.split('/');
+  if (more.length || !SLUG.test(project!) || (environment !== undefined && !SLUG.test(environment))) return undefined;
+  return { project: project!, environment: environment ?? null };
+}
+
+export const placePath = z.string().refine(path => parsePlacePath(path) !== undefined, 'a place is named by its path: <project> or <project>/<environment>');
+export const projectEnvironmentPath = z.string().refine(path => parsePlacePath(path)?.environment != null, 'an environment is named by its path: <project>/<environment>');
+export const scopeByPath = z.record(placePath, z.string().regex(ROLE_ID, 'a role is named by its id')).refine(scope => {
+  const size = Object.keys(scope).length;
+  return size > 0 && size <= MAX_SCOPE_PLACES;
+}, `a scope names 1 to ${MAX_SCOPE_PLACES} places`);
+export type ScopeByPath = z.output<typeof scopeByPath>;
+
+export const CoreSchemas = {
+  slug, environmentSlug, environmentPath, secretKey, rowId, timestamp, memberRef, roleId, wellFormedText,
+  labelText, placePath, projectEnvironmentPath, scopeByPath, scopeInput, scopeFilter,
+} as const;

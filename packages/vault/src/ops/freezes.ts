@@ -3,19 +3,19 @@ import type { Answers, FreezeChanges, Presented, WorkloadFreeze, WorkloadUnfreez
 import { bindings, credentials, policy, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerParts, refusedTo } from '../caller.ts';
 import { hasEnrollment, targetAncestors } from '../credential-time.ts';
-import { amended, part, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
+import { amended, part, WRITE_MS, type Operation, type Parts, type Seen, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
-import { managing, ownsAllAsking, said } from './asking.ts';
+import { ownsAllAsking } from './asking.ts';
+import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
-import { presented } from './input.ts';
+import { long, presented } from './input.ts';
 import { managesSealed, projectsOf, runs, serviceParts, type ServiceIn } from './services.ts';
 
 const MOST_REASON = 400;
 
 const reasonAsked = (value: unknown, most: number): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= most && value.trim() === value && !value.includes('\0') && Buffer.from(value).toString() === value;
+  long(value, most) && value.length > 0 && value.trim() === value;
 
 function freezing(frozen: boolean) {
   return (input: Presented & (WorkloadFreeze | WorkloadUnfreeze), vault: Deciding): Operation<Parts, Answers['workload.freeze']> => {
@@ -33,7 +33,6 @@ function freezing(frozen: boolean) {
       : kind === 'session' ? sql`(SELECT c.principal FROM credentials c WHERE c.id = ${id}::uuid)`
       : null;
     const read = {
-      ...callerParts(shown.token, projectsOf(service)),
       ...serviceParts(service),
       instanceRow: part(policy, kind === 'instance' ? sql`${policy.onlyRow}` : sql`false`),
       bindingRow: part(bindings, kind === 'binding' ? sql`${bindings.id} = ${id}::uuid` : sql`false`),
@@ -46,22 +45,20 @@ function freezing(frozen: boolean) {
       ...seen.bindingRow.map((row) => `binding:${row.id}`),
       ...seen.sessionRow.map((row) => `credential:${row.id}`),
     ];
-    return {
-      read,
+    return authenticatedOp(shown, vault, {
+      action, guard: 'managing', projects: projectsOf(service), read,
       databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || hasEnrollment(seen.sessionRow, seen.targetLineage),
-      denied: refusedTo(action, shown, vault, { objects }),
-      decide(seen: Read, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
-        const caller = managing(seen, shown, vault, callerAt);
-        if ('refused' in caller) return caller;
+      denied: { objects },
+      decide({ caller, seen, at, callerAt, unsealed, audit }) {
         const now = new Date(at);
         const made = (was: Date | null, write: (frozenAt: Date | null) => Write) => {
           const detail = { target, ...(frozen ? { reason } : {}) };
           if ((was !== null) === frozen) {
-            return { writes: [], entry: said(action, caller, shown, objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
+            return { writes: [], entry: audit(objects(seen), { ...detail, unchanged: true }), answer: { target, frozenAt: was?.toISOString() ?? null } };
           }
           const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
           const lift = enrollment && !frozen;
-          return { finishBy: lift ? at + WRITE_MS : undefined, writes: [write(frozen ? now : null)], entry: said(action, caller, shown,
+          return { finishBy: lift ? at + WRITE_MS : undefined, writes: [write(frozen ? now : null)], entry: audit(
             [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], { ...detail, ...(lift && { transitionAt: at }) }), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 
@@ -89,7 +86,7 @@ function freezing(frozen: boolean) {
         if (kind === 'binding') return made(bound!.frozenAt, (frozenAt) => amended(bindings, bound!, { frozenAt }));
         return made(session!.frozenAt, (frozenAt) => amended(credentials, session!, { frozenAt }));
       },
-    };
+    });
   };
 }
 

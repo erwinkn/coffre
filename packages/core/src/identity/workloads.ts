@@ -6,34 +6,6 @@ import type { Constraints } from './constraints.ts';
 export const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 export const GITLAB_ISSUER = 'https://gitlab.com';
 
-export type WorkloadProfile =
-  | 'github'
-  | 'github-reusable'
-  | 'github-reusable-organization'
-  | 'gitlab'
-  | 'custom'
-  | 'kubernetes'
-  | 'gcp'
-  | 'azure'
-  | 'fly'
-  | 'vercel'
-  | 'aws'
-  | 'enrollment'
-  | 'cloudflare';
-
-export const BEARER_PROFILES = ['github', 'github-reusable', 'github-reusable-organization', 'gitlab', 'custom'] as const satisfies readonly WorkloadProfile[];
-export type BearerProfile = (typeof BEARER_PROFILES)[number];
-
-export function isBearerProfile(profile: string): profile is BearerProfile {
-  return (BEARER_PROFILES as readonly string[]).includes(profile);
-}
-
-export const PROFILE_URNS = {
-  aws: 'urn:coffre:aws',
-  enrollment: 'urn:coffre:enrollment',
-  cloudflare: 'urn:coffre:cloudflare',
-} as const satisfies Partial<Record<WorkloadProfile, string>>;
-
 export const GITHUB_EVENTS = ['push', 'workflow_dispatch', 'schedule', 'release', 'pull_request', 'workflow_run'] as const;
 
 export const EVENT_EXPOSURE: Readonly<Record<string, string>> = {
@@ -80,72 +52,201 @@ export const POLICY_DEFAULTS = {
   tokenMinutes: 60,
 } as const;
 
-type PolicyField = keyof BindingPolicy;
+export type PolicyField = keyof BindingPolicy;
 
 const SESSION_FIELDS: readonly PolicyField[] = ['reads', 'sources', 'sessionHours', 'unsignedUploads'];
 const KEY_AUDIENCE: readonly PolicyField[] = [...SESSION_FIELDS, 'keyAudience'];
 
-type Profile = {
-  issuer: string | null;
-  matchesIssuer?: (issuer: string) => boolean;
-  required: readonly string[];
-  policy: readonly PolicyField[];
-  event?: { name: string; values: readonly string[]; why: string };
-  keyAudience?: true;
-  repeats?: true;
+export type ProfileRules = {
+  binding(binding: CheckedBinding, policy: BindingPolicy): void;
+  token(claims: JsonObject, binding: { issuer: string; claims: BindingClaims; policy: BindingPolicy }): string | null;
 };
 
-const keyBound = { policy: KEY_AUDIENCE, keyAudience: true } as const;
-const github = { ...keyBound, issuer: GITHUB_ISSUER, event: GITHUB_EVENT };
-const reusable = ['ref', 'event_name', 'job_workflow_ref', 'job_workflow_sha'];
+const SERVICE_ACCOUNT_SUB = /^system:serviceaccount:([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?):([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$/;
+const GOOGLE_ID = /^[1-9]\d{0,31}$/;
+const AZURE_V1 = /^https:\/\/sts\.windows\.net\/([0-9a-f-]{36})\/$/;
+const AZURE_V2 = /^https:\/\/login\.microsoftonline\.com\/([0-9a-f-]{36})\/v2\.0$/;
+const FLY_ISSUER = /^https:\/\/oidc\.fly\.io\/[a-z0-9][a-z0-9-]{0,62}$/;
+const FLY_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const VERCEL_ISSUER = /^https:\/\/oidc\.vercel\.com(\/[a-z0-9][a-z0-9-]{0,62})?$/;
+const VERCEL_OWNER = /^(team_)?[A-Za-z0-9]{8,64}$/;
+const VERCEL_PROJECT = /^prj_[A-Za-z0-9]{8,64}$/;
+const VERCEL_ENVIRONMENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AWS_ACCOUNT = /^\d{12}$/;
+const AWS_ROLE_ID = /^AROA[A-Z0-9]{8,124}$/;
 
-const profiles: Record<WorkloadProfile, Profile> = {
-  github: { ...github, required: ['repository_owner_id', 'repository_id', 'workflow_ref', 'ref', 'event_name'] },
-  'github-reusable': { ...github, required: ['repository_owner_id', 'repository_id', ...reusable] },
-  'github-reusable-organization': { ...github, required: ['repository_owner_id', ...reusable] },
-  gitlab: {
-    issuer: GITLAB_ISSUER,
-    required: ['namespace_id', 'project_id', 'ref_type', 'ref', 'pipeline_source'],
-    policy: SESSION_FIELDS,
-    event: { name: 'pipeline_source', values: GITLAB_PIPELINE_SOURCES, why: 'merge-request pipelines name another project' },
-  },
-  custom: { issuer: null, required: ['sub'], policy: [...KEY_AUDIENCE, 'repeats', 'tokenMinutes'] },
-  kubernetes: { issuer: null, required: ['sub', 'kubernetes.io.serviceaccount.uid'], policy: SESSION_FIELDS },
-  gcp: { ...keyBound, issuer: GOOGLE_ISSUER, required: ['sub'] },
-  azure: {
-    issuer: null,
-    matchesIssuer: issuer => issuer.startsWith('https://sts.windows.net/') || issuer.startsWith('https://login.microsoftonline.com/'),
-    required: ['tid', 'oid'],
-    policy: [...SESSION_FIELDS, 'audience'],
-    repeats: true,
-  },
-  fly: { ...keyBound, issuer: null, matchesIssuer: issuer => issuer.startsWith('https://oidc.fly.io/'), required: ['org_id', 'app_id'] },
-  vercel: {
-    ...keyBound,
-    issuer: null,
-    matchesIssuer: issuer => issuer === 'https://oidc.vercel.com' || issuer.startsWith('https://oidc.vercel.com/'),
-    required: ['owner_id', 'project_id', 'environment'],
-  },
-  aws: { issuer: PROFILE_URNS.aws, required: ['account', 'role_id'], policy: SESSION_FIELDS },
-  enrollment: {
-    issuer: PROFILE_URNS.enrollment,
-    required: [],
-    policy: ['reads', 'sources', 'replicas', 'sessionDays', 'overlapMinutes', 'mintedBy', 'approve', 'onContention', 'unsignedUploads'],
-  },
-  cloudflare: { issuer: PROFILE_URNS.cloudflare, required: [], policy: ['reads'] },
-};
-
-export const WORKLOAD_PROFILES = Object.keys(profiles) as readonly WorkloadProfile[];
-export const OIDC_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => !Object.hasOwn(PROFILE_URNS, profile));
-export const REPEATING_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => profiles[profile].repeats);
-export const KEY_NAMING_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => profiles[profile].keyAudience);
-
-function profileFields<K extends 'required' | 'policy'>(field: K): Record<WorkloadProfile, Profile[K]> {
-  return Object.fromEntries(WORKLOAD_PROFILES.map(name => [name, profiles[name][field]])) as Record<WorkloadProfile, Profile[K]>;
+function shaped(claims: BindingClaims, name: string, pattern: RegExp, what: string): void {
+  if (!pattern.test(claims[name] as string)) throw new BindingInvalid(`${name} is ${what}`);
 }
 
-export const REQUIRED_CLAIMS = profileFields('required');
-export const POLICY_FIELDS = profileFields('policy');
+type Issuer =
+  | { kind: 'fixed'; url: string }
+  | { kind: 'default'; url: string }
+  | { kind: 'urn'; url: string }
+  | { kind: 'pattern'; reserved: RegExp }
+  | { kind: 'any' };
+
+type Definition = {
+  readonly bearer: boolean;
+  readonly issuer: Issuer;
+  readonly requiredClaims: readonly string[];
+  readonly policyFields: readonly PolicyField[];
+  readonly eventClaim?: { name: string; values: readonly string[]; why: string };
+  readonly keyAudience?: true;
+  readonly repeats?: true;
+  readonly prefixes?: true;
+  readonly requiredPolicy?: 'audience' | 'replicas';
+  readonly checkClaims?: (claims: BindingClaims) => void;
+  readonly checkBinding?: ProfileRules['binding'];
+  readonly checkToken?: ProfileRules['token'];
+};
+
+const keyBound = { policyFields: KEY_AUDIENCE, keyAudience: true } as const;
+const github = { ...keyBound, bearer: true, issuer: { kind: 'default', url: GITHUB_ISSUER }, eventClaim: GITHUB_EVENT } as const;
+const reusable = ['ref', 'event_name', 'job_workflow_ref', 'job_workflow_sha'];
+
+const definitions = {
+  github: {
+    ...github, requiredClaims: ['repository_owner_id', 'repository_id', 'workflow_ref', 'ref', 'event_name'],
+    checkClaims: claims => checkGitHub('github', claims),
+  },
+  'github-reusable': {
+    ...github, requiredClaims: ['repository_owner_id', 'repository_id', ...reusable],
+    checkClaims: claims => checkGitHub('github-reusable', claims),
+  },
+  'github-reusable-organization': {
+    ...github, requiredClaims: ['repository_owner_id', ...reusable],
+    checkClaims(claims) {
+      if (claims.repository_id !== undefined) throw new BindingInvalid('a binding for any repository of the organization names no repository_id: use github-reusable');
+      checkGitHub('github-reusable-organization', claims);
+    },
+  },
+  gitlab: {
+    bearer: true, issuer: { kind: 'default', url: GITLAB_ISSUER },
+    requiredClaims: ['namespace_id', 'project_id', 'ref_type', 'ref', 'pipeline_source'], policyFields: SESSION_FIELDS,
+    eventClaim: { name: 'pipeline_source', values: GITLAB_PIPELINE_SOURCES, why: 'merge-request pipelines name another project' },
+    checkClaims: checkGitLab,
+  },
+  custom: { bearer: true, prefixes: true, issuer: { kind: 'any' }, requiredClaims: ['sub'], policyFields: [...KEY_AUDIENCE, 'repeats', 'tokenMinutes'] },
+  kubernetes: {
+    bearer: false, issuer: { kind: 'any' }, requiredClaims: ['sub', 'kubernetes.io.serviceaccount.uid'], policyFields: SESSION_FIELDS,
+    checkBinding({ claims }) {
+      const sub = SERVICE_ACCOUNT_SUB.exec(claims.sub as string);
+      if (sub === null) throw new BindingInvalid('sub is the service account\'s, system:serviceaccount:<namespace>:<name>');
+      shaped(claims, 'kubernetes.io.serviceaccount.uid', UUID, "the service account's UID, which a service account made again under the same name does not keep: kubectl get serviceaccount <name> -o jsonpath='{.metadata.uid}'");
+      for (const [name, value] of [['kubernetes.io.namespace', sub[1]], ['kubernetes.io.serviceaccount.name', sub[3]]] as const) {
+        if (claims[name] !== undefined && claims[name] !== value) throw new BindingInvalid(`${name} is ${value}, as its sub says`);
+      }
+    },
+    checkToken(claims) {
+      const sub = SERVICE_ACCOUNT_SUB.exec(String(claims.sub));
+      if (sub === null) return 'the token\'s sub is no service account\'s';
+      const namespace = claimAt(claims, 'kubernetes.io.namespace');
+      const name = claimAt(claims, 'kubernetes.io.serviceaccount.name');
+      return namespace === sub[1] && name === sub[3] ? null : 'the token names another service account under kubernetes.io than its sub';
+    },
+  },
+  gcp: {
+    bearer: false, ...keyBound, issuer: { kind: 'fixed', url: GOOGLE_ISSUER }, requiredClaims: ['sub'],
+    checkBinding({ claims }) {
+      shaped(claims, 'sub', GOOGLE_ID, "the service account's unique ID, its digits, which a service account made again under the same email does not keep: gcloud iam service-accounts describe <email> --format='value(uniqueId)'");
+    },
+  },
+  azure: {
+    bearer: false, issuer: { kind: 'pattern', reserved: /^https:\/\/(sts\.windows\.net|login\.microsoftonline\.com)\// },
+    requiredClaims: ['tid', 'oid'], policyFields: [...SESSION_FIELDS, 'audience'], requiredPolicy: 'audience', repeats: true,
+    checkBinding({ issuer, claims }, policy) {
+      const tenant = AZURE_V1.exec(issuer)?.[1] ?? AZURE_V2.exec(issuer)?.[1];
+      if (tenant === undefined || !UUID.test(tenant)) {
+        throw new BindingInvalid('an azure binding\'s issuer is https://sts.windows.net/<tenant>/ (v1 tokens) or https://login.microsoftonline.com/<tenant>/v2.0 (v2), by the tenant\'s ID');
+      }
+      shaped(claims, 'tid', UUID, "the tenant's ID");
+      if (claims.tid !== tenant) throw new BindingInvalid('tid is the tenant its issuer names');
+      shaped(claims, 'oid', UUID, "the managed identity's object ID (its principal ID): az identity show --query principalId");
+      if (AZURE_V2.test(issuer) && !UUID.test(policy.audience ?? '')) {
+        throw new BindingInvalid("a v2 token's audience is the API's application (client) ID, a GUID, never its App ID URI: Entra puts no other in a v2 token");
+      }
+    },
+    checkToken(claims, binding) {
+      const version = AZURE_V1.test(binding.issuer) ? '1.0' : '2.0';
+      return claims.ver === version ? null : `the token is of version ${JSON.stringify(claims.ver ?? null)}, and its binding's issuer issues ${version}`;
+    },
+  },
+  fly: {
+    bearer: false, ...keyBound, issuer: { kind: 'pattern', reserved: /^https:\/\/oidc\.fly\.io\// }, requiredClaims: ['org_id', 'app_id'],
+    checkBinding({ issuer, claims }) {
+      if (!FLY_ISSUER.test(issuer)) throw new BindingInvalid('a fly binding\'s issuer is https://oidc.fly.io/<organization>, by its slug');
+      shaped(claims, 'org_id', FLY_ID, "the organization's ID, as its tokens' org_id says it");
+      shaped(claims, 'app_id', FLY_ID, "the app's ID, as its tokens' app_id says it");
+    },
+  },
+  vercel: {
+    bearer: false, ...keyBound, issuer: { kind: 'pattern', reserved: /^https:\/\/oidc\.vercel\.com(\/|$)/ },
+    requiredClaims: ['owner_id', 'project_id', 'environment'],
+    checkBinding({ issuer, claims }) {
+      if (!VERCEL_ISSUER.test(issuer)) throw new BindingInvalid('a vercel binding\'s issuer is https://oidc.vercel.com/<team> (team mode) or https://oidc.vercel.com (global mode)');
+      shaped(claims, 'owner_id', VERCEL_OWNER, "the team's ID, team_…, as .vercel/project.json's orgId says it");
+      shaped(claims, 'project_id', VERCEL_PROJECT, "the project's ID, prj_…, as .vercel/project.json's projectId says it");
+      shaped(claims, 'environment', VERCEL_ENVIRONMENT, 'production, preview, development or a custom environment\'s slug');
+    },
+  },
+  aws: {
+    bearer: false, issuer: { kind: 'urn', url: 'urn:coffre:aws' }, requiredClaims: ['account', 'role_id'], policyFields: SESSION_FIELDS,
+    checkBinding({ claims }) {
+      const extra = Object.keys(claims).filter((name) => name !== 'account' && name !== 'role_id');
+      if (extra.length > 0) throw new BindingInvalid(`an aws binding names its role's account and role_id alone, not ${extra.join(', ')}`);
+      shaped(claims, 'account', AWS_ACCOUNT, 'the account\'s 12 digits');
+      shaped(claims, 'role_id', AWS_ROLE_ID, "the role's unique ID, AROA…, which a role made again under the same name does not keep: aws iam get-role --role-name <name> --query Role.RoleId");
+    },
+  },
+  enrollment: {
+    bearer: false, issuer: { kind: 'urn', url: 'urn:coffre:enrollment' }, requiredClaims: [], requiredPolicy: 'replicas',
+    policyFields: ['reads', 'sources', 'replicas', 'sessionDays', 'overlapMinutes', 'mintedBy', 'approve', 'onContention', 'unsignedUploads'],
+  },
+  cloudflare: { bearer: false, issuer: { kind: 'urn', url: 'urn:coffre:cloudflare' }, requiredClaims: [], policyFields: ['reads'] },
+} as const satisfies Record<string, Definition>;
+
+export type WorkloadProfile = keyof typeof definitions;
+type Defaults = Omit<typeof POLICY_DEFAULTS, 'keyAudience' | 'repeats'> & { keyAudience: boolean; repeats: boolean };
+type Catalogue = {
+  readonly [K in WorkloadProfile]: Definition & {
+    readonly profile: K;
+    readonly bearer: typeof definitions[K]['bearer'];
+    readonly issuer: typeof definitions[K]['issuer'];
+    readonly defaults: Readonly<Partial<Defaults>>;
+  }
+};
+export type ProfileSpec = Catalogue[WorkloadProfile];
+export type BearerProfile = Extract<ProfileSpec, { bearer: true }>['profile'];
+
+export const WORKLOAD_PROFILES = Object.keys(definitions) as readonly WorkloadProfile[];
+
+function byProfile<T>(get: (name: WorkloadProfile) => T): Record<WorkloadProfile, T> {
+  return Object.fromEntries(WORKLOAD_PROFILES.map(name => [name, get(name)])) as Record<WorkloadProfile, T>;
+}
+
+export const PROFILE_SPECS = byProfile(profile => {
+  const spec: Definition = definitions[profile];
+  const defaults: Partial<Defaults> = Object.fromEntries(Object.entries(POLICY_DEFAULTS).filter(([field]) => spec.policyFields.includes(field as PolicyField)));
+  if (spec.keyAudience) defaults.keyAudience = true;
+  if (spec.repeats) defaults.repeats = true;
+  return { profile, ...spec, defaults };
+}) as Catalogue;
+
+export const BEARER_PROFILES: readonly BearerProfile[] = WORKLOAD_PROFILES.filter((profile): profile is BearerProfile => PROFILE_SPECS[profile].bearer);
+export const OIDC_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => PROFILE_SPECS[profile].issuer.kind !== 'urn');
+export const REPEATING_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => PROFILE_SPECS[profile].repeats);
+export const KEY_NAMING_PROFILES: readonly WorkloadProfile[] = WORKLOAD_PROFILES.filter(profile => PROFILE_SPECS[profile].keyAudience);
+export const REQUIRED_CLAIMS = byProfile(profile => PROFILE_SPECS[profile].requiredClaims);
+export const POLICY_FIELDS = byProfile(profile => PROFILE_SPECS[profile].policyFields);
+
+type UrnSpec = Extract<ProfileSpec, { issuer: { kind: 'urn' } }>;
+export const PROFILE_URNS = Object.fromEntries(Object.values(PROFILE_SPECS).flatMap(({ profile, issuer }) =>
+  issuer.kind === 'urn' ? [[profile, issuer.url]] : [])) as { readonly [S in UrnSpec as S['profile']]: S['issuer']['url'] };
+
+export function isBearerProfile(profile: string): profile is BearerProfile {
+  return (BEARER_PROFILES as readonly string[]).includes(profile);
+}
 
 export const MAX_BINDINGS = 16;
 export const MAX_CLAIMS = 16;
@@ -180,7 +281,8 @@ export class BindingInvalid extends Error {
 }
 
 export function defaultIssuer(profile: WorkloadProfile): string | null {
-  return profiles[profile]?.issuer ?? null;
+  const issuer = PROFILE_SPECS[profile]?.issuer;
+  return issuer !== undefined && 'url' in issuer ? issuer.url : null;
 }
 
 export const MAX_ISSUER_BYTES = 400;
@@ -195,16 +297,17 @@ export function checkBinding(
   }
   const issuer = input.issuer ?? defaultIssuer(profile);
   if (issuer === null) throw new BindingInvalid(`a ${profile} binding names its issuer`);
-  const urn = defaultIssuer(profile);
-  if (Object.hasOwn(PROFILE_URNS, profile)) {
+  const spec = PROFILE_SPECS[profile];
+  if (spec.issuer.kind === 'urn') {
+    const urn = spec.issuer.url;
     if (issuer !== urn) throw new BindingInvalid(`a ${profile} binding's issuer is ${urn}`);
     if (options.uploaded === true) throw new BindingInvalid(`a ${profile} binding carries no keys: its proof is no ID token`);
   } else if (options.uploaded === true) checkIssuerName(issuer);
   else checkFetchUrl(issuer, 'the issuer', { allowLoopback: options.allowLoopback, path: true, query: false });
-  if (profile === 'gcp' && issuer !== GOOGLE_ISSUER) throw new BindingInvalid(`a gcp binding's issuer is ${GOOGLE_ISSUER}`);
+  if (spec.issuer.kind === 'fixed' && issuer !== spec.issuer.url) throw new BindingInvalid(`a ${profile} binding's issuer is ${spec.issuer.url}`);
   const forced = OIDC_PROFILES.filter(name => {
-    const rule = profiles[name];
-    return rule.issuer === issuer || rule.matchesIssuer?.(issuer);
+    const rule = PROFILE_SPECS[name].issuer;
+    return rule.kind === 'pattern' ? rule.reserved.test(issuer) : 'url' in rule && rule.url === issuer;
   });
   if (forced.length > 0 && !forced.includes(profile)) {
     throw new BindingInvalid(`${issuer} signs only for the ${forced[0]} profile${forced.length > 1 ? 's' : ''}`);
@@ -212,7 +315,7 @@ export function checkBinding(
 
   const entries = Object.entries(input.claims);
   if (entries.length > MAX_CLAIMS) throw new BindingInvalid(`a binding names at most ${MAX_CLAIMS} claims`);
-  const { event, required } = profiles[profile];
+  const { eventClaim: event, requiredClaims: required } = spec;
   const claims: BindingClaims = {};
   for (const [name, value] of entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (!CLAIM_NAME.test(name) || name === '__proto__') throw new BindingInvalid(`"${name}" is not a claim name a binding can match`);
@@ -241,12 +344,7 @@ export function checkBinding(
   if (required.length === 0 && entries.length > 0) throw new BindingInvalid(`a ${profile} binding names no claims: its proof carries none`);
   const missing = required.filter((name) => claims[name] === undefined);
   if (missing.length > 0) throw new BindingInvalid(`the ${profile} profile requires ${missing.join(', ')}`);
-  if (profile === 'github-reusable-organization' && claims.repository_id !== undefined) {
-    throw new BindingInvalid('a binding for any repository of the organization names no repository_id: use github-reusable');
-  }
-
-  if (profile.startsWith('github')) checkGitHub(profile, claims);
-  if (profile === 'gitlab') checkGitLab(claims);
+  spec.checkClaims?.(claims);
   return { profile, issuer, claims };
 }
 
@@ -255,7 +353,7 @@ function checkIssuerName(issuer: string): void {
     throw new BindingInvalid('the issuer is its tokens\' iss, exactly: no control character, no space at either end');
   }
   if (new TextEncoder().encode(issuer).length > MAX_ISSUER_BYTES) throw new BindingInvalid(`the issuer is longer than ${MAX_ISSUER_BYTES} bytes`);
-  if (issuer === GITHUB_ISSUER || issuer === GITLAB_ISSUER) {
+  if (Object.values(PROFILE_SPECS).some(spec => spec.issuer.kind === 'default' && spec.issuer.url === issuer)) {
     throw new BindingInvalid(`${issuer} publishes its keys and rotates them: coffre fetches them, so upload none`);
   }
   if (issuer.startsWith('urn:coffre:')) throw new BindingInvalid(`${issuer} is coffre's own, for a binding that is no ID token's`);
@@ -264,7 +362,7 @@ function checkIssuerName(issuer: string): void {
 function checkedPrefix(profile: WorkloadProfile, name: string, value: object): ClaimPrefix {
   const { prefix, ...rest } = value as { prefix?: unknown };
   if (typeof prefix !== 'string' || Object.keys(rest).length > 0) throw new BindingInvalid(`claim ${name} is a string, or a prefix: { "prefix": "<segment>/<segment>/" }`);
-  if (profile !== 'custom') throw new BindingInvalid(`only a custom binding matches a claim by its prefix: a ${profile} binding pins IDs its platform never reuses`);
+  if (!PROFILE_SPECS[profile].prefixes) throw new BindingInvalid(`only a custom binding matches a claim by its prefix: a ${profile} binding pins IDs its platform never reuses`);
   return claimPrefix(name, prefix);
 }
 
@@ -357,7 +455,7 @@ export function differingClaims(profile: WorkloadProfile, expected: BindingClaim
       const actual = claimAt(claims, name);
       if (typeof actual !== 'string') return true;
       if (isClaimPrefix(value)) {
-        const stored = profile === 'custom' && Object.keys(value).length === 1 && CLAIM_PREFIX.test(value.prefix);
+        const stored = PROFILE_SPECS[profile]?.prefixes && Object.keys(value).length === 1 && CLAIM_PREFIX.test(value.prefix);
         return !(stored && actual.length > value.prefix.length && actual.startsWith(value.prefix));
       }
       if (typeof value !== 'string' && !Array.isArray(value)) return true;
@@ -549,7 +647,7 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   if (input === undefined || input === null) input = {};
   if (typeof input !== 'object' || Array.isArray(input)) throw new BindingInvalid('a policy is an object');
   const given = input as JsonObject;
-  const allowed = POLICY_FIELDS[profile];
+  const { policyFields: allowed, requiredPolicy, keyAudience, defaults } = PROFILE_SPECS[profile];
   const extra = Object.keys(given).filter((name) => given[name] !== undefined && !allowed.includes(name as PolicyField));
   if (extra.length > 0) throw new BindingInvalid(`a ${profile} binding's policy holds ${allowed.join(', ') || 'nothing'}, not ${extra.join(', ')}`);
   const policy: { -readonly [K in PolicyField]?: BindingPolicy[K] } = {};
@@ -559,11 +657,11 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
       throw new BindingInvalid('audience is the exact audience the platform puts in its tokens');
     }
     policy.audience = given.audience;
-  } else if (allowed.includes('audience')) {
+  } else if (requiredPolicy === 'audience') {
     throw new BindingInvalid(`a ${profile} binding names the audience its platform puts in its tokens: ${profile} lets no caller choose one`);
   }
   if (given.keyAudience !== undefined && typeof given.keyAudience !== 'boolean') throw new BindingInvalid('keyAudience is true or false');
-  if (KEY_NAMING_PROFILES.includes(profile)) {
+  if (keyAudience) {
     if (given.keyAudience === false) {
       throw new BindingInvalid(`a ${profile} binding's tokens name the session's key in their audience: ${profile} lets its caller choose one, so a copied token works for no other key`);
     }
@@ -585,14 +683,14 @@ export function checkPolicy(profile: WorkloadProfile, input: unknown, options: {
   const number = (name: 'sessionHours' | 'sessionDays' | 'overlapMinutes' | 'replicas' | 'tokenMinutes', min: number, max: number) => {
     if (given[name] === undefined) return;
     const value = integer(given[name], name, min, max);
-    if (name === 'replicas' || value !== POLICY_DEFAULTS[name]) policy[name] = value;
+    if (name === 'replicas' || value !== defaults[name]) policy[name] = value;
   };
   number('sessionHours', 1, 168);
   number('sessionDays', 1, 90);
   number('overlapMinutes', 1, 60);
   number('replicas', 1, MAX_REPLICAS);
   number('tokenMinutes', 1, MAX_TOKEN_MINUTES);
-  if (profile === 'enrollment' && policy.replicas === undefined) {
+  if (requiredPolicy === 'replicas' && policy.replicas === undefined) {
     throw new BindingInvalid('an enrollment binding says how many replicas run, its replicas: a code admits twice that many sessions');
   }
   if (given.mintedBy !== undefined) {

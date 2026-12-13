@@ -6,12 +6,13 @@ import type { Answers, Asked, McpAsk, McpChanges, McpClient, McpDecide, Presente
 import { credentials, mcpApprovals, oauthClients, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerParts, ID, mcpCallerFrom, mcpClientOf, refusedTo } from '../caller.ts';
+import { callerParts, ID, mcpCallerFrom, mcpClientOf } from '../caller.ts';
 import { amended, part, put, type Operation, type Parts, type Seen, type Unsealed, type Write } from '../change.ts';
 import { heldUntil } from '../credential-time.ts';
 import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { adopted, asking, by, instancePart, issue, NOWHERE, said, revoke } from './asking.ts';
+import { adopted, by, instancePart, issue, NOWHERE, said, revoke } from './asking.ts';
+import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
 import { HASH, long, presented, text, traced, UUID } from './input.ts';
 import { onSession } from './services.ts';
@@ -70,16 +71,12 @@ function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault
   }
   const id = randomUUID();
   const read = {
-    ...callerParts(shown.token, NOWHERE),
     theirs: part(credentials, sql`${credentials.principal} = (SELECT c.principal FROM credentials c WHERE c.token_hash = decode(${shown.token.toString('hex')}, 'hex')) AND ${credentials.revokedAt} IS NULL AND ${credentials.client} IS NOT NULL AND ${credentials.ancestors} IS NULL`),
     registered: part(oauthClients, client.registration === 'dcr' ? sql`${oauthClients.id} = ${client.id}::uuid` : sql`false`),
   };
-  return {
-    read,
-    denied: refusedTo('mcp.connect', shown, vault),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action: 'mcp.connect', read,
+    decide({ caller, seen, at, unsealed }) {
       if (!onSession(caller) || !caller.principal.startsWith('user:')) return { refused: 'no_access' };
       let name = client.name;
       if (client.registration === 'dcr') {
@@ -108,7 +105,7 @@ function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault
         answer: { connection: id, expiresAt: expiresAt.toISOString() },
       };
     },
-  };
+  });
 }
 
 function redirectsOf(stored: string): string[] | undefined {
@@ -347,16 +344,13 @@ function mcpDecide(input: Presented & McpDecide, vault: Deciding): Operation<Par
   }
   const action = approve ? 'mcp.approve' : 'mcp.deny';
   const read = {
-    ...callerParts(shown.token, NOWHERE),
     approval: part(mcpApprovals, sql`${mcpApprovals.id} = ${approval}::uuid`),
     connection: part(credentials, sql`${credentials.id} = (SELECT a.connection_id FROM mcp_approvals a WHERE a.id = ${approval}::uuid)`),
   };
-  return {
-    read,
-    denied: refusedTo(action, shown, vault, { objects: () => [`mcp_approval:${approval}`] }),
-    decide(seen: Seen<typeof read>, at: number) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+  return authenticatedOp(shown, vault, {
+    action, read,
+    denied: { objects: () => [`mcp_approval:${approval}`] },
+    decide({ caller, seen, at, audit }) {
       if (!onSession(caller) || caller.credential.kind !== 'browser') return { refused: 'no_access' };
       const [row] = seen.approval;
       const [connection] = seen.connection;
@@ -366,11 +360,11 @@ function mcpDecide(input: Presented & McpDecide, vault: Deciding): Operation<Par
       return {
         writes: [amended(mcpApprovals, row, { status: approve ? 'approved' : 'denied', decidedAt: new Date(at) })],
         until: Math.min(heldUntil(row), heldUntil(connection)),
-        entry: said(action, caller, shown, [`credential:${connection.id}`, `mcp_approval:${row.id}`], { approval: row.id, connection: connection.id, tool: row.tool, digest }),
+        entry: audit([`credential:${connection.id}`, `mcp_approval:${row.id}`], { approval: row.id, connection: connection.id, tool: row.tool, digest }),
         answer: { approval: row.id },
       };
     },
-  };
+  });
 }
 
 export const mcpOperations: Operations<McpChanges> = {

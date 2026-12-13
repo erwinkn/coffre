@@ -7,16 +7,18 @@ import type { Answers, KeyOutcome, KeyWrite, MissingDismiss, Nature, Presented, 
 import { dismissedKeys, environments, projects, secrets, secretVersions } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
+import { live, type Asking } from '../caller.ts';
 import { amended, aside, copying, drop, overweight, part, put, type Operation, type Parts, type Plan, type Refusal, type Seen, type Unsealed, type Value, type Write } from '../change.ts';
 import type { Said } from '../entry.ts';
 import type { Fresh, Row } from '../rows.ts';
 import { natureOf } from '../value.ts';
 import type { Deciding } from '../vault.ts';
-import { asking, by as attributed } from './asking.ts';
+import { by as attributed } from './asking.ts';
+import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
-import { KEY, MOST_KEYS, presented, text, UUID } from './input.ts';
-import { chainOf, owns } from './places.ts';
+import { KEY, long, MOST_KEYS, presented, text, UUID } from './input.ts';
+import { placeChain, placeChainPart, placeOf, projectOf, resolveChain } from './chain.ts';
+import { owns } from './places.ts';
 import { MAX_PARENTS } from './services.ts';
 
 const VALUE_LENGTH = 64 * 1024;
@@ -28,35 +30,12 @@ const stricterOf = (a: Nature, b: Nature) => (STRICTNESS.indexOf(a) >= STRICTNES
 const MOST_VERSION = 2 ** 31 - 1;
 const ASIDE_SUFFIX = 6;
 
-const wellFormed = (value: string) => !value.includes('\0') && Buffer.from(value).toString() === value;
-const written = (value: unknown): value is string => typeof value === 'string' && value.length <= VALUE_LENGTH && wellFormed(value);
-const filed = (value: unknown) => value === null || (typeof value === 'string' && wellFormed(value) && value.length >= 1 && value.length <= 64 && !/[/\p{Cc}]/u.test(value) && value === value.trim());
+const written = (value: unknown): value is string => long(value, VALUE_LENGTH);
+const filed = (value: unknown) => value === null || (long(value, 64) && value.length >= 1 && !/[/\p{Cc}]/u.test(value) && value === value.trim());
 
 const wrong = () => new TypeError('a write names a place by its slugs, or the caller\'s personal config of it, and 1 to 2,000 keys, each once, with a value of well-formed text, 64 Ki characters at most and 1 MiB in all, a version restored counted as 192 KiB, the most a value weighs, and its nature if any, a version to restore, or a reference to a key by its slugs and name, an archiving or a folder; or alone, a reset to what it inherits or its undoing');
 
 const configSlug = (of: string) => `${of.slice(0, 48)}-p-${randomBytes(4).toString('hex')}`;
-
-function keysPlace(token: Buffer, projectSlug: string, environmentSlug: string, mine: boolean) {
-  const project = sql`(SELECT p.id FROM projects p WHERE p.slug = ${projectSlug})`;
-  const named = sql`(SELECT e.id FROM environments e WHERE e.project_id = ${project} AND e.slug = ${environmentSlug})`;
-  const principal = sql`(SELECT c.principal FROM credentials c WHERE c.token_hash = decode(${token.toString('hex')}, 'hex'))`;
-  const config = sql`(SELECT e.id FROM environments e WHERE e.parent_id = ${named} AND e.owner = ${principal} AND strpos(e.slug, '~') = 0)`;
-  return {
-    project,
-    named,
-    here: mine ? config : named,
-    environment: part(environments, mine ? sql`${environments.id} = ${named} OR ${environments.id} = ${config}` : sql`${environments.projectId} = ${project} AND ${environments.slug} = ${environmentSlug}`),
-  };
-}
-
-function placeOf(projectSlug: string, environmentSlug: string) {
-  return (seen: { project: Row<typeof projects>[]; environment: Row<typeof environments>[] }) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    const config = environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~'));
-    return { place, environment, config };
-  };
-}
 
 function firstBy<T>(rows: readonly T[], key: (row: T) => string) {
   const index = new Map<string, T>();
@@ -157,19 +136,14 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
   const sourced = [...new Set([...bare, ...returning])];
   const slugs = [...new Set([projectSlug, ...refs.map((ref) => ref.to.project)])];
 
-  const { project, named, here, environment: environmentPart } = keysPlace(shown.token, projectSlug, environmentSlug, mine);
-  const chain = sql`(WITH RECURSIVE chain (id, parent_id, depth) AS (
-    SELECT e.id, e.parent_id, 0 FROM environments e WHERE ${resolving.length > 0 || mine ? sql`true` : sql`false`} AND (e.id = ${here} OR e.id = ${named})
-    UNION SELECT e.id, e.parent_id, chain.depth + 1 FROM environments e JOIN chain ON e.id = chain.parent_id WHERE chain.depth < ${MAX_PARENTS + (mine ? 1 : 0)}
-  ) SELECT id FROM chain)`;
+  const { project, named, here, environment: environmentPart } = placeChainPart(shown.token, projectSlug, environmentSlug, mine);
+  const chain = placeChain(sql`${resolving.length > 0 || mine ? sql`true` : sql`false`} AND (e.id = ${here} OR e.id = ${named})`, MAX_PARENTS + (mine ? 1 : 0));
   const readers = sql`(SELECT r.id FROM secrets r WHERE r.source_id IN (SELECT s.id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ANY(${sql.param(stopping)}::text[])))`;
   const sourcePlaces = sql`(SELECT e.id FROM environments e JOIN projects p ON p.id = e.project_id WHERE (p.slug, e.slug) IN (SELECT * FROM unnest(${sql.param(refs.map((ref) => ref.to.project))}::text[], ${sql.param(refs.map((ref) => ref.to.environment))}::text[])))`;
   const marked = copying(sql`(${secretVersions.secretId}, ${secretVersions.version}) IN (SELECT s.id, s.current_version FROM secrets s
     JOIN unnest(${sql.param(marks)}::text[], ${sql.param(marks.map((key) => byKey.get(key)!.nature!))}::text[]) AS m (key, nature) ON m.key = s.key
     WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.current_version IS NOT NULL AND s.nature IS DISTINCT FROM m.nature)`);
   const read = {
-    ...callerParts(shown.token, sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(slugs)}::text[])
-      UNION SELECT src.project_id FROM secrets s JOIN secrets src ON src.id = s.source_id WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ANY(${sql.param(returning)}::text[]))`),
     project: part(projects, sql`${projects.slug} = ANY(${sql.param(slugs)}::text[])`),
     environment: environmentPart,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ANY(${sql.param(items.map((item) => item.key))}::text[])`),
@@ -198,23 +172,20 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     replaced: part(secretVersions, sql`${secretVersions.id} = ANY(${sql.param(replacing)}::uuid[])`),
   };
   const placed = placeOf(projectSlug, environmentSlug);
-  const refused = refusedTo('secret.write', shown, vault, {
-    where: { project: projectSlug, environment: environmentSlug },
-    objects: (seen: Seen<typeof read>) => {
-      const { place, environment, config: own } = placed(seen);
-      return [...(place === undefined ? [] : [`project:${place.id}`]), ...[environment, own].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
-    },
-  });
-  return {
+  return authenticatedOp(shown, vault, {
+    action: 'secret.write', projects: sql`(SELECT p.id FROM projects p WHERE p.slug = ANY(${sql.param(slugs)}::text[])
+      UNION SELECT src.project_id FROM secrets s JOIN secrets src ON src.id = s.source_id WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ANY(${sql.param(returning)}::text[]))`,
     read,
     ...(marks.length > 0 ? { beside: { weighed: marked.weighed } } : {}),
-    denied: (seen: Seen<typeof read>, at: number, refusal: Refusal) => {
-      const said = refused(seen, at, refusal);
-      return said !== null && refusal.refused === 'not_owner' ? { ...said, action: 'secret.loosen' } : said;
+    denied: {
+      action: code => code === 'not_owner' ? 'secret.loosen' : 'secret.write',
+      where: { project: projectSlug, environment: environmentSlug },
+      objects: seen => {
+        const { place, environment, config: own } = placed(seen);
+        return [...(place === undefined ? [] : [`project:${place.id}`]), ...[environment, own].flatMap((row) => (row === undefined ? [] : [`environment:${row.id}`]))];
+      },
     },
-    decide(seen: Seen<typeof read>, at: number, unsealed, _checked, beside) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+    decide({ caller, seen, at, unsealed, beside }) {
       const now = new Date(at);
       const { place, environment: named, config: own } = placed(seen);
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
@@ -231,8 +202,8 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         else if (unsealed.environment > 0) return { refused: 'unreadable' };
         else if (!items.some((item) => item.value !== undefined)) return { refused: 'unknown_key' };
         else {
-          const chained = chainOf(named, seen.parent);
-          if (chained !== 'ok') return { refused: chained };
+          const chained = resolveChain(named, seen.parent, 'extend');
+          if ('refused' in chained) return chained;
           environment = made = { id: config.id, projectId: place.id, slug: config.slug, name: config.slug, createdAt: now, archivedAt: null, parentId: named.id, owner: caller.principal, protected: false, frozenCredentials: [] };
         }
       }
@@ -438,7 +409,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
         answer: { keys: Object.fromEntries(answered), outcomes: Object.fromEntries(outcomes) },
       };
     },
-  };
+  });
 }
 
 function keyObjects(caller: Asking, project: { id: string }, environment: { id: string }, personal?: { id: string }) {
@@ -449,8 +420,8 @@ function keyObjects(caller: Asking, project: { id: string }, environment: { id: 
 }
 
 function keyReads(token: Buffer, slug: string, name: string, mine: boolean) {
-  const { project, here, environment } = keysPlace(token, slug, name, mine);
-  const base = { ...callerParts(token, project), project: part(projects, sql`${projects.slug} = ${slug}`), environment };
+  const { project, here, environment } = placeChainPart(token, slug, name, mine);
+  const base = { project: part(projects, sql`${projects.slug} = ${slug}`), environment };
   return { project, here, base };
 }
 
@@ -467,23 +438,21 @@ function editKeys<P extends KeyBase, A>(
   const { project, environment, mine = false, op } = input;
   const placed = placeOf(project, environment);
   const over = op === 'missing.dismiss' && input.keys.length > MOST_KEYS;
-  return {
-    read,
-    denied: refusedTo(op, shown, vault, {
+  return authenticatedOp(shown, vault, {
+    action: op, projects: projectOf(project), read,
+    denied: {
       where: { project, environment },
       objects: (seen: Seen<KeyBase>) => {
-        const { place, environment: named, config } = placed(seen);
+        const { place, environment: named, config } = placed(seen as Seen<KeyBase>);
         return [
           ...(place === undefined ? [] : [`project:${place.id}`]),
           ...(named === undefined ? [] : [`environment:${named.id}`]),
           ...(mine && op !== 'secret.refile' && config !== undefined ? [`environment:${config.id}`] : []),
         ];
       },
-    }),
-    decide(seen: Seen<P> & Seen<KeyBase>, at, unsealed: Unsealed<P>) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
-      const { place, environment: named, config } = placed(seen);
+    },
+    decide({ caller, seen, at, unsealed }) {
+      const { place, environment: named, config } = placed(seen as Seen<KeyBase>);
       if (place === undefined || named === undefined || named.owner !== null) return { refused: 'no_access' };
       const denied = deniedIn(caller, named, mine, ['secret.write']);
       if (denied !== undefined) return denied;
@@ -497,7 +466,7 @@ function editKeys<P extends KeyBase, A>(
       if (!live(config)) return { refused: 'no_access' };
       return decide({ caller, place, named, environment: config, seen, unsealed, at });
     },
-  };
+  });
 }
 
 function secretRename(input: Presented & SecretRename, vault: Deciding): Operation<Parts, Answers['secret.rename']> {
@@ -515,10 +484,7 @@ function secretRename(input: Presented & SecretRename, vault: Deciding): Operati
     SELECT e.id FROM environments e WHERE e.parent_id = ${here}
     UNION SELECT e.id FROM environments e JOIN below ON e.parent_id = below.id
   ) SELECT id FROM below)`;
-  const above = sql`(WITH RECURSIVE above (id, parent_id, depth) AS (
-    SELECT e.id, e.parent_id, 0 FROM environments e WHERE e.id = ${here}
-    UNION SELECT e.id, e.parent_id, above.depth + 1 FROM environments e JOIN above ON e.id = above.parent_id WHERE above.depth < ${MAX_PARENTS}
-  ) SELECT id FROM above)`;
+  const above = placeChain(sql`e.id = ${here}`);
   const read = {
     ...base,
     environments: part(environments, sql`${environments.projectId} = ${project}`),
@@ -655,11 +621,10 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
   const shown = presented(input);
   const { project: projectSlug, environment: environmentSlug, key } = input;
   if (!text(projectSlug) || !text(environmentSlug) || typeof key !== 'string' || !KEY.test(key)) throw new TypeError('a reference is broken by its key, named by its place\'s slugs and its name');
-  const { project, here, environment } = keysPlace(shown.token, projectSlug, environmentSlug, false);
+  const { project, here, environment } = placeChainPart(shown.token, projectSlug, environmentSlug, false);
   const source = sql`(SELECT s.source_id FROM secrets s WHERE s.project_id = ${project} AND s.environment_id = ${here} AND s.key = ${key})`;
   const sourceProject = sql`(SELECT s.project_id FROM secrets s WHERE s.id IN ${source})`;
   const read = {
-    ...callerParts(shown.token, sql`(SELECT ${project} UNION SELECT * FROM ${sourceProject} AS source (project_id))`),
     project: part(projects, sql`${projects.slug} = ${projectSlug} OR ${projects.id} IN ${sourceProject}`),
     environment,
     secret: part(secrets, sql`${secrets.projectId} = ${project} AND ${secrets.environmentId} = ${here} AND ${secrets.key} = ${key}`),
@@ -667,18 +632,16 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
     sourcePlace: part(environments, sql`${environments.id} IN (SELECT s.environment_id FROM secrets s WHERE s.id IN ${source})`),
   };
   const placed = placeOf(projectSlug, environmentSlug);
-  return {
-    read,
-    denied: refusedTo('reference.break', shown, vault, {
+  return authenticatedOp(shown, vault, {
+    action: 'reference.break', projects: sql`(SELECT ${project} UNION SELECT * FROM ${sourceProject} AS source (project_id))`, read,
+    denied: {
       where: { project: projectSlug, environment: environmentSlug },
-      objects: (seen: Seen<typeof read>) => {
+      objects: seen => {
         const { place, environment } = placed(seen);
         return [...(place === undefined ? [] : [`project:${place.id}`]), ...(environment === undefined ? [] : [`environment:${environment.id}`])];
       },
-    }),
-    decide(seen: Seen<typeof read>, at: number, unsealed) {
-      const caller = asking(seen, shown, vault, at);
-      if ('refused' in caller) return caller;
+    },
+    decide({ caller, seen, at, unsealed }) {
       const { place, environment } = placed(seen);
       if (place === undefined || environment === undefined || environment.owner !== null) return { refused: 'no_access' };
       const writes = caller.may('secret.write', environment);
@@ -702,7 +665,7 @@ function referenceBreak(input: Presented & ReferenceBreak, vault: Deciding): Ope
         answer: { source: whose === undefined || where === undefined ? null : { project: whose.slug, environment: where.slug, key: from!.key } },
       };
     },
-  };
+  });
 }
 
 function missingDismiss(input: Presented & MissingDismiss, vault: Deciding): Operation<Parts, Answers['missing.dismiss']> {

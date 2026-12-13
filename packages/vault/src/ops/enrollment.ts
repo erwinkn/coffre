@@ -7,12 +7,13 @@ import type { Answers, Asked, EnrollmentChanges } from '@coffre/core/vault';
 import { bindings, enrollmentCodes, environments } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { callerParts, live, refusedTo, type Asking } from '../caller.ts';
+import { live, type Asking } from '../caller.ts';
 import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
 import { endOf, heldUntil } from '../credential-time.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { asking, said } from './asking.ts';
+import { authenticatedOp, type CallerParts } from './op.ts';
+import { asking } from './asking.ts';
 import type { Operations } from './index.ts';
 import { HASH, presented, text, traced } from './input.ts';
 import { managesSealed, onSession, projectsOf, runs, serviceParts } from './services.ts';
@@ -72,13 +73,12 @@ function management(input: Manage, vault: Deciding) {
   const { member, binding } = input;
   if (!text(member) || !SERVICE_MEMBER.test(member) || !text(binding) || !ROW_ID.test(binding)) throw new TypeError('enrollment needs a service and a binding id');
   const read = {
-    ...callerParts(shown.token, projectsOf(member)), ...serviceParts(member),
+    ...serviceParts(member),
     target: part(bindings, sql`${bindings.id} = ${binding}::uuid`),
     codes: part(enrollmentCodes, input.op === 'enrollment.promote' ? sql`${enrollmentCodes.bindingId} = ${binding} AND (superseded_at IS NULL OR id = ${input.enrollment})` : sql`false`),
   };
-  const authorized = (seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) => {
-    const caller = asking(seen, shown, vault, at);
-    if ('refused' in caller) return caller;
+  type Read = CallerParts & typeof read;
+  const authorized = (caller: Asking, seen: Seen<Read>, at: number, unsealed: Unsealed<Read>) => {
     if (Object.values(unsealed).some(n => n > 0)) return { refused: 'tampered' };
     if (caller.credential.ancestors !== null || caller.credential.enrollmentId !== null) return { refused: 'no_access' };
     const [target] = seen.target;
@@ -106,55 +106,62 @@ function management(input: Manage, vault: Deciding) {
       }
     }
     if (until <= at + WRITE_MS) return { refused: 'expired' };
-    return { caller, target, policy, until: until - WRITE_MS };
+    return { target, policy, until: until - WRITE_MS };
   };
   const objects = [`principal:${member}`, `binding:${binding}`];
-  return { read, shown, authorized, objects, denied: refusedTo(input.op, shown, vault) };
+  const spec = { read, projects: projectsOf(member), action: input.op, databaseClock: () => true };
+  return { spec, shown, authorized, objects };
 }
 
 function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts, Answers['enrollment.mint']> {
   const { codeHash, codeHint, expiresAt } = input;
   if (!text(codeHash) || !HASH.test(codeHash) || !text(codeHint) || !/^coffre_enr_…[A-Za-z0-9_-]{4}$/.test(codeHint) || (expiresAt !== undefined && (!text(expiresAt) || !Number.isFinite(Date.parse(expiresAt))))) throw new TypeError('mint needs the code digest, its four-character hint and an optional expiry');
-  const { read, authorized, shown, denied, objects } = management(input, vault);
+  const { spec, authorized, shown, objects } = management(input, vault);
   const id = randomUUID();
   const beside = { outstanding: sql`SELECT jsonb_build_object('count', count(*)) AS row FROM enrollment_codes WHERE binding_id = ${input.binding} AND superseded_at IS NULL` };
-  return { read, beside, denied, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, counts, { caller: callerAt } = { caller: at, target: at }) {
-    const auth = authorized(seen, callerAt, unsealed);
-    if ('refused' in auth) return { refused: auth.refused! };
-    if (Number(counts!.outstanding![0]!.count) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
-    const { caller, target, policy, until } = auth;
-    const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
-    const end = expiresAt === undefined ? limit : Date.parse(expiresAt);
-    const mintBy = end - 2 * WRITE_MS;
-    if (mintBy <= at || end > limit) return { refused: 'invalid' };
-    const scope = mintedScope(target, policy, caller, seen.beside);
-    const row = { id, bindingId: target.id, codeHash: Buffer.from(codeHash, 'hex'), codeHint, scope: JSON.stringify(scope), createdAt: new Date(at), createdBy: caller.principal, createdWith: caller.credential.id, expiresAt: new Date(end), supersededAt: null };
-    return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), mintBy),
-      entry: said(input.op, caller, shown, [...objects, `enrollment_code:${id}`], { member: input.member, binding: target.id, enrollment: id, codeHint, scope, expiresAt: row.expiresAt.toISOString() }),
-      answer: { id, binding: target.id, codeHint, scope, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() } };
-  } };
+  return authenticatedOp(shown, vault, {
+    ...spec, beside,
+    decide({ caller, seen, at, callerAt, unsealed, audit, beside: counts }) {
+      const auth = authorized(caller, seen, callerAt, unsealed);
+      if ('refused' in auth) return { refused: auth.refused! };
+      if (Number(counts!.outstanding![0]!.count) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
+      const { target, policy, until } = auth;
+      const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
+      const end = expiresAt === undefined ? limit : Date.parse(expiresAt);
+      const mintBy = end - 2 * WRITE_MS;
+      if (mintBy <= at || end > limit) return { refused: 'invalid' };
+      const scope = mintedScope(target, policy, caller, seen.beside);
+      const row = { id, bindingId: target.id, codeHash: Buffer.from(codeHash, 'hex'), codeHint, scope: JSON.stringify(scope), createdAt: new Date(at), createdBy: caller.principal, createdWith: caller.credential.id, expiresAt: new Date(end), supersededAt: null };
+      return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), mintBy),
+        entry: audit([...objects, `enrollment_code:${id}`], { member: input.member, binding: target.id, enrollment: id, codeHint, scope, expiresAt: row.expiresAt.toISOString() }),
+        answer: { id, binding: target.id, codeHint, scope, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() } };
+    },
+  });
 }
 
 function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation<Parts, Answers['enrollment.promote']> {
   if (!text(input.enrollment) || !ROW_ID.test(input.enrollment)) throw new TypeError('promote needs an enrollment id');
-  const { read, authorized, shown, denied, objects } = management(input, vault);
+  const { spec, authorized, shown, objects } = management(input, vault);
   const beside = { drain: sql`SELECT jsonb_build_object('end', max(c.expires_at)) AS row FROM credentials c
     WHERE c.kind = 'workload' AND c.ancestors IS NULL AND c.enrollment_id IN
       (SELECT id FROM enrollment_codes WHERE binding_id = ${input.binding} AND id <> ${input.enrollment} AND superseded_at IS NULL)` };
-  return { read, denied, beside, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt } = { caller: at, target: at }) {
-    const auth = authorized(seen, callerAt, unsealed);
-    if ('refused' in auth) return { refused: auth.refused! };
-    const code = seen.codes.find(row => row.id === input.enrollment);
-    if (!code) return { refused: 'unknown_code' };
-    if (code.supersededAt !== null) return { refused: 'superseded' };
-    if (code.expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
-    const others = seen.codes.filter(row => row.id !== code.id);
-    const superseded = others.map(row => row.id).sort();
-    const now = new Date(at);
-    const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
-    return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), heldUntil(code)),
-      entry: said(input.op, auth.caller, shown, [...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
-  } };
+  return authenticatedOp(shown, vault, {
+    ...spec, beside,
+    decide({ caller, seen, at, callerAt, unsealed, audit }) {
+      const auth = authorized(caller, seen, callerAt, unsealed);
+      if ('refused' in auth) return { refused: auth.refused! };
+      const code = seen.codes.find(row => row.id === input.enrollment);
+      if (!code) return { refused: 'unknown_code' };
+      if (code.supersededAt !== null) return { refused: 'superseded' };
+      if (code.expiresAt.getTime() <= at + WRITE_MS) return { refused: 'expired' };
+      const others = seen.codes.filter(row => row.id !== code.id);
+      const superseded = others.map(row => row.id).sort();
+      const now = new Date(at);
+      const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
+      return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), heldUntil(code)),
+        entry: audit([...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
+    },
+  });
 }
 
 function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers['enrollment.tripwire']> {
