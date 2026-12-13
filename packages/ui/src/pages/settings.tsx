@@ -12,6 +12,7 @@ import { ActionModal } from '../components/reviewed-modal';
 import { RolesSettings } from '../components/role-editor';
 import { ScopeField } from '../components/role-field';
 import { Toggletip } from '../components/ui';
+import { KeyVerifier } from '../components/verify-key';
 
 export function SettingsPage() {
   const { auth, capabilities } = useShell();
@@ -124,6 +125,7 @@ function Keys({ keys }: { keys: RouteOutput<'GET /audit/keys'> }) {
           </span>
         </Fact>
       </dl>
+      <KeyVerifier keys={keys} />
     </Card>
   );
 }
