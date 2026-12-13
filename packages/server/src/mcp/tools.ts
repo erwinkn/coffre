@@ -1,137 +1,78 @@
-import { apiMember, type JsonObject } from '@coffre/client';
-import { makesProjects, PERMISSIONS, runsInstance, type Permission } from '@coffre/core/access';
-import type { McpScope } from '@coffre/core/mcp';
-import type { Called, Presented } from '@coffre/core/vault';
+import { apiMember } from '@coffre/client';
+import { makesProjects, PERMISSIONS, runsInstance } from '@coffre/core/access';
+import type { Called } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import { canAnywhere } from '../api/caller.ts';
-import type { ApiContext } from '../api/context.ts';
-import { badRequest } from '../api/errors.ts';
 import { runRoute } from '../api/router.ts';
-import { secret, SECRET_TOOLS, type Change } from './changes.ts';
-import { environment, member, MEMBER_TOOLS } from './members.ts';
+import { environment, LIST_SCHEMA, member, objSchema, readTool, secret, splitPath, type Connection, type Need, type Tool, type ToolContext, type ToolResult } from './adapt.ts';
+import { SECRET_TOOLS } from './changes.ts';
+import { MEMBER_TOOLS } from './members.ts';
 import { SERVICE_TOOLS } from './services.ts';
 
-export type ToolResult = { structured: object; text?: string };
-
-export type Connection = { called: Called; id: string; scopes: McpScope[]; shown: Presented };
-
-export type ToolContext = { ctx: ApiContext; connection: Connection };
-
-export type Tool<I extends z.ZodObject = z.ZodObject> = {
-  name: string;
-  title: string;
-  description: string;
-  scope: McpScope;
-  needs: Need;
-  readOnly: boolean;
-  idempotent: boolean;
-  destructive: boolean;
-  input: I;
-  output: JsonObject;
-  run?: (tool: ToolContext, args: z.infer<I>) => Promise<ToolResult>;
-  change?: Change<I>;
-};
-
-const object = (properties: JsonObject, required = Object.keys(properties)) => ({ type: 'object', properties, required });
-const list = { type: 'array' };
-
-function tool<I extends z.ZodObject>(definition: Tool<I>): Tool {
-  // Safety: The dispatcher validates the arguments with definition.input before calling run.
-  return definition as Tool;
-}
-
-function split(path: string, count: 2 | 3, shape: string): string[] {
-  const parts = path.split('/');
-  if (parts.length !== count || parts.some((part) => part === '')) throw badRequest(`${path} is no ${shape}`);
-  return parts;
-}
+export type { Connection, Need, Tool, ToolContext, ToolResult };
 
 const READ_TOOLS: readonly Tool[] = [
-  tool({
+  readTool({
     name: 'whoami',
     needs: 'anyone',
     title: 'Who am I',
     description: 'The person this connection acts as, their role, every project and environment they can reach, and what this connection may do.',
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
     input: z.object({}).strict(),
-    output: object({ me: { type: 'object' }, connection: { type: 'object' } }),
+    output: objSchema({ me: { type: 'object' }, connection: { type: 'object' } }),
     run: async ({ ctx, connection }) => ({
       structured: { me: await runRoute('GET /me', {}, undefined, ctx), connection: { id: connection.id, scopes: connection.scopes } },
     }),
   }),
-  tool({
+  readTool({
     name: 'list_projects',
     needs: 'anyone',
     title: 'List projects',
     description: 'The projects and environments the person can see, with their folders and whether they are archived.',
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
     input: z.object({}).strict(),
-    output: object({ projects: list }),
+    output: objSchema({ projects: LIST_SCHEMA }),
     run: async ({ ctx }) => ({ structured: await runRoute('GET /projects', {}, undefined, ctx) }),
   }),
-  tool({
+  readTool({
     name: 'list_secrets',
     needs: 'secret.use',
     title: 'List secrets',
     description: "An environment's keys: each one's version, folder, who last changed it and when (`updatedAt`; a reference's value is its source's), and whether it is a reference to another secret; and `rotateAfterDays`, the days a value may go unchanged before it is due for rotation. In a fork, `parents` names the environments it inherits from, and each key's `parent` says whether it is inherited, overridden or removed, and from where. Never a value.",
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
     input: z.object({ environment }).strict(),
-    output: object({ keys: list, permissions: list }),
+    output: objSchema({ keys: LIST_SCHEMA, permissions: LIST_SCHEMA }),
     run: async ({ ctx }, args) => {
-      const [project, environment] = split(args.environment, 2, 'project/environment');
-      return { structured: await runRoute('GET /secrets/:project/:environment', { project: project!, environment: environment! }, undefined, ctx) };
+      const [project, env] = splitPath(args.environment, 2, 'project/environment');
+      return { structured: await runRoute('GET /secrets/:project/:environment', { project: project!, environment: env! }, undefined, ctx) };
     },
   }),
-  tool({
+  readTool({
     name: 'secret_history',
     needs: 'secret.use',
     title: 'Secret history',
     description: "A secret's versions, newest first: who made each and when. Never a value.",
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
     input: z.object({ secret }).strict(),
-    output: object({ versions: list }),
+    output: objSchema({ versions: LIST_SCHEMA }),
     run: async ({ ctx }, args) => {
-      const [project, environment, key] = split(args.secret, 3, 'project/environment/KEY');
-      return { structured: await runRoute('GET /secrets/:project/:environment/:key/versions', { project: project!, environment: environment!, key: key! }, {}, ctx) };
+      const [project, env, key] = splitPath(args.secret, 3, 'project/environment/KEY');
+      return { structured: await runRoute('GET /secrets/:project/:environment/:key/versions', { project: project!, environment: env!, key: key! }, {}, ctx) };
     },
   }),
-  tool({
+  readTool({
     name: 'list_access',
     needs: 'services',
     title: 'List access',
-    description: "Who is a member, their instance role and its scope, and their grants: those you manage access for, and the service accounts you manage. Given a place, a project or project/environment, only those who reach it: by a grant there, or by their instance role.",
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
+    description: 'Who is a member, their instance role and its scope, and their grants: those you manage access for, and the service accounts you manage. Given a place, a project or project/environment, only those who reach it: by a grant there, or by their instance role.',
     input: z.object({ place: z.string().min(1).max(200).optional().describe('A project or project/environment: market, market/prod') }).strict(),
-    output: object({ members: list }),
+    output: objSchema({ members: LIST_SCHEMA }),
     run: async ({ ctx }, { place }) => ({ structured: await runRoute('GET /members', {}, place === undefined ? {} : { path: place }, ctx) }),
   }),
-  tool({
+  readTool({
     name: 'describe_member',
     needs: 'services',
     title: 'Describe a member',
-    description: "What a member holds: their grants, and what they have read. For a service account, also its tokens and the CI workloads it trusts. Those who run the instance describe anyone; anyone else, the service accounts they manage, without what they read.",
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
+    description: 'What a member holds: their grants, and what they have read. For a service account, also its tokens and the CI workloads it trusts. Those who run the instance describe anyone; anyone else, the service accounts they manage, without what they read.',
     input: z.object({ member }).strict(),
-    output: object({ member: { type: 'object' } }),
+    output: objSchema({ member: { type: 'object' } }),
     run: async ({ ctx, connection }, args) => {
       const name = apiMember(args.member);
       const params = { member: name };
@@ -143,57 +84,44 @@ const READ_TOOLS: readonly Tool[] = [
       return { structured: { member: report, tokens, bindings } };
     },
   }),
-  tool({
+  readTool({
     name: 'read_audit_log',
     needs: 'audit.read',
     title: 'Read the audit log',
     description: 'The audit log, newest first: what was done, by whom, where, allowed or refused. 50 entries a call unless asked; page back with `before`, the oldest seq seen.',
-    scope: 'read',
-    readOnly: true,
-    idempotent: true,
-    destructive: false,
-    input: z
-      .object({
-        path: z.string().min(1).max(300).optional().describe('Only entries about a project, environment or secret'),
-        actor: member.optional().describe('Only entries by this member'),
-        decision: z.enum(['allow', 'deny']).optional(),
-        before: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional().describe('Only entries older than this seq'),
-        limit: z.number().int().min(1).max(200).optional(),
-      })
-      .strict(),
-    output: object({ entries: list }),
+    input: z.object({
+      path: z.string().min(1).max(300).optional().describe('Only entries about a project, environment or secret'),
+      actor: member.optional().describe('Only entries by this member'),
+      decision: z.enum(['allow', 'deny']).optional(),
+      before: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional().describe('Only entries older than this seq'),
+      limit: z.number().int().min(1).max(200).optional(),
+    }).strict(),
+    output: objSchema({ entries: LIST_SCHEMA }),
     run: async ({ ctx }, { actor, limit, ...rest }) => ({
       structured: await runRoute('GET /audit', {}, { ...rest, ...(actor === undefined ? {} : { actor: apiMember(actor) }), limit: limit ?? 50 }, ctx),
     }),
   }),
+  readTool({
+    name: 'reveal_secret_values',
+    needs: 'secret.read',
+    scope: 'reveal',
+    title: 'Reveal secret values',
+    description: 'Read the values of one secret or of a whole environment into this conversation. Use it only when the person wants you to see the values.',
+    input: z.object({ path: z.string().min(1).max(300).describe('An environment, market/prod, or one secret, market/prod/STRIPE_KEY') }).strict(),
+    output: objSchema({ path: { type: 'string' }, values: { type: 'object' }, sensitive: LIST_SCHEMA }),
+    run: async ({ ctx }, { path }) => {
+      const { values, sensitive } = await runRoute('POST /reveals', {}, { path }, ctx);
+      const left = sensitive.length === 0 ? '' : `\n\nLeft out, sensitive, which nobody sees and apps use through the credential proxy: ${sensitive.join(', ')}`;
+      return {
+        structured: { path, values, sensitive },
+        text: `These values are now part of this conversation and its history.\n\n${JSON.stringify(values, null, 2)}${left}`,
+      };
+    },
+  }),
 ];
 
-const REVEAL_VALUES = tool({
-  name: 'reveal_secret_values',
-  needs: 'secret.read',
-  title: 'Reveal secret values',
-  description: 'Read the values of one secret or of a whole environment into this conversation. Use it only when the person wants you to see the values.',
-  scope: 'reveal',
-  readOnly: true,
-  idempotent: true,
-  destructive: false,
-  input: z.object({ path: z.string().min(1).max(300).describe('An environment, market/prod, or one secret, market/prod/STRIPE_KEY') }).strict(),
-  output: object({ path: { type: 'string' }, values: { type: 'object' }, sensitive: list }),
-  run: async ({ ctx }, { path }) => {
-    const { values, sensitive } = await runRoute('POST /reveals', {}, { path }, ctx);
-    const left = sensitive.length === 0 ? '' : `\n\nLeft out, sensitive, which nobody sees and apps use through the credential proxy: ${sensitive.join(', ')}`;
-    return {
-      structured: { path, values, sensitive },
-      text: `These values are now part of this conversation and its history.\n\n${JSON.stringify(values, null, 2)}${left}`,
-    };
-  },
-});
-
-export const TOOLS: readonly Tool[] = [...READ_TOOLS, REVEAL_VALUES, ...SECRET_TOOLS, ...MEMBER_TOOLS, ...SERVICE_TOOLS];
-
+export const TOOLS: readonly Tool[] = [...READ_TOOLS, ...SECRET_TOOLS, ...MEMBER_TOOLS, ...SERVICE_TOOLS];
 export const TOOL_BY_NAME = new Map(TOOLS.map((entry) => [entry.name, entry]));
-
-export type Need = 'anyone' | 'new-project' | 'services' | Permission;
 
 export function usable(called: Called, tool: Tool): boolean {
   const { needs } = tool;
@@ -224,6 +152,6 @@ export function listed(entry: Tool) {
 export const INSTRUCTIONS = [
   "coffre keeps this team's secrets. These tools act as the person who connected them, and never beyond their access.",
   'Never ask the person to paste a secret into the conversation.',
-  'To use secrets in a command, run it in the person\'s terminal as `coffre run <project>/<env> [<project>/<env> …] -- <command>`, with the CLI signed in: the values go to the process, never the conversation, so avoid commands that print them.',
+  "To use secrets in a command, run it in the person's terminal as `coffre run <project>/<env> [<project>/<env> …] -- <command>`, with the CLI signed in: the values go to the process, never the conversation, so avoid commands that print them.",
   'reveal_secret_values puts values into the conversation: use it only when the person wants you to see them.',
 ].join(' ');

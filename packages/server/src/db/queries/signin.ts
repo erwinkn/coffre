@@ -3,13 +3,15 @@ import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
+import { atTime, iso, isoOrNull, liveCredential } from './sql.ts';
+
 export async function waitingDeviceLogins(db: Queryable, ip: string | null, at: Date): Promise<{ here: number; all: number }> {
   const [counted] = await rowsOf<{ here: number; all: number }>(
     db,
     sql`
       SELECT count(*) FILTER (WHERE client_ip IS NOT DISTINCT FROM ${ip})::int AS here, count(*)::int AS "all"
       FROM device_logins
-      WHERE expires_at > ${at.toISOString()}::timestamptz AND decided_at IS NULL`,
+      WHERE expires_at > ${atTime(at)} AND decided_at IS NULL`,
   );
   return counted ?? { here: 0, all: 0 };
 }
@@ -22,10 +24,10 @@ export async function waitingDeviceLogin(db: Queryable, userCode: string, at: Da
     sql`
       SELECT user_code, client_label, client_ip, created_at, expires_at
       FROM device_logins
-      WHERE user_code = ${userCode} AND expires_at > ${at.toISOString()}::timestamptz AND decided_at IS NULL`,
+      WHERE user_code = ${userCode} AND expires_at > ${atTime(at)} AND decided_at IS NULL`,
   );
   if (row === undefined) return null;
-  return { userCode: row.user_code, clientLabel: row.client_label, clientIp: row.client_ip, createdAt: new Date(row.created_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString() };
+  return { userCode: row.user_code, clientLabel: row.client_label, clientIp: row.client_ip, createdAt: iso(row.created_at), expiresAt: iso(row.expires_at) };
 }
 
 export type SessionRow = {
@@ -47,8 +49,6 @@ export type IdentityRow = { id: string; provider: string; email: string | null; 
 export const SESSIONS_LISTED = 200;
 export const IDENTITIES_LISTED = 50;
 
-const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
-
 export async function liveSessions(db: Queryable, principal: string, at: Date, policy: PasskeyPolicy, current: string): Promise<{ sessions: SessionRow[]; more: boolean }> {
   const rows = await rowsOf<{
     id: string; kind: 'browser' | 'cli'; label: string | null; confirmed_at: Date | string | null; token_hint: string | null; provider: string | null;
@@ -58,10 +58,9 @@ export async function liveSessions(db: Queryable, principal: string, at: Date, p
     sql`
       SELECT c.id, c.kind, c.label, c.token_hint, i.provider, c.confirmed_at, c.created_at, c.expires_at, c.last_used_at, c.last_used_ip
       FROM principals m
-      JOIN credentials c ON c.principal = m.id AND c.generation = m.generation
+      JOIN credentials c ON ${liveCredential(sql`c`, at)}
       LEFT JOIN identities i ON i.id = c.identity_id AND i.principal = c.principal AND i.generation = c.generation
-      WHERE m.id = ${principal} AND m.status = 'active'
-        AND c.revoked_at IS NULL AND c.expires_at > ${at.toISOString()}::timestamptz AND c.frozen_at IS NULL
+      WHERE m.id = ${principal} AND m.status = 'active' AND c.frozen_at IS NULL
         AND c.kind IN ('browser', 'cli') AND c.created_by NOT LIKE 'binding:%'
         AND (c.kind <> 'browser' OR m.passkeys_reset_at IS NULL OR c.created_at >= m.passkeys_reset_at)
         AND (c.kind <> 'browser' OR ${policy === 'off'} OR c.confirmed_at IS NOT NULL OR (${policy === 'optional'} AND m.passkeys IS NULL))
@@ -74,11 +73,11 @@ export async function liveSessions(db: Queryable, principal: string, at: Date, p
     kind: row.kind,
     label: row.label,
     hint: row.token_hint ?? '',
-    confirmedAt: iso(row.confirmed_at),
+    confirmedAt: isoOrNull(row.confirmed_at),
     provider: row.provider,
-    createdAt: iso(row.created_at)!,
-    expiresAt: iso(row.expires_at)!,
-    lastUsedAt: iso(row.last_used_at),
+    createdAt: iso(row.created_at),
+    expiresAt: iso(row.expires_at),
+    lastUsedAt: isoOrNull(row.last_used_at),
     lastUsedIp: row.last_used_ip,
     current: row.id === current,
   }));
@@ -96,7 +95,9 @@ export async function linkedIdentities(db: Queryable, principal: string): Promis
       ORDER BY i.created_at, i.id
       LIMIT ${IDENTITIES_LISTED + 1}`,
   );
-  const identities = rows.slice(0, IDENTITIES_LISTED).map((row) => ({ id: row.id, provider: row.provider, email: row.email, createdAt: iso(row.created_at)!, lastSignInAt: iso(row.last_sign_in_at) }));
+  const identities = rows.slice(0, IDENTITIES_LISTED).map((row) => ({
+    id: row.id, provider: row.provider, email: row.email, createdAt: iso(row.created_at), lastSignInAt: isoOrNull(row.last_sign_in_at),
+  }));
   return { identities, more: rows.length > IDENTITIES_LISTED };
 }
 
@@ -114,7 +115,7 @@ export async function listPasskeys(db: Queryable, principal: string) {
       ORDER BY removed_at DESC LIMIT 1
     ) AS "resetNotice" FROM principals m WHERE m.id = ${principal}`);
   return {
-    passkeys: (row?.passkeys ?? []).map(key => ({ ...key, createdAt: iso(key.createdAt)!, lastTouchedAt: iso(key.lastTouchedAt) })),
-    resetNotice: row?.resetNotice ? { by: row.resetNotice.by, at: iso(row.resetNotice.at)! } : null,
+    passkeys: (row?.passkeys ?? []).map((key) => ({ ...key, createdAt: iso(key.createdAt), lastTouchedAt: isoOrNull(key.lastTouchedAt) })),
+    resetNotice: row?.resetNotice ? { by: row.resetNotice.by, at: iso(row.resetNotice.at) } : null,
   };
 }

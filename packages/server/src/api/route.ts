@@ -30,6 +30,8 @@ export function route<
 }
 
 export const dryRunFlag = z.object({ dryRun: z.enum(['1', 'true']).optional() }).strict();
+export const dryRunAny = z.object({ dryRun: z.string().optional() });
+export const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 
 export const PARAMS: Record<string, z.ZodType<string>> = {
   project: slug,

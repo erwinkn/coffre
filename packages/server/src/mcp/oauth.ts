@@ -1,12 +1,11 @@
-import type { AuthConfig, McpConfig, McpLimits, SigninConfig } from '@coffre/core/identity';
+import type { McpConfig, McpLimits, SigninConfig } from '@coffre/core/identity';
 import { ClientInvalid, clientIdKept, MAX_CLIENT_ID, parseScopes, redirectHost, redirectKind, redirectMatches, type ClientMetadata, type McpScope } from '@coffre/core/mcp';
 
+import { checkRateLimits, mcpOf } from '../api/authority.ts';
 import type { RegisteredClient } from '../db/queries/mcp.ts';
 import { resolveClient, wouldFetch, type Fetching } from './clients.ts';
 
-export function mcpOf(auth: AuthConfig): (SigninConfig & { mcp: McpConfig }) | null {
-  return auth.mode === 'signin' && auth.signin.mcp !== null ? (auth.signin as SigninConfig & { mcp: McpConfig }) : null;
-}
+export { mcpOf };
 
 export const resourceOf = (publicUrl: string) => `${publicUrl}/mcp`;
 
@@ -22,14 +21,13 @@ export class OAuthError extends Error {
 }
 
 export async function admit(limits: McpLimits, sourceIp: string | null): Promise<void> {
-  let passed: boolean;
-  try {
-    const [source, all] = await Promise.all([limits.perSource.limit({ key: `source:${sourceIp ?? 'unknown'}` }), limits.total.limit({ key: 'total' })]);
-    passed = source.success && all.success;
-  } catch {
-    throw new OAuthError('temporarily_unavailable', 'coffre cannot count requests right now: try again shortly', 503);
-  }
-  if (!passed) throw new OAuthError('slow_down', 'too many requests: try again in a minute', 429);
+  const refused = await checkRateLimits(
+    limits,
+    sourceIp,
+    () => new OAuthError('slow_down', 'too many requests: try again in a minute', 429),
+    () => new OAuthError('temporarily_unavailable', 'coffre cannot count requests right now: try again shortly', 503),
+  );
+  if (refused !== null) throw refused;
 }
 
 export function isResource(publicUrl: string, value: string): boolean {
@@ -101,13 +99,9 @@ export async function checkAuthorization(
     redirect: redirectTo(mcp.publicUrl, redirectUri, request.state, { error, error_description: message }),
   });
   if (request.response_type !== 'code') return refuse('unsupported_response_type', 'coffre answers response_type=code only');
-  if (request.code_challenge_method !== 'S256' || !S256_CHALLENGE.test(request.code_challenge ?? '')) {
-    return refuse('invalid_request', 'coffre requires PKCE with S256');
-  }
+  if (request.code_challenge_method !== 'S256' || !S256_CHALLENGE.test(request.code_challenge ?? '')) return refuse('invalid_request', 'coffre requires PKCE with S256');
   if ((request.state ?? '').length > 1024) return refuse('invalid_request', 'the state is longer than 1024 characters');
-  if (request.resource !== undefined && !isResource(mcp.publicUrl, request.resource)) {
-    return refuse('invalid_target', `coffre issues tokens for ${resourceOf(mcp.publicUrl)} only`);
-  }
+  if (request.resource !== undefined && !isResource(mcp.publicUrl, request.resource)) return refuse('invalid_target', `coffre issues tokens for ${resourceOf(mcp.publicUrl)} only`);
   const { scopes, unknown } = parseScopes(request.scope);
   if (unknown.length > 0) return refuse('invalid_scope', `unknown scopes: ${unknown.join(', ')}`);
   return { status: 'ready', client, redirectUri, challenge: request.code_challenge!, scopes };

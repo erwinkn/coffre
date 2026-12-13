@@ -1,43 +1,23 @@
 import type { Queryable } from '@coffre/db';
-import { administers, EVERYWHERE, inScope, isScope, normalScope, runsInstance, type Filter, type InstanceRole, type Permission, type Policy, type Role, type Scope } from '@coffre/core/access';
-import { decodeJson, instanceRole, roleId, scopeInput, slug } from '@coffre/core/schemas';
+import { administers, EVERYWHERE, inScope, normalScope, runsInstance, type Filter, type InstanceRole, type Permission, type Policy, type Role, type Scope } from '@coffre/core/access';
+import { instanceRole, parsePlacePath, roleId, scopeInput, wellFormedText } from '@coffre/core/schemas';
 import type { AccessChange, AccessGrant, Called } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import type { ConnectedApp } from '../../db/queries/mcp.ts';
 import { members, projectNamed, projectSlugs, reportOf, type GrantRow, type MemberRow, type ReportRow } from '../../db/queries/members.ts';
 import type { PlaceRow } from '../../db/queries/places.ts';
-import { can, canAnywhere, definitionOf, permissionsAt, placeOf, projectsReached, type Place } from '../caller.ts';
+import { checkManagesService, managesAnyService } from '../authority.ts';
+import { can, canAnywhere, definitionOf, EMPTY_SCOPE, parseScope, permissionsAt, placeOf, projectsReached, type Place } from '../caller.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, refusal } from '../errors.ts';
-import { formatPath, parsePath, type Path } from '../paths.ts';
+import { compareText, formatPath, idOf, memberOf, parsePath, typeOf, type Path } from '../paths.ts';
 import { route } from '../route.ts';
 import { referenceView, type ReferenceView } from './keys.ts';
-import { manages, managesAny } from './bindings.ts';
 import { tokenScope, tokenView, type TokenView } from './tokens.ts';
 
-const PRINCIPAL = /^(user|token):[^\s:]\S*$/;
-
-export function memberOf(raw: string): string {
-  const member = raw.startsWith('user:') ? raw.toLowerCase() : raw;
-  if (member.length > 256 || !PRINCIPAL.test(member) || member.includes('\0') || !wellFormed(member)) throw badRequest('name a member as user:<email> or token:<name>');
-  return member;
-}
-
-export function wellFormed(text: string): boolean {
-  try {
-    encodeURIComponent(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export const typeOf = (member: string): 'user' | 'service' => (member.startsWith('user:') ? 'user' : 'service');
-const idOf = (member: string) => member.slice(member.indexOf(':') + 1);
-
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export { memberOf, typeOf } from '../paths.ts';
 
 export type MemberGrant = {
   id: string;
@@ -63,12 +43,7 @@ export type Member = {
   grants: MemberGrant[];
 };
 
-export type RemovedMember = {
-  principalType: 'user' | 'service';
-  principalId: string;
-  toRotate: number;
-};
-
+export type RemovedMember = { principalType: 'user' | 'service'; principalId: string; toRotate: number };
 export type MemberStatus = 'active' | 'removed' | 'tampered';
 
 export type MemberAccess = {
@@ -83,29 +58,10 @@ export type MemberAccess = {
   grants: MemberGrant[];
 };
 
-export type ExposedSecret = {
-  project: string;
-  environment: string;
-  key: string;
-  version: number;
-  how: 'read' | 'wrote';
-  at: string;
-};
-
-export type IssuedServiceToken = {
-  id: string;
-  service: string;
-  label: string | null;
-  hint: string;
-  expiresAt: string;
-  lastUsedAt: string | null;
-  scope: Record<string, string> | null;
-};
-
+export type ExposedSecret = { project: string; environment: string; key: string; version: number; how: 'read' | 'wrote'; at: string };
+export type IssuedServiceToken = { id: string; service: string; label: string | null; hint: string; expiresAt: string; lastUsedAt: string | null; scope: Record<string, string> | null };
 export type MadeReference = Omit<ReferenceView, 'createdBy' | 'createdAt'> & { createdBy: string; createdAt: string };
-
 export type { ConnectedApp };
-
 export type WaysIn = { grants: number; sessions: number; tokens: number; identities: number; apps: number };
 
 export type OffboardingReport = {
@@ -129,31 +85,13 @@ export type OffboardingReport = {
   personal: { project: string; of: string; slug: string }[];
 };
 
-export type MemberStanding = {
-  member: string;
-  instanceRole: InstanceRole;
-  scope: Scope;
-  created: boolean;
-  changes?: Record<string, AccessChange>;
-};
-
-export type MemberRemoval = {
-  revoked: WaysIn;
-  report: OffboardingReport | null;
-};
+export type MemberStanding = { member: string; instanceRole: InstanceRole; scope: Scope; created: boolean; changes?: Record<string, AccessChange> };
+export type MemberRemoval = { revoked: WaysIn; report: OffboardingReport | null };
 
 type Standing = Pick<MemberRow, 'id' | 'status' | 'role' | 'scope'>;
 
-function scopeOf(row: Standing): Scope {
-  if (row.scope === null) return EVERYWHERE;
-  const decoded = decodeJson(row.scope);
-  if (decoded.ok && isScope(decoded.value)) return decoded.value;
-  return { projects: { only: [] }, environments: { only: [] } };
-}
-
 export const roleOf = (row: Standing): InstanceRole => (row.status === 'active' && typeOf(row.id) === 'user' ? (row.role as InstanceRole) : 'member');
-
-export const standingOf = (row: Standing): Scope => (roleOf(row) === 'member' ? EVERYWHERE : scopeOf(row));
+export const standingOf = (row: Standing): Scope => (roleOf(row) === 'member' ? EVERYWHERE : row.scope === null ? EVERYWHERE : parseScope(row.scope, EMPTY_SCOPE));
 
 export function scopeView(scope: Scope, slugs: Record<string, string>): Scope {
   const named = (ids: string[]) => ids.flatMap((id) => (Object.hasOwn(slugs, id) ? [slugs[id]!] : [])).sort();
@@ -161,11 +99,7 @@ export function scopeView(scope: Scope, slugs: Record<string, string>): Scope {
   return { projects, environments: scope.environments };
 }
 
-const placeOfGrant = (grant: GrantRow): Place => placeOf(grant.project, grant.environment);
-
-export const grantPlace = (grant: GrantRow) => ({
-  projectId: grant.project.id, environmentId: grant.environment?.id ?? null, role: grant.role,
-});
+export const grantPlace = (grant: GrantRow) => ({ projectId: grant.project.id, environmentId: grant.environment?.id ?? null, role: grant.role });
 
 export async function readersAt(db: Queryable, who: Called, places: readonly Place[], now: Date): Promise<string[][]> {
   if (places.length === 0) return [];
@@ -188,43 +122,34 @@ export async function readersAt(db: Queryable, who: Called, places: readonly Pla
 }
 
 function byPlace(a: GrantRow, b: GrantRow): number {
-  if (a.project.slug !== b.project.slug) return a.project.slug < b.project.slug ? -1 : 1;
+  if (a.project.slug !== b.project.slug) return compareText(a.project.slug, b.project.slug);
   const [x, y] = [a.environment?.slug ?? null, b.environment?.slug ?? null];
-  if (x === y) return 0;
-  if (x === null) return 1;
-  if (y === null) return -1;
-  return x < y ? -1 : 1;
+  return x === y ? 0 : x === null ? 1 : y === null ? -1 : compareText(x, y);
 }
 
-function grantView(member: string, grant: GrantRow): MemberGrant {
-  const environment = grant.environment?.slug ?? null;
-  return {
-    id: `${member}/${grant.project.slug}${environment === null ? '' : `/${environment}`}`,
-    project: grant.project.slug,
-    environment,
-    role: grant.role,
-    roleName: grant.definition?.name ?? grant.role,
-    permissions: (grant.definition?.permissions ?? []) as Permission[],
-    expiresAt: grant.expiresAt,
-  };
-}
-
-function visibleGrants(who: Called, all: boolean, row: MemberRow, include: (grant: GrantRow) => boolean = () => true) {
+function visibleGrants(who: Called, all: boolean, row: MemberRow, include: (grant: GrantRow) => boolean = () => true): MemberGrant[] {
   return row.grants
-    .filter(grant => (all || can(who, 'grant.manage', placeOfGrant(grant))) && include(grant))
+    .filter((grant) => (all || can(who, 'grant.manage', placeOf(grant.project, grant.environment))) && include(grant))
     .sort(byPlace)
-    .map(grant => grantView(row.id, grant));
+    .map((grant) => {
+      const environment = grant.environment?.slug ?? null;
+      return {
+        id: `${row.id}/${grant.project.slug}${environment === null ? '' : `/${environment}`}`,
+        project: grant.project.slug,
+        environment,
+        role: grant.role,
+        roleName: grant.definition?.name ?? grant.role,
+        permissions: (grant.definition?.permissions ?? []) as Permission[],
+        expiresAt: grant.expiresAt,
+      };
+    });
 }
 
 const administrator = ({ holds }: Called) => holds.credentialScope == null && administers(holds.role);
 
 const managing = (who: Called, row: MemberRow): boolean =>
   typeOf(row.id) === 'service' && row.status === 'active'
-  && (runsInstance(who.holds) || (row.account !== null && manages(who, { status: row.status, admittedBy: row.statusChangedBy, setting: row.setting, grants: row.account })));
-
-function reachesAny(who: Called, project: PlaceRow): boolean {
-  return [placeOf(project, null), ...project.environments.map((environment) => placeOf(project, environment))].some((place) => permissionsAt(who, place).length > 0);
-}
+  && (runsInstance(who.holds) || (row.account !== null && checkManagesService(who, { status: row.status, admittedBy: row.statusChangedBy, setting: row.setting, grants: row.account })));
 
 function placesIn(project: PlaceRow, environment: string | undefined): Place[] {
   return [
@@ -241,13 +166,10 @@ function parseUntil(until: string, now: number): string {
 }
 
 const held = z.object({ role: roleId, until: z.string().max(40).nullable() }).strict().nullable();
-
 const accessPatch = z.record(z.string().max(200), z.union([roleId, z.object({ role: roleId, until: z.string().max(40).nullable(), was: held.optional() }).strict(), z.null()]));
 
 const MOST_PLACES = 1000;
-
 type Wanted = AccessGrant['changes'][number] & { path: string };
-
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 
 function heldUntil(until: string): string {
@@ -262,8 +184,8 @@ export function grantChange(principal: string, wanted: readonly Wanted[], admit:
 
 function granted(ctx: ApiContext, principal: string, wanted: Wanted[], admit: boolean | 'create') {
   return changed(ctx, grantChange(principal, wanted, admit), principal, {
-    exists: name => new ApiError('conflict', `${name}: this service account is already active`, 'exists'),
-    stale: name => new ApiError('conflict', `${name}: a grant asked over what it replaces (\`was\`) is not the one held there now. Nothing was changed`, 'stale'),
+    exists: (name) => new ApiError('conflict', `${name}: this service account is already active`, 'exists'),
+    stale: (name) => new ApiError('conflict', `${name}: a grant asked over what it replaces (\`was\`) is not the one held there now. Nothing was changed`, 'stale'),
   });
 }
 
@@ -271,9 +193,7 @@ export function grantsAsked(input: z.output<typeof accessPatch>): Wanted[] {
   const now = Date.now();
   const wanted = Object.entries(input).map(([raw, value]) => {
     const path = parsePath(raw, [1, 2]);
-    if (!slug.safeParse(path.project).success || (path.environment !== undefined && !slug.safeParse(path.environment).success)) {
-      throw badRequest(`${raw}: a grant names a project, or one of its environments, by slug`);
-    }
+    if (parsePlacePath(formatPath(path)) === undefined) throw badRequest(`${raw}: a grant names a project, or one of its environments, by slug`);
     const role = value === null ? null : typeof value === 'string' ? value : value.role;
     const until = value !== null && typeof value === 'object' ? value.until : null;
     const asked: Wanted = { path: formatPath(path), project: path.project, environment: path.environment ?? null, role, expiresAt: until === null ? null : parseUntil(until, now) };
@@ -291,20 +211,19 @@ const byPath = (wanted: readonly Wanted[], changes: readonly AccessChange[]) => 
 
 export const memberRoutes = {
   ...route('GET /members', {
-    input: z.object({ path: z.string().max(200).refine((path) => !path.includes('\0') && wellFormed(path), 'a path is well-formed text, with no NUL').optional() }),
+    input: z.object({ path: wellFormedText(200).optional() }),
     run: async (ctx, { input }): Promise<{ members: Member[]; removed: RemovedMember[] }> => {
       const who = await ctx.caller();
       const path: Path | undefined = input.path === undefined ? undefined : parsePath(input.path, [1, 2]);
-      if (!administrator(who) && !canAnywhere(who, 'grant.manage') && !managesAny(who)) throw refusal('no_access');
+      if (!administrator(who) && !canAnywhere(who, 'grant.manage') && !managesAnyService(who)) throw refusal('no_access');
       const runs = runsInstance(who.holds);
-      const reached = projectsReached(who);
       const target = path === undefined ? undefined : await projectNamed(ctx.db, path.project);
-      if (target === null || (target !== undefined && !runs && !reachesAny(who, target))) throw refusal('no_access', input.path);
+      if (target === null || (target !== undefined && !runs && !placesIn(target, undefined).some((place) => permissionsAt(who, place).length > 0))) throw refusal('no_access', input.path);
       const everyone = path === undefined && administrator(who);
       const asked = target === undefined ? [] : placesIn(target, path?.environment);
       const managesPath = target !== undefined && (runs || asked.some((place) => can(who, 'grant.manage', place)));
       const rows = await members(ctx.db, {
-        within: runs ? null : reached,
+        within: runs ? null : projectsReached(who),
         ...(target === undefined ? {} : { project: target.id }),
         listed: everyone ? 'all' : 'held',
         roles: managesPath,
@@ -345,8 +264,7 @@ export const memberRoutes = {
   ...route('GET /members/:member', {
     run: async (ctx, { params }): Promise<OffboardingReport> => {
       const principal = memberOf(params.member);
-      const who = await ctx.caller();
-      if (!runsInstance(who.holds)) throw refusal('no_access');
+      if (!runsInstance((await ctx.caller()).holds)) throw refusal('no_access');
       const row = await reportOf(ctx.db, principal, new Date());
       if (row === null) throw new ApiError('not_found', 'no such member');
       return reportView(principal, row);
@@ -357,18 +275,17 @@ export const memberRoutes = {
     input: z.object({ path: z.string().max(200).optional() }).optional(),
     run: async (ctx, { params, input }): Promise<MemberAccess> => {
       const path = input?.path === undefined ? undefined : parsePath(input.path, [1, 2]);
-      if (path && (!slug.safeParse(path.project).success || (path.environment !== undefined && !slug.safeParse(path.environment).success))) throw badRequest('a grant path names a project or environment by slug');
+      if (path && parsePlacePath(formatPath(path)) === undefined) throw badRequest('a grant path names a project or environment by slug');
       const principal = memberOf(params.member);
       const who = await ctx.caller();
       const service = typeOf(principal) === 'service';
       const lists = administrator(who) || canAnywhere(who, 'grant.manage');
-      if (!lists && !(service && managesAny(who))) throw refusal('no_access');
+      if (!lists && !(service && managesAnyService(who))) throw refusal('no_access');
       const runs = runsInstance(who.holds);
       const [row] = await members(ctx.db, { path, member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
       const managed = row !== undefined && managing(who, row);
       if (!lists && !managed) throw refusal('no_access');
       if (row === undefined) throw new ApiError('not_found', 'no such member');
-      const visible = (place: Place) => runs || managed || can(who, 'grant.manage', place);
       return {
         member: principal,
         principalType: typeOf(principal),
@@ -377,7 +294,7 @@ export const memberRoutes = {
         instanceRole: roleOf(row),
         scope: runs ? scopeView(standingOf(row), row.scopeSlugs) : null,
         managed,
-        ...(path === undefined ? {} : { pathVisible: row.queriedPlace === null ? runs || managed : visible(row.queriedPlace) }),
+        ...(path === undefined ? {} : { pathVisible: row.queriedPlace === null ? runs || managed : (runs || managed || can(who, 'grant.manage', row.queriedPlace)) }),
         grants: visibleGrants(who, runs || managed, row),
       };
     },
@@ -398,10 +315,9 @@ export const memberRoutes = {
       if (input.scope !== undefined && input.role === undefined) throw badRequest('a scope goes with a role: name the role too');
       if (input.scope !== undefined && input.role === 'member') throw badRequest('a member holds nothing by their role: it takes no scope');
       const asked = input.scope === undefined ? null : normalScope({ projects: input.scope.projects ?? 'all', environments: input.scope.environments ?? 'all' });
-      const answer = await changed(ctx, { op: 'member.put', principal, role: input.role ?? null, scope: asked }, principal, service ? {
-        invalid: name => new ApiError('conflict', `${name}: a service account holds project grants only, never an instance role`, 'invalid'),
+      const { role, scope, created } = await changed(ctx, { op: 'member.put', principal, role: input.role ?? null, scope: asked }, principal, service ? {
+        invalid: (name) => new ApiError('conflict', `${name}: a service account holds project grants only, never an instance role`, 'invalid'),
       } : undefined);
-      const { role, scope, created } = answer;
       const listed = scope === null || scope.projects === 'all' ? [] : 'only' in scope.projects ? scope.projects.only : scope.projects.except;
       const shown = role === 'member' || scope === null ? EVERYWHERE : input.role !== undefined ? (asked ?? EVERYWHERE) : scopeView(scope, listed.length === 0 ? {} : await projectSlugs(ctx.db, listed));
       return { member: principal, instanceRole: role, scope: shown, created };
@@ -431,7 +347,7 @@ export const memberRoutes = {
 
 function reportView(principal: string, row: ReportRow): OffboardingReport {
   const exposed: ExposedSecret[] = row.keys.filter((key) => key.rotate)
-    .sort((a, b) => compare(a.project, b.project) || compare(a.environment, b.environment) || compare(a.key, b.key))
+    .sort((a, b) => compareText(a.project, b.project) || compareText(a.environment, b.environment) || compareText(a.key, b.key))
     .map((key) => ({ project: key.project, environment: key.environment, key: key.key, version: key.version, how: key.wrote ? 'wrote' as const : 'read' as const, at: key.at! }));
   const removed = row.status === 'removed';
   return {
@@ -448,13 +364,8 @@ function reportView(principal: string, row: ReportRow): OffboardingReport {
     exposed,
     rotated: row.keys.length - exposed.length,
     issuedTokens: row.issued.map((token) => ({
-      id: token.id,
-      service: idOf(token.service),
-      label: token.label,
-      hint: token.hint ?? '',
-      expiresAt: token.expiresAt,
-      lastUsedAt: token.lastUsedAt,
-      scope: tokenScope(token.scope, row.slugs),
+      id: token.id, service: idOf(token.service), label: token.label, hint: token.hint ?? '',
+      expiresAt: token.expiresAt, lastUsedAt: token.lastUsedAt, scope: tokenScope(token.scope, row.slugs),
     })),
     apps: row.apps,
     personalTokens: typeOf(principal) === 'user' ? row.tokens.map((token) => tokenView(token, row.slugs)) : [],

@@ -24,11 +24,13 @@ import { z } from 'zod';
 import { members } from '../../db/queries/members.ts';
 import { places } from '../../db/queries/places.ts';
 import { roleRows, rolesWeighed, type RoleRow } from '../../db/queries/policy.ts';
+import { definitionOf } from '../caller.ts';
 import { changed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, notFound, refusal } from '../errors.ts';
+import { compareText, typeOf } from '../paths.ts';
 import { dryRunFlag, route } from '../route.ts';
-import { grantPlace, roleOf, standingOf, typeOf } from './members.ts';
+import { grantPlace, roleOf, standingOf } from './members.ts';
 
 export type RoleView = RoleDefinition & {
   id: string;
@@ -41,7 +43,6 @@ export type RoleView = RoleDefinition & {
 };
 
 export type ChangedRole = Omit<RoleView, 'grants'> & { grants: number | null };
-
 export type RolesView = { roles: RoleView[]; instanceRoles: RoleView[]; editable: boolean };
 
 export type ImpactLine = {
@@ -69,14 +70,9 @@ const roleDefinition = z.object({
 const roleChange = dryRunFlag.extend({ revision: z.string().regex(ROLE_REVISION, 'a revision is what a preview of the change answered').optional() }).strict();
 
 const editsRoles = ({ principal, holds }: Called) => typeOf(principal) === 'user' && runsInstance(holds) && ownsInstance(holds);
-
-function shippedAs(kind: Kind, id: string): RoleDefinition | null {
-  if (kind === 'instance-role') return isInstanceRole(id) ? INSTANCE_ROLES[id] : null;
-  return isBuiltinRole(id) ? ROLES[id] : null;
-}
-
+const shippedAs = (kind: Kind, id: string): RoleDefinition | null =>
+  kind === 'instance-role' ? (isInstanceRole(id) ? INSTANCE_ROLES[id] : null) : (isBuiltinRole(id) ? ROLES[id] : null);
 const fixedRole = (kind: Kind, id: string) => (kind === 'role' ? FIXED_ROLES.roles : (FIXED_ROLES.instanceRoles as readonly string[])).includes(id);
-const definitionIn = (row: RoleRow): RoleDefinition => ({ name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[] });
 
 function view<Grants extends number | null>(kind: Kind, id: string, definition: RoleDefinition, grants: Grants): Omit<RoleView, 'grants'> & { grants: Grants } {
   const shipped = shippedAs(kind, id);
@@ -98,8 +94,8 @@ function listed(kind: Kind, rows: readonly RoleRow[], counts: Record<string, num
   const rank = (id: string) => (shipped.includes(id) ? shipped.indexOf(id) : shipped.length);
   return rows
     .filter((row) => row.instance === (kind === 'instance-role'))
-    .sort((a, b) => rank(a.id) - rank(b.id) || (a.id < b.id ? -1 : 1))
-    .map((row) => view(kind, row.id, definitionIn(row), counts[row.id] ?? 0));
+    .sort((a, b) => rank(a.id) - rank(b.id) || compareText(a.id, b.id))
+    .map((row) => view(kind, row.id, definitionOf(row), counts[row.id] ?? 0));
 }
 
 function asked(kind: Kind, id: string, definition: RoleDefinition | null): RoleDefinition | null {
@@ -115,23 +111,19 @@ function asked(kind: Kind, id: string, definition: RoleDefinition | null): RoleD
 async function changeRole(ctx: ApiContext, kind: Kind, id: string, definition: RoleDefinition | null, query: z.infer<typeof roleChange>): Promise<RoleImpact | { role: ChangedRole | null }> {
   const next = asked(kind, id, definition);
   if (query.dryRun !== undefined) return weigh(ctx, kind, id, next);
-  const instance = kind === 'instance-role';
-  const change = { op: 'policy.change', instance, role: id, definition: next, ...(query.revision === undefined ? {} : { revision: query.revision }) } as const;
-  const absent = next === null && shippedAs(kind, id) === null;
-  const answer = await changed(ctx, change, id, absent ? { invalid: () => notFound(`no role ${id}`) } : undefined);
+  const change = { op: 'policy.change', instance: kind === 'instance-role', role: id, definition: next, ...(query.revision === undefined ? {} : { revision: query.revision }) } as const;
+  const answer = await changed(ctx, change, id, next === null && shippedAs(kind, id) === null ? { invalid: () => notFound(`no role ${id}`) } : undefined);
   return { role: answer.role === null ? null : view(kind, id, answer.role, null) };
 }
 
 const EXAMPLES = 3;
-
 export const WEIGHED_MOST = 1000;
 
 const tooMany = (what: string) =>
   new ApiError('conflict', `too much to weigh: more than ${WEIGHED_MOST.toLocaleString('en-US')} ${what}. Make the change without weighing it first`, 'too_many_to_weigh');
 
 async function weigh(ctx: ApiContext, kind: Kind, id: string, next: RoleDefinition | null): Promise<RoleImpact> {
-  const who = await ctx.caller();
-  if (!editsRoles(who)) throw refusal('no_access', id);
+  if (!editsRoles(await ctx.caller())) throw refusal('no_access', id);
   const instance = kind === 'instance-role';
   const { roles, granted } = await rolesWeighed(ctx.db, { instance, id }, WEIGHED_MOST);
   if (roles.length > WEIGHED_MOST) throw tooMany('roles');
@@ -151,11 +143,11 @@ async function weigh(ctx: ApiContext, kind: Kind, id: string, next: RoleDefiniti
   if (known.reduce((sum, project) => sum + Math.max(project.environments.length, 1), 0) > WEIGHED_MOST) throw tooMany('environments where it reaches');
   const before = policyOf(roles, known);
   const after = changedPolicy(before, kind, id, next ?? (shipped === null ? null : normalDefinition(shipped)));
-  return { ...impactOf(kind, id, before, after, held, known), revision: roleRevision(row === undefined ? null : definitionIn(row)) };
+  return { ...impactOf(kind, id, before, after, held, known), revision: roleRevision(row === undefined ? null : definitionOf(row)) };
 }
 
 function policyOf(roles: readonly RoleRow[], known: Awaited<ReturnType<typeof places>>): Policy {
-  const table = (instance: boolean) => Object.fromEntries(roles.filter((row) => row.instance === instance).map((row) => [row.id, definitionIn(row)]));
+  const table = (instance: boolean) => Object.fromEntries(roles.filter((row) => row.instance === instance).map((row) => [row.id, definitionOf(row)]));
   const guarded = known.map((project) => ({ projectId: project.id, environments: project.environments.filter((environment) => environment.protected && environment.owner === null) }));
   return {
     roles: table(false),
@@ -185,6 +177,7 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
     entry.projects.add(project);
     if (entry.examples.length < EXAMPLES) entry.examples.push(`${member.principal.replace(/^(user|token):/, '')} on ${path}`);
   };
+  const envPermissions = PERMISSIONS.filter((permission) => !PROJECT_ONLY_PERMISSIONS.includes(permission));
   for (const row of held) {
     const member = { principal: row.id, service: typeOf(row.id) === 'service' };
     const role = roleOf(row);
@@ -194,8 +187,7 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
       : known.filter((project) => grants.some((grant) => grant.role === id && grant.projectId === project.id));
     if (reached.length === 0) continue;
     const holds: Holdings = { role, scope: standingOf(row), grants, credentialScope: null, service: member.service };
-    const was = { ...holds, policy: before };
-    const will = { ...holds, policy: after };
+    const [was, will] = [{ ...holds, policy: before }, { ...holds, policy: after }];
     const compare = (permissions: readonly Permission[], place: Place, path: string, project: string, guarded: boolean) => {
       for (const permission of permissions) {
         const [then, now] = [allows(was, permission, place), allows(will, permission, place)];
@@ -206,8 +198,7 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
       compare(PROJECT_ONLY_PERMISSIONS, { projectId: project.id }, project.slug, project.slug, false);
       for (const environment of project.environments) {
         if (environment.owner !== null) continue;
-        const place = { projectId: project.id, environmentId: environment.id, environmentSlug: environment.slug };
-        compare(PERMISSIONS.filter((permission) => !PROJECT_ONLY_PERMISSIONS.includes(permission)), place, `${project.slug}/${environment.slug}`, project.slug, environment.protected);
+        compare(envPermissions, { projectId: project.id, environmentId: environment.id, environmentSlug: environment.slug }, `${project.slug}/${environment.slug}`, project.slug, environment.protected);
       }
     }
   }
@@ -225,18 +216,14 @@ function impactOf(kind: Kind, id: string, before: Policy, after: Policy, held: A
   return { impact: weighed.map(({ impact }) => impact), sentence: sentenceOf(weighed) };
 }
 
-function whoInWords({ people, services }: Pick<ImpactLine, 'people' | 'services'>): string {
-  const named = [people > 0 ? `${people} ${people === 1 ? 'person' : 'people'}` : null, services > 0 ? `${services} service account${services === 1 ? '' : 's'}` : null];
-  return named.filter((part) => part !== null).join(' and ');
-}
-
 function sentenceOf(weighed: readonly { impact: ImpactLine; only: string | null }[]): string {
   if (weighed.length === 0) return 'Changes what nobody holds';
   const sentence = weighed.map(({ impact: line, only }) => {
     const wide = PROJECT_ONLY_PERMISSIONS.includes(line.permission);
     const count = wide ? line.projects : line.environments;
     const where = only !== null ? `${only}${line.protected ? ', protected' : ''}` : `${count} ${line.protected ? 'protected ' : ''}${wide ? 'projects' : 'environments'}`;
-    return `${line.change} ${line.permission} for ${whoInWords(line)} on ${where}`;
+    const who = [line.people > 0 ? `${line.people} ${line.people === 1 ? 'person' : 'people'}` : null, line.services > 0 ? `${line.services} service account${line.services === 1 ? '' : 's'}` : null].filter(Boolean).join(' and ');
+    return `${line.change} ${line.permission} for ${who} on ${where}`;
   }).join('; ');
   return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 }
@@ -249,22 +236,8 @@ export const roleRoutes = {
       return { roles: listed('role', roles, granted), instanceRoles: listed('instance-role', roles, people), editable: editsRoles(who) };
     },
   }),
-  ...route('PUT /roles/:role', {
-    input: roleDefinition,
-    query: roleChange,
-    run: (ctx, { params, input, query }) => changeRole(ctx, 'role', params.role, input, query),
-  }),
-  ...route('DELETE /roles/:role', {
-    query: roleChange,
-    run: (ctx, { params, query }) => changeRole(ctx, 'role', params.role, null, query),
-  }),
-  ...route('PUT /instance-roles/:role', {
-    input: roleDefinition,
-    query: roleChange,
-    run: (ctx, { params, input, query }) => changeRole(ctx, 'instance-role', params.role, input, query),
-  }),
-  ...route('DELETE /instance-roles/:role', {
-    query: roleChange,
-    run: (ctx, { params, query }) => changeRole(ctx, 'instance-role', params.role, null, query),
-  }),
+  ...route('PUT /roles/:role', { input: roleDefinition, query: roleChange, run: (ctx, { params, input, query }) => changeRole(ctx, 'role', params.role, input, query) }),
+  ...route('DELETE /roles/:role', { query: roleChange, run: (ctx, { params, query }) => changeRole(ctx, 'role', params.role, null, query) }),
+  ...route('PUT /instance-roles/:role', { input: roleDefinition, query: roleChange, run: (ctx, { params, input, query }) => changeRole(ctx, 'instance-role', params.role, input, query) }),
+  ...route('DELETE /instance-roles/:role', { query: roleChange, run: (ctx, { params, query }) => changeRole(ctx, 'instance-role', params.role, null, query) }),
 };

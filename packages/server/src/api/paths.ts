@@ -1,3 +1,5 @@
+import { isWellFormedText, MEMBER } from '@coffre/core/schemas';
+
 import { badRequest } from './errors.ts';
 
 export type Path = { project: string; environment?: string; key?: string };
@@ -16,22 +18,12 @@ export function formatPath(path: Path): string {
   return [path.project, path.environment, path.key].filter((part) => part !== undefined).join('/');
 }
 
-export type MemberRef = { type: 'user' | 'service'; id: string };
-
-export function parseMember(member: string): MemberRef {
-  const colon = member.indexOf(':');
-  const prefix = member.slice(0, colon);
-  const id = member.slice(colon + 1);
-  if (colon < 1 || id === '' || (prefix !== 'user' && prefix !== 'token')) {
-    throw badRequest('name a member as user:<email> or token:<name>');
-  }
-  return prefix === 'user' ? { type: 'user', id: id.toLowerCase() } : { type: 'service', id };
+export function memberOf(raw: string): string {
+  const member = raw.startsWith('user:') ? raw.toLowerCase() : raw;
+  if (!isWellFormedText(member, 256) || !MEMBER.test(member)) throw badRequest('name a member as user:<email> or token:<name>');
+  return member;
 }
 
-export function formatMember(member: MemberRef): string {
-  return `${member.type === 'user' ? 'user' : 'token'}:${member.id}`;
-}
-
-export type GranteeRef = MemberRef;
-export const parseGrantee = parseMember;
-export const formatGrantee = formatMember;
+export const typeOf = (member: string): 'user' | 'service' => (member.startsWith('user:') ? 'user' : 'service');
+export const idOf = (member: string): string => member.slice(member.indexOf(':') + 1);
+export const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

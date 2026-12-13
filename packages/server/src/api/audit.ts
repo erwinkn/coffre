@@ -1,15 +1,14 @@
 import type { JsonObject } from '@coffre/client';
 import { readsWholeLog } from '@coffre/core/access';
 import { inclusionProof, leafHash, nodesFrom, tileKey, tilesFor, verifyInclusion, type Hash, type Nodes } from '@coffre/core/log';
-import { personalOf, ROW_ID } from '@coffre/core/schemas';
+import { decodeJson, personalOf, ROW_ID } from '@coffre/core/schemas';
 import type { Called, LogAction, SignedHead } from '@coffre/core/vault';
 
 import { logPlaces, logProofs, logStretch, MOST_OBJECTS, type LogPlaces, type LogRow, type TileAt } from '../db/queries/audit.ts';
 import { can, canAnywhere, placeOf, projectsReached } from './caller.ts';
 import type { ApiContext } from './context.ts';
 import { badRequest, forbidden, notFound } from './errors.ts';
-import type { Path } from './paths.ts';
-import { memberOf } from './routes/members.ts';
+import { compareText, memberOf, type Path } from './paths.ts';
 
 export type AuditEntryView = {
   seq: number;
@@ -37,26 +36,12 @@ export type AuditEntryView = {
 };
 
 export const DETAIL_ACTIONS = [
-  'sign_in',
-  'sign_out',
-  'token.create',
-  'token.revoke',
-  'device.start',
-  'device.approve',
-  'device.deny',
-  'mcp.token',
-  'oauth.register',
-  'account.link',
-  'account.unlink',
-  'token.exchange',
-  'workload.renew',
-  'upkeep.expire',
+  'sign_in', 'sign_out', 'token.create', 'token.revoke', 'device.start', 'device.approve', 'device.deny',
+  'mcp.token', 'oauth.register', 'account.link', 'account.unlink', 'token.exchange', 'workload.renew', 'upkeep.expire',
 ] as const satisfies readonly LogAction[];
 
 export type HiddenCount = { action: string; count: number };
-
 export type AuditHole = { above: number | null; below: number | null; kept: number; aging: number };
-
 export type AuditPage = {
   entries: AuditEntryView[];
   more: boolean;
@@ -66,20 +51,16 @@ export type AuditPage = {
   holes: AuditHole[] | null;
 };
 
-export type AuditQuery = {
-  path?: Path;
-  actor?: string;
-  decision?: 'allow' | 'deny';
-  detail?: boolean;
-  before?: number;
-  limit: number;
-};
+export type AuditQuery = { path?: Path; actor?: string; decision?: 'allow' | 'deny'; detail?: boolean; before?: number; limit: number };
 
 type Body = { at?: unknown; action?: unknown; actor?: unknown; credential?: unknown; request?: unknown; objects?: unknown; detail?: unknown };
 
 const DETAIL = new Set<string>(DETAIL_ACTIONS);
 const READ_PER_SHOWN = 2;
 const MOST_READ = 1000;
+
+const prefixed = (mentions: readonly string[], kind: string): string[] =>
+  mentions.filter((object) => object.startsWith(`${kind}:`)).map((object) => object.slice(kind.length + 1));
 
 export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<AuditPage> {
   const who = await ctx.caller({ head: true });
@@ -124,10 +105,7 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
     if (query.decision !== undefined && decisionOf(body) !== query.decision) continue;
     const action = actionOf(body);
     if (query.detail !== true && DETAIL.has(action)) hidden.set(action, (hidden.get(action) ?? 0) + 1);
-    else {
-      const first = typeof body.credential === 'string' ? firsts.get(body.credential) : undefined;
-      shown.push({ row, body, mentions, action, first });
-    }
+    else shown.push({ row, body, mentions, action, first: typeof body.credential === 'string' ? firsts.get(body.credential) : undefined });
   }
   const stretch = read.slice(0, taken);
   const more = (taken < read.length || beyond) && stretch.at(-1)?.seq !== 0;
@@ -135,17 +113,12 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
 
   const ids = { projects: new Set<string>(), environments: new Set<string>(), secrets: new Set<string>(), credentials: new Set<string>() };
   for (const { body, mentions } of shown) {
-    for (const object of mentions) {
-      const [kind, id] = [object.slice(0, object.indexOf(':')), object.slice(object.indexOf(':') + 1)];
-      if (!ROW_ID.test(id)) continue;
-      if (kind === 'project') ids.projects.add(id);
-      else if (kind === 'environment') ids.environments.add(id);
-      else if (kind === 'secret') ids.secrets.add(id);
-    }
+    for (const id of prefixed(mentions, 'project')) if (ROW_ID.test(id)) ids.projects.add(id);
+    for (const id of prefixed(mentions, 'environment')) if (ROW_ID.test(id)) ids.environments.add(id);
+    for (const id of prefixed(mentions, 'secret')) if (ROW_ID.test(id)) ids.secrets.add(id);
     if (typeof body.credential === 'string' && ROW_ID.test(body.credential)) ids.credentials.add(body.credential);
   }
-  const exchanges = shown.flatMap(({ first }) => first === undefined ? [] : [first]);
-  const proving = head === null ? [] : [...shown.map(({ row }) => row), ...exchanges].filter((row) => placed(head, row) === 'within');
+  const proving = head === null ? [] : [...shown.map(({ row }) => row), ...shown.flatMap(({ first }) => (first === undefined ? [] : [first]))].filter((row) => placed(head, row) === 'within');
   const found = await logProofs(ctx.db, tilesOf(head, proving), {
     projects: [...ids.projects],
     environments: [...ids.environments],
@@ -153,14 +126,14 @@ export async function listAudit(ctx: ApiContext, query: AuditQuery): Promise<Aud
     credentials: [...ids.credentials],
   });
   const proofOf = prover(head, found.tiles);
-  const entries = shown.map(item => {
+  const entries = shown.map((item) => {
     const proof = proofOf(item.row);
     return { ...viewOf(item, found, (exchange) => standsBy(proofOf(exchange), proof)), proof };
   });
   const holes = head !== null && unfiltered ? holesOf(head, query.before === undefined ? 'head' : anchor, stretch, more) : null;
   const page: AuditPage = { entries, more, next, head: head === null ? null : { size: head.size, signedAt: head.signedAt }, holes };
   if (query.detail === true) return page;
-  return { ...page, hidden: [...hidden].map(([action, count]) => ({ action, count })).sort((a, b) => b.count - a.count || (a.action < b.action ? -1 : a.action > b.action ? 1 : 0)) };
+  return { ...page, hidden: [...hidden].map(([action, count]) => ({ action, count })).sort((a, b) => b.count - a.count || compareText(a.action, b.action)) };
 }
 
 function actorsNamed(actor: string): string[] {
@@ -197,17 +170,15 @@ async function placeAt(ctx: ApiContext, who: Called, whole: boolean, path: Path)
 }
 
 function readable(who: Called, places: LogPlaces): string[] {
-  const objects: string[] = [];
-  for (const [id] of places.projects) if (can(who, 'audit.read', placeOf({ id }, null))) objects.push(`project:${id}`);
-  for (const environment of places.environments.values()) {
-    if (can(who, 'audit.read', placeOf({ id: environment.projectId }, environment))) objects.push(`environment:${environment.id}`);
-  }
-  return objects;
+  return [
+    ...[...places.projects.keys()].filter((id) => can(who, 'audit.read', placeOf({ id }, null))).map((id) => `project:${id}`),
+    ...[...places.environments.values()].filter((env) => can(who, 'audit.read', placeOf({ id: env.projectId }, env))).map((env) => `environment:${env.id}`),
+  ];
 }
 
 function visibleTo(who: Called, mentions: readonly string[], places: LogPlaces): boolean {
-  const environments = mentions.filter((object) => object.startsWith('environment:')).map((object) => object.slice('environment:'.length));
-  const projects = mentions.filter((object) => object.startsWith('project:')).map((object) => object.slice('project:'.length));
+  const environments = prefixed(mentions, 'environment');
+  const projects = prefixed(mentions, 'project');
   if (environments.length + projects.length === 0) return false;
   const within = new Set<string>();
   for (const id of environments) {
@@ -219,12 +190,8 @@ function visibleTo(who: Called, mentions: readonly string[], places: LogPlaces):
 }
 
 function parsed(text: string): Body {
-  try {
-    const body = JSON.parse(text) as unknown;
-    return typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Body) : {};
-  } catch {
-    return {};
-  }
+  const decoded = decodeJson(text);
+  return decoded.ok && typeof decoded.value === 'object' && decoded.value !== null && !Array.isArray(decoded.value) ? (decoded.value as Body) : {};
 }
 
 const mentionsOf = (body: Body): string[] => (Array.isArray(body.objects) ? body.objects.filter((object): object is string => typeof object === 'string') : []);
@@ -268,12 +235,11 @@ function prover(head: SignedHead | null, tiles: { kept: Map<string, Buffer>; agi
     aging: { nodes: remembered(nodesFrom(tiles.aging)), size: head.agingSize, root: Buffer.from(head.agingRoot, 'hex') },
   };
   return (row) => {
-    const { kept, leaf, body } = row;
     const where = placed(head, row);
     if (where !== 'within') return where === 'past' ? 'unproven' : 'failed';
-    const { nodes, size, root } = trees[kept ? 'kept' : 'aging'];
+    const { nodes, size, root } = trees[row.kept ? 'kept' : 'aging'];
     try {
-      return verifyInclusion(leafHash(Buffer.from(body)), leaf, size, inclusionProof(nodes, leaf, size), root) ? 'proven' : 'failed';
+      return verifyInclusion(leafHash(Buffer.from(row.body)), row.leaf, size, inclusionProof(nodes, row.leaf, size), root) ? 'proven' : 'failed';
     } catch {
       return 'failed';
     }
@@ -305,21 +271,20 @@ type Shown = { row: LogRow; body: Body; mentions: string[]; action: string; firs
 
 function viewOf({ row, body, mentions, action, first: exchange }: Shown, names: Awaited<ReturnType<typeof logProofs>>, stands: (exchange: LogRow) => boolean): Omit<AuditEntryView, 'proof'> {
   const detail = detailOf(body);
-  const ids = (kind: string) => mentions.filter((object) => object.startsWith(`${kind}:`)).map((object) => object.slice(kind.length + 1));
   const [first] = (body.action === 'access.grant' || body.action === 'access.revoke') && Array.isArray(detail.changes) ? (detail.changes as unknown[]) : [];
   const { environment: changed, project: changedIn } = (first ?? {}) as { environment?: unknown; project?: unknown };
-  const at = (kind: 'environment' | 'project', id: unknown) => (first === undefined ? ids(kind) : typeof id === 'string' ? [id] : []);
+  const at = (kind: 'environment' | 'project', id: unknown) => (first === undefined ? prefixed(mentions, kind) : typeof id === 'string' ? [id] : []);
   const environment = at('environment', changed).map((id) => names.environments.get(id)).find((found) => found !== undefined);
   const projectId = environment?.projectId ?? at('project', changedIn).find((id) => names.projects.has(id));
   const actor = actorOf(body);
-  const subject = ids('principal').find((principal) => principal !== actor) ?? null;
+  const subject = prefixed(mentions, 'principal').find((principal) => principal !== actor) ?? null;
   const released = Array.isArray(detail.keys) && (body.action === 'secret.read' || body.action === 'secret.write' || body.action === 'secret.loosen')
     ? (detail.keys as unknown[]).map((item) => {
         const { key, version } = (item ?? {}) as { key?: unknown; version?: unknown };
         return { key: typeof key === 'string' ? key : null, version: typeof version === 'number' ? version : null };
       })
     : null;
-  const secretIds = ids('secret');
+  const secretIds = prefixed(mentions, 'secret');
   const key = released?.length === 1 ? released[0]!.key : released === null ? ((secretIds.length === 1 ? names.secrets.get(secretIds[0]!) : undefined) ?? (typeof detail.key === 'string' ? detail.key : null)) : null;
   const version = released?.length === 1 ? released[0]!.version : released === null && typeof detail.version === 'number' ? detail.version : null;
   const credential = typeof body.credential === 'string' ? names.credentials.get(body.credential) : undefined;
@@ -362,9 +327,8 @@ function runOf(body: Body, first: LogRow | undefined, stands: (exchange: LogRow)
   return { exchangeSeq: first.seq, claims: runClaims(detailOf(exchange).run) };
 }
 
-function standsBy(exchange: AuditEntryView['proof'], entry: AuditEntryView['proof']): boolean {
-  return exchange === 'proven' || (exchange === 'unproven' && entry !== 'proven');
-}
+const standsBy = (exchange: AuditEntryView['proof'], entry: AuditEntryView['proof']): boolean =>
+  exchange === 'proven' || (exchange === 'unproven' && entry !== 'proven');
 
 function runClaims(run: unknown): Record<string, string | number> {
   if (typeof run !== 'object' || run === null) return {};

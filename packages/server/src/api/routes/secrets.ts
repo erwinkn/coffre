@@ -2,12 +2,12 @@ import type { JsonObject } from '@coffre/client';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { formatRecipe, parseRecipe, recipeProblem, type Generation } from '@coffre/core/recipe';
-import { environmentPath, folderName, personalOf, rowId, secretKey, slug } from '@coffre/core/schemas';
+import { environmentPath, folderName, personalOf, rowId, secretKey, slug, wellFormedText } from '@coffre/core/schemas';
 import type { KeyWrite, Replaces, SecretPath, SecretRename, SecretWrite } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import type { Nature } from '../../db/queries/secrets.ts';
-import { weighed, changed } from '../change.ts';
+import { changed, weighed } from '../change.ts';
 import type { ApiContext } from '../context.ts';
 import { ApiError, badRequest, refusal } from '../errors.ts';
 import { parsePath } from '../paths.ts';
@@ -16,7 +16,7 @@ import { dryRunFlag, route } from '../route.ts';
 const MOST_READ = 1000;
 const VALUE_LENGTH = 64 * 1024;
 
-export const secretValue = z.string().max(VALUE_LENGTH).refine((value) => !value.includes('\0') && Buffer.from(value).toString() === value, 'a value is well-formed text, with no NUL');
+export const secretValue = wellFormedText(VALUE_LENGTH);
 
 const OLD_PLAIN = 'this CLI is older than coffre 0.16, which says "sensitivity": "plain" instead of "plain": true; update it (coffre update, or npm install -g @coffre/cli)';
 const oldPlain = (issue: { input?: unknown }): string | undefined => (typeof issue.input === 'object' && issue.input !== null && (issue.input as { plain?: unknown }).plain === true ? OLD_PLAIN : undefined);
@@ -59,7 +59,6 @@ const readPath = z.string().max(400).transform((text, issue) => {
 });
 
 const sourcePath = readPath.refine((path) => path.key !== undefined && personalOf(path.environment) === null, 'a reference names its source as <project>/<environment>/<KEY>, never in a personal config');
-
 const generation = z.object({ recipe: z.string().max(64), pair: z.object({ private: secretKey, public: secretKey }).strict().optional() }).strict();
 
 function generationProblem(patch: Readonly<JsonObject>): string | null {
@@ -93,11 +92,7 @@ const canonical = ({ recipe, pair }: Generation): Generation => ({ recipe: forma
 
 export type DryRunOutcome = 'added' | 'changed' | 'unchanged' | 'archived';
 export type DryRunResult = { dryRun: true; keys: Record<string, DryRunOutcome> };
-
-export type SetResult = {
-  operationId: string | null;
-  keys: Record<string, { version: number; sensitivity: Nature } | { archived: true } | { reference: string }>;
-};
+export type SetResult = { operationId: string | null; keys: Record<string, { version: number; sensitivity: Nature } | { archived: true } | { reference: string }> };
 
 const same = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
@@ -120,9 +115,10 @@ async function dryRun(ctx: ApiContext, change: SecretWrite, values: ReadonlyMap<
 }
 
 async function refiled(ctx: ApiContext, params: { project: string; environment: string; folder: string }, to: string | null): Promise<string[]> {
-  const at = `${params.project}/${params.environment}`;
-  return (await changed(ctx, { op: 'secret.refile', project: params.project, ...environmentOf(params.environment), folder: params.folder, to }, `${at}, folder ${params.folder}`)).moved;
+  return (await changed(ctx, { op: 'secret.refile', project: params.project, ...environmentOf(params.environment), folder: params.folder, to }, `${params.project}/${params.environment}, folder ${params.folder}`)).moved;
 }
+
+const versionNum = z.number().int().min(1).max(2 ** 31 - 1);
 
 export const secretRoutes = {
   ...route('POST /reveals', {
@@ -141,13 +137,13 @@ export const secretRoutes = {
         upstream: null,
       });
       if ('refused' in answer) throw refusal(answer.refused, one === undefined ? named : `${named}/${one}`);
+      const stop = one === undefined ? stopOf(answer.values) : answer.values.find((item) => 'refused' in item);
+      if (stop !== undefined && 'refused' in stop) throw refusal(stop.refused, `${named}/${stop.key}`);
       const values: Record<string, string> = Object.create(null);
       const versions: Record<string, number> = Object.create(null);
       const secrets: Record<string, string> = Object.create(null);
       const read: { key: string; secret: string; version: number }[] = [];
       const left: Record<string, string[]> = { sensitive: [], use_only: [] };
-      const stop = one === undefined ? stopOf(answer.values) : answer.values.find((item) => 'refused' in item);
-      if (stop !== undefined && 'refused' in stop) throw refusal(stop.refused, `${named}/${stop.key}`);
       for (const item of answer.values) {
         if ('refused' in item) left[item.refused]?.push(item.key);
         else {
@@ -204,31 +200,28 @@ export const secretRoutes = {
         return { operationId: ctx.shown.request, key: input.key };
       }
       if (input.key !== undefined && input.key !== params.key) throw badRequest('rename a key on its own, not with an archiving or a folder');
-      const write: KeyWrite = inherit === undefined ? { key: params.key, archived, folder } : { key: params.key, inherit };
-      await changed(ctx, writeKeys(params, [write]), at);
+      await changed(ctx, writeKeys(params, [inherit === undefined ? { key: params.key, archived, folder } : { key: params.key, inherit }]), at);
       return { operationId: ctx.shown.request, key: params.key, ...(archived === undefined ? {} : { archived }), ...(folder === undefined ? {} : { folder }), ...(inherit === undefined ? {} : { inherit }) };
     },
   }),
 
   ...route('POST /secrets/:project/:environment/:key/restore', {
-    input: z.object({ version: z.number().int().min(1).max(2 ** 31 - 1) }).strict(),
+    input: z.object({ version: versionNum }).strict(),
     run: async (ctx, { params, input }) => {
-      const at = `${params.project}/${params.environment}/${params.key}`;
-      const answer = await changed(ctx, writeKeys(params, [{ key: params.key, restore: input.version }]), at);
+      const answer = await changed(ctx, writeKeys(params, [{ key: params.key, restore: input.version }]), `${params.project}/${params.environment}/${params.key}`);
       const { version, nature } = Object.entries(answer.keys).find(([key]) => key === params.key)![1];
       return { operationId: ctx.shown.request, key: params.key, version, sensitivity: nature };
     },
   }),
 
   ...route('POST /secrets/:project/:environment/:key/prune', {
-    input: z.object({ minVersion: z.number().int().min(1).max(2 ** 31 - 1) }).strict(),
+    input: z.object({ minVersion: versionNum }).strict(),
     run: async (ctx, { params, input }) => {
-      const at = `${params.project}/${params.environment}/${params.key}`;
       const answer = await changed(ctx, {
         op: 'secret.prune', project: params.project, ...environmentOf(params.environment), key: params.key, minVersion: input.minVersion,
-      }, at, {
-        looser: path => new ApiError('conflict', `${path}: minVersion cannot move below its current floor`, 'looser'),
-        is_reference: path => new ApiError('conflict', `${path}: that key is a reference: prune its source, which it reads`, 'is_reference'),
+      }, `${params.project}/${params.environment}/${params.key}`, {
+        looser: (path) => new ApiError('conflict', `${path}: minVersion cannot move below its current floor`, 'looser'),
+        is_reference: (path) => new ApiError('conflict', `${path}: that key is a reference: prune its source, which it reads`, 'is_reference'),
       });
       return { operationId: ctx.shown.request, key: answer.key, minVersion: answer.minVersion, currentVersion: answer.currentVersion };
     },
