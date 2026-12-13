@@ -136,6 +136,20 @@ test('run of several environments injects their union, each read once, after eac
   assert.deepEqual(coffre.requests, ['list deploy/prod', 'list auth/prod', 'reveal deploy/prod', 'reveal auth/prod']);
 });
 
+test('a child validates the final environment after --keep-existing, without another reveal', async (t) => {
+  const coffre = await instance(t, { 'deploy/prod': { values: { APP_PORT: '3000', APP_TOKEN: 'from-coffre' } } });
+  const app = `
+    import { defineEnv } from ${JSON.stringify(import.meta.resolve('@coffre/client/env'))};
+    const env = defineEnv({ APP_PORT: { type: 'integer' }, APP_TOKEN: { type: 'string', secret: true } }).parse(process.env);
+    process.stdout.write(JSON.stringify([env.APP_PORT, env.APP_TOKEN === 'from-coffre']));
+  `;
+  const run = await coffre.coffre(['run', '--keep-existing', 'deploy/prod', '--', process.execPath, '--input-type=module', '-e', app],
+    { APP_PORT: '8080', APP_TOKEN: undefined });
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(parseJson(run.stdout), [8080, true]);
+  assert.deepEqual(coffre.requests, ['reveal deploy/prod']);
+});
+
 test('run overwrites a variable the shell sets, unless --keep-existing keeps it, empty ones too, and says which by name', async (t) => {
   const coffre = await instance(t, { 'deploy/prod': { values: { STRIPE_KEY: 'coffre-stripe-value', EMPTY_HERE: 'coffre-empty-value', FRESH: 'coffre-fresh-value' } } });
   const unset = { STRIPE_KEY: undefined, EMPTY_HERE: undefined, FRESH: undefined };

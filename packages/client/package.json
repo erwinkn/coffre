@@ -22,6 +22,11 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./env": {
+      "coffre:source": "./src/env.ts",
+      "types": "./dist/env.d.ts",
+      "default": "./dist/env.js"
+    },
     "./routes": {
       "coffre:source": "./src/routes.ts",
       "types": "./dist/routes.d.ts",

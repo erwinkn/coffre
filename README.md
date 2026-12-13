@@ -374,6 +374,29 @@ revokes it, and a field you leave out stays. Values leave only through
 the rules behind them are in
 [docs/architecture.md](docs/architecture.md#the-api).
 
+### Typed application environments
+
+An app can [declare its environment in TypeScript](packages/client/README.md#typed-application-environments)
+and check it at startup. With `coffre run`, pass the child’s environment
+to the schema. The CLI keeps handling overrides, placeholders and tunnels.
+
+```ts
+import { defineEnv } from '@coffre/client/env';
+
+const schema = defineEnv({
+  DATABASE_URL: { type: 'url', secret: true, description: 'Primary database' },
+  PORT: { type: 'integer', default: 3000 },
+  REGION: { type: 'string', required: false },
+});
+
+const env = schema.parse(process.env);
+server.listen(env.PORT); // number
+```
+
+An app that already has an authenticated client can instead call
+`await schema.load(coffre, 'market/prod', process.env)`. It requests only
+`DATABASE_URL` in one audited reveal and reads `PORT` and `REGION` locally.
+
 ## Roles
 
 Permissions are a fixed list, and roles are named sets of them. Each person

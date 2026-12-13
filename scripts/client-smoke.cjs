@@ -46,6 +46,9 @@ async function main() {
     }
 
     // The other entries load too, and a call through the credential entry.
+    const { defineEnv } = await import('@coffre/client/env');
+    const app = defineEnv({ PORT: { type: 'integer', default: 3000 }, TRACE: { type: 'boolean' } });
+    assert.deepEqual(app.parse({ TRACE: 'false' }), { PORT: 3000, TRACE: false });
     const routes = await import('@coffre/client/routes');
     assert.equal(typeof routes, 'object');
     const { credential } = await import('@coffre/client/credential');

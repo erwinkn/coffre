@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apps can use `defineEnv` from `@coffre/client/env` to validate the environment supplied by `coffre run` or load declared secrets through one selective reveal. TypeScript infers the result, and validation errors identify all affected variables without printing their values.
+
 ## 0.16.19 (2026-12-11)
 
 - `coffre regenerate --recipe` refuses to overwrite an existing public key when converting a standalone key into a pair.
