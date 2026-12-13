@@ -199,7 +199,7 @@ test("a session's request: one statement finds its gate, key and place; the gate
 
   const [ok, calls, statements, gated] = await cost(() => asDeploy('/use/stripe/charges'));
   assert.equal(ok.status, 200, `${await ok.clone().text()} ${JSON.stringify([calls, statements, gated])}`);
-  assert.deepEqual([calls, statements, gated], [['use'], 1, [DEPLOY]]);
+  assert.deepEqual([calls, statements, gated], [['use'], 0, [DEPLOY]]);
   assert.equal(ok.headers.get('dpop-nonce'), await held(DEPLOY).nonce());
   const out = sent.at(-1)!;
   assert.equal(out.headers.get('authorization'), `Bearer ${STRIPE}`);
@@ -253,6 +253,7 @@ test('implicit routes follow renames and never pick a surviving place out of sev
   const removed = { environmentId: staging.id };
   for (const places of [[], [removed], [live, removed]]) {
     await world.owner.execute(sql`UPDATE credentials SET places = ${JSON.stringify(places)} WHERE id IN (${handleId}, ${deploy.id})`);
+    app.routes.rows.clear();
     for (const run of [() => throughTwilio(path), () => asDeploy(path)]) {
       const [response, calls, statements] = await cost(run);
       assert.deepEqual([response.status, calls, statements], [409, [], 1]);
@@ -279,7 +280,7 @@ test('one token hash per request binds the lookup, ath and the vault input for t
   assert.deepEqual([await failed(mismatch), noUse, lookup, noGate], [[401, 'ath'], [], 1, []]);
   assert.equal(hashes(deploy.token), 1);
   const [ok, calls, statements, gates] = await cost(() => send(right));
-  assert.deepEqual([ok.status, calls, statements, gates], [200, ['use'], 1, [DEPLOY]]);
+  assert.deepEqual([ok.status, calls, statements, gates], [200, ['use'], 0, [DEPLOY]]);
   assert.equal(hashes(deploy.token), 2);
   const input = app.inputs.at(-1) as { ip: string; token: string; proof: string };
   assert.deepEqual([input.ip, input.token, input.proof], ['192.0.2.7', expected, await thumbprint(deploy.key.jwk)]);
@@ -311,6 +312,7 @@ test("a session's row edited to name another service sends its proof to a gate t
   const [moved, movedCalls] = await cost(() => asDeploy('/use/stripe/charges', { nonce }));
   assert.deepEqual([...(await failed(moved)), movedCalls], [401, 'use_dpop_nonce', []]);
   await world.owner.execute(sql`UPDATE credentials SET principal = ${DEPLOY}, jkt = 'another-key' WHERE id = ${deploy.id}`);
+  app.routes.rows.clear();
   const [rekeyed, rekeyedCalls] = await cost(() => asDeploy('/use/stripe/charges'));
   assert.deepEqual([...(await failed(rekeyed)), rekeyedCalls], [401, 'jkt', []]);
   assert.equal(sent.length, 0);
@@ -405,7 +407,8 @@ test('bound forwarding skips only the proof digest and still checks declared pay
 });
 
 test('through an outage of the database, a credential is routed by the row read last for it, and only then; a failure is remembered two seconds', async () => {
-  const row = { id: 'c1', kind: 'handle', principal: ADA, jkt: null, expires_at: new Date(Date.now() + 60_000).toISOString(), places: [{ path: 'market/prod', personal: false }] };
+  let now = Date.now();
+  const row = { id: 'c1', kind: 'handle', principal: ADA, jkt: null, expires_at: new Date(now + 60_000).toISOString(), places: [{ path: 'market/prod', personal: false }] };
   let down = false;
   let asks = 0;
   const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: '08006' });
@@ -417,17 +420,24 @@ test('through an outage of the database, a credential is routed by the row read 
     },
   };
   const runtime = routingRuntime(db);
+  runtime.routes.now = () => now;
   const hash = Buffer.alloc(32, 1);
   assert.deepEqual((await routed(runtime, hash))?.places, row.places);
+  assert.equal(asks, 1);
+  assert.deepEqual((await routed(runtime, hash))?.places, row.places, 'warm hit uses 0 SQL queries');
+  assert.equal(asks, 1);
+  now += 2001;
   down = true;
   assert.deepEqual((await routed(runtime, hash))?.places, row.places, 'the row read last');
   assert.equal(asks, 2);
   await routed(runtime, hash);
   assert.equal(asks, 2);
   await assert.rejects(routed(runtime, Buffer.alloc(32, 2)), (error) => error === unreachable);
-  await new Promise((resolve) => setTimeout(resolve, 2100));
+  now += 2100;
   down = false;
   await routed(runtime, hash);
+  assert.equal(asks, 4);
+  now += 2001;
   db.execute = async () => {
     throw new Error('syntax error');
   };
@@ -462,10 +472,13 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
     ['token:removed', null, 'market/prod'],
     ['token:created', 'market/dev', null],
   ] as const) {
+    let now = Date.now();
     const runtime = routingRuntime(db, routingConfig(plugins));
+    runtime.routes.now = () => now;
     const request = () => ask(service, runtime);
     db.execute = async () => [{ path: 'market/old' }];
     await request();
+    now += 2001;
 
     let finish!: (rows: { path: string }[]) => void;
     let reading!: () => void;
@@ -479,10 +492,12 @@ test("a bound Worker's cached place belongs to its deployment; conflicting reads
     finish(late === null ? [] : [{ path: late }]);
     if (late === null) await assert.rejects(slow, WorkloadRefused);
     else assert.equal(await (await slow).json(), late);
+    now += 2001;
     db.execute = outage;
     await assert.rejects(request(), (error) => error === unreachable);
     db.execute = async () => [{ path: 'market/current' }];
     await request();
+    now += 2001;
     db.execute = outage;
     assert.equal(await (await request()).json(), 'market/current');
   }
@@ -493,7 +508,8 @@ test('explicit-place DPoP calls use flat routedSession with an outage cache isol
   const key = await generateProofKey();
   const jkt = await thumbprint(key.jwk);
   const token = generateToken('workload');
-  const expiresAt = new Date(Date.now() + 60_000);
+  let now = Date.now();
+  const expiresAt = new Date(now + 60_000);
   const unreachable = Object.assign(new Error('connect ECONNREFUSED'), { code: '08006' });
   const seenSql: string[] = [];
   let down = false;
@@ -519,6 +535,7 @@ test('explicit-place DPoP calls use flat routedSession with an outage cache isol
     },
   }];
   const runtime = routingRuntime(db, routingConfig(plugins));
+  runtime.routes.now = () => now;
   const gates = processGates();
   const signedRuntime: CoffreRuntime = { ...runtime, gates };
   const nonce = await gates(DEPLOY).nonce();
@@ -536,9 +553,82 @@ test('explicit-place DPoP calls use flat routedSession with an outage cache isol
   assert.equal(signedRuntime.routes.rows.size, 0, 'explicit-place read never pollutes implicit-place routes.rows');
   assert.equal(signedRuntime.routes.sessions?.size, 1);
 
+  const warm = await call('market/prod');
+  assert.equal(warm.status, 200);
+  assert.equal(seenSql.length, 1, 'warm explicit-place DPoP uses 0 SQL queries');
+
+  now += 2001;
   down = true;
   const duringOutage = await call('market/prod');
   assert.equal(duringOutage.status, 200);
   assert.equal(await duringOutage.json(), 'market/prod');
   await assert.rejects(call(null), (error) => error === unreachable, 'implicit-place outage must not reuse partial explicit-place session row');
+});
+
+test('warm route cache reuses settled routes with 0 SQL queries, honors TTL and expiresAt, and evicts on revocation', async () => {
+  const key = await generateProofKey();
+  const jkt = await thumbprint(key.jwk);
+  const token = generateToken('workload');
+  let now = Date.now();
+  let row: { id: string; principal: string; jkt: string; expiresAt: Date } | null = {
+    id: 's-warm',
+    principal: DEPLOY,
+    jkt,
+    expiresAt: new Date(now + 1500),
+  };
+  let queries = 0;
+  let vaultRefuse = false;
+  const db = {
+    execute: async (): Promise<unknown[]> => {
+      queries += 1;
+      return row === null ? [] : [row];
+    },
+  };
+  const plugins: CoffrePlugin[] = [{
+    name: 'routing',
+    routes: {
+      prefix: '/routing',
+      fetch: async (request, coffre) => {
+        const who = await coffre.workload(request, { place: 'market/prod' });
+        if (who === null) return new Response('no', { status: 401 });
+        await coffre.use(who, { path: 'market/prod', keys: ['STRIPE_KEY'], purpose: 'use', upstream: { credential: 'stripe' } });
+        return Response.json({ ok: true });
+      },
+    },
+  }];
+  const baseRuntime = routingRuntime(db, routingConfig(plugins));
+  baseRuntime.routes.now = () => now;
+  const gates = processGates();
+  const vault = {
+    ...baseRuntime.vault,
+    use: async () => vaultRefuse
+      ? { refused: 'unauthenticated' as const }
+      : { principal: DEPLOY, credential: 's-warm', expiresAt: new Date(now + 60_000).toISOString(), values: [{ key: 'STRIPE_KEY', secret: 'sec-1', version: 1, nature: 'secret' as const, value: 'val' }], workload: null },
+  };
+  const signedRuntime: CoffreRuntime = { ...baseRuntime, gates, vault };
+  const nonce = await gates(DEPLOY).nonce();
+  const call = async () => {
+    const url = `${PUBLIC_URL}/routing/check`;
+    const dpop = await createProof(key, { method: 'GET', url, token, nonce });
+    return pluginRoute(new Request(url, { headers: { authorization: `DPoP ${token}`, dpop } }), signedRuntime, null)!;
+  };
+
+  assert.equal((await call()).status, 200);
+  assert.equal(queries, 1);
+  assert.equal((await call()).status, 200);
+  assert.equal(queries, 1, 'warm hit uses 0 SQL queries');
+
+  now += 1500;
+  row = { id: 's-warm', principal: DEPLOY, jkt, expiresAt: new Date(now + 60_000) };
+  assert.equal((await call()).status, 200);
+  assert.equal(queries, 2, 'expiresAt caps warm TTL');
+
+  vaultRefuse = true;
+  await assert.rejects(call(), (error: unknown) => error instanceof Error && 'status' in error && error.status === 401);
+  assert.equal(signedRuntime.routes.sessions?.size, 0, 'vault unauthenticated refusal immediately evicts cached route');
+
+  vaultRefuse = false;
+  row = null;
+  await assert.rejects(call(), WorkloadRefused);
+  assert.equal(queries, 3, 'evicted revoked session re-reads DB and is refused');
 });

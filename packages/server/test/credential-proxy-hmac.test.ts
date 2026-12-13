@@ -835,7 +835,7 @@ test('bound and handle JSON compute skip the proof digest, keeping the same gate
   }
 });
 
-test('HMAC uses one salt and one base per request across 256 distinct purposes', async t => {
+test('HMAC uses cached salt and settled isolate LRU across 256 distinct purposes', async t => {
   const { env } = await run();
   const mac = used(env, 'derived-mac-a');
   const inputs = Array.from({ length: 256 }, (_, i) => ({ message: `event-${i}`, purpose: `purpose-${i}` }));
@@ -847,22 +847,28 @@ test('HMAC uses one salt and one base per request across 256 distinct purposes',
   const digest = t.mock.method(crypto.subtle, 'digest');
   const imported = t.mock.method(crypto.subtle, 'importKey');
   const derive = t.mock.method(crypto.subtle, 'deriveBits');
-  const check = (usage: string) => {
+  const check = (bases: number, derivedCount: number, usage: string | null) => {
     const salts = digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === 'coffre:hkdf:v1\0market\0dev\0derived-mac-a');
     const imports = imported.mock.calls.map(call => call.arguments);
-    assert.equal(salts.length, 1);
-    assert.equal(imports.filter(args => args[2] === 'HKDF').length, 1);
-    assert.equal(derive.mock.callCount(), 256);
-    assert.deepEqual(imports.filter(args => typeof args[2] === 'object' && args[2].name === 'HMAC').map(args => args[4]), inputs.map(() => [usage]));
+    assert.equal(salts.length, 0);
+    assert.equal(imports.filter(args => args[2] === 'HKDF').length, bases);
+    assert.equal(derive.mock.callCount(), derivedCount);
+    assert.deepEqual(imports.filter(args => typeof args[2] === 'object' && args[2].name === 'HMAC').map(args => args[4]), usage === null ? [] : inputs.map(() => [usage]));
     for (const method of [digest, imported, derive]) method.mock.resetCalls();
   };
   assert.deepEqual(await callsOf(async () => assert.deepEqual(await mac.signBatch(inputs), expected)), ['use']);
-  check('sign');
+  check(1, 256, 'sign');
+  assert.deepEqual(await callsOf(async () => assert.deepEqual(await mac.signBatch(inputs), expected)), ['use']);
+  check(0, 0, null);
   const checks = inputs.map((input, i) => ({ ...input, signature: expected[i]!.signature }));
   assert.deepEqual(await callsOf(async () => {
     assert.deepEqual(await mac.verifyBatch(checks), inputs.map(() => ({ valid: true, version: 1, stale: false })));
   }), ['use']);
-  check('verify');
+  check(0, 256, 'verify');
+  assert.deepEqual(await callsOf(async () => {
+    assert.deepEqual(await mac.verifyBatch(checks), inputs.map(() => ({ valid: true, version: 1, stale: false })));
+  }), ['use']);
+  check(0, 0, null);
 });
 
 test('HMAC batches sign and verify 256 messages in one use, deriving once for each purpose', async (t) => {

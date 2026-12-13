@@ -280,9 +280,11 @@ test('a handle made for two environments: the stable URL names both and goes to 
   assert.match(await message(ambiguous), new RegExp(`2 environments.*${PUBLIC_URL}/use/market/dev/schumann or ${PUBLIC_URL}/use/market/staging/schumann`));
   assert.equal((await app.request('/use/market/staging/schumann/companies', { headers: { 'x-api-key': both } })).status, 200);
   await amend(world, 'environments', sql`id = ${staging.id}`, { slug: 'europe' });
+  app.routes.rows.clear();
   assert.match(await message(await app.request('/use/schumann/companies', { headers: { 'x-api-key': both } })), new RegExp(`${PUBLIC_URL}/use/market/europe/schumann`));
   assert.equal((await app.request('/use/schumann/companies', { headers: { 'x-api-key': one } })).status, 200);
   await amend(world, 'environments', sql`id = ${staging.id}`, { slug: 'europe~deleted' });
+  app.routes.rows.clear();
   assert.equal((await app.request('/use/schumann/companies', { headers: { 'x-api-key': both } })).status, 409);
   const gone = await app.request('/use/schumann/companies', { headers: { 'x-api-key': one } });
   assert.deepEqual([gone.status, await message(gone)], [409, 'the environment this handle was made for is gone']);

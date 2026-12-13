@@ -639,7 +639,7 @@ function countAesSetup(t: TestContext) {
   return (bases: number, usages: KeyUsage[][]) => {
     const salts = digest.mock.calls.filter(call => new TextDecoder().decode(call.arguments[1]) === 'coffre:hkdf:v1\0market\0dev\0derived-a');
     const imports = imported.mock.calls.map(call => call.arguments);
-    assert.equal(salts.length, 1);
+    assert.equal(salts.length, 0);
     assert.equal(imports.filter(args => args[2] === 'HKDF').length, bases);
     assert.equal(derive.mock.callCount(), usages.length);
     assert.deepEqual(imports.filter(args => args[2] === 'AES-GCM').map(args => args[4]), usages);
@@ -647,7 +647,7 @@ function countAesSetup(t: TestContext) {
   };
 }
 
-test('AES shares setup within one use, even for 256 distinct purposes', async t => {
+test('AES shares setup within one use and across warm calls, even for 256 distinct purposes', async t => {
   const derived = used(await run(), 'derived-a');
   const check = countAesSetup(t);
   const inputs = Array.from({ length: 256 }, (_, i) => ({ plaintext: `item-${i}`, aad: `aad-${i}` }));
@@ -655,13 +655,17 @@ test('AES shares setup within one use, even for 256 distinct purposes', async t 
   const shared = await derived.encryptBatch(inputs, { purpose: 'shared' });
   assert.equal(new Set(shared.map(s => b64u(s.iv))).size, 256);
   check(1, [['encrypt']]);
+  await derived.encryptBatch(inputs.slice(0, 4), { purpose: 'shared' });
+  check(0, []);
   const opened = await derived.decryptBatch(shared.map((s, i) => ({ ...s, aad: inputs[i]!.aad })), { purpose: 'shared', details: true });
   assert.deepEqual(opened, inputs.map(({ plaintext }) => ({ plaintext: new TextEncoder().encode(plaintext), version: 1, stale: false })));
-  check(1, [['decrypt']]);
+  check(0, [['decrypt']]);
   const distinct = inputs.map((input, i) => ({ ...input, purpose: `purpose-${i}` }));
   const sealed = await derived.encryptBatch(distinct);
-  check(1, distinct.map(() => ['encrypt']));
-  assert.deepEqual(app.calls.slice(before), ['use', 'use', 'use']);
+  check(0, distinct.map(() => ['encrypt']));
+  await derived.encryptBatch(distinct);
+  check(0, []);
+  assert.deepEqual(app.calls.slice(before), ['use', 'use', 'use', 'use', 'use']);
   const salt = createHash('sha256').update('coffre:hkdf:v1\0market\0dev\0derived-a').digest();
   for (const [i, { purpose, plaintext, aad }] of distinct.entries()) {
     const key = hkdfSync('sha256', KEYS.BILLING_TOKEN_KEY, salt, purpose, 32);
@@ -731,9 +735,9 @@ test('batch encrypt, decrypt, and rewrap preserve item order across rotations an
     { purpose: 'default-purpose' },
   );
   assert.deepEqual(app.calls.slice(beforeMixRewrap), ['use']);
-  check(2, Array.from({ length: 4 }, () => ['encrypt', 'decrypt']));
+  check(0, Array.from({ length: 4 }, () => ['encrypt', 'decrypt']));
   await derived.rewrap(v1Mixed[0]!, { aad: 'a0', purpose: 'default-purpose' });
-  check(2, [['encrypt', 'decrypt'], ['encrypt']]);
+  check(0, []);
   assert.equal(mixRewrap[0]?.version, 2);
   assert.equal(mixRewrap[1]?.version, 2);
   assert.equal(mixRewrap[2], null);

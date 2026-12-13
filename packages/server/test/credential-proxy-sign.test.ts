@@ -506,3 +506,35 @@ test('jwks skips malformed historical private key versions while failing 409 whe
   world.memory.reads.clear();
   assert.equal((await postJwks()).status, 409);
 });
+
+test('signWithInfo and publicKeyFrom reuse settled imported signing keys and never collide on changed bytes or cache malformed keys', async (t) => {
+  const { publicKeyFrom, signWithInfo } = await import('../src/plugins/sign.ts');
+  const freshA = generateKeyPairSync('ed25519');
+  const freshB = generateKeyPairSync('ed25519');
+  const pemA = freshA.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const pemB = freshB.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const message = new Uint8Array(Buffer.from('cached-signing-test'));
+
+  const imported = t.mock.method(crypto.subtle, 'importKey');
+  const exported = t.mock.method(crypto.subtle, 'exportKey');
+
+  const first = await signWithInfo(pemA, 1, message, 'der', 'sec-sign-lru');
+  assert.equal(imported.mock.callCount(), 1);
+  assert.equal(exported.mock.callCount(), 1);
+  assert.ok(verify(null, message, freshA.publicKey, first.signature));
+
+  const second = await signWithInfo(pemA, 1, message, 'der', 'sec-sign-lru');
+  const info = await publicKeyFrom(pemA, 1, 'sec-sign-lru');
+  assert.equal(imported.mock.callCount(), 1, 'warm signWithInfo and publicKeyFrom reuse settled CryptoKey');
+  assert.equal(exported.mock.callCount(), 1, 'warm signWithInfo and publicKeyFrom skip exportKey');
+  assert.equal(second.kid, first.kid);
+  assert.equal(info.kid, first.kid);
+
+  const mutated = await signWithInfo(pemB, 1, message, 'der', 'sec-sign-lru');
+  assert.equal(imported.mock.callCount(), 2, 'different raw key bytes with same (secretId, version) never collide');
+  assert.notEqual(mutated.kid, first.kid);
+  assert.ok(verify(null, message, freshB.publicKey, mutated.signature));
+
+  await assert.rejects(signWithInfo('not-a-valid-key', 1, message, 'der', 'sec-sign-bad'), SigningKeyError);
+  await assert.rejects(signWithInfo('not-a-valid-key', 1, message, 'der', 'sec-sign-bad'), SigningKeyError);
+});

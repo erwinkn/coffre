@@ -10,7 +10,7 @@ import type { PageContext } from '../src/scope.ts';
 import { resolveConfig } from '../src/config.ts';
 import { createRuntime } from '../src/runtime.ts';
 import type { Gates } from '../src/gate.ts';
-import type { CoffrePlugin, SocketSession } from '../src/plugins.ts';
+import type { CoffrePlugin, Routes, SocketSession } from '../src/plugins.ts';
 import { requestScope } from '../src/scope.ts';
 import { admitSocket } from '../src/socket-admission.ts';
 import { FetchRefused, type WorkloadTransport } from '../src/workloads/transport.ts';
@@ -22,6 +22,7 @@ export const SESSION = '__Host-coffre_session';
 export type TestApp = {
   world: TestVault;
   vault: Vault;
+  routes: Routes;
   calls: string[];
   inputs: unknown[];
   beforeChange: { next: ((input: unknown) => Promise<void>) | null };
@@ -98,6 +99,7 @@ export async function openApp({ database, publicUrl = PUBLIC_URL, auth = signin(
   return {
     world,
     vault,
+    routes: runtime.routes,
     calls,
     inputs,
     beforeChange,

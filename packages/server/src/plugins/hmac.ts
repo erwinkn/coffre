@@ -26,8 +26,10 @@ export function signatureBytes(signature: string, scheme: Scheme): Uint8Array<Ar
   return written.length > 2 * macBytes ? null : decode(written, scheme.encoding);
 }
 
+const ENCODER = new TextEncoder();
+
 export function keyBytes(value: string, encoding: Encoding | undefined): Uint8Array<ArrayBuffer> | null {
-  return encoding === undefined ? new TextEncoder().encode(value) : decode(value, encoding);
+  return encoding === undefined ? ENCODER.encode(value) : decode(value, encoding);
 }
 
 function decode(text: string, encoding: Encoding): Uint8Array<ArrayBuffer> | null {

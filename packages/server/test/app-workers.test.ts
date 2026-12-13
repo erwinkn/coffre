@@ -197,7 +197,7 @@ test('a request through the credential proxy on Workers: one use of the vault, b
   assert.equal(bySession.status, 200, JSON.stringify(bySession.body));
   assert.deepEqual(bySession.body, ECHOED);
   assert.ok(bySession.headers.get('dpop-nonce') !== null);
-  assert.deepEqual([sessionConnections, vaultAsked], [1, 1]);
+  assert.deepEqual([sessionConnections, vaultAsked], [0, 1]);
 
   const body = JSON.stringify({ sign: { credential: 'mac', message: 'aGk' } });
   const headers = { 'content-type': 'application/json' };
@@ -217,9 +217,9 @@ test('a request through the credential proxy on Workers: one use of the vault, b
 });
 
 test("a Worker bound to coffre: its props name its service, which uses a credential within its binding's scope and rules, never handed its value nor another's", { timeout: 120_000 }, async () => {
-  for (const via of ['COFFRE_EDGE', 'COFFRE_TOKEN_EDGE']) {
+  for (const [via, expectedConnections] of [['COFFRE_EDGE', 1], ['COFFRE_TOKEN_EDGE', 0]] as const) {
     const [used, connections] = await opened(() => ask(`/as/${via}/use/echo/ping`));
-    assert.equal(connections, 1);
+    assert.equal(connections, expectedConnections);
     assert.equal(used.status, 200, JSON.stringify(used.body));
     assert.deepEqual(used.body, ECHOED);
   }

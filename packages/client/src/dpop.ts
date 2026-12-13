@@ -24,6 +24,39 @@ export const UNSIGNED_HEADERS: ReadonlySet<string> = new Set([
 
 const ENCODER = new TextEncoder();
 const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const COORD = /^[A-Za-z0-9_-]{43}$/;
+const PROOF_KEYS_MAX = 256;
+
+type CachedProofKey = { jkt?: string; key?: CryptoKey };
+const PROOF_KEYS = new Map<string, CachedProofKey>();
+
+function proofKeyCacheKey(jwk: PublicJwk): string | null {
+  return jwk.kty === 'EC' && jwk.crv === 'P-256' && COORD.test(jwk.x) && COORD.test(jwk.y)
+    ? `${jwk.x}.${jwk.y}`
+    : null;
+}
+
+function getCachedProofKey(cacheKey: string): CachedProofKey | undefined {
+  const entry = PROOF_KEYS.get(cacheKey);
+  if (entry === undefined) return undefined;
+  PROOF_KEYS.delete(cacheKey);
+  PROOF_KEYS.set(cacheKey, entry);
+  return entry;
+}
+
+function putCachedProofKey(cacheKey: string, patch: CachedProofKey): void {
+  const existing = PROOF_KEYS.get(cacheKey);
+  if (existing !== undefined) {
+    PROOF_KEYS.delete(cacheKey);
+    PROOF_KEYS.set(cacheKey, { ...existing, ...patch });
+    return;
+  }
+  if (PROOF_KEYS.size >= PROOF_KEYS_MAX) {
+    const oldest = PROOF_KEYS.keys().next().value;
+    if (oldest !== undefined) PROOF_KEYS.delete(oldest);
+  }
+  PROOF_KEYS.set(cacheKey, patch);
+}
 
 export function base64url(input: Uint8Array | string): string {
   const bytes = typeof input === 'string' ? ENCODER.encode(input) : input;
@@ -55,7 +88,31 @@ export function hex(bytes: Uint8Array): string {
 }
 
 export async function thumbprint(jwk: PublicJwk): Promise<string> {
-  return base64url(await sha256(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })));
+  const cacheKey = proofKeyCacheKey(jwk);
+  if (cacheKey !== null) {
+    const cached = getCachedProofKey(cacheKey);
+    if (cached?.jkt !== undefined) return cached.jkt;
+  }
+  const jkt = base64url(await sha256(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })));
+  if (cacheKey !== null) putCachedProofKey(cacheKey, { jkt });
+  return jkt;
+}
+
+export async function importProofKey(jwk: PublicJwk): Promise<CryptoKey> {
+  const cacheKey = proofKeyCacheKey(jwk);
+  if (cacheKey !== null) {
+    const cached = getCachedProofKey(cacheKey);
+    if (cached?.key !== undefined) return cached.key;
+  }
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify'],
+  );
+  if (cacheKey !== null) putCachedProofKey(cacheKey, { key });
+  return key;
 }
 
 export async function generateProofKey(): Promise<ProofKey> {
