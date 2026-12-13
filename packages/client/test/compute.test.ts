@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { credential, type Decrypted, type Signed, type Verified } from '../src/credential.ts';
-import { CoffreError, oidc, workload } from '../src/workload.ts';
+import { CoffreError, measureWireBytes, oidc, workload } from '../src/workload.ts';
 
 const wire = { iv: 'AQ', ciphertext: 'Ag', tag: 'Aw' };
 const sealed = { iv: Uint8Array.of(1), ciphertext: Uint8Array.of(2), tag: Uint8Array.of(3), version: 1 };
@@ -110,3 +110,26 @@ for (const transport of ['handle', 'workload']) {
     else await assert.rejects(box.jwks(), new CoffreError(403, 'forbidden', 'coffre answered jwks for nothing (no_grant): denied', 'no_grant'));
   });
 }
+
+test('measureWireBytes matches JSON.stringify base64url byte length across binary, unicode and batch shapes', () => {
+  const reference = (operation: string, given: object) => {
+    let encoded = 0;
+    const envelope = JSON.stringify({ [operation]: given }, (_, field: unknown) => {
+      if (!(field instanceof Uint8Array)) return field;
+      encoded += Math.ceil((field.byteLength * 4) / 3);
+      return '';
+    });
+    return Buffer.byteLength(envelope) + encoded;
+  };
+  const cases: [string, object][] = [
+    ['jwks', { credential: 'ed25519' }],
+    ['sign', { credential: 'mac', message: new Uint8Array(0), purpose: 'a"b\\c\n\t\x00é😀\ud800' }],
+    ['sign', { credential: 'mac', message: new Uint8Array(1), format: 'der' }],
+    ['sign', { credential: 'mac', message: new Uint8Array(2), purpose: undefined }],
+    ['sign', { credential: 'mac', message: new Uint8Array(1024), purpose: 'shared' }],
+    ['presign', { credential: 'r2', path: '/bucket/key', method: 'GET', expiresIn: 900, query: { 'response-content-disposition': 'attachment; filename="a.txt"' } }],
+    ['encrypt', { credential: 'box', purpose: 'batch', items: Array.from({ length: 256 }, (_, i) => ({ plaintext: new Uint8Array(i % 17), aad: new Uint8Array((i + 1) % 5), purpose: `p-${i}` })) }],
+    ['decrypt', { credential: 'box', iv: new Uint8Array(12), ciphertext: new Uint8Array(33), tag: new Uint8Array(16), version: 42 }],
+  ];
+  for (const [op, given] of cases) assert.equal(measureWireBytes(op, given), reference(op, given), op);
+});

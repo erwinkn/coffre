@@ -59,8 +59,8 @@ test('malformed, shadowed and conflicting rows leave the code routes usable', (t
     row('code', signer('code', 'OK')), row('conflict', signer('conflict', 'KEY')), row('bad', '{'),
     row('wrong', signer('different', 'OK')), { ...row('digest', signer('digest', 'OK')), digest: '0'.repeat(64) }, row('good', signer('good', 'OK')),
   ]);
-  assert.deepEqual([...maps.credentials.keys()], ['code']);
+  assert.deepEqual([...maps.entries.values()].filter((e) => e.kind === 'credential').map((e) => e.name), ['code']);
   assert.deepEqual([...stored.keys()], ['good']);
-  assert.deepEqual([...maps.signers.keys()], ['good']);
+  assert.deepEqual([...maps.entries.values()].filter((e) => e.kind === 'signer').map((e) => e.name), ['good']);
   assert.equal(warn.mock.callCount(), 5);
 });

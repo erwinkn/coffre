@@ -99,7 +99,7 @@ function aliases(built: ts.Program): Map<string, ts.Type> {
 
 function routeKeys(): string[] {
   const keys = aliases(program(`import type { RouteKey } from './api/routes.ts';\ntype keys = RouteKey;`)).get('keys')!;
-  return (keys.isUnion() ? keys.types : [keys]).map((type) => (type as ts.StringLiteralType).value);
+  return (keys.isUnion() ? keys.types : [keys]).map((type) => (type as ts.StringLiteralType).value).sort();
 }
 
 const KEYWORDS = ['string', 'number', 'boolean', 'undefined', 'null'];
@@ -119,7 +119,7 @@ function printer(checker: ts.TypeChecker) {
 
   function suggest(type: ts.Type, text: string): string {
     const name = type.aliasSymbol?.name ?? type.symbol?.name;
-    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) hints.set(shapeKey(text), name);
+    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && (text.includes('\n') || text.length >= 24)) hints.set(shapeKey(text), name);
     return text;
   }
 
@@ -179,7 +179,10 @@ function printer(checker: ts.TypeChecker) {
     for (const info of checker.getIndexInfosOfType(type)) {
       lines.push(`${inner}[key: ${print(info.keyType, inner)}]: ${print(info.type, inner)};`);
     }
-    for (const property of checker.getPropertiesOfType(type)) {
+    const properties = [...checker.getPropertiesOfType(type)].sort((a, b) =>
+      a.name === 'operationId' ? -1 : b.name === 'operationId' ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const property of properties) {
       const optional = (property.flags & ts.SymbolFlags.Optional) !== 0;
       const value = checker.getTypeOfSymbol(property);
       const members = (value.isUnion() ? value.types : [value]).filter(
@@ -215,7 +218,8 @@ function shapeKey(text: string): string {
 }
 
 function localName(node: ts.Node): string {
-  const parent = node.parent;
+  let parent = node.parent;
+  while (ts.isParenthesizedTypeNode(parent) || ts.isArrayTypeNode(parent)) parent = parent.parent;
   const property = ts.isPropertySignature(parent) && ts.isIdentifier(parent.name) ? parent.name.text : '';
   const field = node.getText().match(/\n *([a-zA-Z]\w*)\??:/)?.[1];
   const map = node.getText().match(/^\{\n *\[key: string\]: (\w+);\n *\}$/);
@@ -268,18 +272,52 @@ export function shareTypes(source: string, hints = new Map<string, string>()): s
     });
     text += source.slice(start, node.end);
 
-    if (name || (counts.get(key) ?? 0) < 2 || !text.includes('\n')) return text;
+    const shareable = text.includes('\n') || (ts.isUnionTypeNode(node) && text.length >= 24);
+    if (name || (counts.get(key) ?? 0) < 2 || !shareable) return text;
     const base = hints.get(key) ?? localName(node);
     let local = base;
     for (let i = 2; used.has(local); i++) local = base + i;
     used.add(local);
     names.set(key, local);
-    const padding = text.slice(text.lastIndexOf('\n') + 1).match(/^ */)![0];
-    locals.push(`type ${local} = ${text.replaceAll('\n' + padding, '\n')};`);
+    const padding = text.includes('\n') ? text.slice(text.lastIndexOf('\n') + 1).match(/^ */)![0] : '';
+    locals.push(`type ${local} = ${padding ? text.replaceAll('\n' + padding, '\n') : text};`);
     return local;
   }
   const output = render(file);
-  return [output, ...locals.sort().map((local) => local + '\n')].join('\n');
+  return [output, ...locals.sort().map((local) => local + '\n')].join('\n').replaceAll(/\(([A-Za-z_$][\w$]*)\)\[\]/g, '$1[]');
+}
+
+function compactTypes(source: string): string {
+  const file = ts.createSourceFile('api.ts', source, ts.ScriptTarget.Latest, true);
+  const routes = file.statements.filter(ts.isTypeAliasDeclaration).find((alias) => alias.name.text === 'Api')?.type;
+  let usedWithOp = false;
+
+  function render(node: ts.Node): string {
+    if (ts.isTypeLiteralNode(node) && node !== routes && node.members.length > 0) {
+      const members = node.members.map((member) => render(member).trim());
+      const opIndex = members.indexOf('operationId: string | null;');
+      const wrapOp = opIndex !== -1 && members.length > 1;
+      const kept = wrapOp ? members.filter((_, i) => i !== opIndex) : members;
+      if (wrapOp) usedWithOp = true;
+      const single = kept.every((member) => !member.includes('\n')) && kept.length <= 4;
+      const flat = single ? `{ ${kept.join(' ')} }` : '';
+      if (single && flat.length <= 120) return wrapOp ? `WithOp<${flat}>` : flat;
+      const close = source.slice(source.lastIndexOf('\n', node.end - 1) + 1, node.end - 1);
+      const inner = `${close}  `;
+      const body = `{\n${kept.map((member) => `${inner}${member}`).join('\n')}\n${close}}`;
+      return wrapOp ? `WithOp<${body}>` : body;
+    }
+    let start = node === file ? 0 : node.getStart();
+    let text = '';
+    ts.forEachChild(node, (child) => {
+      text += source.slice(start, child.getStart()) + render(child);
+      start = child.end;
+    });
+    return text + source.slice(start, node.end);
+  }
+
+  const out = render(file);
+  return usedWithOp ? `${out}\ntype WithOp<T> = { operationId: string | null } & T;\n` : out;
 }
 
 export function generate(): string {
@@ -301,7 +339,7 @@ export function generate(): string {
     out.push(`export type ${name} = ${print(typeOf(`named_${name}`), '')};`, '');
   }
   for (const definition of definitions()) out.push(definition, '');
-  return shareTypes(out.join('\n'), hints);
+  return compactTypes(shareTypes(out.join('\n'), hints));
 }
 
 if (import.meta.main) {

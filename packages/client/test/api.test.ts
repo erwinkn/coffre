@@ -28,3 +28,30 @@ export type WireValue = string;
 type WireValue2 = ${required};
 `);
 });
+
+test('wire aliases intern repeated long union literals and simplify array parens', () => {
+  const source = `export type First = {
+  permissions: ("audit.read" | "secret.read" | "secret.write")[];
+  sensitivity: "plain" | "secret" | "sensitive";
+};
+export type Second = {
+  id: string;
+  permissions: ("audit.read" | "secret.read" | "secret.write")[];
+  sensitivity: "plain" | "secret" | "sensitive";
+};
+`;
+  assert.equal(shareTypes(source), `export type First = {
+  permissions: WirePermissions[];
+  sensitivity: WireSensitivity;
+};
+export type Second = {
+  id: string;
+  permissions: WirePermissions[];
+  sensitivity: WireSensitivity;
+};
+
+type WirePermissions = "audit.read" | "secret.read" | "secret.write";
+
+type WireSensitivity = "plain" | "secret" | "sensitive";
+`);
+});

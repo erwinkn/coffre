@@ -35,13 +35,14 @@ const KIND_OF: Readonly<Record<string, Kind>> = { 'timestamp (3) with time zone'
 type Column = {
   key: string;
   name: string;
+  prefix: string;
   kind: Kind;
   primary: boolean;
   generated: boolean;
   sealed: boolean;
 };
 
-export type Shape = { name: string; columns: readonly Column[]; key: readonly Column[]; sealed: readonly Column[] };
+export type Shape = { name: string; prefix: string; columns: readonly Column[]; key: readonly Column[]; sealed: readonly Column[] };
 
 const shapes = new WeakMap<PgTable, Shape>();
 
@@ -57,6 +58,7 @@ export function shapeOf(table: PgTable): Shape {
       return {
         key,
         name: column.name,
+        prefix: `,[${JSON.stringify(column.name)},`,
         kind,
         primary: primary.has(column.name),
         generated,
@@ -64,7 +66,7 @@ export function shapeOf(table: PgTable): Shape {
       };
     });
     const sealed = columns.filter((column) => column.sealed).sort((a, b) => a.name < b.name ? -1 : 1);
-    shape = { name: config.name, columns, key: columns.filter((column) => column.primary), sealed };
+    shape = { name: config.name, prefix: `[${JSON.stringify(config.name)}`, columns, key: columns.filter((column) => column.primary), sealed };
     if (shape.key.length === 0) throw new Error(`${shape.name} has no primary key`);
     shapes.set(table, shape);
   }
@@ -120,21 +122,40 @@ export function checked(keys: readonly Key[], secret: (key: Key) => Buffer, data
   return keys.find((key) => key.id.equals(mac.subarray(0, 4)) && timingSafeEqual(macOf(key, secret(key), data), mac));
 }
 
-function sealedText(table: PgTable, row: object): string {
-  const shape = shapeOf(table);
-  const fields: [string, unknown][] = [];
-  for (const column of shape.sealed) {
-    const value: unknown = (row as Stored)[column.key] ?? null;
-    if (value === null) continue;
-    fields.push([column.name, column.kind === 'time' ? (value as Date).getTime() : column.kind === 'bytes' ? (value as Buffer).toString('hex') : value]);
+function encodedColumn(kind: Kind, value: unknown): string {
+  switch (kind) {
+    case 'time': {
+      const ms = (value as Date).getTime();
+      return Number.isFinite(ms) ? String(ms) : 'null';
+    }
+    case 'bytes':
+      return `"${(value as Buffer).toString('hex')}"`;
+    case 'integer':
+      return typeof value === 'number' && Number.isFinite(value) ? String(value) : JSON.stringify(value);
+    case 'boolean':
+      return value === true ? 'true' : value === false ? 'false' : JSON.stringify(value);
+    case 'uuid':
+    case 'text':
+    case 'texts':
+      return JSON.stringify(value);
   }
-  return JSON.stringify([shape.name, ...fields]);
 }
 
 export function seal(key: Key, table: PgTable, row: object): Buffer {
-  return macOf(key, key.rows, sealedText(table, row));
+  const shape = shapeOf(table);
+  const hmac = createHmac('sha256', key.rows);
+  hmac.update(shape.prefix);
+  for (const column of shape.sealed) {
+    const value: unknown = (row as Stored)[column.key];
+    if (value === null || value === undefined) continue;
+    hmac.update(`${column.prefix}${encodedColumn(column.kind, value)}]`);
+  }
+  hmac.update(']');
+  return Buffer.concat([key.id, hmac.digest()]);
 }
 
 export function sealedBy<T extends Sealed>(keys: readonly Key[], table: T, row: Row<T>): Key | undefined {
-  return checked(keys, (key) => key.rows, sealedText(table, row), (row as { mac: Buffer }).mac);
+  const mac = (row as { mac: Buffer }).mac;
+  if (mac.length !== MAC_BYTES) return undefined;
+  return keys.find((key) => key.id.equals(mac.subarray(0, 4)) && timingSafeEqual(seal(key, table, row), mac));
 }

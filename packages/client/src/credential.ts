@@ -51,10 +51,12 @@ export type JwksKey = {
 
 export type Jwks = { keys: JwksKey[] };
 
+export type PresignOptions = { expiresIn?: number; method?: 'GET' | 'HEAD'; query?: Record<string, string> };
+
 export type ProxiedCredential = {
   url: string;
   fetch(path: string, init?: RequestInit): Promise<Response>;
-  presign(path: string, options?: { method?: 'GET' | 'HEAD'; expiresIn?: number; query?: Record<string, string> }): Promise<{ url: string; expiresAt: string }>;
+  presign(path: string, options?: PresignOptions): Promise<{ url: string; expiresAt: string }>;
   sign(message: Uint8Array | string, options?: SignOptions & { details?: false }): Promise<string>;
   sign(message: Uint8Array | string, options: SignOptions & { details: true }): Promise<Signed>;
   verify(message: Uint8Array | string, signature: string, options?: VerifyOptions & { details?: false }): Promise<boolean>;

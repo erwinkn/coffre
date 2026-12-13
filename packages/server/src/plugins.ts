@@ -7,7 +7,7 @@ import { isUnreachable } from '@coffre/db/dialect';
 import { storedProxyRoutes, proxyReader, type ProxyRow } from './db/queries/proxy.ts';
 import { ApiError, refusal, toErrorBody } from './api/errors.ts';
 import { stopOf } from './api/routes/secrets.ts';
-import { routedBinding, routedCredential, type RoutedCredential } from './db/queries/sessions.ts';
+import { routedBinding, routedCredential, routedSession, type RoutedCredential, type RoutedSession } from './db/queries/sessions.ts';
 import { exchangeToken } from './exchange.ts';
 import { tokenClient } from './fetch-api.ts';
 import type { ByteCall, Computed } from './proxy.ts';
@@ -154,6 +154,7 @@ const UNSEEN = Symbol('no successful read');
 type RouteReads = { pending: number; overlapped: boolean; first: unknown; conflict: boolean };
 export type Routes = {
   rows: RouteCache<RoutedCredential>;
+  sessions?: RouteCache<RoutedSession>;
   bindings: RouteCache<string | null>;
   downUntil: number;
   reading: Map<string, RouteReads>;
@@ -165,15 +166,21 @@ const DOWN_MS = 2000;
 
 export async function routed(runtime: CoffreRuntime, tokenHash: Buffer): Promise<RoutedCredential | null> {
   const { routes } = runtime;
-  return (await cachedRoute(routes, routes.rows, tokenHash.toString('hex'), async () => (await routedCredential(runtime.db, tokenHash)) ?? undefined, (row) => row.expiresAt.getTime())) ?? null;
+  return (await cachedRoute(routes, routes.rows, 'r', tokenHash.toString('hex'), async () => (await routedCredential(runtime.db, tokenHash)) ?? undefined, (row) => row.expiresAt.getTime())) ?? null;
+}
+
+async function routedWorkload(runtime: CoffreRuntime, tokenHash: Buffer): Promise<RoutedSession | null> {
+  const { routes } = runtime;
+  const sessions = (routes.sessions ??= new Map());
+  return (await cachedRoute(routes, sessions, 's', tokenHash.toString('hex'), async () => (await routedSession(runtime.db, tokenHash)) ?? undefined, (row) => row.expiresAt.getTime())) ?? null;
 }
 
 function bindingPath(runtime: CoffreRuntime, principal: string) {
   const { routes } = runtime;
-  return cachedRoute(routes, routes.bindings, principal, () => routedBinding(runtime.db, principal));
+  return cachedRoute(routes, routes.bindings, 'b', principal, () => routedBinding(runtime.db, principal));
 }
 
-async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, key: string, read: () => Promise<T | undefined>, expires?: (row: T) => number): Promise<T | undefined> {
+async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, kind: 'r' | 's' | 'b', key: string, read: () => Promise<T | undefined>, expires?: (row: T) => number): Promise<T | undefined> {
   const kept = () => {
     const held = cache.get(key);
     return held != null && held.until > Date.now() ? held.row : undefined;
@@ -182,8 +189,9 @@ async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, key: string,
     const row = kept();
     if (row !== undefined) return row;
   }
-  const batch = routes.reading.get(key) ?? { pending: 0, overlapped: false, first: UNSEEN, conflict: false };
-  routes.reading.set(key, batch);
+  const readingKey = `${kind}:${key}`;
+  const batch = routes.reading.get(readingKey) ?? { pending: 0, overlapped: false, first: UNSEEN, conflict: false };
+  routes.reading.set(readingKey, batch);
   if (++batch.pending > 1) batch.overlapped = true;
   try {
     const row = await read();
@@ -205,7 +213,7 @@ async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, key: string,
     if (held === undefined) throw error;
     return held;
   } finally {
-    if (--batch.pending === 0) routes.reading.delete(key);
+    if (--batch.pending === 0) routes.reading.delete(readingKey);
   }
 }
 
@@ -283,17 +291,27 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
       try {
         const parsed = sessionProof(asked, runtime, token);
         const tokenHash = hashToken(token);
-        const row = await routed(runtime, tokenHash);
-        if (row === null || row.kind !== 'workload' || row.jkt === null) throw unknown();
-        const counts = typeof at.counts === 'function' ? at.counts(row.principal) : at.counts;
-        const { proven, hdr } = await gated(asked, runtime, tokenHash, parsed, { id: row.id, principal: row.principal, jkt: row.jkt }, {
+        let session: Pick<RoutedSession, 'id' | 'principal' | 'jkt'>;
+        let path: string | null;
+        if (at.place !== null) {
+          const row = await routedWorkload(runtime, tokenHash);
+          if (row === null) throw unknown();
+          session = row;
+          path = at.place;
+        } else {
+          const row = await routed(runtime, tokenHash);
+          if (row === null || row.kind !== 'workload' || row.jkt === null) throw unknown();
+          session = { id: row.id, principal: row.principal, jkt: row.jkt };
+          path = row.places?.length === 1 ? row.places[0]?.path ?? null : null;
+        }
+        const counts = typeof at.counts === 'function' ? at.counts(session.principal) : at.counts;
+        const { proven, hdr } = await gated(asked, runtime, tokenHash, parsed, session, {
           ...(at.body === undefined ? {} : { content: { headers: asked.headers, body: at.body } }),
           ...(counts === undefined ? {} : { counts }),
           sourceIp,
           track,
         });
-        const path = at.place ?? (row.places?.length === 1 ? row.places[0]?.path ?? null : null);
-        const caller: WorkloadUse = { principal: row.principal, hdr, nonce: proven.nonce, path };
+        const caller: WorkloadUse = { principal: session.principal, hdr, nonce: proven.nonce, path };
         standings.set(caller, { tokenHash, proof: proven.proof });
         return caller;
       } catch (error) {

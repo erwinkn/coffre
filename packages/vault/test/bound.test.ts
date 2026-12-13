@@ -5,6 +5,8 @@ import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
 import { entryOf, type Entry } from '../src/entry.ts';
+import { credentials, roles } from '@coffre/db/schema';
+import { keyOf, macOf, seal, sealedBy, shapeOf } from '../src/rows.ts';
 import { memoryOf, read, use, type Ask } from '../src/use.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
 import { amend, ask, binding, environment, grant, instance, principal, project, role, rows, secret, value, write } from './world.ts';
@@ -141,4 +143,64 @@ test('where the instance lets no binding list reads, a cloudflare binding that l
 test("a member removed since its binding was made: the binding's generation is gone", async () => {
   await amend(vault, 'principals', sql`id = ${EDGE}`, { generation: 1 });
   assert.equal(await got(bound(EDGE, 'market/prod', ['DATABASE_URL'])), 'unauthenticated');
+});
+
+test('streaming row MAC matches canonical JSON across all column kinds and rejects tampered MAC lengths', () => {
+  const key = keyOf(Buffer.alloc(32, 7));
+  const reference = (table: typeof credentials | typeof roles, row: object) => {
+    const shape = shapeOf(table);
+    const entries = Object.entries(row);
+    const fields: [string, unknown][] = [];
+    for (const column of shape.sealed) {
+      const val = entries.find(([k]) => k === column.key)?.[1] ?? null;
+      if (val === null) continue;
+      fields.push([column.name, column.kind === 'time' ? (val as Date).getTime() : column.kind === 'bytes' ? (val as Buffer).toString('hex') : val]);
+    }
+    return macOf(key, key.rows, JSON.stringify([shape.name, ...fields]));
+  };
+  const credRow = {
+    id: '00000000-0000-4000-8000-000000000001',
+    kind: 'workload',
+    principal: 'token:api',
+    generation: 2,
+    tokenHash: Buffer.from('00ff10ab', 'hex'),
+    label: 'ci "runner" \\ \n é 😀',
+    jkt: 'jkt-1',
+    scope: '[]',
+    places: null,
+    ancestors: null,
+    constraints: null,
+    enrollmentId: null,
+    client: null,
+    challenge: null,
+    identityId: null,
+    createdBy: 'binding:00000000-0000-4000-8000-000000000002',
+    createdAt: new Date(1_700_000_000_123),
+    expiresAt: new Date(1_700_003_600_456),
+    notAfter: new Date(1_700_086_400_789),
+    confirmedAt: null,
+    approvedAt: null,
+    approvedBy: null,
+    frozenAt: null,
+    revokedAt: null,
+    revokedBy: null,
+    lastUsedAt: new Date(1_700_000_999_000),
+    lastUsedIp: '10.0.0.1',
+  };
+  const credMac = seal(key, credentials, credRow);
+  assert.deepEqual(credMac, reference(credentials, credRow));
+  assert.equal(sealedBy([key], credentials, { ...credRow, mac: credMac } as Parameters<typeof sealedBy<typeof credentials>>[2]), key);
+  assert.equal(sealedBy([key], credentials, { ...credRow, mac: Buffer.alloc(10) } as Parameters<typeof sealedBy<typeof credentials>>[2]), undefined);
+  const roleRow = {
+    id: 'custom',
+    instance: false,
+    name: 'Custom "Role"',
+    description: 'line1\nline2',
+    permissions: ['secret.read', 'secret.use'],
+    protected: ['secret.use'],
+    updatedAt: new Date(1_700_000_000_000),
+  };
+  const roleMac = seal(key, roles, roleRow);
+  assert.deepEqual(roleMac, reference(roles, roleRow));
+  assert.equal(sealedBy([key], roles, { ...roleRow, mac: roleMac } as Parameters<typeof sealedBy<typeof roles>>[2]), key);
 });
