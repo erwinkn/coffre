@@ -152,7 +152,7 @@ export type Api = {
   };
   "PATCH /secrets/:project/:environment": {
     input: {
-      [key: string]: string | null | { generated: Generation; replaces?: string | null; sensitivity?: "secret" | "sensitive"; value: string; } | { ref: string; } | { replaces?: string | null; sensitivity: Nature; value: string; } | { sensitivity: Nature; };
+      [key: string]: string | null | { generated: Generation; replaces?: string | null; sensitivity?: "secret" | "sensitive"; value: string; } | { ref: string; } | { replaces?: string | null; sensitivity: WireSensitivity; value: string; } | { sensitivity: WireSensitivity; };
     };
     output: DryRunResult | SetResult;
   };
@@ -241,7 +241,7 @@ export type Api = {
     }>;
   };
   "POST /secrets/:project/:environment/:key/prune": { input: { minVersion: number; }; output: WithOp<{ currentVersion: number; key: string; minVersion: number; }>; };
-  "POST /secrets/:project/:environment/:key/restore": { input: { version: number; }; output: WithOp<{ key: string; sensitivity: Nature; version: number; }>; };
+  "POST /secrets/:project/:environment/:key/restore": { input: { version: number; }; output: WithOp<{ key: string; sensitivity: WireSensitivity; version: number; }>; };
   "PUT /instance-roles/:role": { input: RoleDefinition; output: WireImpact; };
   "PUT /members/:member": {
     input: { access?: WireRole; createOnly?: true; role?: WireRole2; scope?: WireScope; };
@@ -294,7 +294,7 @@ export type ApprovalView = {
   outcome: null | Outcome;
   ready: boolean;
   reveals: boolean;
-  status: ApprovalStatus;
+  status: WireStatus;
   summary: string;
   tool: string;
 };
@@ -360,7 +360,7 @@ export type BindingPlan = {
   jwksUri: string;
   keys: null | KeySummary[];
   policy: WirePolicy;
-  profile: WorkloadProfile;
+  profile: WireProfile;
   replaces: { id: string; why: "asked" | "keys_moved"; }[];
   scope: WireValues;
   withheld: string[];
@@ -377,7 +377,7 @@ export type BindingView = {
   label: string | null;
   lastUsedAt: string | null;
   policy: WirePolicy;
-  profile: WorkloadProfile;
+  profile: WireProfile;
   scope: null | WireValues;
 };
 
@@ -393,7 +393,7 @@ export type ConnectedApp = {
   scopes: WireConnections[];
 };
 
-export type Decision = { outcome: Outcome; shown: Detail[]; status: ApprovalStatus; };
+export type Decision = { outcome: Outcome; shown: Detail[]; status: WireStatus; };
 
 export type Deletion = {
   environments: string[];
@@ -462,7 +462,7 @@ export type ListedReference = {
   id: string;
   readers: null | string[];
   source: string;
-  state: ReferenceState;
+  state: WireState;
   version: number | null;
 };
 
@@ -506,7 +506,7 @@ export type MemberAccess = {
   principalId: string;
   principalType: "service" | "user";
   scope: null | Scope;
-  status: MemberStatus;
+  status: WireStatus2;
 };
 
 export type MissingKey = { folder: string | null; in: string[]; key: string; };
@@ -546,14 +546,14 @@ export type OffboardingReport = {
     holder: string;
     id: string;
     source: string;
-    state: ReferenceState;
+    state: WireState;
     version: number | null;
   }[];
   removedAt: string | null;
   removedBy: string | null;
   rotated: number;
   scope: Scope;
-  status: MemberStatus;
+  status: WireStatus2;
   totals: { issuedTokens: number | null; personalTokens: number | null; references: number | null; };
 };
 
@@ -593,7 +593,7 @@ export type ReferenceView = {
   holder: string;
   id: string;
   source: string;
-  state: ReferenceState;
+  state: WireState;
   version: number | null;
 };
 
@@ -640,7 +640,7 @@ export type SecretKey = {
     id: string;
     source: string;
     sourceId: string;
-    state: ReferenceState;
+    state: WireState;
     version: number | null;
   };
   secret: string | null;
@@ -659,7 +659,7 @@ export type SecretVersion = {
   kek: string;
   plain: boolean;
   recipe: string | null;
-  sensitivity: Nature;
+  sensitivity: WireSensitivity;
   version: number;
 };
 
@@ -677,7 +677,9 @@ export type SessionRow = {
   provider: string | null;
 };
 
-export type SetResult = WithOp<{ keys: { [key: string]: { archived: true; } | { reference: string; } | { sensitivity: Nature; version: number; }; }; }>;
+export type SetResult = WithOp<{
+  keys: { [key: string]: { archived: true; } | { reference: string; } | { sensitivity: WireSensitivity; version: number; }; };
+}>;
 
 export type SettingsView = { serviceAccounts: Scope; };
 
@@ -697,8 +699,6 @@ export type TokenRow = {
 };
 
 export type WorkloadIds = { github: string; ownerId: string; repositoryId: string; } | { github: string; ownerId: string; } | { gitlab: string; namespaceId: string; projectId: string; };
-
-type ApprovalStatus = "approved" | "cancelled" | "denied" | "expired" | "failed" | "pending";
 
 type BindingClaims = { [key: string]: string | string[] | { prefix: string; }; };
 
@@ -738,13 +738,7 @@ type MemberGrant = {
   roleName: string;
 };
 
-type MemberStatus = "active" | "removed" | "tampered";
-
-type Nature = "plain" | "secret" | "sensitive";
-
 type Outcome = { error?: string; result?: WireUnknownMap; text: string; };
-
-type ReferenceState = "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
 
 type RoleDefinition = { description: string; name: string; permissions: WirePermissions[]; protected: WirePermissions[]; };
 
@@ -863,6 +857,8 @@ type WirePolicy = null | {
   unsignedUploads?: true;
 };
 
+type WireProfile = "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
+
 type WireRemaining = { remaining: number; };
 
 type WireRevoked = { revoked: true; };
@@ -873,10 +869,16 @@ type WireRole2 = "admin" | "auditor" | "developer" | "member" | "owner";
 
 type WireScope = { environments?: Filter; projects?: Filter; };
 
+type WireSensitivity = "plain" | "secret" | "sensitive";
+
+type WireState = "broken" | "live" | "source_archived" | "source_deleted" | "source_empty" | "source_is_reference";
+
+type WireStatus = "approved" | "cancelled" | "denied" | "expired" | "failed" | "pending";
+
+type WireStatus2 = "active" | "removed" | "tampered";
+
 type WireUnknownMap = { [key: string]: unknown; };
 
 type WireValues = { [key: string]: string; };
-
-type WorkloadProfile = "aws" | "azure" | "cloudflare" | "custom" | "enrollment" | "fly" | "gcp" | "github" | "github-reusable" | "github-reusable-organization" | "gitlab" | "kubernetes" | "vercel";
 
 type WithOp<T> = { operationId: string | null } & T;

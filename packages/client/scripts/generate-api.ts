@@ -120,7 +120,7 @@ function printer(checker: ts.TypeChecker) {
 
   function suggest(type: ts.Type, text: string): string {
     const name = type.aliasSymbol?.name ?? type.symbol?.name;
-    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && (text.includes('\n') || text.length >= 24)) {
+    if (name && name !== 'Record' && name !== 'JsonObject' && /^[A-Z]\w*$/.test(name) && text.includes('\n')) {
       const key = shapeKey(text);
       const existing = hints.get(key);
       if (existing === undefined || name < existing) hints.set(key, name);
