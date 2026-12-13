@@ -2,6 +2,9 @@ name: Validate
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +16,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version_only: ${{ steps.diff.outputs.version_only }}
+      schema_changed: ${{ steps.diff.outputs.schema_changed }}
     steps:
       - name: Check out the selected revision and its base
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -23,12 +27,14 @@ jobs:
         with:
           node-version: 24.22.1
       - name: Hold the detector and gate to their contracts
-        run: node --test scripts/version-only.test.mjs scripts/validate-gate.test.mjs
-      - name: Prove a version-only diff or select all checks
+        run: node --test scripts/version-only.test.mjs scripts/schema-changed.test.mjs scripts/validate-gate.test.mjs
+      - name: Check the release bump and schema inputs
         id: diff
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/version-only.mjs "$BASE_SHA" HEAD
+        run: |
+          node scripts/version-only.mjs "$BASE_SHA" HEAD
+          node scripts/schema-changed.mjs "$BASE_SHA"
 
   checks:
     needs: changes
@@ -51,7 +57,16 @@ jobs:
   tests:
     needs: changes
     if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.version_only != 'true') }}
-    name: Tests
+    name: Tests ${{ matrix.shard }}/4
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    outputs:
+      shard_1: ${{ steps.tests.outputs.shard_1 }}
+      shard_2: ${{ steps.tests.outputs.shard_2 }}
+      shard_3: ${{ steps.tests.outputs.shard_3 }}
+      shard_4: ${{ steps.tests.outputs.shard_4 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -62,7 +77,12 @@ jobs:
           # Tests use coffre:source and generate their own Worker fixtures.
           build: 'false'
       - name: Tests
-        run: pnpm test
+        id: tests
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
+        run: |
+          ./scripts/test-suite.sh --shard ${{ matrix.shard }}/4
+          echo "shard_${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"
 
   schema:
     needs: changes
@@ -115,9 +135,13 @@ jobs:
           hit=false
           run=""
           # A lookup that fails is a full run, the safe way.
-          labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')" || labels=full-formal
+          if [[ -z "$PR" ]]; then
+            labels=full-formal
+          else
+            labels="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')" || labels=full-formal
+          fi
           if grep -qx full-formal <<< "$labels"; then
-            echo "The full-formal label asks for a full run."
+            echo "A main push, manual run, full-formal label or failed lookup requires a full run."
           else
             # Newest first. A key counts only if the run in it is one of this workflow's; in
             # some attempt, its `Formal model` job ran the step named for this very key, run
@@ -248,14 +272,16 @@ jobs:
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/prepare
-      - name: Node conformance
-        # Runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198).
+      - name: Check whether Node ships
+        id: node
         run: |
           ships="$(node scripts/node-ships.mjs 'Node conformance')"
-          if [[ "$ships" == true ]]; then
-            pnpm conformance:node --browser /usr/bin/google-chrome
-          fi
+          echo "ships=$ships" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/prepare
+        if: steps.node.outputs.ships != 'false'
+      - name: Node conformance
+        if: steps.node.outputs.ships != 'false'
+        run: pnpm conformance:node --browser /usr/bin/google-chrome
 
   consumer:
     needs: changes
@@ -270,45 +296,25 @@ jobs:
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check whether Node ships
+        if: matrix.kind == 'node'
+        id: node
+        run: |
+          ships="$(node scripts/node-ships.mjs 'Packed consumer (node)')"
+          echo "ships=$ships" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/prepare
+        if: steps.node.outputs.ships != 'false'
         with:
           # The consumer script builds before packing; keep that single build.
           build: 'false'
-      # The packed client declares Node 20 and up: the consumer test loads and
-      # calls it on each Node named here (scripts/client-smoke.cjs). 24, the
-      # workspace's, goes last so that it is the Node the rest runs on.
-      - name: Install Node.js 20
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 20
-      - name: Name Node.js 20
-        run: echo "COFFRE_CLIENT_NODES=$(command -v node)" >> "$GITHUB_ENV"
-      - name: Install Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 22.23.4
-      - name: Name Node.js 22
-        run: echo "COFFRE_CLIENT_NODES=$COFFRE_CLIENT_NODES $(command -v node)" >> "$GITHUB_ENV"
-      - name: Install Node.js 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24.22.1
-      - name: Name Node.js 24
-        run: echo "COFFRE_CLIENT_NODES=$COFFRE_CLIENT_NODES $(command -v node)" >> "$GITHUB_ENV"
+          client-smoke: 'true'
       - name: Packed consumer
-        # Node's leg runs once @coffre/server exports ./node: 0.16.0 is Workers only (D198).
-        env:
-          KIND: ${{ matrix.kind }}
-        run: |
-          if [[ "$KIND" == node ]]; then
-            ships="$(node scripts/node-ships.mjs 'Packed consumer (node)')"
-            [[ "$ships" == true ]] || exit 0
-          fi
-          pnpm test:consumer --kind "$KIND"
+        if: steps.node.outputs.ships != 'false'
+        run: pnpm test:consumer --kind ${{ matrix.kind }}
 
   compat:
     needs: changes
-    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.version_only != 'true') }}
+    if: ${{ always() && !cancelled() && (needs.changes.result != 'success' || github.event_name != 'pull_request' || (needs.changes.outputs.version_only != 'true' && (needs.changes.outputs.version_only != 'false' || needs.changes.outputs.schema_changed != 'false'))) }}
     # Workers only: the newest release's Node deployment runs on SQLite, which this checkout no longer migrates.
     name: Previous release on this schema (workers)
     runs-on: ubuntu-24.04
@@ -365,8 +371,13 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -e '
+            ($ENV.GITHUB_EVENT_NAME == "pull_request") as $pr |
+            ($pr and .changes.outputs.version_only == "true") as $fast |
+            ($pr and .changes.outputs.version_only == "false" and .changes.outputs.schema_changed == "false") as $unchanged |
             .changes.result == "success" and
-            ((.changes.outputs.version_only == "true") as $fast
-              | del(.changes)
-              | all(.[]; .result == (if $fast then "skipped" else "success" end)))
+            (.compat.result == (if $fast or $unchanged then "skipped" else "success" end)) and
+            ($fast or .tests.outputs == {shard_1: "passed", shard_2: "passed", shard_3: "passed", shard_4: "passed"}) and
+            (del(.changes, .compat) |
+              keys == ["checks", "consumer", "formal", "image", "node", "proofs", "schema", "tests", "workers"] and
+              all(.[]; .result == (if $fast then "skipped" else "success" end)))
           ' <<< "$RESULTS"
