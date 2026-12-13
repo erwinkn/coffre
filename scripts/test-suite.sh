@@ -11,7 +11,9 @@ trap 'exit 143' TERM
 # List before opening a database. Keep Node's other flags for both passes.
 list_only=false
 if [[ "${1:-}" == --list ]]; then list_only=true; shift; fi
+sharded=false
 if [[ "${1:-}" == --shard ]]; then
+    sharded=true
     list="$(node scripts/test-files.mjs --suite --shard "${2:-}")"
     shift 2
 else
@@ -21,8 +23,15 @@ if [[ "$list_only" == true ]]; then printf '%s\n' "$list"; exit 0; fi
 
 # A read loop, not mapfile: macOS's Bash 3.2 has none.
 files=()
+sdk=""
 proxy=()
 while IFS= read -r file; do
+    # Its mock clock advances after a fixed number of real event-loop turns.
+    # Give the HTTP exchanges the runner to themselves on CI.
+    if [[ "$sharded" == true && "$file" == packages/cli/test/workload-sdk.test.ts ]]; then
+        sdk="$file"
+        continue
+    fi
     case "$file" in
         'proxy '*) proxy+=("${file#proxy }") ;;
         *) files+=("$file") ;;
@@ -46,9 +55,13 @@ else
     ./scripts/setup-test-database.sh
 fi
 
-node --conditions=coffre:source --import ./scripts/test-database-worker.mjs --test --test-concurrency=4 "$@" "${files[@]}"
+run_tests() {
+    node --conditions=coffre:source --import ./scripts/test-database-worker.mjs --test --test-concurrency=4 "$@"
+}
+if [[ -n "$sdk" ]]; then run_tests "$@" "$sdk"; fi
+if ((${#files[@]})); then run_tests "$@" "${files[@]}"; fi
 
 # The same proxy requests and assertions over an in-memory definition row source.
 if ((${#proxy[@]})); then
-    node --conditions=coffre:source --conditions=coffre:proxy-rows --import ./scripts/test-database-worker.mjs --test --test-concurrency=4 "$@" "${proxy[@]}"
+    run_tests --conditions=coffre:proxy-rows "$@" "${proxy[@]}"
 fi

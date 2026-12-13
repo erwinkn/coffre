@@ -48,8 +48,9 @@ if (!suite) {
   }
   const [shard, count] = selection(args.slice(1));
   for (const file of partition(files, shard, count)) console.log(file);
-  // Put the longest proxy rerun opposite the longest regular file.
-  for (const file of partition(proxy, count + 1 - shard, count)) console.log(`proxy ${file}`);
+  for (const [i, file] of proxy.entries()) {
+    if (i % count === shard - 1) console.log(`proxy ${file}`);
+  }
 }
 
 function selection(options) {
@@ -62,25 +63,28 @@ function selection(options) {
 }
 
 function partition(paths, shard, count) {
-  if (count === 1) return paths;
-  // Rough seconds for the longest files in Validate 49154056738. Give the
-  // backup and tunnel files extra room: each keeps a single worker busy
-  // for minutes. All other files share the same default, including new ones.
-  const weights = new Map([
-    ['cli/backup', 475], ['server/credential-proxy-tunnel-workers', 310],
-    ['cli/run', 110], ['cli/login', 80], ['cli/parity', 75], ['cli/generate', 45],
-    ['vault/workers', 40], ['cli/workload-sdk', 40], ['server/audit-sentences', 35],
-    ['server/enrollments', 35], ['vault/enrollment', 35], ['server/request-cost', 30],
-    ['cli/update', 30], ['cli/serve', 25], ['server/app-workers', 25],
-    ['vault/upkeep', 20], ['vault/signer-host', 20], ['server/proxy-tunnel', 20],
-  ]);
-  const weight = (path) => weights.get(path.replace(/^packages\/(\w+)\/test\/(.*)\.test\.ts$/, '$1/$2')) ?? 4;
-  const loads = Array(count).fill(0);
-  const selected = [];
-  for (const path of paths.toSorted((a, b) => weight(b) - weight(a))) {
-    const lightest = loads.indexOf(Math.min(...loads));
-    loads[lightest] += weight(path);
-    if (lightest === shard - 1) selected.push(path);
+  if (count !== 4) return paths.filter((_, i) => i % count === shard - 1);
+
+  // The longest files in Validate 49154056738 and 49163926470. Spread
+  // Worker launches and CLI subprocesses across runners. The backup file
+  // alone runs for over two minutes, so it gets half as many other files.
+  const groups = [
+    ['cli/backup', 'server/credential-proxy-sign-workers', 'vault/workers'],
+    ['cli/workload-sdk', 'server/app-workers', 'server/request-cost', 'vault/enrollment',
+      'vault/signer-host', 'server/forks-properties', 'vault/signer-worker'],
+    ['server/credential-proxy-tunnel-workers', 'cli/parity', 'cli/update', 'server/enrollments',
+      'vault/upkeep', 'cli/generate', 'server/audit'],
+    ['cli/login', 'cli/run', 'conformance/chrome', 'server/credential-proxy-egress-workers',
+      'server/gates-workers', 'cli/serve', 'cli/setup', 'client/api', 'server/proxy-tunnel'],
+  ];
+  const assigned = new Map();
+  for (const [i, group] of groups.entries()) {
+    for (const name of group) {
+      const [pkg, file] = name.split('/');
+      assigned.set(`packages/${pkg}/test/${file}.test.ts`, i + 1);
+    }
   }
-  return selected;
+  const rotation = [1, 2, 3, 4, 2, 3, 4];
+  let next = 0;
+  return paths.filter((path) => (assigned.get(path) ?? rotation[next++ % rotation.length]) === shard);
 }
