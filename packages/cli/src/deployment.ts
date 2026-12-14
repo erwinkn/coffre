@@ -1,10 +1,11 @@
-import type { JsonObject } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { isJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
 import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseErrorCode } from 'jsonc-parser';
 
+import { isJsonArray } from './boundary.ts';
 import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
 export const WORKER_CONFIG = { app: 'app/wrangler.jsonc', vault: 'vault/wrangler.jsonc' };
@@ -42,7 +43,7 @@ export async function install(dir: string, { purge = false, frozen = false }: { 
   throw held.length > 0 ? new HeldBack(held, installFailure(ran.output)) : new Error(installFailure(ran.output));
 }
 
-export const projectLockfile = (lockfile: string): string => lockfile.split(/^---\n/m).at(-1)!;
+export const projectLockfile = (lockfile: string): string => lockfile.split(/^---\n/m).at(-1) ?? lockfile;
 
 export function installed(dir: string): boolean {
   const lockfile = join(dir, 'pnpm-lock.yaml');
@@ -132,7 +133,7 @@ export class HeldBack extends Error {
 
 export function heldBack(output: string): Held[] {
   if (!/MINIMUM_RELEASE_AGE|NO_MATURE_MATCHING_VERSION/.test(output)) return [];
-  return [...output.matchAll(/^\s*(\S+@\d\S*) was published at (\S+?),?\s/gm)].map((match) => ({ spec: match[1]!, publishedAt: new Date(match[2]!) }));
+  return [...output.matchAll(/^\s*(\S+@\d\S*) was published at (\S+?),?\s/gm)].flatMap(([, spec, date]) => spec && date ? [{ spec, publishedAt: new Date(date) }] : []);
 }
 
 export function minimumReleaseAge(dir: string): number {
@@ -151,7 +152,7 @@ export function excludeUntil(dir: string, held: { spec: string; clears: Date }[]
   if (key === -1) lines.push('minimumReleaseAgeExclude:', ...entries);
   else {
     let end = key + 1;
-    while (end < lines.length && /^\s+(-|#)/.test(lines[end]!)) end++;
+    while (end < lines.length && /^\s+(-|#)/.test(lines[end] ?? '')) end++;
     lines.splice(end, 0, ...entries);
   }
   writeFileSync(path, `${lines.join('\n')}\n`);
@@ -163,8 +164,8 @@ export function removeCleared(dir: string, now: Date): string[] {
   const removed: string[] = [];
   const kept = readFileSync(path, 'utf8').split('\n').filter((line) => {
     const match = EXCLUDED.exec(line);
-    if (match === null || new Date(match[2]!.replace(/,$/, '')) > now) return true;
-    removed.push(match[1]!);
+    if (!match?.[1] || !match[2] || new Date(match[2].replace(/,$/, '')) > now) return true;
+    removed.push(match[1]);
     return false;
   });
   if (removed.length > 0) writeFileSync(path, kept.join('\n'));
@@ -207,10 +208,11 @@ export function installFailure(output: string): string {
 export function lockedVersions(lockfile: string): Map<string, Set<string>> {
   const versions = new Map<string, Set<string>>();
   const section = /^packages:\n([\s\S]*?)(?=^\S|(?![\s\S]))/m.exec(projectLockfile(lockfile))?.[1] ?? '';
-  for (const match of section.matchAll(/^  '?(@?[^@\s']+)@([^:('\s]+)/gm)) {
-    const set = versions.get(match[1]!) ?? new Set<string>();
-    set.add(match[2]!);
-    versions.set(match[1]!, set);
+  for (const [, name, version] of section.matchAll(/^  '?(@?[^@\s']+)@([^:('\s]+)/gm)) {
+    if (!name || !version) continue;
+    const set = versions.get(name) ?? new Set<string>();
+    set.add(version);
+    versions.set(name, set);
   }
   return versions;
 }
@@ -244,19 +246,23 @@ export function placeholder(value: string | null | undefined): boolean {
   return value === undefined || value === null || value === '' || /^replace-with-|example\.com\b/.test(value);
 }
 
+const isConfig = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export function readWorker(dir: string, path: string): WorkerConfig {
   const errors: ParseError[] = [];
-  const config = parse(readFileSync(join(dir, path), 'utf8'), errors, { allowTrailingComma: true }) as {
-    name?: string; account_id?: string; vars?: JsonObject; hyperdrive?: { id?: string }[]; routes?: (string | { pattern?: string })[];
-  };
-  if (errors.length > 0) throw new Error(`${path} is not valid: ${printParseErrorCode(errors[0]!.error)} at offset ${errors[0]!.offset}`);
-  if (typeof config.name !== 'string') throw new Error(`${path} names no Worker`);
-  const route = config.routes?.[0];
+  const config: unknown = parse(readFileSync(join(dir, path), 'utf8'), errors, { allowTrailingComma: true });
+  const [error] = errors;
+  if (error) throw new Error(`${path} is not valid: ${printParseErrorCode(error.error)} at offset ${error.offset}`);
+  if (!isConfig(config) || typeof config.name !== 'string') throw new Error(`${path} names no Worker`);
+  const first = (value: JsonValue | undefined): JsonValue | undefined => isJsonArray(value) ? value[0] : undefined;
+  const route = first(config.routes);
+  const drive = first(config.hyperdrive);
+  const id = isJsonObject(drive) ? drive.id : undefined;
   return {
-    path, name: config.name, accountId: config.account_id ?? null,
-    vars: Object.fromEntries(Object.entries(config.vars ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    hyperdrive: placeholder(config.hyperdrive?.[0]?.id) ? null : config.hyperdrive![0]!.id!,
-    route: typeof route === 'string' ? route : (route?.pattern ?? null),
+    path, name: config.name, accountId: typeof config.account_id === 'string' ? config.account_id : null,
+    vars: Object.fromEntries(Object.entries(isJsonObject(config.vars) ? config.vars : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    hyperdrive: typeof id === 'string' && !placeholder(id) ? id : null,
+    route: typeof route === 'string' ? route : isJsonObject(route) && typeof route.pattern === 'string' ? route.pattern : null,
   };
 }
 
@@ -269,9 +275,10 @@ export type PinMove = { name: string; from: string; to: string };
 
 export function startPinMoves(dir: string, template: string): PinMove[] {
   const [have, wanted] = [pins(dir), pins(template)];
-  return START_PACKAGES.filter((name) => have[name] !== undefined && wanted[name] !== undefined && have[name] !== wanted[name]).map((name) => ({
-    name, from: have[name]!, to: wanted[name]!,
-  }));
+  return START_PACKAGES.flatMap((name) => {
+    const from = have[name], to = wanted[name];
+    return from !== undefined && to !== undefined && from !== to ? [{ name, from, to }] : [];
+  });
 }
 
 export function movePins(dir: string, moves: readonly PinMove[]): void {

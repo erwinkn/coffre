@@ -76,9 +76,9 @@ export class Clipboard {
 
 const TOOL_TIMEOUT_MS = 3_000;
 
-function feed([command, ...args]: string[], input: string): Promise<void> {
+function feed([command, ...args]: [string, ...string[]], input: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command!, args, { stdio: ['pipe', 'ignore', 'ignore'], timeout: TOOL_TIMEOUT_MS });
+    const child = spawn(command, args, { stdio: ['pipe', 'ignore', 'ignore'], timeout: TOOL_TIMEOUT_MS });
     child.on('error', reject);
     child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${command} exited with ${code}`))));
     child.stdin.on('error', () => {});
@@ -87,9 +87,9 @@ function feed([command, ...args]: string[], input: string): Promise<void> {
   });
 }
 
-function read([command, ...args]: string[]): Promise<string> {
+function read([command, ...args]: [string, ...string[]]): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command!, args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: TOOL_TIMEOUT_MS });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'], timeout: TOOL_TIMEOUT_MS });
     let out = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => (out += chunk));
     child.on('error', reject);

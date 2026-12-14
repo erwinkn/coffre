@@ -1,5 +1,6 @@
-import type { RouteKey } from '@coffre/client';
 import type { SessionName } from './flags.ts';
+
+const P = '<project>/<environment>';
 
 export type SessionRule = {
   readonly session?: readonly SessionName[];
@@ -16,13 +17,11 @@ export type Entry = {
 
 export type Section = { readonly title: string; readonly entries: readonly Entry[] };
 
-const P = '<project>/<environment>';
-
 function entry<C extends string>(command: C, args: string | [string, ...string[]], ...rest: (string | SessionRule)[]) {
   const [first, ...more] = typeof args === 'string' ? [args] : args;
   const last = rest.at(-1);
   const rule = typeof last === 'object' ? last : undefined;
-  const about = (rule === undefined ? rest : rest.slice(0, -1)) as string[];
+  const about = rest.filter((line) => typeof line === 'string');
   return { command, usage: [command + first, ...more], about, ...(rule === undefined ? {} : { rule }) };
 }
 
@@ -289,11 +288,13 @@ export const SECTIONS = [
 
 export type Command = (typeof SECTIONS)[number]['entries'][number]['command'];
 
-export const ENTRIES: readonly Entry[] = SECTIONS.flatMap(({ entries }): readonly Entry[] => entries);
+export const ENTRIES = SECTIONS.flatMap(({ entries }): readonly (Entry & { command: Command })[] => entries);
+const commands = new Set<string>(ENTRIES.map(({ command }) => command));
+export const isCommand = (word: string): word is Command => commands.has(word);
 
 export const SESSION_RULES: Readonly<Record<string, SessionRule>> = {
   help: { session: [] },
-  ...Object.fromEntries(ENTRIES.filter((item): item is Entry & { rule: SessionRule } => item.rule !== undefined).map(({ command, rule }) => [command, rule])),
+  ...Object.fromEntries(ENTRIES.filter((item): item is Entry & { command: Command; rule: SessionRule } => item.rule !== undefined).map(({ command, rule }) => [command, rule])),
 };
 
 const SESSION_FLAGS = `  Session flags, before the command: coffre [flags] <command>, for that command alone
@@ -319,7 +320,7 @@ const COLUMN = 44;
 function lines(entry: Entry): string[] {
   const usage = entry.usage.map((line, i) => `    ${i === 0 ? 'coffre ' : '       '}${line}`);
   const about = entry.about ?? [];
-  const last = usage.at(-1)!;
+  const last = usage.at(-1) ?? '';
   if (about.length > 0 && last.length < COLUMN - 1) {
     return [...usage.slice(0, -1), `${last.padEnd(COLUMN)}${about[0]}`, ...about.slice(1).map((line) => `${' '.repeat(COLUMN)}${line}`)];
   }
@@ -333,8 +334,8 @@ export function usage(): string {
 
 export function lookup(argv: readonly string[]): { command: Command; args: string[] } | { group: string } | null {
   for (let count = Math.min(argv.length, 2); count > 0; count--) {
-    const words = argv.slice(0, count).join(' ');
-    if (ENTRIES.some((entry) => entry.command === words)) return { command: words as Command, args: argv.slice(count) };
+    const command = argv.slice(0, count).join(' ');
+    if (isCommand(command)) return { command, args: argv.slice(count) };
   }
   const [first] = argv;
   return first !== undefined && ENTRIES.some((entry) => entry.command.startsWith(`${first} `)) ? { group: first } : null;
@@ -344,96 +345,3 @@ export function help(command: string): string {
   const entries = ENTRIES.filter((entry) => entry.command === command || entry.command.startsWith(`${command} `));
   return `usage:\n${entries.flatMap(lines).join('\n')}\n`;
 }
-
-export type Reach = { commands: readonly Command[] } | { browser: string } | { unbuilt: string };
-
-export const PARITY: { [K in RouteKey]: Reach } = {
-  'GET /me': { commands: ['whoami'] },
-  'GET /projects': { commands: ['projects'] },
-  'PUT /projects/:project': { commands: ['projects create'] },
-  'PATCH /projects/:project': { commands: ['projects rename', 'projects archive', 'projects unarchive', 'move'] },
-  'DELETE /projects/:project': { commands: ['projects delete'] },
-  'PUT /projects/:project/:environment': { commands: ['environments create', 'fork'] },
-  'GET /projects/:project/:environment/missing': { commands: ['missing'] },
-  'GET /personal/:project': { commands: ['personal'] },
-  'GET /projects/:project/:environment/version': { commands: ['version', 'export'] },
-  'PATCH /projects/:project/:environment/dismissals': { commands: ['missing dismiss', 'missing restore', 'remove'] },
-  'PATCH /projects/:project/:environment': { commands: ['environments rename', 'environments archive', 'environments unarchive', 'environments protect', 'environments unprotect'] },
-  'DELETE /projects/:project/:environment': { commands: ['environments delete'] },
-  'GET /secrets/:project/:environment': { commands: ['list'] },
-  'PATCH /secrets/:project/:environment': { commands: ['set', 'mark', 'regenerate', 'import'] },
-  'DELETE /secrets/:project/:environment/:key/reference': { commands: ['references break'] },
-  'PATCH /folders/:folder': { commands: ['folders rename'] },
-  'DELETE /folders/:folder': { commands: ['folders remove'] },
-  'PATCH /folders/:project/:environment/:folder': { commands: ['folders rename'] },
-  'DELETE /folders/:project/:environment/:folder': { commands: ['folders remove'] },
-  'GET /references': { commands: ['references', 'access'] },
-  'PATCH /secrets/:project/:environment/:key': { commands: ['rename', 'archive', 'unarchive', 'move', 'reset'] },
-  'GET /secrets/:project/:environment/:key/versions': { commands: ['history'] },
-  'POST /secrets/:project/:environment/:key/restore': { commands: ['rollback'] },
-  'POST /secrets/:project/:environment/:key/prune': { commands: ['prune'] },
-  'POST /reveals': { commands: ['get', 'run', 'export'] },
-  'GET /members': { commands: ['access'] },
-  'GET /members/:member': { commands: ['offboard'] },
-  'GET /members/:member/access': { commands: ['access'] },
-  'PUT /members/:member': { commands: ['admit'] },
-  'DELETE /members/:member': { commands: ['offboard'] },
-  'GET /members/:member/tokens': { commands: ['tokens'] },
-  'POST /members/:member/tokens': { commands: ['tokens issue'] },
-  'DELETE /members/:member/tokens/:id': { commands: ['tokens revoke'] },
-  'POST /handles': { commands: ['run', 'export'] },
-  'DELETE /handles/:id': { commands: ['run'] },
-  'GET /members/:member/bindings': { commands: ['trust'] },
-  'POST /members/:member/bindings': { commands: ['trust'] },
-  'POST /members/:member/bindings/keys': { commands: ['trust'] },
-  'DELETE /members/:member/bindings/:id': { commands: ['untrust'] },
-  'GET /workloads/lookup': { commands: ['trust'] },
-  'GET /members/:member/bindings/:id/enrollments': { commands: ['enroll'] },
-  'POST /members/:member/bindings/:id/enrollments': { commands: ['enroll'] },
-  'POST /members/:member/bindings/:id/enrollments/:enrollment/promote': { commands: ['enroll'] },
-  'POST /members/:member/tokens/:id/approve': { unbuilt: "approving a session a binding holds for a person (PR 3): 501 in every release, so no `coffre approve`" },
-  'GET /freezes': { commands: ['freeze'] },
-  'POST /freezes': { commands: ['freeze'] },
-  'DELETE /freezes/:target': { commands: ['unfreeze'] },
-  'GET /workloads/repositories': {
-    browser: "the pages' repository picker: `coffre trust` names its repository, which `GET /workloads/lookup` resolves through the same GitHub App",
-  },
-  'PATCH /access/:member': { commands: ['grant', 'revoke'] },
-  'GET /roles': { commands: ['roles', 'roles set', 'roles reset', 'roles remove'] },
-  'PUT /roles/:role': { commands: ['roles set'] },
-  'DELETE /roles/:role': { commands: ['roles reset', 'roles remove'] },
-  'PUT /instance-roles/:role': { commands: ['roles set'] },
-  'DELETE /instance-roles/:role': { commands: ['roles reset'] },
-  'GET /settings': { commands: ['settings'] },
-  'GET /proxy': { browser: 'Instance Owners manage proxy routes in Settings' },
-  'PUT /proxy/:name': { browser: 'Instance Owners manage proxy routes in Settings' },
-  'DELETE /proxy/:name': { browser: 'Instance Owners manage proxy routes in Settings' },
-  'PUT /settings': { commands: ['settings'] },
-  'GET /passkeys': { browser: 'passkeys are managed on the account and member pages' },
-  'POST /auth/challenge': { browser: 'passkeys are managed on the account and member pages' },
-  'POST /auth/confirm': { browser: 'passkeys are managed on the account and member pages' },
-  'POST /passkeys': { browser: 'passkeys are managed on the account and member pages' },
-  'PATCH /passkeys/:id': { browser: 'passkeys are managed on the account and member pages' },
-  'DELETE /passkeys/:id': { browser: 'passkeys are managed on the account and member pages' },
-  'DELETE /members/:member/passkeys': { browser: 'passkeys are managed on the account and member pages' },
-  'GET /sessions': { commands: ['sessions'] },
-  'DELETE /sessions/:id': { commands: ['sessions revoke'] },
-  'GET /identities': { commands: ['identities'] },
-  'DELETE /identities/:id': { commands: ['identities unlink'] },
-  'GET /device-logins/:code': {
-    browser: '`coffre login` shows its code, and a browser signed in to coffre approves it: a CLI approving a login would vouch for itself',
-  },
-  'POST /device-logins/:code': { browser: 'approving `coffre login`, in a browser signed in to coffre, as above' },
-  'GET /oauth/authorizations': {
-    browser: 'an MCP client opens the consent page in a browser signed in to coffre, which shows what it asks for: a CLI approving an app would vouch for it',
-  },
-  'POST /oauth/authorizations': { browser: 'approving an MCP client, on that page, as above' },
-  'GET /approvals/:id': {
-    browser: "an MCP client's change waits for its person on coffre's own page, signed in as them: a terminal deciding it would be the agent's own",
-  },
-  'POST /approvals/:id': { browser: 'approving or denying that change, on that page, as above' },
-  'GET /apps': { commands: ['apps'] },
-  'DELETE /apps/:id': { commands: ['apps revoke'] },
-  'GET /audit': { commands: ['audit'] },
-  'GET /audit/keys': { commands: ['verify keys'] },
-};

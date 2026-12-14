@@ -1,6 +1,6 @@
 import { Cancelled, edit, type Keyboard, type Output, readKeys, style, type Style, truncate, width, wrap, yes } from './tty.ts';
 
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 const FRAME_MS = 80;
 
 type State = {
@@ -69,6 +69,17 @@ export type Outcome = string | { text: string; details: string[] };
 
 type Task = [title: string, work: (step: Step, progress: Steps) => Promise<Outcome>, report?: (progress: Steps) => void];
 
+export function stepResult<T>() {
+  let result: T | undefined;
+  return {
+    set(value: T) { result = value; },
+    get value(): T {
+      if (result === undefined) throw new Error('an earlier setup step did not finish');
+      return result;
+    },
+  };
+}
+
 export async function runSteps(
   out: Output, keys: () => Keyboard | null, describe: (error: unknown) => string, ...tasks: (Task | false)[]
 ): Promise<void> {
@@ -118,7 +129,8 @@ export class Steps {
   }
 
   async run(i: number, work: (step: Step) => Promise<Outcome>): Promise<void> {
-    const state = this.#steps[i]!;
+    const state = this.#steps[i];
+    if (!state) throw new RangeError(`no step ${i}`);
     state.status = 'running';
     this.#tick();
     const step: Step = {
@@ -211,10 +223,10 @@ export class Steps {
     const keys = this.#keys();
     if (keys === null) return 0;
     return this.#question(state, `${question} ${this.#s.dim('↑↓ then Enter')}`, async () => {
-      state.choice = { options, at: 0 };
+      const choice = { options, at: 0 };
+      state.choice = choice;
       let cancelled = false;
       const chosen = readKeys(keys, (key) => {
-        const choice = state.choice!;
         if (key.ctrl && key.name === 'c') cancelled = true;
         else if (key.name === 'return' || key.name === 'enter') return true;
         else if (key.name === 'up' || key.name === 'k') choice.at = (choice.at - 1 + options.length) % options.length;
@@ -236,14 +248,14 @@ export class Steps {
       await new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve())));
       return null;
     }
-    state.input = { prompt, typed: '', error: null };
+    const input: NonNullable<State['input']> = { prompt, typed: '', error: null };
+    state.input = input;
     let taken: string | null = null;
     let cancelled = false;
     try {
       const pasted = readKeys(
         keys,
         async (key, sequence) => {
-          const input = state.input!;
           const next = edit(input.typed, key, sequence);
           if (next === 'cancel') cancelled = true;
           else if (next === 'submit' && input.typed.trim() !== '') {
@@ -309,7 +321,7 @@ export class Steps {
     const lines = this.#steps.slice(from, to).flatMap(({ text, status, details, under, input, choice }) => {
       const icon = {
         pending: s.dim('·'),
-        running: s.accent(SPINNER[this.#frame]!),
+        running: s.accent(SPINNER.charAt(this.#frame)),
         asking: s.accent('?'),
         done: s.green('✓'),
         failed: s.red('✗'),

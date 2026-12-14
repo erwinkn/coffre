@@ -1,7 +1,8 @@
-import { urlComponent } from '@coffre/client';
 import { spawn } from 'node:child_process';
 import { get } from 'node:http';
 import { join } from 'node:path';
+
+import { parseJsonObject, urlComponent } from '@coffre/client';
 
 import { localCallback, openBrowser } from './browser.ts';
 import { pollUntil, type Step } from './steps.ts';
@@ -95,7 +96,8 @@ export async function cloudflareToken(wrangler: Wrangler, step: Step, link: Link
     const run = await wrangler(['auth', 'token', '--json']);
     if (run.code !== 0) return null;
     try {
-      return (JSON.parse(run.stdout) as { token?: string }).token ?? null;
+      const { token } = parseJsonObject(run.stdout);
+      return typeof token === 'string' ? token : null;
     } catch {
       return null;
     }
@@ -123,7 +125,7 @@ async function login(wrangler: Wrangler, step: Step, link: Link): Promise<void> 
   let callback: URL | null = null;
   let output = '';
   let ended = false;
-  let linked!: () => void;
+  let linked: (() => void) | undefined;
   const linkPrinted = new Promise<void>((resolve) => (linked = resolve));
   const done = new AbortController();
   const stop = new AbortController();
@@ -134,13 +136,13 @@ async function login(wrangler: Wrangler, step: Step, link: Link): Promise<void> 
       const address = /Visit this link to authenticate: (\S+)\r?\n/.exec(output)?.[1];
       if (address === undefined || callback !== null) return;
       callback = callbackOf(address);
-      linked();
+      linked?.();
       link('If no browser opened, sign in to Cloudflare at', address);
       openBrowser(address);
     },
   }).finally(() => {
     ended = true;
-    linked();
+    linked?.();
     done.abort();
   });
   try {

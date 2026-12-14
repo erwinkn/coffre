@@ -11,9 +11,103 @@ import { fileURLToPath } from 'node:url';
 
 import { everyRoute } from '@coffre/client/routes';
 
-import { ENTRIES, PARITY } from '../src/commands.ts';
+import type { RouteKey } from '@coffre/client';
+import { ENTRIES, type Command } from '../src/commands.ts';
 import { commandLine, SESSION_OPTIONS } from '../src/flags.ts';
 import { signInError } from '../src/instance.ts';
+
+type Reach = { commands: readonly Command[] } | { browser: string } | { unbuilt: string };
+
+const PARITY: { [K in RouteKey]: Reach } = {
+  'GET /me': { commands: ['whoami'] },
+  'GET /projects': { commands: ['projects'] },
+  'PUT /projects/:project': { commands: ['projects create'] },
+  'PATCH /projects/:project': { commands: ['projects rename', 'projects archive', 'projects unarchive', 'move'] },
+  'DELETE /projects/:project': { commands: ['projects delete'] },
+  'PUT /projects/:project/:environment': { commands: ['environments create', 'fork'] },
+  'GET /projects/:project/:environment/missing': { commands: ['missing'] },
+  'GET /personal/:project': { commands: ['personal'] },
+  'GET /projects/:project/:environment/version': { commands: ['version', 'export'] },
+  'PATCH /projects/:project/:environment/dismissals': { commands: ['missing dismiss', 'missing restore', 'remove'] },
+  'PATCH /projects/:project/:environment': { commands: ['environments rename', 'environments archive', 'environments unarchive', 'environments protect', 'environments unprotect'] },
+  'DELETE /projects/:project/:environment': { commands: ['environments delete'] },
+  'GET /secrets/:project/:environment': { commands: ['list'] },
+  'PATCH /secrets/:project/:environment': { commands: ['set', 'mark', 'regenerate', 'import'] },
+  'DELETE /secrets/:project/:environment/:key/reference': { commands: ['references break'] },
+  'PATCH /folders/:folder': { commands: ['folders rename'] },
+  'DELETE /folders/:folder': { commands: ['folders remove'] },
+  'PATCH /folders/:project/:environment/:folder': { commands: ['folders rename'] },
+  'DELETE /folders/:project/:environment/:folder': { commands: ['folders remove'] },
+  'GET /references': { commands: ['references', 'access'] },
+  'PATCH /secrets/:project/:environment/:key': { commands: ['rename', 'archive', 'unarchive', 'move', 'reset'] },
+  'GET /secrets/:project/:environment/:key/versions': { commands: ['history'] },
+  'POST /secrets/:project/:environment/:key/restore': { commands: ['rollback'] },
+  'POST /secrets/:project/:environment/:key/prune': { commands: ['prune'] },
+  'POST /reveals': { commands: ['get', 'run', 'export'] },
+  'GET /members': { commands: ['access'] },
+  'GET /members/:member': { commands: ['offboard'] },
+  'GET /members/:member/access': { commands: ['access'] },
+  'PUT /members/:member': { commands: ['admit'] },
+  'DELETE /members/:member': { commands: ['offboard'] },
+  'GET /members/:member/tokens': { commands: ['tokens'] },
+  'POST /members/:member/tokens': { commands: ['tokens issue'] },
+  'DELETE /members/:member/tokens/:id': { commands: ['tokens revoke'] },
+  'POST /handles': { commands: ['run', 'export'] },
+  'DELETE /handles/:id': { commands: ['run'] },
+  'GET /members/:member/bindings': { commands: ['trust'] },
+  'POST /members/:member/bindings': { commands: ['trust'] },
+  'POST /members/:member/bindings/keys': { commands: ['trust'] },
+  'DELETE /members/:member/bindings/:id': { commands: ['untrust'] },
+  'GET /workloads/lookup': { commands: ['trust'] },
+  'GET /members/:member/bindings/:id/enrollments': { commands: ['enroll'] },
+  'POST /members/:member/bindings/:id/enrollments': { commands: ['enroll'] },
+  'POST /members/:member/bindings/:id/enrollments/:enrollment/promote': { commands: ['enroll'] },
+  'POST /members/:member/tokens/:id/approve': { unbuilt: "approving a session a binding holds for a person (PR 3): 501 in every release, so no `coffre approve`" },
+  'GET /freezes': { commands: ['freeze'] },
+  'POST /freezes': { commands: ['freeze'] },
+  'DELETE /freezes/:target': { commands: ['unfreeze'] },
+  'GET /workloads/repositories': {
+    browser: "the pages' repository picker: `coffre trust` names its repository, which `GET /workloads/lookup` resolves through the same GitHub App",
+  },
+  'PATCH /access/:member': { commands: ['grant', 'revoke'] },
+  'GET /roles': { commands: ['roles', 'roles set', 'roles reset', 'roles remove'] },
+  'PUT /roles/:role': { commands: ['roles set'] },
+  'DELETE /roles/:role': { commands: ['roles reset', 'roles remove'] },
+  'PUT /instance-roles/:role': { commands: ['roles set'] },
+  'DELETE /instance-roles/:role': { commands: ['roles reset'] },
+  'GET /settings': { commands: ['settings'] },
+  'GET /proxy': { browser: 'Instance Owners manage proxy routes in Settings' },
+  'PUT /proxy/:name': { browser: 'Instance Owners manage proxy routes in Settings' },
+  'DELETE /proxy/:name': { browser: 'Instance Owners manage proxy routes in Settings' },
+  'PUT /settings': { commands: ['settings'] },
+  'GET /passkeys': { browser: 'passkeys are managed on the account and member pages' },
+  'POST /auth/challenge': { browser: 'passkeys are managed on the account and member pages' },
+  'POST /auth/confirm': { browser: 'passkeys are managed on the account and member pages' },
+  'POST /passkeys': { browser: 'passkeys are managed on the account and member pages' },
+  'PATCH /passkeys/:id': { browser: 'passkeys are managed on the account and member pages' },
+  'DELETE /passkeys/:id': { browser: 'passkeys are managed on the account and member pages' },
+  'DELETE /members/:member/passkeys': { browser: 'passkeys are managed on the account and member pages' },
+  'GET /sessions': { commands: ['sessions'] },
+  'DELETE /sessions/:id': { commands: ['sessions revoke'] },
+  'GET /identities': { commands: ['identities'] },
+  'DELETE /identities/:id': { commands: ['identities unlink'] },
+  'GET /device-logins/:code': {
+    browser: '`coffre login` shows its code, and a browser signed in to coffre approves it: a CLI approving a login would vouch for itself',
+  },
+  'POST /device-logins/:code': { browser: 'approving `coffre login`, in a browser signed in to coffre, as above' },
+  'GET /oauth/authorizations': {
+    browser: 'an MCP client opens the consent page in a browser signed in to coffre, which shows what it asks for: a CLI approving an app would vouch for it',
+  },
+  'POST /oauth/authorizations': { browser: 'approving an MCP client, on that page, as above' },
+  'GET /approvals/:id': {
+    browser: "an MCP client's change waits for its person on coffre's own page, signed in as them: a terminal deciding it would be the agent's own",
+  },
+  'POST /approvals/:id': { browser: 'approving or denying that change, on that page, as above' },
+  'GET /apps': { commands: ['apps'] },
+  'DELETE /apps/:id': { commands: ['apps revoke'] },
+  'GET /audit': { commands: ['audit'] },
+  'GET /audit/keys': { commands: ['verify keys'] },
+};
 
 const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
 const COMMANDS = [...new Set(ENTRIES.map(({ command }) => command))];
@@ -60,7 +154,7 @@ test('every route of the API is a command of the CLI, or a browser\'s, or never 
       continue;
     }
     assert.ok(reach.commands.length > 0, `${route} names a command`);
-    for (const command of reach.commands) assert.ok((COMMANDS as string[]).includes(command), `${route}: \`coffre ${command}\` is no command of coffre help`);
+    for (const command of reach.commands) assert.ok(COMMANDS.includes(command), `${route}: \`coffre ${command}\` is no command of coffre help`);
   }
   const browser = Object.entries(PARITY).filter(([, reach]) => 'browser' in reach).map(([route]) => route);
   assert.deepEqual(browser, ['GET /workloads/repositories', 'GET /proxy', 'PUT /proxy/:name', 'DELETE /proxy/:name',

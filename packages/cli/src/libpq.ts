@@ -14,17 +14,10 @@ export type Libpq = {
 };
 
 export function libpqOf(url: URL): Libpq {
-  const target = postgresOptions(url.href) as {
-    host?: string;
-    path?: string;
-    port: number;
-    user: string;
-    pass: string;
-    database?: string;
-    ssl: false | { rejectUnauthorized: boolean; ca?: string | Buffer | (string | Buffer)[]; crl?: string[] };
-    connect_timeout?: number;
-    connection: Record<string, string>;
-  };
+  const target = postgresOptions(url.href);
+  if (target.user === undefined || target.pass === undefined || target.ssl === undefined || target.port === undefined) throw new Error('incomplete Postgres options');
+  const host = target.path === undefined ? target.host : target.path.slice(0, target.path.lastIndexOf('/'));
+  if (host === undefined) throw new Error('no Postgres host');
   const query = new Map([...url.searchParams].filter(([, value]) => value !== ''));
   if (target.host?.startsWith('@')) throw new Error("a host that begins with @ is an abstract Unix socket to libpq, which coffre's own connections cannot reach: name the server's host, or its socket's directory");
   if (target.path !== undefined && target.ssl !== false) {
@@ -35,7 +28,7 @@ export function libpqOf(url: URL): Libpq {
   if (passphrase !== undefined && /\s$/.test(passphrase)) throw new Error("a client key's sslpassword that ends in a space cannot reach libpq, which strips the end of each line of its service file");
 
   const env: Record<string, string> = {
-    PGHOST: target.path === undefined ? target.host! : target.path.slice(0, target.path.lastIndexOf('/')),
+    PGHOST: host,
     PGPORT: String(target.port),
     PGUSER: target.user,
     PGDATABASE: target.database ?? target.user,
@@ -54,13 +47,14 @@ export function libpqOf(url: URL): Libpq {
     if (rootcert !== undefined && rootcert !== 'system') env.PGSSLROOTCERT = rootcert;
     else files['root.crt'] = (rootcert === 'system' && target.ssl.ca !== undefined ? [target.ssl.ca].flat() : nodeRoots()).map(String).join('\n');
   }
-  if (target.ssl !== false && target.ssl.crl !== undefined) files['root.crl'] = target.ssl.crl.join('\n');
+  if (target.ssl !== false && target.ssl.crl !== undefined) files['root.crl'] = [target.ssl.crl].flat().join('\n');
   for (const [parameter, variable] of [
     ['sslcert', 'PGSSLCERT'],
     ['sslkey', 'PGSSLKEY'],
     ['sslnegotiation', 'PGSSLNEGOTIATION'],
   ] as const) {
-    if (query.has(parameter)) env[variable] = query.get(parameter)!;
+    const value = query.get(parameter);
+    if (value !== undefined) env[variable] = value;
   }
   if (target.connect_timeout !== undefined) env.PGCONNECT_TIMEOUT = String(target.connect_timeout);
   const { application_name, options, ...settings } = target.connection;
@@ -88,7 +82,7 @@ export function unixOnly(command: string): void {
 const NO_FILE = '/dev/null/none';
 
 function nodeRoots(): string[] {
-  const read = (tls as { getCACertificates?: typeof tls.getCACertificates }).getCACertificates;
+  const read = tls.getCACertificates;
   if (typeof read === 'function') return read('default');
   const extra = process.env.NODE_EXTRA_CA_CERTS;
   return [...tls.rootCertificates, ...(extra === undefined || extra === '' ? [] : [readFileSync(extra, 'utf8')])];
@@ -182,7 +176,7 @@ export function pgTool(
   guard();
   for (const event of ['close', 'error']) child.once(event, () => live.tools.delete(child));
   let stderr = '';
-  child.stderr!.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
   const done = new Promise<Outcome>((resolve, reject) => {
     child.on('error', reject);
     child.on('close', (code, signal) => resolve({ code, signal, stderr: stderr.trim() }));

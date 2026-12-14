@@ -1,4 +1,4 @@
-import type { JsonObject } from '@coffre/client';
+/// <reference lib="dom.asynciterable" />
 import { createHash } from 'node:crypto';
 import { chmodSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -6,9 +6,11 @@ import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+import { isJsonObject, type JsonObject } from '@coffre/client';
 import { contentDigest, declaredDigest, MAX_DIGESTED_BODY, UNSIGNED_HEADERS } from '@coffre/client/dpop';
 import { askedNonce, aws, azure, CoffreError, enrollment, fly, gcp, github, kubernetes, oidc, vercel, workload, type Proof, type Workload } from '@coffre/client/workload';
 
+import { messageOf, portOf, responseObject } from './boundary.ts';
 import { clash, environmentPaths, listOf } from './environments.ts';
 import { UsageError } from './flags.ts';
 import { readSecret } from './secret.ts';
@@ -28,7 +30,7 @@ export async function idToken(given: string | undefined, runner: Runner, audienc
     const request = new URL(url);
     request.searchParams.set('audience', audience);
     const response = await fetchImpl(request.href, { headers: { authorization: `bearer ${bearer}`, accept: 'application/json' } });
-    const body = (await response.json().catch(() => null)) as { value?: unknown } | null;
+    const body = await responseObject(response);
     if (!response.ok || typeof body?.value !== 'string') throw new Error(`GitHub did not give this job an ID token (status ${response.status})`);
     return body.value;
   }
@@ -58,7 +60,7 @@ export async function exchange(origin: string, service: string, token: string, f
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({ service, token }),
   });
-  const body = (await response.json().catch(() => null)) as { token?: unknown; expiresAt?: unknown; error?: unknown; reason?: unknown; message?: unknown } | null;
+  const body = await responseObject(response);
   if (response.ok && typeof body?.token === 'string' && typeof body.expiresAt === 'string') {
     return { token: body.token, expiresAt: body.expiresAt };
   }
@@ -74,7 +76,7 @@ export async function proofOf(spec: string | undefined, runner: Runner): Promise
     if (runner.ACTIONS_ID_TOKEN_REQUEST_URL && runner.ACTIONS_ID_TOKEN_REQUEST_TOKEN) return github();
     throw new UsageError(`name the platform's proof: --proof ${PROOFS}`);
   }
-  const [kind, rest] = spec.split(/:(.*)/s) as [string, string | undefined];
+  const [kind = '', rest] = spec.split(/:(.*)/s);
   switch (kind) {
     case 'kubernetes':
       return kubernetes(rest || undefined);
@@ -117,8 +119,9 @@ export function addressOf(text: string, flag: string): Address {
   if (text.startsWith('unix:') && text.length > 5) return { path: text.slice(5) };
   const match = /^(?:\[([0-9a-fA-F:.]+)\]|([^:[\]]+)):(\d{1,5})$/.exec(text);
   const port = Number(match?.[3]);
-  if (match === null || port > 65535) throw new UsageError(`${flag} ${text}: an address is <host>:<port>, [<ipv6>]:<port> or unix:<path>`);
-  return { host: match[1] ?? match[2]!, port };
+  const host = match?.[1] ?? match?.[2];
+  if (!host || port > 65535) throw new UsageError(`${flag} ${text}: an address is <host>:<port>, [<ipv6>]:<port> or unix:<path>`);
+  return { host, port };
 }
 
 const DROPPED = new Set([...UNSIGNED_HEADERS, 'expect', 'x-coffre-handle']);
@@ -140,8 +143,8 @@ async function readValue(coffre: Workload, pathname: string, method: string, pla
   } catch {
     return refuse(400, 'bad_request', 'the path is not valid percent-encoding');
   }
-  if ((parts.length !== 1 && parts.length !== 3) || parts.some((part) => part === '' || part.includes('/'))) return refuse(404, 'not_found', `this listener reads ${form}`);
-  const key = parts.at(-1)!;
+  const key = parts.at(-1);
+  if (!key || (parts.length !== 1 && parts.length !== 3) || parts.some((part) => part === '' || part.includes('/'))) return refuse(404, 'not_found', `this listener reads ${form}`);
   const where = parts.length === 3 ? `${parts[0]}/${parts[1]}` : (place ?? (coffre.places.length === 1 ? coffre.places[0] : undefined));
   if (where === undefined) return refuse(400, 'bad_request', `${coffre.service} reaches ${coffre.places.join(', ') || 'no environment'}: name the one, /read/<project>/<env>/${key}, or start coffre serve with --place`);
   try {
@@ -172,7 +175,8 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
     void (async () => {
       const headers = new Headers();
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        if (!DROPPED.has(req.rawHeaders[i]!.toLowerCase())) headers.append(req.rawHeaders[i]!, req.rawHeaders[i + 1]!);
+        const name = req.rawHeaders[i], value = req.rawHeaders[i + 1];
+        if (name !== undefined && value !== undefined && !DROPPED.has(name.toLowerCase())) headers.append(name, value);
       }
       const method = req.method ?? 'GET';
       let body: (() => ReadableStream<Uint8Array>) | undefined;
@@ -180,7 +184,7 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       if (method !== 'GET' && method !== 'HEAD') {
         const length = req.headers['content-length'];
         const rawSign = method === 'POST' && target.searchParams.has('sign') && /^\/(?:compute|use)(?:\/[^/]+\/[^/]+)?$/.test(target.pathname)
-          && (headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase() === 'application/octet-stream';
+          && (headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() === 'application/octet-stream';
         let raw: boolean;
         try {
           raw = rawSign && length !== undefined && declaredDigest(headers.get('content-digest') ?? '') !== null;
@@ -189,7 +193,8 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
         }
         if (headers.has('x-amz-content-sha256') || raw) {
           if (length !== undefined) headers.set('content-length', length);
-          const stream = Readable.toWeb(req) as ReadableStream<Uint8Array>;
+          const stream: unknown = Readable.toWeb(req);
+          if (!(stream instanceof ReadableStream)) throw new TypeError('expected a request stream');
           body = () => stream;
         } else {
           const tooLarge = () => answer(413, 'too_large', `a request's body through coffre is at most ${MAX_DIGESTED_BODY / 1024 / 1024} MiB, under the 100 MB a Cloudflare zone takes`);
@@ -199,12 +204,13 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
           try {
             declared = own === null ? null : declaredDigest(own);
           } catch (error) {
-            return answer(400, 'bad_request', (error as Error).message);
+            return answer(400, 'bad_request', messageOf(error));
           }
           const chunks: Buffer[] = [];
           const hash = createHash('sha256');
           let size = 0;
-          for await (const chunk of req as AsyncIterable<Buffer>) {
+          for await (const chunk of req) {
+            if (!Buffer.isBuffer(chunk)) throw new TypeError('expected request bytes');
             size += chunk.length;
             if (size > MAX_DIGESTED_BODY) return tooLarge();
             hash.update(chunk);
@@ -218,12 +224,16 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
           headers.set('content-length', String(size));
           again = true;
           body = () => {
-            let next = 0;
-            return new ReadableStream<Uint8Array>({ pull: (out) => (next < chunks.length ? out.enqueue(chunks[next++]!) : out.close()) });
+            const next = chunks.values();
+            return new ReadableStream<Uint8Array>({ pull(out) {
+              const chunk = next.next();
+              if (chunk.done) out.close();
+              else out.enqueue(chunk.value);
+            } });
           };
         }
       }
-      const send = () => coffre.fetch(target.href, { method, headers, body: body?.(), redirect: 'manual', signal: gone.signal, ...(body === undefined ? {} : { duplex: 'half' }) } as RequestInit);
+      const send = () => coffre.fetch(target.href, { method, headers, redirect: 'manual', signal: gone.signal, ...(body === undefined ? {} : { body: body(), duplex: 'half' }) });
       let response = await send();
       if (again && askedNonce(response)) {
         await response.body?.cancel();
@@ -238,12 +248,12 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
       for (const cookie of response.headers.getSetCookie()) back.push(['set-cookie', cookie]);
       res.writeHead(response.status, back);
       if (response.body === null) res.end();
-      else await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>), res);
+      else await pipeline(response.body, res);
       return undefined;
     })().catch((error: unknown) => {
       if (gone.signal.aborted) return;
       if (res.headersSent) return res.destroy();
-      answer(502, 'bad_gateway', `coffre did not answer: ${error instanceof Error ? error.message : String(error)}`);
+      answer(502, 'bad_gateway', `coffre did not answer: ${messageOf(error)}`);
       return undefined;
     });
     return undefined;
@@ -258,12 +268,11 @@ export async function forwarder(coffre: Workload, origin: string, address: Addre
     else server.listen(address.port, address.host, () => resolve());
   });
   if ('path' in address) chmodSync(address.path, 0o600);
-  const bound = server.address();
-  const url = 'path' in address ? `unix:${address.path}` : `http://${address.host.includes(':') ? `[${address.host}]` : address.host}:${(bound as { port: number }).port}`;
+  const url = 'path' in address ? `unix:${address.path}` : `http://${address.host.includes(':') ? `[${address.host}]` : address.host}:${portOf(server)}`;
   return { url, close: () => (server.closeAllConnections(), server.close()) };
 }
 
-type Planned = { environment: string; values?: JsonObject; credentials?: unknown; tunnels?: Record<string, { key?: unknown; url?: unknown }>; left?: unknown; useOnly?: unknown };
+const fields = (item: JsonObject[string]) => isJsonObject(item) ? Object.entries(item) : [];
 
 export type KeyBound = { places: string[]; env: Record<string, string>; close: () => Promise<void> };
 
@@ -292,10 +301,10 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
     if (outside.length > 0) throw new Error(`${service}'s session reaches ${listOf(coffre.places)}, not ${listOf(outside)}`);
     const local = await forwarder(coffre, origin, { host: '127.0.0.1', port: 0 });
     opened.push(local);
-    const plans: [string, Planned][] = [];
+    const plans: [string, JsonObject][] = [];
     for (const place of places) {
       const response = await coffre.fetch(`${origin}/use/${place.split('/').map(encodeURIComponent).join('/')}`, { headers: { accept: 'application/json' }, redirect: 'error' });
-      const plan = (await response.json().catch(() => null)) as (Planned & { message?: unknown }) | null;
+      const plan = await responseObject(response);
       if (response.status !== 200 || plan?.environment !== place) throw new Error(`${origin} gave ${service} no plan for ${place} (${response.status})${typeof plan?.message === 'string' ? `: ${plan.message}` : ''}`);
       plans.push([place, plan]);
     }
@@ -304,8 +313,8 @@ export async function keyBound(origin: string, service: string, proof: Proof, po
         throw new Error(`${origin}'s plan for ${place} names its tunnels without the key each URL goes in: coffre run needs { <name>: { key, url } }; coffre serve --tunnel <name>=<address> needs none`);
       }
     }
-    const values = (plan: Planned) => Object.entries(plan.values ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
-    const tunnels = (plan: Planned) => Object.entries(plan.tunnels ?? {}).filter((entry): entry is [string, Tunnel] => typeof entry[1].key === 'string' && typeof entry[1].url === 'string');
+    const values = (plan: JsonObject) => fields(plan.values).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+    const tunnels = (plan: JsonObject) => fields(plan.tunnels).filter((entry): entry is [string, Tunnel] => isJsonObject(entry[1]) && typeof entry[1].key === 'string' && typeof entry[1].url === 'string');
     const names = (list: unknown) => (Array.isArray(list) ? list.filter((name): name is string => typeof name === 'string') : []);
     const shared = clash(plans.map(([place, plan]) => [place, [...values(plan).map(([key]) => key), ...tunnels(plan).map(([, tunnel]) => tunnel.key)]]));
     if (shared !== null) throw new Error(`${shared}: a key comes from one environment only`);

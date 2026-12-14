@@ -1,4 +1,3 @@
-import { parseJson, type JsonObject } from '@coffre/client';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7,14 +6,15 @@ import { dirname, join, posix, sep, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { parseJson, isJsonObject, parseJsonObject, type JsonValue, type JsonObject } from '@coffre/client';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
 
+import { WORKFLOW } from './deploy-on-push.ts';
 import {
   bumpPins, capture, coffrePins, deploymentKind, excludeUntil, generateRouteTree, HeldBack, install, installAsLocked, installed,
   minimumReleaseAge, movePins, pinPackageManager, removeCleared, resolveAgain, ROUTE_TREE, snapshotFiles, START_PACKAGES, startPinMoves,
   type Held, type Moved, type PinMove,
 } from './deployment.ts';
-import { WORKFLOW } from './deploy-on-push.ts';
 import { templateDir, type Kind } from './init.ts';
 import { after as later, applyChanges, CLEAN_BREAK, type Move, pageMove, shownChange } from './layout.ts';
 import { StepFailed, runSteps } from './steps.ts';
@@ -61,17 +61,25 @@ function hasShim(prefix: string, dir: string): boolean {
   }
 }
 
+const manifestAt = (dir: string) => parseJsonObject(readFileSync(join(dir, 'package.json'), 'utf8'));
+
 function dependsOnCli(dir: string): boolean {
   try {
-    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
-    return ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => manifest[field]?.[PACKAGE] !== undefined);
+    const manifest = manifestAt(dir);
+    return ['dependencies', 'devDependencies', 'optionalDependencies'].some((field) => isJsonObject(manifest[field]) && manifest[field][PACKAGE] !== undefined);
   } catch {
     return false;
   }
 }
 
-const journalTags = (folder: string): string[] =>
-  (parseJson(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] }).entries.map((entry) => entry.tag);
+function journalTags(folder: string): string[] {
+  const { entries } = parseJsonObject(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8'));
+  if (!Array.isArray(entries)) throw new Error('missing migration entries');
+  return entries.map((entry: unknown) => {
+    if (typeof entry !== 'object' || !entry || !('tag' in entry) || typeof entry.tag !== 'string') throw new Error('missing migration tag');
+    return entry.tag;
+  });
+}
 
 export function deploymentMigrations(dir: string): string[] | null {
   try {
@@ -119,19 +127,23 @@ async function latestVersion(): Promise<string> {
   const registry = (process.env.npm_config_registry ?? 'https://registry.npmjs.org/').replace(/\/?$/, '/');
   const response = await fetch(`${registry}${PACKAGE}/latest`, { headers: { accept: 'application/json' } });
   if (!response.ok) throw new Error(`${registry} answered ${response.status} for ${PACKAGE}`);
-  return ((await response.json()) as { version: string }).version;
+  const { version } = parseJsonObject(await response.text());
+  if (typeof version !== 'string') throw new Error(`${registry} gave no version for ${PACKAGE}`);
+  return version;
 }
 
 export function globalCli(manager: 'npm' | 'pnpm', env: NodeJS.ProcessEnv = process.env, cwd = homedir()): string | null | undefined {
   const ran = spawnSync(manager, ['ls', '-g', '--json', '--depth', '0', '--long'], { cwd, encoding: 'utf8', timeout: 15_000, env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' } });
-  let listedPackages: unknown;
+  let listedPackages: JsonValue;
   try {
-    listedPackages = JSON.parse(ran.stdout);
+    listedPackages = parseJson(ran.stdout);
   } catch {
     return undefined;
   }
-  for (const each of [listedPackages].flat() as { dependencies?: Record<string, { path?: string }> }[]) {
-    const path = each?.dependencies?.[PACKAGE]?.path;
+  for (const each of [listedPackages].flat()) {
+    if (!isJsonObject(each) || !isJsonObject(each.dependencies)) continue;
+    const cli = each.dependencies[PACKAGE];
+    const path = isJsonObject(cli) ? cli.path : undefined;
     if (typeof path !== 'string') continue;
     try {
       return realpathSync(path);
@@ -162,14 +174,14 @@ async function command(name: string, args: string[], cwd: string, plan?: { env: 
 
 export function parsePlan(said: unknown, dir: string): Plan {
   const isObj = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
-  const nullable = (value: unknown) => value === null || typeof value === 'string';
+  const nullable = (value: unknown): value is string | null => value === null || typeof value === 'string';
   if (!isObj(said)) throw new Error('not a plan');
   const { pages, start, packageManager } = said;
   if (packageManager !== null && !(typeof packageManager === 'string' && PNPM.test(packageManager))) throw new Error(`packageManager ${JSON.stringify(packageManager)} is not an exact pnpm`);
   if (!Array.isArray(start)) throw new Error('start is not a list');
   const pins = start.map((pin): PinMove => {
     if (!isObj(pin) || typeof pin.name !== 'string' || typeof pin.from !== 'string' || typeof pin.to !== 'string') throw new Error('a start pin is not a name, from and to');
-    if (!(START_PACKAGES as readonly string[]).includes(pin.name)) throw new Error(`${pin.name} is not one of the Start app's packages`);
+    if (!START_PACKAGES.includes(pin.name)) throw new Error(`${pin.name} is not one of the Start app's packages`);
     if (!EXACT.test(pin.to)) throw new Error(`${pin.name} ${JSON.stringify(pin.to)} is not an exact version`);
     return { name: pin.name, from: pin.from, to: pin.to };
   });
@@ -177,7 +189,7 @@ export function parsePlan(said: unknown, dir: string): Plan {
   let move: Move;
   if (Array.isArray(pages.problems)) {
     if (!pages.problems.every((problem) => typeof problem === 'string')) throw new Error('a page problem is not a line');
-    move = { problems: pages.problems as string[] };
+    move = { problems: pages.problems };
   } else if (Array.isArray(pages.changes)) {
     move = {
       changes: pages.changes.map((change) => {
@@ -186,11 +198,11 @@ export function parsePlan(said: unknown, dir: string): Plan {
         if (!path.startsWith(ROUTES) || path.includes('\\') || path.slice(ROUTES.length).split('/').some((part) => part === '' || part === '.' || part === '..')) throw new Error(`${JSON.stringify(path)} is not a file in ${ROUTES}`);
         const now = existsSync(join(dir, path)) ? readFileSync(join(dir, path), 'utf8') : null;
         if (now !== change.was) throw new Error(`${path} is not as it says it was`);
-        return { path, was: change.was as string | null, becomes: change.becomes as string | null };
+        return { path, was: change.was, becomes: change.becomes };
       }),
     };
   } else throw new Error('pages has neither changes nor problems');
-  return { pages: move, start: pins, packageManager: packageManager as string | null };
+  return { pages: move, start: pins, packageManager: packageManager };
 }
 
 export function planHere(dir: string, kind: Kind): Plan {
@@ -198,11 +210,12 @@ export function planHere(dir: string, kind: Kind): Plan {
   const pinned = [...new Set(Object.values(coffrePins(dir)))];
   let packageManager: string | null = null;
   try {
-    packageManager = (JSON.parse(readFileSync(join(template, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager ?? null;
+    const manager = manifestAt(template).packageManager;
+    packageManager = typeof manager === 'string' ? manager : null;
   } catch {
     packageManager = null;
   }
-  return { pages: pinned.length === 1 ? pageMove(dir, template, pinned[0]!) : { changes: [] }, start: startPinMoves(dir, template), packageManager };
+  return { pages: pinned.length === 1 && pinned[0] !== undefined ? pageMove(dir, template, pinned[0]) : { changes: [] }, start: startPinMoves(dir, template), packageManager };
 }
 
 export async function planOf(version: string, dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Plan> {
@@ -212,11 +225,11 @@ export async function planOf(version: string, dir: string, env: NodeJS.ProcessEn
     if (existsSync(join(dir, '.npmrc'))) copyFileSync(join(dir, '.npmrc'), join(scratch, '.npmrc'));
     await command('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock', `${PACKAGE}@${version}`], scratch, { env });
     const root = join(scratch, 'node_modules', PACKAGE);
-    const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version?: unknown; bin?: JsonObject };
-    if (manifest.version !== version) throw new Error(`npm installed ${String(manifest.version)}`);
-    if (typeof manifest.bin?.coffre !== 'string') throw new Error('it has no coffre command');
+    const manifest = manifestAt(root);
+    if (manifest.version !== version) throw new Error(`npm installed ${typeof manifest.version === 'object' ? JSON.stringify(manifest.version) : String(manifest.version)}`);
+    if (!isJsonObject(manifest.bin) || typeof manifest.bin.coffre !== 'string') throw new Error('it has no coffre command');
     const said = (await command(process.execPath, [join(root, manifest.bin.coffre), 'update', '--plan', dir], scratch, { env })).trim().split('\n').at(-1) ?? '';
-    return parsePlan(JSON.parse(said), dir);
+    return parsePlan(parseJson(said), dir);
   } catch (error) {
     throw new Error(`coffre ${version}'s own CLI could not say what it changes (${error instanceof Error ? error.message : String(error)})`);
   } finally {
@@ -259,7 +272,7 @@ export async function update(args: string[]): Promise<void> {
   const pinned = [...new Set(Object.values(deployment === null ? {} : coffrePins(deployment)))];
   if (s.ansi) out.write(`\n  ${s.bold('coffre update')}  ${s.dim(`this CLI${deployment === null ? '' : ', and this deployment'}`)}\n\n`);
   let before: readonly string[] = (deployment === null ? null : deploymentMigrations(deployment)) ?? KNOWN_MIGRATIONS;
-  const from = deployment !== null && pinned.length === 1 ? pinned[0]! : current;
+  const from = deployment !== null && pinned.length === 1 ? pinned[0] ?? current : current;
   let after: readonly string[] | null = null;
   let latest = current;
   try {
@@ -284,7 +297,7 @@ export async function update(args: string[]): Promise<void> {
         return `Updated this CLI from ${current} to ${latest}, with ${run[0]}`;
       }],
       deployment !== null && ["Update this deployment's coffre packages", async (step) => {
-        const was = pinned.length === 1 ? pinned[0]! : listed(pinned, 'and');
+        const was = pinned.length === 1 ? from : listed(pinned, 'and');
         if (pinned.some((version) => later(CLEAN_BREAK, version))) {
           after = null;
           return {
@@ -295,7 +308,7 @@ export async function update(args: string[]): Promise<void> {
         const atLatest = pinned.length === 1 && pinned[0] === latest;
         const agreed = current !== latest;
         let plan: Plan;
-        if (!agreed) plan = planHere(deployment, kind as Kind);
+        if (!agreed && (kind === 'node' || kind === 'workers')) plan = planHere(deployment, kind);
         else {
           const question = atLatest
             ? `Bring this deployment's pages and pins to coffre ${latest}'s, as its own CLI says, and install it?`
@@ -315,7 +328,7 @@ export async function update(args: string[]): Promise<void> {
         const cleared = removeCleared(deployment, new Date());
         if (cleared.length > 0) details.push(`No longer excluded from minimumReleaseAge, now old enough: ${listed(cleared, 'and')}`);
         const pnpm = plan.packageManager;
-        const currentPm = (parseJson(readFileSync(join(deployment, 'package.json'), 'utf8')) as { packageManager?: string }).packageManager;
+        const currentPm = manifestAt(deployment).packageManager;
         const repin = pnpm !== null && currentPm !== pnpm;
         if ('problems' in plan.pages) {
           return { text: `This deployment stays as it is, at ${was}: coffre ${latest}'s pages are not all where this one's are. Nothing was changed`, details: [...details, ...plan.pages.problems] };
@@ -339,7 +352,8 @@ export async function update(args: string[]): Promise<void> {
         const decide = async (error: HeldBack): Promise<{ until: Date | null; lines: string[] }> => {
           const age = minimumReleaseAge(deployment);
           const clears = error.held.map(({ spec, publishedAt }) => ({ spec, clears: new Date(publishedAt.getTime() + age * 60_000) })).sort((x, y) => x.clears.getTime() - y.clears.getTime());
-          const last = clears.at(-1)!.clears;
+          const last = clears.at(-1)?.clears;
+          if (!last) throw error;
           const lines = clears.map(({ spec, clears: at }) => `${spec}, old enough from ${when(at)}`);
           const d = age / (24 * 60);
           const heading = `pnpm holds back ${clears.length === 1 ? '1 package' : `${clears.length} packages`} younger than this deployment's minimumReleaseAge, ${Number.isInteger(d) ? `${d} day${d === 1 ? '' : 's'}` : `${age} minutes`}, and no older version fits`;
@@ -373,8 +387,8 @@ export async function update(args: string[]): Promise<void> {
             details.push(`Moved its Start app's ${listed(shared.map(({ name, to }) => `${name} to ${to}`), 'and')}, as coffre's pages are built with`);
           }
           bumpPins(deployment, latest);
-          if (repin) {
-            const replaced = pinPackageManager(deployment, pnpm!);
+          if (repin && pnpm !== null) {
+            const replaced = pinPackageManager(deployment, pnpm);
             details.push(`Pinned ${pnpm}${replaced ? `, not ${replaced}` : ''}: every install, here and in CI, holds minimumReleaseAge alike`);
           }
           step.note(`Installing coffre ${latest}'s packages, with pnpm`);

@@ -4,6 +4,9 @@ import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isJsonObject } from '@coffre/client';
+
+import { messageOf, portOf, responseObject } from './boundary.ts';
 import { localCallback, openBrowser } from './browser.ts';
 import type { Link } from './cloudflare.ts';
 import type { Step } from './steps.ts';
@@ -74,25 +77,20 @@ export async function convert(github: GitHub, code: string): Promise<GitHubApp> 
     method: 'POST',
     headers: { accept: 'application/vnd.github+json', 'user-agent': 'coffre-setup', 'x-github-api-version': '2022-11-28' },
   });
-  const made = (await response.json().catch(() => ({}))) as {
-    client_id?: string;
-    client_secret?: string;
-    slug?: string;
-    html_url?: string;
-    owner?: { login?: string; type?: string };
-    message?: string;
-  };
-  if (!response.ok || made.client_id === undefined || made.client_secret === undefined) {
-    throw new Error(`GitHub answered ${response.status}${made.message === undefined ? '' : `: ${made.message}`}`);
+  const made = await responseObject(response);
+  if (!response.ok || typeof made?.client_id !== 'string' || typeof made.client_secret !== 'string') {
+    throw new Error(`GitHub answered ${response.status}${typeof made?.message === 'string' ? `: ${made.message}` : ''}`);
   }
-  const slug = made.slug ?? '';
-  return { clientId: made.client_id, clientSecret: made.client_secret, slug, url: made.html_url ?? '', settings: appSettings(github, slug, made.owner) };
+  const slug = typeof made.slug === 'string' ? made.slug : '';
+  const owner = isJsonObject(made.owner) && typeof made.owner.login === 'string' && typeof made.owner.type === 'string'
+    ? { login: made.owner.login, type: made.owner.type } : undefined;
+  return { clientId: made.client_id, clientSecret: made.client_secret, slug, url: typeof made.html_url === 'string' ? made.html_url : '', settings: appSettings(github, slug, owner) };
 }
 
 function listen(server: Server): Promise<number> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port));
+    server.listen(0, '127.0.0.1', () => resolve(portOf(server)));
   });
 }
 
@@ -105,9 +103,11 @@ export async function createGitHubApp(step: Step, say: { aside: (text: string) =
     if (app !== null) return null;
     if (url.searchParams.get('state') !== state) return 'that address is from another run of setup: create the app from this one';
     try {
-      app = await convert(github, url.searchParams.get('code')!);
+      const code = url.searchParams.get('code');
+      if (!code) return 'that address has no code';
+      app = await convert(github, code);
     } catch (error) {
-      return `GitHub did not take its code: ${(error as Error).message}`;
+      return `GitHub did not take its code: ${messageOf(error)}`;
     }
     done.abort();
     return null;
@@ -141,7 +141,8 @@ export async function createGitHubApp(step: Step, say: { aside: (text: string) =
       },
       done.signal,
     );
-    return app!;
+    if (app === null) throw new Error('GitHub did not create an app');
+    return app;
   } finally {
     server.closeAllConnections();
     server.close();

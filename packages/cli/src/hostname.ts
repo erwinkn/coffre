@@ -53,7 +53,8 @@ export async function saasZone(
     }
   }
   if (refused === zones.length) throw new Refused(zones.map(({ name }) => name));
-  const zone = zones.length === 1 ? zones[0]! : zones[await choose(`Which of your domains serves ${address}?`, zones.map(({ name }) => name))]!;
+  const zone = zones.length === 1 ? zones[0] : zones[await choose(`Which of your domains serves ${address}?`, zones.map(({ name }) => name))];
+  if (!zone) throw new Error('no domain selected');
   if (off.has(zone.id)) throw new Error(saasNeeded(account, zone.name));
   return zone;
 }

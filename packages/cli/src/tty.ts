@@ -1,7 +1,7 @@
 import { openSync } from 'node:fs';
 import { emitKeypressEvents } from 'node:readline';
-import tty from 'node:tty';
 import type { Writable } from 'node:stream';
+import tty from 'node:tty';
 
 export type Paint = (text: string) => string;
 
@@ -14,14 +14,13 @@ export type Style = {
   red: Paint;
 };
 
-export type Output = Writable & { isTTY?: boolean; columns?: number; rows?: number };
+export type Output = Writable & { isTTY?: boolean; columns?: number; rows?: number; hasColors?(): boolean; getColorDepth?(): number };
 
 const plain: Paint = (text) => text;
 
 export function style(stream: Output): Style {
   if (stream.isTTY !== true) return { ansi: false, bold: plain, dim: plain, accent: plain, green: plain, red: plain };
-  const terminal = stream as tty.WriteStream;
-  const depth = typeof terminal.hasColors === 'function' && terminal.hasColors() ? terminal.getColorDepth() : 1;
+  const depth = stream.hasColors?.() ? stream.getColorDepth?.() ?? 1 : 1;
   const sgr = (open: string, close: string): Paint => (text) => `\x1b[${open}m${text}\x1b[${close}m`;
   const colour = (rgb: [number, number, number], index256: number, index16: number): Paint =>
     depth >= 24 ? sgr(`38;2;${rgb.join(';')}`, '39') : depth >= 8 ? sgr(`38;5;${index256}`, '39') : depth >= 4 ? sgr(String(index16), '39') : plain;
@@ -53,7 +52,9 @@ export function truncate(text: string, columns: number): string {
       i += code[0].length;
       continue;
     }
-    const char = String.fromCodePoint(text.codePointAt(i)!);
+    const point = text.codePointAt(i);
+    if (point === undefined) break;
+    const char = String.fromCodePoint(point);
     if (used === columns - 1) return `${out}…${text.includes('\x1b') ? '\x1b[0m' : ''}`;
     out += char;
     used += 1;

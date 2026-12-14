@@ -134,23 +134,29 @@ export function shownChange({ path, was, becomes }: FileChange, limit = 12): str
 }
 
 export function lineDiff(a: string[], b: string[]): string[] {
-  const lengths = Array.from({ length: a.length + 1 }, () => Array.from({ length: b.length + 1 }, () => 0));
+  const stride = b.length + 1;
+  const lengths = new Uint32Array((a.length + 1) * stride);
+  const length = (i: number, j: number) => lengths[i * stride + j] ?? 0;
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      lengths[i]![j] = a[i] === b[j] ? lengths[i + 1]![j + 1]! + 1 : Math.max(lengths[i + 1]![j]!, lengths[i]![j + 1]!);
+      lengths[i * stride + j] = a[i] === b[j] ? length(i + 1, j + 1) + 1 : Math.max(length(i + 1, j), length(i, j + 1));
     }
   }
   const out: string[] = [];
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) {
+    const before = a[i];
+    const after = b[j];
+    if (before === after) {
       i++;
       j++;
-    } else if (i < a.length && (j === b.length || lengths[i + 1]![j]! >= lengths[i]![j + 1]!)) {
-      out.push(`- ${a[i++]!.trim()}`);
-    } else {
-      out.push(`+ ${b[j++]!.trim()}`);
+    } else if (before !== undefined && (after === undefined || length(i + 1, j) >= length(i, j + 1))) {
+      out.push(`- ${before.trim()}`);
+      i++;
+    } else if (after !== undefined) {
+      out.push(`+ ${after.trim()}`);
+      j++;
     }
   }
   return out.filter((line) => line.length > 2);

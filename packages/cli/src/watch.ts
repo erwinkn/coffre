@@ -4,13 +4,15 @@ import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { errorCode, messageOf } from './boundary.ts';
+
 const MAX_WAIT_MS = 15 * 60_000;
 
 export function replaceFile(file: string, text: string): boolean {
   try {
     if ((statSync(file).mode & 0o077) === 0 && readFileSync(file, 'utf8') === text) return false;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (errorCode(error) !== 'ENOENT') throw error;
   }
   const temporary = join(dirname(file), `.${basename(file)}.${randomBytes(6).toString('hex')}`);
   try {
@@ -63,7 +65,7 @@ export async function watch({ version, read, file, intervalMs, onChange, say, wa
     } catch (error) {
       if (seen === null) throw error;
       pause = Math.min(pause * 2, Math.max(MAX_WAIT_MS, intervalMs));
-      say(`${error instanceof Error ? error.message : String(error)}; ${file} keeps what it had, and coffre asks again in ${duration(pause)}`);
+      say(`${messageOf(error)}; ${file} keeps what it had, and coffre asks again in ${duration(pause)}`);
     }
     await wait(pause);
   }

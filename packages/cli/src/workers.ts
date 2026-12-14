@@ -1,4 +1,5 @@
 import { urlComponent } from '@coffre/client';
+
 import {
   type Account, type Binding, CloudflareApi, cloudflareToken, denied, deploymentWrangler, deployWorker, type HyperdriveConfig, type Link, originOf, type Wrangler, type Zone,
 } from './cloudflare.ts';
@@ -10,7 +11,7 @@ import { recordLines, recordsToAdd, Refused, saasZone, type Served, serveThrough
 import { generateKeys, keyValues, type Keys } from './keys.ts';
 import type { GuideBlock, Screen, Value } from './secrets.ts';
 import type { Login } from './setup.ts';
-import { type Outcome, type Step, pasteSecret, pollUntil, runSteps } from './steps.ts';
+import { type Outcome, type Step, pasteSecret, pollUntil, runSteps, stepResult } from './steps.ts';
 import { hiddenLine, type Keyboard, listed, type Output, paragraph, row, select, style, textLine } from './tty.ts';
 
 export type Component = 'app' | 'vault';
@@ -50,7 +51,7 @@ export const ourConfig = (configs: readonly HyperdriveConfig[], name: string, re
   configs.find(({ id }) => id === recorded) ?? configs.find((config) => config.name === name && sameDatabase(config.origin, administrator));
 
 export function nameFrom(address: string): string {
-  const label = address.split('.')[0]!.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const label = (address.split('.')[0] ?? '').replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   return (label === 'coffre' || label.startsWith('coffre-') ? label : `coffre-${label}`.replace(/-$/, '')).slice(0, 57).replace(/-+$/, '');
 }
 
@@ -90,7 +91,7 @@ function newPasswords(configs: readonly HyperdriveConfig[], workers: Record<Comp
   const { administrator } = database;
   const ourOwn = (component: Component) => ourConfig(configs, workers[component].name, workers[component].hyperdrive, administrator);
   const ours = new Set(COMPONENTS.map(ourOwn));
-  const resets = {} as Record<Component, boolean>;
+  const resets = { app: false, vault: false };
   for (const component of COMPONENTS) {
     const { login, exists } = database.logins[component];
     const origin = ourOwn(component)?.origin;
@@ -179,7 +180,7 @@ export class Cloudflare {
     const workers = { app: readWorker(dir, WORKER_CONFIG.app), vault: readWorker(dir, WORKER_CONFIG.vault) };
     const records = recordsOf(workers);
     const wrangler = deploymentWrangler(dir);
-    let found!: Found;
+    const signedIn = stepResult<Found>();
     await runSteps(out, () => keys, describe,
       ['Sign in to Cloudflare', async (step, steps) => {
         const token = await cloudflareToken(wrangler, step, (label, address) => steps.link(label, address));
@@ -189,14 +190,16 @@ export class Cloudflare {
         const accounts = await api.accounts();
         if (accounts.length === 0) throw new Error('this Cloudflare login has no account');
         const account = accounts.find(({ id }) => id === workers.app.accountId) ??
-          (accounts.length === 1 ? accounts[0]! : accounts[await step.choose('Which Cloudflare account?', accounts.map(({ name }) => name))]!);
+          (accounts.length === 1 ? accounts[0] : accounts[await step.choose('Which Cloudflare account?', accounts.map(({ name }) => name))]);
+        if (!account) throw new Error('no Cloudflare account selected');
         const [zones, configs, email] = await Promise.all([api.zones(account.id), api.hyperdriveConfigs(account.id), api.email()]);
         const others = await othersUnder(api, account.id, configs, { app: workers.app.name, vault: workers.vault.name }, records, administrator);
-        found = { api, account, zones, configs, others, secrets: { app: new Set(), vault: new Set() }, email };
+        signedIn.set({ api, account, zones, configs, others, secrets: { app: new Set(), vault: new Set() }, email });
         return `Signed in to Cloudflare${email === null ? '' : ` as ${email}`}, account ${account.name}`;
       }],
     );
 
+    const found = signedIn.value;
     const { api, account } = found;
     const active = found.zones.filter(({ status }) => status === undefined || status === 'active');
     const zones = active.map(({ name }) => name);
@@ -205,7 +208,7 @@ export class Cloudflare {
     const ownSubdomain = async () => (subdomain === undefined ? (subdomain = await api.workersSubdomain(account.id)) : subdomain);
     let address = addressOf(
       await textLine(keys, out, s, "coffre's address", zones.length === 0 ? 'such as secrets.example.com' : `under ${listed(zones, 'or')}, or a domain elsewhere`, {
-        initial: placeholder(url) ? '' : new URL(url!).host,
+        initial: url === undefined || placeholder(url) ? '' : new URL(url).host,
         check: async (answer) => {
           const next = addressOf(answer);
           if (!next.endsWith('.workers.dev')) return addressProblem(next);
@@ -242,11 +245,15 @@ export class Cloudflare {
     else if (under === undefined) {
       out.write(`${s.dim(paragraph(out, `${address}'s DNS isn't on this Cloudflare account.`, 2))}\n`);
       if (active.length > 0) {
-        out.write(`${s.dim(paragraph(out, `Setup serves it through ${active.length === 1 ? active[0]!.name : 'one of your domains'}, with Cloudflare for SaaS: you add a CNAME and TXT records where its DNS is, and setup waits for them.`, 2))}\n`);
+        out.write(`${s.dim(paragraph(out, `Setup serves it through ${active.length === 1 ? active[0]?.name : 'one of your domains'}, with Cloudflare for SaaS: you add a CNAME and TXT records where its DNS is, and setup waits for them.`, 2))}\n`);
         kind = 'saas';
       } else kind = await noDomain(api, account, address, workers.app.name, ownSubdomain, out, keys, secrets);
     }
-    if (kind === 'workers.dev') address = workersDev(workers.app.name, (await ownSubdomain())!);
+    if (kind === 'workers.dev') {
+      const own = await ownSubdomain();
+      if (own === null) throw new Error('the workers.dev subdomain is not set up yet');
+      address = workersDev(workers.app.name, own);
+    }
     const name = ownersVar(workers.vault.vars);
     const admins = workers.vault.vars[name];
     const prefilled = placeholder(admins) && found.email !== null;
@@ -287,7 +294,8 @@ export class Cloudflare {
     const { api, account } = this.#found;
     const width = Math.max(...COMPONENTS.map((component) => this.workers[component].name.length)) + 2;
     const details: string[] = [];
-    const limits = {} as Record<Component, number>;
+    const limits = { app: limit, vault: limit };
+    const low: { name: string; id: string; limit: number }[] = [];
     for (const component of COMPONENTS) {
       const { name } = this.workers[component];
       const login = logins[component];
@@ -316,7 +324,7 @@ export class Cloudflare {
         const lower = cappedLimit(config.origin_connection_limit, limit) !== null;
         const cache = config.caching?.disabled !== true;
         if (cache || lower) await api.patchHyperdrive(account.id, config.id, { ...(cache ? { caching: { disabled: true } } : {}), ...(lower ? { origin_connection_limit: limit } : {}) });
-        limits[component] = lower ? limit : config.origin_connection_limit!;
+        limits[component] = lower ? limit : (config.origin_connection_limit ?? limit);
         const changed = [...(cache ? ['its caching turned off'] : []), ...(lower ? [`its connections capped at ${limit}`] : [])];
         what = changed.length === 0 ? 'kept' : `kept, ${changed.join(' and ')}`;
       }
@@ -324,9 +332,8 @@ export class Cloudflare {
       details.push(`${name.padEnd(width)}${what}`);
       this.#edit(component, [{ path: ['hyperdrive', 0, 'id'], value: config.id, what: 'Hyperdrive' }]);
       this.workers[component].hyperdrive = config.id;
+      if (limits[component] < limit) low.push({ name, id: config.id, limit: limits[component] });
     }
-    const low = COMPONENTS.filter((component) => limits[component] < limit)
-      .map((component) => ({ name: this.workers[component].name, id: this.workers[component].hyperdrive!, limit: limits[component] }));
     const each = limits.app === limits.vault ? `a connection limit of ${limits.app} each` : `connection limits of ${limits.app} and ${limits.vault}`;
     return { text: `Hyperdrive configs ${this.workers.app.name} and ${this.workers.vault.name}, caching off, ${each}`, details, low };
   }
@@ -414,16 +421,18 @@ export class Cloudflare {
     const repository = this.repository;
     const account = this.#found.account.id;
     let answered = false;
+    const generated = this.keys;
+    if (generated === null && (this.#missing.vault || this.#missing.app)) throw new Error('missing deployment keys');
     await runSteps(out, () => keys, describe,
       ['Deploy the vault', async () => {
-        await deployWorker(this.#wrangler, this.workers.vault.path, account, this.#missing.vault ? { VAULT_KEY: this.keys!.VAULT_KEY } : {}, this.#token);
+        await deployWorker(this.#wrangler, this.workers.vault.path, account, this.#missing.vault && generated ? { VAULT_KEY: generated.VAULT_KEY } : {}, this.#token);
         return `Deployed the vault, ${this.workers.vault.name}${this.#missing.vault ? ', with its key' : ''}`;
       }],
       ['Deploy the app', async (step) => {
         step.note('Build the app, with Vite');
         await buildApp(this.#dir);
         step.note('Deploy the app');
-        const secrets = { ...(this.#missing.app ? { APP_KEY: this.keys!.APP_KEY } : {}), ...(this.#clientSecret === null ? {} : { GITHUB_CLIENT_SECRET: this.#clientSecret }) };
+        const secrets = { ...(this.#missing.app && generated ? { APP_KEY: generated.APP_KEY } : {}), ...(this.#clientSecret === null ? {} : { GITHUB_CLIENT_SECRET: this.#clientSecret }) };
         await deployWorker(this.#wrangler, BUILT_APP, account, secrets, this.#token);
         const what = [...(this.#missing.app ? ['its key'] : []), ...(this.#clientSecret === null ? [] : ["GitHub's secret"])];
         return `Deployed the app, ${this.workers.app.name}${what.length === 0 ? '' : `, with ${listed(what, 'and')}`}`;
@@ -512,16 +521,16 @@ async function noDomain(
 async function serveElsewhere(
   found: Found, zones: readonly Zone[], address: string, out: Output, keys: Keyboard, describe: (error: unknown) => string, secrets: string[],
 ): Promise<{ serving: Serving; token: string | null }> {
-  let served!: Served;
+  const result = stepResult<Served>();
   let token: string | null = null;
   await runSteps(out, () => keys, describe,
-    [`Serve ${address} through ${zones.length === 1 ? zones[0]!.name : 'one of your domains'}`, async (step, steps) => {
+    [`Serve ${address} through ${zones.length === 1 ? zones[0]?.name : 'one of your domains'}`, async (step, steps) => {
       let zone: Zone | undefined;
       for (;;) {
         try {
           zone ??= await saasZone(found.api, found.account.id, zones, address, (question, options) => step.choose(question, options));
           const { details, ...rest } = await serveThrough(found.api, zone, address);
-          served = rest;
+          result.set(rest);
           return { text: `${address} is a custom hostname of ${zone.name}`, details };
         } catch (error) {
           if (!(error instanceof Refused)) throw error;
@@ -531,13 +540,14 @@ async function serveElsewhere(
         found.api.use(token);
       }
     }, (steps) => {
+      const served = result.value;
       if (standing(served.hostname).done) return;
       steps.print(records(out, address, recordLines(recordsToAdd(served.hostname, served.target))));
       steps.aside('Setup carries on meanwhile, and waits for Cloudflare to see them once coffre is deployed.');
     }],
   );
   out.write('\n');
-  return { serving: { kind: 'saas', ...served }, token };
+  return { serving: { kind: 'saas', ...result.value }, token };
 }
 
 async function answers(url: string, waiting: (seconds: number) => void): Promise<boolean> {
@@ -569,7 +579,7 @@ export function deployedSummary(cloudflare: Cloudflare, out: Output, backup: boo
     ...(backup ? [s.dim(paragraph(out, 'The backup database URL shown is only in your password manager now: coffre setup --reset-passwords gives the backup login another.', 4))] : []),
     '',
     `    ${s.bold('Next')}`,
-    row(out, s, 'Sign in', `${url}, with GitHub, as ${cloudflare.owners.value.split(',')[0]!}.`),
+    row(out, s, 'Sign in', `${url}, with GitHub, as ${(cloudflare.owners.value.split(',')[0] ?? '')}.`),
     ...(backup ? [row(out, s, 'Backups', "the backup database URL in your backup job's secrets, for coffre backup: docs/restore.md.")] : []),
     row(out, s, 'CLI', `coffre login ${url}`),
     row(out, s, 'Monitor', `${url}/readyz turns green at the first scheduled run, within 5 minutes.`),

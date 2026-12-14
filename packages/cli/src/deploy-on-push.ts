@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 
 import sodium from 'libsodium-wrappers';
 
+import { responseObject } from './boundary.ts';
 import { type Account, CloudflareApi, denied, type TokenPolicy, type Zone } from './cloudflare.ts';
 import type { GitHub } from './github-app.ts';
 import { templateDir } from './init.ts';
@@ -55,7 +56,7 @@ export function repositoryOf(remote: string, github: GitHub): string | null {
   const host = new URL(github.web).hostname;
   const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(remote);
   let where: { hostname: string; path: string };
-  if (scp !== null && !/^[a-z]+:\/\//i.test(remote)) where = { hostname: scp[1]!, path: scp[2]! };
+  if (scp?.[1] && scp[2] && !/^[a-z]+:\/\//i.test(remote)) where = { hostname: scp[1], path: scp[2] };
   else {
     try {
       const url = new URL(remote);
@@ -73,7 +74,7 @@ export function gitRemote(dir: string): string | null {
   const remotes = git(['remote']);
   if (remotes.status !== 0) return null;
   const names = remotes.stdout.split('\n').filter((name) => name !== '');
-  const name = names.includes('origin') ? 'origin' : names.length === 1 ? names[0]! : null;
+  const name = names.includes('origin') ? 'origin' : names.length === 1 ? names[0] ?? null : null;
   if (name === null) return null;
   const url = git(['remote', 'get-url', name]);
   return url.status === 0 ? url.stdout.trim() : null;
@@ -93,7 +94,7 @@ export function githubTokenForm(github: GitHub, repository: string): string {
   const params = new URLSearchParams({
     name: `coffre setup: ${repository}`.slice(0, 40),
     description: `coffre setup sets ${repository}'s Actions secrets for its deploys. Only this repository; it can expire.`,
-    target_name: repository.split('/')[0]!,
+    target_name: repository.split('/')[0] ?? repository,
     expires_in: '1',
     secrets: 'write',
   });
@@ -132,14 +133,15 @@ export class GitHubRepository {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (!response.ok) {
-      const { message } = (await response.json().catch(() => ({}))) as { message?: string };
-      throw new GitHubError(`GitHub answered ${response.status} to ${method} ${this.name}'s secrets${message === undefined ? '' : `: ${message}`}`, response.status);
+      const { message } = await responseObject(response) ?? {};
+      throw new GitHubError(`GitHub answered ${response.status} to ${method} ${this.name}'s secrets${typeof message !== 'string' ? '' : `: ${message}`}`, response.status);
     }
     return response;
   }
 
   async publicKey(): Promise<{ id: string; key: Uint8Array }> {
-    const { key_id: id, key } = (await (await this.#send('GET', '/public-key')).json()) as { key_id: string; key: string };
+    const { key_id: id, key } = await responseObject(await this.#send('GET', '/public-key')) ?? {};
+    if (typeof id !== 'string' || typeof key !== 'string') throw new Error('GitHub answered without a public key');
     return { id, key: Buffer.from(key, 'base64') };
   }
 
@@ -178,7 +180,8 @@ export async function deployOnPush(context: Pushes, step: Step, say: Say): Promi
     token = await deployToken(context, step, say);
   }
   step.note(`GitHub: set ${repository}'s secrets`);
-  const values: [string, string][] = [...(token === null ? [] : [['CLOUDFLARE_API_TOKEN', token.value] as [string, string]]), ['CLOUDFLARE_ACCOUNT_ID', account.id], ['DATABASE_OWNER_URL', context.owner.href]];
+  const values: [string, string][] = [['CLOUDFLARE_ACCOUNT_ID', account.id], ['DATABASE_OWNER_URL', context.owner.href]];
+  if (token) values.unshift(['CLOUDFLARE_API_TOKEN', token.value]);
   for (const [name, value] of values) await repo.set(name, value, key);
   const rotated = token !== null && context.rotate ? await retire(context, token) : [];
 
@@ -218,18 +221,19 @@ async function signIn(context: Pushes, step: Step, say: Say): Promise<{ repo: Gi
   if (choice !== 0) return null;
   say.aside(`A fine-grained token that may set ${repository}'s secrets, and lasts a day: the form has its permission, Secrets: Read and write. Under Repository access, choose Only select repositories, then ${repository}.`);
   say.link('Make it at', githubTokenForm(github, repository));
-  let found: { repo: GitHubRepository; key: { id: string; key: Uint8Array } } | null = null;
+  const accepted: { found?: { repo: GitHubRepository; key: { id: string; key: Uint8Array } } } = {};
   await pasteSecret(step, secrets, 'the GitHub token', 'that is not a GitHub token: copy it whole', async (text) => {
     const repo = new GitHubRepository(github, repository, text);
     try {
-      found = { repo, key: await repo.publicKey() };
+      accepted.found = { repo, key: await repo.publicKey() };
       return null;
     } catch (error) {
       if (!refused(error)) throw error;
       return `that token may not set ${repository}'s secrets: it needs Secrets: Read and write, on ${repository}`;
     }
   });
-  return { ...found!, how: 'signed in to GitHub with the token given' };
+  if (!accepted.found) throw new Error('no GitHub token given');
+  return { ...accepted.found, how: 'signed in to GitHub with the token given' };
 }
 
 type Made = { value: string; id: string | null; made: string };

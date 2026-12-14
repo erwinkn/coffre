@@ -1,3 +1,5 @@
+import { errorCode } from './boundary.ts';
+
 export type Say = (line: string) => void;
 
 export const stderr: Say = (line) => void process.stderr.write(`coffre: ${line}\n`);
@@ -29,8 +31,8 @@ export function requestLine(method: string, url: URL): string {
 }
 
 function failure(error: unknown): string {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { code } = cause as { code?: unknown };
+  for (let cause = error; typeof cause === 'object' && cause !== null; cause = 'cause' in cause ? cause.cause : undefined) {
+    const code = errorCode(cause);
     if (typeof code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(code)) return code;
   }
   return error instanceof Error ? error.name : 'failed';

@@ -1,32 +1,33 @@
 import type { CoffreClient } from '@coffre/client';
 
-import type { Io } from './manage.ts';
 import { optionalFlag, parse, text, UsageError } from './flags.ts';
+import type { Io } from './manage.ts';
 import { serviceMember } from './trust.ts';
 
 function seconds(text: string): number {
   const match = /^(\d+)([smhd])$/.exec(text);
-  const unit = { s: 1, m: 60, h: 3600, d: 86400 } as const;
-  const value = match && Number(match[1]) * unit[match[2] as keyof typeof unit];
+  const unit: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+  const value = match && Number(match[1]) * (unit[match[2] ?? ''] ?? 0);
   if (!value || !Number.isSafeInteger(value)) throw new UsageError('--expires takes a positive duration such as 30m, 4h or 2d');
   return value;
 }
 
 export async function enroll(connect: () => CoffreClient | Promise<CoffreClient>, args: string[], io: Io = { out: process.stdout, err: process.stderr }): Promise<void> {
-  const { values, positionals } = parse(args, {
+  const { values, positionals: [name] } = parse(args, {
     binding: text, expires: text, promote: text, list: optionalFlag, json: optionalFlag,
   }, ['<service>']);
   if (values.list && values.promote !== undefined) throw new UsageError('choose --list or --promote');
   if (values.expires !== undefined && (values.list || values.promote !== undefined)) throw new UsageError('--expires applies when minting a code');
   const expiresInSeconds = values.expires === undefined ? undefined : seconds(values.expires);
-  const member = serviceMember(positionals[0]!);
+  const member = serviceMember(name);
   const client = await connect();
   let binding = values.binding;
   if (binding === undefined) {
     const { bindings } = await client.bindings.list(member);
     const live = bindings.filter(row => row.profile === 'enrollment');
-    if (live.length !== 1) throw new UsageError(`found ${live.length} enrollment bindings for ${positionals[0]}; specify --binding <id>`);
-    binding = live[0]!.id;
+    const [only] = live;
+    if (!only || live.length !== 1) throw new UsageError(`found ${live.length} enrollment bindings for ${name}; specify --binding <id>`);
+    binding = only.id;
   }
   if (values.list) {
     const { enrollments } = await client.enrollments.list(member, binding);

@@ -1,6 +1,7 @@
-import { CoffreError, shownMember, type AuditEntryView, type AuthInfo, type CoffreClient } from '@coffre/client';
+import { CoffreError, shownMember, type AuditEntryView, type CoffreClient } from '@coffre/client';
 import { getCalls, getUrls } from '@coffre/client/routes';
 
+import { responseObject } from '../boundary.ts';
 import { CLOSED_PAGES, NOBODY, NOWHERE, OPEN_PAGES } from './anonymous.ts';
 import { bearer, expect, pollDeadline, refused, Skip, type Checks } from './checks.ts';
 
@@ -11,11 +12,11 @@ export function parseCanary(text: string, value?: string): Canary {
   const path = at === -1 ? text : text.slice(0, at);
   const given = at === -1 ? value : text.slice(at + 1);
   const parts = path.split('/');
-  if (parts.length !== 3 || parts.some((part) => part === '')) {
+  const [project, environment, key] = parts;
+  if (!project || !environment || !key || parts.length !== 3) {
     throw new Error(`the canary is <project>/<environment>/<KEY>, not "${path}"`);
   }
   if (given === undefined || given === '') throw new Error('the canary has no value: paste it when asked, or pipe it in');
-  const [project, environment, key] = parts as [string, string, string];
   return { project, environment, key, value: given };
 }
 
@@ -37,7 +38,8 @@ export async function tokenChecks(
 type Token = { member: string };
 
 async function whoIsToken(origin: string, api: CoffreClient, canary: Canary, send: typeof fetch): Promise<{ detail: string; value: Token }> {
-  const auth = (await (await send(`${origin}/api/auth`)).json()) as AuthInfo;
+  const auth = await responseObject(await send(`${origin}/api/auth`));
+  expect(auth, '/api/auth did not return JSON');
   if (auth.signin === null) throw new Skip("behind Cloudflare Access, coffre issues no bearer tokens: the token's checks need coffre's own sign-in");
   const me = await api.me();
   expect(me.principal.type === 'service', `the token is ${me.principal.type}:${me.principal.id}'s, not a service's`);
@@ -78,8 +80,8 @@ export async function tokenReveal(
     read = entries.filter((entry) => entry.operationId === operationId);
     return read.length > 0 ? { done: true, value: undefined } : { done: false };
   });
-  expect(read.length === 1, `the reveal is logged ${read.length} times, not once, in ${wait.seconds} s`, entries.slice(0, 5));
-  const [entry] = read as [(typeof read)[number]];
+  const [entry] = read;
+  expect(entry && read.length === 1, `the reveal is logged ${read.length} times, not once, in ${wait.seconds} s`, entries.slice(0, 5));
   expect(
     entry.action === 'secret.read' && entry.decision === 'allow' && entry.key === canary.key && entry.requestId !== null,
     "the reveal's entry is not an allowed read of the canary, under a request",
@@ -130,7 +132,8 @@ async function tokenScan(origin: string, token: string, canary: Canary, send: ty
 async function tokenScope(api: CoffreClient, canary: Canary): Promise<string> {
   const { projects } = await api.projects.list();
   const seen = projects.map((project) => project.slug);
-  expect(seen.length === 1 && seen[0] === canary.project, `the token sees ${seen.join(', ') || 'no project'}, not only ${canary.project}`);
+  const [project] = projects;
+  expect(seen.length === 1 && project?.slug === canary.project, `the token sees ${seen.join(', ') || 'no project'}, not only ${canary.project}`);
   const me = await api.me();
   const own = `${canary.project}/${canary.environment}`;
   const reads = me.environments.filter((env) => env.permissions.includes('secret.read')).map((env) => `${env.project}/${env.environment}`);
@@ -140,7 +143,7 @@ async function tokenScope(api: CoffreClient, canary: Canary): Promise<string> {
   );
   expect(more.length === 0, `the token holds more than reading: ${more.join(', ')}`);
 
-  const others = projects[0]!.environments.map((env) => `${canary.project}/${env.slug}`).filter((path) => path !== own);
+  const others = project.environments.map((env) => `${canary.project}/${env.slug}`).filter((path) => path !== own);
   const nowhere = `${NOWHERE.project}/${NOWHERE.environment}`;
   let refusals = 0;
   for (const path of [...others, nowhere]) {

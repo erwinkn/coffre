@@ -96,7 +96,8 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
       body.push(`  ${s.dim(s.bold(section.title.toUpperCase()))}`);
       for (const value of section.values) {
         const on = index === selected;
-        const item = list[index]!;
+        const item = list[index];
+        if (!item) throw new RangeError(`no item ${index}`);
         const start = body.length;
         const copied = state.copied.has(item.id) ? `  ${s.green('✓ copied')}` : '';
         body.push(`${bar(on)}${on ? s.accent(s.bold(value.label)) : s.bold(value.label)}${copied}`);
@@ -122,7 +123,8 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
         }
         after = true;
         const on = index === selected;
-        const item = list[index]!;
+        const item = list[index];
+        if (!item) throw new RangeError(`no item ${index}`);
         const start = body.length;
         const text = line.command;
         const copied = state.copied.has(item.id) ? ` ${s.green('✓')}` : '';
@@ -137,7 +139,7 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
     }
   }
 
-  const keys = (pairs: [string, string][]) => {
+  const keys = (pairs: readonly (readonly [string, string])[]) => {
     const lines: string[] = [];
     let line = '';
     for (const [key, what] of pairs) {
@@ -162,7 +164,7 @@ export function render(screen: Screen, state: ScreenState, columns: number, rows
         ...keys([
           ['↑↓', 'move'],
           ['c', 'copy'],
-          ...(state.view === 'values' ? ([['r', 'reveal'], ['R', 'reveal all']] as [string, string][]) : []),
+          ...(state.view === 'values' ? ([['r', 'reveal'], ['R', 'reveal all']] as const) : []),
           ['w', state.view === 'values' ? 'where these go' : 'back to the values'],
           ['q', 'done'],
         ]),

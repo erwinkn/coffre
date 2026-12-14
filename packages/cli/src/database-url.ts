@@ -1,7 +1,8 @@
-import { urlComponent } from '@coffre/client';
 import { readFileSync } from 'node:fs';
-
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
+
+import { urlComponent } from '@coffre/client';
+
 import { hiddenLine, style, type Output, type Style } from './tty.ts';
 
 export class DatabaseUrlError extends Error {}
@@ -42,8 +43,8 @@ export function databaseUrl(text: string, command: string): URL {
 }
 
 export function urlSecrets(text: string, url: URL): string[] {
-  const query = ['password', 'sslpassword'].map((name) => url.searchParams.get(name)).filter((value) => value !== null && value !== '');
-  return [text, ...(url.password === '' ? [] : [url.password, urlComponent(url.password)]), ...(query as string[])];
+  const query = ['password', 'sslpassword'].map((name) => url.searchParams.get(name)).filter((value): value is string => value !== null && value !== '');
+  return [text, ...(url.password === '' ? [] : [url.password, urlComponent(url.password)]), ...query];
 }
 
 export function databaseOptions<O extends ParseArgsOptionsConfig>(args: string[], options: O, usage: string) {
