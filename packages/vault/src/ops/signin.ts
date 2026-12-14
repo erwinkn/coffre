@@ -1,38 +1,29 @@
 import {
-  asUserPrincipalId,
-  isServicePrincipal,
-  isUserPrincipal,
-  newCredentialId,
-  newDeviceLoginId,
-  newIdentityId,
-  newPasskeyId,
-  type IdentityId,
-  type PrincipalId,
-  type UserPrincipalId,
+  asUserPrincipalId, isServicePrincipal, isUserPrincipal, newCredentialId, newDeviceLoginId, newIdentityId,
+  newPasskeyId, type IdentityId, type PrincipalId, type UserPrincipalId,
 } from '@coffre/core/brands';
-import { MEMBER, type JsonObject } from '@coffre/core/schemas';
-import { challengeFreshAt } from '@coffre/core/passkeys';
-import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
-
 import {
-  allows, definitionOf, DEVICE_TTL_SECONDS, heldColumns, holds as holdsAt, issuedGrant, issuesCredential, MAX_PERSONAL_TOKEN_MINUTES,
-  MAX_SCOPE_PLACES, PERMISSIONS, protectedWithin, ROLES, USER_CODE, type Holdings, type Place, type Policy,
-  type RoleDefinition,
+  allows, definitionOf, DEVICE_TTL_SECONDS, heldColumns, holds as holdsAt, issuedGrant, issuesCredential,
+  MAX_PERSONAL_TOKEN_MINUTES, MAX_SCOPE_PLACES, PERMISSIONS, protectedWithin, ROLES, USER_CODE,
+  type Holdings, type Place, type Policy, type RoleDefinition,
 } from '@coffre/core/access';
-import type { Account, AccountLink, AccountUnlink, Answers, Asked, CredentialEnd, DeviceDecide, Presented, SigninChanges, TokenCreate } from '@coffre/core/vault';
+import { challengeFreshAt } from '@coffre/core/passkeys';
+import { MEMBER, type JsonObject } from '@coffre/core/schemas';
+import type { Account, Answers, Asked, CredentialEnd, Presented, SigninChanges } from '@coffre/core/vault';
 import { credentials, deviceLogins, identities, passkeys, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
-import { targetAncestors, heldUntil } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
+import { heldUntil, targetAncestors } from '../credential-time.ts';
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
 import { adopted, asking, by, instancePart, issue, revoke } from './asking.ts';
-import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
-import { HASH, presented, text, traced, UUID, labelled } from './input.ts';
-import { managedService, placeOf, resolveIssuedScope, scopeAsked, scopeIssuance, scopeObjects, scopeParts, sealedScope, shownScope, type Issued } from './scope.ts';
+import { isHash, isIntIn, isUuid, labelled, presented, text, traced, unsealedAny } from './input.ts';
+import { defineOp } from './op.ts';
+import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
+import { managedService, placeOf, resolveIssuedScope, scopeAsked, scopeIssuance, scopeObjects, scopeParts, sealedScope, shownScope, type Issued, type Wanted } from './scope.ts';
 import { definitionsOf, manages, MAX_PARENTS, onSession, projectsOf, runs, serviceParts, settingOf } from './services.ts';
 
 const PROVIDER = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -44,9 +35,10 @@ export const VAULT = 'system:vault';
 const email = (value: unknown): value is string => text(value) && EMAIL.test(value) && value === value.toLowerCase();
 
 function verified(account: Account | undefined): string[] | undefined {
-  const emails = Array.isArray(account?.emails) ? [...account.emails] : undefined;
+  if (account === undefined) return undefined;
+  const emails = Array.isArray(account.emails) ? [...account.emails] : undefined;
   if (emails === undefined || emails.length > MOST_EMAILS || !emails.every(email) || new Set(emails).size !== emails.length
-    || !text(account!.provider) || !PROVIDER.test(account!.provider) || !text(account!.issuer) || account!.issuer === '' || !text(account!.subject) || account!.subject === '') return undefined;
+    || !text(account.provider) || !PROVIDER.test(account.provider) || !text(account.issuer) || account.issuer === '' || !text(account.subject) || account.subject === '') return undefined;
   return emails;
 }
 
@@ -58,8 +50,8 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
   }
   const emails = verified(account);
   if (emails === undefined
-    || !text(session?.token) || !HASH.test(session.token) || !Number.isInteger(session.minutes) || session.minutes < 1 || session.minutes > BROWSER_MINUTES || !(session.label === null || text(session.label))
-    || !(replaces === null || (text(replaces) && HASH.test(replaces) && replaces !== session.token))) {
+    || !isHash(session?.token) || !isIntIn(session.minutes, 1, BROWSER_MINUTES) || !(session.label === null || text(session.label))
+    || !(replaces === null || (isHash(replaces) && replaces !== session.token))) {
     throw new TypeError("a sign-in names an account by its provider, issuer and subject, with 20 verified emails at most, lowercase; a session by its token's SHA-256, for a week at most; and the session it replaces, if any, by its token's");
   }
   const { provider, issuer, subject } = account;
@@ -142,8 +134,8 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         const row = seen.key?.[0];
         if ('name' in proof) {
           if (row || unsealed.key) return { refused: 'exists' };
-          const before = members.find(row => row.id === whoId);
-          const index = writes.findIndex(write => write.table === principals);
+          const before = members.find((r) => r.id === whoId);
+          const index = writes.findIndex((write) => write.table === principals);
           const write = put(principals, { ...who, passkeys: 1 }, before ?? null);
           if (index >= 0) writes[index] = write;
           else writes.push(write);
@@ -185,15 +177,15 @@ const TOKENS = ['service', 'personal', 'handle', 'workload'];
 function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Operation<Parts, Answers['credential.end']> {
   const shown = presented(input);
   const { credential: id, of } = input;
-  const member = typeof of === 'object' && of !== null ? (of as { member: unknown }).member : null;
-  if (id === null ? of !== null : !text(id) || !UUID.test(id) || !(of === null || of === 'handle' || (typeof member === 'string' && text(member) && MEMBER.test(member)))) {
+  const member = typeof of === 'object' && of !== null && 'member' in of && typeof of.member === 'string' ? of.member : null;
+  if (id === null ? of !== null : !isUuid(id) || !(of === null || of === 'handle' || (member !== null && text(member) && MEMBER.test(member)))) {
     throw new TypeError("a credential is ended by its id, with what it is named as (none, a handle of the caller's, or a member's token), or by none for the one the request came in on");
   }
   const read = {
-    ...callerParts(shown.token, projectsOf(member as string | null)),
+    ...callerParts(shown.token, projectsOf(member)),
     targetLineage: part(credentials, targetAncestors(id)),
     target: part(credentials, id === null ? sql`false` : sql`${credentials.id} = ${id}::uuid`),
-    ...serviceParts(member as string | null),
+    ...serviceParts(member),
   };
   const action = id === null ? 'sign_out' : 'token.revoke';
   return {
@@ -239,54 +231,53 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   };
 }
 
-function accountLink(input: Presented & AccountLink, vault: Deciding): Operation<Parts, Answers['account.link']> {
-  const shown = presented(input);
-  const emails = verified(input.account);
-  if (emails === undefined) throw new TypeError('an account is linked by its provider, issuer and subject, with 20 verified emails at most, lowercase');
-  const { provider, issuer, subject } = input.account;
-  const id = newIdentityId();
-  const read = {
+const accountLink = defineOp({
+  action: 'account.link',
+  parse(input: Asked<'account.link'>) {
+    const emails = verified(input.account);
+    if (emails === undefined) throw new TypeError('an account is linked by its provider, issuer and subject, with 20 verified emails at most, lowercase');
+    const { provider, issuer, subject } = input.account;
+    return { provider, issuer, subject, emails, id: newIdentityId() };
+  },
+  read: ({ provider, issuer, subject }) => ({
     bound: part(identities, sql`${identities.id} IN (SELECT i.id FROM identities i WHERE i.provider = ${provider} AND i.issuer_hash = ${issuer} AND i.active_subject = ${subject})`),
-  };
-  return authenticatedOp(shown, vault, {
-    action: 'account.link', read,
-    denied: { objects: seen => seen.bound.map((row) => `identity:${row.id}`) },
-    decide({ caller, seen, at, unsealed, audit }) {
-      if (caller.credential.kind !== 'browser' || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
-      if (seen.bound.some((row) => row.revokedAt === null)) return { refused: 'already_linked' };
-      if (unsealed.bound > 0) return { refused: 'tampered' };
-      const now = new Date(at);
-      return {
-        writes: [put(identities, { id, provider, subject, issuerHash: issuer, generation: caller.credential.generation, principal: caller.principal, email: emails[0] ?? null, createdAt: now, createdBy: caller.principal, lastSignInAt: now, revokedAt: null, revokedBy: null })],
-        entry: audit([`identity:${id}`], { verified: 'app', provider, subject, emails, identity: id }),
-        answer: { identity: id },
-      };
-    },
-  });
-}
+  }),
+  denied: () => ({ objects: (seen) => seen.bound.map((row) => `identity:${row.id}`) }),
+  decide({ parsed: { provider, issuer, subject, emails, id }, caller, seen, at, unsealed, audit }) {
+    if (caller.credential.kind !== 'browser' || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
+    if (seen.bound.some((row) => row.revokedAt === null)) return { refused: 'already_linked' };
+    if (unsealed.bound > 0) return { refused: 'tampered' };
+    const now = new Date(at);
+    return {
+      writes: [put(identities, { id, provider, subject, issuerHash: issuer, generation: caller.credential.generation, principal: caller.principal, email: emails[0] ?? null, createdAt: now, createdBy: caller.principal, lastSignInAt: now, revokedAt: null, revokedBy: null })],
+      entry: audit([`identity:${id}`], { verified: 'app', provider, subject, emails, identity: id }),
+      answer: { identity: id },
+    };
+  },
+});
 
-function accountUnlink(input: Presented & AccountUnlink, vault: Deciding): Operation<Parts, Answers['account.unlink']> {
-  const shown = presented(input);
-  const { identity: id } = input;
-  if (!text(id) || !UUID.test(id)) throw new TypeError("an account is unlinked by its identity's id");
-  const read = {
+const accountUnlink = defineOp({
+  action: 'account.unlink',
+  parse(input: Asked<'account.unlink'>) {
+    const { identity: id } = input;
+    if (!isUuid(id)) throw new TypeError("an account is unlinked by its identity's id");
+    return { id };
+  },
+  read: ({ id }) => ({
     target: part(identities, sql`${identities.id} = ${id}::uuid`),
-  };
-  return authenticatedOp(shown, vault, {
-    action: 'account.unlink', read,
-    denied: { objects: seen => seen.target.map((row) => `identity:${row.id}`) },
-    decide({ caller, seen, at, audit }) {
-      if (!onSession(caller)) return { refused: 'no_access' };
-      const row = seen.target.find((other) => other.principal === caller.principal && other.revokedAt === null);
-      if (row === undefined) return { refused: 'unknown_identity' };
-      return {
-        writes: [amended(identities, row, { revokedAt: new Date(at), revokedBy: caller.principal })],
-        entry: audit([`identity:${id}`], { identity: id, provider: row.provider, subject: row.subject }),
-        answer: { identity: id },
-      };
-    },
-  });
-}
+  }),
+  denied: () => ({ objects: (seen) => seen.target.map((row) => `identity:${row.id}`) }),
+  decide({ parsed: { id }, caller, seen, at, audit }) {
+    if (!onSession(caller)) return { refused: 'no_access' };
+    const row = seen.target.find((other) => other.principal === caller.principal && other.revokedAt === null);
+    if (row === undefined) return { refused: 'unknown_identity' };
+    return {
+      writes: [amended(identities, row, { revokedAt: new Date(at), revokedBy: caller.principal })],
+      entry: audit([`identity:${id}`], { identity: id, provider: row.provider, subject: row.subject }),
+      answer: { identity: id },
+    };
+  },
+});
 
 const SERVICE_MINUTES = 366 * 24 * 60;
 const HANDLE_PATH = /^([a-z0-9][a-z0-9-]{0,62})\/([a-z0-9][a-z0-9-]{0,62})(@me)?$/;
@@ -295,148 +286,179 @@ const PREFIX = { personal: 'coffre_pat_', handle: 'coffre_use_', service: 'coffr
 const HANDLE_HOLDS: RoleDefinition = { name: 'Handle', description: 'Read and use, as its person does.', permissions: ['secret.read', 'secret.use'], protected: ['secret.read', 'secret.use'] };
 const HANDLE_ROLES: Policy['roles'] = { viewer: HANDLE_HOLDS, contributor: HANDLE_HOLDS };
 
-function pathsAsked(value: unknown): { project: string; environment: string; personal: boolean }[] | undefined {
+type HandlePath = { project: string; environment: string; personal: boolean };
+
+function pathsAsked(value: unknown): HandlePath[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_SCOPE_PLACES) return undefined;
-  const paths = [...value].map((path: unknown) => (typeof path === 'string' ? HANDLE_PATH.exec(path) : null));
-  if (!paths.every((match) => match !== null)) return undefined;
-  return paths.map((match) => ({ project: match![1]!, environment: match![2]!, personal: match![3] !== undefined }));
-}
-
-function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation<Parts, Answers['token.create']> {
-  const shown = presented(input);
-  const { kind, credential: token, hint } = input;
-  const service = kind === 'service' ? (input as { member: unknown }).member : null;
-  const forWhom = kind === 'personal' ? (input as { member: unknown }).member : null;
-  const most = kind === 'service' ? SERVICE_MINUTES : MAX_PERSONAL_TOKEN_MINUTES;
-  const wanted = kind === 'handle' || (kind === 'service' && (input as { scope: unknown }).scope === null) ? null : scopeAsked((input as { scope: unknown }).scope);
-  const paths = kind === 'handle' ? pathsAsked((input as { paths: unknown }).paths) : null;
-  if (!(kind === 'personal' || kind === 'handle' || kind === 'service')
-    || !text(token?.token) || !HASH.test(token.token) || !Number.isInteger(token.minutes) || token.minutes < 1 || token.minutes > most
-    || !(labelled(token.label) || (kind === 'service' && token.label === null))
-    || !text(hint) || !new RegExp(`^${PREFIX[kind]}…[A-Za-z0-9_-]{4}$`).test(hint)
-    || (kind === 'service' ? !(typeof service === 'string' && text(service) && MEMBER.test(service) && service.startsWith('token:')) || (wanted === undefined) : kind === 'handle' ? paths === undefined : wanted == null || !(typeof forWhom === 'string' && text(forWhom) && MEMBER.test(forWhom) && forWhom.startsWith('user:')))) {
-    throw new TypeError("a token is made of a kind, personal, handle or service, from its token's SHA-256 and its hint; for a week at most, a service's 366 days; with a label, a service's or none; and a person and a scope of 1 to 1,000 places by path, a handle's environments, or a service account and its scope or none");
+  const parsed: HandlePath[] = [];
+  for (const path of value) {
+    const match = typeof path === 'string' ? HANDLE_PATH.exec(path) : null;
+    if (match?.[1] === undefined || match[2] === undefined) return undefined;
+    parsed.push({ project: match[1], environment: match[2], personal: match[3] !== undefined });
   }
-  const id = newCredentialId();
-  const member = typeof service === 'string' && isServicePrincipal(service) ? service : null;
-  const asked: { project: string; environment: string | null }[] = paths ?? wanted ?? [];
-  const NO_ACCESS: Refusal = { refused: 'no_access' };
-  return authenticatedOp(shown, vault, {
-    action: 'token.create', guard: 'managing', ...scopeParts(member, wanted ?? [], asked, kind),
-    denied: {
-      objects: seen => [
-        ...seen.account.map((row) => `principal:${row.id}`),
-        ...asked.flatMap(({ project, environment }) => {
-          const found = placeOf(seen, project, environment);
-          return found === undefined ? [] : [found.object];
-        }),
-      ],
-    },
-    decide({ caller, seen, at, unsealed, beside }) {
-      if (kind === 'personal' && caller.credential.kind === 'personal') return { refused: 'personal_token' };
-      if (Object.values(unsealed).some((count) => count > 0)) return { refused: 'tampered' };
-      const holder = caller.holds;
-      let principal: PrincipalId = caller.principal;
-      let generation = caller.credential.generation;
-      let ends = at + token.minutes * 60_000;
-      let issued: Issued[];
-      let places: { environmentId: string; personal: boolean }[] | null = null;
-
-      if (kind === 'personal' || kind === 'handle') {
-        if (!caller.principal.startsWith('user:')) return { refused: 'not_a_person' };
-        if (!(onSession(caller) || (kind === 'handle' && caller.credential.kind === 'personal'))) return NO_ACCESS;
-      }
-      if (kind === 'personal') {
-        if (forWhom !== caller.principal) return NO_ACCESS;
-        const policy: Policy = { ...holder.policy, roles: { ...definitionsOf(seen.asked), ...holder.policy.roles } };
-        const person: Holdings & { policy: Policy } = { ...holder, policy };
-        const found = resolveIssuedScope(seen, wanted!, policy, true);
-        if ('refused' in found) return found;
-        issued = [];
-        for (const { role, place, path } of found) {
-          const definition = definitionOf(policy, role)!;
-          const beyond = [place, ...protectedWithin(policy, place)].some((spot) => PERMISSIONS.some((permission) => holdsAt(definition, permission, spot, person) && !allows(person, permission, spot)));
-          if (beyond) return NO_ACCESS;
-          issued.push({ grant: issuedGrant({ projectId: place.projectId, environmentId: place.environmentId ?? null, role }, policy, heldColumns(person, place)), path });
-        }
-      } else if (kind === 'handle') {
-        const reached = new Map<string, { place: Place; path: string; reads: boolean }>();
-        places = [];
-        for (const { project, environment, personal } of paths!) {
-          const there = placeOf(seen, project, environment);
-          if (there === undefined) return NO_ACCESS;
-          reached.set(there.row!.id, { place: there.place, path: there.path, reads: allows(holder, 'secret.read', there.place) });
-          if (!places.some((made) => made.environmentId === there.row!.id && made.personal === personal)) places.push({ environmentId: there.row!.id, personal });
-          let child = there.row!;
-          for (let depth = 0; child.parentId !== null && depth < MAX_PARENTS; depth += 1) {
-            const parent = seen.environment.find((row) => row.id === child.parentId && !row.slug.includes('~'));
-            if (parent === undefined) break;
-            const place: Place = { projectId: parent.projectId, environmentId: parent.id, environmentSlug: parent.slug };
-            const reads = allows(holder, 'secret.read', place);
-            if (reads || allows(holder, 'secret.use', place)) reached.set(parent.id, { place, path: `${project}/${parent.slug}`, reads });
-            child = parent;
-          }
-        }
-        const policy: Policy = { ...holder.policy, roles: HANDLE_ROLES };
-        issued = [];
-        for (const { place, path, reads } of reached.values()) {
-          const needs = reads ? PERMISSIONS.filter((permission) => holdsAt(ROLES.viewer, permission, place, holder)) : ['secret.use' as const];
-          if (!needs.every((permission) => allows(holder, permission, place))) return NO_ACCESS;
-          issued.push({ grant: issuedGrant({ projectId: place.projectId, environmentId: place.environmentId ?? null, role: reads ? 'viewer' : 'contributor' }, policy, heldColumns(holder, place)), path });
-        }
-        if (caller.credential.kind === 'personal') ends = Math.min(ends, caller.credential.expiresAt.getTime());
-      } else {
-        if (vault.workloads?.useOnly === true) return { refused: 'use_only' };
-        const managed = managedService(caller, seen, unsealed, member!, at);
-        if ('refused' in managed) return managed;
-        const { account, row } = managed;
-        [principal, generation] = [row.id, row.generation];
-        const { policy, issuer, anew } = scopeIssuance(caller, seen);
-        const pathOf = (place: Place) => {
-          const project = seen.holding.find((other) => other.id === place.projectId)?.slug ?? place.projectId;
-          return place.environmentId == null ? project : `${project}/${place.environmentSlug}`;
-        };
-        const scope = wanted === null
-          ? account.grants.map(({ role, place }) => ({ role, place, path: pathOf(place) }))
-          : resolveIssuedScope(seen, wanted!, policy);
-        if ('refused' in scope) return scope;
-        if (scope.length === 0) return { refused: 'no_grants' };
-        if (!issuesCredential(issuer, settingOf(seen), caller.principal, account, scope)) return NO_ACCESS;
-        issued = scope.map(({ role, place, path }) => ({ grant: anew(role, place), path }));
-      }
-
-      const now = new Date(at);
-      const expiresAt = new Date(ends);
-      const scope = sealedScope(issued);
-      const shownScopeOfToken = shownScope(issued, beside?.sensitive);
-      return {
-        writes: [issue({
-          id, kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, generation, principal,
-          scope: JSON.stringify(scope), places: places === null ? null : JSON.stringify(places), label: token.label, createdAt: now, createdBy: caller.principal, expiresAt,
-          ancestors: kind === 'handle' ? JSON.stringify([caller.credential.id]) : null,
-        })],
-        entry: {
-          ...by(caller, shown),
-          kept: kind !== 'handle',
-          action: 'token.create',
-          objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, `principal:${principal}`, ...scopeObjects(scope)])],
-          detail: { credential: id, kind, principal, expiresAt: expiresAt.toISOString(), scope, ...(places === null ? {} : { places }) },
-        },
-        answer: {
-          principal, credential: id, expiresAt: expiresAt.toISOString(), scope: shownScopeOfToken.scope,
-          ...(member === null ? {} : { withheld: shownScopeOfToken.withheld }),
-        },
-      };
-    },
-  });
+  return parsed;
 }
+
+type ParsedTokenKind =
+  | { kind: 'personal'; forWhom: string; wanted: Wanted[] }
+  | { kind: 'handle'; paths: HandlePath[] }
+  | { kind: 'service'; member: PrincipalId; wanted: Wanted[] | null };
+
+const TOKEN_CREATE_ERROR = "a token is made of a kind, personal, handle or service, from its token's SHA-256 and its hint; for a week at most, a service's 366 days; with a label, a service's or none; and a person and a scope of 1 to 1,000 places by path, a handle's environments, or a service account and its scope or none";
+
+const tokenCreate = defineOp({
+  action: 'token.create',
+  guard: 'managing',
+  parse(input: Asked<'token.create'>) {
+    const { kind, credential: token, hint } = input;
+    if (kind !== 'personal' && kind !== 'handle' && kind !== 'service') throw new TypeError(TOKEN_CREATE_ERROR);
+    const most = kind === 'service' ? SERVICE_MINUTES : MAX_PERSONAL_TOKEN_MINUTES;
+    if (!isHash(token?.token) || !isIntIn(token.minutes, 1, most)
+      || !(labelled(token.label) || (kind === 'service' && token.label === null))
+      || !text(hint) || !new RegExp(`^${PREFIX[kind]}…[A-Za-z0-9_-]{4}$`).test(hint)) {
+      throw new TypeError(TOKEN_CREATE_ERROR);
+    }
+    let parsed: ParsedTokenKind;
+    if (kind === 'service') {
+      const service = input.member;
+      const wanted = input.scope === null ? null : scopeAsked(input.scope);
+      if (!text(service) || !MEMBER.test(service) || !isServicePrincipal(service) || wanted === undefined) throw new TypeError(TOKEN_CREATE_ERROR);
+      parsed = { kind: 'service', member: service, wanted };
+    } else if (kind === 'handle') {
+      const paths = pathsAsked(input.paths);
+      if (paths === undefined) throw new TypeError(TOKEN_CREATE_ERROR);
+      parsed = { kind: 'handle', paths };
+    } else {
+      const forWhom = input.member;
+      const wanted = scopeAsked(input.scope);
+      if (!text(forWhom) || !MEMBER.test(forWhom) || !forWhom.startsWith('user:') || wanted === undefined) throw new TypeError(TOKEN_CREATE_ERROR);
+      parsed = { kind: 'personal', forWhom, wanted };
+    }
+    const member = parsed.kind === 'service' ? parsed.member : null;
+    const wantedList = parsed.kind === 'handle' ? [] : (parsed.wanted ?? []);
+    const asked: { project: string; environment: string | null }[] = parsed.kind === 'handle' ? parsed.paths : wantedList;
+    const scopeRead = scopeParts(member, wantedList, asked, kind);
+    return { parsed, token, hint, id: newCredentialId(), member, asked, scopeRead };
+  },
+  projects: ({ scopeRead }) => scopeRead.projects,
+  read: ({ scopeRead }) => scopeRead.read,
+  beside: ({ scopeRead }) => scopeRead.beside,
+  denied: ({ asked }) => ({
+    objects: (seen) => [
+      ...seen.account.map((row) => `principal:${row.id}`),
+      ...asked.flatMap(({ project, environment }) => {
+        const found = placeOf(seen, project, environment);
+        return found === undefined ? [] : [found.object];
+      }),
+    ],
+  }),
+  decide({ parsed: { parsed, token, hint, id, member }, caller, seen, at, unsealed, beside, shown, vault }) {
+    const NO_ACCESS: Refusal = { refused: 'no_access' };
+    if (parsed.kind === 'personal' && caller.credential.kind === 'personal') return { refused: 'personal_token' };
+    if (unsealedAny(unsealed)) return { refused: 'tampered' };
+    const holder = caller.holds;
+    let principal: PrincipalId = caller.principal;
+    let generation = caller.credential.generation;
+    let ends = at + token.minutes * 60_000;
+    let issued: Issued[];
+    let places: { environmentId: string; personal: boolean }[] | null = null;
+
+    if (parsed.kind === 'personal' || parsed.kind === 'handle') {
+      if (!caller.principal.startsWith('user:')) return { refused: 'not_a_person' };
+      if (!(onSession(caller) || (parsed.kind === 'handle' && caller.credential.kind === 'personal'))) return NO_ACCESS;
+    }
+    if (parsed.kind === 'personal') {
+      if (parsed.forWhom !== caller.principal) return NO_ACCESS;
+      const policy: Policy = { ...holder.policy, roles: { ...definitionsOf(seen.asked), ...holder.policy.roles } };
+      const person: Holdings & { policy: Policy } = { ...holder, policy };
+      const found = resolveIssuedScope(seen, parsed.wanted, policy, true);
+      if ('refused' in found) return found;
+      issued = [];
+      for (const { role, place, path } of found) {
+        const definition = definitionOf(policy, role);
+        if (definition === undefined) return { refused: 'invalid' };
+        const beyond = [place, ...protectedWithin(policy, place)].some((spot) => PERMISSIONS.some((permission) => holdsAt(definition, permission, spot, person) && !allows(person, permission, spot)));
+        if (beyond) return NO_ACCESS;
+        issued.push({ grant: issuedGrant({ projectId: place.projectId, environmentId: place.environmentId ?? null, role }, policy, heldColumns(person, place)), path });
+      }
+    } else if (parsed.kind === 'handle') {
+      const reached = new Map<string, { place: Place; path: string; reads: boolean }>();
+      places = [];
+      for (const { project, environment, personal } of parsed.paths) {
+        const there = placeOf(seen, project, environment);
+        if (there?.row === undefined) return NO_ACCESS;
+        const envRow = there.row;
+        reached.set(envRow.id, { place: there.place, path: there.path, reads: allows(holder, 'secret.read', there.place) });
+        if (!places.some((made) => made.environmentId === envRow.id && made.personal === personal)) places.push({ environmentId: envRow.id, personal });
+        let child = envRow;
+        for (let depth = 0; child.parentId !== null && depth < MAX_PARENTS; depth += 1) {
+          const parent = seen.environment.find((row) => row.id === child.parentId && !row.slug.includes('~'));
+          if (parent === undefined) break;
+          const place: Place = { projectId: parent.projectId, environmentId: parent.id, environmentSlug: parent.slug };
+          const reads = allows(holder, 'secret.read', place);
+          if (reads || allows(holder, 'secret.use', place)) reached.set(parent.id, { place, path: `${project}/${parent.slug}`, reads });
+          child = parent;
+        }
+      }
+      const policy: Policy = { ...holder.policy, roles: HANDLE_ROLES };
+      issued = [];
+      for (const { place, path, reads } of reached.values()) {
+        const needs = reads ? PERMISSIONS.filter((permission) => holdsAt(ROLES.viewer, permission, place, holder)) : ['secret.use' as const];
+        if (!needs.every((permission) => allows(holder, permission, place))) return NO_ACCESS;
+        issued.push({ grant: issuedGrant({ projectId: place.projectId, environmentId: place.environmentId ?? null, role: reads ? 'viewer' : 'contributor' }, policy, heldColumns(holder, place)), path });
+      }
+      if (caller.credential.kind === 'personal') ends = Math.min(ends, caller.credential.expiresAt.getTime());
+    } else {
+      if (vault.workloads?.useOnly === true) return { refused: 'use_only' };
+      const managed = managedService(caller, seen, unsealed, parsed.member, at);
+      if ('refused' in managed) return managed;
+      const { account, row } = managed;
+      [principal, generation] = [row.id, row.generation];
+      const { policy, issuer, anew } = scopeIssuance(caller, seen);
+      const pathOf = (place: Place) => {
+        const project = seen.holding.find((other) => other.id === place.projectId)?.slug ?? place.projectId;
+        return place.environmentId == null ? project : `${project}/${place.environmentSlug}`;
+      };
+      const scope = parsed.wanted === null
+        ? account.grants.map(({ role, place }) => ({ role, place, path: pathOf(place) }))
+        : resolveIssuedScope(seen, parsed.wanted, policy);
+      if ('refused' in scope) return scope;
+      if (scope.length === 0) return { refused: 'no_grants' };
+      if (!issuesCredential(issuer, settingOf(seen), caller.principal, account, scope)) return NO_ACCESS;
+      issued = scope.map(({ role, place, path }) => ({ grant: anew(role, place), path }));
+    }
+
+    const now = new Date(at);
+    const expiresAt = new Date(ends);
+    const scope = sealedScope(issued);
+    const shownScopeOfToken = shownScope(issued, beside?.sensitive);
+    return {
+      writes: [issue({
+        id, kind: parsed.kind, tokenHash: Buffer.from(token.token, 'hex'), tokenHint: hint, generation, principal,
+        scope: JSON.stringify(scope), places: places === null ? null : JSON.stringify(places), label: token.label, createdAt: now, createdBy: caller.principal, expiresAt,
+        ancestors: parsed.kind === 'handle' ? JSON.stringify([caller.credential.id]) : null,
+      })],
+      entry: {
+        ...by(caller, shown),
+        kept: parsed.kind !== 'handle',
+        action: 'token.create',
+        objects: [...new Set([`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, `principal:${principal}`, ...scopeObjects(scope)])],
+        detail: { credential: id, kind: parsed.kind, principal, expiresAt: expiresAt.toISOString(), scope, ...(places === null ? {} : { places }) },
+      },
+      answer: {
+        principal, credential: id, expiresAt: expiresAt.toISOString(), scope: shownScopeOfToken.scope,
+        ...(member === null ? {} : { withheld: shownScopeOfToken.withheld }),
+      },
+    };
+  },
+});
 
 const CLI_MINUTES = 365 * 24 * 60;
 
 function deviceStart(input: Asked<'device.start'>): Operation<Parts, Answers['device.start']> {
   const from = traced(input);
   const { code, userCode, label } = input;
-  if (!text(code) || !HASH.test(code) || !text(userCode) || !USER_CODE.test(userCode) || !(label === null || labelled(label))) {
+  if (!isHash(code) || !text(userCode) || !USER_CODE.test(userCode) || !(label === null || labelled(label))) {
     throw new TypeError("a device login starts with its device code's SHA-256, a user code of eight letters, BCDF-GHJK, and the CLI's label or none");
   }
   const id = newDeviceLoginId();
@@ -469,39 +491,38 @@ function deviceStart(input: Asked<'device.start'>): Operation<Parts, Answers['de
   };
 }
 
-function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operation<Parts, Answers['device.decide']> {
-  const shown = presented(input);
-  const { userCode, approve } = input;
-  if (!text(userCode) || !USER_CODE.test(userCode) || typeof approve !== 'boolean') throw new TypeError('a device login is approved or denied by its user code, BCDF-GHJK');
-  const action = approve ? 'device.approve' : 'device.deny';
-  const read = {
+const deviceDecide = defineOp({
+  parse(input: Asked<'device.decide'>) {
+    const { userCode, approve } = input;
+    if (!text(userCode) || !USER_CODE.test(userCode) || typeof approve !== 'boolean') throw new TypeError('a device login is approved or denied by its user code, BCDF-GHJK');
+    return { userCode, approve };
+  },
+  action: ({ approve }) => (approve ? 'device.approve' : 'device.deny'),
+  read: ({ userCode }) => ({
     login: part(deviceLogins, sql`${deviceLogins.userCode} = ${userCode}`),
-  };
-  return authenticatedOp(shown, vault, {
-    action, read,
-    denied: { objects: seen => seen.login.map((row) => `device_login:${row.id}`) },
-    decide({ caller, seen, at, unsealed, audit }) {
-      if (!onSession(caller) || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
-      if (unsealed.login > 0) return { refused: 'tampered' };
-      const row = seen.login.find((other) => other.decidedAt === null && heldUntil(other) > at);
-      if (row === undefined) return { refused: 'unknown_code' };
-      const now = new Date(at);
-      return {
-        writes: [amended(deviceLogins, row, approve
-          ? { decidedAt: now, decision: 'approved', principal: caller.principal, generation: caller.credential.generation }
-          : { decidedAt: now, decision: 'denied' })],
-        until: heldUntil(row),
-        entry: { ...audit([`device_login:${row.id}`], { deviceLogin: row.id, label: row.clientLabel, clientIp: row.clientIp }), kept: false },
-        answer: { deviceLogin: row.id },
-      };
-    },
-  });
-}
+  }),
+  denied: () => ({ objects: (seen) => seen.login.map((row) => `device_login:${row.id}`) }),
+  decide({ parsed: { approve }, caller, seen, at, unsealed, audit }) {
+    if (!onSession(caller) || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
+    if (unsealed.login > 0) return { refused: 'tampered' };
+    const row = seen.login.find((other) => other.decidedAt === null && heldUntil(other) > at);
+    if (row === undefined) return { refused: 'unknown_code' };
+    const now = new Date(at);
+    return {
+      writes: [amended(deviceLogins, row, approve
+        ? { decidedAt: now, decision: 'approved', principal: caller.principal, generation: caller.credential.generation }
+        : { decidedAt: now, decision: 'denied' })],
+      until: heldUntil(row),
+      entry: { ...audit([`device_login:${row.id}`], { deviceLogin: row.id, label: row.clientLabel, clientIp: row.clientIp }), kept: false },
+      answer: { deviceLogin: row.id },
+    };
+  },
+});
 
 function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['device.redeem']> {
   const from = traced(input);
   const { code, session } = input;
-  if (!text(code) || !HASH.test(code) || !text(session?.token) || !HASH.test(session.token) || !Number.isInteger(session.minutes) || session.minutes < 1 || session.minutes > CLI_MINUTES) {
+  if (!isHash(code) || !isHash(session?.token) || !isIntIn(session.minutes, 1, CLI_MINUTES)) {
     throw new TypeError("a device login is collected by its device code's SHA-256, for a session by its token's SHA-256, of 365 days at most");
   }
   const id = newCredentialId();

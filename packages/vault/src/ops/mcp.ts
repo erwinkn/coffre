@@ -1,9 +1,8 @@
 import { newCredentialId, newMcpApprovalId, newOAuthClientId } from '@coffre/core/brands';
-import { parseJson } from '@coffre/core/schemas';
 import { createHash } from 'node:crypto';
 
 import { ACCESS_TOKEN_MINUTES, APPROVAL_SECONDS, CODE_SECONDS, isMcpScope, MAX_ASK_ARGUMENTS, MAX_CLIENTS, MAX_CONNECTIONS, MAX_PENDING, MCP_SCOPES, MCP_SHOWS, redirectKind, redirectMatches, scopeString, supersedes, type McpScope } from '@coffre/core/mcp';
-import type { Answers, Asked, McpAsk, McpChanges, McpClient, McpDecide, Presented } from '@coffre/core/vault';
+import type { Answers, Asked, McpAsk, McpChanges, McpClient, Presented } from '@coffre/core/vault';
 import { credentials, mcpApprovals, oauthClients, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
@@ -12,10 +11,10 @@ import { amended, part, put, type Operation, type Parts, type Seen, type Unseale
 import { heldUntil } from '../credential-time.ts';
 import type { Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
-import { adopted, by, instancePart, issue, NOWHERE, said, revoke } from './asking.ts';
-import { authenticatedOp } from './op.ts';
+import { adopted, by, instancePart, issue, NOWHERE, revoke, said } from './asking.ts';
 import type { Operations } from './index.ts';
-import { HASH, long, presented, text, traced, UUID } from './input.ts';
+import { isHash, isIntIn, isJsonObject, isUuid, long, parseJsonSafe, presented, text, traced } from './input.ts';
+import { defineOp } from './op.ts';
 import { onSession } from './services.ts';
 import { VAULT } from './signin.ts';
 import { liveConnection, waiting } from './via.ts';
@@ -40,7 +39,7 @@ const redirect = (value: unknown): value is string => {
 const HOST = /^[a-z0-9.-]{1,253}(:[0-9]{1,5})?$/;
 
 const logged = (client: Pick<McpClient, 'id' | 'host' | 'registration'>) =>
-  ({ registration: client.registration, client: client.registration === 'dcr' && UUID.test(client.id) ? client.id : null, host: client.host !== null && HOST.test(client.host) ? client.host : null });
+  ({ registration: client.registration, client: client.registration === 'dcr' && isUuid(client.id) ? client.id : null, host: client.host !== null && HOST.test(client.host) ? client.host : null });
 
 const named = (value: unknown): value is string => long(value, MOST_NAME) && value !== '' && value === value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value);
 
@@ -53,7 +52,7 @@ function clientAsked(value: McpClient | undefined): McpClient | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { id, name, host, registration, redirectUri } = value;
   if (!text(id) || id === '' || !named(name) || !(host === null || (text(host) && host !== '')) || !redirect(redirectUri)) return undefined;
-  if (registration === 'dcr' ? !UUID.test(id) || host !== null : registration !== 'cimd') return undefined;
+  if (registration === 'dcr' ? !isUuid(id) || host !== null : registration !== 'cimd') return undefined;
   return { id, name, host, registration, redirectUri };
 }
 
@@ -62,60 +61,61 @@ const storedClient = (client: Pick<McpClient, 'id' | 'host' | 'registration' | '
 
 const isConnection = (row: Row<typeof credentials>) => row.kind === 'mcp' && row.ancestors === null;
 
-function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault: Deciding): Operation<Parts, Answers['mcp.connect']> {
-  const shown = presented(input);
-  const client = clientAsked(input.client);
-  const scopes = scopesAsked(input.scopes);
-  const { code, challenge } = input;
-  if (client === undefined || scopes === undefined || !text(code) || !HASH.test(code) || !text(challenge) || !CHALLENGE.test(challenge)) {
-    throw new TypeError("a connection names its client (its id, name, host, how it is known and its redirect), the scopes the person granted, `read` among them, its code's SHA-256 and the client's S256 challenge");
-  }
-  const id = newCredentialId();
-  const read = {
+const mcpConnect = defineOp({
+  action: 'mcp.connect',
+  parse(input: Asked<'mcp.connect'>) {
+    const client = clientAsked(input.client);
+    const scopes = scopesAsked(input.scopes);
+    const { code, challenge } = input;
+    if (client === undefined || scopes === undefined || !isHash(code) || !text(challenge) || !CHALLENGE.test(challenge)) {
+      throw new TypeError("a connection names its client (its id, name, host, how it is known and its redirect), the scopes the person granted, `read` among them, its code's SHA-256 and the client's S256 challenge");
+    }
+    return { client, scopes, code, challenge, id: newCredentialId() };
+  },
+  read: ({ client }, shown) => ({
     theirs: part(credentials, sql`${credentials.principal} = (SELECT c.principal FROM credentials c WHERE c.token_hash = decode(${shown.token.toString('hex')}, 'hex')) AND ${credentials.revokedAt} IS NULL AND ${credentials.client} IS NOT NULL AND ${credentials.ancestors} IS NULL`),
     registered: part(oauthClients, client.registration === 'dcr' ? sql`${oauthClients.id} = ${client.id}::uuid` : sql`false`),
-  };
-  return authenticatedOp(shown, vault, {
-    action: 'mcp.connect', read,
-    decide({ caller, seen, at, unsealed }) {
-      if (!onSession(caller) || !caller.principal.startsWith('user:')) return { refused: 'no_access' };
-      let name = client.name;
-      if (client.registration === 'dcr') {
-        if (unsealed.registered > 0) return { refused: 'tampered' };
-        const [row] = seen.registered;
-        const uris = row === undefined || row.revokedAt !== null ? undefined : redirectsOf(row.redirectUris);
-        if (uris === undefined) return { refused: 'unknown_client' };
-        if (!uris.some((registered) => redirectMatches(registered, client.redirectUri))) return { refused: 'wrong_redirect' };
-        name = row!.name;
-      }
-      if (seen.theirs.filter((row) => row.expiresAt.getTime() > at).length + unsealed.theirs >= MAX_CONNECTIONS) return { refused: 'too_many_connections' };
-      const now = new Date(at);
-      const expiresAt = new Date(at + CODE_SECONDS * 1000);
-      return {
-        writes: [issue({
-          kind: 'mcp', scope: null,
-          id, tokenHash: Buffer.from(code, 'hex'), codeHash: Buffer.from(code, 'hex'), generation: caller.credential.generation, principal: caller.principal, label: name, createdAt: now, createdBy: caller.principal,
-          expiresAt, client: storedClient(client, scopes), challenge,
-        })],
-        entry: {
-          ...by(caller, shown),
-          action: 'mcp.connect',
-          objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, ...(client.registration === 'dcr' ? [`oauth_client:${client.id}`] : [])],
-          detail: { connection: id, ...logged(client), scopes: scopeString(scopes) },
-        },
-        answer: { connection: id, expiresAt: expiresAt.toISOString() },
-      };
-    },
-  });
-}
+  }),
+  decide({ parsed: { client, scopes, code, challenge, id }, caller, seen, at, unsealed, shown }) {
+    if (!onSession(caller) || !caller.principal.startsWith('user:')) return { refused: 'no_access' };
+    let name = client.name;
+    if (client.registration === 'dcr') {
+      if (unsealed.registered > 0) return { refused: 'tampered' };
+      const [row] = seen.registered;
+      const uris = row === undefined || row.revokedAt !== null ? undefined : redirectsOf(row.redirectUris);
+      if (row === undefined || uris === undefined) return { refused: 'unknown_client' };
+      if (!uris.some((registered) => redirectMatches(registered, client.redirectUri))) return { refused: 'wrong_redirect' };
+      name = row.name;
+    }
+    if (seen.theirs.filter((row) => row.expiresAt.getTime() > at).length + unsealed.theirs >= MAX_CONNECTIONS) return { refused: 'too_many_connections' };
+    const now = new Date(at);
+    const expiresAt = new Date(at + CODE_SECONDS * 1000);
+    return {
+      writes: [issue({
+        kind: 'mcp', scope: null,
+        id, tokenHash: Buffer.from(code, 'hex'), codeHash: Buffer.from(code, 'hex'), generation: caller.credential.generation, principal: caller.principal, label: name, createdAt: now, createdBy: caller.principal,
+        expiresAt, client: storedClient(client, scopes), challenge,
+      })],
+      entry: {
+        ...by(caller, shown),
+        action: 'mcp.connect',
+        objects: [`principal:${caller.principal}`, `credential:${caller.credential.id}`, `credential:${id}`, ...(client.registration === 'dcr' ? [`oauth_client:${client.id}`] : [])],
+        detail: { connection: id, ...logged(client), scopes: scopeString(scopes) },
+      },
+      answer: { connection: id, expiresAt: expiresAt.toISOString() },
+    };
+  },
+});
 
 function redirectsOf(stored: string): string[] | undefined {
-  try {
-    const uris: unknown = JSON.parse(stored);
-    return Array.isArray(uris) && uris.every((uri) => typeof uri === 'string') ? uris : undefined;
-  } catch {
-    return undefined;
+  const uris = parseJsonSafe(stored);
+  if (!Array.isArray(uris)) return undefined;
+  const out: string[] = [];
+  for (const uri of uris) {
+    if (typeof uri !== 'string') return undefined;
+    out.push(uri);
   }
+  return out;
 }
 
 function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.token']> {
@@ -125,9 +125,9 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
   const refresh = input.grant === 'refresh_token' ? input : undefined;
   const narrowed = refresh?.scopes === null ? null : scopesAsked(refresh?.scopes);
   const held = code?.code ?? refresh?.refresh;
-  if (!text(client) || client === '' || !text(tokens?.access) || !HASH.test(tokens.access) || !text(tokens.refresh) || !HASH.test(tokens.refresh) || !text(held) || !HASH.test(held)
+  if (!text(client) || client === '' || !isHash(tokens?.access) || !isHash(tokens?.refresh) || !isHash(held)
     || new Set([tokens.access, tokens.refresh, held]).size !== 3
-    || (code !== undefined && !(text(code.verifier) && VERIFIER.test(code.verifier) && redirect(code.redirectUri) && Number.isInteger(code.minutes) && code.minutes >= 1 && code.minutes <= CONNECTION_MINUTES))
+    || (code !== undefined && !(text(code.verifier) && VERIFIER.test(code.verifier) && redirect(code.redirectUri) && isIntIn(code.minutes, 1, CONNECTION_MINUTES)))
     || (refresh !== undefined && narrowed === undefined) || (code === undefined && refresh === undefined)) {
     throw new TypeError("a client redeems a code, with its PKCE verifier, its redirect and the connection's minutes (365 days at most), or a refresh token, with the scopes it narrows to; for an access token and a refresh token, each by its SHA-256, all three different");
   }
@@ -190,15 +190,17 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
           writes.push(revoke(other, now, row.principal));
         }
       } else {
-        if (narrowed !== null && narrowed!.some((scope) => !stored.scopes.includes(scope))) return { refused: 'invalid_scope' };
+        if (narrowed !== null && narrowed !== undefined && narrowed.some((scope) => !stored.scopes.includes(scope))) return { refused: 'invalid_scope' };
         scopes = narrowed ?? stored.scopes;
         writes.push(amended(credentials, row, { tokenHash: Buffer.from(tokens.refresh, 'hex'), previousTokenHash: Buffer.from(held, 'hex') }));
       }
       const expiresAt = new Date(Math.min(at + ACCESS_TOKEN_MINUTES * 60_000, ends.getTime()));
+      const parsedClient = row.client === null ? undefined : parseJsonSafe(row.client);
+      const clientObj = isJsonObject(parsedClient) ? parsedClient : {};
       writes.push(issue({
         kind: 'mcp', scope: null,
         id: access, tokenHash: Buffer.from(tokens.access, 'hex'), generation: row.generation, principal: row.principal, label: row.label, createdAt: now, createdBy: row.principal,
-        expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...(parseJson(row.client!) as object), scopes: scopeString(scopes) }),
+        expiresAt, ancestors: JSON.stringify([row.id]), client: JSON.stringify({ ...clientObj, scopes: scopeString(scopes) }),
       }));
       return {
         writes,
@@ -218,7 +220,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
 function mcpRevoke(input: Asked<'mcp.revoke'>): Operation<Parts, Answers['mcp.revoke']> {
   const from = traced(input);
   const { token, client } = input;
-  if (!text(token) || !HASH.test(token) || !(client === null || (text(client) && client !== ''))) {
+  if (!isHash(token) || !(client === null || (text(client) && client !== ''))) {
     throw new TypeError("a client gives back a token by its SHA-256, with its client's id or none");
   }
   const hash = sql`decode(${token}, 'hex')`;
@@ -239,13 +241,13 @@ function mcpRevoke(input: Asked<'mcp.revoke'>): Operation<Parts, Answers['mcp.re
         : shown.ancestors === null ? shown
           : seen.connection.find((above) => isConnection(above) && above.principal === shown.principal);
       const stored = row && mcpClientOf(row.client);
-      if (row === undefined || stored === undefined || !live(row) || row.challenge !== null || (client !== null && client !== stored.id)) return { refused: 'unknown_grant' };
+      if (shown === undefined || row === undefined || stored === undefined || !live(row) || row.challenge !== null || (client !== null && client !== stored.id)) return { refused: 'unknown_grant' };
       return {
         writes: [revoke(row, new Date(at), row.principal)],
         entry: {
           kept: true,
-          action: 'mcp.disconnect', actor: row.principal, credential: shown!.id, request: from.request, ip: from.ip,
-          objects: [`principal:${row.principal}`, `credential:${row.id}`, ...(shown!.id === row.id ? [] : [`credential:${shown!.id}`])],
+          action: 'mcp.disconnect', actor: row.principal, credential: shown.id, request: from.request, ip: from.ip,
+          objects: [`principal:${row.principal}`, `credential:${row.id}`, ...(shown.id === row.id ? [] : [`credential:${shown.id}`])],
           detail: { connection: row.id, ...logged(stored), reason: 'revoked' },
         },
         answer: { connection: row.id },
@@ -291,12 +293,7 @@ const TOOL = /^[a-z][a-z_]{0,63}$/;
 const PLACE = /^[a-z0-9][a-z0-9-]{0,62}(\/[a-z0-9][a-z0-9-]{0,62}(\/[A-Za-z_][A-Za-z0-9_]{0,127})?)?$/;
 function argumentsAsked(value: unknown): boolean {
   if (!long(value, MAX_ASK_ARGUMENTS)) return false;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
-  } catch {
-    return false;
-  }
+  return isJsonObject(parseJsonSafe(value));
 }
 
 function mcpAsk(input: Presented & McpAsk, vault: Deciding): Operation<Parts, Answers['mcp.ask']> {
@@ -337,36 +334,35 @@ function mcpAsk(input: Presented & McpAsk, vault: Deciding): Operation<Parts, An
   };
 }
 
-function mcpDecide(input: Presented & McpDecide, vault: Deciding): Operation<Parts, Answers['mcp.decide']> {
-  const shown = presented(input);
-  const { approval, approve, digest } = input;
-  if (!text(approval) || !UUID.test(approval) || typeof approve !== 'boolean' || !text(digest) || !HASH.test(digest)) {
-    throw new TypeError("an approval is decided by its id, approved or not, with the digest the page rendered");
-  }
-  const action = approve ? 'mcp.approve' : 'mcp.deny';
-  const read = {
+const mcpDecide = defineOp({
+  parse(input: Asked<'mcp.decide'>) {
+    const { approval, approve, digest } = input;
+    if (!isUuid(approval) || typeof approve !== 'boolean' || !isHash(digest)) {
+      throw new TypeError("an approval is decided by its id, approved or not, with the digest the page rendered");
+    }
+    return { approval, approve, digest };
+  },
+  action: ({ approve }) => (approve ? 'mcp.approve' : 'mcp.deny'),
+  read: ({ approval }) => ({
     approval: part(mcpApprovals, sql`${mcpApprovals.id} = ${approval}::uuid`),
     connection: part(credentials, sql`${credentials.id} = (SELECT a.connection_id FROM mcp_approvals a WHERE a.id = ${approval}::uuid)`),
-  };
-  return authenticatedOp(shown, vault, {
-    action, read,
-    denied: { objects: () => [`mcp_approval:${approval}`] },
-    decide({ caller, seen, at, audit }) {
-      if (!onSession(caller) || caller.credential.kind !== 'browser') return { refused: 'no_access' };
-      const [row] = seen.approval;
-      const [connection] = seen.connection;
-      if (row === undefined || connection === undefined || connection.principal !== caller.principal || !waiting(row, connection.id, digest, at)) return { refused: 'unknown_approval' };
-      if (!liveConnection(connection, caller.principal, caller.credential.generation, at)) return { refused: 'disconnected' };
-      if (approve && !MCP_SHOWS.includes(row.tool)) return { refused: 'unknown_approval' };
-      return {
-        writes: [amended(mcpApprovals, row, { status: approve ? 'approved' : 'denied', decidedAt: new Date(at) })],
-        until: Math.min(heldUntil(row), heldUntil(connection)),
-        entry: audit([`credential:${connection.id}`, `mcp_approval:${row.id}`], { approval: row.id, connection: connection.id, tool: row.tool, digest }),
-        answer: { approval: row.id },
-      };
-    },
-  });
-}
+  }),
+  denied: ({ approval }) => ({ objects: () => [`mcp_approval:${approval}`] }),
+  decide({ parsed: { approve, digest }, caller, seen, at, audit }) {
+    if (!onSession(caller) || caller.credential.kind !== 'browser') return { refused: 'no_access' };
+    const [row] = seen.approval;
+    const [connection] = seen.connection;
+    if (row === undefined || connection === undefined || connection.principal !== caller.principal || !waiting(row, connection.id, digest, at)) return { refused: 'unknown_approval' };
+    if (!liveConnection(connection, caller.principal, caller.credential.generation, at)) return { refused: 'disconnected' };
+    if (approve && !MCP_SHOWS.includes(row.tool)) return { refused: 'unknown_approval' };
+    return {
+      writes: [amended(mcpApprovals, row, { status: approve ? 'approved' : 'denied', decidedAt: new Date(at) })],
+      until: Math.min(heldUntil(row), heldUntil(connection)),
+      entry: audit([`credential:${connection.id}`, `mcp_approval:${row.id}`], { approval: row.id, connection: connection.id, tool: row.tool, digest }),
+      answer: { approval: row.id },
+    };
+  },
+});
 
 export const mcpOperations: Operations<McpChanges> = {
   'mcp.connect': mcpConnect,

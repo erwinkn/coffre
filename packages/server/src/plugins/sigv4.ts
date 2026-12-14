@@ -37,7 +37,15 @@ function canonicalQuery(params: URLSearchParams): string {
 
 function signed(headers: Headers, host: string): [string, string][] {
   const covered = [...headers].filter(([name]) => name.startsWith('x-amz-') || name === 'content-type' || name === 'content-md5');
-  return [['host', host] as [string, string], ...covered].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const entries: [string, string][] = [['host', host], ...covered];
+  return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+async function signingKey(secretAccessKey: string, day: string, region: string, service: string): Promise<ArrayBuffer> {
+  const kDate = await hmac(encoder.encode(`AWS4${secretAccessKey}`), day);
+  const kRegion = await hmac(kDate, region);
+  const kService = await hmac(kRegion, service);
+  return hmac(kService, 'aws4_request');
 }
 
 export async function signV4(
@@ -69,8 +77,7 @@ export async function signV4(
   ].join('\n');
   const credentialScope = `${day}/${scope.region}/${scope.service}/aws4_request`;
   const toSign = ['AWS4-HMAC-SHA256', stamp, credentialScope, hex(await crypto.subtle.digest('SHA-256', encoder.encode(canonical)))].join('\n');
-  let key = await hmac(encoder.encode(`AWS4${keys.secretAccessKey}`), day);
-  for (const part of [scope.region, scope.service, 'aws4_request']) key = await hmac(key, part);
+  const key = await signingKey(keys.secretAccessKey, day, scope.region, scope.service);
   const signature = hex(await hmac(key, toSign));
   headers.set('authorization', `AWS4-HMAC-SHA256 Credential=${keys.accessKeyId}/${credentialScope}, SignedHeaders=${names.join(';')}, Signature=${signature}`);
 }
@@ -96,8 +103,7 @@ export async function presignV4(
   const payload = scope.service === 's3' ? 'UNSIGNED-PAYLOAD' : hex(await crypto.subtle.digest('SHA-256', new Uint8Array(0)));
   const canonical = [method, canonicalPath(signed.pathname, scope.service), canonicalQuery(signed.searchParams), `host:${signed.host}`, '', 'host', payload].join('\n');
   const toSign = ['AWS4-HMAC-SHA256', stamp, credentialScope, hex(await crypto.subtle.digest('SHA-256', encoder.encode(canonical)))].join('\n');
-  let key = await hmac(encoder.encode(`AWS4${keys.secretAccessKey}`), day);
-  for (const part of [scope.region, scope.service, 'aws4_request']) key = await hmac(key, part);
+  const key = await signingKey(keys.secretAccessKey, day, scope.region, scope.service);
   signed.searchParams.set('X-Amz-Signature', hex(await hmac(key, toSign)));
   return signed;
 }

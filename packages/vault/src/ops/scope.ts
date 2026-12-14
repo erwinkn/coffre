@@ -2,7 +2,7 @@ import {
   assignableToEnvironment, definitionOf, delegable, issuedGrant, MAX_SCOPE_PLACES, ownsProject, ROLE_ID,
   scopeDefinition, type Place, type Policy, type ScopeGrant, type ServiceAccount,
 } from '@coffre/core/access';
-import { parsePlacePath, type JsonObject } from '@coffre/core/schemas';
+import { parsePlacePath } from '@coffre/core/schemas';
 import { environments, projects, roles } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
@@ -10,14 +10,15 @@ import type { Asking } from '../caller.ts';
 import { part, type Refusal, type Seen, type Unsealed } from '../change.ts';
 import type { Wire } from '../rows.ts';
 import { placeChain } from './chain.ts';
+import { isPlainObject } from './input.ts';
 import type { CallerParts } from './op.ts';
 import { issuancePolicy, manages, projectsOf, sensitiveIn, serviceOf, serviceParts, withheldOf } from './services.ts';
 
 export type Wanted = Path & { role: string };
 
 export function scopeAsked(value: unknown): Wanted[] | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value as JsonObject);
+  if (!isPlainObject(value)) return undefined;
+  const entries = Object.entries(value);
   if (entries.length === 0 || entries.length > MAX_SCOPE_PLACES) return undefined;
   const wanted: Wanted[] = [];
   for (const [path, role] of entries) {
@@ -54,7 +55,7 @@ export function namedPlaces(paths: readonly Path[], member: string | null) {
 
 export function scopeParts(member: string | null, wanted: readonly Wanted[], paths: readonly Path[], kind: 'personal' | 'handle' | 'service' | 'binding') {
   const { slugs, targets, onEnvironments } = namedPlaces(paths, member);
-  const requested = sql`${roles.id} = ANY(${sql.param([...new Set(wanted.map(place => place.role))])}::text[])`;
+  const requested = sql`${roles.id} = ANY(${sql.param([...new Set(wanted.map((place) => place.role))])}::text[])`;
   const roleFilter = kind !== 'binding' ? requested : sql`(${requested}
       OR ${roles.id} IN (SELECT m.found[1] FROM bindings b, regexp_matches(b.scope, '"role":"([a-z][a-z0-9-]{1,31})"', 'g') AS m(found) WHERE b.principal = ${member} AND b.revoked_at IS NULL
         AND b.generation = (SELECT p.generation FROM principals p WHERE p.id = ${member})))`;
@@ -77,9 +78,14 @@ type ScopeSeen = Seen<ScopeParts>;
 export const placeOf = (seen: ScopeSeen, project: string, environment: string | null) => {
   const there = seen.project.find((row) => row.slug === project);
   if (there === undefined) return undefined;
-  if (environment === null) return { place: { projectId: there.id } as Place, path: there.slug, object: `project:${there.id}` };
+  if (environment === null) {
+    const place: Place = { projectId: there.id };
+    return { place, path: there.slug, object: `project:${there.id}` };
+  }
   const at = seen.environment.find((row) => row.projectId === there.id && row.slug === environment);
-  return at && { place: { projectId: there.id, environmentId: at.id, environmentSlug: at.slug } as Place, path: `${there.slug}/${at.slug}`, object: `environment:${at.id}`, row: at };
+  if (at === undefined) return undefined;
+  const place: Place = { projectId: there.id, environmentId: at.id, environmentSlug: at.slug };
+  return { place, path: `${there.slug}/${at.slug}`, object: `environment:${at.id}`, row: at };
 };
 
 type Requested = { role: string; place: Place; path: string };
@@ -104,8 +110,9 @@ export function managedService(
   const manager = manages(caller, seen, unsealed, member, at);
   if (manager !== true) return { refused: manager === 'tampered' ? 'tampered' : 'no_access' };
   const account = serviceOf(seen, member, at);
-  if (account === null) return { refused: 'unknown_principal' };
-  return { account, row: seen.account.find(other => other.id === member)! };
+  const row = seen.account.find((other) => other.id === member);
+  if (account === null || row === undefined) return { refused: 'unknown_principal' };
+  return { account, row };
 }
 
 export function scopeIssuance(caller: Asking, seen: ScopeSeen) {
@@ -119,9 +126,13 @@ export function scopeIssuance(caller: Asking, seen: ScopeSeen) {
 }
 
 export const scopeObjects = (scope: readonly ScopeGrant[]) =>
-  scope.map(grant => grant.environmentId === null ? `project:${grant.projectId}` : `environment:${grant.environmentId}`);
+  scope.map((grant) => (grant.environmentId === null ? `project:${grant.projectId}` : `environment:${grant.environmentId}`));
 
 export function shownScope(issued: readonly Issued[], sensitive: readonly Wire[] | undefined) {
-  const scope = Object.fromEntries(issued.map(({ grant, path }) => [path, grant.role]).sort(([a], [b]) => (a! < b! ? -1 : 1)));
+  const scope = Object.fromEntries(
+    issued
+      .map(({ grant, path }): [string, string] => [path, grant.role])
+      .sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
   return { scope, withheld: withheldOf(issued, sensitive) };
 }

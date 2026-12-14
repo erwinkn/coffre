@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { CoffreError, type CoffreClient } from '@coffre/client';
+import { CoffreError, isJsonObject, type CoffreClient, type JsonObject, type JsonValue } from '@coffre/client';
 import { hashToken, type BindingPolicy, type Constraints, type GateCount } from '@coffre/core/identity';
 import type { Bound, Peeked, Presented, Upstream, VersionSelector, Used as VaultUsed } from '@coffre/core/vault';
 import { isUnreachable } from '@coffre/db/dialect';
@@ -89,9 +89,10 @@ const under = (pathname: string, prefix: string) => pathname === prefix || pathn
 
 export function checkPlugins(plugins: readonly CoffrePlugin[]): readonly CoffrePlugin[] {
   if (!Array.isArray(plugins)) throw new Error('plugins is a list, `plugins: [credentialProxy({ … })]`');
+  const list: readonly CoffrePlugin[] = plugins;
   const names = new Set<string>();
   const prefixes: string[] = [...COFFRE_PATHS];
-  for (const plugin of plugins) {
+  for (const plugin of list) {
     if (typeof plugin.name !== 'string' || !NAME.test(plugin.name)) throw new Error(`a plugin's name is lowercase letters, digits and dashes; got ${JSON.stringify(plugin.name)}`);
     if (names.has(plugin.name)) throw new Error(`two plugins are named ${plugin.name}`);
     names.add(plugin.name);
@@ -105,7 +106,7 @@ export function checkPlugins(plugins: readonly CoffrePlugin[]): readonly CoffreP
       prefixes.push(prefix);
     }
   }
-  return plugins;
+  return list;
 }
 
 const routePrefixes = (prefix: string | readonly string[]) => typeof prefix === 'string' ? [prefix] : prefix;
@@ -121,7 +122,7 @@ export function pluginRoute(request: Request, runtime: CoffreRuntime, sourceIp: 
 
 export function pluginSocket(request: Request, runtime: CoffreRuntime, sourceIp: string | null, track: (work: Promise<unknown>) => void = () => {}): Promise<Response | SocketSession> | null {
   const routes = socketRoutes(request, runtime.plugins);
-  return routes === undefined ? null : routes.socket!(request, context(request, runtime, sourceIp, track).coffre);
+  return routes?.socket === undefined ? null : routes.socket(request, context(request, runtime, sourceIp, track).coffre);
 }
 
 export function takesSocket(request: Request, plugins: readonly CoffrePlugin[]): boolean {
@@ -138,15 +139,35 @@ function thrown(error: ApiError): CoffreError {
   return new CoffreError(toErrorBody(error).status, error.code, error.message, error.reason);
 }
 
+function isJsonValue(value: unknown): value is JsonValue {
+  return value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string' || typeof value === 'object';
+}
+
+function errorFields(body: JsonObject): { error?: string; message?: string; reason?: string } {
+  return {
+    ...(typeof body.error === 'string' ? { error: body.error } : {}),
+    ...(typeof body.message === 'string' ? { message: body.message } : {}),
+    ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+  };
+}
+
+async function readJsonObject(response: Response): Promise<JsonObject> {
+  const raw: unknown = await response.json().catch(() => ({}));
+  return isJsonValue(raw) && isJsonObject(raw) ? raw : {};
+}
+
 async function workloadRefused(response: Response): Promise<WorkloadRefused> {
-  const body = (await response.clone().json()) as { error?: string; message?: string; reason?: string };
+  const body = errorFields(await readJsonObject(response.clone()));
   return new WorkloadRefused(response.status, body.error ?? 'error', body.message ?? response.statusText, body.reason, response);
 }
 
-async function answered(response: Response) {
-  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string; reason?: string };
-  if (!response.ok) throw new CoffreError(response.status, body.error ?? 'error', body.message ?? response.statusText, body.reason);
-  return body;
+async function answered(response: Response): Promise<JsonObject> {
+  const json = await readJsonObject(response);
+  if (!response.ok) {
+    const body = errorFields(json);
+    throw new CoffreError(response.status, body.error ?? 'error', body.message ?? response.statusText, body.reason);
+  }
+  return json;
 }
 
 type RouteEntry<T> = { row: T; until: number; warmUntil: number };
@@ -239,7 +260,7 @@ async function cachedRoute<T>(routes: Routes, cache: RouteCache<T>, kind: 'r' | 
 
 function placeOf(path: string): { project: string; environment: string; mine: boolean } | null {
   const match = /^([^/@]+)\/([^/@]+)(@me)?$/.exec(path);
-  return match === null ? null : { project: match[1]!, environment: match[2]!, mine: match[3] !== undefined };
+  return match?.[1] === undefined || match[2] === undefined ? null : { project: match[1], environment: match[2], mine: match[3] !== undefined };
 }
 
 export function bindingRoute(request: Request, runtime: CoffreRuntime, principal: string, track: (work: Promise<unknown>) => void = () => {}): Promise<Response> | null {
@@ -294,7 +315,12 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
       if (bound !== null) throw thrown(new ApiError('forbidden', 'a call over a service binding is the service its props name, and takes no handle or token', 'bound'));
       return tokenClient(token, runtime, sourceIp);
     },
-    exchange: unbound(async (asked: Parameters<PluginContext['exchange']>[0]) => (await answered(await exchangeToken(request!, runtime, sourceIp, track, asked))) as { token: string; expiresAt: string }),
+    exchange: unbound(async (asked: Parameters<PluginContext['exchange']>[0]) => {
+      if (request === null) throw thrown(new ApiError('bad_request', 'exchange requires an HTTP request'));
+      const body = await answered(await exchangeToken(request, runtime, sourceIp, track, asked));
+      if (typeof body.token !== 'string' || typeof body.expiresAt !== 'string') throw thrown(new ApiError('internal_error', 'token exchange returned no token'));
+      return { token: body.token, expiresAt: body.expiresAt };
+    }),
     signOut: unbound(async (token: string) => {
       const ending = new Request(`${runtime.publicUrl}/api/auth/logout`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
       await answered(await logout(ending, runtime, sourceIp, track, undefined));
@@ -428,19 +454,22 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
   }
 
   function wording(caller: string | WorkloadUse): (error: ApiError) => CoffreError {
-    return (error) => thrown((typeof caller === 'string' ? error : sessionStopped(error, sourceIp)) as ApiError);
+    return (error) => {
+      const stopped = typeof caller === 'string' ? error : sessionStopped(error, sourceIp);
+      return stopped instanceof ApiError ? thrown(stopped) : thrown(error);
+    };
   }
 }
 
 function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error: ApiError) => CoffreError): Used {
   const stop = stopOf(answer.values);
   if (stop !== undefined) throw word(refusal(stop.refused, `${asked.path}/${stop.key}`));
-  const values: Record<string, string> = Object.create(null);
+  const values = new Map<string, string>();
   const versions: NonNullable<Used['versions']> = {};
-  const live: Record<string, UsedVersion[]> = Object.create(null);
+  const live = new Map<string, UsedVersion[]>();
   if (typeof asked.version === 'object') {
     const firstKey = asked.keys[0];
-    if (firstKey !== undefined) live[firstKey] = [];
+    if (firstKey !== undefined) live.set(firstKey, []);
   }
   const plain: string[] = [];
   const missing: string[] = [];
@@ -452,19 +481,22 @@ function usedOf(answer: VaultUsed, asked: UseAsked, mine: boolean, word: (error:
     }
     const currentVersion = item.currentVersion ?? item.version;
     const isPlain = item.nature === 'plain';
-    if (values[item.key] === undefined) {
-      values[item.key] = item.value;
+    if (!values.has(item.key)) {
+      values.set(item.key, item.value);
       versions[item.key] = { version: item.version, currentVersion, secret: item.secret };
       if (isPlain) plain.push(item.key);
     }
-    (live[item.key] ??= []).push({ value: item.value, version: item.version, currentVersion, plain: isPlain, secret: item.secret });
+    const entries = live.get(item.key);
+    const entry: UsedVersion = { value: item.value, version: item.version, currentVersion, plain: isPlain, secret: item.secret };
+    if (entries === undefined) live.set(item.key, [entry]);
+    else entries.push(entry);
   }
   if (missing.length > 0) throw thrown(new ApiError('conflict', `${asked.path} holds no ${missing.join(', ')}, which ${asked.upstream.credential} needs`));
   return {
-    values,
+    values: Object.fromEntries(values),
     plain,
     versions,
-    live,
+    live: Object.fromEntries(live),
     expiresAt: answer.expiresAt,
     environment: { path: asked.path.replace(/@me$/, ''), personal: mine },
     workload: answer.workload === null ? null : { policy: answer.workload.policy, constraints: answer.workload.constraints },

@@ -64,13 +64,23 @@ const FRESH = {
   'workload.unfreeze': false,
 } as const satisfies Record<Change['op'], boolean | 'owner' | 'grant' | 'service' | 'enrolled'>;
 
+function isCredentialRow(value: unknown): value is Row<typeof credentials> {
+  return typeof value === 'object' && value !== null && 'kind' in value && 'tokenHash' in value && 'confirmedAt' in value;
+}
+
+function isPrincipalRow(value: unknown): value is Row<typeof principals> {
+  return typeof value === 'object' && value !== null && 'id' in value && 'role' in value && 'passkeys' in value;
+}
+
 export function withFreshness<A>(input: Change, operation: Operation<Parts, A, unknown>, policy: PasskeyPolicy): Operation<Parts, A, unknown> {
   if (FRESH[input.op] === false && operation.read.credential?.table !== credentials) return operation;
   return { ...operation, decide(seen, at, unsealed, checked, beside, firstBeside) {
     const plan = operation.decide(seen, at, unsealed, checked, beside, firstBeside);
     if ('refused' in plan) return plan;
-    const session = seen.credential?.[0] as Row<typeof credentials> | undefined;
-    const member = seen.principal?.[0] as Row<typeof principals> | undefined;
+    const rawSession = seen.credential?.[0];
+    const rawMember = seen.principal?.[0];
+    const session = isCredentialRow(rawSession) ? rawSession : undefined;
+    const member = isPrincipalRow(rawMember) ? rawMember : undefined;
     if (!session || !member) {
       if (FRESH[input.op] !== false) throw new Error('guarded operation requires an authorized caller');
       return plan;
@@ -79,13 +89,13 @@ export function withFreshness<A>(input: Change, operation: Operation<Parts, A, u
     const rule = FRESH[input.op];
     const guarded = rule === true || (rule === 'enrolled' && member.passkeys !== null)
       || (rule === 'service' && input.op === 'token.create' && input.kind === 'service')
-      || (rule === 'owner' && plan.writes.some(w => w.table === principals && (w.was as Row<typeof principals>)?.role === 'owner'))
-      || (rule === 'grant' && input.op === 'access.grant' && (input.changes.some(c => c.role !== null) || plan.writes.some(w => w.table === principals)));
+      || (rule === 'owner' && plan.writes.some((w) => w.table === principals && isPrincipalRow(w.was) && w.was.role === 'owner'))
+      || (rule === 'grant' && input.op === 'access.grant' && (input.changes.some((c) => c.role !== null) || plan.writes.some((w) => w.table === principals)));
     if (guarded && policy !== 'off') {
       if (session.kind !== 'browser') return { refused: 'fresh_check_required' };
       if (!isFresh(session.confirmedAt, at)) return { refused: policy === 'optional' && member.passkeys === null ? 'add_passkey' : 'fresh_check_required' };
     }
-    if (session.kind === 'browser' && shouldExtendFreshness(session.confirmedAt, at) && !plan.writes.some(w => w.table === credentials && typeof w.was === 'object' && w.was !== null && 'id' in w.was && w.was.id === session.id)) {
+    if (session.kind === 'browser' && shouldExtendFreshness(session.confirmedAt, at) && !plan.writes.some((w) => w.table === credentials && typeof w.was === 'object' && w.was !== null && 'id' in w.was && w.was.id === session.id)) {
       return { ...plan, writes: [...plan.writes, amended(credentials, session, { confirmedAt: new Date(at) })] };
     }
     return plan;

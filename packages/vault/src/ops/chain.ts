@@ -49,11 +49,20 @@ export function placeChainPart(token: Buffer, projectSlug: string, environmentSl
   };
 }
 
+export function isProjectRow(row: unknown): row is Row<typeof projects> {
+  return typeof row === 'object' && row !== null && 'slug' in row && 'folder' in row;
+}
+
+export function isEnvironmentRow(row: unknown): row is Row<typeof environments> {
+  return typeof row === 'object' && row !== null && 'projectId' in row && 'owner' in row && 'slug' in row;
+}
+
 export function placeOf(projectSlug: string, environmentSlug: string) {
-  return (seen: { project: Row<typeof projects>[]; environment: Row<typeof environments>[] }) => {
-    const place = seen.project.find((row) => row.slug === projectSlug && live(row));
-    const environment = place && seen.environment.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
-    const config = environment && seen.environment.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~'));
+  return (seen: { project: readonly unknown[]; environment: readonly unknown[] }) => {
+    const place = seen.project.filter(isProjectRow).find((row) => row.slug === projectSlug && live(row));
+    const envRows = seen.environment.filter(isEnvironmentRow);
+    const environment = place && envRows.find((row) => row.projectId === place.id && row.slug === environmentSlug && live(row));
+    const config = environment && envRows.find((row) => row.parentId === environment.id && row.owner !== null && !row.slug.includes('~'));
     return { place, environment, config };
   };
 }
