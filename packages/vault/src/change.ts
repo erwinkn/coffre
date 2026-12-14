@@ -160,6 +160,11 @@ function packUnsealed(entries: Record<string, number>): Record<string, number> {
   return entries;
 }
 
+function packBeside<B extends string>(entries: Record<string, Wire[]>): Record<B, Wire[]>;
+function packBeside(entries: Record<string, Wire[]>): Record<string, Wire[]> {
+  return entries;
+}
+
 export async function readParts<P extends Parts, B extends string = never>(
   vault: Pick<Running, 'db' | 'keys'>,
   read: P,
@@ -182,7 +187,7 @@ export async function readParts<P extends Parts, B extends string = never>(
   );
   const runAttempt = async (attempt: number, firstBeside: Record<B, Wire[]> | undefined): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number; beside: Record<B, Wire[]>; firstBeside: Record<B, Wire[]> }> => {
     const found = await snapshot();
-    const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
+    const aside: Record<string, Wire[]> = Object.fromEntries(asides.map(([name]) => [name, []]));
     const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
     const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
     const named = new Map<object, string>();
@@ -191,62 +196,38 @@ export async function readParts<P extends Parts, B extends string = never>(
     const roots = new Map<string, { id: string; mac: string; bytes: number }[]>();
     for (const { part: name, row: wire, token } of found) {
       if (name === null || wire === null) continue;
-      if (Object.hasOwn(aside, name)) {
-        aside[name as B].push(wire);
-        tokens.push(`${name}:${token}`);
-        continue;
-      }
+      tokens.push(`${name}:${token}`);
+      const asideBucket = aside[name];
+      if (asideBucket !== undefined) { asideBucket.push(wire); continue; }
       const partEntry = read[name];
       if (partEntry === undefined) continue;
-      const { table } = partEntry;
-      tokens.push(`${name}:${token}`);
       if (partEntry.rootTimes) {
         if (typeof wire.id !== 'string' || token === null) throw new Error('expected string credential id and mac token');
         const refs = roots.get(name) ?? [];
         refs.push({ id: wire.id, mac: token, bytes: Number(wire.bytes) });
         roots.set(name, refs);
-        continue;
-      }
-      if (!('mac' in table)) {
-        const row = fromWire(table, wire);
+      } else if (!('mac' in partEntry.table)) {
+        const row = fromWire(partEntry.table, wire);
         seen[name]?.push(row);
         versions.add(row);
-        continue;
+      } else {
+        const row = fromWire(partEntry.table, wire);
+        if (sealedBy(vault.keys, partEntry.table, row) === undefined) unsealed[name] = (unsealed[name] ?? 0) + 1;
+        else { seen[name]?.push(row); named.set(row, nameOf(partEntry.table, row)); }
       }
-      const row = fromWire(table, wire);
-      if (sealedBy(vault.keys, table, row) === undefined) {
-        unsealed[name] = (unsealed[name] ?? 0) + 1;
-        continue;
-      }
-      seen[name]?.push(row);
-      named.set(row, nameOf(table, row));
     }
-    const capturedFirst = firstBeside ?? aside;
-    const rootEntries = [...roots.entries()];
-    const verifiedGroups = await Promise.all(rootEntries.map(async ([name, refs]) => ({ name, refs, verified: await verifyRootTimes(vault, refs) })));
-    for (const { name, refs, verified } of verifiedGroups) {
+    const capturedFirst = firstBeside ?? packBeside<B>(aside);
+    for (const { name, refs, verified } of await Promise.all([...roots.entries()].map(async ([name, refs]) => ({ name, refs, verified: await verifyRootTimes(vault, refs) })))) {
       if (!verified) {
         if (attempt + 1 >= ATTEMPTS) throw new Busy('enrollment roots kept changing while their MACs were verified');
         return runAttempt(attempt + 1, capturedFirst);
       }
       unsealed[name] = (unsealed[name] ?? 0) + refs.length - verified.length;
-      for (const root of verified) {
-        seen[name]?.push(root);
-        named.set(root, nameOf(credentials, root));
-      }
+      for (const root of verified) { seen[name]?.push(root); named.set(root, nameOf(credentials, root)); }
     }
     const readAt = Number(found[0]?.read_at);
     if (!Number.isFinite(readAt)) throw new Error('database clock returned no timestamp');
-    return {
-      seen: packSeen<P>(seen),
-      unsealed: packUnsealed<P>(unsealed),
-      named,
-      versions,
-      tokens,
-      readAt,
-      beside: aside,
-      firstBeside: capturedFirst,
-    };
+    return { seen: packSeen<P>(seen), unsealed: packUnsealed<P>(unsealed), named, versions, tokens, readAt, beside: packBeside<B>(aside), firstBeside: capturedFirst };
   };
   return runAttempt(0, undefined);
 }

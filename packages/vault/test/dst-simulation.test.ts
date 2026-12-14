@@ -26,11 +26,12 @@ import {
 } from '../src/signer-core.ts';
 import {
   classifyUseCacheEntry,
-  createUseCacheState,
+  createUseCache,
   DOWN_MS,
   keptMsOf,
   stepUseCache,
-  type UseCacheState,
+  type CachedRead,
+  type UseCache,
 } from '../src/use-cache.ts';
 
 function mulberry32(seed: number): () => number {
@@ -48,12 +49,11 @@ function int(rng: () => number, min: number, max: number): number {
 }
 
 function pick<T>(rng: () => number, items: readonly T[]): T {
-  const item = items[Math.floor(rng() * items.length)];
-  if (item === undefined) throw new Error('empty pick list');
-  return item;
+  if (items.length === 0) throw new Error('empty pick list');
+  return items[Math.floor(rng() * items.length)] as T;
 }
 
-type FakeRead = {
+type FakeRead = CachedRead & {
   readonly id: number;
   readonly route: string;
   readonly rememberable: boolean;
@@ -70,6 +70,50 @@ type InFlightRead = {
   readonly used: boolean;
 };
 
+test('UseCache hot-path lookup is strictly O(1) with zero map cloning across 10,000 warm hits on a 1,000-entry cache', () => {
+  const cache = createUseCache<FakeRead>(60, 300, 1000);
+  const readsRef = cache.reads;
+  const retiredRef = cache.retired;
+  const unloggedRef = cache.unlogged;
+  const now = 1_000_000;
+  for (let i = 0; i < 1000; i += 1) {
+    const tok = stepUseCache(cache, { type: 'begin_read' }, now);
+    assert.equal(tok.kind, 'read_token');
+    if (tok.kind === 'read_token') {
+      stepUseCache(cache, {
+        type: 'remember',
+        shape: `shape-${i}`,
+        purpose: 'use',
+        rememberable: true,
+        read: { id: i, at: now, order: tok.order, generation: tok.generation, used: true, route: 'r0', rememberable: true },
+      }, now);
+    }
+  }
+  assert.equal(cache.reads.size, 1000);
+  let iterCalls = 0;
+  const origIter = cache.reads[Symbol.iterator].bind(cache.reads);
+  cache.reads[Symbol.iterator] = () => {
+    iterCalls += 1;
+    return origIter();
+  };
+  for (let i = 0; i < 10_000; i += 1) {
+    const shape = `shape-${i % 1000}`;
+    const res = stepUseCache(cache, {
+      type: 'lookup',
+      shape,
+      purpose: 'use',
+      fresh: false,
+      routeMatches: (r) => r.route === 'r0',
+      isRememberable: (r) => r.rememberable,
+    }, now + 1000);
+    assert.equal(res.kind, 'hit');
+  }
+  assert.equal(iterCalls, 0, 'warm lookup must never iterate cache.reads');
+  assert.equal(cache.reads, readsRef, 'reads Map identity must not be replaced');
+  assert.equal(cache.retired, retiredRef, 'retired Map identity must not be replaced');
+  assert.equal(cache.unlogged, unloggedRef, 'unlogged Map identity must not be replaced');
+});
+
 test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps with clock jumps, outages, concurrent reads, and invalidations', () => {
   const envSeed = process.env.COFFRE_DST_SEED;
   const seeds = envSeed !== undefined ? [Number(envSeed)] : [0x101, 0x202, 0x303, 0x404, 0x505, 0x606];
@@ -81,7 +125,7 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
     const seconds = int(rng, 0, 5);
     const outageSeconds = int(rng, 0, 12);
     const maxEntries = int(rng, 2, 6);
-    let state: UseCacheState<FakeRead> = createUseCacheState<FakeRead>(seconds, outageSeconds, maxEntries);
+    const state: UseCache<FakeRead> = createUseCache<FakeRead>(seconds, outageSeconds, maxEntries);
     let now = 1_000_000;
     let nextReadId = 1;
     const shapes = ['s0', 's1', 's2', 's3', 's4', 's5', 's6'];
@@ -103,8 +147,8 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
         const purpose = pick(rng, ['use', 'reveal', 'expose'] as const);
         const route = pick(rng, routes);
         const fresh = rng() < 0.2;
-        const prevEntry = state.entries.get(shape);
-        const stepped = stepUseCache(
+        const prevEntry = state.reads.get(shape);
+        const outcome = stepUseCache(
           state,
           {
             type: 'lookup',
@@ -116,33 +160,31 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
           },
           now,
         );
-        state = stepped.state;
-        if (stepped.outcome.kind === 'outage_spare') {
+        if (outcome.kind === 'outage_spare') {
           assert.equal(purpose, 'use', `${where}: outage spare served for non-use purpose`);
-          assert.equal(stepped.outcome.entry.used, true, `${where}: outage spare served for unused/bulk-refused read`);
-          assert.equal(stepped.outcome.entry.read.route, route, `${where}: outage spare route mismatch`);
-          assert.ok(now >= stepped.outcome.entry.at && now < stepped.outcome.entry.at + outageSeconds * 1000, `${where}: outage spare outside outage window`);
+          assert.equal(outcome.read.used, true, `${where}: outage spare served for unused/bulk-refused read`);
+          assert.equal(outcome.read.route, route, `${where}: outage spare route mismatch`);
+          assert.ok(now >= outcome.read.at && now < outcome.read.at + outageSeconds * 1000, `${where}: outage spare outside outage window`);
           assert.ok(now >= state.downAt && now < state.downAt + DOWN_MS, `${where}: outage spare served while DB not down`);
-        } else if (stepped.outcome.kind === 'hit') {
+        } else if (outcome.kind === 'hit') {
           assert.equal(fresh, false, `${where}: fresh ask returned cached hit`);
-          assert.equal(stepped.outcome.entry.read.rememberable, true, `${where}: unrememberable read returned as hit`);
-          assert.equal(stepped.outcome.entry.read.route, route, `${where}: hit route mismatch`);
-          assert.ok(now >= stepped.outcome.entry.at && now < stepped.outcome.entry.at + seconds * 1000, `${where}: hit outside fresh TTL`);
-        } else if (prevEntry !== undefined && !fresh && !(now >= prevEntry.at && now < prevEntry.at + keptMsOf(state, prevEntry.used))) {
-          assert.equal(state.entries.has(shape), false, `${where}: expired entry was not evicted`);
+          assert.equal(outcome.read.rememberable, true, `${where}: unrememberable read returned as hit`);
+          assert.equal(outcome.read.route, route, `${where}: hit route mismatch`);
+          assert.ok(now >= outcome.read.at && now < outcome.read.at + seconds * 1000, `${where}: hit outside fresh TTL`);
+        } else if (prevEntry !== undefined && !fresh && !(now >= prevEntry.at && now < prevEntry.at + keptMsOf(state, prevEntry.used === true))) {
+          assert.equal(state.reads.has(shape), false, `${where}: expired entry was not evicted`);
         }
       } else if (op === 2) {
         const shape = pick(rng, shapes);
         const purpose = pick(rng, ['use', 'reveal', 'expose'] as const);
-        const stepped = stepUseCache(state, { type: 'begin_read' }, now);
-        state = stepped.state;
-        assert.equal(stepped.outcome.kind, 'read_token', where);
-        if (stepped.outcome.kind === 'read_token' && inFlight.length < 16) {
+        const outcome = stepUseCache(state, { type: 'begin_read' }, now);
+        assert.equal(outcome.kind, 'read_token', where);
+        if (outcome.kind === 'read_token' && inFlight.length < 16) {
           inFlight.push({
             shape,
             purpose,
-            order: stepped.outcome.order,
-            generation: stepped.outcome.generation,
+            order: outcome.order,
+            generation: outcome.generation,
             readAt: now,
             route: pick(rng, routes),
             rememberable: purpose === 'use' ? true : rng() < 0.6,
@@ -153,18 +195,20 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
         const idx = int(rng, 0, inFlight.length - 1);
         const [fin] = inFlight.splice(idx, 1);
         if (fin !== undefined) {
-          const prevEntry = state.entries.get(fin.shape);
+          const prevEntry = state.reads.get(fin.shape);
           const prevRetired = state.retired.get(fin.shape);
-          const genBefore = state.generation;
-          const stepped = stepUseCache(
+          const genBefore = state.reads.generation;
+          stepUseCache(
             state,
             {
               type: 'remember',
               shape: fin.shape,
               purpose: fin.purpose,
               rememberable: fin.rememberable,
-              entry: {
-                read: { id: nextReadId++, route: fin.route, rememberable: fin.rememberable },
+              read: {
+                id: nextReadId++,
+                route: fin.route,
+                rememberable: fin.rememberable,
                 at: fin.readAt,
                 order: fin.order,
                 generation: fin.generation,
@@ -173,8 +217,7 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
             },
             now,
           );
-          state = stepped.state;
-          const stored = state.entries.get(fin.shape);
+          const stored = state.reads.get(fin.shape);
           if (prevEntry !== undefined && prevEntry.order > fin.order) {
             assert.equal(stored?.order, prevEntry.order, `${where}: stale read overwrote newer entry`);
           }
@@ -193,35 +236,31 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
         }
       } else if (op === 4) {
         const shape = pick(rng, shapes);
-        const stepped = stepUseCache(state, { type: 'refuse', shape }, now);
-        state = stepped.state;
-        assert.equal(state.entries.has(shape), false, `${where}: refused shape still cached`);
+        stepUseCache(state, { type: 'refuse', shape }, now);
+        assert.equal(state.reads.has(shape), false, `${where}: refused shape still cached`);
       } else if (op === 5) {
         const shape = pick(rng, shapes);
         const purpose = pick(rng, ['use', 'reveal', 'expose'] as const);
         const route = pick(rng, routes);
-        const stepped = stepUseCache(
+        const outcome = stepUseCache(
           state,
           { type: 'mark_down', shape, purpose, routeMatches: (r) => r.route === route },
           now,
         );
-        state = stepped.state;
         assert.equal(state.downAt, now, `${where}: mark_down did not stamp downAt`);
-        if (stepped.outcome.kind === 'outage_spare') {
+        if (outcome.kind === 'outage_spare') {
           assert.equal(purpose, 'use', `${where}: mark_down returned spare for non-use`);
-          assert.equal(stepped.outcome.entry.used, true, `${where}: mark_down returned unused spare`);
-          assert.equal(stepped.outcome.entry.read.route, route, `${where}: mark_down route mismatch`);
-          assert.ok(now >= stepped.outcome.entry.at && now < stepped.outcome.entry.at + outageSeconds * 1000, `${where}: mark_down spare expired`);
+          assert.equal(outcome.read.used, true, `${where}: mark_down returned unused spare`);
+          assert.equal(outcome.read.route, route, `${where}: mark_down route mismatch`);
+          assert.ok(now >= outcome.read.at && now < outcome.read.at + outageSeconds * 1000, `${where}: mark_down spare expired`);
         }
       } else if (op === 6) {
-        const stepped = stepUseCache(state, { type: 'mark_up' }, now);
-        state = stepped.state;
+        stepUseCache(state, { type: 'mark_up' }, now);
         assert.equal(state.downAt, -Infinity, `${where}: mark_up did not clear downAt`);
       } else if (op === 7) {
         const cred = pick(rng, creds);
         if (rng() < 0.7) {
-          const stepped = stepUseCache(state, { type: 'record_unlogged', credentialKey: cred }, now);
-          state = stepped.state;
+          stepUseCache(state, { type: 'record_unlogged', credentialKey: cred }, now);
           const prev = unloggedOracle.get(cred);
           unloggedOracle.delete(cred);
           unloggedOracle.set(cred, { at: prev?.at ?? now, uses: (prev?.uses ?? 0) + 1 });
@@ -233,27 +272,24 @@ test('Tier 3A DST: UseCacheMachine invariants hold across 6,000 randomized steps
         } else {
           const cur = state.unlogged.get(cred);
           const expected = cur !== undefined && rng() < 0.7 ? cur : { at: now, uses: 999 };
-          const stepped = stepUseCache(state, { type: 'clear_unlogged', credentialKey: cred, expected }, now);
-          state = stepped.state;
+          stepUseCache(state, { type: 'clear_unlogged', credentialKey: cred, expected }, now);
           const oracleCur = unloggedOracle.get(cred);
           if (oracleCur !== undefined && oracleCur.at === expected.at && oracleCur.uses === expected.uses) {
             unloggedOracle.delete(cred);
           }
         }
       } else if (op === 8) {
-        const stepped = stepUseCache(state, { type: 'invalidate_all' }, now);
-        state = stepped.state;
-        assert.equal(state.entries.size, 0, `${where}: invalidate_all left entries`);
+        stepUseCache(state, { type: 'invalidate_all' }, now);
+        assert.equal(state.reads.size, 0, `${where}: invalidate_all left entries`);
       } else {
         const shape = pick(rng, shapes);
-        const stepped = stepUseCache(state, { type: 'invalidate_key', shape }, now);
-        state = stepped.state;
-        assert.equal(state.entries.has(shape), false, `${where}: invalidate_key left shape`);
+        stepUseCache(state, { type: 'invalidate_key', shape }, now);
+        assert.equal(state.reads.has(shape), false, `${where}: invalidate_key left shape`);
       }
 
-      assert.ok(state.entries.size <= maxEntries, `${where}: cache exceeded maxEntries (${state.entries.size} > ${maxEntries})`);
-      for (const [shape, entry] of state.entries) {
-        assert.equal(entry.read.rememberable, true, `${where}: unrememberable entry found in cache for ${shape}`);
+      assert.ok(state.reads.size <= maxEntries, `${where}: cache exceeded maxEntries (${state.reads.size} > ${maxEntries})`);
+      for (const [shape, entry] of state.reads) {
+        assert.equal(entry.rememberable, true, `${where}: unrememberable entry found in cache for ${shape}`);
         assert.ok(entry.order <= state.readOrder, `${where}: entry order exceeds readOrder`);
         const phase = classifyUseCacheEntry(state, entry, now);
         assert.ok(phase === 'fresh' || phase === 'outage_spare' || phase === 'expired', where);
@@ -321,9 +357,7 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
     };
 
     const adoption = commitVaultEntry(true, ADOPTION, [{ row: '["policy",true]', was: null, now: 'mac-init' }], dbClock);
-    const wakeInit = stepSignerCore(state, { type: 'wake', hex: adoption.hash.toString('hex') });
-    state = wakeInit.state;
-    applyKv(wakeInit.kvDiff);
+    applyKv(stepSignerCore(state, { type: 'wake', hex: adoption.hash.toString('hex') }).kvDiff);
 
     for (let step = 0; step < stepsPerSeed; step += 1) {
       totalSteps += 1;
@@ -340,9 +374,7 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
         const nextMac = rng() < 0.2 ? null : `mac-${nextEntrySeq}`;
         const committed = commitVaultEntry(kept, kept ? 'member.role' : 'secret.read', [{ row: rowName, was: prevMac, now: nextMac }], dbClock);
         if (rng() < 0.8) {
-          const woke = stepSignerCore(state, { type: 'wake', hex: committed.hash.toString('hex') });
-          state = woke.state;
-          applyKv(woke.kvDiff);
+          applyKv(stepSignerCore(state, { type: 'wake', hex: committed.hash.toString('hex') }).kvDiff);
         }
       } else if (op === 2 && state.moving === null) {
         const full = rng() < 0.6 || !isSignerAdopted(state);
@@ -374,11 +406,11 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
           signedAt: now,
           signHead,
         });
-        state = signed.state;
         applyKv(signed.kvDiff);
 
-        if (state.moving !== null) {
-          const takenIds = new Set(state.moving.taken.map((t) => t.id));
+        const afterSign: SignerCoreState = state;
+        if (afterSign.moving !== null) {
+          const takenIds = new Set(afterSign.moving.taken.map((t) => t.id));
           for (const item of slice) {
             if (takenIds.has(item.id) && item.entry !== undefined) {
               const hash = leafHash(Buffer.from(item.body));
@@ -400,7 +432,6 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
           else tamperCount += 1;
         }
         const moved = stepSignerCore(state, { type: 'moved', presentSeqs: present });
-        state = moved.state;
         applyKv(moved.kvDiff);
         if (present.size < moving.taken.length) {
           assert.ok(moved.newFindings.some((f) => f.found === 'lost'), `${where}: missing seq did not emit lost finding`);
@@ -408,9 +439,9 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
       } else if (op === 4) {
         const beforeRoots = { kept: state.trees.kept.root().toString('hex'), aging: state.trees.aging.root().toString('hex') };
         const beforeMoving = state.moving;
-        const failed = stepSignerCore(state, { type: 'fail' });
-        assert.equal(signerPhaseOf(failed.state), 'dead', `${where}: fail did not enter dead phase`);
-        assert.throws(() => stepSignerCore(failed.state, { type: 'wake', hex: 'dead' }), /failed a step/);
+        stepSignerCore(state, { type: 'fail' });
+        assert.equal(signerPhaseOf(state), 'dead', `${where}: fail did not enter dead phase`);
+        assert.throws(() => stepSignerCore(state, { type: 'wake', hex: 'dead' }), /failed a step/);
         const reopened = hydrateSignerCoreState(kv, now).state;
         assert.equal(reopened.trees.kept.root().toString('hex'), beforeRoots.kept, `${where}: crash recovery kept root mismatch`);
         assert.equal(reopened.trees.aging.root().toString('hex'), beforeRoots.aging, `${where}: crash recovery aging root mismatch`);
@@ -432,21 +463,17 @@ test('Tier 3A DST: SignerCore + SignerHost invariants hold across 5,000 randomiz
       } else if (op === 6) {
         const sent: readonly Finding[] = [...state.found];
         const reached = rng() < 0.8;
-        const taken = stepSignerCore(state, { type: 'take_findings', sent, reached });
-        state = taken.state;
-        applyKv(taken.kvDiff);
+        applyKv(stepSignerCore(state, { type: 'take_findings', sent, reached }).kvDiff);
         assert.equal(state.found.length, 0, `${where}: take_findings did not drain sent findings`);
         if (!reached) assert.equal(state.stands.length, 0, `${where}: unreached alert did not reset stands`);
       } else if (op === 7 && state.moving === null) {
         const lost = rng() < 0.15 ? [`kept 0-255`] : [];
-        const upkeep = stepSignerCore(state, {
+        applyKv(stepSignerCore(state, {
           type: 'upkeep_done',
           lost,
           walk: { tree: 'kept', block: 0, since: now, ends: { kept: state.trees.kept.size, aging: state.trees.aging.size } },
           checked: now,
-        });
-        state = upkeep.state;
-        applyKv(upkeep.kvDiff);
+        }).kvDiff);
         assert.equal(state.checked, now, `${where}: upkeep did not update checked`);
       } else {
         const adopted = isSignerAdopted(state);

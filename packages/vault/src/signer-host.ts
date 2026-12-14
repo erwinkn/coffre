@@ -5,34 +5,16 @@ import { adopt, type Adopting } from './adopt.ts';
 import { defaultEnv, type RuntimeEnv, type TimerHandle } from './env.ts';
 import type { Key } from './rows.ts';
 import {
-  ADOPT_AGAIN_MS,
-  ALERT_MS,
-  alertOf,
-  canRetryAdoption,
-  CHECK_MS,
-  KEEP,
-  nextCheckDue,
-  shouldDropUndelivered,
-  shouldRunFullCheck,
-  STOPPED_MS,
-  stoppedFindings,
-  TICK_MS,
-  type Alerted,
-  type SignerAlert,
-  type SignerStatus,
-  type Took,
+  ADOPT_AGAIN_MS, ALERT_MS, alertOf, canRetryAdoption, CHECK_MS, KEEP, nextCheckDue,
+  shouldDropUndelivered, shouldRunFullCheck, STOPPED_MS, stoppedFindings, TICK_MS,
+  type Alerted, type SignerAlert, type SignerStatus, type Took,
 } from './signer-core.ts';
 import { Signer, type Store } from './signer.ts';
 
 export { ADOPT_AGAIN_MS, ALERT_MS, alertOf, CHECK_MS, KEEP, STOPPED_MS, TICK_MS, type Alerted, type SignerAlert, type SignerStatus, type Took };
 
 export type Storage<Value = unknown> = {
-  kv: {
-    get(key: string): Value | undefined;
-    list(): Iterable<[string, unknown]>;
-    put(key: string, value: unknown): void;
-    delete(key: string): boolean;
-  };
+  kv: { get(key: string): Value | undefined; list(): Iterable<[string, unknown]>; put(key: string, value: unknown): void; delete(key: string): boolean };
   transactionSync<T>(run: () => T): T;
   sync(): Promise<void>;
   getAlarm(): Promise<number | null>;
@@ -67,12 +49,8 @@ export const storeOf = (storage: Storage): Store => ({
 const STOPPED = 'stopped said';
 const ADOPTING = 'adopting since';
 const TOOK = 'took';
-
-function readTook(value: unknown): Took | null {
-  if (typeof value !== 'object' || value === null || !('at' in value) || !('said' in value)) return null;
-  if (typeof value.at !== 'number' || typeof value.said !== 'string') return null;
-  return { at: value.at, said: value.said };
-}
+const readTook = (v: unknown): Took | null =>
+  typeof v === 'object' && v !== null && 'at' in v && 'said' in v && typeof v.at === 'number' && typeof v.said === 'string' ? { at: v.at, said: v.said } : null;
 
 export class SignerHost {
   readonly #on: Hosting;
@@ -88,21 +66,13 @@ export class SignerHost {
     this.#store = storeOf(on.storage);
   }
 
-  async #open(): Promise<Signer> {
-    if (this.#signer === null || this.#signer.dead) return this.#on.alone(() => this.#load());
-    return this.#signer;
+  #open(): Promise<Signer> {
+    return this.#signer === null || this.#signer.dead ? this.#on.alone(() => this.#load()) : Promise.resolve(this.#signer);
   }
 
   async #load(): Promise<Signer> {
     if (this.#signer !== null && !this.#signer.dead) return this.#signer;
-    const signer = await Signer.open({
-      db: this.#on.db,
-      keys: this.#on.keys,
-      now: this.#on.now,
-      ...(this.#on.env === undefined ? {} : { env: this.#on.env }),
-      store: this.#store,
-      keepUsesDays: this.#on.keepUsesDays,
-    });
+    const signer = await Signer.open({ db: this.#on.db, keys: this.#on.keys, now: this.#on.now, ...(this.#on.env === undefined ? {} : { env: this.#on.env }), store: this.#store, keepUsesDays: this.#on.keepUsesDays });
     this.#alarm = await this.#on.storage.getAlarm();
     const since = this.#on.storage.kv.get(ADOPTING);
     if (typeof since === 'number') {
@@ -112,12 +82,7 @@ export class SignerHost {
       this.#on.storage.kv.delete(ADOPTING);
       await this.#on.storage.sync();
     }
-    this.#signer = signer;
-    return signer;
-  }
-
-  #knows(signer: Signer): boolean {
-    return (this.#adopted ||= signer.adopted);
+    return (this.#signer = signer);
   }
 
   async #took(at: number, what: string): Promise<void> {
@@ -125,6 +90,10 @@ export class SignerHost {
     console.error(`coffre: ${said}`);
     this.#on.storage.kv.put(TOOK, { at, said } satisfies Took);
     await this.#on.storage.sync();
+  }
+
+  #knows(signer: Signer): boolean {
+    return (this.#adopted ||= signer.adopted);
   }
 
   async adopt(): Promise<boolean> {
@@ -140,7 +109,7 @@ export class SignerHost {
         await this.#on.storage.sync();
         const found = await adopt(signer, { db: this.#on.db, keys: this.#on.keys, now: this.#on.now }, this.#on.adopting);
         if (found !== false && found > 0) await this.#took(now, `adopting ${found} rows it found there`);
-        if (found === false) await this.#resume(signer, now);
+        if (found === false && signer.blank && (await signer.resume())) await this.#took(now, 'a log begun that it did not sign, from its head');
         await signer.run(false);
         if (!this.#knows(signer)) throw new Error("the database's log is begun, and its signer has signed none of it: it adopts nothing begun, and waits for an entry it may sign");
         this.#failed = null;
@@ -152,10 +121,6 @@ export class SignerHost {
       await this.#on.storage.sync();
       return this.#adopted;
     });
-  }
-
-  async #resume(signer: Signer, now: number): Promise<void> {
-    if (signer.blank && (await signer.resume())) await this.#took(now, 'a log begun that it did not sign, from its head');
   }
 
   async #by(at: number): Promise<void> {
@@ -179,14 +144,7 @@ export class SignerHost {
     const now = this.#on.now();
     await this.#by(now + CHECK_MS);
     const known = this.#knows(signer);
-    const took = readTook(this.#on.storage.kv.get(TOOK));
-    return {
-      checked: signer.checked,
-      standing: [...signer.standing, ...stoppedFindings(known, signer.checked, now)],
-      adopted: known,
-      adoption: known ? null : this.#failed,
-      took,
-    };
+    return { checked: signer.checked, standing: [...signer.standing, ...stoppedFindings(known, signer.checked, now)], adopted: known, adoption: known ? null : this.#failed, took: readTook(this.#on.storage.kv.get(TOOK)) };
   }
 
   async alarm(): Promise<void> {
@@ -197,12 +155,12 @@ export class SignerHost {
     try {
       const opened = (signer = await this.#open());
       const run = async () => {
-        if (!this.#knows(opened)) await this.#resume(opened, now);
-        return this.#run(opened, now);
+        if (!this.#knows(opened) && opened.blank && (await opened.resume())) await this.#took(now, 'a log begun that it did not sign, from its head');
+        const full = shouldRunFullCheck(this.#knows(opened), opened.checked, this.#asked, now);
+        if (full) this.#asked = now;
+        return opened.run(full);
       };
-      next = (await (this.#knows(opened) ? run() : this.#on.alone(run)))
-        ? now
-        : nextCheckDue(this.#knows(opened), opened.checked, this.#asked, now);
+      next = (await (this.#knows(opened) ? run() : this.#on.alone(run))) ? now : nextCheckDue(this.#knows(opened), opened.checked, this.#asked, now);
     } catch (error) {
       if (signer !== null && !signer.dead && signer.blank) next = now + ADOPT_AGAIN_MS;
       console.error('coffre: a run of the signer failed, and the next tries again', logged(error));
@@ -216,16 +174,13 @@ export class SignerHost {
     }
   }
 
-  #run(signer: Signer, now: number): Promise<boolean> {
-    const full = shouldRunFullCheck(this.#knows(signer), signer.checked, this.#asked, now);
-    if (full) this.#asked = now;
-    return signer.run(full);
-  }
-
   async #tell(signer: Signer, now: number): Promise<void> {
     const stopped = stoppedFindings(this.#knows(signer), signer.checked, now);
     const said = this.#on.storage.kv.get(STOPPED) === true;
-    if (said && stopped.length === 0) await this.#mark(false);
+    if (said && stopped.length === 0) {
+      this.#on.storage.kv.delete(STOPPED);
+      await this.#on.storage.sync();
+    }
     const news = said ? [] : stopped;
     let reached = true;
     await signer.take(async (found) => {
@@ -241,13 +196,10 @@ export class SignerHost {
       }
       return reached;
     });
-    if (reached && news.length > 0) await this.#mark(true);
-  }
-
-  async #mark(said: boolean): Promise<void> {
-    if (said) this.#on.storage.kv.put(STOPPED, true);
-    else this.#on.storage.kv.delete(STOPPED);
-    await this.#on.storage.sync();
+    if (reached && news.length > 0) {
+      this.#on.storage.kv.put(STOPPED, true);
+      await this.#on.storage.sync();
+    }
   }
 
   async #send(alert: SignerAlert): Promise<void> {

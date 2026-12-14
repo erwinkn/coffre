@@ -15,7 +15,7 @@ import { bounded, keep, MOST, type Refusal, type Running } from './change.ts';
 import { pending } from './entry.ts';
 import { resolveEnv } from './env.ts';
 import { fromWire, sealedBy, type Row, type Sealed, type Wire } from './rows.ts';
-import { stepUseCache, type UseCacheEntry, type UseCacheEvent, type UseCacheOutcome, type UseCacheState } from './use-cache.ts';
+import { createUseCache, stepUseCache, type UseCache } from './use-cache.ts';
 import { contextOf, natureOf } from './value.ts';
 
 export type Ask = {
@@ -110,20 +110,18 @@ class Settled<V> extends Map<string, V> {
   }
 }
 
-export type Memory = {
-  seconds: number;
-  readOrder: number;
-  reads: Settled<Read>;
+export type Memory = UseCache<Read> & {
   callers: Settled<CallerRead>;
   logged: Map<string, { at: number }>;
   touched: Map<string, { at: number }>;
-  outageSeconds: number;
-  downAt: number;
-  retired: Map<string, { at: number; order: number }>;
-  unlogged: Map<string, { at: number; uses: number }>;
 };
 
-export const memoryOf = (seconds: number, outageSeconds = 0): Memory => ({ seconds, readOrder: 0, reads: new Settled(), callers: new Settled(), logged: new Map(), touched: new Map(), outageSeconds, downAt: -Infinity, retired: new Map(), unlogged: new Map() });
+export const memoryOf = (seconds: number, outageSeconds = 0): Memory => ({
+  ...createUseCache<Read>(seconds, outageSeconds, MOST, new Settled<Read>()),
+  callers: new Settled(),
+  logged: new Map(),
+  touched: new Map(),
+});
 
 const LOGGED_MS = 60_000;
 const MAX_PARENTS = 3;
@@ -131,45 +129,6 @@ const MOST_VERSION = 2 ** 31 - 1;
 const asksRoutes = (ask: Ask) => ask.allRoutes === true || ask.purpose === 'expose';
 const matchesRoute = (ask: Ask, read: Read) => ask.route === undefined || read.route === ask.route;
 const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask), ask.version ?? null, ask.includeVersions ?? null]);
-
-function toCacheState(memory: Memory): UseCacheState<Read> {
-  const entries = new Map<string, UseCacheEntry<Read>>();
-  for (const [shape, read] of memory.reads) {
-    entries.set(shape, { read, at: read.at, order: read.order, generation: read.generation, used: read.used === true });
-  }
-  return {
-    seconds: memory.seconds,
-    outageSeconds: memory.outageSeconds,
-    maxEntries: MOST,
-    generation: memory.reads.generation,
-    readOrder: memory.readOrder,
-    downAt: memory.downAt,
-    entries,
-    retired: memory.retired,
-    unlogged: memory.unlogged,
-  };
-}
-
-function syncMap<V>(target: Map<string, V>, next: ReadonlyMap<string, V>): void {
-  if (target === next) return;
-  target.clear();
-  for (const [key, value] of next) target.set(key, value);
-}
-
-function stepMemory(memory: Memory, event: UseCacheEvent<Read>, now: number): UseCacheOutcome<Read> {
-  const prev = toCacheState(memory);
-  const { state: next, outcome } = stepUseCache(prev, event, now);
-  memory.readOrder = next.readOrder;
-  memory.downAt = next.downAt;
-  if (next.entries !== prev.entries) {
-    Map.prototype.clear.call(memory.reads);
-    for (const [shape, entry] of next.entries) Map.prototype.set.call(memory.reads, shape, entry.read);
-  }
-  memory.reads.generation = next.generation;
-  syncMap(memory.retired, next.retired);
-  syncMap(memory.unlogged, next.unlogged);
-  return outcome;
-}
 
 const isVersion = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MOST_VERSION;
 
@@ -220,19 +179,8 @@ function versionRows({ version, includeVersions }: Ask): SQL {
 const BOUND_MS = 3_600_000;
 
 export function recall(vault: Serving, ask: Ask, shape = shapeOfAsk(ask)): Read | undefined {
-  const outcome = stepMemory(
-    vault.memory,
-    {
-      type: 'lookup',
-      shape,
-      purpose: ask.purpose,
-      fresh: false,
-      routeMatches: (read) => matchesRoute(ask, read),
-      isRememberable: (read) => remembered(ask, read),
-    },
-    vault.now(),
-  );
-  return outcome.kind === 'hit' ? outcome.entry.read : undefined;
+  const outcome = stepUseCache(vault.memory, { type: 'lookup', shape, purpose: ask.purpose, fresh: false, routeMatches: (r) => matchesRoute(ask, r), isRememberable: (r) => remembered(ask, r) }, vault.now());
+  return outcome.kind === 'hit' ? outcome.read : undefined;
 }
 
 function remembered(ask: Ask, found: Read): boolean {
@@ -241,29 +189,17 @@ function remembered(ask: Ask, found: Read): boolean {
   return credential !== undefined && !credential.principal.startsWith('user:');
 }
 
-function remember(memory: Memory, ask: Ask, shape: string, found: Read, at: number): void {
-  stepMemory(
-    memory,
-    {
-      type: 'remember',
-      shape,
-      purpose: ask.purpose,
-      entry: { read: found, at: found.at, order: found.order, generation: found.generation, used: found.used === true },
-      rememberable: remembered(ask, found),
-    },
-    at,
-  );
-}
+const remember = (memory: Memory, ask: Ask, shape: string, found: Read, at: number) =>
+  void stepUseCache(memory, { type: 'remember', shape, purpose: ask.purpose, read: found, rememberable: remembered(ask, found) }, at);
 
-function refused(memory: Memory, shape: string, at: number): void {
-  stepMemory(memory, { type: 'refuse', shape }, at);
-}
+const refused = (memory: Memory, shape: string, at: number) =>
+  void stepUseCache(memory, { type: 'refuse', shape }, at);
 
 export async function read(vault: Serving, ask: Ask): Promise<Read> {
   if ((ask.token === null) === (ask.bound === null) || (ask.token !== null && ask.token.length !== 32) || (ask.keys?.length ?? 0) > 1000) throw new Error('a use names a token by its SHA-256, or the service a binding names, and 1,000 keys at most');
   const env = resolveEnv(vault);
   const at = vault.now();
-  const token = stepMemory(vault.memory, { type: 'begin_read' }, at);
+  const token = stepUseCache(vault.memory, { type: 'begin_read' }, at);
   const generation = token.kind === 'read_token' ? token.generation : vault.memory.reads.generation;
   const order = token.kind === 'read_token' ? token.order : ++vault.memory.readOrder;
   const keyed = (key: SQL) => (ask.keys === null ? sql`true` : sql`${key} = ANY(${sql.param(ask.keys)}::text[])`);
@@ -586,7 +522,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
   const ends = caller.credential === null ? at + BOUND_MS : endOf(caller.credential, found.seen.ancestor);
   const answered: Answer = { ...(found.route ? { route: found.route } : {}), ...(found.routes ? { routes: found.routes } : {}), principal: caller.principal, credential: as, expiresAt: new Date(ends).toISOString(), values, workload: workload && { binding: workload.binding.id, profile: workload.binding.profile, policy: workload.policy, constraints: workload.constraints } };
   if (down) {
-    if (fresh.length > 0) stepMemory(memory, { type: 'record_unlogged', credentialKey: as }, at);
+    if (fresh.length > 0) stepUseCache(memory, { type: 'record_unlogged', credentialKey: as }, at);
     return answered;
   }
   if (fresh.length > 0) {
@@ -637,7 +573,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
       return { refused: 'bulk_limit' };
     }
     for (const each of entries) vault.wake(each.hash);
-    if (unlogged !== undefined) stepMemory(memory, { type: 'clear_unlogged', credentialKey: as, expected: unlogged }, at);
+    if (unlogged !== undefined) stepUseCache(memory, { type: 'clear_unlogged', credentialKey: as, expected: unlogged }, at);
     for (const item of fresh) memory.logged.set(mark(item), { at: loggedAt });
     const [firstFresh] = fresh;
     if (firstFresh !== undefined) keep(memory.logged, mark(firstFresh), { at: loggedAt }, at - LOGGED_MS);
@@ -674,34 +610,19 @@ export async function use(vault: Serving, ask: Ask): Promise<Answer | Refusal> {
   const { memory } = vault;
   const shape = shapeOfAsk(ask);
   const now = vault.now();
-  const lookup = stepMemory(
-    memory,
-    {
-      type: 'lookup',
-      shape,
-      purpose: ask.purpose,
-      fresh: ask.fresh === true,
-      routeMatches: (r) => matchesRoute(ask, r),
-      isRememberable: (r) => remembered(ask, r),
-    },
-    now,
-  );
-  if (lookup.kind === 'outage_spare') return answer(vault, ask, lookup.entry.read, shape, true);
+  const lookup = stepUseCache(memory, { type: 'lookup', shape, purpose: ask.purpose, fresh: ask.fresh === true, routeMatches: (r) => matchesRoute(ask, r), isRememberable: (r) => remembered(ask, r) }, now);
+  if (lookup.kind === 'outage_spare') return answer(vault, ask, lookup.read, shape, true);
   try {
-    if (lookup.kind === 'hit') return await answer(vault, ask, lookup.entry.read, shape);
+    if (lookup.kind === 'hit') return await answer(vault, ask, lookup.read, shape);
     const rows = await read(vault, ask);
-    stepMemory(memory, { type: 'mark_up' }, now);
+    stepUseCache(memory, { type: 'mark_up' }, now);
     if (memory.outageSeconds > 0) remember(memory, ask, shape, rows, now);
     return await answer(vault, ask, rows, shape);
   } catch (error) {
     if (error instanceof KekUnavailableError || !isUnreachable(error)) throw error;
     const failed = vault.now();
-    const fallback = stepMemory(
-      memory,
-      { type: 'mark_down', shape, purpose: ask.purpose, routeMatches: (r) => matchesRoute(ask, r) },
-      failed,
-    );
+    const fallback = stepUseCache(memory, { type: 'mark_down', shape, purpose: ask.purpose, routeMatches: (r) => matchesRoute(ask, r) }, failed);
     if (fallback.kind !== 'outage_spare') throw error;
-    return answer(vault, ask, fallback.entry.read, shape, true);
+    return answer(vault, ask, fallback.read, shape, true);
   }
 }

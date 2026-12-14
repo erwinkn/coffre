@@ -129,91 +129,42 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
   const lifetime = new AbortController();
   const proofFetch: ProofContext['fetch'] = (input, init = {}) => base(input, { ...init, signal: init.signal ? anySignal([init.signal, lifetime.signal]) : lifetime.signal });
   const context: ProofContext = { audience: origin, jkt: await thumbprint(key.jwk), fetch: proofFetch, log, signal: lifetime.signal };
-  const enrolled = options.proof.kind === 'enrollment';
-
-  let state = createWorkloadState(
-    {
-      service: options.service,
-      enrolled,
-      proofName: options.proof.name,
-      singleUse: options.proof.singleUse === true,
-      fixedCode: options.proof.fixedCode === true,
-    },
-    env.clock(),
-  );
-
+  let state = createWorkloadState({ service: options.service, enrolled: options.proof.kind === 'enrollment', proofName: options.proof.name, singleUse: options.proof.singleUse === true, fixedCode: options.proof.fixedCode === true }, env.clock());
   const timers: Record<'renew' | 'prove', ClientTimer | undefined> = { renew: undefined, prove: undefined };
-  const clearTimer = (which: keyof typeof timers) => {
-    env.scheduler.clearTimeout(timers[which]);
-    timers[which] = undefined;
-  };
-  const scheduleAt = (which: keyof typeof timers, when: number, run: () => void) => {
-    clearTimer(which);
+  const clearTimer = (w: 'renew' | 'prove') => { env.scheduler.clearTimeout(timers[w]); timers[w] = undefined; };
+  const scheduleAt = (w: 'renew' | 'prove', when: number, run: () => void) => {
+    clearTimer(w);
     if (state.phase.kind === 'closed') return;
     const delay = Math.max(0, when - env.clock());
-    const timer = delay > 2_147_483_647
-      ? env.scheduler.setTimeout(() => scheduleAt(which, when, run), 2_147_483_647)
-      : env.scheduler.setTimeout(run, delay);
-    timers[which] = timer;
-    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
-      timer.unref();
-    }
+    const timer = delay > 2_147_483_647 ? env.scheduler.setTimeout(() => scheduleAt(w, when, run), 2_147_483_647) : env.scheduler.setTimeout(run, delay);
+    timers[w] = timer;
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') timer.unref();
   };
-
-  const dispatchEvent = (event: WorkloadMachineEvent): readonly WorkloadMachineEffect[] => {
-    const stepped = stepWorkload(state, event, env.clock());
-    state = stepped.state;
-    return stepped.effects;
+  const step = (event: WorkloadMachineEvent) => {
+    const res = stepWorkload(state, event, env.clock());
+    state = res.state;
+    return res.effects;
   };
-
   const nonces: NonceAdapter = {
     current: () => state.nonces,
-    dispatch: () => {
-      dispatchEvent({ type: 'nonce_dispatch' });
-      return { seq: state.nonces.sent, at: env.clock() };
-    },
-    note: (response, sent) => {
-      dispatchEvent({ type: 'nonce_received', seq: sent.seq, sentAt: sent.at, nonce: response.headers.get('dpop-nonce') });
-    },
-    invalidate: () => {
-      dispatchEvent({ type: 'nonce_invalidate' });
-    },
+    dispatch: () => (step({ type: 'nonce_dispatch' }), { seq: state.nonces.sent, at: env.clock() }),
+    note: (r, s) => void step({ type: 'nonce_received', seq: s.seq, sentAt: s.at, nonce: r.headers.get('dpop-nonce') }),
+    invalidate: () => void step({ type: 'nonce_invalidate' }),
   };
   const api = apiOf({ origin, base, key, nonces });
-
-  const runEffects = (effects: readonly WorkloadMachineEffect[]): string[] => {
-    const logoutTokens: string[] = [];
-    for (const effect of effects) {
-      switch (effect.type) {
-        case 'schedule_renew':
-          scheduleAt('renew', effect.at, () => void renew());
-          break;
-        case 'clear_renew':
-          clearTimer('renew');
-          break;
-        case 'schedule_prove':
-          scheduleAt('prove', effect.at, () => void Promise.allSettled([prove()]));
-          break;
-        case 'clear_prove':
-          clearTimer('prove');
-          break;
-        case 'start_prove':
-          void Promise.allSettled([prove()]);
-          break;
-        case 'log':
-          log(effect.line);
-          break;
-        case 'logout':
-          logoutTokens.push(...effect.tokens);
-          break;
-        case 'abort':
-          lifetime.abort();
-          break;
-        case 'wait_exchange':
-          break;
-      }
+  const apply = (effects: readonly WorkloadMachineEffect[]): string[] => {
+    const out: string[] = [];
+    for (const e of effects) {
+      if (e.type === 'schedule_renew') scheduleAt('renew', e.at, () => void renew());
+      else if (e.type === 'clear_renew') clearTimer('renew');
+      else if (e.type === 'schedule_prove') scheduleAt('prove', e.at, () => void Promise.allSettled([prove()]));
+      else if (e.type === 'clear_prove') clearTimer('prove');
+      else if (e.type === 'start_prove') void Promise.allSettled([prove()]);
+      else if (e.type === 'log') log(e.line);
+      else if (e.type === 'logout') out.push(...e.tokens);
+      else if (e.type === 'abort') lifetime.abort();
     }
-    return logoutTokens;
+    return out;
   };
 
   const exchange = async (): Promise<WorkloadSession> => {
@@ -224,172 +175,101 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       const sent = nonces.dispatch();
       const dpop = await createProof(key, { method: 'POST', url: authUrl });
       lifetime.signal.throwIfAborted();
-      const response = await base(authUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json', dpop },
-        body: JSON.stringify({ service: options.service, proof }),
-        signal: lifetime.signal,
-        redirect: 'error',
-      });
+      const response = await base(authUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', dpop }, body: JSON.stringify({ service: options.service, proof }), signal: lifetime.signal, redirect: 'error' });
       nonces.note(response, sent);
       const body = await readJsonBody(response);
-      const [expiresAt, notAfter] = [
-        typeof body?.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN,
-        typeof body?.notAfter === 'string' ? Date.parse(body.notAfter) : Number.NaN,
-      ];
+      const [expiresAt, notAfter] = [typeof body?.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN, typeof body?.notAfter === 'string' ? Date.parse(body.notAfter) : Number.NaN];
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
-        const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string' && PLACE.test(place)) : [];
+        const places = Array.isArray(body.places) ? body.places.filter((p): p is string => typeof p === 'string' && PLACE.test(p)) : [];
         return { token: body.token, expiresAt, notAfter, places, issuedAt: env.clock() };
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
-      const waitEffects = dispatchEvent({
-        type: 'exchange_wait_check',
-        status: response.status,
-        reason,
-        retryAfterMs: retryAfter(response, 0),
-      });
-      runEffects(waitEffects);
-      const waitEffect = waitEffects.find((e): e is Extract<WorkloadMachineEffect, { type: 'wait_exchange' }> => e.type === 'wait_exchange');
-      if (waitEffect !== undefined) {
-        await sleep(waitEffect.delayMs, lifetime.signal);
-        if (env.clock() <= waitEffect.deadline) continue;
+      const effects = step({ type: 'exchange_wait_check', status: response.status, reason, retryAfterMs: retryAfter(response, 0) });
+      apply(effects);
+      const wait = effects.find((e): e is Extract<WorkloadMachineEffect, { type: 'wait_exchange' }> => e.type === 'wait_exchange');
+      if (wait !== undefined) {
+        await sleep(wait.delayMs, lifetime.signal);
+        if (env.clock() <= wait.deadline) continue;
       }
       if (reason === 'replayed' && options.proof.spent !== undefined && (await options.proof.spent(context))) continue;
       throw refusal(response.status, body, `${origin} would not sign ${options.service} in with its ${options.proof.name} proof`);
     }
   };
 
-  runEffects(dispatchEvent({ type: 'exchange_start' }));
+  apply(step({ type: 'exchange_start' }));
   const initial = await exchange();
   if (options.place !== undefined && !initial.places.includes(options.place)) {
     await logout(api, initial.token).catch(() => undefined);
     throw new Error(`${options.service} reaches ${initial.places.join(', ') || 'no environment'}, not ${options.place}`);
   }
-  runEffects(dispatchEvent({ type: 'exchange_succeeded', session: initial }));
+  apply(step({ type: 'exchange_succeeded', session: initial }));
 
   let attempt: Promise<WorkloadSession> | null = null;
   const renewals = new Map<string, Promise<void>>();
-
   const prove = (): Promise<WorkloadSession> => {
     if (attempt !== null) return attempt;
     if (state.failure?.terminal === true) return Promise.reject(state.failure.error);
-    runEffects(dispatchEvent({ type: 'exchange_start' }));
-    attempt = exchange()
+    apply(step({ type: 'exchange_start' }));
+    return (attempt = exchange()
       .then((next) => {
-        const effects = dispatchEvent({ type: 'exchange_succeeded', session: next });
-        const toLogout = runEffects(effects);
-        if (state.phase.kind === 'closed') {
-          for (const token of toLogout) void Promise.allSettled([logout(api, token)]);
-          throw new Error(`${options.service}'s session with coffre is closed`);
-        }
-        return next;
+        const toLogout = apply(step({ type: 'exchange_succeeded', session: next }));
+        if (state.phase.kind !== 'closed') return next;
+        for (const token of toLogout) void Promise.allSettled([logout(api, token)]);
+        throw new Error(`${options.service}'s session with coffre is closed`);
       })
       .catch((error: unknown) => {
-        if (state.phase.kind === 'closed') throw error;
-        const reason = error instanceof CoffreError ? error.reason : undefined;
-        runEffects(
-          dispatchEvent({
-            type: 'exchange_failed',
-            error,
-            reason,
-            retryAfterMs: 0,
-            jitter1: env.rng(),
-            jitter2: env.rng(),
-          }),
-        );
+        if (state.phase.kind !== 'closed') apply(step({ type: 'exchange_failed', error, reason: error instanceof CoffreError ? error.reason : undefined, retryAfterMs: 0, jitter1: env.rng(), jitter2: env.rng() }));
         throw error;
       })
-      .finally(() => {
-        attempt = null;
-      });
-    return attempt;
+      .finally(() => { attempt = null; }));
   };
-
   const renew = (): Promise<void> => {
     const held = state.session;
     if (held === null || state.phase.kind === 'closed') return Promise.resolve();
     const running = renewals.get(held.token);
     if (running !== undefined) return running;
-    dispatchEvent({ type: 'renew_start' });
+    step({ type: 'renew_start' });
     const renewal = (async () => {
       try {
         const { response, body } = await api('/api/auth/workload/renew', held.token, undefined, lifetime.signal);
-        if (response.ok && typeof body?.expiresAt === 'string') {
-          runEffects(dispatchEvent({ type: 'renew_succeeded', token: held.token, expiresAt: Date.parse(body.expiresAt) }));
-          return;
-        }
-        const unauthorized = (response.status === 401 || response.status === 403) && !askedNonce(response);
-        if (unauthorized) {
-          runEffects(dispatchEvent({ type: 'renew_failed', token: held.token, unauthorized: true }));
-          return;
-        }
+        if (response.ok && typeof body?.expiresAt === 'string') return void apply(step({ type: 'renew_succeeded', token: held.token, expiresAt: Date.parse(body.expiresAt) }));
+        if ((response.status === 401 || response.status === 403) && !askedNonce(response)) return void apply(step({ type: 'renew_failed', token: held.token, unauthorized: true }));
         throw new Error(`renewal answered ${response.status}`);
       } catch {
-        runEffects(dispatchEvent({ type: 'renew_failed', token: held.token, unauthorized: false }));
+        apply(step({ type: 'renew_failed', token: held.token, unauthorized: false }));
       }
-    })().finally(() => {
-      renewals.delete(held.token);
-    });
+    })().finally(() => { renewals.delete(held.token); });
     renewals.set(held.token, renewal);
     return renewal;
   };
-
   const current = async (): Promise<WorkloadSession> => {
-    const decision = selectCurrent(state, env.clock());
-    switch (decision.kind) {
-      case 'closed':
-        throw new Error(`${options.service}'s session with coffre is closed`);
-      case 'session':
-        return decision.session;
-      case 'await_exchange':
-        if (attempt !== null) return attempt;
-        return prove();
-      case 'error':
-        throw decision.error;
-      case 'need_prove':
-        return prove();
-    }
+    const d = selectCurrent(state, env.clock());
+    if (d.kind === 'closed') throw new Error(`${options.service}'s session with coffre is closed`);
+    if (d.kind === 'session') return d.session;
+    if (d.kind === 'error') throw d.error;
+    return d.kind === 'await_exchange' && attempt !== null ? attempt : prove();
   };
 
   const signals = typeof process !== 'undefined' ? process : undefined;
   let closing: Promise<void> | null = null;
-  const close = () =>
-    (closing ??= (async () => {
-      const toLogout = runEffects(dispatchEvent({ type: 'close' }));
-      try {
-        const ended = await Promise.allSettled(toLogout.map((token) => logout(api, token)));
-        const failed = ended.find((each): each is PromiseRejectedResult => each.status === 'rejected');
-        if (failed !== undefined) throw failed.reason;
-      } finally {
-        signals?.off?.('SIGTERM', onTerm);
-        TERMINATING.delete(onTerm);
-      }
-    })());
+  const close = () => (closing ??= (async () => {
+    const toLogout = apply(step({ type: 'close' }));
+    try {
+      const failed = (await Promise.allSettled(toLogout.map((token) => logout(api, token)))).find((e): e is PromiseRejectedResult => e.status === 'rejected');
+      if (failed !== undefined) throw failed.reason;
+    } finally {
+      signals?.off?.('SIGTERM', onTerm);
+      TERMINATING.delete(onTerm);
+    }
+  })());
   const onTerm = () => {
     if (signals === undefined) return;
     const alone = signals.listeners('SIGTERM').every((listener) => TERMINATING.has(listener));
     void Promise.allSettled([close()]).then(() => alone && signals.listenerCount('SIGTERM') === 0 && signals.kill(signals.pid, 'SIGTERM'));
   };
-  if (options.sigterm !== false) {
-    TERMINATING.add(onTerm);
-    signals?.on?.('SIGTERM', onTerm);
-  }
-
-  return surface({
-    origin,
-    base,
-    key,
-    nonces,
-    api,
-    env,
-    service: options.service,
-    place: options.place,
-    current,
-    places: () => [...state.places],
-    refresh: renew,
-    close,
-  });
+  if (options.sigterm !== false) { TERMINATING.add(onTerm); signals?.on?.('SIGTERM', onTerm); }
+  return surface({ origin, base, key, nonces, api, env, service: options.service, place: options.place, current, places: () => [...state.places], refresh: renew, close });
 }
 
 type Core = {
@@ -489,10 +369,18 @@ function surface(core: Core): Workload {
   const encoded = (place: string) => place.split('/').map(encodeURIComponent).join('/');
   const url = (name: string) => (core.places().length === 1 ? `${origin}/use/${encodeURIComponent(name)}` : `${origin}/use/${encoded(placeOf())}/${encodeURIComponent(name)}`);
   const compute = (asked: JsonObject, what: string) => computed('', { 'content-type': 'application/json' }, JSON.stringify(asked), what);
+  const parseKeyPath = (path: string, verb: string): { key: string; place: string } => {
+    const parts = path.split('/');
+    const key = parts.at(-1);
+    if ((parts.length !== 1 && parts.length !== 3) || parts.includes('') || key === undefined) {
+      throw new TypeError(`${verb} a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);
+    }
+    return { key, place: parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf() };
+  };
   const computed = async (query: string, headers: Record<string, string>, sent: BodyInit, what: string): Promise<JsonObject> => {
     const place = core.place === undefined && core.places().length === 1 ? '' : `/${encoded(placeOf())}`;
     const response = await signed(`${origin}/compute${place}${query}`, { method: 'POST', headers: { ...headers, accept: 'application/json' }, body: sent });
-    const body = (await response.json().catch(() => null)) as JsonObject | null;
+    const body = await readJsonBody(response);
     if (!response.ok || body === null) throw refusal(response.status, body, `coffre ${what} nothing`);
     return body;
   };
@@ -538,17 +426,14 @@ function surface(core: Core): Workload {
       };
     },
     read: async (path) => {
-      const parts = path.split('/');
-      if ((parts.length !== 1 && parts.length !== 3) || parts.includes('')) throw new TypeError(`read a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);
-      const name = parts.at(-1)!;
-      const place = parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf();
+      const { key: name, place } = parseKeyPath(path, 'read');
       if (!core.places().includes(place)) throw new CoffreError(404, 'not_found', `${core.service} reaches ${core.places().join(', ') || 'no environment'}, not ${place}`);
       const unanswered = new Error(`coffre answered no plan for ${place}`);
       let response: Response;
       let body: JsonObject | null;
       try {
         response = await signed(`${origin}/use/${encoded(place)}`, { headers: { accept: 'application/json' }, redirect: 'error' });
-        body = (await response.json().catch(() => null)) as JsonObject | null;
+        body = await readJsonBody(response);
       } catch (error) {
         if (!(error instanceof CoffreError) || error.status < 400) throw unanswered;
         throw refused(error.status, error.code, error.reason, `${core.service} could not sign in to read in ${place}`);
@@ -556,17 +441,15 @@ function surface(core: Core): Workload {
       if (response.status < 400 && response.status !== 200) throw unanswered;
       if (!response.ok) throw refused(response.status, body?.error, body?.reason, `coffre refused ${core.service} its plan for ${place}`);
       const values = body?.values;
-      if (body?.environment !== place || typeof values !== 'object' || values === null || Array.isArray(values) || Object.values(values).some((value) => typeof value !== 'string')) throw unanswered;
-      if (Object.hasOwn(values, name)) return (values as Record<string, string>)[name]!;
+      if (body?.environment !== place || !isJsonObject(values) || Object.values(values).some((value) => typeof value !== 'string')) throw unanswered;
+      const found = values[name];
+      if (Object.hasOwn(values, name) && typeof found === 'string') return found;
       throw new CoffreError(403, 'forbidden', `${core.service} reads no ${name} in ${place}: it reads plain values and those its binding lists in reads, and uses every other through coffre`, 'use_only');
     },
     write: async (path, value) => {
-      const parts = path.split('/');
-      if ((parts.length !== 1 && parts.length !== 3) || parts.includes('')) throw new TypeError(`write a key as KEY, in the session's place, or as <project>/<environment>/KEY; got ${JSON.stringify(path)}`);
-      const key = parts.at(-1)!;
-      const place = parts.length === 3 ? `${parts[0]}/${parts[1]}` : placeOf();
+      const { key, place } = parseKeyPath(path, 'write');
       const { token } = await core.current();
-      const { response, body } = await core.api(`/api/secrets/${place.split('/').map(encodeURIComponent).join('/')}`, token, { [key]: value }, undefined, 'PATCH');
+      const { response, body } = await core.api(`/api/secrets/${encoded(place)}`, token, { [key]: value }, undefined, 'PATCH');
       if (!response.ok) throw refusal(response.status, body, `coffre wrote no ${key} in ${place}`);
     },
     narrow: (async (options: NarrowOptions & { key?: PublicJwk }) => {

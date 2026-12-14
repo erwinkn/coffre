@@ -1,21 +1,14 @@
 export type ClientTimer = ReturnType<typeof setTimeout>;
-
 export type ClientRuntimeEnv = {
   readonly clock: () => number;
   readonly rng: () => number;
-  readonly scheduler: {
-    readonly setTimeout: (fn: () => void, ms: number) => ClientTimer;
-    readonly clearTimeout: (handle: ClientTimer | undefined) => void;
-  };
+  readonly scheduler: { readonly setTimeout: (fn: () => void, ms: number) => ClientTimer; readonly clearTimeout: (handle: ClientTimer | undefined) => void };
 };
 
 export const defaultClientEnv: ClientRuntimeEnv = {
   clock: () => Date.now(),
   rng: () => Math.random(),
-  scheduler: {
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (handle) => clearTimeout(handle),
-  },
+  scheduler: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle) },
 };
 
 export const FRESH_NONCE_MS = 100_000;
@@ -24,28 +17,9 @@ export const PENDING_MS = 10 * 60_000;
 export const ENROLLMENT_RENEW_MS = 30_000;
 export const EXPIRY_MARGIN_MS = 5000;
 
-export type WorkloadSession = {
-  readonly token: string;
-  readonly expiresAt: number;
-  readonly notAfter: number;
-  readonly places: readonly string[];
-  readonly issuedAt: number;
-};
-
-export type NonceState = {
-  readonly value: string | undefined;
-  readonly at: number;
-  readonly seq: number;
-  readonly sent: number;
-};
-
-export type WorkloadMachineConfig = {
-  readonly service: string;
-  readonly enrolled: boolean;
-  readonly proofName: string;
-  readonly singleUse: boolean;
-  readonly fixedCode: boolean;
-};
+export type WorkloadSession = { readonly token: string; readonly expiresAt: number; readonly notAfter: number; readonly places: readonly string[]; readonly issuedAt: number };
+export type NonceState = { readonly value: string | undefined; readonly at: number; readonly seq: number; readonly sent: number };
+export type WorkloadMachineConfig = { readonly service: string; readonly enrolled: boolean; readonly proofName: string; readonly singleUse: boolean; readonly fixedCode: boolean };
 
 export type WorkloadPhase =
   | { readonly kind: 'exchanging'; readonly startedAt: number }
@@ -98,11 +72,7 @@ export type WorkloadMachineEffect =
   | { readonly type: 'logout'; readonly tokens: readonly string[] }
   | { readonly type: 'abort' };
 
-export type WorkloadMachineStep = {
-  readonly state: WorkloadMachineState;
-  readonly effects: readonly WorkloadMachineEffect[];
-};
-
+export type WorkloadMachineStep = { readonly state: WorkloadMachineState; readonly effects: readonly WorkloadMachineEffect[] };
 export type CurrentDecision =
   | { readonly kind: 'closed' }
   | { readonly kind: 'session'; readonly session: WorkloadSession }
@@ -110,124 +80,57 @@ export type CurrentDecision =
   | { readonly kind: 'error'; readonly error: unknown }
   | { readonly kind: 'need_prove' };
 
-export function computeRenewalAt(session: WorkloadSession, enrolled: boolean, now: number): number {
-  return enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (session.expiresAt - now) / 2);
-}
-
-export function computeReproveAt(session: WorkloadSession, enrolled: boolean): number | null {
-  return enrolled ? null : session.notAfter - (session.notAfter - session.issuedAt) / 10;
-}
-
-export function computeBackoffMs(tries: number, toldToWait: number, jitter1: number, jitter2: number): number {
-  const base = Math.min(60_000, 1000 * 2 ** tries) * (0.75 + jitter1 / 2);
-  const hinted = toldToWait * (1 + jitter2 / 2);
-  return Math.max(base, hinted);
-}
-
-export function shouldRefreshNonce(nonces: NonceState, now: number): boolean {
-  return now - nonces.at > FRESH_NONCE_MS;
-}
+export const computeRenewalAt = (s: WorkloadSession, enrolled: boolean, now: number) =>
+  enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (s.expiresAt - now) / 2);
+export const computeReproveAt = (s: WorkloadSession, enrolled: boolean) =>
+  enrolled ? null : s.notAfter - (s.notAfter - s.issuedAt) / 10;
+export const computeBackoffMs = (tries: number, toldToWait: number, j1: number, j2: number) =>
+  Math.max(Math.min(60_000, 1000 * 2 ** tries) * (0.75 + j1 / 2), toldToWait * (1 + j2 / 2));
+export const shouldRefreshNonce = (nonces: NonceState, now: number) => now - nonces.at > FRESH_NONCE_MS;
 
 export function createWorkloadState(config: WorkloadMachineConfig, now: number): WorkloadMachineState {
   return {
-    config,
-    phase: { kind: 'exchanging', startedAt: now },
-    session: null,
-    places: [],
-    roots: [],
-    exchanging: false,
-    exchangeStartedAt: null,
-    exchangeSaid: new Set(),
-    renewingToken: null,
-    failure: null,
-    tries: 0,
-    toldToWait: 0,
-    nonces: { value: undefined, at: 0, seq: 0, sent: 0 },
+    config, phase: { kind: 'exchanging', startedAt: now }, session: null, places: [], roots: [],
+    exchanging: false, exchangeStartedAt: null, exchangeSaid: new Set(), renewingToken: null,
+    failure: null, tries: 0, toldToWait: 0, nonces: { value: undefined, at: 0, seq: 0, sent: 0 },
   };
 }
 
-export function selectCurrent(state: WorkloadMachineState, now: number): CurrentDecision {
-  if (state.phase.kind === 'closed') return { kind: 'closed' };
-  if (state.session !== null && now < state.session.expiresAt - EXPIRY_MARGIN_MS) return { kind: 'session', session: state.session };
-  if (state.exchanging) return { kind: 'await_exchange' };
-  if (state.failure !== null) return { kind: 'error', error: state.failure.error };
-  return { kind: 'need_prove' };
+export function selectCurrent(s: WorkloadMachineState, now: number): CurrentDecision {
+  if (s.phase.kind === 'closed') return { kind: 'closed' };
+  if (s.session !== null && now < s.session.expiresAt - EXPIRY_MARGIN_MS) return { kind: 'session', session: s.session };
+  if (s.exchanging) return { kind: 'await_exchange' };
+  return s.failure !== null ? { kind: 'error', error: s.failure.error } : { kind: 'need_prove' };
 }
 
-function loseSession(state: WorkloadMachineState): WorkloadMachineStep {
-  if (state.phase.kind === 'closed') return { state, effects: [] };
-  if (state.failure?.terminal === true) {
-    return {
-      state: {
-        ...state,
-        phase: { kind: 'terminal', error: state.failure.error },
-        session: null,
-        renewingToken: null,
-      },
-      effects: [{ type: 'clear_renew' }],
-    };
+function loseSession(s: WorkloadMachineState): WorkloadMachineStep {
+  if (s.phase.kind === 'closed') return { state: s, effects: [] };
+  if (s.failure?.terminal === true) {
+    return { state: { ...s, phase: { kind: 'terminal', error: s.failure.error }, session: null, renewingToken: null }, effects: [{ type: 'clear_renew' }] };
   }
-  return {
-    state: {
-      ...state,
-      session: null,
-      renewingToken: null,
-    },
-    effects: [{ type: 'clear_renew' }, { type: 'start_prove' }],
-  };
+  return { state: { ...s, session: null, renewingToken: null }, effects: [{ type: 'clear_renew' }, { type: 'start_prove' }] };
 }
 
 export function stepWorkload(state: WorkloadMachineState, event: WorkloadMachineEvent, now: number): WorkloadMachineStep {
   const effects: WorkloadMachineEffect[] = [];
-
   switch (event.type) {
-    case 'nonce_dispatch': {
+    case 'nonce_dispatch':
+      return { state: { ...state, nonces: { ...state.nonces, sent: state.nonces.sent + 1 } }, effects };
+    case 'nonce_received':
+      if (event.nonce === null || event.nonce === '' || event.seq <= state.nonces.seq) return { state, effects };
+      return { state: { ...state, nonces: { ...state.nonces, value: event.nonce, at: event.sentAt, seq: event.seq } }, effects };
+    case 'nonce_invalidate':
+      return { state: { ...state, nonces: { ...state.nonces, at: 0 } }, effects };
+    case 'exchange_start':
+      if (state.phase.kind === 'closed' || state.exchanging || state.failure?.terminal === true) return { state, effects };
       return {
-        state: { ...state, nonces: { ...state.nonces, sent: state.nonces.sent + 1 } },
-        effects,
+        state: { ...state, phase: { kind: 'exchanging', startedAt: now }, exchanging: true, exchangeStartedAt: now, exchangeSaid: new Set(), toldToWait: 0 },
+        effects: [{ type: 'clear_prove' }],
       };
-    }
-
-    case 'nonce_received': {
-      if (event.nonce === null || event.nonce === '' || event.seq <= state.nonces.seq) {
-        return { state, effects };
-      }
-      return {
-        state: { ...state, nonces: { ...state.nonces, value: event.nonce, at: event.sentAt, seq: event.seq } },
-        effects,
-      };
-    }
-
-    case 'nonce_invalidate': {
-      return {
-        state: { ...state, nonces: { ...state.nonces, at: 0 } },
-        effects,
-      };
-    }
-
-    case 'exchange_start': {
-      if (state.phase.kind === 'closed' || state.exchanging || state.failure?.terminal === true) {
-        return { state, effects };
-      }
-      effects.push({ type: 'clear_prove' });
-      return {
-        state: {
-          ...state,
-          phase: { kind: 'exchanging', startedAt: now },
-          exchanging: true,
-          exchangeStartedAt: now,
-          exchangeSaid: new Set(),
-          toldToWait: 0,
-        },
-        effects,
-      };
-    }
-
     case 'exchange_wait_check': {
       if (state.phase.kind === 'closed') return { state, effects };
       const pending = event.status === 202;
-      const full = event.status === 429 && event.reason === 'full';
-      if (pending || full) {
+      if (pending || (event.status === 429 && event.reason === 'full')) {
         const delay = event.retryAfterMs > 0 ? event.retryAfterMs : pending ? 5000 : 30_000;
         const startedAt = state.exchangeStartedAt ?? now;
         const deadline = startedAt + (pending ? PENDING_MS : FULL_MS);
@@ -241,175 +144,69 @@ export function stepWorkload(state: WorkloadMachineState, event: WorkloadMachine
             effects.push({ type: 'log', line });
           }
           effects.push({ type: 'wait_exchange', delayMs: delay, deadline });
-          return {
-            state: {
-              ...state,
-              phase: pending
-                ? { kind: 'pending_wait', startedAt, resumeAt: now + delay }
-                : { kind: 'full_wait', startedAt, resumeAt: now + delay },
-              exchangeSaid,
-            },
-            effects,
-          };
+          return { state: { ...state, phase: pending ? { kind: 'pending_wait', startedAt, resumeAt: now + delay } : { kind: 'full_wait', startedAt, resumeAt: now + delay }, exchangeSaid }, effects };
         }
       }
-      return {
-        state: { ...state, toldToWait: event.retryAfterMs },
-        effects,
-      };
+      return { state: { ...state, toldToWait: event.retryAfterMs }, effects };
     }
-
     case 'exchange_succeeded': {
-      if (state.phase.kind === 'closed') {
-        effects.push({ type: 'logout', tokens: [event.session.token] });
-        return { state: { ...state, exchanging: false, exchangeStartedAt: null }, effects };
-      }
+      if (state.phase.kind === 'closed') return { state: { ...state, exchanging: false, exchangeStartedAt: null }, effects: [{ type: 'logout', tokens: [event.session.token] }] };
       const next = event.session;
-      const roots = [...state.roots.filter((root) => root.notAfter > now), next];
       const renewAt = computeRenewalAt(next, state.config.enrolled, now);
       const reproveAt = computeReproveAt(next, state.config.enrolled);
-      effects.push({ type: 'clear_prove' });
-      effects.push({ type: 'schedule_renew', at: renewAt });
+      effects.push({ type: 'clear_prove' }, { type: 'schedule_renew', at: renewAt });
       if (reproveAt !== null) effects.push({ type: 'schedule_prove', at: reproveAt });
       return {
-        state: {
-          ...state,
-          phase: { kind: 'active', session: next, renewAt, reproveAt },
-          session: next,
-          places: next.places,
-          roots,
-          exchanging: false,
-          exchangeStartedAt: null,
-          exchangeSaid: new Set(),
-          failure: null,
-          tries: 0,
-          toldToWait: 0,
-        },
+        state: { ...state, phase: { kind: 'active', session: next, renewAt, reproveAt }, session: next, places: next.places, roots: [...state.roots.filter((r) => r.notAfter > now), next], exchanging: false, exchangeStartedAt: null, exchangeSaid: new Set(), failure: null, tries: 0, toldToWait: 0 },
         effects,
       };
     }
-
     case 'exchange_failed': {
-      if (state.phase.kind === 'closed') {
-        return { state: { ...state, exchanging: false, exchangeStartedAt: null }, effects };
-      }
+      if (state.phase.kind === 'closed') return { state: { ...state, exchanging: false, exchangeStartedAt: null }, effects };
       const spent = event.reason === 'replayed' && state.config.singleUse;
-      if (spent) {
-        effects.push({
-          type: 'log',
-          line: `coffre: ${state.config.service}'s ${state.config.proofName} proof was spent, and it gives no fresh one: the session ends at its expiry`,
-        });
-      }
-      const expired = state.config.enrolled && state.config.fixedCode && event.reason === 'expired';
-      const terminal = spent || expired || event.reason === 'superseded';
+      if (spent) effects.push({ type: 'log', line: `coffre: ${state.config.service}'s ${state.config.proofName} proof was spent, and it gives no fresh one: the session ends at its expiry` });
+      const terminal = spent || (state.config.enrolled && state.config.fixedCode && event.reason === 'expired') || event.reason === 'superseded';
       const failure = { error: event.error, terminal };
       if (terminal) {
         effects.push({ type: 'clear_prove' });
-        return {
-          state: {
-            ...state,
-            phase: { kind: 'terminal', error: event.error },
-            exchanging: false,
-            exchangeStartedAt: null,
-            failure,
-          },
-          effects,
-        };
+        return { state: { ...state, phase: { kind: 'terminal', error: event.error }, exchanging: false, exchangeStartedAt: null, failure }, effects };
       }
-      const waitMs = Math.max(event.retryAfterMs, state.toldToWait);
-      const retryAt = now + computeBackoffMs(state.tries, waitMs, event.jitter1, event.jitter2);
+      const retryAt = now + computeBackoffMs(state.tries, Math.max(event.retryAfterMs, state.toldToWait), event.jitter1, event.jitter2);
       effects.push({ type: 'schedule_prove', at: retryAt });
-      return {
-        state: {
-          ...state,
-          phase: { kind: 'backoff', retryAt, tries: state.tries + 1, error: event.error },
-          exchanging: false,
-          exchangeStartedAt: null,
-          failure,
-          tries: state.tries + 1,
-        },
-        effects,
-      };
+      return { state: { ...state, phase: { kind: 'backoff', retryAt, tries: state.tries + 1, error: event.error }, exchanging: false, exchangeStartedAt: null, failure, tries: state.tries + 1 }, effects };
     }
-
-    case 'renew_start': {
-      if (state.phase.kind === 'closed' || state.session === null || state.renewingToken === state.session.token) {
-        return { state, effects };
-      }
-      const reproveAt = computeReproveAt(state.session, state.config.enrolled);
-      return {
-        state: {
-          ...state,
-          phase: { kind: 'renewing', session: state.session, reproveAt },
-          renewingToken: state.session.token,
-        },
-        effects,
-      };
-    }
-
+    case 'renew_start':
+      if (state.phase.kind === 'closed' || state.session === null || state.renewingToken === state.session.token) return { state, effects };
+      return { state: { ...state, phase: { kind: 'renewing', session: state.session, reproveAt: computeReproveAt(state.session, state.config.enrolled) }, renewingToken: state.session.token }, effects };
     case 'renew_succeeded': {
       if (state.phase.kind === 'closed') return { state: { ...state, renewingToken: null }, effects };
       const clearing = state.renewingToken === event.token ? null : state.renewingToken;
-      if (state.session === null || state.session.token !== event.token) {
-        return { state: { ...state, renewingToken: clearing }, effects };
-      }
+      if (state.session === null || state.session.token !== event.token) return { state: { ...state, renewingToken: clearing }, effects };
       const updated: WorkloadSession = { ...state.session, expiresAt: event.expiresAt };
       const renewAt = computeRenewalAt(updated, state.config.enrolled, now);
-      const reproveAt = computeReproveAt(updated, state.config.enrolled);
-      const roots = state.roots.map((root) => (root.token === event.token ? updated : root));
-      effects.push({ type: 'schedule_renew', at: renewAt });
       return {
-        state: {
-          ...state,
-          phase: { kind: 'active', session: updated, renewAt, reproveAt },
-          session: updated,
-          roots,
-          renewingToken: clearing,
-        },
-        effects,
+        state: { ...state, phase: { kind: 'active', session: updated, renewAt, reproveAt: computeReproveAt(updated, state.config.enrolled) }, session: updated, roots: state.roots.map((r) => (r.token === event.token ? updated : r)), renewingToken: clearing },
+        effects: [{ type: 'schedule_renew', at: renewAt }],
       };
     }
-
     case 'renew_failed': {
       const clearing = state.renewingToken === event.token ? null : state.renewingToken;
-      if (state.phase.kind === 'closed' || state.session === null || state.session.token !== event.token) {
-        return { state: { ...state, renewingToken: clearing }, effects };
-      }
-      if (event.unauthorized || now >= state.session.expiresAt) {
-        return loseSession({ ...state, renewingToken: clearing });
-      }
+      if (state.phase.kind === 'closed' || state.session === null || state.session.token !== event.token) return { state: { ...state, renewingToken: clearing }, effects };
+      if (event.unauthorized || now >= state.session.expiresAt) return loseSession({ ...state, renewingToken: clearing });
       const retryAt = Math.min(now + (state.config.enrolled ? 5000 : 30_000), state.session.expiresAt);
-      const reproveAt = computeReproveAt(state.session, state.config.enrolled);
-      effects.push({ type: 'schedule_renew', at: retryAt });
       return {
-        state: {
-          ...state,
-          phase: { kind: 'active', session: state.session, renewAt: retryAt, reproveAt },
-          renewingToken: clearing,
-        },
-        effects,
+        state: { ...state, phase: { kind: 'active', session: state.session, renewAt: retryAt, reproveAt: computeReproveAt(state.session, state.config.enrolled) }, renewingToken: clearing },
+        effects: [{ type: 'schedule_renew', at: retryAt }],
       };
     }
-
     case 'lose_session':
       return loseSession(state);
-
     case 'close': {
       if (state.phase.kind === 'closed') return { state, effects };
-      const tokens = state.roots.filter((root) => root.notAfter > now).map((root) => root.token);
-      effects.push({ type: 'abort' });
-      effects.push({ type: 'clear_renew' });
-      effects.push({ type: 'clear_prove' });
+      const tokens = state.roots.filter((r) => r.notAfter > now).map((r) => r.token);
+      effects.push({ type: 'abort' }, { type: 'clear_renew' }, { type: 'clear_prove' });
       if (tokens.length > 0) effects.push({ type: 'logout', tokens });
-      return {
-        state: {
-          ...state,
-          phase: { kind: 'closed' },
-          session: null,
-          renewingToken: null,
-        },
-        effects,
-      };
+      return { state: { ...state, phase: { kind: 'closed' }, session: null, renewingToken: null }, effects };
     }
   }
 }
