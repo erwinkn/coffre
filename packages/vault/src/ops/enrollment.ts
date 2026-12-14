@@ -109,7 +109,7 @@ function management(input: Manage, vault: Deciding) {
     return { target, policy, until: until - WRITE_MS };
   };
   const objects = [`principal:${member}`, `binding:${binding}`];
-  const spec = { read, projects: projectsOf(member), action: input.op, databaseClock: () => true };
+  const spec = { read, projects: projectsOf(member), action: input.op };
   return { spec, shown, authorized, objects };
 }
 
@@ -121,10 +121,11 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
   const beside = { outstanding: sql`SELECT jsonb_build_object('count', count(*)) AS row FROM enrollment_codes WHERE binding_id = ${input.binding} AND superseded_at IS NULL` };
   return authenticatedOp(shown, vault, {
     ...spec, beside,
-    decide({ caller, seen, at, callerAt, unsealed, audit, beside: counts }) {
-      const auth = authorized(caller, seen, callerAt, unsealed);
+    decide({ caller, seen, at, unsealed, audit, beside: counts }) {
+      const auth = authorized(caller, seen, at, unsealed);
       if ('refused' in auth) return auth;
-      if (Number(counts!.outstanding![0]!.count) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
+      const countRow = counts?.outstanding?.[0];
+      if (Number(countRow?.count ?? 0) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
       const { target, policy, until } = auth;
       const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
       const end = expiresAt === undefined ? limit : Date.parse(expiresAt);
@@ -132,7 +133,7 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
       if (mintBy <= at || end > limit) return { refused: 'invalid' };
       const scope = mintedScope(target, policy, caller, seen.beside);
       const row = { id, bindingId: target.id, codeHash: Buffer.from(codeHash, 'hex'), codeHint, scope: JSON.stringify(scope), createdAt: new Date(at), createdBy: caller.principal, createdWith: caller.credential.id, expiresAt: new Date(end), supersededAt: null };
-      return { writes: [put(enrollmentCodes, row)], until: Math.min(at + (until - callerAt), mintBy),
+      return { writes: [put(enrollmentCodes, row)], until: Math.min(until, mintBy),
         entry: audit([...objects, `enrollment_code:${id}`], { member: input.member, binding: target.id, enrollment: id, codeHint, scope, expiresAt: row.expiresAt.toISOString() }),
         answer: { id, binding: target.id, codeHint, scope, createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString() } };
     },
@@ -147,8 +148,8 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
       (SELECT id FROM enrollment_codes WHERE binding_id = ${input.binding} AND id <> ${input.enrollment} AND superseded_at IS NULL)` };
   return authenticatedOp(shown, vault, {
     ...spec, beside,
-    decide({ caller, seen, at, callerAt, unsealed, audit }) {
-      const auth = authorized(caller, seen, callerAt, unsealed);
+    decide({ caller, seen, at, unsealed, audit }) {
+      const auth = authorized(caller, seen, at, unsealed);
       if ('refused' in auth) return auth;
       const code = seen.codes.find(row => row.id === input.enrollment);
       if (!code) return { refused: 'unknown_code' };
@@ -158,10 +159,15 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
       const superseded = others.map(row => row.id).sort();
       const now = new Date(at);
       const detail = { promoted: code.id, superseded, promotedAt: now.toISOString() };
-      return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(at + (auth.until - callerAt), heldUntil(code)),
+      return { writes: others.map(row => amended(enrollmentCodes, row, { supersededAt: now })), until: Math.min(auth.until, heldUntil(code)),
         entry: audit([...objects, ...seen.codes.map(row => `enrollment_code:${row.id}`)], { member: input.member, binding: input.binding, ...detail }), answer: detail };
     },
   });
+}
+
+function fenceIdOf(snapshot?: Readonly<Record<string, readonly Wire[]>>): string | null {
+  const value = snapshot?.fence?.[0]?.id;
+  return typeof value === 'string' ? value : null;
 }
 
 function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers['enrollment.tripwire']> {
@@ -184,20 +190,21 @@ function tripwire(input: Asked<'enrollment.tripwire'>): Operation<Parts, Answers
     (SELECT body, 1 AS pending FROM log_pending WHERE kept AND (body::jsonb->'objects') ? ${marker} ORDER BY id DESC LIMIT 1)
     UNION ALL (SELECT body, 0 AS pending FROM log_index i JOIN log l USING (seq) WHERE i.object = ${marker} ORDER BY seq DESC LIMIT 1)
   ) latest ORDER BY pending DESC LIMIT 1` };
-  let first: string | null | undefined;
-  return { read, beside, observe(snapshot) {
-    if (first === undefined) first = typeof snapshot.fence?.[0]?.id === 'string' ? snapshot.fence[0].id : null;
-  }, databaseClock: () => true, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, beside?: Readonly<Record<string, readonly Wire[]>>) {
+  return { read, beside, decide(seen: Seen<typeof read>, at, unsealed: Unsealed<typeof read>, _checked, beside?: Readonly<Record<string, readonly Wire[]>>, firstBeside?: Readonly<Record<string, readonly Wire[]>>) {
     if (Object.values(unsealed).some(n => n > 0)) return { refused: 'tampered' };
     const [code] = seen.code;
     const [binding] = seen.binding;
     if (!code || !binding || binding.id !== code.bindingId || binding.profile !== 'enrollment' || !binding.policy || binding.revokedAt !== null) return { refused: 'unknown_code' };
-    const policy = parseJson(binding.policy) as BindingPolicy;
+    const parsedPolicy: unknown = parseJson(binding.policy);
+    if (typeof parsedPolicy !== 'object' || parsedPolicy === null || !('replicas' in parsedPolicy) || typeof parsedPolicy.replicas !== 'number') return { refused: 'tampered' };
+    const replicas = parsedPolicy.replicas;
+    const overlapMinutes = 'overlapMinutes' in parsedPolicy && typeof parsedPolicy.overlapMinutes === 'number' ? parsedPolicy.overlapMinutes : POLICY_DEFAULTS.overlapMinutes;
+    const onContention = 'onContention' in parsedPolicy && typeof parsedPolicy.onContention === 'string' ? parsedPolicy.onContention : undefined;
     const fence = beside?.fence?.[0];
-    const id = typeof fence?.id === 'string' ? fence.id : null;
-    if (first === undefined) first = id;
-    const contended = first === id && binding.frozenAt === null && enrollmentContended(seen.roots, policy.replicas!, policy.overlapMinutes ?? POLICY_DEFAULTS.overlapMinutes, Number(fence?.at ?? -Infinity), at);
-    const freeze = contended && policy.onContention !== 'alert';
+    const id = fenceIdOf(beside);
+    const initialId = firstBeside === undefined ? id : fenceIdOf(firstBeside);
+    const contended = initialId === id && binding.frozenAt === null && enrollmentContended(seen.roots, replicas, overlapMinutes, Number(fence?.at ?? -Infinity), at);
+    const freeze = contended && onContention !== 'alert';
     const target = `binding:${binding.id}`;
     return { writes: freeze ? [amended(bindings, binding, { frozenAt: new Date(at) })] : [], skipWrite: !freeze,
       entry: { kept: true, action: 'workload.freeze', actor: null, credential: null, ...from, objects: [target, `binding-transition:${binding.id}`, `enrollment_code:${code.id}`, `principal:${binding.principal}`],

@@ -9,7 +9,6 @@ import { checked, macOf, type Key } from './rows.ts';
 export type Entry = {
   id: string;
   at: number;
-  databaseClock?: true;
   action: LogAction | `test.${string}`;
   actor: string | null;
   credential: string | null;
@@ -20,7 +19,7 @@ export type Entry = {
   detail: Readonly<JsonObject>;
 };
 
-export type Said = Omit<Entry, 'id' | 'at' | 'rows' | 'databaseClock'> & {
+export type Said = Omit<Entry, 'id' | 'at' | 'rows'> & {
   kept: boolean;
 };
 
@@ -28,9 +27,9 @@ export type Pending = { kept: boolean; body: string; mac: Buffer; hash: Buffer }
 
 const covered = (kept: boolean, body: string) => `${kept ? 'kept' : 'aging'}\n${body}`;
 
-export function pending(key: Key, said: Said, at: number, rows: Entry['rows'], databaseClock = false): Pending {
+export function pending(key: Key, said: Said, at: number, rows: Entry['rows'], uuid: () => string = randomUUID): Pending {
   const { kept, ...rest } = said;
-  const entry: Entry = { id: randomUUID(), at, ...(databaseClock && { databaseClock: true as const }), ...rest, rows };
+  const entry: Entry = { id: uuid(), at, ...rest, rows };
   const body = JSON.stringify(entry);
   return { kept, body, mac: macOf(key, key.entries, covered(kept, body)), hash: leafHash(Buffer.from(body)) };
 }

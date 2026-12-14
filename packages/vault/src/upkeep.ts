@@ -7,8 +7,7 @@ import { credentials, deviceLogins, enrollmentCodes, oauthClients } from '@coffr
 import { sql, type SQL } from 'drizzle-orm';
 
 import { change, drop, part, type Running } from './change.ts';
-import { ID } from './credential-time.ts';
-import type { Entry } from './entry.ts';
+import { resolveEnv } from './env.ts';
 import type { Finding, Signing, Tree } from './signer.ts';
 
 const PRUNE_MOST = 40;
@@ -60,29 +59,36 @@ async function read(ask: Ask, trees: Record<Tree, Edge>, blocks: readonly Block[
   });
 }
 
-export async function pruned(ask: Ask, { keepUsesDays, now }: Signing, trees: Record<Tree, Edge>, from: number, databaseAt: number): Promise<{ to: number; tiles: string[] }> {
-  const tiles: string[] = [];
-  if (keepUsesDays === null) return { to: from, tiles };
-  const before = now() - keepUsesDays * DAY_MS;
-  const databaseBefore = databaseAt - keepUsesDays * DAY_MS;
-  const end = Math.floor((trees.aging.size - 1) / WIDTH);
-  let block = from / WIDTH;
-  for (const count of [1, PRUNE_MOST - 1]) {
-    const next = Array.from({ length: Math.max(0, Math.min(block + count, end) - block) }, (_, n) => ({ tree: 'aging' as const, block: block + n }));
-    if (next.length === 0) break;
-    for (const held of await read(ask, trees, next)) {
-      if (held.lost.length > 0 || held.bodies.some((body) => {
-        const entry = parseJson(body) as Entry;
-        return entry.at >= (entry.databaseClock ? databaseBefore : before);
-      })) return { to: block * WIDTH, tiles };
-      tiles.push(createHash('sha256').update(held.tile!).digest('hex'));
-      block += 1;
-    }
-  }
-  return { to: block * WIDTH, tiles };
+function entryAtOf(body: string): number {
+  const parsed: unknown = parseJson(body);
+  if (typeof parsed === 'object' && parsed !== null && 'at' in parsed && typeof parsed.at === 'number') return parsed.at;
+  return Infinity;
 }
 
-export async function recheck(ask: Ask, now: number, trees: Record<Tree, Edge>, agingFrom: number, walk: Walk): Promise<{ found: Finding[]; walk: Walk }> {
+export async function pruned(ask: Ask, { keepUsesDays }: Signing, trees: Readonly<Record<Tree, Edge>>, from: number, drainAt: number): Promise<{ to: number; tiles: string[] }> {
+  const tiles: string[] = [];
+  if (keepUsesDays === null) return { to: from, tiles };
+  const before = drainAt - keepUsesDays * DAY_MS;
+  const end = Math.floor((trees.aging.size - 1) / WIDTH);
+  const step = async (block: number, counts: readonly number[]): Promise<{ to: number; tiles: string[] }> => {
+    const [count, ...rest] = counts;
+    if (count === undefined) return { to: block * WIDTH, tiles };
+    const next = Array.from({ length: Math.max(0, Math.min(block + count, end) - block) }, (_, n) => ({ tree: 'aging' as const, block: block + n }));
+    if (next.length === 0) return { to: block * WIDTH, tiles };
+    let cursor = block;
+    for (const held of await read(ask, trees, next)) {
+      if (held.lost.length > 0 || held.tile === undefined || held.bodies.some((body) => entryAtOf(body) >= before)) {
+        return { to: cursor * WIDTH, tiles };
+      }
+      tiles.push(createHash('sha256').update(held.tile).digest('hex'));
+      cursor += 1;
+    }
+    return step(cursor, rest);
+  };
+  return step(from / WIDTH, [1, PRUNE_MOST - 1]);
+}
+
+export async function recheck(ask: Ask, now: number, trees: Readonly<Record<Tree, Edge>>, agingFrom: number, walk: Walk): Promise<{ found: Finding[]; walk: Walk }> {
   const blocks: Block[] = [];
   let { tree, block, since, ends } = walk;
   while (blocks.length < RECHECK) {
@@ -101,21 +107,20 @@ export async function recheck(ask: Ask, now: number, trees: Record<Tree, Edge>, 
 const refuse = () => Promise.reject(new Error('the upkeep seals no value'));
 const SEALS_NOTHING = new KekRegistry({ provider: 'none', keyId: 'upkeep', keyVersion: '0', wrap: refuse, unwrap: refuse });
 
-export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now'>, ask: Ask, told: (hash: Buffer) => Promise<void>): Promise<boolean> {
-  const at = vault.now();
-  const before = sql`${new Date(at - DAY_MS).toISOString()}::timestamptz`;
-  const databaseBefore = sql`statement_timestamp() - interval '24 hours'`;
-  const enrolled = sql`e.enrollment_id IS NOT NULL OR (e.kind = 'workload' AND e.ancestors IS NOT NULL AND EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text(CASE WHEN e.ancestors ~ '^[[]("${ID}"(,"${ID}")*)?[]]$' THEN e.ancestors::jsonb END) above(id)
-    JOIN credentials parent ON parent.id = above.id::uuid WHERE parent.enrollment_id IS NOT NULL))`;
-  const oldest = <T extends typeof credentials | typeof deviceLogins | typeof enrollmentCodes>(table: T, cutoff: SQL, more = sql``) =>
+export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now' | 'env'>, ask: Ask, told: (hash: Buffer) => Promise<void>): Promise<boolean> {
+  const env = resolveEnv(vault);
+  const dbClock = env.databaseClock;
+  const at = dbClock === undefined ? vault.now() : dbClock();
+  const cutoff = dbClock === undefined ? sql`statement_timestamp() - interval '24 hours'` : sql`${new Date(at - DAY_MS).toISOString()}::timestamptz`;
+  const clientCutoff = dbClock === undefined ? sql`statement_timestamp() - interval '7 days'` : sql`${new Date(at - UNUSED_CLIENT_MS).toISOString()}::timestamptz`;
+  const spentCutoff = dbClock === undefined ? sql`statement_timestamp() - interval '2 hours'` : sql`${new Date(at - SPENT_MS).toISOString()}::timestamptz`;
+  const oldest = <T extends typeof credentials | typeof deviceLogins | typeof enrollmentCodes>(table: T, more = sql``) =>
     part(table, sql`${table.id} IN (SELECT e.id FROM ${table} e WHERE e.expires_at < ${cutoff}${more} ORDER BY e.expires_at, e.id LIMIT ${DELETE_MOST})`);
   const read = {
-    credentials: oldest(credentials, sql`greatest(${before}, ${databaseBefore})`,
-      sql` AND e.expires_at < CASE WHEN ${enrolled} THEN ${databaseBefore} ELSE ${before} END`),
-    logins: oldest(deviceLogins, before),
-    codes: oldest(enrollmentCodes, databaseBefore, sql` AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.enrollment_id = e.id)`),
-    clients: part(oauthClients, sql`${oauthClients.id} IN (SELECT o.id FROM oauth_clients o WHERE o.created_at < ${new Date(at - UNUSED_CLIENT_MS).toISOString()}::timestamptz
+    credentials: oldest(credentials),
+    logins: oldest(deviceLogins),
+    codes: oldest(enrollmentCodes, sql` AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.enrollment_id = e.id)`),
+    clients: part(oauthClients, sql`${oauthClients.id} IN (SELECT o.id FROM oauth_clients o WHERE o.created_at < ${clientCutoff}
       AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.client IS NOT NULL AND (c.client::jsonb ->> 'id') = o.id::text) ORDER BY o.created_at, o.id LIMIT ${DELETE_MOST})`),
   };
   let telling: Promise<void> | undefined;
@@ -133,8 +138,8 @@ export async function expire(vault: Pick<Running, 'db' | 'keys' | 'now'>, ask: A
   } finally {
     await telling;
   }
-  await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${new Date(at - SPENT_MS).toISOString()}::timestamptz LIMIT ${DELETE_MOST})),
-    approvals AS (DELETE FROM mcp_approvals WHERE id IN (SELECT id FROM mcp_approvals WHERE expires_at < ${before} LIMIT ${DELETE_MOST}))
+  await ask(sql`WITH spent AS (DELETE FROM spent_id_tokens WHERE hash IN (SELECT hash FROM spent_id_tokens WHERE spent_at < ${spentCutoff} LIMIT ${DELETE_MOST})),
+    approvals AS (DELETE FROM mcp_approvals WHERE id IN (SELECT id FROM mcp_approvals WHERE expires_at < ${cutoff} LIMIT ${DELETE_MOST}))
     SELECT 1`);
   return telling !== undefined;
 }

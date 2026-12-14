@@ -1,4 +1,4 @@
-import type { JsonObject } from './json.ts';
+import { decodeJson, isJsonObject, type JsonObject } from './json.ts';
 import { computeFailure, computeMethods, signMethod } from './compute.ts';
 import { credentialPath, type ProxiedCredential } from './credential.ts';
 import type {
@@ -11,10 +11,24 @@ export type {
 } from './credential.ts';
 import { bodyDigest, bodyLine, contentDigest, createProof, declaredDigest, generateProofKey, thumbprint, type ProofKey, type PublicJwk } from './dpop.ts';
 import { CoffreError, createClient, type CoffreClient } from './index.ts';
+import {
+  createWorkloadState,
+  defaultClientEnv,
+  selectCurrent,
+  shouldRefreshNonce,
+  stepWorkload,
+  type ClientRuntimeEnv,
+  type ClientTimer,
+  type NonceState,
+  type WorkloadMachineEffect,
+  type WorkloadMachineEvent,
+  type WorkloadSession,
+} from './workload-machine.ts';
 import { sleep, type Proof, type ProofContext } from './workload-proofs.ts';
 
 export { aws, azure, enrollment, fly, gcp, github, keyAudience, kubernetes, KUBERNETES_TOKEN, oidc, vercel } from './workload-proofs.ts';
 export type { AwsCredentials, PlatformProof, Proof, ProofContext } from './workload-proofs.ts';
+export type { ClientRuntimeEnv } from './workload-machine.ts';
 export { CoffreError } from './index.ts';
 export {
   bytesInput, COMPUTE_BATCH_FIELDS, COMPUTE_OPERATIONS, decodePlaintext, decodeRewrapped, isVersion, measureWireBytes,
@@ -32,6 +46,7 @@ export type WorkloadOptions = {
   fetch?: Fetch;
   log?: (line: string) => void;
   sigterm?: boolean;
+  env?: ClientRuntimeEnv;
 };
 
 export type NarrowOptions = {
@@ -79,16 +94,12 @@ export interface CoffreBinding {
   rewrapBatch(cipher: string, items: readonly RewrapBatchItem[], options?: BatchOptions & { place?: string }): Promise<(Rewrapped | null)[]>;
 }
 
-type Session = { token: string; expiresAt: number; notAfter: number; places: string[]; issuedAt: number };
-
-type Nonces = { value: string | undefined; at: number; seq: number; sent: number };
-type Sent = { seq: number; at: number };
-const dispatch = (nonces: Nonces): Sent => ({ seq: ++nonces.sent, at: Date.now() });
-
-const FRESH_NONCE_MS = 100_000;
-const FULL_MS = 5 * 60_000;
-const PENDING_MS = 10 * 60_000;
-const ENROLLMENT_RENEW_MS = 30_000;
+type NonceAdapter = {
+  current(): NonceState;
+  dispatch(): { seq: number; at: number };
+  note(response: { headers: { get(name: string): string | null } }, sent: { seq: number; at: number }): void;
+  invalidate(): void;
+};
 
 const LOGOUT_MS = 3000;
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -98,11 +109,19 @@ const TERMINATING = new WeakSet<object>();
 
 const UPGRADES = new WeakMap<Workload, { sign: (url: string) => Promise<Record<string, string>>; refused: () => void }>();
 
+async function readJsonBody(response: Response): Promise<JsonObject | null> {
+  const text = await response.text().catch(() => '');
+  if (text === '') return null;
+  const decoded = decodeJson(text);
+  return decoded.ok && isJsonObject(decoded.value) ? decoded.value : null;
+}
+
 export async function workload(options: WorkloadOptions): Promise<Workload> {
   const url = new URL(options.url);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/.test(url.hostname))) {
     throw new TypeError(`workload() talks to coffre over https, or http on this machine: not ${url.origin}`);
   }
+  const env = options.env ?? defaultClientEnv;
   const origin = url.origin;
   const base: Fetch = options.fetch ?? ((input, init) => fetch(input, init));
   const log = options.log ?? ((line: string) => console.error(line));
@@ -110,33 +129,110 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
   const lifetime = new AbortController();
   const proofFetch: ProofContext['fetch'] = (input, init = {}) => base(input, { ...init, signal: init.signal ? anySignal([init.signal, lifetime.signal]) : lifetime.signal });
   const context: ProofContext = { audience: origin, jkt: await thumbprint(key.jwk), fetch: proofFetch, log, signal: lifetime.signal };
-  const nonces: Nonces = { value: undefined, at: 0, seq: 0, sent: 0 };
   const enrolled = options.proof.kind === 'enrollment';
+
+  let state = createWorkloadState(
+    {
+      service: options.service,
+      enrolled,
+      proofName: options.proof.name,
+      singleUse: options.proof.singleUse === true,
+      fixedCode: options.proof.fixedCode === true,
+    },
+    env.clock(),
+  );
+
+  const timers: Record<'renew' | 'prove', ClientTimer | undefined> = { renew: undefined, prove: undefined };
+  const clearTimer = (which: keyof typeof timers) => {
+    env.scheduler.clearTimeout(timers[which]);
+    timers[which] = undefined;
+  };
+  const scheduleAt = (which: keyof typeof timers, when: number, run: () => void) => {
+    clearTimer(which);
+    if (state.phase.kind === 'closed') return;
+    const delay = Math.max(0, when - env.clock());
+    const timer = delay > 2_147_483_647
+      ? env.scheduler.setTimeout(() => scheduleAt(which, when, run), 2_147_483_647)
+      : env.scheduler.setTimeout(run, delay);
+    timers[which] = timer;
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  };
+
+  const dispatchEvent = (event: WorkloadMachineEvent): readonly WorkloadMachineEffect[] => {
+    const stepped = stepWorkload(state, event, env.clock());
+    state = stepped.state;
+    return stepped.effects;
+  };
+
+  const nonces: NonceAdapter = {
+    current: () => state.nonces,
+    dispatch: () => {
+      dispatchEvent({ type: 'nonce_dispatch' });
+      return { seq: state.nonces.sent, at: env.clock() };
+    },
+    note: (response, sent) => {
+      dispatchEvent({ type: 'nonce_received', seq: sent.seq, sentAt: sent.at, nonce: response.headers.get('dpop-nonce') });
+    },
+    invalidate: () => {
+      dispatchEvent({ type: 'nonce_invalidate' });
+    },
+  };
   const api = apiOf({ origin, base, key, nonces });
 
-  let toldToWait = 0;
+  const runEffects = (effects: readonly WorkloadMachineEffect[]): string[] => {
+    const logoutTokens: string[] = [];
+    for (const effect of effects) {
+      switch (effect.type) {
+        case 'schedule_renew':
+          scheduleAt('renew', effect.at, () => void renew());
+          break;
+        case 'clear_renew':
+          clearTimer('renew');
+          break;
+        case 'schedule_prove':
+          scheduleAt('prove', effect.at, () => void Promise.allSettled([prove()]));
+          break;
+        case 'clear_prove':
+          clearTimer('prove');
+          break;
+        case 'start_prove':
+          void Promise.allSettled([prove()]);
+          break;
+        case 'log':
+          log(effect.line);
+          break;
+        case 'logout':
+          logoutTokens.push(...effect.tokens);
+          break;
+        case 'abort':
+          lifetime.abort();
+          break;
+        case 'wait_exchange':
+          break;
+      }
+    }
+    return logoutTokens;
+  };
 
-  const exchange = async (): Promise<Session> => {
-    const start = Date.now();
-    toldToWait = 0;
-    const said = new Set<string>();
-    const say = (line: string) => void (said.has(line) || (said.add(line), log(line)));
+  const exchange = async (): Promise<WorkloadSession> => {
     for (;;) {
       lifetime.signal.throwIfAborted();
       const proof = await options.proof.prove(context);
-      const url = `${origin}/api/auth/workload`;
-      const sent = dispatch(nonces);
-      const dpop = await createProof(key, { method: 'POST', url });
+      const authUrl = `${origin}/api/auth/workload`;
+      const sent = nonces.dispatch();
+      const dpop = await createProof(key, { method: 'POST', url: authUrl });
       lifetime.signal.throwIfAborted();
-      const response = await base(url, {
+      const response = await base(authUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json', dpop },
         body: JSON.stringify({ service: options.service, proof }),
         signal: lifetime.signal,
         redirect: 'error',
       });
-      note(nonces, response, sent);
-      const body = (await response.json().catch(() => null)) as JsonObject | null;
+      nonces.note(response, sent);
+      const body = await readJsonBody(response);
       const [expiresAt, notAfter] = [
         typeof body?.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN,
         typeof body?.notAfter === 'string' ? Date.parse(body.notAfter) : Number.NaN,
@@ -144,149 +240,125 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       if (response.status === 200 && typeof body?.token === 'string' && Number.isFinite(expiresAt) && Number.isFinite(notAfter)) {
         options.proof.accepted?.();
         const places = Array.isArray(body.places) ? body.places.filter((place): place is string => typeof place === 'string' && PLACE.test(place)) : [];
-        return { token: body.token, expiresAt, notAfter, places, issuedAt: Date.now() };
+        return { token: body.token, expiresAt, notAfter, places, issuedAt: env.clock() };
       }
       const reason = typeof body?.reason === 'string' ? body.reason : undefined;
-      const pending = response.status === 202;
-      if (pending || (response.status === 429 && reason === 'full')) {
-        const delay = retryAfter(response, pending ? 5000 : 30_000);
-        const deadline = start + (pending ? PENDING_MS : FULL_MS);
-        if (Date.now() + delay <= deadline) {
-          say(pending
-            ? `coffre: ${options.service}'s session waits for a person to approve it in coffre`
-            : `coffre: ${options.service}'s enrollment code holds all the sessions it admits; waiting for one to end, up to 5 minutes`);
-          await sleep(delay, lifetime.signal);
-          if (Date.now() <= deadline) continue;
-        }
+      const waitEffects = dispatchEvent({
+        type: 'exchange_wait_check',
+        status: response.status,
+        reason,
+        retryAfterMs: retryAfter(response, 0),
+      });
+      runEffects(waitEffects);
+      const waitEffect = waitEffects.find((e): e is Extract<WorkloadMachineEffect, { type: 'wait_exchange' }> => e.type === 'wait_exchange');
+      if (waitEffect !== undefined) {
+        await sleep(waitEffect.delayMs, lifetime.signal);
+        if (env.clock() <= waitEffect.deadline) continue;
       }
       if (reason === 'replayed' && options.proof.spent !== undefined && (await options.proof.spent(context))) continue;
-      toldToWait = retryAfter(response, 0);
       throw refusal(response.status, body, `${origin} would not sign ${options.service} in with its ${options.proof.name} proof`);
     }
   };
 
-  let session: Session | null = await exchange();
-  if (options.place !== undefined && !session.places.includes(options.place)) {
-    await logout(api, session.token).catch(() => undefined);
-    throw new Error(`${options.service} reaches ${session.places.join(', ') || 'no environment'}, not ${options.place}`);
+  runEffects(dispatchEvent({ type: 'exchange_start' }));
+  const initial = await exchange();
+  if (options.place !== undefined && !initial.places.includes(options.place)) {
+    await logout(api, initial.token).catch(() => undefined);
+    throw new Error(`${options.service} reaches ${initial.places.join(', ') || 'no environment'}, not ${options.place}`);
   }
-  let places = session.places;
-  let roots: Session[] = [session];
-  let closed = false;
-  let attempt: Promise<Session> | null = null;
-  let failure: { error: unknown; terminal: boolean } | null = null;
-  let tries = 0;
-  const renewals = new WeakMap<Session, Promise<void>>();
-  const timers: Partial<Record<'renew' | 'prove', Timer>> = {};
-  const at = (which: keyof typeof timers, when: number, run: () => void) => {
-    clearTimeout(timers[which]);
-    if (closed) return;
-    const delay = Math.max(0, when - Date.now());
-    timers[which] = delay > 2_147_483_647
-      ? setTimeout(() => at(which, when, run), 2_147_483_647)
-      : setTimeout(run, delay);
-    (timers[which] as { unref?: () => void }).unref?.();
-  };
+  runEffects(dispatchEvent({ type: 'exchange_succeeded', session: initial }));
 
-  const scheduleRenew = () => {
-    void renew();
-  };
+  let attempt: Promise<WorkloadSession> | null = null;
+  const renewals = new Map<string, Promise<void>>();
 
-  const planRenewal = (held: Session) => {
-    const now = Date.now();
-    at('renew', enrolled ? now + ENROLLMENT_RENEW_MS : now + Math.max(1000, (held.expiresAt - now) / 2), scheduleRenew);
-  };
-
-  const reprove = () => void Promise.allSettled([prove()]);
-  const plan = (held: Session) => {
-    clearTimeout(timers.prove);
-    planRenewal(held);
-    if (!enrolled) at('prove', held.notAfter - (held.notAfter - held.issuedAt) / 10, reprove);
-  };
-
-  const prove = (): Promise<Session> => {
+  const prove = (): Promise<WorkloadSession> => {
     if (attempt !== null) return attempt;
-    if (failure?.terminal === true) return Promise.reject(failure.error);
-    clearTimeout(timers.prove);
+    if (state.failure?.terminal === true) return Promise.reject(state.failure.error);
+    runEffects(dispatchEvent({ type: 'exchange_start' }));
     attempt = exchange()
       .then((next) => {
-        if (closed) {
-          void Promise.allSettled([logout(api, next.token)]);
+        const effects = dispatchEvent({ type: 'exchange_succeeded', session: next });
+        const toLogout = runEffects(effects);
+        if (state.phase.kind === 'closed') {
+          for (const token of toLogout) void Promise.allSettled([logout(api, token)]);
           throw new Error(`${options.service}'s session with coffre is closed`);
         }
-        session = next;
-        places = next.places;
-        roots = [...roots.filter((root) => root.notAfter > Date.now()), next];
-        failure = null;
-        tries = 0;
-        plan(next);
         return next;
       })
       .catch((error: unknown) => {
-        if (closed) throw error;
-        const spent = error instanceof CoffreError && error.reason === 'replayed' && options.proof.singleUse === true;
-        if (spent) log(`coffre: ${options.service}'s ${options.proof.name} proof was spent, and it gives no fresh one: the session ends at its expiry`);
-        const expired = enrolled && options.proof.fixedCode === true && error instanceof CoffreError && error.reason === 'expired';
-        failure = { error, terminal: spent || expired || (error instanceof CoffreError && error.reason === 'superseded') };
-        if (!failure.terminal) at('prove', Date.now() + Math.max(backoff(tries++), toldToWait * (1 + Math.random() / 2)), reprove);
+        if (state.phase.kind === 'closed') throw error;
+        const reason = error instanceof CoffreError ? error.reason : undefined;
+        runEffects(
+          dispatchEvent({
+            type: 'exchange_failed',
+            error,
+            reason,
+            retryAfterMs: 0,
+            jitter1: env.rng(),
+            jitter2: env.rng(),
+          }),
+        );
         throw error;
       })
-      .finally(() => (attempt = null));
+      .finally(() => {
+        attempt = null;
+      });
     return attempt;
   };
 
   const renew = (): Promise<void> => {
-    const held = session;
-    if (held === null || closed) return Promise.resolve();
-    const running = renewals.get(held);
+    const held = state.session;
+    if (held === null || state.phase.kind === 'closed') return Promise.resolve();
+    const running = renewals.get(held.token);
     if (running !== undefined) return running;
+    dispatchEvent({ type: 'renew_start' });
     const renewal = (async () => {
       try {
         const { response, body } = await api('/api/auth/workload/renew', held.token, undefined, lifetime.signal);
         if (response.ok && typeof body?.expiresAt === 'string') {
-          held.expiresAt = Date.parse(body.expiresAt);
-          if (session === held) planRenewal(held);
+          runEffects(dispatchEvent({ type: 'renew_succeeded', token: held.token, expiresAt: Date.parse(body.expiresAt) }));
           return;
         }
-        if ((response.status !== 401 && response.status !== 403) || askedNonce(response)) throw new Error(`renewal answered ${response.status}`);
-        if (session === held) lose();
+        const unauthorized = (response.status === 401 || response.status === 403) && !askedNonce(response);
+        if (unauthorized) {
+          runEffects(dispatchEvent({ type: 'renew_failed', token: held.token, unauthorized: true }));
+          return;
+        }
+        throw new Error(`renewal answered ${response.status}`);
       } catch {
-        if (session !== held) return;
-        if (Date.now() >= held.expiresAt) return lose();
-        at('renew', Math.min(Date.now() + (enrolled ? 5000 : 30_000), held.expiresAt), scheduleRenew);
+        runEffects(dispatchEvent({ type: 'renew_failed', token: held.token, unauthorized: false }));
       }
-    })().finally(() => renewals.delete(held));
-    renewals.set(held, renewal);
+    })().finally(() => {
+      renewals.delete(held.token);
+    });
+    renewals.set(held.token, renewal);
     return renewal;
   };
 
-  const lose = () => {
-    if (closed) return;
-    session = null;
-    clearTimeout(timers.renew);
-    reprove();
+  const current = async (): Promise<WorkloadSession> => {
+    const decision = selectCurrent(state, env.clock());
+    switch (decision.kind) {
+      case 'closed':
+        throw new Error(`${options.service}'s session with coffre is closed`);
+      case 'session':
+        return decision.session;
+      case 'await_exchange':
+        if (attempt !== null) return attempt;
+        return prove();
+      case 'error':
+        throw decision.error;
+      case 'need_prove':
+        return prove();
+    }
   };
 
-  const current = async (): Promise<Session> => {
-    if (closed) throw new Error(`${options.service}'s session with coffre is closed`);
-    if (session !== null && Date.now() < session.expiresAt - 5000) return session;
-    if (attempt !== null) return attempt;
-    if (failure !== null) throw failure.error;
-    return prove();
-  };
-
-  plan(session);
-
-  const signals = (globalThis as { process?: NodeJS.Process }).process;
+  const signals = typeof process !== 'undefined' ? process : undefined;
   let closing: Promise<void> | null = null;
   const close = () =>
     (closing ??= (async () => {
-      closed = true;
-      lifetime.abort();
-      for (const timer of Object.values(timers)) clearTimeout(timer);
-      session = null;
+      const toLogout = runEffects(dispatchEvent({ type: 'close' }));
       try {
-        const ended = await Promise.allSettled(roots.filter((root) => root.notAfter > Date.now()).map((root) => logout(api, root.token)));
+        const ended = await Promise.allSettled(toLogout.map((token) => logout(api, token)));
         const failed = ended.find((each): each is PromiseRejectedResult => each.status === 'rejected');
         if (failed !== undefined) throw failed.reason;
       } finally {
@@ -295,8 +367,9 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
       }
     })());
   const onTerm = () => {
-    const alone = signals!.listeners('SIGTERM').every((listener) => TERMINATING.has(listener));
-    void Promise.allSettled([close()]).then(() => alone && signals!.listenerCount('SIGTERM') === 0 && signals!.kill(signals!.pid, 'SIGTERM'));
+    if (signals === undefined) return;
+    const alone = signals.listeners('SIGTERM').every((listener) => TERMINATING.has(listener));
+    void Promise.allSettled([close()]).then(() => alone && signals.listenerCount('SIGTERM') === 0 && signals.kill(signals.pid, 'SIGTERM'));
   };
   if (options.sigterm !== false) {
     TERMINATING.add(onTerm);
@@ -309,26 +382,26 @@ export async function workload(options: WorkloadOptions): Promise<Workload> {
     key,
     nonces,
     api,
+    env,
     service: options.service,
     place: options.place,
     current,
-    places: () => places,
+    places: () => [...state.places],
     refresh: renew,
     close,
   });
 }
 
-type Timer = ReturnType<typeof setTimeout>;
-
 type Core = {
   origin: string;
   base: Fetch;
   key: ProofKey;
-  nonces: Nonces;
+  nonces: NonceAdapter;
   api: Api;
+  env: ClientRuntimeEnv;
   service: string;
   place: string | undefined;
-  current: () => Promise<Session>;
+  current: () => Promise<WorkloadSession>;
   places: () => string[];
   refresh: () => Promise<void>;
   close: () => Promise<void>;
@@ -345,7 +418,7 @@ function surface(core: Core): Workload {
     }
   };
   const fresh = async () => {
-    if (Date.now() - nonces.at > FRESH_NONCE_MS) await core.refresh().catch(() => undefined);
+    if (shouldRefreshNonce(nonces.current(), core.env.clock())) await core.refresh().catch(() => undefined);
   };
 
   const go = async (input: RequestInfo | URL, init: RequestInit | undefined, hops: number): Promise<Response> => {
@@ -367,8 +440,9 @@ function surface(core: Core): Workload {
       const headers = new Headers(content);
       if (bytes !== null) headers.set('content-length', String(bytes.length));
       headers.set('authorization', `DPoP ${token}`);
-      headers.set('dpop', await createProof(key, { method: request.method, url: request.url, token, ...(nonces.value === undefined ? {} : { nonce: nonces.value }), content: { headers: content, body: line } }));
-      const sent = dispatch(nonces);
+      const nonceValue = nonces.current().value;
+      headers.set('dpop', await createProof(key, { method: request.method, url: request.url, token, ...(nonceValue === undefined ? {} : { nonce: nonceValue }), content: { headers: content, body: line } }));
+      const sent = nonces.dispatch();
       const response = await core.base(request.url, {
         method: request.method,
         headers,
@@ -377,7 +451,7 @@ function surface(core: Core): Workload {
         redirect: 'manual',
         ...(stream === null ? {} : { duplex: 'half' }),
       } as RequestInit);
-      note(nonces, response, sent);
+      nonces.note(response, sent);
       return response;
     };
     let response: Response;
@@ -511,9 +585,10 @@ function surface(core: Core): Workload {
       await fresh();
       const { token } = await core.current();
       const url = target.replace(/^ws/, 'http');
-      return { authorization: `DPoP ${token}`, dpop: await createProof(key, { method: 'GET', url, token, ...(nonces.value === undefined ? {} : { nonce: nonces.value }) }) };
+      const nonceValue = nonces.current().value;
+      return { authorization: `DPoP ${token}`, dpop: await createProof(key, { method: 'GET', url, token, ...(nonceValue === undefined ? {} : { nonce: nonceValue }) }) };
     },
-    refused: () => (nonces.at = 0),
+    refused: () => nonces.invalidate(),
   });
   return workload;
 }
@@ -521,7 +596,7 @@ function surface(core: Core): Workload {
 function child(parent: Core, key: ProofKey, token: string, expiresAt: number, places: string[]): Workload {
   let closed = false;
   let closing: Promise<void> | null = null;
-  const held: Session = { token, expiresAt, notAfter: expiresAt, places, issuedAt: Date.now() };
+  const held: WorkloadSession = { token, expiresAt, notAfter: expiresAt, places, issuedAt: parent.env.clock() };
   const api = apiOf({ origin: parent.origin, base: parent.base, key, nonces: parent.nonces });
   return surface({
     ...parent,
@@ -530,7 +605,7 @@ function child(parent: Core, key: ProofKey, token: string, expiresAt: number, pl
     places: () => places,
     place: parent.place !== undefined && places.includes(parent.place) ? parent.place : undefined,
     current: async () => {
-      if (closed || Date.now() >= held.expiresAt) throw new Error(`this narrowed session of ${parent.service} has ended`);
+      if (closed || parent.env.clock() >= held.expiresAt) throw new Error(`this narrowed session of ${parent.service} has ended`);
       return held;
     },
     refresh: parent.refresh,
@@ -570,15 +645,6 @@ export function fromCoffre(coffre: Workload, minter: string): () => Promise<{ ac
   };
 }
 
-function note(nonces: Nonces, response: { headers: { get(name: string): string | null } }, sent: Sent): void {
-  const nonce = response.headers.get('dpop-nonce');
-  if (nonce !== null && nonce !== '' && sent.seq > nonces.seq) {
-    nonces.value = nonce;
-    nonces.at = sent.at;
-    nonces.seq = sent.seq;
-  }
-}
-
 type Api = (path: string, token: string, body?: unknown, signal?: AbortSignal, method?: 'POST' | 'PATCH') => Promise<{ response: Response; body: JsonObject | null }>;
 
 function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
@@ -588,7 +654,7 @@ function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
     const request = new Request(core.origin + path, { method, headers, ...(signal === undefined ? {} : { signal }) });
     const content = json === undefined || method === 'PATCH' ? undefined : { headers, body: await bodyDigest(json) };
     const response = await signedApiRequest(core, token, request, json, content);
-    return { response, body: (await response.json().catch(() => null)) as JsonObject | null };
+    return { response, body: await readJsonBody(response) };
   };
 }
 
@@ -598,18 +664,19 @@ async function signedApiRequest(
 ): Promise<Response> {
   const { method, url, signal } = request;
   const send = async () => {
-    const sent = dispatch(nonces);
+    const sent = nonces.dispatch();
     const headers = new Headers(request.headers);
     headers.set('authorization', `DPoP ${token}`);
+    const nonceValue = nonces.current().value;
     headers.set('dpop', await createProof(key, {
       method,
       url,
       token,
-      ...(nonces.value === undefined ? {} : { nonce: nonces.value }),
+      ...(nonceValue === undefined ? {} : { nonce: nonceValue }),
       ...(content === undefined ? {} : { content }),
     }));
     const response = await base(url, { method, headers, ...(body === undefined ? {} : { body }), signal, redirect: 'error' });
-    note(nonces, response, sent);
+    nonces.note(response, sent);
     return response;
   };
   const response = await send();
@@ -665,10 +732,6 @@ function refused(status: number, error: unknown, reason: unknown, what: string):
 function retryAfter(response: Response, fallback: number): number {
   const seconds = Number(response.headers.get('retry-after'));
   return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : fallback;
-}
-
-function backoff(tries: number): number {
-  return Math.min(60_000, 1000 * 2 ** tries) * (0.75 + Math.random() / 2);
 }
 
 function anySignal(signals: AbortSignal[]): AbortSignal {

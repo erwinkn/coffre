@@ -6,7 +6,7 @@ import test from 'node:test';
 // Exercise the expression the real final job runs, including rejected states.
 const workflow = readFileSync(new URL('../.github/workflows/validate.yml', import.meta.url), 'utf8');
 const expression = workflow.match(/Require full validation[\s\S]*?jq -e '([\s\S]*?)' <<</)[1];
-const jobs = ['checks', 'tests', 'schema', 'formal', 'proofs', 'quint', 'workers', 'node', 'consumer', 'compat', 'image'];
+const jobs = ['checks', 'tests', 'schema', 'proofs', 'quint', 'workers', 'node', 'consumer', 'compat', 'image'];
 const shards = [1, 2, 3, 4];
 function needs(fast, changed = true) {
     const input = {
@@ -108,8 +108,8 @@ test('only a successful classification of an unchanged PR permits skipping compa
 
 // Run the actual job predicates with the same states as the final gate.
 test('only compat has a second skip condition and every heavy job runs if classification fails', () => {
-    const predicates = [...workflow.matchAll(/^  ([\w-]+):\n    needs: (?:changes|\[changes, formal-plan, formal-shard\])\n    if: \$\{\{ (always\(\).*?) \}\}/gm)];
-    assert.deepEqual(predicates.map(([, job]) => job).sort(), [...jobs, 'formal-plan'].sort());
+    const predicates = [...workflow.matchAll(/^  ([\w-]+):\n    needs: changes\n    if: \$\{\{ (always\(\).*?) \}\}/gm)];
+    assert.deepEqual(predicates.map(([, job]) => job).sort(), [...jobs].sort());
     for (const [, job, expression] of predicates) {
         const run = new Function('needs', 'github', 'always', 'cancelled', `return (${expression});`);
         const runs = (input, event = 'pull_request', cancelled = false) => run(input, { event_name: event }, () => true, () => cancelled);
@@ -159,58 +159,5 @@ test('the Tests matrix covers both passes exactly once, keeping the local lint a
         const result = spawnSync('scripts/test-suite.sh', ['--list', '--shard', bad], { cwd, encoding: 'utf8' });
         assert.notEqual(result.status, 0);
         assert.match(result.stderr, /expected --shard/);
-    }
-});
-
-// `Formal model` answers for its plan and shards: the shards ran and held, or
-// the plan found a green run of the same inputs and they were skipped.
-const formalGate = workflow.match(/Require every shard[\s\S]*?jq -e '([\s\S]*?)' <<</)[1];
-function formalAccepted(plan, shard) {
-    const input = { 'formal-plan': plan, 'formal-shard': { result: shard } };
-    const result = spawnSync('jq', ['-e', formalGate], { input: JSON.stringify(input), encoding: 'utf8', timeout: 5000 });
-    assert.ok([0, 1].includes(result.status), result.stderr);
-    return result.status === 0;
-}
-
-test('Formal model passes on held shards or a hit, and on nothing else', () => {
-    const planned = (hit) => ({ result: 'success', outputs: { hit } });
-    assert.equal(formalAccepted(planned('false'), 'success'), true);
-    assert.equal(formalAccepted(planned('true'), 'skipped'), true);
-    for (const result of ['failure', 'cancelled', 'skipped']) {
-        assert.equal(formalAccepted(planned('false'), result), false, `shards ${result}`);
-    }
-    for (const result of ['success', 'failure', 'cancelled']) {
-        assert.equal(formalAccepted(planned('true'), result), false, `hit, shards ${result}`);
-    }
-    // A plan with no answer is no hit: the shards must have held.
-    assert.equal(formalAccepted({ result: 'success', outputs: {} }, 'skipped'), false);
-    assert.equal(formalAccepted({ result: 'success', outputs: {} }, 'success'), true);
-    for (const result of ['failure', 'cancelled', 'skipped']) {
-        assert.equal(formalAccepted({ result, outputs: { hit: 'true' } }, 'skipped'), false, `plan ${result}`);
-        assert.equal(formalAccepted({ result, outputs: { hit: 'false' } }, 'success'), false, `plan ${result}`);
-    }
-});
-
-test('the shards partition formal.sh and the workflow runs each of them', () => {
-    const list = (...args) => spawnSync('scripts/formal.sh', ['--list', ...args], { encoding: 'utf8', cwd: new URL('..', import.meta.url).pathname });
-    const all = list().stdout.trim().split('\n');
-    assert.ok(all.length > 100);
-    const matrix = workflow.match(/shard: \[([a-z, ]+)\]/)[1].split(', ');
-    assert.deepEqual(matrix, ['large', 'rest']);
-    const sharded = matrix.flatMap((shard) => list('--shard', shard).stdout.trim().split('\n'));
-    assert.deepEqual([...sharded].sort(), [...all].sort());
-    const large = list('--shard', 'large').stdout.trim().split('\n');
-    assert.ok(large.every((line) => ['Sharing', 'Mixed'].includes(line.split(/\s+/)[1])));
-});
-
-test('formal-key.sh is deterministic, keyed on the models and names the Java', () => {
-    const cwd = new URL('..', import.meta.url).pathname;
-    const key = () => spawnSync('scripts/formal-key.sh', { encoding: 'utf8', cwd });
-    const first = key();
-    assert.equal(first.status, 0, first.stderr);
-    assert.equal(key().stdout, first.stdout);
-    assert.match(first.stdout, /\nformal-[0-9a-f]{64}\n$/);
-    for (const line of ['formal/Coffre.tla', 'formal/Tunnel.cfg', 'scripts/formal.sh', '.github/workflows/validate.yml', 'java.version = ', 'java.vendor = ', 'os.arch = ']) {
-        assert.ok(first.stdout.includes(line), line);
     }
 });

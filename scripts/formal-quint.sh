@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Checks the 0.16 Quint protocol models (formal/quint/change.qnt, log.qnt,
-# rotate.qnt), requires each negative mutation (one protection off) to violate
-# its invariant, and replays generated ITF traces against real Postgres through
-# packages/vault/test/replay-change.ts and packages/vault/test/replay-log.ts.
+# rotate.qnt, enrollment.qnt, use_memory.qnt), requires each negative mutation
+# (one protection off) to violate its invariant, and replays generated ITF
+# traces against real Postgres and pure TypeScript state machines.
 #
+#   pnpm formal
 #   pnpm formal:quint
 set -euo pipefail
 
@@ -27,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for spec in formal/quint/change.qnt formal/quint/log.qnt formal/quint/rotate.qnt; do
+for spec in formal/quint/change.qnt formal/quint/log.qnt formal/quint/rotate.qnt formal/quint/enrollment.qnt formal/quint/use_memory.qnt; do
   echo "==> quint typecheck $spec"
   "$quint" typecheck "$spec"
 done
@@ -75,13 +76,26 @@ for broken in noWake noDedupe twice stale captureLate twoReads forgetful noSize 
 done
 expect_fail formal/quint/log.qnt noReads safe 20000 30
 
+expect_hold formal/quint/enrollment.qnt enrollmentSound safe 1000 30 10 enrollment
+for broken in noCapacity noLiftFence noMinterBound noFreezeCheck noSupersedeCheck; do
+  expect_fail formal/quint/enrollment.qnt "$broken" safe 5000 30
+done
+
+expect_hold formal/quint/use_memory.qnt useMemorySound safe 1000 30 10 use-memory
+for broken in noOrderCheck noGenCheck noRetireOnRefuse cachePersonReveal staleOutageSpare; do
+  expect_fail formal/quint/use_memory.qnt "$broken" safe 5000 30
+done
+
+echo "==> replaying use_memory.qnt ITF traces against UseCacheMachine"
+node --conditions=coffre:source packages/vault/test/replay-use-memory.ts "$scratch"/use-memory-*.itf.json
+
 db="$(node --input-type=module -e '
   import { randomBytes } from "node:crypto";
   console.log(`coffre_quint_${randomBytes(8).toString("hex")}`);
 ')"
 export COFFRE_TEST_DATABASE="$db"
 
-lock="${TMPDIR:-/tmp}/coffre-migrate-${UID}-${COMPOSE_PROJECT_NAME:-coffre}.lock"
+lock="${TMPDIR:-/tmp}/coffre-migrate-${UID:-0}-${COMPOSE_PROJECT_NAME:-coffre}.lock"
 if command -v flock >/dev/null; then
   flock -w 120 "$lock" ./scripts/setup-test-database.sh
 elif command -v lockf >/dev/null; then
@@ -95,3 +109,6 @@ node --conditions=coffre:source packages/vault/test/replay-change.ts "$scratch"/
 
 echo "==> replaying log.qnt ITF traces against Postgres"
 node --conditions=coffre:source packages/vault/test/replay-log.ts "$scratch"/log-one-*.itf.json "$scratch"/log-two-*.itf.json
+
+echo "==> replaying enrollment.qnt ITF traces against Postgres"
+node --conditions=coffre:source packages/vault/test/replay-enrollment.ts "$scratch"/enrollment-*.itf.json

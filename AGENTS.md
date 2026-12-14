@@ -256,23 +256,20 @@ unsupported diff select full validation.
   vault apart. `--entries` and `--members` grow the instance first. Workers' Free plan
   gives an invocation 10 ms of CPU; `request-cost.test.ts` holds a request's
   statements and rows to the same however the instance grows.
-- `pnpm formal` model-checks the 0.14 locking protocol, `formal/Coffre.tla`, and
-  the credentials, issuing, bulk-limit, tunnel and workload-access
-  protocols beside it, with TLC
-  (`docs/formal.md`): every scenario must hold, and each again without one
-  of the code's protections must fail. It needs Java 11+, and downloads TLC's
-  jar once, checked against its pinned SHA-256. A change to the locks a flow
-  takes, or what it re-checks under the head, changes the model too. CI skips
-  it when the model's inputs are unchanged (`scripts/formal-key.sh`), and
-  otherwise runs it as two shards (`scripts/formal.sh --shard`;
-  `docs/formal.md`, "In CI").
-- `pnpm formal:quint` (`scripts/formal-quint.sh`) typechecks the 0.16 Quint
-  protocol models (`formal/quint/change.qnt`, `log.qnt`, `rotate.qnt`) with
-  the pinned `@informalsystems/quint`, verifies positive runs and negative
-  mutations (each protection off must violate `safe`), and replays generated
-  ITF traces against real Postgres through `packages/vault/test/replay-change.ts`
-  and `packages/vault/test/replay-log.ts`. It needs Postgres and runs in CI on
-  every change.
+- `pnpm formal` / `pnpm formal:quint` (`scripts/formal-quint.sh`) typechecks
+  the 0.16 Quint protocol models (`formal/quint/change.qnt`, `log.qnt`,
+  `rotate.qnt`, `enrollment.qnt`, `use_memory.qnt`) with the pinned
+  `@informalsystems/quint`, verifies positive runs and negative mutations (each
+  protection off must violate `safe`), and replays generated ITF traces against
+  real Postgres (`packages/vault/test/replay-change.ts`, `replay-log.ts`,
+  `replay-enrollment.ts`) and `UseCacheMachine`
+  (`packages/vault/test/replay-use-memory.ts`). It needs Postgres and runs in
+  CI on every change (`docs/formal.md`).
+- Pure-TS deterministic simulation tests (Tier 3A DST) in
+  `packages/vault/test/dst-simulation.test.ts` and
+  `packages/client/test/workload-dst.test.ts` drive `UseCacheMachine`,
+  `SignerCore`, and `WorkloadSessionMachine` across 17,000+ seeded steps with
+  clock jumps, DB outages, crashes, tampering, and retries.
 - `pnpm formal:lean` checks the Lean proofs in `formal/lean` (`docs/formal.md`,
   "Proofs in Lean") and holds their model to `@coffre/core/access`, the AAD
   and 0.14's chain verifier on about 100,000 generated cases (`--long`,

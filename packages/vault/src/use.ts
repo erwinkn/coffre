@@ -9,11 +9,13 @@ import type { BindingPolicy, Constraints } from '@coffre/core/identity';
 import { bindings, credentials, dismissedKeys, environments, grants, identities, policy, principals, projects, proxyRoutes, roles, secrets, secretVersions } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
-import { databaseNow, endOf, hasEnrollment, type DatabaseTime } from './credential-time.ts';
+import { databaseNow, endOf, type DatabaseTime } from './credential-time.ts';
 import { boundCallerOf, callerOf, ID, live, touch, touched, touching, type BoundCaller, type Caller, type CallerRead, type CallerRows, type Workloads } from './caller.ts';
 import { bounded, keep, MOST, type Refusal, type Running } from './change.ts';
 import { pending } from './entry.ts';
+import { resolveEnv } from './env.ts';
 import { fromWire, sealedBy, type Row, type Sealed, type Wire } from './rows.ts';
+import { stepUseCache, type UseCacheEntry, type UseCacheEvent, type UseCacheOutcome, type UseCacheState } from './use-cache.ts';
 import { contextOf, natureOf } from './value.ts';
 
 export type Ask = {
@@ -77,7 +79,7 @@ type CachedDecision = {
 export type Read = {
   generation: number;
   order: number;
-  databaseTime?: DatabaseTime;
+  databaseTime: DatabaseTime;
   route?: string | null;
   routes?: string | null;
   at: number;
@@ -124,12 +126,50 @@ export type Memory = {
 export const memoryOf = (seconds: number, outageSeconds = 0): Memory => ({ seconds, readOrder: 0, reads: new Settled(), callers: new Settled(), logged: new Map(), touched: new Map(), outageSeconds, downAt: -Infinity, retired: new Map(), unlogged: new Map() });
 
 const LOGGED_MS = 60_000;
-const DOWN_MS = 2000;
 const MAX_PARENTS = 3;
 const MOST_VERSION = 2 ** 31 - 1;
 const asksRoutes = (ask: Ask) => ask.allRoutes === true || ask.purpose === 'expose';
 const matchesRoute = (ask: Ask, read: Read) => ask.route === undefined || read.route === ask.route;
 const shapeOfAsk = (ask: Ask) => JSON.stringify([ask.token?.toString('hex') ?? `bound:${ask.bound}`, ask.project, ask.environment, ask.mine, ask.keys, ask.route === undefined ? null : ask.upstream?.credential, asksRoutes(ask), ask.version ?? null, ask.includeVersions ?? null]);
+
+function toCacheState(memory: Memory): UseCacheState<Read> {
+  const entries = new Map<string, UseCacheEntry<Read>>();
+  for (const [shape, read] of memory.reads) {
+    entries.set(shape, { read, at: read.at, order: read.order, generation: read.generation, used: read.used === true });
+  }
+  return {
+    seconds: memory.seconds,
+    outageSeconds: memory.outageSeconds,
+    maxEntries: MOST,
+    generation: memory.reads.generation,
+    readOrder: memory.readOrder,
+    downAt: memory.downAt,
+    entries,
+    retired: memory.retired,
+    unlogged: memory.unlogged,
+  };
+}
+
+function syncMap<V>(target: Map<string, V>, next: ReadonlyMap<string, V>): void {
+  if (target === next) return;
+  target.clear();
+  for (const [key, value] of next) target.set(key, value);
+}
+
+function stepMemory(memory: Memory, event: UseCacheEvent<Read>, now: number): UseCacheOutcome<Read> {
+  const prev = toCacheState(memory);
+  const { state: next, outcome } = stepUseCache(prev, event, now);
+  memory.readOrder = next.readOrder;
+  memory.downAt = next.downAt;
+  if (next.entries !== prev.entries) {
+    Map.prototype.clear.call(memory.reads);
+    for (const [shape, entry] of next.entries) Map.prototype.set.call(memory.reads, shape, entry.read);
+  }
+  memory.reads.generation = next.generation;
+  syncMap(memory.retired, next.retired);
+  syncMap(memory.unlogged, next.unlogged);
+  return outcome;
+}
 
 const isVersion = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MOST_VERSION;
 
@@ -179,23 +219,20 @@ function versionRows({ version, includeVersions }: Ask): SQL {
 
 const BOUND_MS = 3_600_000;
 
-const within = (read: Read, now: number, ms: number) => now >= read.at && now < read.at + ms;
-
-const keptMs = (memory: Memory, read: Read) => Math.max(memory.seconds, read.used === true ? memory.outageSeconds : 0) * 1000;
-
-function spareOf(memory: Memory, ask: Ask, shape: string, now: number): Read | undefined {
-  if (ask.purpose !== 'use') return undefined;
-  const kept = memory.reads.get(shape);
-  return kept?.used === true && matchesRoute(ask, kept) && within(kept, now, memory.outageSeconds * 1000) ? kept : undefined;
-}
-
 export function recall(vault: Serving, ask: Ask, shape = shapeOfAsk(ask)): Read | undefined {
-  const { memory } = vault;
-  const read = memory.reads.get(shape);
-  if (read === undefined) return undefined;
-  const now = vault.now();
-  if (!within(read, now, keptMs(memory, read))) memory.reads.delete(shape);
-  return within(read, now, memory.seconds * 1000) && matchesRoute(ask, read) && remembered(ask, read) ? read : undefined;
+  const outcome = stepMemory(
+    vault.memory,
+    {
+      type: 'lookup',
+      shape,
+      purpose: ask.purpose,
+      fresh: false,
+      routeMatches: (read) => matchesRoute(ask, read),
+      isRememberable: (read) => remembered(ask, read),
+    },
+    vault.now(),
+  );
+  return outcome.kind === 'hit' ? outcome.entry.read : undefined;
 }
 
 function remembered(ask: Ask, found: Read): boolean {
@@ -205,36 +242,37 @@ function remembered(ask: Ask, found: Read): boolean {
 }
 
 function remember(memory: Memory, ask: Ask, shape: string, found: Read, at: number): void {
-  const previous = memory.reads.get(shape);
-  if ((previous?.order ?? 0) > found.order || (memory.retired.get(shape)?.order ?? 0) > found.order) return;
-  if (found.generation !== memory.reads.generation) {
-    if (previous && previous.order < found.order) memory.reads.delete(shape);
-    return;
-  }
-  const store = keptMs(memory, found) > 0 && remembered(ask, found);
-  if (!store && memory.outageSeconds > 0 && (previous || ask.purpose === 'use')) {
-    keep(memory.retired, shape, { at, order: found.order }, at - memory.outageSeconds * 1000);
-  }
-  memory.reads.replace(shape, store ? found : undefined, (read) => read.at + keptMs(memory, read) <= at);
+  stepMemory(
+    memory,
+    {
+      type: 'remember',
+      shape,
+      purpose: ask.purpose,
+      entry: { read: found, at: found.at, order: found.order, generation: found.generation, used: found.used === true },
+      rememberable: remembered(ask, found),
+    },
+    at,
+  );
 }
 
 function refused(memory: Memory, shape: string, at: number): void {
-  memory.reads.delete(shape);
-  if (memory.outageSeconds > 0) keep(memory.retired, shape, { at, order: memory.readOrder }, at - memory.outageSeconds * 1000);
+  stepMemory(memory, { type: 'refuse', shape }, at);
 }
 
 export async function read(vault: Serving, ask: Ask): Promise<Read> {
   if ((ask.token === null) === (ask.bound === null) || (ask.token !== null && ask.token.length !== 32) || (ask.keys?.length ?? 0) > 1000) throw new Error('a use names a token by its SHA-256, or the service a binding names, and 1,000 keys at most');
-  const generation = vault.memory.reads.generation;
-  const order = ++vault.memory.readOrder;
+  const env = resolveEnv(vault);
   const at = vault.now();
+  const token = stepMemory(vault.memory, { type: 'begin_read' }, at);
+  const generation = token.kind === 'read_token' ? token.generation : vault.memory.reads.generation;
+  const order = token.kind === 'read_token' ? token.order : ++vault.memory.readOrder;
   const keyed = (key: SQL) => (ask.keys === null ? sql`true` : sql`${key} = ANY(${sql.param(ask.keys)}::text[])`);
   const service = ask.bound;
   const personal = service === null && ask.mine;
   const of = (table: string, column: string) => (service === null ? sql`${sql.raw(table)} t, c WHERE t.${sql.raw(column)} = c.principal` : sql`${sql.raw(table)} t WHERE t.${sql.raw(column)} = ${service}`);
   const routeRows = sql`UNION ALL SELECT 'route', to_jsonb(t) FROM proxy_routes t`;
-  const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream!.credential}`;
-  const cCte = service === null ? sql`c AS (SELECT * FROM credentials WHERE token_hash = decode(${ask.token!.toString('hex')}, 'hex')),` : sql``;
+  const routePart = asksRoutes(ask) ? routeRows : ask.route === undefined ? sql`` : sql`${routeRows} WHERE t.name = ${ask.upstream?.credential ?? ''}`;
+  const cCte = service === null && ask.token !== null ? sql`c AS (SELECT * FROM credentials WHERE token_hash = decode(${ask.token.toString('hex')}, 'hex')),` : sql``;
   const mineCte = personal ? sql`mine AS (SELECT e.* FROM environments e, base, c WHERE e.parent_id = base.id AND e.owner = c.principal AND strpos(e.slug, '~') = 0),` : sql``;
   const mineArm = personal ? sql` UNION SELECT * FROM mine` : sql``;
   const lineageCte = service === null ? sql`,
@@ -243,7 +281,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     UNION ALL SELECT 'credential', to_jsonb(c) FROM c
     UNION ALL SELECT 'identity', to_jsonb(t) FROM identities t WHERE t.id IN (SELECT identity_id FROM c UNION ALL SELECT identity_id FROM lineage)
     UNION ALL SELECT 'ancestor', to_jsonb(t) FROM lineage t` : sql``;
-  const started = performance.now();
+  const started = env.monotonic();
   const found = await rowsOf<{ part: keyof Seen | 'route' | 'clock'; row: Wire }>(vault.db, sql`
     WITH RECURSIVE
       clock AS MATERIALIZED (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at),
@@ -288,8 +326,9 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
     const row = fromWire(table, wire);
     if (!('mac' in table) || sealedBy(vault.keys, table as Sealed, row as Row<Sealed>) !== undefined) (seen[part] as object[]).push(row);
   }
+  if (readAt === undefined) throw new Error('database clock returned no timestamp');
   return { generation, order, at, seen, opened: new Map(),
-    ...(hasEnrollment(seen.credential, seen.ancestor) && readAt !== undefined && { databaseTime: { timestamp: readAt, started } }),
+    databaseTime: { timestamp: readAt, started },
     ...(asksRoutes(ask) ? { routes: invalidRoute ? null : proxyRoutesDigest(routes) } : {}),
     ...(ask.route === undefined ? {} : { route: routes[0]?.digest ?? null }),
   };
@@ -477,9 +516,11 @@ function decide(found: Read, ask: Ask, vault: Serving, at: number, shape: string
 }
 
 export async function answer(vault: Serving, ask: Ask, found: Read, shape = shapeOfAsk(ask), down = false): Promise<Answer | Refusal> {
+  const env = resolveEnv(vault);
   const at = vault.now();
   const { memory } = vault;
-  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at, shape);
+  const decisionAt = env.databaseClock === undefined ? databaseNow(found.databaseTime, env.monotonic) : env.databaseClock();
+  const decided = decide(found, ask, vault, decisionAt, shape);
   if ('refused' in decided) {
     refused(memory, shape, at);
     return decided;
@@ -545,16 +586,17 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
   const ends = caller.credential === null ? at + BOUND_MS : endOf(caller.credential, found.seen.ancestor);
   const answered: Answer = { ...(found.route ? { route: found.route } : {}), ...(found.routes ? { routes: found.routes } : {}), principal: caller.principal, credential: as, expiresAt: new Date(ends).toISOString(), values, workload: workload && { binding: workload.binding.id, profile: workload.binding.profile, policy: workload.policy, constraints: workload.constraints } };
   if (down) {
-    const missed = memory.unlogged.get(as);
-    if (fresh.length > 0) keep(memory.unlogged, as, { at: missed?.at ?? at, uses: (missed?.uses ?? 0) + 1 }, -Infinity);
+    if (fresh.length > 0) stepMemory(memory, { type: 'record_unlogged', credentialKey: as }, at);
     return answered;
   }
   if (fresh.length > 0) {
     const ids = [...new Set(fresh.map((item) => item.held.id))];
     const loggedAt = vault.now();
-    const written = found.databaseTime ? databaseNow(found.databaseTime) : loggedAt;
+    const written = env.databaseClock === undefined ? databaseNow(found.databaseTime, env.monotonic) : env.databaseClock === vault.now ? loggedAt : env.databaseClock();
     const unlogged = ask.purpose === 'use' ? memory.unlogged.get(as) : undefined;
-    const said = (objects: string[], items: readonly Given[], name: (item: Given) => string, more: JsonObject = {}) => pending(vault.keys[0]!, {
+    const key = vault.keys[0];
+    if (key === undefined) throw new Error('a vault has at least one signing key');
+    const said = (objects: string[], items: readonly Given[], name: (item: Given) => string, more: JsonObject = {}) => pending(key, {
       kept: false,
       action: 'secret.read',
       actor: caller.principal,
@@ -563,7 +605,7 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
       ip: ask.ip,
       objects: [...new Set(objects)],
       detail: { purpose: ask.purpose, ...more, keys: items.map((item) => ({ key: name(item), secret: item.held.id, version: item.version.version, ...(item.asked === item.held ? {} : { through: item.asked.id }) })) },
-    }, written, [], found.databaseTime !== undefined);
+    }, written, [], env.uuid);
     const who = [`principal:${caller.principal}`, ...(caller.credential === null ? caller.bindings.map((row) => `binding:${row.id}`) : [`credential:${caller.credential.id}`])];
     const entry = said([`project:${project.id}`, `environment:${environment.id}`, ...who, ...fresh.flatMap((item) => [`secret:${item.held.id}`, `secret:${item.asked.id}`])], fresh, (item) => item.key,
       { ...ask.upstream, ...(unlogged === undefined ? {} : { unlogged: { since: new Date(unlogged.at).toISOString(), uses: unlogged.uses } }) });
@@ -574,9 +616,12 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
       if (bucket === undefined) sources.set(item.held.environmentId, [item]);
       else bucket.push(item);
     }
-    const entries = [entry, ...[...sources.values()].map((items) => said([`project:${items[0]!.held.projectId}`, `environment:${items[0]!.held.environmentId}`, ...who, ...items.map((item) => `secret:${item.held.id}`)], items, (item) => item.held.key))];
-    const time = sql`${new Date(loggedAt).toISOString()}::timestamptz`;
-    const since = sql`${new Date(loggedAt - vault.cap.windowMs).toISOString()}::timestamptz`;
+    const entries = [entry, ...[...sources.values()].flatMap((items) => {
+      const [firstItem] = items;
+      return firstItem === undefined ? [] : [said([`project:${firstItem.held.projectId}`, `environment:${firstItem.held.environmentId}`, ...who, ...items.map((item) => `secret:${item.held.id}`)], items, (item) => item.held.key)];
+    })];
+    const time = sql`${new Date(written).toISOString()}::timestamptz`;
+    const since = sql`${new Date(written - vault.cap.windowMs).toISOString()}::timestamptz`;
     const moved = used === null ? undefined : touching(memory, used, ask.ip, at, sql`(SELECT ok FROM cap)`);
     const [checked] = await bounded<{ ok: boolean }>(vault.db, sql`
       WITH ids AS (SELECT id FROM unnest(${sql.param(ids)}::uuid[]) AS id),
@@ -592,10 +637,11 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
       return { refused: 'bulk_limit' };
     }
     for (const each of entries) vault.wake(each.hash);
-    if (unlogged !== undefined && memory.unlogged.get(as) === unlogged) memory.unlogged.delete(as);
+    if (unlogged !== undefined) stepMemory(memory, { type: 'clear_unlogged', credentialKey: as, expected: unlogged }, at);
     for (const item of fresh) memory.logged.set(mark(item), { at: loggedAt });
-    keep(memory.logged, mark(fresh[0]!), { at: loggedAt }, at - LOGGED_MS);
-    if (moved !== undefined) touched(memory, used!, at);
+    const [firstFresh] = fresh;
+    if (firstFresh !== undefined) keep(memory.logged, mark(firstFresh), { at: loggedAt }, at - LOGGED_MS);
+    if (moved !== undefined && used !== null) touched(memory, used, at);
   } else if (used !== null) await touch(vault, used, ask.ip, at);
   if (ask.purpose === 'use') found.used = true;
   remember(memory, ask, shape, found, at);
@@ -605,10 +651,12 @@ export async function answer(vault: Serving, ask: Ask, found: Read, shape = shap
 export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> {
   if (ask.version !== undefined) throw new TypeError('peek does not support versioned reads');
   if (ask.purpose === 'use' && ask.upstream === null) ask = { ...ask, allRoutes: true };
+  const env = resolveEnv(vault);
   const shape = shapeOfAsk(ask);
   const found = (ask.fresh === true ? undefined : recall(vault, ask, shape)) ?? (await read(vault, ask));
   const at = vault.now();
-  const decided = decide(found, ask, vault, found.databaseTime ? databaseNow(found.databaseTime) : at, shape);
+  const decisionAt = env.databaseClock === undefined ? databaseNow(found.databaseTime, env.monotonic) : env.databaseClock();
+  const decided = decide(found, ask, vault, decisionAt, shape);
   if ('refused' in decided) {
     refused(vault.memory, shape, at);
     return decided;
@@ -625,22 +673,35 @@ export async function peek(vault: Serving, ask: Ask): Promise<Peeked | Refusal> 
 export async function use(vault: Serving, ask: Ask): Promise<Answer | Refusal> {
   const { memory } = vault;
   const shape = shapeOfAsk(ask);
-  const found = ask.fresh === true ? undefined : recall(vault, ask, shape);
   const now = vault.now();
-  const spare = spareOf(memory, ask, shape, now);
-  if (spare !== undefined && now >= memory.downAt && now < memory.downAt + DOWN_MS) return answer(vault, ask, spare, shape, true);
+  const lookup = stepMemory(
+    memory,
+    {
+      type: 'lookup',
+      shape,
+      purpose: ask.purpose,
+      fresh: ask.fresh === true,
+      routeMatches: (r) => matchesRoute(ask, r),
+      isRememberable: (r) => remembered(ask, r),
+    },
+    now,
+  );
+  if (lookup.kind === 'outage_spare') return answer(vault, ask, lookup.entry.read, shape, true);
   try {
-    if (found !== undefined) return await answer(vault, ask, found, shape);
+    if (lookup.kind === 'hit') return await answer(vault, ask, lookup.entry.read, shape);
     const rows = await read(vault, ask);
-    memory.downAt = -Infinity;
+    stepMemory(memory, { type: 'mark_up' }, now);
     if (memory.outageSeconds > 0) remember(memory, ask, shape, rows, now);
     return await answer(vault, ask, rows, shape);
   } catch (error) {
     if (error instanceof KekUnavailableError || !isUnreachable(error)) throw error;
     const failed = vault.now();
-    memory.downAt = failed;
-    const left = spareOf(memory, ask, shape, failed);
-    if (left === undefined) throw error;
-    return answer(vault, ask, left, shape, true);
+    const fallback = stepMemory(
+      memory,
+      { type: 'mark_down', shape, purpose: ask.purpose, routeMatches: (r) => matchesRoute(ask, r) },
+      failed,
+    );
+    if (fallback.kind !== 'outage_spare') throw error;
+    return answer(vault, ask, fallback.entry.read, shape, true);
   }
 }

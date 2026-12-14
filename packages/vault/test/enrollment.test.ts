@@ -341,27 +341,36 @@ test('an Owner can promote while a target grant is about to expire', async () =>
   assert.equal(answer(await vault.change(promote(code.id))).promoted, code.id);
 });
 
-test('mint and promotion check the issuer on its credential clock and date the code on the database clock', async () => {
+test('mint and promotion check the issuer and date the code on the single authoritative database clock', async () => {
   const fastNow = () => Date.now() + 120_000;
+  const slowNow = () => Date.now() - 120_000;
   const fast = openLocalVault(world.db, { ...world, passkeys: 'required' }, { wake: world.wake, now: fastNow });
+  const slow = openLocalVault(world.db, { ...world, memory: memoryOf(0) }, { wake: world.wake, now: slowNow });
   const account = identity(owner);
   await write(world, ...rows('identities', account));
-  await amend(world, 'credentials', sql`label = 'owner'`, { kind: 'browser', identityId: account.id, confirmedAt: new Date(fastNow()) });
+  await amend(world, 'credentials', sql`label = 'owner'`, { kind: 'browser', identityId: account.id, confirmedAt: new Date(Date.now()) });
   const code = answer(await fast.change(mint('code')));
   assert.ok(Math.abs(Date.parse(code.createdAt) - Date.now()) < 5000);
   await amend(world, 'credentials', sql`label = 'ci'`, { expiresAt: new Date(Date.now() + 60_000) });
-  assert.deepEqual(await fast.caller(shown('ci')), { refused: 'unauthenticated' });
-  assert.deepEqual(await fast.change(mint('late', 'ci')), { refused: 'unauthenticated' });
-  assert.deepEqual(await fast.change(promote(code.id, 'ci')), { refused: 'unauthenticated' });
+  assert.ok('holds' in await fast.caller(shown('ci')));
+  const minted = answer(await fast.change(mint('live', 'ci')));
+  assert.equal(answer(await fast.change(promote(minted.id, 'ci'))).promoted, minted.id);
+  await amend(world, 'credentials', sql`label = 'ci'`, { expiresAt: new Date(Date.now() - 1000) });
+  assert.deepEqual(await slow.caller(shown('ci')), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.change(mint('late', 'ci')), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.change(promote(code.id, 'ci')), { refused: 'unauthenticated' });
 });
 
-test('an enrolled caller revokes a live ordinary service token on the token’s issuer clock', async () => {
+test('an enrolled caller revokes a live ordinary service token on the authoritative database clock and refuses an expired one despite Worker skew', async () => {
   const slowNow = () => Date.now() - 120_000;
   const slow = openLocalVault(world.db, { ...world, memory: memoryOf(0) }, { wake: world.wake, now: slowNow });
-  const ordinary = credential('ordinary', app, { scope, expiresAt: new Date(slowNow() + 60_000) });
-  await write(world, ...rows('credentials', ordinary));
+  const expired = credential('expired-ordinary', app, { scope, expiresAt: new Date(slowNow() + 60_000) });
+  const ordinary = credential('ordinary', app, { scope, expiresAt: new Date(Date.now() + 60_000) });
+  await write(world, ...rows('credentials', expired, ordinary));
   answer(await vault.change(mint('code')));
   answer(await slow.change(signin('code', 'enrolled')));
+  assert.deepEqual(await slow.caller(shown('expired-ordinary')), { refused: 'unauthenticated' });
+  assert.deepEqual(await slow.change({ ...shown('enrolled', key), op: 'credential.end', credential: expired.id, of: { member: app } }), { refused: 'unknown_credential' });
   assert.ok('holds' in await slow.caller(shown('ordinary')));
   assert.deepEqual(answer(await slow.change({ ...shown('enrolled', key), op: 'credential.end', credential: ordinary.id, of: { member: app } })), { credential: ordinary.id });
   assert.deepEqual(await slow.caller(shown('ordinary')), { refused: 'unauthenticated' });
@@ -411,7 +420,8 @@ test('a principal shares one exposure window across credentials, and its enrolle
   await signer.run(true);
   const read = { project: 'market', environment: 'prod', mine: false, purpose: 'reveal' as const, upstream: null };
   assert.ok('values' in await fast.use({ ...shown('root', key), ...read, keys: ['A'] }));
-  assert.deepEqual(await rowsOf(world.owner, sql`SELECT (extract(epoch FROM seen_at) * 1000)::float8 AS at FROM exposures`), [{ at: wall }]);
+  const [exposure] = await rowsOf<{ at: number }>(world.owner, sql`SELECT (extract(epoch FROM seen_at) * 1000)::float8 AS at FROM exposures`);
+  assert.ok(exposure !== undefined && Math.abs(exposure.at - Date.now()) < 5000);
   assert.deepEqual(await fast.use({ ...shown('bearer'), ...read, keys: ['B'] }), { refused: 'bulk_limit' });
   await signer.run(true);
   assert.deepEqual(await signer.take(), []);

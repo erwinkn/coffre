@@ -13,6 +13,10 @@ type ViaParts = {
   viaCaller: ReturnType<typeof part<typeof credentials>>;
 };
 
+function viaRows(seen: Seen<ViaParts>): { approval: Row<typeof mcpApprovals> | undefined; connection: Row<typeof credentials> | undefined } {
+  return { approval: seen.viaApproval[0], connection: seen.viaConnection[0] };
+}
+
 export function through<P extends Parts, A, C>(operation: Operation<P, A, C>, via: unknown, token: Buffer): Operation<P & ViaParts, A, C> {
   const { connection, approval, digest } = (typeof via === 'object' && via !== null ? via : {}) as JsonObject;
   if (typeof connection !== 'string' || !UUID.test(connection) || typeof approval !== 'string' || !UUID.test(approval) || typeof digest !== 'string' || !HASH.test(digest)) {
@@ -32,18 +36,17 @@ export function through<P extends Parts, A, C>(operation: Operation<P, A, C>, vi
   return {
     ...operation,
     read,
-    decide(seen, at, unsealed, checked, rode, clocks) {
-      const callerAt = clocks?.caller ?? at;
-      const plan = operation.decide(seen, at, unsealed, checked, rode, clocks);
+    decide(seen, at, unsealed, checked, rode, firstBeside) {
+      const plan = operation.decide(seen, at, unsealed, checked, rode, firstBeside);
       if ('refused' in plan) return plan;
-      if (!stands(seen, plan.entry.credential, callerAt)) return { refused: 'disconnected' };
-      const [row] = seen.viaApproval as Row<typeof mcpApprovals>[];
-      if (row === undefined || !waiting(row, connection, digest, callerAt)) return { refused: 'unknown_approval' };
-      const [standing] = seen.viaConnection as Row<typeof credentials>[];
+      if (!stands(seen, plan.entry.credential, at)) return { refused: 'disconnected' };
+      const { approval: row, connection: standing } = viaRows(seen);
+      if (row === undefined || !waiting(row, connection, digest, at)) return { refused: 'unknown_approval' };
+      if (standing === undefined) return { refused: 'disconnected' };
       return {
         ...plan,
-        writes: [...plan.writes, amended(mcpApprovals, row, { status: 'approved', decidedAt: new Date(callerAt) })],
-        until: Math.min(plan.until ?? Infinity, at + (Math.min(heldUntil(row), heldUntil(standing!)) - callerAt)),
+        writes: [...plan.writes, amended(mcpApprovals, row, { status: 'approved', decidedAt: new Date(at) })],
+        until: Math.min(plan.until ?? Infinity, Math.min(heldUntil(row), heldUntil(standing))),
         entry: withVia(plan.entry),
       };
     },
