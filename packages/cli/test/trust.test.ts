@@ -131,7 +131,9 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   await assert.rejects(bindingFrom({ ...flags, 'claim-prefix': ['sub'] }, lookup), /--claim-prefix takes <name>=<value>/);
   await assert.rejects(bindingFrom({ gcp: '104729384756102938475', 'claim-prefix': ['sub=a/'] }, lookup, { platforms }), /--claim-prefix is a custom binding's/);
   await assert.rejects(bindingFrom({ github: 'acme/api', workflow: 'deploy.yml', branch: 'main', 'claim-prefix': ['ref=refs/'] }, lookup), /--claim-prefix is a custom binding's/);
-  await assert.rejects(bindingFrom({ ...flags, workload: undefined }, lookup), /--repeats is a key-bound session's: add --workload/);
+  const { workload: _w, ...withoutWorkload } = flags;
+  const { repeats: _r, ...withoutRepeats } = flags;
+  await assert.rejects(bindingFrom(withoutWorkload, lookup), /--repeats is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest`, 'role-id': ROLE_ID, repeats: true }, lookup), /an aws binding takes .*, not --repeats/);
   const plan = { ...made, issuer: CAPY, jwksUri: 'https://api.capy.ai/oidc/jwks.json', keys: null, scope: { 'market/dev': 'viewer' as const }, withheld: [] as string[], replaces: [], policy: { repeats: true as const } };
   assert.equal(describePlan('token:capy', plan, null), [
@@ -151,13 +153,13 @@ test('a custom binding takes a claim by its prefix, whole segments ended by "/",
   const longer = await bindingFrom({ ...flags, 'token-minutes': '120' }, lookup, { service: 'token:capy' });
   assert.deepEqual(longer.policy, { repeats: true, tokenMinutes: 120 });
   assert.deepEqual(checkPolicy('custom', longer.policy, { service: 'token:capy' }), { repeats: true, tokenMinutes: 120 });
-  await assert.rejects(bindingFrom({ ...flags, repeats: undefined, 'token-minutes': '120' }, lookup), /tokenMinutes is for a binding whose tokens repeat/);
+  await assert.rejects(bindingFrom({ ...withoutRepeats, 'token-minutes': '120' }, lookup), /tokenMinutes is for a binding whose tokens repeat/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '0' }, lookup), /tokenMinutes is a whole number from 1 to 1440/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '2h' }, lookup), /--token-minutes takes a whole number, not 2h/);
   await assert.rejects(bindingFrom({ ...flags, 'token-minutes': '1441' }, lookup, { uploaded: true }), /from 1 to 1440/);
   assert.deepEqual((await bindingFrom({ ...flags, 'token-minutes': '120' }, lookup, { uploaded: true })).policy, { repeats: true, tokenMinutes: 120 });
-  await assert.rejects(bindingFrom({ ...flags, workload: undefined, 'token-minutes': '120' }, lookup), /is a key-bound session's: add --workload/);
+  await assert.rejects(bindingFrom({ ...withoutWorkload, 'token-minutes': '120' }, lookup), /is a key-bound session's: add --workload/);
   await assert.rejects(bindingFrom({ aws: `arn:aws:iam::${ACCOUNT}:role/ingest`, 'role-id': ROLE_ID, 'token-minutes': '120' }, lookup), /an aws binding takes .*, not --token-minutes/);
   const tokens = (tokenMinutes: number) => policyLines('custom', { repeats: true, tokenMinutes }).find((line) => line.startsWith('  tokens'));
   assert.equal(tokens(120), '  tokens   never spent: one signs in again, for any key, until its exp, 2 hours after its iat at most');

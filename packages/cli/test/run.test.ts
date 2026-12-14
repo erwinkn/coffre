@@ -403,7 +403,7 @@ test('run, export and get read again, once, when the access policy changed under
     assert.equal(read.code, 0, read.stderr);
     check(read.stdout);
     assert.equal(read.stderr, '');
-    assert.deepEqual(coffre.requests, [`reveal ${args[1]}`, `reveal ${args[1]}`], args[0]);
+    assert.deepEqual(coffre.requests, [`reveal ${args[1]}`, `reveal ${args[1]}`], args[0]!);
   }
 });
 

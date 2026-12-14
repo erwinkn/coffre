@@ -118,11 +118,11 @@ async function measure<T>(deployment: Deployment, request: () => Promise<T>): Pr
   for (let quiet = 0; quiet < 3; ) {
     await sleep(50);
     const now = cpu(of);
-    const moved = Object.keys(now).reduce((sum, name) => sum + now[name] - last[name], 0);
+    const moved = Object.keys(now).reduce((sum, name) => sum + (now[name] ?? 0) - (last[name] ?? 0), 0);
     quiet = moved < 0.1 ? quiet + 1 : 0;
     last = now;
   }
-  return Object.fromEntries(Object.keys(last).map((name) => [name, last[name] - before[name]]));
+  return Object.fromEntries(Object.keys(last).map((name) => [name, (last[name] ?? 0) - (before[name] ?? 0)]));
 }
 
 const PROJECT = 'bench';
@@ -201,7 +201,7 @@ async function populate(deployment: Deployment) {
     await admin.api.access.set(member, { [APP]: 'viewer' });
   }
   const sql = await deployment.database();
-  const entries = async () => Number((await sql.query<{ n: string }>('SELECT count(*) AS n FROM log'))[0].n);
+  const entries = async () => Number((await sql.query<{ n: string }>('SELECT count(*) AS n FROM log'))[0]?.n ?? 0);
   let written = await entries();
   while (written < count('entries')) {
     let next = 0;
@@ -274,9 +274,9 @@ if (values.hot) {
 
 const deployment = await boot(kind, resolve(dir), {
   port: Number(values.port),
-  postgres: values.postgres,
-  runtime: values.runtime,
-  vaultRuntime: values['vault-runtime'],
+  ...(values.postgres === undefined ? {} : { postgres: values.postgres }),
+  ...(values.runtime === undefined ? {} : { runtime: values.runtime }),
+  ...(values['vault-runtime'] === undefined ? {} : { vaultRuntime: values['vault-runtime'] }),
 });
 try {
   const people = await populate(deployment);
@@ -300,9 +300,9 @@ try {
 }
 
 function report(asked: Path[], cold: Map<string, Record<string, number>[]>, warm: Map<string, Record<string, number>[]>): void {
-  const median = (xs: number[]) => {
+  const median = (xs: number[]): number => {
     const sorted = [...xs].sort((a, b) => a - b);
-    return sorted.length === 0 ? NaN : sorted[Math.floor((sorted.length - 1) / 2)];
+    return sorted[Math.floor((sorted.length - 1) / 2)] ?? NaN;
   };
   const max = (xs: number[]) => Math.max(...xs);
   const groups = Object.keys(deployment.serving());

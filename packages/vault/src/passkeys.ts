@@ -37,7 +37,7 @@ function ceremony(input: Touch | NewPasskey, expected: Expected, type: 'webauthn
   if (!timingSafeEqual(hash(expected.rpId), auth.subarray(0, 32))) throw new InvalidPasskey('relying party');
   const flags = auth[32];
   const required = type === 'webauthn.create' ? 0x45 : 0x05;
-  if ((flags & required) !== required || ((flags & 0x10) !== 0 && (flags & 0x08) === 0)) throw new InvalidPasskey('authenticator flags');
+  if (flags === undefined || (flags & required) !== required || ((flags & 0x10) !== 0 && (flags & 0x08) === 0)) throw new InvalidPasskey('authenticator flags');
   return { proof: { drawnAt: challenge.drawnAt, challengeDigest: challenge.digest }, credentialId, clientData, auth };
 }
 
@@ -74,9 +74,11 @@ function p1363(der: Buffer): Buffer<ArrayBuffer> {
     if (!length || length > 33 || pos + length > der.length) throw invalid();
     let value = der.subarray(pos, pos + length);
     pos += length;
-    if (value[0] >= 128) throw invalid();
-    if (value[0] === 0) {
-      if (value.length < 2 || value[1] < 128) throw invalid();
+    const firstByte = value[0];
+    if (firstByte === undefined || firstByte >= 128) throw invalid();
+    if (firstByte === 0) {
+      const secondByte = value[1];
+      if (secondByte === undefined || secondByte < 128) throw invalid();
       value = value.subarray(1);
     }
     if (value.length > 32) throw invalid();

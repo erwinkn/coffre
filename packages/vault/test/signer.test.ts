@@ -77,7 +77,8 @@ async function proven(): Promise<void> {
   );
   assert.ok(head !== undefined && checked(vault.keys, (key) => key.entries, headText(head), head.mac) !== undefined, 'the head is under the vault\'s MAC');
   for (const kept of [true, false]) {
-    const [size, root] = kept ? [head.keptSize, head.keptRoot] : [head.agingSize, head.agingRoot];
+    const size: number = kept ? head.keptSize : head.agingSize;
+    const root: string = kept ? head.keptRoot : head.agingRoot;
     const nodes = nodesFrom(tileMap(await rowsOf<{ level: number; index: number; hashes: Buffer }>(vault.owner, sql`SELECT level::int, number::int AS index, hashes FROM log_tiles WHERE kept = ${kept}`)));
     const entries = await rowsOf<{ leaf: number; body: string }>(vault.owner, sql`SELECT leaf::int, body FROM log WHERE kept = ${kept} ORDER BY leaf`);
     assert.deepEqual(entries.map((entry) => entry.leaf), Array.from({ length: size }, (_, leaf) => leaf));

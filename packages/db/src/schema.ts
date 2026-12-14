@@ -1,3 +1,32 @@
+import type { Permission } from '@coffre/core/access';
+import type {
+  BindingId,
+  CredentialId,
+  CredentialKind,
+  DeviceDecision,
+  DeviceLoginId,
+  EnrollmentId,
+  EnvironmentId,
+  GrantId,
+  IdentityId,
+  McpApprovalId,
+  McpApprovalStatus,
+  OAuthClientId,
+  OperationId,
+  PairHalf,
+  PairId,
+  PasskeyId,
+  PrincipalId,
+  PrincipalStatus,
+  ProjectId,
+  ProxyRouteName,
+  SecretId,
+  SecretVersionId,
+  ServicePrincipalId,
+  Sha256Hex,
+  UserPrincipalId,
+} from '@coffre/core/brands';
+import type { WorkloadProfile } from '@coffre/core/workloads';
 import { getTableName, sql, type BuildExtraConfigColumns } from 'drizzle-orm';
 import {
   bigint,
@@ -80,7 +109,7 @@ const placeColumns = () => ({
 const expiryIndex = (table: string, { expiresAt }: { expiresAt: AnyPgColumn }) => index(`${table}_expiry_idx`).on(expiresAt);
 
 export const projects = pgTable('projects', ...sealedTable({
-  id: uuid().primaryKey(),
+  id: uuid().$type<ProjectId>().primaryKey(),
   ...placeColumns(),
   folder: text(),
 }, (table) => [
@@ -90,11 +119,11 @@ export const projects = pgTable('projects', ...sealedTable({
 ]));
 
 export const environments = pgTable('environments', ...sealedTable({
-  id: uuid().primaryKey(),
-  projectId: uuid('project_id').notNull(),
+  id: uuid().$type<EnvironmentId>().primaryKey(),
+  projectId: uuid('project_id').$type<ProjectId>().notNull(),
   ...placeColumns(),
-  parentId: uuid('parent_id'),
-  owner: text(),
+  parentId: uuid('parent_id').$type<EnvironmentId>(),
+  owner: text().$type<UserPrincipalId>(),
   protected: boolean().notNull(),
   frozenCredentials: text('frozen_credentials').array().notNull(),
 }, (table) => [
@@ -114,9 +143,9 @@ export const environments = pgTable('environments', ...sealedTable({
 ]));
 
 export const secrets = pgTable('secrets', ...sealedTable({
-  id: uuid().primaryKey(),
-  projectId: uuid('project_id').notNull(),
-  environmentId: uuid('environment_id').notNull(),
+  id: uuid().$type<SecretId>().primaryKey(),
+  projectId: uuid('project_id').$type<ProjectId>().notNull(),
+  environmentId: uuid('environment_id').$type<EnvironmentId>().notNull(),
   key: text().notNull(),
   createdAt: at('created_at').notNull(),
   updatedAt: at('updated_at').notNull(),
@@ -125,13 +154,13 @@ export const secrets = pgTable('secrets', ...sealedTable({
   minVersion: integer('min_version'),
   archivedAt: at('archived_at'),
   folder: text(),
-  sourceId: uuid('source_id'),
+  sourceId: uuid('source_id').$type<SecretId>(),
   sourceSetAt: at('source_set_at'),
   sourceSetBy: text('source_set_by'),
   nature: text({ enum: ['plain', 'secret', 'sensitive'] }),
   recipe: text(),
-  pairId: uuid('pair_id'),
-  pairHalf: text('pair_half'),
+  pairId: uuid('pair_id').$type<PairId>(),
+  pairHalf: text('pair_half').$type<PairHalf>(),
 }, (table) => [
   unique('secrets_project_id_environment_id_key_key').on(table.projectId, table.environmentId, table.key),
   keyCheck('secrets', table.key),
@@ -157,8 +186,8 @@ export const secrets = pgTable('secrets', ...sealedTable({
 export const secretVersions = pgTable(
   'secret_versions',
   {
-    id: uuid().primaryKey(),
-    secretId: uuid('secret_id').notNull(),
+    id: uuid().$type<SecretVersionId>().primaryKey(),
+    secretId: uuid('secret_id').$type<SecretId>().notNull(),
     version: integer().notNull(),
     envelopeVersion: integer('envelope_version').notNull(),
     ciphertext: bytea().notNull(),
@@ -185,7 +214,7 @@ export const secretVersions = pgTable(
 );
 
 export const dismissedKeys = pgTable('dismissed_keys', ...sealedTable({
-  environmentId: uuid('environment_id').notNull(),
+  environmentId: uuid('environment_id').$type<EnvironmentId>().notNull(),
   key: text().notNull(),
   dismissedAt: at('dismissed_at').notNull(),
   dismissedBy: text('dismissed_by').notNull(),
@@ -198,8 +227,8 @@ export const dismissedKeys = pgTable('dismissed_keys', ...sealedTable({
 ], { macFirst: true }));
 
 export const principals = pgTable('principals', ...sealedTable({
-  id: text().primaryKey(),
-  status: text().notNull(),
+  id: text().$type<PrincipalId>().primaryKey(),
+  status: text().$type<PrincipalStatus>().notNull(),
   role: text().notNull(),
   scope: text(),
   passkeys: integer(),
@@ -221,11 +250,11 @@ export const principals = pgTable('principals', ...sealedTable({
 ]));
 
 export const grants = pgTable('grants', ...sealedTable({
-  id: uuid().primaryKey(),
-  principal: text().notNull(),
+  id: uuid().$type<GrantId>().primaryKey(),
+  principal: text().$type<PrincipalId>().notNull(),
   generation: integer().notNull(),
-  projectId: uuid('project_id'),
-  environmentId: uuid('environment_id'),
+  projectId: uuid('project_id').$type<ProjectId>(),
+  environmentId: uuid('environment_id').$type<EnvironmentId>(),
   role: text().notNull(),
   expiresAt: at('expires_at'),
   grantedAt: at('granted_at').notNull(),
@@ -247,8 +276,8 @@ export const roles = pgTable('roles', ...sealedTable({
   id: text().notNull(),
   name: text().notNull(),
   description: text().notNull(),
-  permissions: text().array().notNull(),
-  protected: text().array().notNull(),
+  permissions: text().array().$type<Permission[]>().notNull(),
+  protected: text().array().$type<Permission[]>().notNull(),
 }, (table) => [
   primaryKey({ name: 'roles_pkey', columns: [table.instance, table.id] }),
   check('roles_id_check', sql`${table.id} ~ ${ROLE_ID}`),
@@ -266,12 +295,12 @@ export const policy = pgTable('policy', ...sealedTable({
 ]));
 
 export const identities = pgTable('identities', ...sealedTable({
-  id: uuid().primaryKey(),
+  id: uuid().$type<IdentityId>().primaryKey(),
   provider: text().notNull(),
   subject: text().notNull(),
   issuerHash: text('issuer_hash').notNull(),
   generation: integer().notNull(),
-  principal: text().notNull(),
+  principal: text().$type<UserPrincipalId>().notNull(),
   email: text(),
   ...created(),
   lastSignInAt: at('last_sign_in_at'),
@@ -287,10 +316,10 @@ export const identities = pgTable('identities', ...sealedTable({
 ]));
 
 export const bindings = pgTable('bindings', ...sealedTable({
-  id: uuid().primaryKey(),
-  principal: text().notNull(),
+  id: uuid().$type<BindingId>().primaryKey(),
+  principal: text().$type<ServicePrincipalId>().notNull(),
   generation: integer().notNull(),
-  profile: text().notNull(),
+  profile: text().$type<WorkloadProfile>().notNull(),
   issuer: text().notNull(),
   jwksUri: text('jwks_uri').notNull(),
   jwks: text(),
@@ -312,16 +341,16 @@ export const bindings = pgTable('bindings', ...sealedTable({
 ]));
 
 export const credentials = pgTable('credentials', ...sealedTable({
-  id: uuid().primaryKey(),
-  kind: text().notNull(),
+  id: uuid().$type<CredentialId>().primaryKey(),
+  kind: text().$type<CredentialKind>().notNull(),
   tokenHash: bytea('token_hash').notNull(),
   tokenHint: text('token_hint'),
   confirmedAt: at('confirmed_at'),
   previousTokenHash: bytea('previous_token_hash'),
   codeHash: bytea('code_hash'),
   generation: integer().notNull(),
-  principal: text().notNull(),
-  identityId: uuid('identity_id'),
+  principal: text().$type<PrincipalId>().notNull(),
+  identityId: uuid('identity_id').$type<IdentityId>(),
   scope: text(),
   places: text(),
   label: text(),
@@ -335,7 +364,7 @@ export const credentials = pgTable('credentials', ...sealedTable({
   notAfter: at('not_after'),
   ancestors: text(),
   constraints: text(),
-  enrollmentId: uuid('enrollment_id'),
+  enrollmentId: uuid('enrollment_id').$type<EnrollmentId>(),
   approvedAt: at('approved_at'),
   approvedBy: text('approved_by'),
   run: text(),
@@ -371,7 +400,7 @@ export const credentials = pgTable('credentials', ...sealedTable({
 ]));
 
 export const deviceLogins = pgTable('device_logins', ...sealedTable({
-  id: uuid().primaryKey(),
+  id: uuid().$type<DeviceLoginId>().primaryKey(),
   deviceCodeHash: bytea('device_code_hash').notNull(),
   userCode: text('user_code').notNull(),
   clientLabel: text('client_label'),
@@ -379,9 +408,9 @@ export const deviceLogins = pgTable('device_logins', ...sealedTable({
   createdAt: at('created_at').notNull(),
   expiresAt: at('expires_at').notNull(),
   decidedAt: at('decided_at'),
-  decision: text(),
+  decision: text().$type<DeviceDecision>(),
   generation: integer().notNull().default(0),
-  principal: text(),
+  principal: text().$type<UserPrincipalId>(),
   consumedAt: at('consumed_at'),
 }, (table) => [
   unique('device_logins_device_code_hash_key').on(table.deviceCodeHash),
@@ -400,13 +429,13 @@ export const deviceLogins = pgTable('device_logins', ...sealedTable({
 ], { macFirst: true }));
 
 export const enrollmentCodes = pgTable('enrollment_codes', ...sealedTable({
-  id: uuid().primaryKey(),
-  bindingId: uuid('binding_id').notNull(),
+  id: uuid().$type<EnrollmentId>().primaryKey(),
+  bindingId: uuid('binding_id').$type<BindingId>().notNull(),
   codeHash: bytea('code_hash').notNull(),
   codeHint: text('code_hint').notNull(),
   scope: text().notNull(),
   ...created(),
-  createdWith: uuid('created_with'),
+  createdWith: uuid('created_with').$type<CredentialId>(),
   expiresAt: at('expires_at').notNull(),
   supersededAt: at('superseded_at'),
 }, (table) => [
@@ -430,7 +459,7 @@ export const spentIdTokens = pgTable(
 );
 
 export const oauthClients = pgTable('oauth_clients', ...sealedTable({
-  id: uuid().primaryKey(),
+  id: uuid().$type<OAuthClientId>().primaryKey(),
   name: text().notNull(),
   redirectUris: text('redirect_uris').notNull(),
   createdAt: at('created_at').notNull(),
@@ -443,12 +472,12 @@ export const oauthClients = pgTable('oauth_clients', ...sealedTable({
 export const mcpApprovals = pgTable(
   'mcp_approvals',
   {
-    id: uuid().primaryKey(),
-    connectionId: uuid('connection_id').notNull(),
+    id: uuid().$type<McpApprovalId>().primaryKey(),
+    connectionId: uuid('connection_id').$type<CredentialId>().notNull(),
     tool: text().notNull(),
     arguments: text().notNull(),
     digest: bytea().notNull(),
-    status: text().notNull(),
+    status: text().$type<McpApprovalStatus>().notNull(),
     outcome: text(),
     createdAt: at('created_at').notNull(),
     expiresAt: at('expires_at').notNull(),
@@ -540,8 +569,8 @@ export const logHead = pgTable(
 export const exposures = pgTable(
   'exposures',
   {
-    principal: text().notNull(),
-    secretId: uuid('secret_id').notNull(),
+    principal: text().$type<PrincipalId>().notNull(),
+    secretId: uuid('secret_id').$type<SecretId>().notNull(),
     seenAt: at('seen_at').notNull(),
   },
   (table) => [
@@ -562,11 +591,11 @@ export const auditArchive = pgTable(
     decision: text().notNull(),
     code: text(),
     subjectPrincipal: text('subject_principal'),
-    projectId: uuid('project_id'),
-    environmentId: uuid('environment_id'),
-    secretId: uuid('secret_id'),
-    secretVersionId: uuid('secret_version_id'),
-    operationId: uuid('operation_id'),
+    projectId: uuid('project_id').$type<ProjectId>(),
+    environmentId: uuid('environment_id').$type<EnvironmentId>(),
+    secretId: uuid('secret_id').$type<SecretId>(),
+    secretVersionId: uuid('secret_version_id').$type<SecretVersionId>(),
+    operationId: uuid('operation_id').$type<OperationId>(),
     requestId: text('request_id'),
     sourceIp: text('source_ip'),
     relatedSeq: bigint('related_seq', { mode: 'bigint' }),
@@ -584,9 +613,9 @@ export const {
 } = relationsOf({ projects, environments, secrets, secretVersions });
 
 export const proxyRoutes = pgTable('proxy_routes', ...sealedTable({
-  name: text().primaryKey(),
+  name: text().$type<ProxyRouteName>().primaryKey(),
   definition: text().notNull(),
-  digest: text().notNull(),
+  digest: text().$type<Sha256Hex>().notNull(),
   savedBy: text('saved_by').notNull(),
   savedAt: at('saved_at').notNull(),
 }, (t) => [
@@ -596,8 +625,8 @@ export const proxyRoutes = pgTable('proxy_routes', ...sealedTable({
 ], { macName: 'proxy_routes_mac' }));
 
 export const passkeys = pgTable('passkeys', ...sealedTable({
-  id: uuid().primaryKey(),
-  principal: text().notNull().references(() => principals.id),
+  id: uuid().$type<PasskeyId>().primaryKey(),
+  principal: text().$type<UserPrincipalId>().notNull().references(() => principals.id),
   generation: integer().notNull(),
   credentialId: bytea('credential_id').notNull().unique(),
   publicKey: bytea('public_key').notNull(),

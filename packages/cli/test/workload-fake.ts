@@ -82,7 +82,13 @@ export async function fakeCoffre(options: FakeOptions = {}) {
     }
     const proof = req.headers.dpop;
     if (typeof proof !== 'string') return 'dpop';
-    const verified = await verifyProof(proof, { method: req.method!, url: `${publicUrl}${req.url}`, jkt: session.jkt, token, content });
+    const verified = await verifyProof(proof, {
+      method: req.method!,
+      url: `${publicUrl}${req.url}`,
+      jkt: session.jkt,
+      ...(token === undefined ? {} : { token }),
+      ...(content === undefined ? {} : { content }),
+    });
     if (!verified.ok) return verified.reason;
     const epoch = epochs.find((each) => each.nonce === verified.nonce);
     if (epoch === undefined) {
@@ -103,7 +109,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
       notAfter,
       places: sessionPlaces,
       revoked: false,
-      parent,
+      ...(parent === undefined ? {} : { parent }),
     };
     sessions.set(session.token, session);
     return session;
@@ -202,7 +208,7 @@ export async function fakeCoffre(options: FakeOptions = {}) {
             await new Promise((resolve) => setTimeout(resolve, options.planDelayMs));
           }
           const headers = status >= 300 && status < 400 ? { location: url.pathname } : undefined;
-          return answer(res, { status, headers, body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
+          return answer(res, { status, ...(headers === undefined ? {} : { headers }), body: (typeof options.plan === 'function' ? options.plan(place) : options.plan) ?? { environment: place, values: {}, credentials: [], tunnels: {} } });
         }
         record('200');
         forwarded.push(sent);

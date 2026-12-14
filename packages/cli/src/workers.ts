@@ -250,8 +250,9 @@ export class Cloudflare {
     const name = ownersVar(workers.vault.vars);
     const admins = workers.vault.vars[name];
     const prefilled = placeholder(admins) && found.email !== null;
+    const initialOwners = placeholder(admins) ? (found.email ?? '') : admins;
     const owners = (await textLine(keys, out, s, 'First Owner', 'their GitHub email, or several, comma-separated: each owns coffre', {
-      initial: placeholder(admins) ? (found.email ?? '') : admins,
+      ...(initialOwners === undefined ? {} : { initial: initialOwners }),
       note: `${prefilled ? "That's your Cloudflare email. " : ''}Each must be an email on the GitHub account its owner will sign in with, or nobody can take coffre over.`,
       check: adminsProblem,
     })).split(',').map((email) => email.trim()).join(',');

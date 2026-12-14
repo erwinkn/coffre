@@ -7,8 +7,7 @@ import postgres, { type Options, type Sql } from './postgres-js/index.ts';
 
 export type PostgresClient = Sql;
 
-export type ClientOptions = Pick<Options, 'max' | 'idle_timeout' | 'connect_timeout' | 'max_lifetime' | 'onnotice' | 'debug' | 'onclose' | 'onconnect'> & {
-  socket?: Options['socket'];
+export type ClientOptions = Pick<Options, 'max' | 'idle_timeout' | 'connect_timeout' | 'max_lifetime' | 'onnotice' | 'debug' | 'onclose' | 'onconnect' | 'socket'> & {
   application_name?: string;
   connection?: Record<string, string | number | boolean>;
 };

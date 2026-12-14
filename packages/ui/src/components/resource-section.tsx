@@ -11,12 +11,12 @@ import { EmptyState, ErrorLine, Timestamp } from './ui';
 export type ResourceColumn<T> = {
   readonly id: string;
   readonly header: ReactNode;
-  readonly icon?: ComponentType<{ size: number }>;
-  readonly headerClassName?: string;
-  readonly headerTitle?: string;
-  readonly cellClassName?: string | ((item: T) => string | undefined);
-  readonly cellLabel?: string | ((item: T) => string | undefined);
-  readonly cellTitle?: (item: T) => string | undefined;
+  readonly icon?: ComponentType<{ size: number }> | undefined;
+  readonly headerClassName?: string | undefined;
+  readonly headerTitle?: string | undefined;
+  readonly cellClassName?: string | ((item: T) => string | undefined) | undefined;
+  readonly cellLabel?: string | ((item: T) => string | undefined) | undefined;
+  readonly cellTitle?: ((item: T) => string | undefined) | undefined;
   readonly render: (item: T, index: number, status: ItemStatus) => ReactNode;
 };
 
@@ -71,7 +71,7 @@ export function AccountCell({ icon, title, detail, detailClassName, extra }: {
   icon: ReactNode;
   title: ReactNode;
   detail?: ReactNode;
-  detailClassName?: string;
+  detailClassName?: string | undefined;
   extra?: ReactNode;
 }) {
   return (
@@ -89,37 +89,37 @@ export function AccountCell({ icon, title, detail, detailClassName, extra }: {
 }
 
 export type ResourceSectionProps<T, AddVars = never> = {
-  id?: string;
+  id?: string | undefined;
   title?: ReactNode;
   description?: ReactNode;
   cardActions?: ReactNode;
-  ariaLabel?: string;
-  wide?: boolean;
+  ariaLabel?: string | undefined;
+  wide?: boolean | undefined;
   banner?: ReactNode;
   items: readonly T[] | { error: string };
   idOf: (item: T) => string;
-  queryKey?: QueryKey;
-  tableClassName?: string;
+  queryKey?: QueryKey | undefined;
+  tableClassName?: string | undefined;
   columns: readonly ResourceColumn<T>[];
-  numbered?: boolean;
-  linkRow?: boolean;
-  rowClassName?: (item: T, status: ItemStatus) => string | undefined;
-  actionsLabel?: string;
-  actions?: (item: T, status: ItemStatus) => ReactNode;
-  actionCellClassName?: string;
-  actionsHidden?: boolean;
+  numbered?: boolean | undefined;
+  linkRow?: boolean | undefined;
+  rowClassName?: ((item: T, status: ItemStatus) => string | undefined) | undefined;
+  actionsLabel?: string | undefined;
+  actions?: ((item: T, status: ItemStatus) => ReactNode) | undefined;
+  actionCellClassName?: string | undefined;
+  actionsHidden?: boolean | undefined;
   failedAdd?: {
-    filter?: (entry: FailedAdd<AddVars>) => boolean;
+    filter?: ((entry: FailedAdd<AddVars>) => boolean) | undefined;
     render: (vars: AddVars) => ReactNode;
-  };
-  renderBody?: (ctx: {
+  } | undefined;
+  renderBody?: ((ctx: {
     items: readonly T[];
     status: (id: string) => ItemStatus;
     dismiss: (mutationId: number) => void;
     colCount: number;
-  }) => ReactNode;
-  empty?: { title: string; body?: ReactNode; actions?: ReactNode };
-  renderError?: (error: string) => ReactNode;
+  }) => ReactNode) | undefined;
+  empty?: { title: string; body?: ReactNode; actions?: ReactNode } | undefined;
+  renderError?: ((error: string) => ReactNode) | undefined;
   tableActions?: ReactNode;
   footer?: ReactNode;
 };

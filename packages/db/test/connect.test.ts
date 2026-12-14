@@ -74,7 +74,7 @@ test('system CA URLs refuse weaker TLS modes', async () => {
 test('connection URLs map to TLS as node-postgres reads them', () => {
   const dir = mkdtempSync(join(tmpdir(), 'coffre-tls-'));
   try {
-    for (const [name, text] of [['ca.pem', 'the CA'], ['cert.pem', 'the cert'], ['key.pem', 'the key']]) writeFileSync(join(dir, name), text);
+    for (const [name, text] of [['ca.pem', 'the CA'], ['cert.pem', 'the cert'], ['key.pem', 'the key']] as const) writeFileSync(join(dir, name), text);
     const ca = join(dir, 'ca.pem');
     type Seen = false | 'none' | 'chain' | 'full';
     const verifies = (url: string): Seen => {

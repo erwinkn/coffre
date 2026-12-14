@@ -141,7 +141,8 @@ test('a value that replaces no version is written only where the key reads none 
   assert.deepEqual(await vault.change(writing([{ key: 'TOKEN', value: 'over', replaces: null }])), { refused: 'stale' });
   assert.deepEqual(await vault.change(writing([{ key: 'TOKEN', value: 'over', replaces: null }], { environment: 'staging' })), { refused: 'stale' });
   assert.equal(await versions(), before);
-  const [{ id: source }] = await rowsOf<{ id: string }>(world.owner, sql`SELECT source_id::text AS id FROM secrets WHERE environment_id = ${places.prod!.id} AND key = 'REF'`);
+  const [sourceRow] = await rowsOf<{ id: string }>(world.owner, sql`SELECT source_id::text AS id FROM secrets WHERE environment_id = ${places.prod!.id} AND key = 'REF'`);
+  const source = sourceRow!.id;
   assert.deepEqual(await vault.change(writing([{ key: 'FRESH', value: 'first', replaces: { source: source! } }])), { refused: 'stale' }, 'none there');
   assert.deepEqual(await written(vault.change(writing([{ key: 'FRESH', value: 'first', replaces: null }]))), { FRESH: { version: 1, nature: 'secret' } });
   for (const replaces of [null, { source: '00000000-0000-4000-8000-000000000000' }]) {
@@ -234,7 +235,8 @@ test('any change of a key but a reset may say what it replaces, a rename too: ma
   await written(vault.change(writing([{ key: 'DB_URL', archived: true, replaces: kept }])));
   assert.deepEqual(await vault.change(writing([{ key: 'DB_URL', archived: false, replaces: kept }])), { refused: 'stale' }, 'archived, it reads no version');
   await written(vault.change(writing([{ key: 'DB_URL', archived: false, replaces: null }])));
-  const [{ id: source }] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM secrets WHERE key = 'STRIPE_KEY'`);
+  const [sourceRow] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM secrets WHERE key = 'STRIPE_KEY'`);
+  const source = sourceRow!.id;
   assert.deepEqual(await vault.change(writing([{ key: 'REF', archived: true, replaces: { source: kept } }])), { refused: 'stale' });
   assert.deepEqual(await vault.change(renaming('REF', null, 'REFERENCE')), { refused: 'stale' }, 'a reference reads its source');
   await written(vault.change(writing([{ key: 'REF', archived: true, replaces: { source: source! } }])));

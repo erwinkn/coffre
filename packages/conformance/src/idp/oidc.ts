@@ -27,7 +27,13 @@ export class OidcProvider {
         if (responseType !== 'code') return { error: 'unsupported_response_type', description: 'only response_type=code is supported' };
         const scope = (params.get('scope') ?? '').split(' ').filter(Boolean);
         if (!scope.includes('openid')) return { error: 'invalid_scope', description: 'scope must include openid' };
-        return { scope: [...new Set(scope)], nonce: params.get('nonce') ?? undefined, hint: params.get('login_hint') ?? undefined };
+        const nonce = params.get('nonce');
+        const hint = params.get('login_hint');
+        return {
+          scope: [...new Set(scope)],
+          ...(nonce === null ? {} : { nonce }),
+          ...(hint === null ? {} : { hint }),
+        };
       },
       denied: { error_description: 'The user denied the request' },
     };

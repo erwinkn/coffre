@@ -468,17 +468,17 @@ test('an edit holds each row it uses to what it is used for, not only to the con
     return change(world, { read: operation.read, decide: (seen, at, unsealed) => operation.decide(more(seen), at, unsealed, undefined) });
   };
   const by = (label: string, op: string, more: object) => ({ ...shown(label), op, project: 'market', ...more }) as Presented & Change;
-  const renamed = await seeing(by('ada-cli', 'environment.update', { environment: 'prod', slug: 'live' }), (seen) => ({ ...seen, project: [sealed(billing), ...seen.project], environment: [sealed(there), ...seen.environment] }));
+  const renamed = await seeing(by('ada-cli', 'environment.update', { environment: 'prod', slug: 'live' }), (seen) => ({ ...seen, project: [sealed(billing), ...(seen.project ?? [])], environment: [sealed(there), ...(seen.environment ?? [])] }));
   assert.ok('answer' in renamed && renamed.answer.id === prod.id);
   await answered(edit('ada-cli', 'environment.update', 'market/live', { slug: 'prod' }));
   assert.ok('answer' in (await seeing(by('ada-cli', 'environment.update', { environment: 'staging', slug: 'other' }), (seen) => ({ ...seen, taken: [sealed(environment(billing, 'other'))] }))));
   await amend(world, 'environments', sql`id = ${staging.id}`, { archivedAt: ARCHIVED });
   for (const [what, forged] of [['a personal config', { ...prod, owner: ada }], ["another project's", { ...prod, projectId: billing.id }]] as const) {
-    assert.deepEqual(await seeing(by('ada-cli', 'environment.restore', { environment: 'other' }), (seen) => ({ ...seen, chain: [sealed(forged), ...seen.chain] })), { refused: 'broken_chain' }, what);
+    assert.deepEqual(await seeing(by('ada-cli', 'environment.restore', { environment: 'other' }), (seen) => ({ ...seen, chain: [sealed(forged), ...(seen.chain ?? [])] })), { refused: 'broken_chain' }, what);
   }
   await amend(world, 'secrets', sql`id = ${reference.id}`, { archivedAt: ARCHIVED });
   const forks = [environment(market, 'x', { parentId: staging.id }), environment(billing, 'y', { parentId: prod.id })];
-  assert.ok('answer' in (await seeing(by('ada-cli', 'environment.archive', { environment: 'prod' }), (seen) => ({ ...seen, child: [...forks.map(sealed), ...seen.child] }))));
+  assert.ok('answer' in (await seeing(by('ada-cli', 'environment.archive', { environment: 'prod' }), (seen) => ({ ...seen, child: [...forks.map(sealed), ...(seen.child ?? [])] }))));
   await answered(edit('ada-cli', 'environment.restore', 'market/prod'));
   await amend(world, 'secrets', sql`id = ${reference.id}`, { archivedAt: null });
   assert.deepEqual(await edit('ada-cli', 'environment.archive', 'market/prod'), { refused: 'referenced' });
@@ -487,7 +487,7 @@ test('an edit holds each row it uses to what it is used for, not only to the con
   await answered(edit('ada-cli', 'environment.restore', 'market/prod'));
   await amend(world, 'secrets', sql`id = ${reference.id}`, { archivedAt: ARCHIVED });
   const inside = secret(prod, 'SELF', { sourceId: reference.sourceId });
-  assert.ok('answer' in (await seeing(by('ada-cli', 'environment.archive', { environment: 'prod' }), (seen) => ({ ...seen, reader: [sealed(inside), ...seen.reader] }))));
+  assert.ok('answer' in (await seeing(by('ada-cli', 'environment.archive', { environment: 'prod' }), (seen) => ({ ...seen, reader: [sealed(inside), ...(seen.reader ?? [])] }))));
 });
 
 test('a folder of projects renamed, or emptied, whole: by whoever manages every project in it, in one change', async () => {

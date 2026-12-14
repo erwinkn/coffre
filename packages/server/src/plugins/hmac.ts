@@ -4,7 +4,7 @@ export type Encoding = 'hex' | 'base64' | 'base64url';
 
 export type HmacHash = 'sha256' | 'sha512';
 
-export type Scheme = { encoding: Encoding; prefix: string; hash?: HmacHash };
+export type Scheme = { encoding: Encoding; prefix: string; hash?: HmacHash | undefined };
 
 export async function hmacSign(key: CryptoKey, message: Uint8Array<ArrayBuffer>, scheme: Scheme): Promise<string> {
   const mac = await crypto.subtle.sign('HMAC', key, message);

@@ -1,7 +1,18 @@
+import {
+  asUserPrincipalId,
+  isServicePrincipal,
+  isUserPrincipal,
+  newCredentialId,
+  newDeviceLoginId,
+  newIdentityId,
+  newPasskeyId,
+  type IdentityId,
+  type PrincipalId,
+  type UserPrincipalId,
+} from '@coffre/core/brands';
 import { MEMBER, type JsonObject } from '@coffre/core/schemas';
 import { challengeFreshAt } from '@coffre/core/passkeys';
 import { added, checkAssertion, checkRegistration, failed, keyPart, priorRegistration, type Checked } from './passkeys.ts';
-import { randomUUID } from 'node:crypto';
 
 import {
   allows, definitionOf, DEVICE_TTL_SECONDS, heldColumns, holds as holdsAt, issuedGrant, issuesCredential, MAX_PERSONAL_TOKEN_MINUTES,
@@ -52,9 +63,9 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
     throw new TypeError("a sign-in names an account by its provider, issuer and subject, with 20 verified emails at most, lowercase; a session by its token's SHA-256, for a week at most; and the session it replaces, if any, by its token's");
   }
   const { provider, issuer, subject } = account;
-  const named = emails.map((address) => `user:${address}`);
-  const keyId = randomUUID();
-  const ids = { identity: randomUUID(), credential: randomUUID() };
+  const named = emails.map((address) => asUserPrincipalId(`user:${address}`));
+  const keyId = newPasskeyId();
+  const ids = { identity: newIdentityId(), credential: newCredentialId() };
   const bound = sql`i.provider = ${provider} AND i.issuer_hash = ${issuer} AND i.active_subject = ${subject}`;
   const read = {
     key: keyPart(passkey && ('touch' in passkey ? passkey.touch : passkey.add)),
@@ -65,9 +76,10 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
     replaced: part(credentials, replaces === null ? sql`false` : sql`${credentials.tokenHash} = decode(${replaces}, 'hex')`),
     instance: instancePart(),
   };
+  const prior = priorRegistration(passkey && 'add' in passkey ? passkey.add : undefined);
   return {
     read,
-    beside: priorRegistration(passkey && 'add' in passkey ? passkey.add : undefined),
+    ...(prior === undefined ? {} : { beside: prior }),
     async check(seen: Seen<typeof read>) {
       if (!passkey) return null;
       const accountId = `${provider}:${issuer}:${subject}`;
@@ -83,11 +95,11 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
       const writes: Write[] = [];
       const detail: JsonObject = { kind: 'browser', verified: 'app', provider, issuer, subject, emails };
       const members = [...seen.holder, ...seen.named];
-      const memberOf = (id: string): Fresh<typeof principals> | undefined => {
+      const memberOf = (id: UserPrincipalId): Fresh<typeof principals> | undefined => {
         const row = members.find((other) => other.id === id);
         if (!vault.owners.includes(id.slice('user:'.length))) return row;
         if (row !== undefined && row.status === 'active' && row.role === 'owner' && row.scope === null) return row;
-        const owner = { status: 'active', role: 'owner', scope: null, ...(row?.status === 'active' ? {} : { statusChangedAt: now, statusChangedBy: VAULT }) };
+        const owner = { status: 'active' as const, role: 'owner', scope: null, ...(row?.status === 'active' ? {} : { statusChangedAt: now, statusChangedBy: VAULT }) };
         const made: Fresh<typeof principals> = row === undefined ? { id, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: VAULT, frozenAt: null, statusChangedAt: now, statusChangedBy: VAULT, ...owner } : { ...row, ...owner };
         writes.push(row === undefined ? put(principals, made) : amended(principals, row, owner));
         detail.owner = row === undefined ? 'made' : 'restored';
@@ -95,21 +107,26 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
       };
 
       const [identity] = seen.account;
-      let who: Fresh<typeof principals> | undefined;
-      let identityId: string;
+      let who: Fresh<typeof principals>;
+      let whoId: UserPrincipalId;
+      let identityId: IdentityId;
       if (identity !== undefined) {
-        who = memberOf(identity.principal);
-        if (who === undefined || who.status !== 'active' || who.generation !== identity.generation) return { refused: 'deactivated' };
+        whoId = identity.principal;
+        const found = memberOf(whoId);
+        if (found === undefined || found.status !== 'active' || found.generation !== identity.generation) return { refused: 'deactivated' };
+        who = found;
         writes.push(amended(identities, identity, { lastSignInAt: now, email: emails[0] ?? identity.email }));
         identityId = identity.id;
       } else {
         if (unsealed.named + unsealed.theirs > 0) return { refused: 'tampered' };
         const id = named.find((other) => members.some((row) => row.id === other) || vault.owners.includes(other.slice('user:'.length)));
         if (id === undefined) return { refused: 'not_registered' };
-        who = memberOf(id)!;
-        if (who.status !== 'active') return { refused: 'deactivated' };
-        if (seen.theirs.some((other) => other.principal === who!.id && other.generation === who!.generation && other.revokedAt === null)) return { refused: 'account_mismatch' };
-        writes.push(put(identities, { id: ids.identity, provider, subject, issuerHash: issuer, generation: who.generation, principal: who.id, email: emails[0] ?? null, createdAt: now, createdBy: who.id, lastSignInAt: now, revokedAt: null, revokedBy: null }));
+        whoId = id;
+        const found = memberOf(id);
+        if (found === undefined || found.status !== 'active') return { refused: 'deactivated' };
+        who = found;
+        if (seen.theirs.some((other) => other.principal === whoId && other.generation === who.generation && other.revokedAt === null)) return { refused: 'account_mismatch' };
+        writes.push(put(identities, { id: ids.identity, provider, subject, issuerHash: issuer, generation: who.generation, principal: whoId, email: emails[0] ?? null, createdAt: now, createdBy: whoId, lastSignInAt: now, revokedAt: null, revokedBy: null }));
         identityId = ids.identity;
         detail.bound = id.slice('user:'.length);
       }
@@ -125,13 +142,13 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         const row = seen.key?.[0];
         if ('name' in proof) {
           if (row || unsealed.key) return { refused: 'exists' };
-          const before = members.find(row => row.id === who.id);
+          const before = members.find(row => row.id === whoId);
           const index = writes.findIndex(write => write.table === principals);
           const write = put(principals, { ...who, passkeys: 1 }, before ?? null);
           if (index >= 0) writes[index] = write;
           else writes.push(write);
           detail.passkey = keyId;
-          writes.push(added(keyId, who.id, who.generation, 'system:signin', now, proof));
+          writes.push(added(keyId, whoId, who.generation, 'system:signin', now, proof));
         } else {
           if (!row || row.principal !== who.id || row.generation !== who.generation || row.removedAt !== null || !who.passkeys) return failed;
           writes.push(amended(passkeys, row, { lastTouchedAt: now }));
@@ -149,7 +166,8 @@ function signin(input: Asked<'signin'>, vault: Deciding): Operation<Parts, Answe
         detail.replaced = ended.id;
       }
       return {
-        writes, once: proof?.challengeDigest,
+        writes,
+        ...(proof === null ? {} : { once: proof.challengeDigest }),
         entry: {
           kept: detail.bound !== undefined || detail.owner !== undefined || detail.passkey !== undefined,
           action: 'sign_in', actor: who.id, credential: ids.credential, request: from.request, ip: from.ip,
@@ -227,7 +245,7 @@ function accountLink(input: Presented & AccountLink, vault: Deciding): Operation
   const emails = verified(input.account);
   if (emails === undefined) throw new TypeError('an account is linked by its provider, issuer and subject, with 20 verified emails at most, lowercase');
   const { provider, issuer, subject } = input.account;
-  const id = randomUUID();
+  const id = newIdentityId();
   const read = {
     bound: part(identities, sql`${identities.id} IN (SELECT i.id FROM identities i WHERE i.provider = ${provider} AND i.issuer_hash = ${issuer} AND i.active_subject = ${subject})`),
   };
@@ -235,7 +253,7 @@ function accountLink(input: Presented & AccountLink, vault: Deciding): Operation
     action: 'account.link', read,
     denied: { objects: seen => seen.bound.map((row) => `identity:${row.id}`) },
     decide({ caller, seen, at, unsealed, audit }) {
-      if (caller.credential.kind !== 'browser') return { refused: 'no_access' };
+      if (caller.credential.kind !== 'browser' || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
       if (seen.bound.some((row) => row.revokedAt === null)) return { refused: 'already_linked' };
       if (unsealed.bound > 0) return { refused: 'tampered' };
       const now = new Date(at);
@@ -300,8 +318,8 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
     || (kind === 'service' ? !(typeof service === 'string' && text(service) && MEMBER.test(service) && service.startsWith('token:')) || (wanted === undefined) : kind === 'handle' ? paths === undefined : wanted == null || !(typeof forWhom === 'string' && text(forWhom) && MEMBER.test(forWhom) && forWhom.startsWith('user:')))) {
     throw new TypeError("a token is made of a kind, personal, handle or service, from its token's SHA-256 and its hint; for a week at most, a service's 366 days; with a label, a service's or none; and a person and a scope of 1 to 1,000 places by path, a handle's environments, or a service account and its scope or none");
   }
-  const id = randomUUID();
-  const member = service as string | null;
+  const id = newCredentialId();
+  const member = typeof service === 'string' && isServicePrincipal(service) ? service : null;
   const asked: { project: string; environment: string | null }[] = paths ?? wanted ?? [];
   const NO_ACCESS: Refusal = { refused: 'no_access' };
   return authenticatedOp(shown, vault, {
@@ -319,7 +337,7 @@ function tokenCreate(input: Presented & TokenCreate, vault: Deciding): Operation
       if (kind === 'personal' && caller.credential.kind === 'personal') return { refused: 'personal_token' };
       if (Object.values(unsealed).some((count) => count > 0)) return { refused: 'tampered' };
       const holder = caller.holds;
-      let principal = caller.principal;
+      let principal: PrincipalId = caller.principal;
       let generation = caller.credential.generation;
       let ends = at + token.minutes * 60_000;
       let issued: Issued[];
@@ -422,7 +440,7 @@ function deviceStart(input: Asked<'device.start'>): Operation<Parts, Answers['de
   if (!text(code) || !HASH.test(code) || !text(userCode) || !USER_CODE.test(userCode) || !(label === null || labelled(label))) {
     throw new TypeError("a device login starts with its device code's SHA-256, a user code of eight letters, BCDF-GHJK, and the CLI's label or none");
   }
-  const id = randomUUID();
+  const id = newDeviceLoginId();
   const read = {
     taken: part(deviceLogins, sql`${deviceLogins.deviceCodeHash} = decode(${code}, 'hex') OR ${deviceLogins.userCode} = ${userCode}`),
     instance: instancePart(),
@@ -464,7 +482,7 @@ function deviceDecide(input: Presented & DeviceDecide, vault: Deciding): Operati
     action, read,
     denied: { objects: seen => seen.login.map((row) => `device_login:${row.id}`) },
     decide({ caller, seen, at, unsealed, audit }) {
-      if (!onSession(caller)) return { refused: 'no_access' };
+      if (!onSession(caller) || !isUserPrincipal(caller.principal)) return { refused: 'no_access' };
       if (unsealed.login > 0) return { refused: 'tampered' };
       const row = seen.login.find((other) => other.decidedAt === null && heldUntil(other) > at);
       if (row === undefined) return { refused: 'unknown_code' };
@@ -487,7 +505,7 @@ function deviceRedeem(input: Asked<'device.redeem'>): Operation<Parts, Answers['
   if (!text(code) || !HASH.test(code) || !text(session?.token) || !HASH.test(session.token) || !Number.isInteger(session.minutes) || session.minutes < 1 || session.minutes > CLI_MINUTES) {
     throw new TypeError("a device login is collected by its device code's SHA-256, for a session by its token's SHA-256, of 365 days at most");
   }
-  const id = randomUUID();
+  const id = newCredentialId();
   const of = sql`d.device_code_hash = decode(${code}, 'hex')`;
   const read = {
     login: part(deviceLogins, sql`${deviceLogins.deviceCodeHash} = decode(${code}, 'hex')`),

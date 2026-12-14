@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
+import { asSecretId, newPairId } from '@coffre/core/brands';
 import { KekUnavailableError } from '@coffre/core/kek';
 import type { Presented, SecretWrite, UseInput } from '@coffre/core/vault';
 import { rowsOf } from '@coffre/db/dialect';
@@ -155,7 +156,7 @@ test('a version restored counts as the most a value weighs against a write\'s 1 
 });
 
 test('a generated value restored comes back typed: no recipe, in no pair', async () => {
-  await amend(world, 'secrets', eq(secrets.id, ids.DATABASE_URL!), { recipe: 'bytes:32:hex', pairId: crypto.randomUUID(), pairHalf: 'private' });
+  await amend(world, 'secrets', eq(secrets.id, asSecretId(ids.DATABASE_URL!)), { recipe: 'bytes:32:hex', pairId: newPairId(), pairHalf: 'private' });
   assert.ok(!('refused' in (await vault.change(restoring('ada-cli', 'DATABASE_URL', 1)))));
   assert.deepEqual(await rowOf('DATABASE_URL'), { nature: 'secret', versions: 2, current: 2, source: null, recipe: null, pair: null });
 });
@@ -170,7 +171,7 @@ test('whoever restores writes and reads the key there; a version the key never h
   assert.deepEqual(await vault.change(restoring('ada-cli', 'NOT_THERE', 1)), { refused: 'unknown_key' });
   assert.deepEqual(await vault.change(writing('ada-cli', [{ key: 'ACCOUNT', value: 'x', nature: 'plain' }, { key: 'DATABASE_URL', restore: 9 }])), { refused: 'unknown_version' });
   assert.deepEqual(await counts(), before);
-  await amend(world, 'secrets', eq(secrets.id, ids.DATABASE_URL!), { archivedAt: new Date(world.now()) });
+  await amend(world, 'secrets', eq(secrets.id, asSecretId(ids.DATABASE_URL!)), { archivedAt: new Date(world.now()) });
   const archived = await counts();
   assert.deepEqual(await vault.change(restoring('ada-cli', 'DATABASE_URL', 1)), { refused: 'archived' });
   assert.deepEqual(await counts(), archived);

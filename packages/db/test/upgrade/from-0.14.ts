@@ -476,6 +476,6 @@ test('a 0.14 database upgrades in place, only with coffre offline, and every row
     await assert.rejects(as('coffre_runtime', 'local-runtime-only', write), /permission denied/);
     await assert.rejects(as('coffre_runtime', 'local-runtime-only', `INSERT INTO log_pending (kept, body, mac) VALUES (true, '{}', '\\x${'00'.repeat(36)}')`), /permission denied/);
     await assert.rejects(as('coffre_vault_runtime', 'local-vault-only', `DELETE FROM audit_archive`), /permission denied/);
-    assert.equal((await as('coffre_runtime', 'local-runtime-only', `SELECT count(*) AS n FROM audit_archive`)).rows[0].n, String(archived));
+    assert.equal((await as('coffre_runtime', 'local-runtime-only', `SELECT count(*) AS n FROM audit_archive`)).rows[0]!.n, String(archived));
   });
 });

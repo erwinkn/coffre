@@ -24,7 +24,7 @@ export async function hotPaths({ origin, publicUrl, handle, token }: Fixture, ke
       const challenge = via === 'DPoP' && nonce === undefined;
       if (via === 'DPoP') {
         const content = { headers, body: await bodyDigest(body ?? '') };
-        headers.set('dpop', await createProof(key, { method, url: publicUrl + path, token, nonce, content }));
+        headers.set('dpop', await createProof(key, { method, url: publicUrl + path, token, ...(nonce === undefined ? {} : { nonce }), content }));
         headers.set('authorization', `DPoP ${token}`);
       }
       return async () => {

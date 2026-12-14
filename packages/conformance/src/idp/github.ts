@@ -30,7 +30,7 @@ export class FakeGitHub {
         const scope = (params.get('scope') ?? '').split(/[\s,]+/).filter(Boolean);
         const login = params.get('login') ?? undefined;
         const hint = params.get('login_hint') ?? (login === undefined || isEmail(login) ? login : idp.emailForGitHubLogin(login));
-        return { scope: [...new Set(scope)], hint };
+        return { scope: [...new Set(scope)], ...(hint === undefined ? {} : { hint }) };
       },
       denied: {
         error_description: 'The user has denied your application access.',

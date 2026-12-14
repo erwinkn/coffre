@@ -1,4 +1,4 @@
-import type { JsonObject } from '@coffre/client';
+import { decodeJson, isJsonObject } from '@coffre/client';
 import { clientIdKept, parseScopes, type McpScope } from '@coffre/core/mcp';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
@@ -46,14 +46,11 @@ export function appOf(row: AppRow): ConnectedApp[] {
 }
 
 export function clientOf(stored: string): { host: string | null; registration: 'cimd' | 'dcr'; scopes: McpScope[] } | undefined {
-  try {
-    const client = JSON.parse(stored) as JsonObject;
-    const { host, registration, scopes } = client ?? {};
-    if (!(host === null || typeof host === 'string') || (registration !== 'cimd' && registration !== 'dcr') || typeof scopes !== 'string') return undefined;
-    return { host, registration, scopes: parseScopes(scopes).scopes };
-  } catch {
-    return undefined;
-  }
+  const decoded = decodeJson(stored);
+  if (!decoded.ok || !isJsonObject(decoded.value)) return undefined;
+  const { host, registration, scopes } = decoded.value;
+  if (!(host === null || typeof host === 'string') || (registration !== 'cimd' && registration !== 'dcr') || typeof scopes !== 'string') return undefined;
+  return { host, registration, scopes: parseScopes(scopes).scopes };
 }
 
 function registeredOf(stored: { name: string; redirectUris: string } | null): RegisteredClient | null {

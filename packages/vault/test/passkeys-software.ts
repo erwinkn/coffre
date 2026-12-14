@@ -19,7 +19,7 @@ export function softwareAuthenticator(algorithm: PasskeyAlgorithm = -8) {
   return {
     registration(origin: string, challenge: string, name = 'Test passkey', rpId = new URL(origin).hostname): NewPasskey {
       const { fields, auth } = response('webauthn.create', origin, challenge, rpId);
-      auth[32] |= 0x40;
+      auth[32] = (auth[32] ?? 0) | 0x40;
       const authenticatorData = Buffer.concat([auth, aaguid, Buffer.from([0, id.length]), id]);
       return { ...fields, authenticatorData: authenticatorData.toString('base64url'), publicKey, algorithm, name };
     },

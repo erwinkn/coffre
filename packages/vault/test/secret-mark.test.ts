@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
+import { asSecretId, newPairId, newSecretVersionId } from '@coffre/core/brands';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
 import type { Nature, Presented, SecretWrite } from '@coffre/core/vault';
@@ -37,12 +37,12 @@ beforeEach(async () => {
   const staging = environment(market, 'staging', { parentId: prod.id });
   const adas = environment(market, 'prod-p-0a0b0c0d', { parentId: prod.id, owner: ada });
   const api = value(world, secret(prod, 'API_KEY'), 'sk_live_0123');
-  const pair = randomUUID();
+  const pair = newPairId();
   const keys = [
     value(world, secret(prod, 'REGION'), 'eu-west-3', { plain: true }), api,
     ...['WEBHOOK', 'CY_KEY', 'DEE_KEY', 'GIL_KEY'].map((key) => value(world, secret(prod, key), `${key.toLowerCase()}-value`, { sensitive: true })),
-    { ...value(world, secret(prod, 'JWT_PRIVATE'), 'private-pem'), recipe: 'ecdsa:p-256', pairId: pair, pairHalf: 'private' },
-    { ...value(world, secret(prod, 'JWT_PUBLIC'), 'public-pem'), recipe: 'ecdsa:p-256', pairId: pair, pairHalf: 'public' },
+    { ...value(world, secret(prod, 'JWT_PRIVATE'), 'private-pem'), recipe: 'ecdsa:p-256', pairId: pair, pairHalf: 'private' as const },
+    { ...value(world, secret(prod, 'JWT_PUBLIC'), 'public-pem'), recipe: 'ecdsa:p-256', pairId: pair, pairHalf: 'public' as const },
     secret(prod, 'LINK', { sourceId: api.id }),
     { ...value(world, secret(prod, 'OLD'), 'old-value'), archivedAt },
     secret(prod, 'EMPTY', { versions: 1 }),
@@ -75,9 +75,9 @@ const versionsOf = async (key: string) =>
 const rowOf = async (key: string) => (await rowsOf<{ nature: string | null; versions: number; current: number | null; recipe: string | null; pair: string | null; half: string | null }>(world.owner,
   sql`SELECT nature, versions, current_version AS current, recipe, pair_id AS pair, pair_half AS half FROM secrets WHERE id = ${ids[key]!}`))[0]!;
 const opened = async (key: string, version: number) => {
-  const [held] = await world.owner.select().from(secrets).where(eq(secrets.id, ids[key]!));
+  const [held] = await world.owner.select().from(secrets).where(eq(secrets.id, asSecretId(ids[key]!)));
   const [place] = await world.owner.select().from(environments).where(eq(environments.id, held!.environmentId));
-  const [row] = await world.owner.select().from(secretVersions).where(and(eq(secretVersions.secretId, ids[key]!), eq(secretVersions.version, version)));
+  const [row] = await world.owner.select().from(secretVersions).where(and(eq(secretVersions.secretId, asSecretId(ids[key]!)), eq(secretVersions.version, version)));
   return (await open(row!, contextOf(held!, row!, place!.owner), world.keks)).toString();
 };
 const counts = async () => (await rowsOf<{ log: number; versions: number }>(world.owner, sql`SELECT (SELECT count(*)::int FROM log_pending WHERE kept) AS log, (SELECT count(*)::int FROM secret_versions) AS versions`))[0]!;
@@ -160,7 +160,7 @@ test('only a value the environment holds is marked: archived, a reference, inher
 });
 
 test('a key that was a reference, then given a value of its own, is marked as any: who set the reference, and when, stay cleared', async () => {
-  const pointed = async () => (await world.owner.select({ id: secrets.sourceId, at: secrets.sourceSetAt, by: secrets.sourceSetBy }).from(secrets).where(eq(secrets.id, ids.LINK!)))[0];
+  const pointed = async () => (await world.owner.select({ id: secrets.sourceId, at: secrets.sourceSetAt, by: secrets.sourceSetBy }).from(secrets).where(eq(secrets.id, asSecretId(ids.LINK!))))[0];
   assert.notEqual((await pointed())!.at, null);
   assert.ok('answer' in await vault.change(writing('ada-cli', [{ key: 'LINK', value: 'link-own' }])));
   assert.deepEqual(await pointed(), { id: null, at: null, by: null });
@@ -312,7 +312,7 @@ test('the engine weighs what a change copies before it opens any, whatever its o
       version: part(secretVersions, sql`${secretVersions.secretId} IN (SELECT id FROM secrets WHERE environment_id = ${place.id})`) },
     decide: ({ held, version }) => ({
       writes: held.map(({ mac: _, ...row }) => put(secrets, { ...row, versions: 2, currentVersion: 2 }, held.find((each) => each.id === row.id)!)),
-      values: held.map((row) => ({ version: { id: randomUUID(), secretId: row.id, version: 2, createdAt: new Date(world.now()), createdBy: ada, sensitive: false, firstWrittenAt: new Date(world.now()), plaintext: null }, copy: version.find((each) => each.secretId === row.id)! })),
+      values: held.map((row) => ({ version: { id: newSecretVersionId(), secretId: row.id, version: 2, createdAt: new Date(world.now()), createdBy: ada, sensitive: false, firstWrittenAt: new Date(world.now()), plaintext: null }, copy: version.find((each) => each.secretId === row.id)! })),
       entry: { kept: true, action: 'test.write', actor: null, credential: null, request: null, ip: null, objects: [], detail: {} },
       answer: null,
     }),

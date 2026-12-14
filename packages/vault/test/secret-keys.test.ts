@@ -137,10 +137,10 @@ test('a key read by a reference is not archived while the reference reads it: fr
 test('a reference held where nothing reads it any more stops no archive, and one whose place is not found does', async () => {
   const archive = () => vault.change(writing('ada-cli', [{ key: 'STRIPE_KEY', archived: true }], { project: 'billing' }));
   const back = () => vault.change(writing('ada-cli', [{ key: 'STRIPE_KEY', archived: false }], { project: 'billing' }));
-  await amend(world, 'secrets', eq(secrets.id, held.id), { archivedAt: new Date(world.now()) });
+  await amend(world, 'secrets', sql`${secrets.id} = ${held.id}::uuid`, { archivedAt: new Date(world.now()) });
   assert.ok('answer' in (await archive()));
   assert.ok('answer' in (await back()));
-  await amend(world, 'secrets', eq(secrets.id, held.id), { archivedAt: null });
+  await amend(world, 'secrets', sql`${secrets.id} = ${held.id}::uuid`, { archivedAt: null });
   assert.deepEqual(await archive(), { refused: 'referenced' });
   await amend(world, 'environments', eq(environments.id, prod.id), { archivedAt: new Date(world.now()) });
   assert.ok('answer' in (await archive()));

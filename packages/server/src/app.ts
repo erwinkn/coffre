@@ -63,12 +63,12 @@ export async function coffreRoute(request: Request, runtime: CoffreRuntime, sour
     if (exact.browserForm && !isSameOrigin(request, runtime.publicUrl)) return errorResponse(new ApiError('cross_origin', 'this must be sent from coffre itself'));
     return exact.handler(request, runtime, sourceIp, track, access);
   }
-  if (pathname === '/api' || pathname.startsWith('/api/')) return fetchApi(request, runtime, { sourceIp, access });
+  if (pathname === '/api' || pathname.startsWith('/api/')) return fetchApi(request, runtime, { sourceIp, ...(access === undefined ? {} : { access }) });
   const provider = PROVIDER_PATH.exec(pathname);
   if (provider !== null) {
     if (request.method !== 'GET') return methodNotAllowed(['GET']);
     const [, step, id] = provider;
-    return step === 'signin' ? startSignin(request, runtime, id) : finishSignin(request, runtime, sourceIp, id);
+    if (id !== undefined) return step === 'signin' ? startSignin(request, runtime, id) : finishSignin(request, runtime, sourceIp, id);
   }
   return pluginRoute(request, runtime, sourceIp, track);
 }

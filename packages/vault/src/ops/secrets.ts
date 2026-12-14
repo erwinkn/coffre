@@ -1,5 +1,6 @@
+import { isUserPrincipal, newEnvironmentId, newPairId, newSecretId, newSecretVersionId, type PairHalf } from '@coffre/core/brands';
 import type { JsonObject } from '@coffre/core/schemas';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
 import { allows, useOnly, withinCredential, type Permission } from '@coffre/core/access';
 import { formatRecipe, parseRecipe, recipeProblem } from '@coffre/core/recipe';
@@ -115,9 +116,9 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
     const other = byKey.get(key === pair.private ? pair.public : pair.private)?.generated;
     if (other?.recipe !== generated!.recipe || other.pair?.private !== pair.private || other.pair.public !== pair.public) throw wrong();
   }
-  const fresh = new Map(items.map((item) => [item.key, { secret: randomUUID(), version: randomUUID() }]));
-  const config = { id: randomUUID(), slug: configSlug(environmentSlug) };
-  const pairs = new Map(items.flatMap((item) => (item.generated?.pair === undefined ? [] : [[item.generated.pair.private, randomUUID()] as const])));
+  const fresh = new Map(items.map((item) => [item.key, { secret: newSecretId(), version: newSecretVersionId() }]));
+  const config = { id: newEnvironmentId(), slug: configSlug(environmentSlug) };
+  const pairs = new Map(items.flatMap((item) => (item.generated?.pair === undefined ? [] : [[item.generated.pair.private, newPairId()] as const])));
   const needs = new Set<Permission>(items.flatMap((item): Permission[] => [
     ...(item.value !== undefined || item.nature !== undefined || item.restore !== undefined || item.ref !== undefined || item.folder !== undefined || item.inherit !== undefined ? ['secret.write' as const] : []),
     ...(item.archived === undefined ? [] : ['secret.archive' as const]),
@@ -196,6 +197,7 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
       let made: Fresh<typeof environments> | undefined;
       if (mine) {
         if (refs.length > 0) return { refused: 'no_access' };
+        if (!isUserPrincipal(caller.principal)) return { refused: 'not_a_person' };
         if (own !== undefined && own.owner !== caller.principal) return { refused: 'unreadable' };
         if (own !== undefined && !live(own)) return { refused: 'no_access' };
         if (own !== undefined) environment = own;
@@ -322,7 +324,9 @@ function secretWrite(input: Presented & SecretWrite, vault: Deciding): Operation
           const plain = generated === undefined && environment.owner !== null && natures.at(-1)?.nature === 'plain';
           const nature: Nature = asked ?? (sticks ? 'sensitive' : from !== undefined ? stricterOf(natureOf(from), natureOf(copy!)) : plain ? 'plain' : 'secret');
           const version = kept.versions + 1;
-          const pair = generated?.pair === undefined ? null : { id: pairs.get(generated.pair.private)!, half: key === generated.pair.private ? 'private' : 'public' };
+          const pairHalf: PairHalf = key === generated?.pair?.private ? 'private' : 'public';
+          const pairId = generated?.pair === undefined ? undefined : pairs.get(generated.pair.private);
+          const pair = pairId === undefined ? null : { id: pairId, half: pairHalf };
           secret = { ...secret, versions: version, currentVersion: version, updatedAt: now, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature, recipe: generated?.recipe ?? null, pairId: pair?.id ?? null, pairHalf: pair?.half ?? null };
           const row = { id: ids.version, secretId: secret.id, version, createdAt: now, createdBy: caller.principal, sensitive: nature === 'sensitive' };
           sealed.push(from === undefined

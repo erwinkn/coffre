@@ -71,8 +71,8 @@ export class DevIdp {
         const requested = Number(url.searchParams.get('expires_in'));
         const expiresIn = Number.isInteger(requested) && requested > 0 ? requested : undefined;
         const token = commonName
-          ? await this.mintServiceToken({ audience, commonName, expiresIn })
-          : await this.mintUserToken({ audience, email: email ?? 'admin@acme.example', expiresIn });
+          ? await this.mintServiceToken({ audience, commonName, ...(expiresIn === undefined ? {} : { expiresIn }) })
+          : await this.mintUserToken({ audience, email: email ?? 'admin@acme.example', ...(expiresIn === undefined ? {} : { expiresIn }) });
         sendJson(res, 200, { token });
       }),
       get('/cdn-cgi/access/certs', (_req, res) => sendJson(res, 200, { keys: [this.publicJwk] })),

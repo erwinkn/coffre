@@ -1,5 +1,5 @@
 import { help, lookup, usage, type Command } from './commands.ts';
-import { parse, talksToInstance, UsageError, type Arity, type Options, type Values } from './flags.ts';
+import { parse, talksToInstance, UsageError, type Arity, type ArityArgs, type Options, type Values } from './flags.ts';
 import { CheckFailed } from './manage.ts';
 
 export type CommandHandler = (args: string[]) => void | Promise<void>;
@@ -9,14 +9,14 @@ export type RegisteredCommand = {
   readonly help?: string;
 };
 
-export type CommandSpec<O extends Options = Options> = {
+export type CommandSpec<O extends Options = Options, R extends Arity | undefined = undefined> = {
   readonly options: O;
-  readonly arity?: Arity;
+  readonly arity?: R;
   readonly help?: string;
-  readonly run: (values: Values<O>, args: string[]) => void | Promise<void>;
+  readonly run: (values: Values<O>, args: ArityArgs<R>) => void | Promise<void>;
 };
 
-export function defineCommand<O extends Options>(spec: CommandSpec<O>): RegisteredCommand {
+export function defineCommand<O extends Options, const R extends Arity | undefined = undefined>(spec: CommandSpec<O, R>): RegisteredCommand {
   return {
     ...(spec.help === undefined ? {} : { help: spec.help }),
     run: async (args) => {

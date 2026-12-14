@@ -55,10 +55,10 @@ let inFlight = 0;
 const SIGNIN_SKEW_SECONDS = 60;
 const REFUSED_CODE = { 401: 'unauthenticated', 429: 'too_many_requests', 503: 'unavailable' } as const;
 
-type VaultSaid = RefusalCode | WorkloadRefusal | 'replayed' | 'frozen' | 'unknown_key';
-const SAID: Record<string, string> = { unknown_signer: 'unknown_key' };
+type VaultSaid = RefusalCode | WorkloadRefusal;
+const SAID: Partial<Record<RefusalCode, VaultSaid>> = { unknown_signer: 'unknown_key' };
 
-const WORDS: Record<string, string> = {
+const WORDS: Partial<Record<RefusalCode, string>> = {
   audience: 'the token is not for this instance: its audience is not one a binding of the service takes',
   expired: 'the token has expired: ask your CI for a fresh one',
   too_old: 'the token was issued outside the time its binding allows',
@@ -69,7 +69,7 @@ const WORDS: Record<string, string> = {
   unknown_signer: "the token is signed by a key the binding's keys lack: if its issuer rotated them, upload them again",
 };
 
-const SESSION_WORDS: Record<string, string> = {
+const SESSION_WORDS: Partial<Record<RefusalCode, string>> = {
   ...WORDS,
   superseded: 'another enrollment code was promoted',
   frozen: 'frozen: a manager stopped this service, its binding or every workload, and no session is made until they lift it',
@@ -140,11 +140,11 @@ async function recordRefusal(
   if (unknownSigner) await unknownKeyAlert(workloads, runtime.gates, { service, binding: signer.binding, issuer: signer.issuer, kid: shownKid(signer.decoded.header) }, sourceIp, track);
 }
 
-function vaultRefused(reason: string, words: Record<string, string>, route: string, requestId: string): Response {
-  const said = reason as VaultSaid;
-  if (Object.hasOwn(words, reason)) return refuse((SAID[reason] as VaultSaid | undefined) ?? said, words[reason]!);
+function vaultRefused(reason: RefusalCode, words: Partial<Record<RefusalCode, string>>, route: string, requestId: string): Response {
+  const message = words[reason];
+  if (message !== undefined) return refuse(SAID[reason] ?? reason, message);
   const error = vaultFault(route, requestId, reason);
-  return error.code === 'vault_refused' ? refuse(said, error.message) : errorResponse(error);
+  return error.code === 'vault_refused' ? refuse(reason, error.message) : errorResponse(error);
 }
 
 type OidcVerified = { decoded: DecodedToken; issuer: string; newest: IssuerBinding; taking: IssuerBinding[]; claims: JsonObject | null };

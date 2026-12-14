@@ -95,7 +95,7 @@ async function vault(method: string, path: string, init: { token?: string; body?
   const headers: Record<string, string> = { 'x-vault-request': 'true' };
   if (init.token !== undefined) headers['x-vault-token'] = init.token;
   const body = init.body === undefined ? undefined : typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
-  const response = await app.request(`/v1/${path}`, { method, headers, body });
+  const response = await app.request(`/v1/${path}`, { method, headers, ...(body === undefined ? {} : { body }) });
   const text = await response.text();
   return { status: response.status, body: text === '' ? null : (parseJson(text) as VaultResponse) };
 }
@@ -146,7 +146,7 @@ test('a token signs in once, and only as an account whose bindings trust it: ref
   assert.equal((await login(once)).status, 200);
   const replayed = await login(once);
   assert.equal(replayed.status, 403);
-  assert.match(replayed.body!.errors[0], /permission denied/);
+  assert.match(replayed.body!.errors[0]!, /permission denied/);
   assert.equal((await login(projected(), 'other')).status, 403);
   assert.equal((await login(projected({ sub: 'system:serviceaccount:apps:intruder' }))).status, 403);
   const forged = projected().split('.');

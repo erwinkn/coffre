@@ -1,7 +1,7 @@
 import { createClient, type CoffreClient } from '@coffre/client';
 
 export function jsonRequest(method: string, body?: unknown, headers: Record<string, string> = {}): RequestInit {
-  return { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) };
+  return { method, headers: { 'content-type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
 }
 
 export class Browser {

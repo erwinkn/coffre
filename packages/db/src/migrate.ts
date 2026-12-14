@@ -152,7 +152,9 @@ async function expectedMigrations(): Promise<ExpectedMigration[]> {
   );
 
   for (let index = 1; index < expected.length; index += 1) {
-    if (BigInt(expected[index - 1].createdAt) >= BigInt(expected[index].createdAt)) {
+    const prev = expected[index - 1];
+    const curr = expected[index];
+    if (prev !== undefined && curr !== undefined && BigInt(prev.createdAt) >= BigInt(curr.createdAt)) {
       throw new Error('Drizzle migration journal timestamps must be strictly increasing');
     }
   }

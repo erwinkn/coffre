@@ -367,7 +367,7 @@ function surface(core: Core): Workload {
       const headers = new Headers(content);
       if (bytes !== null) headers.set('content-length', String(bytes.length));
       headers.set('authorization', `DPoP ${token}`);
-      headers.set('dpop', await createProof(key, { method: request.method, url: request.url, token, nonce: nonces.value, content: { headers: content, body: line } }));
+      headers.set('dpop', await createProof(key, { method: request.method, url: request.url, token, ...(nonces.value === undefined ? {} : { nonce: nonces.value }), content: { headers: content, body: line } }));
       const sent = dispatch(nonces);
       const response = await core.base(request.url, {
         method: request.method,
@@ -511,7 +511,7 @@ function surface(core: Core): Workload {
       await fresh();
       const { token } = await core.current();
       const url = target.replace(/^ws/, 'http');
-      return { authorization: `DPoP ${token}`, dpop: await createProof(key, { method: 'GET', url, token, nonce: nonces.value }) };
+      return { authorization: `DPoP ${token}`, dpop: await createProof(key, { method: 'GET', url, token, ...(nonces.value === undefined ? {} : { nonce: nonces.value }) }) };
     },
     refused: () => (nonces.at = 0),
   });
@@ -559,8 +559,14 @@ export function fromCoffre(coffre: Workload, minter: string): () => Promise<{ ac
     const minted = await coffre.credential(minter).mint<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string }>();
     if (typeof minted.accessKeyId !== 'string' || typeof minted.secretAccessKey !== 'string') throw new Error(`${minter} minted no AWS credentials`);
     const expiration = new Date(minted.expiresAt);
-    held = { value: { accessKeyId: minted.accessKeyId, secretAccessKey: minted.secretAccessKey, sessionToken: minted.sessionToken, expiration }, until: expiration.getTime() - 60_000 };
-    return held.value;
+    const value = {
+      accessKeyId: minted.accessKeyId,
+      secretAccessKey: minted.secretAccessKey,
+      ...(minted.sessionToken === undefined ? {} : { sessionToken: minted.sessionToken }),
+      expiration,
+    };
+    held = { value, until: expiration.getTime() - 60_000 };
+    return value;
   };
 }
 
@@ -579,7 +585,7 @@ function apiOf(core: Pick<Core, 'origin' | 'base' | 'key' | 'nonces'>): Api {
   return async (path, token, body, signal, method = 'POST') => {
     const json = body === undefined ? undefined : JSON.stringify(body);
     const headers = { accept: 'application/json', ...(json === undefined ? {} : { 'content-type': 'application/json' }) };
-    const request = new Request(core.origin + path, { method, headers, signal });
+    const request = new Request(core.origin + path, { method, headers, ...(signal === undefined ? {} : { signal }) });
     const content = json === undefined || method === 'PATCH' ? undefined : { headers, body: await bodyDigest(json) };
     const response = await signedApiRequest(core, token, request, json, content);
     return { response, body: (await response.json().catch(() => null)) as JsonObject | null };
@@ -595,8 +601,14 @@ async function signedApiRequest(
     const sent = dispatch(nonces);
     const headers = new Headers(request.headers);
     headers.set('authorization', `DPoP ${token}`);
-    headers.set('dpop', await createProof(key, { method, url, token, nonce: nonces.value, content }));
-    const response = await base(url, { method, headers, body, signal, redirect: 'error' });
+    headers.set('dpop', await createProof(key, {
+      method,
+      url,
+      token,
+      ...(nonces.value === undefined ? {} : { nonce: nonces.value }),
+      ...(content === undefined ? {} : { content }),
+    }));
+    const response = await base(url, { method, headers, ...(body === undefined ? {} : { body }), signal, redirect: 'error' });
     note(nonces, response, sent);
     return response;
   };
@@ -638,6 +650,8 @@ export const REFUSAL_REASONS = [
   'use_dpop_nonce', 'replayed', 'overloaded', 'limit', 'pending', 'no_reads', 'source', 'frozen', 'no_gate',
   'bound', 'narrowed', 'rule', 'late', 'no_upstream', 'unsigned_upload', 'handle', 'workload',
   'issuer_unavailable', 'no_match', 'audience', 'full', 'superseded', 'busy', 'dpop', 'route_changed', 'route_limit', 'unknown_route', 'unknown_key', 'too_old', 'too_long', 'not_yet_valid', 'browsers_only',
+  'unknown_signer', 'not_registered', 'already_linked', 'taken', 'account_mismatch', 'denied', 'none',
+  'mcp_no_reveal', 'invalid_scope', 'too_many_connections', 'unknown_client', 'unknown_grant', 'deactivated', 'wrong_client', 'wrong_redirect', 'wrong_verifier',
 ] as const;
 const ERRORS = new Set<string>(REFUSAL_ERRORS);
 const REASONS = new Set<string>(REFUSAL_REASONS);

@@ -81,6 +81,9 @@ export function canonicalTimestamp(raw: string): string {
   const match = TIMESTAMP.exec(raw);
   if (match === null) throw new Error(`unexpected timestamp from the database: ${raw}`);
   const [, year, month, day, hour, minute, second, fraction = '', zone = 'Z'] = match;
+  if (year === undefined || month === undefined || day === undefined || hour === undefined || minute === undefined || second === undefined) {
+    throw new Error(`unexpected timestamp from the database: ${raw}`);
+  }
   let offsetMinutes = 0;
   if (zone !== 'Z') {
     const sign = zone.startsWith('-') ? -1 : 1;

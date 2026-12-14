@@ -882,10 +882,11 @@ test('HMAC batches sign and verify 256 messages in one use, deriving once for ea
     const key = hkdfSync('sha256', Buffer.from(SECRETS.POLICY_SEAL_KEY, 'hex'), salt, purpose ?? defaults.purpose, 32);
     return { signature: createHmac('sha256', key).update(message).digest('hex'), version: 1, alg: 'hs256' };
   });
-  const calls = await callsOf(async () => assert.deepEqual(await mac.signBatch(inputs, defaults), expected));
+  const signInputs = inputs.map(({ message, purpose }) => ({ message, ...(purpose === undefined ? {} : { purpose }) }));
+  const calls = await callsOf(async () => assert.deepEqual(await mac.signBatch(signInputs, defaults), expected));
   assert.deepEqual(calls, ['use']);
   assert.equal(derive.mock.callCount(), 2);
-  const items = inputs.map((input, i) => ({ ...input, signature: expected[i]!.signature, version: i % 2 ? 1 : undefined }));
+  const items = signInputs.map((input, i) => ({ ...input, signature: expected[i]!.signature, ...(i % 2 ? { version: 1 } : {}) }));
   assert.deepEqual(await callsOf(async () => {
     assert.deepEqual(await mac.verifyBatch(items, defaults), items.map(() => ({ valid: true, version: 1, stale: false })));
   }), ['use']);

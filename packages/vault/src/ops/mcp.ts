@@ -1,5 +1,6 @@
+import { newCredentialId, newMcpApprovalId, newOAuthClientId } from '@coffre/core/brands';
 import { parseJson } from '@coffre/core/schemas';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 import { ACCESS_TOKEN_MINUTES, APPROVAL_SECONDS, CODE_SECONDS, isMcpScope, MAX_ASK_ARGUMENTS, MAX_CLIENTS, MAX_CONNECTIONS, MAX_PENDING, MCP_SCOPES, MCP_SHOWS, redirectKind, redirectMatches, scopeString, supersedes, type McpScope } from '@coffre/core/mcp';
 import type { Answers, Asked, McpAsk, McpChanges, McpClient, McpDecide, Presented } from '@coffre/core/vault';
@@ -69,7 +70,7 @@ function mcpConnect(input: Presented & McpChanges & { op: 'mcp.connect' }, vault
   if (client === undefined || scopes === undefined || !text(code) || !HASH.test(code) || !text(challenge) || !CHALLENGE.test(challenge)) {
     throw new TypeError("a connection names its client (its id, name, host, how it is known and its redirect), the scopes the person granted, `read` among them, its code's SHA-256 and the client's S256 challenge");
   }
-  const id = randomUUID();
+  const id = newCredentialId();
   const read = {
     theirs: part(credentials, sql`${credentials.principal} = (SELECT c.principal FROM credentials c WHERE c.token_hash = decode(${shown.token.toString('hex')}, 'hex')) AND ${credentials.revokedAt} IS NULL AND ${credentials.client} IS NOT NULL AND ${credentials.ancestors} IS NULL`),
     registered: part(oauthClients, client.registration === 'dcr' ? sql`${oauthClients.id} = ${client.id}::uuid` : sql`false`),
@@ -131,7 +132,7 @@ function mcpToken(input: Asked<'mcp.token'>): Operation<Parts, Answers['mcp.toke
     throw new TypeError("a client redeems a code, with its PKCE verifier, its redirect and the connection's minutes (365 days at most), or a refresh token, with the scopes it narrows to; for an access token and a refresh token, each by its SHA-256, all three different");
   }
   const proof = code === undefined ? undefined : createHash('sha256').update(code.verifier).digest('base64url');
-  const access = randomUUID();
+  const access = newCredentialId();
   const hash = sql`decode(${held}, 'hex')`;
   const found = sql`SELECT c.id FROM credentials c WHERE c.token_hash = ${hash} UNION ALL SELECT c.id FROM credentials c WHERE c.previous_token_hash = ${hash}
     UNION ALL SELECT c.id FROM credentials c WHERE c.code_hash = ${hash}`;
@@ -260,7 +261,7 @@ function oauthRegister(input: Asked<'oauth.register'>): Operation<Parts, Answers
   if (!named(name) || uris === undefined || uris.length === 0 || uris.length > MOST_REDIRECTS || !uris.every(redirect) || new Set(uris).size !== uris.length) {
     throw new TypeError(`a client registers with a name of ${MOST_NAME} characters at most, and 1 to ${MOST_REDIRECTS} redirects, each HTTPS or HTTP on loopback, each once`);
   }
-  const id = randomUUID();
+  const id = newOAuthClientId();
   const read = {
     last: part(oauthClients, sql`${oauthClients.id} = (SELECT o.id FROM oauth_clients o ORDER BY o.id OFFSET ${MAX_CLIENTS - 1} LIMIT 1)`),
     instance: instancePart(),
@@ -306,7 +307,7 @@ function mcpAsk(input: Presented & McpAsk, vault: Deciding): Operation<Parts, An
     throw new TypeError("an approval asks for a tool by its name, with its arguments as a JSON object of 4,096 characters at most, and the place it is about or none");
   }
   const digest = createHash('sha256').update(`[${JSON.stringify(tool)},${args}]`).digest();
-  const id = randomUUID();
+  const id = newMcpApprovalId();
   const hash = sql`decode(${shown.token.toString('hex')}, 'hex')`;
   const read = {
     ...callerParts(shown.token, NOWHERE),

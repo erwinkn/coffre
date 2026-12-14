@@ -27,14 +27,13 @@ import {
   type InstanceRole,
   type Permission,
   type Place,
-  type Role,
   type Scope,
 } from '../src/access.ts';
 import { propertySettings } from './properties.ts';
 
 const permissions = ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'audit.read', 'environment.manage', 'grant.manage', 'project.manage'] as const;
 const roles = ['viewer', 'contributor', 'developer', 'maintainer', 'access-manager', 'auditor', 'owner'] as const;
-const rights: Record<Role, readonly Permission[]> = {
+const rights: Record<string, readonly Permission[]> = {
   viewer: ['secret.read', 'secret.use'],
   contributor: ['secret.use', 'secret.write'],
   developer: ['secret.read', 'secret.use', 'secret.write'],
@@ -43,6 +42,7 @@ const rights: Record<Role, readonly Permission[]> = {
   auditor: ['audit.read'],
   owner: permissions,
 };
+const rightsOf = (role: string): readonly Permission[] => rights[role] ?? [];
 const instanceRoles = ['member', 'auditor', 'developer', 'admin', 'owner'] as const;
 const instanceRights: Record<InstanceRole, readonly Permission[]> = {
   member: [],
@@ -60,7 +60,7 @@ const grant = gs.record({
   environment: gs.sampledFrom([null, 'dev', 'prod']),
   role: gs.sampledFrom(roles),
 }).map(({ projectId, environment, role }) => {
-  const slug = rights[role].some((permission) => management.includes(permission)) ? null : environment;
+  const slug = rightsOf(role).some((permission) => management.includes(permission)) ? null : environment;
   return { projectId, environmentId: slug === null ? null : `${projectId}/${slug}`, role };
 });
 const filter = (values: readonly string[]) => gs.oneOf(
@@ -89,7 +89,7 @@ function modelAllows(member: Holdings, permission: Permission, place: Place): bo
   for (const held of member.grants) {
     if (held.projectId !== place.projectId) continue;
     if (held.environmentId !== null && held.environmentId !== place.environmentId) continue;
-    if (rights[held.role].includes(permission)) return true;
+    if (rightsOf(held.role).includes(permission)) return true;
   }
   return false;
 }
@@ -118,8 +118,8 @@ test(`access decisions match the independent role and scope model, seed ${settin
 test(`roles, scopes and running the instance match the model, seed ${settings.seed}`, () => hegel.test((tc) => {
   const actor = tc.draw(holder);
   for (const role of roles) {
-    for (const permission of permissions) assert.equal(roleGrants(role, permission), rights[role].includes(permission));
-    assert.equal(assignableToEnvironment(role), rights[role].every((permission) => !management.includes(permission)));
+    for (const permission of permissions) assert.equal(roleGrants(role, permission), rightsOf(role).includes(permission));
+    assert.equal(assignableToEnvironment(role), rightsOf(role).every((permission) => !management.includes(permission)));
   }
   for (const role of instanceRoles) {
     for (const permission of permissions) assert.equal(instanceRoleGrants(role, permission), instanceRights[role].includes(permission));
@@ -159,7 +159,7 @@ test(`a credential reaches what both its scope and its account hold, and never m
       if (issued && through) assert.equal(modelAllows(service(atIssue), permission, place), true, JSON.stringify({ atIssue, scope, now, permission, place }));
     }
   }
-  const within = account(scope).grants.every(({ role, place }) => rights[role].every((permission) => modelAllows(service(atIssue), permission, place)));
+  const within = account(scope).grants.every(({ role, place }) => rightsOf(role).every((permission) => modelAllows(service(atIssue), permission, place)));
   assert.equal(issued, within);
 }, settings));
 

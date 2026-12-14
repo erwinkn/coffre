@@ -83,8 +83,8 @@ function holdings(projects: readonly domain.Project[], holder: ModelHolder): Hol
     ...grant, permissions: { normal: kept.permissions, protected: kept.protected },
   }));
   return holder.service
-    ? { role: 'member', scope: { projects: 'all', environments: 'all' }, grants: holder.grants, policy, service: true, credentialScope }
-    : { role: holder.role, scope: holder.scope, grants: holder.grants, policy, credentialScope };
+    ? { role: 'member', scope: { projects: 'all', environments: 'all' }, grants: holder.grants, policy, service: true, ...(credentialScope === undefined ? {} : { credentialScope }) }
+    : { role: holder.role, scope: holder.scope, grants: holder.grants, policy, ...(credentialScope === undefined ? {} : { credentialScope }) };
 }
 
 const setting = gs.composite((tc) => {
@@ -105,7 +105,7 @@ test(`every permission at every place matches the model, under any policy, prote
     const credential = tc.draw(gs.booleans())
       ? tc.draw(domain.grants(projects, holder.policy.roles)).map((grant) => ({ grant, kept: tc.draw(domain.columns) }))
       : undefined;
-    const model: ModelHolder = { ...holder, credential };
+    const model: ModelHolder = { ...holder, ...(credential === undefined ? {} : { credential }) };
     const core = holdings(projects, model);
     for (const place of places) {
       for (const permission of domain.PERMISSIONS) {
@@ -244,7 +244,7 @@ test(`a service credential its issuer may issue reaches nothing its account lack
 test(`who owns a project matches the model, holds everything there, and only a service credential reads sensitive values, seed ${settings.seed}`, () => hegel.test((tc) => {
   const { projects, person, service, places } = tc.draw(setting);
   const credential = tc.draw(gs.booleans()) ? tc.draw(domain.grants(projects, person.policy.roles)).map((grant) => ({ grant, kept: tc.draw(domain.columns) })) : undefined;
-  const core = holdings(projects, { ...person, credential });
+  const core = holdings(projects, { ...person, ...(credential === undefined ? {} : { credential }) });
   for (const project of projects) {
     const model = credential === undefined && (
       (person.role === 'owner' && modelInScope(person.scope, { projectId: project.id }))

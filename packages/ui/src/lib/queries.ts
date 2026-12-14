@@ -154,7 +154,12 @@ export const queries = {
   auditEntries: (client: CoffreClient, search: AuditSearch) => queryOptions({
     queryKey: [...keys.audit, 'entries', search],
     staleTime: 0,
-    queryFn: () => uiResult(() => client.audit.list({ limit: AUDIT_PAGE_SIZE, decision: search.decision, actor: search.actorId, detail: search.detail })),
+    queryFn: () => uiResult(() => client.audit.list({
+      limit: AUDIT_PAGE_SIZE,
+      ...(search.decision === undefined ? {} : { decision: search.decision }),
+      ...(search.actorId === undefined ? {} : { actor: search.actorId }),
+      ...(search.detail === undefined ? {} : { detail: search.detail }),
+    })),
   }),
   deletion: (client: CoffreClient, path: string) => queryOptions({
     queryKey: ['deletion', path],

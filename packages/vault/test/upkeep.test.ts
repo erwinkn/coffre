@@ -4,6 +4,7 @@ import { after, beforeEach, test } from 'node:test';
 
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { asBindingId, newDeviceLoginId, newEnrollmentId } from '@coffre/core/brands';
 import { inclusionProof, leafHash, nodesFrom, tileMap, verifyInclusion } from '@coffre/core/log';
 import { rowsOf } from '@coffre/db/dialect';
 import { credentials, deviceLogins, enrollmentCodes } from '@coffre/db/schema';
@@ -50,7 +51,9 @@ async function proven(): Promise<Head> {
   );
   assert.ok(head !== undefined && checked(vault.keys, (key) => key.entries, headText(head), head.mac) !== undefined, 'the head is under the vault\'s MAC');
   for (const kept of [true, false]) {
-    const [from, size, root] = kept ? [0, head.keptSize, head.keptRoot] : [head.agingFrom, head.agingSize, head.agingRoot];
+    const from: number = kept ? 0 : head.agingFrom;
+    const size: number = kept ? head.keptSize : head.agingSize;
+    const root: string = kept ? head.keptRoot : head.agingRoot;
     const nodes = nodesFrom(tileMap(await rowsOf<{ level: number; index: number; hashes: Buffer }>(vault.owner, sql`SELECT level::int, number::int AS index, hashes FROM log_tiles WHERE kept = ${kept}`)));
     const entries = await rowsOf<{ leaf: number; body: string }>(vault.owner, sql`SELECT leaf::int, body FROM log WHERE kept = ${kept} ORDER BY leaf`);
     assert.deepEqual(entries.map((entry) => entry.leaf), Array.from({ length: size - from }, (_, n) => from + n));
@@ -268,11 +271,11 @@ const ada = world.user('ada');
 const ci = 'token:ci';
 const since = (ms: number) => new Date(vault.now() + ms);
 const login = (expiresAt: Date): Fresh<typeof deviceLogins> => ({
-  id: randomUUID(), deviceCodeHash: randomBytes(32), userCode: randomUUID().slice(0, 9), clientLabel: null, clientIp: null, createdAt: since(-3 * DAY), expiresAt,
+  id: newDeviceLoginId(), deviceCodeHash: randomBytes(32), userCode: randomUUID().slice(0, 9), clientLabel: null, clientIp: null, createdAt: since(-3 * DAY), expiresAt,
   decidedAt: null, decision: null, generation: 0, principal: null, consumedAt: null,
 });
 const code = (of: { id: string }, expiresAt: Date): Fresh<typeof enrollmentCodes> => ({
-  id: randomUUID(), bindingId: of.id, codeHash: randomBytes(32), codeHint: 'coffre_enr_…', scope: '{}', createdAt: since(-3 * DAY), createdBy: ci, createdWith: null, expiresAt, supersededAt: null,
+  id: newEnrollmentId(), bindingId: asBindingId(of.id), codeHash: randomBytes(32), codeHint: 'coffre_enr_…', scope: '{}', createdAt: since(-3 * DAY), createdBy: ci, createdWith: null, expiresAt, supersededAt: null,
 });
 async function plain(spent: Date[], approvals: { of: string; expiresAt: Date }[]): Promise<void> {
   if (spent.length > 0) await vault.owner.execute(sql`INSERT INTO spent_id_tokens (hash, spent_at) SELECT sha256(convert_to(gen_random_uuid()::text, 'UTF8')), s::timestamptz FROM jsonb_array_elements_text(${JSON.stringify(spent)}::jsonb) AS s`);

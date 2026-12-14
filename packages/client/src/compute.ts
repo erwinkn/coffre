@@ -305,15 +305,21 @@ export function parseAesByteItem(operation: AesOp, item: { purpose?: unknown; aa
   if (purpose !== undefined && typeof purpose !== 'string') throw argument(`${method} takes ${what}purpose as a string`);
   if (operation === 'rewrap' && !isVersion(version)) throw argument(`${method} requires ${what}version as a positive integer`);
   const aad = item.aad === undefined ? undefined : bytesInput(item.aad, method);
-  if (operation === 'encrypt') return { plaintext: bytesInput(item.plaintext, method), aad, purpose };
+  if (operation === 'encrypt') {
+    return {
+      plaintext: bytesInput(item.plaintext, method),
+      ...(aad === undefined ? {} : { aad }),
+      ...(purpose === undefined ? {} : { purpose }),
+    };
+  }
   if (version !== undefined && !isVersion(version)) throw argument(`${method} takes ${what}version as a positive integer`);
   return {
     iv: uint8Input(item.iv, method, 'iv'),
     ciphertext: uint8Input(item.ciphertext, method, 'ciphertext'),
     tag: uint8Input(item.tag, method, 'tag'),
-    version,
-    aad,
-    purpose,
+    ...(version === undefined ? {} : { version }),
+    ...(aad === undefined ? {} : { aad }),
+    ...(purpose === undefined ? {} : { purpose }),
   };
 }
 
@@ -332,7 +338,13 @@ export function parsePresignByteCall(credential: string, path: string, options: 
   if (expiresIn !== undefined && !Number.isFinite(expiresIn)) throw argument('presign takes expiresIn as a number of seconds');
   if (method !== undefined && typeof method !== 'string') throw argument('presign takes method as a string, GET or HEAD');
   if (query !== undefined && Object.values(plainObject(query, "presign's query")).some((value) => typeof value !== 'string')) throw argument('presign takes query as an object of strings');
-  return { credential: namedCredential(credential, 'presign'), path, method, expiresIn, query: query && { ...query } };
+  return {
+    credential: namedCredential(credential, 'presign'),
+    path,
+    ...(method === undefined ? {} : { method }),
+    ...(expiresIn === undefined ? {} : { expiresIn }),
+    ...(query === undefined ? {} : { query: { ...query } }),
+  };
 }
 
 export function parseBatchByteCall(operation: BatchOp, name: string, items: readonly unknown[], options: unknown): { given: ByteCall['given']; details: boolean } {
@@ -354,10 +366,22 @@ export function parseBatchByteCall(operation: BatchOp, name: string, items: read
     const message = bytesInput(item.message, method);
     totalBytes += message.byteLength;
     if (totalBytes > JSON_MESSAGE_BYTES) throw new CoffreError(413, 'credential_proxy', `${method} accepts at most 1 MiB of messages per batch`);
-    if (operation === 'sign') return { message, purpose: item.purpose };
+    if (operation === 'sign') return { message, ...(item.purpose === undefined ? {} : { purpose: item.purpose }) };
     if (typeof item.signature !== 'string') throw argument(`${method} takes item signature as a string`);
     if (item.version !== undefined && !isVersion(item.version)) throw argument(`${method} takes item version as a positive integer`);
-    return { message, purpose: item.purpose, signature: item.signature, version: item.version };
+    return {
+      message,
+      signature: item.signature,
+      ...(item.purpose === undefined ? {} : { purpose: item.purpose }),
+      ...(item.version === undefined ? {} : { version: item.version }),
+    };
   });
-  return { given: { credential: namedCredential(name, mac ? operation : method), purpose, items: inputs }, details: details === true };
+  return {
+    given: {
+      credential: namedCredential(name, mac ? operation : method),
+      ...(purpose === undefined ? {} : { purpose }),
+      items: inputs,
+    },
+    details: details === true,
+  };
 }

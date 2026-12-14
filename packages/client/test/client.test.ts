@@ -33,32 +33,32 @@ test('a path becomes one named segment per level', async () => {
       'GET https://coffre.acme.example/api/secrets/market/prod',
     ],
   );
-  assert.equal(requests[0].headers.get('authorization'), 'Bearer t');
+  assert.equal(requests[0]!.headers.get('authorization'), 'Bearer t');
 });
 
 test('a GET sends its input as the query, anything else as a JSON body', async () => {
   const { client, requests } = recording();
   await client.audit.list({ path: 'market/prod', limit: 20 });
   await client.secrets.set('market/prod', { A: '1', OLD: null });
-  assert.equal(requests[0].url, 'https://coffre.acme.example/api/audit?path=market%2Fprod&limit=20');
-  assert.equal(requests[0].body, '');
-  assert.equal(requests[1].method, 'PATCH');
-  assert.equal(requests[1].headers.get('content-type'), 'application/json');
-  assert.deepEqual(parseJson(requests[1].body), { A: '1', OLD: null });
+  assert.equal(requests[0]!.url, 'https://coffre.acme.example/api/audit?path=market%2Fprod&limit=20');
+  assert.equal(requests[0]!.body, '');
+  assert.equal(requests[1]!.method, 'PATCH');
+  assert.equal(requests[1]!.headers.get('content-type'), 'application/json');
+  assert.deepEqual(parseJson(requests[1]!.body), { A: '1', OLD: null });
 });
 
 test('reveal is a POST that names the path in the body', async () => {
   const { client, requests } = recording();
   await client.secrets.reveal('market/prod/DATABASE_URL');
-  assert.equal(requests[0].method, 'POST');
-  assert.equal(requests[0].url, 'https://coffre.acme.example/api/reveals');
-  assert.deepEqual(parseJson(requests[0].body), { path: 'market/prod/DATABASE_URL' });
+  assert.equal(requests[0]!.method, 'POST');
+  assert.equal(requests[0]!.url, 'https://coffre.acme.example/api/reveals');
+  assert.deepEqual(parseJson(requests[0]!.body), { path: 'market/prod/DATABASE_URL' });
 });
 
 test('member ids are encoded as one segment', async () => {
   const { client, requests } = recording();
   await client.access.set('user:ada@acme.example', { market: 'developer' });
-  assert.equal(requests[0].url, 'https://coffre.acme.example/api/access/user%3Aada%40acme.example');
+  assert.equal(requests[0]!.url, 'https://coffre.acme.example/api/access/user%3Aada%40acme.example');
 });
 
 test('an error answer throws a CoffreError with its code and message', async () => {

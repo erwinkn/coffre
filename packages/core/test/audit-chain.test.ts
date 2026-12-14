@@ -108,11 +108,12 @@ function buildLog(keys: LogKey[]): StoredEntry[] {
 
 function rewrite(log: StoredEntry[], i: number, key: LogKey, change: Partial<LogFields>): StoredEntry[] {
   const out = log.map((row) => ({ ...row }));
-  out[i] = { ...out[i], ...change };
+  out[i] = { ...out[i]!, ...change };
   for (let j = i; j < out.length; j++) {
-    if (j > i) out[j].prevHash = out[j - 1].hash;
-    if (out[j].author === key.author) Object.assign(out[j], sealEntry(key, out[j].prevHash, out[j]));
-    else out[j].hash = entryHash(out[j].prevHash, out[j], out[j].mac);
+    const entryRow = out[j]!;
+    if (j > i) entryRow.prevHash = out[j - 1]!.hash;
+    if (entryRow.author === key.author) Object.assign(entryRow, sealEntry(key, entryRow.prevHash, entryRow));
+    else entryRow.hash = entryHash(entryRow.prevHash, entryRow, entryRow.mac);
   }
   return out;
 }
@@ -125,33 +126,33 @@ const publicly = { keys: [], chainOnly: ['app' as const, 'vault' as const] };
 
 test('an untouched log verifies, for each author with its key', () => {
   const log = buildLog([app, vault, app, app, vault]);
-  assert.deepEqual(verifyEntries(log, asApp), { ok: true, entries: 5, head: log[4].hash, nextSeq: 5n, authenticated: 3 });
+  assert.deepEqual(verifyEntries(log, asApp), { ok: true, entries: 5, head: log[4]!.hash, nextSeq: 5n, authenticated: 3 });
   assert.equal(verifyEntries(log, asVault).ok, true);
-  assert.deepEqual(verifyEntries(log, { keys: [app, vault] }), { ok: true, entries: 5, head: log[4].hash, nextSeq: 5n, authenticated: 5 });
+  assert.deepEqual(verifyEntries(log, { keys: [app, vault] }), { ok: true, entries: 5, head: log[4]!.hash, nextSeq: 5n, authenticated: 5 });
 });
 
 test("an author whose keys the verifier lacks fails, unless it is named as checked elsewhere", () => {
   const log = buildLog([app, app]);
   const forged = { ...entry(2n, vault), keyId: 'vault:0000000000000000' };
   const mac = Buffer.alloc(32, 0x41);
-  log.push({ ...forged, prevHash: log[1].hash, mac, hash: entryHash(log[1].hash, forged, mac) });
+  log.push({ ...forged, prevHash: log[1]!.hash, mac, hash: entryHash(log[1]!.hash, forged, mac) });
   const result = verifyEntries(log, { keys: [app] });
   assert.deepEqual(result.ok ? null : [result.failedAtSeq, result.reason], [2n, 'written as the vault, whose keys this verifier does not hold']);
-  assert.deepEqual(verifyEntries(log, asApp), { ok: true, entries: 3, head: log[2].hash, nextSeq: 3n, authenticated: 2 });
+  assert.deepEqual(verifyEntries(log, asApp), { ok: true, entries: 3, head: log[2]!.hash, nextSeq: 3n, authenticated: 2 });
   const byVault = verifyEntries(log, asVault);
   assert.deepEqual(byVault.ok ? null : [byVault.failedAtSeq, byVault.reason], [2n, 'written under vault:0000000000000000, a key this verifier does not hold']);
 });
 
 test('a field edited in place breaks the entry, for anyone who reads the table', () => {
   const log = buildLog([app, app, app]);
-  log[1].actor = 'user:someone-else@acme.example';
+  log[1]!.actor = 'user:someone-else@acme.example';
   const result = verifyEntries(log, publicly);
   assert.deepEqual(result.ok ? null : [result.failedAtSeq, result.reason], [1n, 'hash does not match the entry']);
 });
 
 test('a MAC swapped for another breaks the public chain too', () => {
   const log = buildLog([app, app]);
-  log[0].mac = Buffer.alloc(32, 7);
+  log[0]!.mac = Buffer.alloc(32, 7);
   assert.equal(verifyEntries(log, publicly).ok, false);
 });
 
@@ -178,8 +179,8 @@ test("each author can rewrite its own entries since the other's last one: the ac
 test('an entry claiming the other author is refused by that author', () => {
   const log = buildLog([app, app]);
   const forged = { ...entry(2n, app), author: 'vault' as const };
-  const mac = entryMac(app.key, log[1].hash, forged);
-  log.push({ ...forged, prevHash: log[1].hash, mac, hash: entryHash(log[1].hash, forged, mac) });
+  const mac = entryMac(app.key, log[1]!.hash, forged);
+  log.push({ ...forged, prevHash: log[1]!.hash, mac, hash: entryHash(log[1]!.hash, forged, mac) });
   const result = verifyEntries(log, asVault);
   assert.deepEqual(result.ok ? null : [result.failedAtSeq, result.reason], [2n, `written under ${app.keyId}, a key this verifier does not hold`]);
 });
@@ -193,9 +194,9 @@ test('an old key verifies its entries beside a new one', () => {
 
 test('a gap, a removed entry and a reordering are all caught', () => {
   const log = buildLog([app, app, app, app]);
-  const gapped = verifyEntries([log[0], log[2]], { keys: [app] });
+  const gapped = verifyEntries([log[0]!, log[2]!], { keys: [app] });
   assert.match(gapped.ok ? '' : gapped.reason, /sequence gap: expected seq 1, found 2/);
-  const swapped = verifyEntries([log[0], log[2], log[1], log[3]], { keys: [app] });
+  const swapped = verifyEntries([log[0]!, log[2]!, log[1]!, log[3]!], { keys: [app] });
   assert.equal(swapped.ok, false);
   const late = verifyEntries(log.slice(1), { keys: [app], startSeq: 0n });
   assert.equal(late.ok ? null : late.failedAtSeq, 1n);
@@ -203,7 +204,7 @@ test('a gap, a removed entry and a reordering are all caught', () => {
 
 test('a run in the middle verifies from the entry before it', () => {
   const log = buildLog([app, vault, app, app]);
-  const result = verifyEntries(log.slice(2), { ...asApp, startSeq: 2n, startPrevHash: log[1].hash });
+  const result = verifyEntries(log.slice(2), { ...asApp, startSeq: 2n, startPrevHash: log[1]!.hash });
   assert.equal(result.ok && result.nextSeq, 4n);
 });
 

@@ -1,14 +1,15 @@
-import type { Answers, Asked, Change, ForConnection, McpUnasked, Presented, Unasked, WorkloadsUnasked } from '@coffre/core/vault';
+import type { Answers, Asked, Change, ForConnection, McpUnasked, Presented, RefusalCode, Refused, Unasked, WorkloadsUnasked } from '@coffre/core/vault';
 
 import type { ApiContext } from './context.ts';
 import { refusal, type ApiError } from './errors.ts';
 
-type Refusals = Readonly<Record<string, (what: string) => ApiError>>;
+type Refusals = Readonly<Partial<Record<RefusalCode, (what: string) => ApiError>>>;
 type Previewable = Exclude<Change['op'], Unasked | WorkloadsUnasked | McpUnasked>;
 
-function answerOf<A>(result: { answer: A } | { refused: string }, what: string, errors?: Refusals): A {
+function answerOf<A>(result: { answer: A } | Refused, what: string, errors?: Refusals): A {
   if (!('refused' in result)) return result.answer;
-  if (errors && Object.hasOwn(errors, result.refused)) throw errors[result.refused]!(what);
+  const custom = errors?.[result.refused];
+  if (custom !== undefined) throw custom(what);
   throw refusal(result.refused, what);
 }
 

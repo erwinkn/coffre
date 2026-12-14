@@ -189,7 +189,7 @@ test('nobody signs in to a database the vault has not adopted: not an Owner its 
 test('two sign-ins of one new account side by side bind it once: the second starts over, and finds it bound', async () => {
   const deciding = world;
   const [first, second] = await Promise.all(['ada-web', 'ada-web-2'].map((label) => prepare(world, OPERATIONS.signin(signin(github('gh-ada', 'ada@acme.example'), label), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
   assert.equal(await who('ada-web-2'), 'unauthenticated');
   assert.ok(!('refused' in await vault.change(signin(github('gh-ada', 'ada@acme.example'), 'ada-web-2'))));

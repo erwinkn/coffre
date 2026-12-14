@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { rowsOf } from '@coffre/db/dialect';
 import { principals } from '@coffre/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import { change, drop, part, put } from '../src/change.ts';
 import { pending } from '../src/entry.ts';
@@ -52,7 +52,7 @@ try {
           ({ hash } = entry);
         } else {
           const result = await change(vault, {
-            read: { found: part(principals, eq(principals.id, id)), beside: part(principals, read === row ? sql`false` : eq(principals.id, user(read!))) },
+            read: { found: part(principals, sql`${principals.id} = ${id}`), beside: part(principals, read === row ? sql`false` : sql`${principals.id} = ${user(read!)}`) },
             decide: ({ found: [row] }) => ({
               writes: [v === 0 ? drop(principals, row!) : put(principals, principal(id, { role: ROLES[v!]! }), row ?? null)],
               entry: { kept: true, action: 'member.role', actor: null, credential: null, request: null, ip: null, objects: [`principal:${id}`], detail: {} },
@@ -61,7 +61,7 @@ try {
           });
           assert.ok('answer' in result, where);
           hash = vault.woken.pop()!;
-          const [written] = await vault.owner.select().from(principals).where(eq(principals.id, id));
+          const [written] = await vault.owner.select().from(principals).where(sql`${principals.id} = ${id}`);
           if (written !== undefined) sealed.set(`${row} ${v}`, written);
         }
         const [waits] = await rowsOf<Omit<Made, 'hash'>>(vault.owner, sql`SELECT id::text, kept, body, encode(mac, 'hex') AS mac FROM log_pending ORDER BY id DESC LIMIT 1`);
@@ -77,7 +77,7 @@ try {
         attacks += 1;
         for (const [name, mac] of Object.entries(state.db.rows)) {
           if (mac === before!.db.rows[name]) continue;
-          if (mac === 0) await vault.owner.delete(principals).where(eq(principals.id, user(name)));
+          if (mac === 0) await vault.owner.delete(principals).where(sql`${principals.id} = ${user(name)}`);
           else await vault.owner.insert(principals).values(sealed.get(`${name} ${mac}`)!).onConflictDoUpdate({ target: principals.id, set: sealed.get(`${name} ${mac}`)! });
         }
         for (const [index, entry] of made.entries()) {

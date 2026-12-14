@@ -11,7 +11,12 @@ export function parsePath(path: string, depths: readonly (1 | 2 | 3)[] = [1, 2, 
     throw badRequest(`name a ${depths.map((depth) => shapes[depth]).join(' or ')}`);
   }
   const [project, environment, key] = parts;
-  return { project, environment, key };
+  if (project === undefined) throw badRequest('name a project');
+  return {
+    project,
+    ...(environment === undefined ? {} : { environment }),
+    ...(key === undefined ? {} : { key }),
+  };
 }
 
 export function formatPath(path: Path): string {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
 import { allows } from '@coffre/core/access';
+import { newPairId } from '@coffre/core/brands';
 import { KekUnavailableError } from '@coffre/core/kek';
 import type { KeyWrite, Nature, Presented, SecretWrite, UseInput } from '@coffre/core/vault';
 import { rowsOf } from '@coffre/db/dialect';
@@ -223,7 +224,7 @@ test('a write says what it does to each key: a value typed over the key\'s own, 
 test('a generated key written by hand loses its recipe and its pair; one whose recipe was edited behind the vault is no key', async () => {
   const prod = url.environmentId;
   const place = { id: prod, projectId: market.id };
-  const pair = crypto.randomUUID();
+  const pair = newPairId();
   const made = { recipe: 'ecdsa:p-256', pairId: pair };
   await write(world, ...rows('secrets',
     { ...value(world, secret(place, 'SIGNING_KEY'), 'private'), ...made, pairHalf: 'private' },
@@ -320,13 +321,13 @@ test('a value written with no nature over a key the environment inherits is as s
   for (const item of [{ key: 'SHUT', value: 'v', archived: false }, { key: 'SHUT', archived: false }, { key: 'POINTER', value: 'v' }, { key: 'POINTER', value: 'v', nature: 'sensitive' as const }, { key: 'POINTER', archived: true }]) {
     assert.deepEqual(await vault.change({ ...inTwig([]), keys: [item] }), { refused: 'unreadable' }, JSON.stringify(item));
   }
-  assert.deepEqual(await count('secret_versions'), before[1] + 1);
+  assert.deepEqual(await count('secret_versions'), before[1]! + 1);
 });
 
 test('two writes of one key decided on the same rows are two versions, one after the other: the second starts over, and leaves nothing of its first try', async () => {
   const deciding = world;
   const [first, second] = await Promise.all(['ada-cli', 'cy-cli'].map((label) => prepare(world, OPERATIONS['secret.write'](writing(label, { DATABASE_URL: `by ${label}`, NEW: `new by ${label}` }), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.equal(await commit(world, first), true);
   assert.equal(await commit(world, second), false, 'the row it read has moved on');
   const versions = async () => (await rowsOf<{ version: number }>(world.owner, sql`SELECT version FROM secret_versions WHERE secret_id = ${url.id} ORDER BY version`)).map((row) => row.version);
@@ -372,7 +373,7 @@ test('what a caller holds in a change\'s project is whole, whatever else the ope
   const project = sql`(SELECT p.id FROM projects p WHERE p.slug = 'market')`;
   const asking = async (label: string) => {
     let found!: Asking;
-    await prepare(world, { read: callerParts(tokenOf(label), project), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'only a read' }) });
+    await prepare(world, { read: callerParts(tokenOf(label), project), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'none' }) });
     return found;
   };
   const places = await rowsOf<{ id: string; slug: string }>(world.owner, sql`SELECT id, slug FROM environments WHERE project_id = ${market.id}`);
@@ -388,18 +389,18 @@ test('what a caller holds in a change\'s project is whole, whatever else the ope
   const fay = await asking('fay-cli');
   const row = (of: ReturnType<typeof environment>, more: object = {}) => ({ ...of, mac: Buffer.alloc(36), ...more });
   assert.deepEqual([fay.may('secret.write', row(elsewhere)), fay.may('secret.write', row(elsewhere, { protected: false }))], [false, true]);
-  await amend(world, 'environments', eq(environments.id, guarded!), { archivedAt: new Date(world.now()) });
+  await amend(world, 'environments', sql`${environments.id} = ${guarded!}::uuid`, { archivedAt: new Date(world.now()) });
   assert.deepEqual((await asking('cy-cli')).holds.policy, cy.holds.policy);
-  await amend(world, 'environments', eq(environments.id, guarded!), { slug: 'guarded~1' });
+  await amend(world, 'environments', sql`${environments.id} = ${guarded!}::uuid`, { slug: 'guarded~1' });
   assert.deepEqual((await asking('cy-cli')).holds.policy, { ...cy.holds.policy, protected: [], protectedIn: {} });
-  await amend(world, 'environments', eq(environments.id, prod!), { slug: 'prod~1', protected: true });
+  await amend(world, 'environments', sql`${environments.id} = ${prod!}::uuid`, { slug: 'prod~1', protected: true });
   assert.deepEqual((await asking('eve-cli')).holds.policy.protectedIn, {});
 });
 
 test('a grant counts in its member\'s generation alone: one a writer hid from a removal and put back reaches nothing once the member is let back in', async () => {
   const asking = async (label: string) => {
     let found!: Asking;
-    await prepare(world, { read: callerParts(tokenOf(label), sql`(SELECT p.id FROM projects p WHERE p.slug = 'market')`), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'only a read' }) });
+    await prepare(world, { read: callerParts(tokenOf(label), sql`(SELECT p.id FROM projects p WHERE p.slug = 'market')`), decide: (seen, at) => ((found = callerFrom(seen, { proof: null, ip: null }, world, at)!), { refused: 'none' }) });
     return found;
   };
   const [{ hidden }] = (await rowsOf<{ hidden: string }>(world.owner, sql`WITH gone AS (DELETE FROM grants WHERE principal = ${ada} RETURNING *) SELECT json_agg(gone)::text AS hidden FROM gone`)) as [{ hidden: string }];

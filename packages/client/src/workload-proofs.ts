@@ -103,13 +103,17 @@ export function aws(options: { credentials?: AwsCredentials | (() => Promise<Aws
 const awsCreds = (body: JsonObject, who: string): AwsCredentials => ({
   accessKeyId: tokenOf(body, 'AccessKeyId', who),
   secretAccessKey: tokenOf(body, 'SecretAccessKey', who),
-  sessionToken: body.Token as string | undefined,
+  ...(typeof body.Token === 'string' ? { sessionToken: body.Token } : {}),
 });
 
 async function awsCredentials(fetchImpl: Fetch): Promise<AwsCredentials> {
   const vars = env();
   if (vars.AWS_ACCESS_KEY_ID && vars.AWS_SECRET_ACCESS_KEY) {
-    return { accessKeyId: vars.AWS_ACCESS_KEY_ID, secretAccessKey: vars.AWS_SECRET_ACCESS_KEY, sessionToken: vars.AWS_SESSION_TOKEN || undefined };
+    return {
+      accessKeyId: vars.AWS_ACCESS_KEY_ID,
+      secretAccessKey: vars.AWS_SECRET_ACCESS_KEY,
+      ...(vars.AWS_SESSION_TOKEN ? { sessionToken: vars.AWS_SESSION_TOKEN } : {}),
+    };
   }
   const container = vars.AWS_CONTAINER_CREDENTIALS_FULL_URI ?? (vars.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ? `http://169.254.170.2${vars.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI}` : undefined);
   if (container !== undefined) {

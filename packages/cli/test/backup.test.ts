@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { postgresClient, type PostgresClient } from '@coffre/db/connect';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
+import { asProxyRouteName, asSha256Hex } from '@coffre/core/brands';
 import { deriveLogKey, sealEntry, type LogFields } from '@coffre/core/audit';
 import { encrypt } from '@coffre/core/envelope';
 import { LocalKekProvider } from '@coffre/core/kek';
@@ -119,7 +120,7 @@ async function seed(): Promise<{ versions: number; entries: number }> {
         value(world, secret(prod, 'DATABASE_URL'), 'postgresql://app:hunter2@db/app'),
         value(world, secret(prod, 'STRIPE_KEY'), 'sk_live_123', { sensitive: true }),
         value(world, secret(mine, 'DATABASE_URL'), 'postgresql://ada@localhost/app')),
-      ...rows('proxyRoutes', { name: 'payments', definition: '{}', digest: createHash('sha256').update('{}').digest('hex'), savedBy: user('admin'), savedAt: new Date() }),
+      ...rows('proxyRoutes', { name: asProxyRouteName('payments'), definition: '{}', digest: asSha256Hex(createHash('sha256').update('{}').digest('hex')), savedBy: user('admin'), savedAt: new Date() }),
       ...rows('principals', principal(user('ada'))),
       ...rows('grants', grant(user('ada'), 'developer', { project: market })),
     );

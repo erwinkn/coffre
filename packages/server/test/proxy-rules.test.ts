@@ -357,7 +357,7 @@ test("a path rule's redirect elsewhere, or quoting the token in a form coffre do
 test('a path rule\'s token is in no log line, log entry or refusal, and the use names the credential', async () => {
   answer = (url) => (url.pathname.endsWith('/moved') ? redirect(url.pathname.replace(/moved$/, 'getMe')) : url.pathname.endsWith('/away') ? redirect('https://elsewhere.example/') : Response.json({ ok: true }));
   const { said } = await logs(async () => {
-    for (const [method, at] of [['POST', 'sendMessage'], ['GET', 'moved'], ['GET', 'away'], ['DELETE', 'a/b']]) await (await app.request(`/use/telegram/bot${handle}/${at}`, { method })).text();
+    for (const [method, at] of [['POST', 'sendMessage'], ['GET', 'moved'], ['GET', 'away'], ['DELETE', 'a/b']] as const) await (await app.request(`/use/telegram/bot${handle}/${at}`, { method })).text();
     await (await app.request(`/use/failing/bot${handle}/getMe`)).text();
   });
   assert.ok(free(said), said);

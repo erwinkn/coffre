@@ -39,7 +39,7 @@ export async function enroll(connect: () => CoffreClient | Promise<CoffreClient>
     const promotion = await client.enrollments.promote(member, binding, values.promote);
     io.out.write(values.json ? `${JSON.stringify(promotion)}\n` : `Promoted ${promotion.promoted}. Superseded ${promotion.superseded.length} codes.\n`);
   } else {
-    const { id, code, hint, expiresAt } = await client.enrollments.mint(member, binding, { expiresInSeconds });
+    const { id, code, hint, expiresAt } = await client.enrollments.mint(member, binding, expiresInSeconds === undefined ? {} : { expiresInSeconds });
     io.out.write(values.json ? `${JSON.stringify({ id, code, hint, expiresAt })}\n` : `${code}\n`);
     if (!values.json) io.err.write(`Enrollment ${id} expires ${expiresAt}\n`);
   }

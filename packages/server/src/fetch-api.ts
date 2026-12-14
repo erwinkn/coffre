@@ -86,7 +86,7 @@ export async function fetchApi(request: Request, runtime: CoffreRuntime, options
     let asked: Promise<Called> | undefined;
     const headers = new Headers();
     response = await serveApi(request, {
-      browser: isSameOrigin(request, runtime.publicUrl) ? { challengeKey: runtime.challengeKey, headers } : undefined,
+      ...(isSameOrigin(request, runtime.publicUrl) ? { browser: { challengeKey: runtime.challengeKey, headers } } : {}),
       db: runtime.db,
       vault: runtime.vault,
       shown,
@@ -117,7 +117,7 @@ export function pageCredential(page: Request, auth: AuthConfig): Record<string, 
 }
 
 export function pageClient(page: Request, runtime: CoffreRuntime, sourceIp: string | null, access?: Admission): CoffreClient {
-  return inProcess(new URL(page.url).origin, pageCredential(page, runtime.auth), runtime, { sourceIp, page, access });
+  return inProcess(new URL(page.url).origin, pageCredential(page, runtime.auth), runtime, { sourceIp, page, ...(access === undefined ? {} : { access }) });
 }
 
 export function tokenClient(token: string, runtime: CoffreRuntime, sourceIp: string | null): CoffreClient {

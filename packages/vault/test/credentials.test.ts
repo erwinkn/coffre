@@ -339,7 +339,7 @@ test('a grant the decision weighed, revoked between the read and the write, star
 
 test('two endings of one credential side by side end it once: the second starts over, and finds it ended', async () => {
   const [first, second] = await Promise.all(['root-cli', 'ada-cli'].map((label) => prepare(world, OPERATIONS['credential.end'](end(label, ids['ada-web']!), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
   assert.deepEqual(await vault.change(end('ada-cli', ids['ada-web']!)), { refused: 'unknown_credential' });
   assert.deepEqual(await checked(), []);
@@ -372,7 +372,7 @@ test('an account bound already is refused, to the one it is bound to too; a link
 
 test('two links of one account side by side bind it once: the second starts over, and finds it bound', async () => {
   const [first, second] = await Promise.all(['bo-web', 'ada-web'].map((label) => prepare(world, OPERATIONS['account.link'](link(label, okta('okta-new', 'x@acme.example')), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
   assert.deepEqual(await vault.change(link('ada-web', okta('okta-new', 'x@acme.example'))), { refused: 'already_linked' });
   assert.deepEqual(await checked(), []);
@@ -429,7 +429,7 @@ test("an account that is not the caller's, or is unlinked already, is one refusa
 
 test('two unlinkings of one account side by side revoke it once: the second starts over, and is refused', async () => {
   const [first, second] = await Promise.all(['ada-cli', 'ada-okta-web'].map((label) => prepare(world, OPERATIONS['account.unlink'](unlink(label, ids.adaGithub!), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
   assert.deepEqual(await vault.change(unlink('ada-okta-web', ids.adaGithub!)), { refused: 'unknown_identity' });
   assert.deepEqual(await checked(), []);

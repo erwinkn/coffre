@@ -265,11 +265,14 @@ const constraints = gs.composite((tc): Constraints => {
 const tricky = gs.sampledFrom(['refunds', 're_1', 'charges', 'v1', 'v2', '..', '.', '%2e%2e', '%2E', '.%2e', '%2f', '%2F', '%5c', '%252e', ';', '..;', '%3b', '..%3b', '..%3B', 're%5F1', 'refundsX', '', '%7e']);
 const upstream = gs.composite((tc) => `https://api.stripe.com/${tc.draw(gs.arrays(tricky, { maxSize: 5 })).join('/')}`);
 
-const operation = gs.composite((tc) => ({
-  place: tc.draw(gs.sampledFrom(PLACES)),
-  credential: tc.draw(gs.sampledFrom(CREDENTIALS)),
-  request: tc.draw(gs.optional(gs.record({ method: gs.sampledFrom(METHODS), url: upstream }))) ?? undefined,
-}));
+const operation = gs.composite((tc) => {
+  const req = tc.draw(gs.optional(gs.record({ method: gs.sampledFrom(METHODS), url: upstream })));
+  return {
+    place: tc.draw(gs.sampledFrom(PLACES)),
+    credential: tc.draw(gs.sampledFrom(CREDENTIALS)),
+    ...(req == null ? {} : { request: req }),
+  };
+});
 
 test(`a child's intersection allows nothing either side does not, seed ${settings.seed}`, () => hegel.test((tc) => {
   const [a, b, op] = [tc.draw(constraints), tc.draw(constraints), tc.draw(operation)];

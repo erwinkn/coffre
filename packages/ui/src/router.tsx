@@ -27,7 +27,7 @@ export function createRouter<TRouteTree extends AnyRoute>(routeTree: TRouteTree)
     defaultErrorComponent: RouteError,
     parseSearch,
     stringifySearch,
-    ssr: { nonce: page?.cspNonce },
+    ...(page?.cspNonce === undefined ? {} : { ssr: { nonce: page.cspNonce } }),
     context,
   });
   setupRouterSsrQueryIntegration({ router, queryClient });

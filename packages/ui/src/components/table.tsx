@@ -1,13 +1,13 @@
 import type { ComponentType, ReactNode } from 'react';
 
 export function Column({ icon: Icon, className, children }: {
-  icon: ComponentType<{ size: number }>; className?: string; children: ReactNode;
+  icon: ComponentType<{ size: number }>; className?: string | undefined; children: ReactNode;
 }) {
   return <th className={className}><span className="th"><Icon size={14} />{children}</span></th>;
 }
 
 export function Table({ className = 'dt', headings, actions, children }: {
-  className?: string; headings: ReactNode; actions?: string; children: ReactNode;
+  className?: string | undefined; headings: ReactNode; actions?: string | undefined; children: ReactNode;
 }) {
   return (
     <table className={className}>

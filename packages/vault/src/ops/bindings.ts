@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-
+import { asServicePrincipalId, newBindingId } from '@coffre/core/brands';
 import { allows, isCredentialScope, issuesCredential, narrowest, serviceHoldings, scopeDefinition, scopeWithReads, type Place, type ScopeGrant } from '@coffre/core/access';
 import {
   BindingInvalid, CARRIED, canonicalClaims, checkBinding, checkPolicy, KeysInvalid, MAX_BINDINGS,
@@ -115,7 +114,8 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
   }
   const uploads = rekeyed !== undefined || asked!.uri === null;
   const jwks = rekeyed !== undefined ? rekeyed.jwks : asked!.jwks;
-  const ids = Array.from({ length: rekeyed === undefined ? 1 : MAX_BINDINGS }, () => randomUUID());
+  const ids = Array.from({ length: rekeyed === undefined ? 1 : MAX_BINDINGS }, () => newBindingId());
+  const serviceMember = asServicePrincipalId(member);
 
   const wanted = asked?.scope ?? [];
   const reads = asked?.reads ?? [];
@@ -207,7 +207,7 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
           const sealed = sealedScope(scope);
           const id = ids[i]!;
           writes.push(put(bindings, {
-            id, principal: member, generation: row.generation, profile: old.profile, issuer: old.issuer, jwksUri, jwks: uploaded.jwks, claims: old.claims,
+            id, principal: serviceMember, generation: row.generation, profile: old.profile, issuer: old.issuer, jwksUri, jwks: uploaded.jwks, claims: old.claims,
             scope: JSON.stringify(sealed), policy: old.policy, label: old.label, createdAt: new Date(at + i), createdBy: caller.principal,
             lastUsedAt: null, frozenAt: null, revokedAt: null, revokedBy: null,
           }), revoked(old));
@@ -290,7 +290,7 @@ function tokenBind(input: Presented & TokenBind, vault: Deciding): Operation<Par
       return {
         writes: [
           put(bindings, {
-            id, principal: member, generation: row.generation, profile: binding.profile, issuer: binding.issuer, jwksUri, jwks: uploaded?.jwks ?? null,
+            id, principal: serviceMember, generation: row.generation, profile: binding.profile, issuer: binding.issuer, jwksUri, jwks: uploaded?.jwks ?? null,
             claims: canonicalClaims(binding.claims), scope: JSON.stringify(sealed), policy: rules === null ? null : policyText(rules), label,
             createdAt: now, createdBy: caller.principal, lastUsedAt: null, frozenAt: null, revokedAt: null, revokedBy: null,
           }),

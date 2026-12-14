@@ -354,7 +354,8 @@ test("a personal token deletes nothing for good, and lists no project's personal
 });
 
 test("each place refusal is answered with 0.14's status for the same case", () => {
-  const statuses = Object.fromEntries(['exists', 'referenced', 'inherited', 'parent_archived', 'broken_chain', 'too_deep', 'not_archived', 'too_large', 'too_many_keys', 'workload_cannot_issue', 'not_a_person', 'no_access'].map((reason) => {
+  const codes = ['exists', 'referenced', 'inherited', 'parent_archived', 'broken_chain', 'too_deep', 'not_archived', 'too_large', 'too_many_keys', 'workload_cannot_issue', 'not_a_person', 'no_access'] as const;
+  const statuses = Object.fromEntries(codes.map((reason) => {
     const error = refusal(reason);
     return [reason, [error.status, error.code]];
   }));

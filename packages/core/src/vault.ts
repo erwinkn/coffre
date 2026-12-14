@@ -69,7 +69,7 @@ export type Upstream = { credential: string; host?: string; egress?: true };
 export const PURPOSES = ['reveal', 'run', 'compare', 'expose', 'use'] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
-export type UsedValue = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: string } | { key: string; refused: string };
+export type UsedValue = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: string } | { key: string; refused: RefusalCode };
 
 export type Used = {
   route?: string;
@@ -86,7 +86,7 @@ export type Peeked = {
   principal: string;
   credential: string;
   personal: boolean;
-  items: ({ key: string; secret: string; version: number; nature: Nature; versionId: string; recipe: string | null; own: boolean } | { key: string; refused: string })[];
+  items: ({ key: string; secret: string; version: number; nature: Nature; versionId: string; recipe: string | null; own: boolean } | { key: string; refused: RefusalCode })[];
 };
 
 export type Called = {
@@ -99,7 +99,7 @@ export type Called = {
 
 export type SignedHead = { size: number; keptSize: number; keptRoot: string; agingSize: number; agingRoot: string; agingFrom: number; signedAt: string };
 
-export type Refused = { refused: string };
+export type Refused = { refused: RefusalCode };
 
 export type ProxySave = { op: 'proxy.save'; name: string; definition: string | null; routes: string };
 
@@ -139,29 +139,121 @@ export type * from './changes/secrets.ts';
 export type * from './changes/signin.ts';
 export type * from './changes/workloads.ts';
 
-export type RefusalCode =
-  | 'removed'
-  | 'not_a_member'
-  | 'no_grant'
-  | 'expired'
-  | 'superseded'
-  | 'full'
-  | 'too_many_codes'
-  | 'bulk_limit'
-  | 'bad_claim'
-  | 'sensitive'
-  | 'not_owner_issued'
-  | 'use_only'
-  | 'deleted'
-  | 'ended'
-  | 'personal'
-  | 'not_allowed'
-  | 'last_owner'
-  | 'invalid'
-  | 'policy_changed'
-  | 'access_changed'
-  | 'wrong_kek'
-  | 'tampered';
+export const REFUSAL_CODES = [
+  'unauthenticated',
+  'fresh_check_required',
+  'add_passkey',
+  'touch_required',
+  'passkey_needed',
+  'touch_failed',
+  'last_passkey',
+  'no_passkeys',
+  'too_many_passkeys',
+  'not_registered',
+  'already_linked',
+  'taken',
+  'account_mismatch',
+  'denied',
+  'none',
+  'unknown_identity',
+  'unknown_code',
+  'unknown_credential',
+  'no_access',
+  'personal_token',
+  'workload_cannot_issue',
+  'not_a_person',
+  'not_a_member',
+  'removed',
+  'last_owner',
+  'configured_owner',
+  'not_allowed',
+  'invalid',
+  'role_granted',
+  'policy_changed',
+  'unknown_principal',
+  'no_grants',
+  'bulk_limit',
+  'sensitive',
+  'not_owner_issued',
+  'use_only',
+  'parent_unreadable',
+  'unknown_key',
+  'no_value',
+  'unknown_version',
+  'unreadable',
+  'archived',
+  'is_reference',
+  'inherited_key',
+  'looser',
+  'not_owner',
+  'duplicate_key',
+  'duplicate_key_below',
+  'no_folder',
+  'not_inherited',
+  'held_here',
+  'too_many_dismissals',
+  'mcp_no_reveal',
+  'broken_chain',
+  'exists',
+  'referenced',
+  'reference_to_itself',
+  'reference_to_reference',
+  'reference_not_owner',
+  'no_reference',
+  'stale',
+  'inherited',
+  'not_archived',
+  'no_config',
+  'too_much_to_copy',
+  'too_many_keys',
+  'too_large',
+  'parent_archived',
+  'too_deep',
+  'route_changed',
+  'route_limit',
+  'unknown_route',
+  'expired',
+  'full',
+  'superseded',
+  'unknown_binding',
+  'keys_differ',
+  'same_keys',
+  'too_many_codes',
+  'too_many_bindings',
+  'no_reads',
+  'frozen',
+  'narrowed',
+  'pending',
+  'source',
+  'no_match',
+  'audience',
+  'too_old',
+  'not_yet_valid',
+  'too_long',
+  'malformed',
+  'unknown_signer',
+  'replayed',
+  'unknown_approval',
+  'disconnected',
+  'invalid_scope',
+  'too_many_connections',
+  'unknown_client',
+  'unknown_grant',
+  'deactivated',
+  'wrong_client',
+  'wrong_redirect',
+  'wrong_verifier',
+  'tampered',
+  'adopting',
+] as const;
+
+export type RefusalCode = (typeof REFUSAL_CODES)[number];
+
+const REFUSAL_CODE_SET = new Set<string>(REFUSAL_CODES);
+
+export function isRefusalCode(value: string): value is RefusalCode {
+  return REFUSAL_CODE_SET.has(value);
+}
 
 export type About = { kek: { provider: string; id: string }; previous: { provider: string; id: string }[]; checks: string[] };
 

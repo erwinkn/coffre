@@ -167,7 +167,7 @@ test('an environment is made by whoever manages the project\'s environments, in 
   assert.deepEqual([entry.action, entry.actor, entry.detail], ['environment.create', ada, { slug: 'dev', protected: true }]);
   assert.ok(entry.objects.includes(`environment:${made.id}`) && entry.objects.includes(`project:${market.id}`), entry.objects.join());
   assert.deepEqual(await named(), ['credentials read', 'environments made', 'environments read', 'grants read', 'principals read', 'projects read', 'roles read', 'roles read']);
-  for (const [label, slug] of [['dee-cli', 'dee'], ['api-token', 'ci']]) assert.ok('answer' in (await refused(label, slug)), label);
+  for (const [label, slug] of [['dee-cli', 'dee'], ['api-token', 'ci']] as const) assert.ok('answer' in (await refused(label, slug)), label);
 });
 
 test('a fork inherits from a live environment its maker reads, three deep at most, and is protected where its parent is', async () => {
@@ -304,11 +304,11 @@ test('a decision holds each row it uses to what it is used for, not only to the 
     const operation = OPERATIONS['environment.create'](input, deciding) as Operation<Parts, { id: string }>;
     return change(world, { read: operation.read, decide: (seen, at, unsealed) => operation.decide(more(seen), at, unsealed, undefined) });
   };
-  const there = answered(await seeing(adding('ada-cli', 'dev'), (seen) => ({ ...seen, project: [sealed(billing) as never, ...seen.project] })));
+  const there = answered(await seeing(adding('ada-cli', 'dev'), (seen) => ({ ...seen, project: [sealed(billing) as never, ...(seen.project ?? [])] })));
   assert.equal((await environmentRow(there.id))!.project_id, market.id);
-  const fork = answered(await seeing(adding('ada-cli', 'preview', { parent: 'prod' }), (seen) => ({ ...seen, chain: [sealed(theirs) as never, ...seen.chain] })));
+  const fork = answered(await seeing(adding('ada-cli', 'preview', { parent: 'prod' }), (seen) => ({ ...seen, chain: [sealed(theirs) as never, ...(seen.chain ?? [])] })));
   assert.equal((await environmentRow(fork.id))!.parent_id, prod.id);
-  assert.deepEqual(await seeing(adding('ada-cli', 'next', { parent: 'staging' }), (seen) => ({ ...seen, chain: [sealed({ ...theirs, id: prod.id }) as never, ...seen.chain] })), { refused: 'broken_chain' });
+  assert.deepEqual(await seeing(adding('ada-cli', 'next', { parent: 'staging' }), (seen) => ({ ...seen, chain: [sealed({ ...theirs, id: prod.id }) as never, ...(seen.chain ?? [])] })), { refused: 'broken_chain' });
   assert.ok('answer' in (await seeing(adding('ada-cli', 'other'), (seen) => ({ ...seen, taken: [sealed(environment(billing, 'other')) as never] }))));
   assert.ok('answer' in (await seeing(adding('ada-cli', 'again', { parent: 'prod' }), (seen) => ({ ...seen, taken: [sealed(environment(market, 'x', { parentId: prod.id, owner: ada })) as never] }))));
 });

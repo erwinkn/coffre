@@ -89,7 +89,7 @@ beforeEach(async () => {
 });
 
 async function signedIn(t: test.TestContext, place?: string): Promise<Workload> {
-  const session = await workload({ url: PUBLIC_URL, service: 'deploy', proof, place, fetch: through, log: () => undefined, sigterm: false });
+  const session = await workload({ url: PUBLIC_URL, service: 'deploy', proof, ...(place === undefined ? {} : { place }), fetch: through, log: () => undefined, sigterm: false });
   t.after(() => session.close());
   return session;
 }

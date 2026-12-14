@@ -42,7 +42,7 @@ test('cloudflareAccess takes only an Access team domain, with an AUD tag', () =>
 });
 
 test('cloudflareAccess takes how long a browser session behind it lasts: 12 hours unless set, at most a week', () => {
-  const resolved = (browserSessionHours?: number) => cloudflareAccess({ teamDomain: 'acme.cloudflareaccess.com', audience: AUD, browserSessionHours }).resolve('https://secrets.acme.example');
+  const resolved = (browserSessionHours?: number) => cloudflareAccess({ teamDomain: 'acme.cloudflareaccess.com', audience: AUD, ...(browserSessionHours === undefined ? {} : { browserSessionHours }) }).resolve('https://secrets.acme.example');
   assert.equal((resolved() as { browserSessionHours: number }).browserSessionHours, 12);
   assert.equal((resolved(0.5) as { browserSessionHours: number }).browserSessionHours, 0.5);
   for (const bad of [0, -1, 24 * 7 + 1, Number.NaN]) assert.throws(() => resolved(bad), /browserSessionHours/);

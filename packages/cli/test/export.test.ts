@@ -48,7 +48,7 @@ test('GitHub environment records preserve every byte, with distinct safe delimit
   for (const newline of ['\n', '\r\n']) {
     const text = githubEnvironment(Object.entries(awkward), undefined, newline);
     assert.deepEqual(readEnvironment(text, newline), awkward);
-    const delimiters = [...text.matchAll(/^\w+<<(coffre_[\w-]+)/gm)].map((match) => match[1]);
+    const delimiters = [...text.matchAll(/^\w+<<(coffre_[\w-]+)/gm)].map((match) => match[1]!);
     assert.equal(new Set(delimiters).size, Object.keys(awkward).length);
     for (const delimiter of delimiters) for (const value of Object.values(awkward)) assert.ok(!value.includes(delimiter));
   }

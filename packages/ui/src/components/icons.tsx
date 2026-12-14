@@ -16,10 +16,10 @@ import {
 } from 'lucide-react';
 import { markPath } from './mark';
 
-type IconProps = { size?: number; className?: string; style?: CSSProperties; label?: string };
+type IconProps = { size?: number | undefined; className?: string | undefined; style?: CSSProperties | undefined; label?: string | undefined };
 
 export function SvgIcon({ size = 16, viewBox, fill, className, style, label, children }: IconProps & {
-  viewBox: string; fill?: string; children: ReactNode;
+  viewBox: string; fill?: string | undefined; children: ReactNode;
 }) {
   return (
     <svg

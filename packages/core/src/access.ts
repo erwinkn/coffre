@@ -342,8 +342,12 @@ export function commonCredentialScope(scopes: readonly CredentialScope[]): Crede
       const explicit = lists.find(list => list !== '*');
       reads = explicit === undefined ? '*' : explicit.filter(k => lists.every(list => list === '*' || list.includes(k)));
     }
-    result.push({ ...grant, permissions: { normal: column('permissions'), protected: column('protected') },
-      sensitive: sensitiveProjects.every(projects => projects.has(grant.projectId)), reads });
+    result.push({
+      ...grant,
+      permissions: { normal: column('permissions'), protected: column('protected') },
+      sensitive: sensitiveProjects.every(projects => projects.has(grant.projectId)),
+      ...(reads === undefined ? {} : { reads }),
+    });
   }
   return result;
 }

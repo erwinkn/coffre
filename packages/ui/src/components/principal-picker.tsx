@@ -76,9 +76,10 @@ export function PrincipalPicker({
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter') return;
-            if (matches.length === 1) {
+            const onlyMatch = matches[0];
+            if (matches.length === 1 && onlyMatch !== undefined) {
               event.preventDefault();
-              onChange(matches[0].principalId, false);
+              onChange(onlyMatch.principalId, false);
             } else if (matches.length === 0 && creatable(query)) {
               event.preventDefault();
               onChange(typed, true);

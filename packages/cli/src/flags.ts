@@ -14,22 +14,46 @@ export const apply = { apply: flag };
 export class UsageError extends Error {}
 
 export type { Options };
-export type Arity = string[] | { min: number; names: string[] };
+export type Arity = readonly string[] | { readonly min: number; readonly names: readonly string[] };
 
-export function parse<O extends Options>(args: string[], options: O, arity?: Arity) {
+type TupleOf<N extends readonly string[]> =
+  N extends readonly [] ? [] :
+  N extends readonly [string] ? [string] :
+  N extends readonly [string, string] ? [string, string] :
+  N extends readonly [string, string, string] ? [string, string, string] :
+  string[];
+
+export type ArityArgs<R extends Arity | undefined> =
+  R extends readonly string[] ? TupleOf<R> :
+  R extends { readonly min: 1 } ? [string, ...string[]] :
+  R extends { readonly min: 2 } ? [string, string, ...string[]] :
+  string[];
+
+function arityBounds(arity: Arity): { names: readonly string[]; min: number } {
+  return 'min' in arity ? arity : { names: arity, min: arity.length };
+}
+
+function fitsArity<R extends Arity | undefined>(positionals: string[], arity: R | undefined): positionals is string[] & ArityArgs<R> {
+  if (arity === undefined) return true;
+  const { names, min } = arityBounds(arity);
+  return positionals.length >= min && positionals.length <= names.length;
+}
+
+export function parse<O extends Options, const R extends Arity | undefined = undefined>(args: string[], options: O, arity?: R) {
   const { values, positionals } = parseArgs({ args, options, allowPositionals: true, strict: true });
   if (arity !== undefined) {
-    const { names, min } = Array.isArray(arity) ? { names: arity, min: arity.length } : arity;
+    const { names, min } = arityBounds(arity);
     if (positionals.length > names.length) throw new UsageError(`too many arguments: ${positionals.slice(names.length).join(' ')}`);
     if (positionals.length < min) throw new UsageError(`name ${listed(names.slice(positionals.length), 'and')}`);
   }
+  if (!fitsArity<R>(positionals, arity)) throw new UsageError('invalid arguments');
   return { values, positionals };
 }
 
 export type Values<O extends Options> = ReturnType<typeof parse<O>>['values'];
 
-export function withArgs<O extends Options, A extends unknown[]>(
-  options: O, arity: Arity, run: (values: Values<O>, args: string[], ...context: A) => Promise<void>,
+export function withArgs<O extends Options, const R extends Arity, A extends unknown[]>(
+  options: O, arity: R, run: (values: Values<O>, args: ArityArgs<R>, ...context: A) => Promise<void>,
 ) {
   return async (args: string[], ...context: A): Promise<void> => {
     const { values, positionals } = parse(args, options, arity);

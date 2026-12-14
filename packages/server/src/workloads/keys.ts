@@ -42,8 +42,9 @@ export function keptFor(cacheControl: string | null): number {
   const said = directives(cacheControl);
   if (said === null || said.some(([name]) => name === 'no-store' || name === 'no-cache')) return KEYS_FRESH_MS;
   const maxAges = said.filter(([name]) => name === 'max-age');
-  if (maxAges.length === 0) return KEYS_KEPT_MS;
-  const seconds = maxAges[0][1];
+  const firstMaxAge = maxAges[0];
+  if (firstMaxAge === undefined) return KEYS_KEPT_MS;
+  const seconds = firstMaxAge[1];
   if (maxAges.length > 1 || seconds === null || !/^\d+$/.test(seconds)) return KEYS_FRESH_MS;
   return Math.max(KEYS_FRESH_MS, Math.min(KEYS_KEPT_MS, Number(seconds) * 1000));
 }

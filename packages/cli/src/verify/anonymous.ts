@@ -93,7 +93,7 @@ async function anonymousApi(origin: string, send: typeof fetch): Promise<string>
     const response = await send(url, {
       method,
       headers: { 'content-type': 'application/json' },
-      body: method === 'GET' ? undefined : '{}',
+      ...(method === 'GET' ? {} : { body: '{}' }),
     });
     const text = await response.text();
     expect(response.status === 401, `${key} answered ${response.status} to no one`, text);

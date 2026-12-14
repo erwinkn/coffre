@@ -1,7 +1,7 @@
 import { managesService, runsInstance, type Place } from '@coffre/core/access';
 import { hashToken, type AuthConfig, type McpConfig, type RateLimiter, type SigninConfig, type WorkloadsConfig } from '@coffre/core/identity';
 import { shownMember } from '@coffre/core/schemas';
-import type { Called } from '@coffre/core/vault';
+import type { Called, RefusalCode } from '@coffre/core/vault';
 
 import { placesWithSetup } from '../db/queries/places.ts';
 import { liveServiceGrants, type ServiceAuthorityRow } from '../db/queries/sql.ts';
@@ -14,7 +14,7 @@ export type ServiceAuthorityTarget = ServiceAuthorityRow;
 export const hashedToken = (token: string): string => hashToken(token).toString('hex');
 export const traceOf = (ip: string | null): { request: string; ip: string | null } => ({ request: crypto.randomUUID(), ip });
 
-export function vaultFault(route: string, request: string | null, code: string): ApiError {
+export function vaultFault(route: string, request: string | null, code: RefusalCode): ApiError {
   const error = refusal(code);
   noteTampered(error, route, request);
   return error;

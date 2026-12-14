@@ -134,7 +134,7 @@ test('a managed identity repeats its token for hours: never spent, any age, its 
 
 test("a session's hard end is the earliest of its binding's hours and, unless its token names the key, the token's own end", () => {
   const policy = (rules: JsonObject, profile = 'custom') => checkPolicy(profile as never, rules, { service: 'token:deploy' });
-  const custom = { profile: 'custom' };
+  const custom = { profile: 'custom' as const };
   assert.equal(hardEnd(custom, policy({}), NOW, null), NOW + 24 * 3_600_000);
   assert.equal(hardEnd(custom, policy({ sessionHours: 2 }), NOW, at(3 * 3600)), NOW + 2 * 3_600_000);
   assert.equal(hardEnd(custom, policy({ sessionHours: 2 }), NOW, at(600)), at(600) * 1000);

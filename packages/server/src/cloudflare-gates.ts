@@ -30,7 +30,11 @@ export function workersGates(namespace: GatesNamespace): Gates {
     };
     return {
       nonce: async () => (await ask<{ nonce: string }>({ op: 'nonce' })).nonce,
-      admit: ({ replay, counts }) => ask<GateAdmission>({ op: 'admit', replay: replay && { jti: replay.jti, nonce: replay.nonce }, counts: counts && [...counts] }),
+      admit: ({ replay, counts }) => ask<GateAdmission>({
+        op: 'admit',
+        ...(replay === undefined ? {} : { replay: { jti: replay.jti, nonce: replay.nonce } }),
+        ...(counts === undefined ? {} : { counts: [...counts] }),
+      }),
     };
   };
 }

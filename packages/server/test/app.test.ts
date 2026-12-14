@@ -281,7 +281,7 @@ test('a value that replaces nothing (`null`) is written only while the key holds
   assert.deepEqual([weighed, would], [200, { dryRun: true, keys: { FRESH_KEY: 'added' } }]);
   const listing = await app.request('/api/secrets/market/prod', as('bo-cli')).then((response) => response.json() as Promise<{ keys: { key: string }[] }>);
   assert.ok(!listing.keys.some((item) => item.key === 'FRESH_KEY'));
-  for (const [key, why] of [['S_KEY', 'a value passed down'], ['A_LINK', 'a reference']]) {
+  for (const [key, why] of [['S_KEY', 'a value passed down'], ['A_LINK', 'a reference']] as const) {
     const [status, said] = await patch('market/fork', { [key]: nothing('own') });
     assert.deepEqual([status, said.reason], [409, 'stale'], why);
   }
@@ -314,7 +314,7 @@ test('a dry run is one weigh, and one use only to compare a value typed over the
   assert.deepEqual(body, { dryRun: true, keys: { DATABASE_URL: 'unchanged', FLAG: 'unchanged', STRIPE_KEY: 'changed', API_KEY: 'added' } });
   const [read, ...more] = await compared();
   assert.equal(more.length, 0);
-  assert.ok(read!.includes('"key":"DATABASE_URL"') && read!.includes('"key":"FLAG"') && !read!.includes('STRIPE_KEY'), read);
+  assert.ok(read!.includes('"key":"DATABASE_URL"') && read!.includes('"key":"FLAG"') && !read!.includes('STRIPE_KEY'), read!);
   assert.deepEqual([await pending(), await versions()], [before[0]! + 1, before[1]], 'nothing written but the read');
   assert.deepEqual((await dry('bo-cli', 'market/prod', { DATABASE_URL: 'postgres://other' })).slice(0, 2), [[200, { dryRun: true, keys: { DATABASE_URL: 'changed' } }], ['weigh', 'use']]);
   assert.deepEqual((await dry('bo-cli', 'market/prod', { FLAG: 'on', DATABASE_URL: { value: 'postgres://märkt', sensitivity: 'plain' }, EMPTY: 'x', NEW: 'x' })).slice(0, 2),
@@ -380,7 +380,7 @@ test("`coffre import` plans from a dry run: what is unchanged is not written aga
     headers: () => ({ authorization: 'Bearer bo-cli' }),
     transport: async (request) => {
       const url = new URL(request.url);
-      return app.request(`${url.pathname}${url.search}`, { method: request.method, headers: request.headers, body: request.method === 'GET' ? undefined : await request.text() });
+      return app.request(`${url.pathname}${url.search}`, { method: request.method, headers: request.headers, ...(request.method === 'GET' ? {} : { body: await request.text() }) });
     },
   });
   const { plan, changes } = await planImport(coffre, 'market/prod', [{ key: 'DATABASE_URL', value: 'postgres://märkt' }, { key: 'API_KEY', value: 'k1' }, { key: 'FLAG', value: 'on' }]);

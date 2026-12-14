@@ -1,3 +1,4 @@
+import type { WorkloadProfile } from '@coffre/core/workloads';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
@@ -86,10 +87,10 @@ export async function serviceBindings(db: Queryable, member: string, now: Date):
   };
 }
 
-export type IssuerBinding = { id: string; profile: string; jwksUri: string; jwks: string | null; claims: string; policy: string | null; bearer: boolean };
+export type IssuerBinding = { id: string; profile: WorkloadProfile; jwksUri: string; jwks: string | null; claims: string; policy: string | null; bearer: boolean };
 
 export async function issuerBindings(db: Queryable, member: string, issuer: string, most: number): Promise<IssuerBinding[]> {
-  const rows = await rowsOf<{ id: string; profile: string; jwks_uri: string; jwks: string | null; claims: string; policy: string | null }>(db, sql`
+  const rows = await rowsOf<{ id: string; profile: WorkloadProfile; jwks_uri: string; jwks: string | null; claims: string; policy: string | null }>(db, sql`
     SELECT b.id, b.profile, b.jwks_uri, b.jwks, b.claims, b.policy
     FROM principals p
     JOIN bindings b ON b.principal = p.id AND b.issuer = ${issuer} AND b.generation = p.generation AND b.revoked_at IS NULL

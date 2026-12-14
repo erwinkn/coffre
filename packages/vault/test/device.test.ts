@@ -210,7 +210,7 @@ test('two CLIs collecting one device login at once get one session: the second s
   await made(start('dev-1', 'BCDF-GHJK'));
   await made(decide('ada-web', 'BCDF-GHJK'));
   const [first, second] = await Promise.all(['ada-cli-2', 'ada-cli-3'].map((token) => prepare(world, OPERATIONS['device.redeem'](redeem('dev-1', token), deciding))));
-  assert.ok(!('refused' in first!) && !('refused' in second!));
+  assert.ok(first !== undefined && second !== undefined && !('refused' in first) && !('refused' in second));
   assert.deepEqual([await commit(world, first), await commit(world, second)], [true, false]);
   assert.deepEqual(await vault.change(redeem('dev-1', 'ada-cli-3')), { refused: 'expired' });
   assert.deepEqual([await who('ada-cli-2'), await who('ada-cli-3')], [`${ada} cli`, 'unauthenticated']);

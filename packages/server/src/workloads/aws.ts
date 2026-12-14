@@ -55,6 +55,7 @@ export function checkAwsRequest(input: unknown, expected: { publicUrl: string; j
   const authorization = AUTHORIZATION.exec(headers.authorization ?? '');
   if (authorization === null) return malformed('has no authorization of SigV4 for sts: AWS4-HMAC-SHA256 Credential=…/<date>/<region>/sts/aws4_request, SignedHeaders=…, Signature=…');
   const [, , scopeDate, scopeRegion, signedList] = authorization;
+  if (scopeDate === undefined || scopeRegion === undefined || signedList === undefined) return malformed('has an incomplete SigV4 authorization header');
   if (scopeRegion !== region) return malformed(`is signed for ${scopeRegion}, and sent to ${region}'s host`);
   const signed = signedList.split(';');
   const sorted = [...new Set(signed)].sort();

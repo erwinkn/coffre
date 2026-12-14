@@ -56,7 +56,7 @@ async function read(ask: Ask, trees: Record<Tree, Edge>, blocks: readonly Block[
       const hash = tile!.subarray(n * HASH_SIZE, (n + 1) * HASH_SIZE);
       return body !== undefined && leafHash(Buffer.from(body)).equals(hash) ? [] : [hash.toString('hex')];
     });
-    return { bodies: bodies.filter((body) => body !== undefined), lost, tile };
+    return { bodies: bodies.filter((body) => body !== undefined), lost, ...(tile === undefined ? {} : { tile }) };
   });
 }
 

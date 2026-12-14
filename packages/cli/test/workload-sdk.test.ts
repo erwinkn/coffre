@@ -710,7 +710,7 @@ test('workload HMAC batches send one signed compute request and return per-item 
   const mac = session.credential('mac');
   const messages = [{ message: 'hi' }, { message: new Uint8Array([255]), purpose: 'two' }];
   assert.deepEqual(await mac.signBatch(messages, { purpose: 'one' }), signed);
-  const items = messages.map((item, i) => ({ ...item, signature: signed[i]!.signature, version: i === 0 ? 1 : undefined }));
+  const items = messages.map((item, i) => ({ ...item, signature: signed[i]!.signature, ...(i === 0 ? { version: 1 } : {}) }));
   assert.deepEqual(await mac.verifyBatch(items, { purpose: 'one' }), verified);
   assert.deepEqual(bodies, [
     { sign: { credential: 'mac', purpose: 'one', items: [{ message: 'aGk' }, { message: '_w', purpose: 'two' }] } },

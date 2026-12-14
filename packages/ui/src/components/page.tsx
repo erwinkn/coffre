@@ -55,8 +55,8 @@ export function Card({
   actions?: ReactNode;
   children: ReactNode;
   labelledBy: string;
-  tone?: 'danger';
-  wide?: boolean;
+  tone?: 'danger' | undefined;
+  wide?: boolean | undefined;
 }) {
   return (
     <section

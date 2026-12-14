@@ -291,9 +291,10 @@ export function editWorker(dir: string, path: string, changes: readonly Change[]
   const MARK = '\u0000coffre\u0000';
   let text = readFileSync(join(dir, path), 'utf8');
   const changed = changes.map((change) => {
+    const after = change.after;
     const edits = modify(text, change.path, MARK, {
       formattingOptions: { insertSpaces: true, tabSize: 2, eol: '\n' },
-      getInsertionIndex: change.after === undefined ? undefined : (properties) => properties.indexOf(change.after!) + 1,
+      ...(after === undefined ? {} : { getInsertionIndex: (properties) => properties.indexOf(after) + 1 }),
     });
     const before = text;
     text = applyEdits(text, edits.map((edit) => ({ ...edit, content: edit.content.replace(JSON.stringify(MARK), inline(change.value)) })));

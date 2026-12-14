@@ -166,7 +166,7 @@ function Sidebar({ principal, instanceRole, capabilities, collapsed = false, clo
         <div className="sidebar-foot">
           <AccountMenu principal={principal} instanceRole={instanceRole} collapsed={collapsed} />
           {mounted('/account') && (
-            <Tip label="Account settings" side={collapsed ? 'right' : undefined}>
+            <Tip label="Account settings" {...(collapsed ? { side: 'right' as const } : {})}>
               <Link className="btn btn-quiet btn-icon sidebar-foot-settings" to="/account" aria-label="Account settings" activeProps={CURRENT}>
                 <UserCog size={16} />
               </Link>

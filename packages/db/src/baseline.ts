@@ -16,7 +16,7 @@ const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 async function template(): Promise<{ head: string; tail: string }> {
   const text = await readFile(`${here}baseline/postgres.sql`, 'utf8');
   const [head, tail, ...more] = text.split(MARKER);
-  if (tail === undefined || more.length > 0) {
+  if (head === undefined || tail === undefined || more.length > 0) {
     throw new Error(`baseline/postgres.sql needs exactly one ${MARKER.trim()} line`);
   }
   return { head, tail };

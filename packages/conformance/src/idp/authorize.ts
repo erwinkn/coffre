@@ -121,7 +121,14 @@ export class AuthorizationServer {
     if (!redirectUri) return { kind: 'untrusted', message: 'redirect_uri is missing.' };
     if (!allowsRedirect(client, redirectUri)) return { kind: 'untrusted', message: `${redirectUri} is not a redirect URI registered for ${clientId}.` };
 
-    const fail = (error: string, description: string): Parsed => ({ kind: 'error', redirectUri, state: params.get('state') ?? undefined, error, description });
+    const rawState = params.get('state');
+    const fail = (error: string, description: string): Parsed => ({
+      kind: 'error',
+      redirectUri,
+      ...(rawState === null ? {} : { state: rawState }),
+      error,
+      description,
+    });
     const request = flavor.parse(params);
     if ('error' in request) return fail(request.error, request.description);
     const state = params.get('state');
@@ -136,7 +143,9 @@ export class AuthorizationServer {
   #page(flavor: Flavor, res: ServerResponse, status: number, parsed: Extract<Parsed, { kind: 'ok' }>, carry: URLSearchParams, message?: string): void {
     sendHtml(res, status, consentPage({
       label: flavor.label, action: flavor.path, clientId: parsed.client.clientId,
-      redirectUri: parsed.redirectUri, scope: parsed.request.scope, carry, hint: parsed.request.hint, message,
+      redirectUri: parsed.redirectUri, scope: parsed.request.scope, carry,
+      ...(parsed.request.hint === undefined ? {} : { hint: parsed.request.hint }),
+      ...(message === undefined ? {} : { message }),
     }));
   }
 
@@ -146,7 +155,9 @@ export class AuthorizationServer {
     this.#codes.set(code, {
       grant: {
         flavor: flavor.name, clientId: parsed.client.clientId, redirectUri: parsed.redirectUri,
-        scope: parsed.request.scope, nonce: parsed.request.nonce, codeChallenge: parsed.codeChallenge, email, authTime: Math.floor(Date.now() / 1000),
+        scope: parsed.request.scope,
+        ...(parsed.request.nonce === undefined ? {} : { nonce: parsed.request.nonce }),
+        codeChallenge: parsed.codeChallenge, email, authTime: Math.floor(Date.now() / 1000),
       },
       expiresAt: Date.now() + flavor.codeTtl * 1000,
       used: false,

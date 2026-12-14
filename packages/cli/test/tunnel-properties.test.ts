@@ -66,7 +66,7 @@ class ListenerSocket extends EventEmitter {
     }
     const frame: Frame = typeof data === 'string' ? { kind: 'text', data } : { kind: 'binary', data: Buffer.from(data) };
     this.bufferedAmount += frame.data.length;
-    this.wire.push({ frame, flushed });
+    this.wire.push({ frame, ...(flushed === undefined ? {} : { flushed }) });
   }
   ping() {
     this.pings += 1;

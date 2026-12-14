@@ -411,7 +411,7 @@ test('versioned use input validation rejects invalid purpose, upstream, keys, ve
     { version: Number.NaN },
     { version: 2 ** 31 },
     { version: 'all' as 'live' },
-    { version: undefined, includeVersions: [1] },
+    { includeVersions: [1] },
     { version: 1, includeVersions: [1] },
     { version: 'live', includeVersions: Array(257).fill(1) },
     { version: 'live', includeVersions: [0] },

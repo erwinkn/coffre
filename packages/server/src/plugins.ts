@@ -344,7 +344,7 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
     },
     use: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, route: asked.route, upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }), ...(asked.includeVersions === undefined ? {} : { includeVersions: asked.includeVersions }) });
+      const answer = await runtime.vault.use({ ...shown, ...place, keys: [...asked.keys], purpose: asked.purpose, ...(asked.route === undefined ? {} : { route: asked.route }), upstream: asked.upstream, ...(asked.version === undefined ? {} : { version: asked.version }), ...(asked.includeVersions === undefined ? {} : { includeVersions: asked.includeVersions }) });
       const word = wording(caller);
       if ('refused' in answer) {
         if (answer.refused === 'unauthenticated') evictRoute(caller);
@@ -360,7 +360,7 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
         if (answer.refused === 'unauthenticated') evictRoute(caller);
         throw wording(caller)(refusal(answer.refused, path));
       }
-      return { personal: answer.personal, items: answer.items, routes: answer.routes };
+      return { personal: answer.personal, items: answer.items, ...(answer.routes === undefined ? {} : { routes: answer.routes }) };
     },
     expose: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
@@ -369,19 +369,28 @@ function context(request: Request | null, runtime: CoffreRuntime, sourceIp: stri
         if (answer.refused === 'unauthenticated') evictRoute(caller);
         throw wording(caller)(refusal(answer.refused, asked.path));
       }
-      const exposed: Exposed = { routes: answer.routes, values: Object.create(null), plain: [], refused: Object.create(null), environment: { path: asked.path.replace(/@me$/, ''), personal: place.mine } };
+      const valueEntries: [string, string][] = [];
+      const plain: string[] = [];
+      const refusedEntries: [string, string][] = [];
       for (const item of answer.values) {
-        if ('refused' in item) exposed.refused[item.key] = item.refused;
+        if ('refused' in item) refusedEntries.push([item.key, item.refused]);
         else {
-          exposed.values[item.key] = item.value;
-          if (item.nature === 'plain') exposed.plain.push(item.key);
+          valueEntries.push([item.key, item.value]);
+          if (item.nature === 'plain') plain.push(item.key);
         }
       }
+      const exposed: Exposed = {
+        ...(answer.routes === undefined ? {} : { routes: answer.routes }),
+        values: Object.fromEntries(valueEntries),
+        plain,
+        refused: Object.fromEntries(refusedEntries),
+        environment: { path: asked.path.replace(/@me$/, ''), personal: place.mine },
+      };
       return exposed;
     },
     stands: async (caller, asked) => {
       const [place, shown] = askedAs(caller, asked.path);
-      const answer = await runtime.vault.peek({ ...shown, ...place, keys: [...asked.keys], purpose: 'use', upstream: { credential: asked.upstream }, route: asked.route, fresh: true });
+      const answer = await runtime.vault.peek({ ...shown, ...place, keys: [...asked.keys], purpose: 'use', upstream: { credential: asked.upstream }, ...(asked.route === undefined ? {} : { route: asked.route }), fresh: true });
       if ('refused' in answer && answer.refused === 'unauthenticated') evictRoute(caller);
       if ('refused' in answer && answer.refused === 'route_changed') throw thrown(refusal(answer.refused));
       return !('refused' in answer) && asked.keys.every((key) => answer.items.some((item) => item.key === key && !('refused' in item)));

@@ -28,7 +28,7 @@ test('a call opens one connection, and its queries and transactions take turns o
   const pool = new HyperdrivePool(proxy.url);
   const db = createDatabase(pool);
   const [a, b, c] = await Promise.all([1, 2, 3].map((value) => db.execute(sql`select ${value}::int as n`)));
-  assert.deepEqual([n(a), n(b), n(c)], [1, 2, 3]);
+  assert.deepEqual([n(a!), n(b!), n(c!)], [1, 2, 3]);
   const [inside, beside] = await Promise.all([
     db.transaction(async (tx) => n(await tx.execute(sql`select 4 as n`)) + n(await tx.execute(sql`select 5 as n`))),
     db.execute(sql`select 6 as n`),

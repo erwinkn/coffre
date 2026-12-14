@@ -43,8 +43,10 @@ const app = await openApp({ auth, workloads: {}, gates, plugins: [proxy] });
 const { world } = app;
 after(() => app.close());
 
-const api = (token: string) => createClient({ url: PUBLIC_URL, headers: () => ({ authorization: `Bearer ${token}` }), transport: async req =>
-  app.request(req.url, { method: req.method, headers: req.headers, body: await req.text() || undefined }) });
+const api = (token: string) => createClient({ url: PUBLIC_URL, headers: () => ({ authorization: `Bearer ${token}` }), transport: async req => {
+  const body = await req.text();
+  return app.request(req.url, { method: req.method, headers: req.headers, ...(body === '' ? {} : { body }) });
+} });
 const manager = api('owner-cli');
 const ci = api('deploy-token');
 const guest = api('outsider-cli');

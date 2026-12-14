@@ -5,7 +5,7 @@ import { after, beforeEach, test } from 'node:test';
 import type { EnvironmentCreate, Presented, UseInput } from '@coffre/core/vault';
 import { rowsOf } from '@coffre/db/dialect';
 import { secrets } from '@coffre/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import { change, commit, MOST_COPIED, prepare, readParts, type Operation, type Parts } from '../src/change.ts';
 import { entryOf } from '../src/entry.ts';
@@ -131,7 +131,7 @@ test('a fork copies each key its source reads now, as it is kept, in one change:
     { key: 'STRIPE_KEY', version: 1, nature: 'sensitive', copied: ids.STRIPE_KEY },
   ]);
   for (const id of [ids.ACCOUNT, ids.SOURCE, ids.SIGN, `project:${(await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM projects WHERE slug = 'billing'`))[0]!.id}`]) {
-    assert.ok(entry.objects.includes(id!.includes(':') ? id! : `secret:${id}`), id);
+    assert.ok(entry.objects.includes(id!.includes(':') ? id! : `secret:${id}`), id!);
   }
   assert.deepEqual(await given(reveal('ada-cli', 'prod', ['DATABASE_URL'])), { DATABASE_URL: 'postgres://prod' });
   assert.equal((await rowsOf<{ n: number }>(world.owner, sql`SELECT count(*)::int AS n FROM secret_versions WHERE secret_id = ${ids.DATABASE_URL!}`))[0]!.n, 1);
@@ -162,7 +162,7 @@ test('a fork as references makes each key a reference to where its value is held
   assert.deepEqual(await vault.change(forking('bo-cli', 'bos', 'prod', true)), { refused: 'no_access' });
   assert.deepEqual(await vault.change(forking('bo-cli', 'bos', 'prod')), { refused: 'no_access' });
   assert.deepEqual(await counts(), before);
-  await amend(world, 'secrets', eq(secrets.id, ids.SIGNING!), { archivedAt: new Date(world.now()) });
+  await amend(world, 'secrets', sql`${secrets.id} = ${ids.SIGNING!}::uuid`, { archivedAt: new Date(world.now()) });
   assert.deepEqual(answered(await vault.change(forking('bo-cli', 'bos', 'prod', true))).forked, { keys: 4, references: 3, copied: ['LINK'] });
   assert.deepEqual([(await heldIn('bos')).LINK!.source, (await heldIn('bos')).LINK!.current], [null, 1]);
   assert.deepEqual(await given(reveal('bo-cli', 'bos', ['LINK'])), { LINK: 'from billing' });
@@ -235,10 +235,10 @@ for (const [what, from, edit] of tampered) {
 }
 
 test('a reference whose source is archived, or holds no value, reads nothing, and a fork of it is refused rather than leave the key out', async () => {
-  await amend(world, 'secrets', eq(secrets.id, ids.SOURCE!), { archivedAt: new Date(world.now()) });
+  await amend(world, 'secrets', sql`${secrets.id} = ${ids.SOURCE!}::uuid`, { archivedAt: new Date(world.now()) });
   assert.deepEqual(await vault.change(forking('ada-cli', 'qa', 'prod')), { refused: 'unreadable' });
   assert.deepEqual(await vault.change(forking('ada-cli', 'qa', 'prod', true)), { refused: 'unreadable' });
-  await amend(world, 'secrets', eq(secrets.id, ids.SOURCE!), { archivedAt: null, currentVersion: null, nature: null });
+  await amend(world, 'secrets', sql`${secrets.id} = ${ids.SOURCE!}::uuid`, { archivedAt: null, currentVersion: null, nature: null });
   assert.deepEqual(await vault.change(forking('ada-cli', 'qa', 'prod')), { refused: 'unreadable' });
 });
 
@@ -248,7 +248,7 @@ test('a fork holds each row it uses to what it is used for, not only to the cond
   const [prod] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM environments WHERE project_id = ${market.id} AND slug = 'prod'`);
   const [billing] = await rowsOf<{ id: string }>(world.owner, sql`SELECT id FROM projects WHERE slug = 'billing'`);
   const theirs = { ...secret({ id: prod!.id, projectId: billing!.id }, 'THEIRS', { versions: 1, currentVersion: 1, nature: 'secret' }), mac: Buffer.alloc(36) };
-  const made = answered(await change(world, { read: operation.read, decide: (seen, at, unsealed) => operation.decide({ ...seen, held: [theirs as never, ...seen.held] }, at, unsealed, undefined) }));
+  const made = answered(await change(world, { read: operation.read, decide: (seen, at, unsealed) => operation.decide({ ...seen, held: [theirs as never, ...(seen.held ?? [])] }, at, unsealed, undefined) }));
   assert.equal(made.forked?.keys, 5);
   assert.deepEqual(Object.keys(await heldIn('qa')), ['ACCOUNT', 'DATABASE_URL', 'LINK', 'SIGNING', 'STRIPE_KEY']);
 });

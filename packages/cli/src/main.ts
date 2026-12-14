@@ -351,8 +351,11 @@ const named = (type: string, id: string): string => (type === 'service' ? `servi
 
 function parsePath(raw: string): { project: string; environment: string; key?: string } {
   const parts = raw.split('/');
-  if (parts.length < 2 || parts.length > 3 || parts.some((part) => part.length === 0)) fail(`expected project/environment[/KEY], got: ${raw}`);
-  return { project: parts[0]!, environment: parts[1]!, key: parts[2] };
+  const [project, environment, key] = parts;
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => part.length === 0) || project === undefined || environment === undefined) {
+    fail(`expected project/environment[/KEY], got: ${raw}`);
+  }
+  return { project, environment, ...(key === undefined ? {} : { key }) };
 }
 
 type Me = Awaited<ReturnType<CoffreClient['me']>>;
@@ -729,18 +732,18 @@ const set = defineCommand({
       if (!parsePath(values.ref).key) fail(`--ref names a secret, <project>/<environment>/<KEY>, not "${values.ref}"`);
       const made = await client().secrets.set(path, { [key]: { ref: values.ref } });
       const outcome = made.keys[key];
-      process.stdout.write(`${key} is a reference to ${'reference' in outcome ? outcome.reference : values.ref}: whoever reads ${path} reads it\n`);
+      process.stdout.write(`${key} is a reference to ${outcome !== undefined && 'reference' in outcome ? outcome.reference : values.ref}: whoever reads ${path} reads it\n`);
       return;
     }
     const value = given ?? await readValue(key);
     const result = await client().secrets.set(path, { [key]: sensitivity === undefined ? value : { value, sensitivity } });
     const outcome = result.keys[key];
-    const level = 'sensitivity' in outcome ? outcome.sensitivity : sensitivity;
+    const level = outcome !== undefined && 'sensitivity' in outcome ? outcome.sensitivity : sensitivity;
     const personal = environment.endsWith('@me');
     const kept = sensitivity === undefined ? `, as ${personal ? 'the key it overrides' : 'it was'}; --secret makes it a secret ${personal ? 'your app is given' : 'its readers see'}` : '';
     const said = level === 'plain' ? `, plain: shown to ${personal ? 'you alone' : `whoever lists ${path}`}`
       : level === 'sensitive' ? `, sensitive: shown to nobody, Owners included; apps use it through the credential proxy, and services read it${kept}` : '';
-    process.stdout.write(`${key} written as version ${'version' in outcome ? outcome.version : '?'}${said}\n`);
+    process.stdout.write(`${key} written as version ${outcome !== undefined && 'version' in outcome ? outcome.version : '?'}${said}\n`);
   },
 });
 
@@ -996,7 +999,13 @@ async function run(args: string[]): Promise<void> {
   const command = args.slice(separator + 1);
   const to = target();
   if (flags.proof !== undefined && to.credential.kind !== 'workload') fail('--proof is how a service proves itself: coffre --service <name> run --proof …');
-  const { entries, placed, bound } = await materializeEnvironments({ mode: 'run', to, positionals, proof: flags.proof, allowProxy: true });
+  const { entries, placed, bound } = await materializeEnvironments({
+    mode: 'run',
+    to,
+    positionals,
+    ...(flags.proof === undefined ? {} : { proof: flags.proof }),
+    allowProxy: true,
+  });
   const values = Object.fromEntries(entries);
   const kept = flags['keep-existing'] ? Object.keys(values).filter((key) => Object.hasOwn(process.env, key)) : [];
   for (const key of kept) delete values[key];
@@ -1343,11 +1352,13 @@ const audit = defineCommand({
     const limit = Number(values.limit);
     if (!Number.isInteger(limit) || limit < 1) fail(`--limit takes a positive number, not "${values.limit}"`);
     if (positionals.length > 1) fail('usage: coffre audit [<project>[/<environment>[/<KEY>]]] [--limit N] [--actor <id>] [--denied] [--detail] [--json]');
+    const firstPos = positionals[0];
     const result = await client().audit.list({
-      path: positionals[0], limit,
-      actor: values.actor === undefined ? undefined : apiMember(values.actor),
-      decision: values.denied ? 'deny' : undefined,
-      detail: values.detail ? '1' : undefined,
+      ...(firstPos === undefined ? {} : { path: firstPos }),
+      limit,
+      ...(values.actor === undefined ? {} : { actor: apiMember(values.actor) }),
+      ...(values.denied ? { decision: 'deny' as const } : {}),
+      ...(values.detail ? { detail: '1' as const } : {}),
     });
     if (values.json) return asJson(result.entries);
     for (const entry of result.entries.reverse()) {

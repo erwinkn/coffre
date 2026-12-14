@@ -99,7 +99,7 @@ const reveal = (label: string, place: string, keys: string[], more: Partial<UseI
   const [projectSlug, environmentSlug] = place.split('/') as [string, string];
   return { ...shown(label), project: projectSlug, environment: environmentSlug, mine: false, keys, purpose: 'reveal', upstream: null, ...more };
 };
-const archive = async (table: 'projects' | 'environments', id: string) => amend(world, table, eq(table === 'projects' ? projects.id : environments.id, id), { archivedAt });
+const archive = async (table: 'projects' | 'environments', id: string) => amend(world, table, sql`${table === 'projects' ? projects.id : environments.id} = ${id}::uuid`, { archivedAt });
 const adaWrites = (keys: { key: string; value: string }[]): Presented & SecretWrite =>
   ({ ...shown('ada-cli'), op: 'secret.write', project: 'gone', environment: 'prod', mine: true, keys: keys.map((one) => ({ ...one, nature: 'secret' as const })) });
 const answer = <T>(result: { answer: T } | { refused: string }): T => {
@@ -193,7 +193,7 @@ test("deleting a project erases its values, revokes its grants, ends its referen
 
   const made = answer(await vault.change({ ...shown('dee-cli'), op: 'project.create', project: 'gone' }));
   assert.notEqual(made.id, gone.id);
-  await amend(world, 'projects', eq(projects.id, made.id), { archivedAt });
+  await amend(world, 'projects', sql`${projects.id} = ${made.id}::uuid`, { archivedAt });
   assert.equal(answer(await vault.change(projectDelete('dee-cli'))).tombstone, `${tombstone}-2`);
   assert.deepEqual(await vault.change(projectDelete('dee-cli', tombstone)), { refused: 'no_access' });
   assert.deepEqual(await vault.change({ ...shown('dee-cli'), op: 'project.restore', project: tombstone }), { refused: 'no_access' });

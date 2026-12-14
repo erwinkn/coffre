@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+
+import { bunBinary } from '../bun-run.mjs';
+
+export { bunBinary };
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const LINTED = /^packages\/[^/]+\/(?:src|test|scripts)\/.*\.tsx?$/;
@@ -87,16 +90,6 @@ export function lintProblems(report, added, textOf) {
     problems.push(`${filename}:${hit}: ${rule}: ${message}`);
   }
   return problems;
-}
-
-export function bunBinary() {
-  const pinned = join(homedir(), '.bun/bin/bun');
-  for (const candidate of [pinned, 'bun']) {
-    if (candidate !== 'bun' && !existsSync(candidate)) continue;
-    const probe = spawnSync(candidate, ['lint', '--no-script', '--help'], { encoding: 'utf8' });
-    if (probe.status === 0) return candidate;
-  }
-  throw new Error('bun with built-in `bun lint` not found: run `sh scripts/install-bun.sh` and put ~/.bun/bin on PATH');
 }
 
 function main() {

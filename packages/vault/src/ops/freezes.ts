@@ -58,7 +58,7 @@ function freezing(frozen: boolean) {
           }
           const enrollment = kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment';
           const lift = enrollment && !frozen;
-          return { finishBy: lift ? at + WRITE_MS : undefined, writes: [write(frozen ? now : null)], entry: audit(
+          return { ...(lift ? { finishBy: at + WRITE_MS } : {}), writes: [write(frozen ? now : null)], entry: audit(
             [...objects(seen), ...(enrollment ? [`binding-transition:${id}`] : [])], { ...detail, ...(lift && { transitionAt: at }) }), answer: { target, frozenAt: frozen ? now.toISOString() : null } };
         };
 

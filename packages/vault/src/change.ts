@@ -1,5 +1,6 @@
 import { open, seal as sealValue, type Envelope } from '@coffre/core/envelope';
 import { KekUnavailableError, type KekRegistry } from '@coffre/core/kek';
+import type { RefusalCode } from '@coffre/core/vault';
 import type { Database } from '@coffre/db';
 import { gaveUpCode, logged } from '@coffre/db/dialect';
 import { later, laterRows } from '@coffre/db/later';
@@ -76,7 +77,7 @@ export function copying(where: SQL): { part: Part<typeof secretVersions>; weighe
 
 export const overweight = (weighed: readonly Wire[] | undefined): boolean => Number((weighed?.[0] as { bytes?: unknown } | undefined)?.bytes ?? 0) > MOST_COPIED;
 
-export type Refusal = { refused: string };
+export type Refusal = { refused: RefusalCode };
 
 export type Denied = Omit<Said, 'kept' | 'actor'> & { actor: string };
 type Denial = Refusal & { said?: Denied | null; databaseTime?: DatabaseTime };
@@ -280,7 +281,11 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     } catch (error) {
       console.error('coffre: a refused change was not logged', logged(error));
     }
-    return { refused: refusal.refused, said, databaseTime: databaseClock ? { timestamp: readAt!, started } : undefined };
+    return {
+      refused: refusal.refused,
+      ...(said === undefined ? {} : { said }),
+      ...(databaseClock && readAt !== undefined ? { databaseTime: { timestamp: readAt, started } } : {}),
+    };
   };
   if ('refused' in plan) return refuse(plan);
   if (enrolled && plan.entry.action !== 'sign_out' && operation.read.credential?.table === credentials && seen.credential?.[0]) {
@@ -428,7 +433,12 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
   }
   statements.push(sql`entry AS (INSERT INTO log_pending (kept, body, mac) SELECT ${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex') FROM ${made})`);
   const fresh = once === undefined ? sql`NULL::boolean` : sql`EXISTS (SELECT 1 FROM spent)`;
-  return { answer: plan.answer, statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`, hash: entry.hash, finishBy };
+  return {
+    answer: plan.answer,
+    statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`,
+    hash: entry.hash,
+    ...(finishBy === undefined ? {} : { finishBy }),
+  };
 }
 
 function label(name: string): string {
@@ -443,7 +453,8 @@ export async function commit<A>(vault: Running, prepared: Prepared<A>): Promise<
 export async function written<A>(vault: Running, prepared: Prepared<A>): Promise<'made' | 'moved' | 'spent'> {
   if ('skipped' in prepared) return 'made';
   const [same] = await bounded<{ ok: boolean; fresh: boolean | null }>(vault.db, prepared.statement, {
-    first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`, finishBy: prepared.finishBy,
+    first: sql`pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`,
+    ...(prepared.finishBy === undefined ? {} : { finishBy: prepared.finishBy }),
   }).catch((error: unknown) => {
     if (prepared.finishBy !== undefined && error instanceof Busy && error.code === '57014') return [{ ok: false, fresh: null }];
     throw error;

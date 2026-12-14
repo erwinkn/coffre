@@ -50,9 +50,9 @@ let deployment;
 try {
   deployment = await boot(kind, dir, {
     port,
-    postgres: values.postgres,
-    runtime: values.runtime,
-    vaultRuntime: values['vault-runtime'],
+    ...(values.postgres === undefined ? {} : { postgres: values.postgres }),
+    ...(values.runtime === undefined ? {} : { runtime: values.runtime }),
+    ...(values['vault-runtime'] === undefined ? {} : { vaultRuntime: values['vault-runtime'] }),
   });
 } catch (error) {
   const detail = error instanceof Failure && error.detail !== undefined

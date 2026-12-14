@@ -17,8 +17,9 @@ import { checkVersion, memoryOf, peek, use, type Ask, type Serving } from './use
 export type PreparedVault = Pick<Serving, 'keys' | 'keks' | 'cap' | 'workloads' | 'passkeys' | 'memory' | 'refused'> & Pick<Deciding, 'owners'> & { about: About };
 
 export function prepareVault(config: ResolvedVaultConfig): PreparedVault {
-  const [kek, ...previous] = config.keks.all.map(({ provider, keyId }) => ({ provider, id: keyId }));
-  const about = { kek, previous, checks: config.signingKeys.map(keyCheckOf) };
+  const kek = { provider: config.keks.primary.provider, id: config.keks.primary.keyId };
+  const previous = config.keks.all.slice(1).map(({ provider, keyId }) => ({ provider, id: keyId }));
+  const about: About = { kek, previous, checks: config.signingKeys.map(keyCheckOf) };
   return { keys: config.signingKeys.map(keyOf), keks: config.keks, passkeys: config.passkeys, cap: config.bulkLimit, workloads: config.workloads, memory: memoryOf(config.memorySeconds, config.outageSeconds), refused: new Map(), owners: config.owners, about };
 }
 
@@ -38,7 +39,12 @@ function asked(input: UseInput): Ask {
   }
   if (route !== undefined && (purpose !== 'use' || !to || !text(route) || !HASH.test(route))) throw new TypeError('a stored route needs its upstream name and definition digest');
   const who = 'bound' in input ? { token: null, proof: null, ...bound(input) } : { ...presented(input), bound: null };
-  const ask = { ...who, project, environment, mine, keys: keys as string[] | null, purpose, upstream: to, route, version, fresh, includeVersions: input.includeVersions };
+  const ask: Ask = {
+    ...who, project, environment, mine, keys, purpose, upstream: to, fresh,
+    ...(route === undefined ? {} : { route }),
+    ...(version === undefined ? {} : { version }),
+    ...(input.includeVersions === undefined ? {} : { includeVersions: input.includeVersions }),
+  };
   return checkVersion(ask);
 }
 

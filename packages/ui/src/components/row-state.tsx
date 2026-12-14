@@ -12,7 +12,7 @@ export function rowClass(status: ItemStatus): string {
 }
 
 export function ResourceRow({ status, columns, dismiss, children, link }: {
-  status: ItemStatus; columns: number; dismiss: (id: number) => void; children: ReactNode; link?: boolean;
+  status: ItemStatus; columns: number; dismiss: (id: number) => void; children: ReactNode; link?: boolean | undefined;
 }) {
   return (
     <>

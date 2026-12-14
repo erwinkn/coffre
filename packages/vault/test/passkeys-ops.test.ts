@@ -27,7 +27,7 @@ const from = { ip: null, request: null };
 const session = (label = randomUUID() as string) => ({ token: tokenOf(label).toString('hex'), minutes: 1440, label });
 const shown = (label: string) => ({ ...from, proof: null, token: session(label).token });
 const signin = (id: string, label: string, passkey?: Asked<'signin'>['passkey']): Asked<'signin'> => ({
-  ...from, op: 'signin', account: { provider: 'github', issuer: 'github-issuer', subject: id, emails: [id.slice(5)] }, replaces: null, session: session(label), passkey,
+  ...from, op: 'signin', account: { provider: 'github', issuer: 'github-issuer', subject: id, emails: [id.slice(5)] }, replaces: null, session: session(label), ...(passkey === undefined ? {} : { passkey }),
 });
 const unwrap = <T>(result: { answer: T } | { refused: string }) => {
   assert.ok('answer' in result, JSON.stringify(result));
@@ -80,7 +80,7 @@ for (const policy of ['off', 'optional', 'required'] as const) test(`two-step si
     unwrap(await vault.change(signin(id, 'signed' + id, { origin, touch })));
     assert.deepEqual(await vault.change(signin(id, 'replay', { origin, touch })), { refused: 'replayed' });
     const flags = Buffer.from(touch.authenticatorData, 'base64url');
-    flags[32] &= ~4;
+    flags[32] = (flags[32] ?? 0) & ~4;
     for (const invalid of [{ origin: 'https://other.example', touch }, { origin, touch: assertion(300001) },
       { origin, touch: { ...touch, signature: 'bad' } }, { origin, touch: { ...touch, authenticatorData: flags.toString('base64url') } }]) {
       assert.deepEqual(await vault.change(signin(id, 'invalid', invalid)), { refused: 'touch_failed' });
@@ -148,7 +148,7 @@ test('removal replaces the current browser and resets other browser sessions', a
   const [row] = await world.db.select().from(passkeys);
   assert.deepEqual(await vault.change({ ...shown('web'), op: 'passkey.remove', member: person, passkey: null }), { refused: 'no_access' });
   assert.deepEqual(await vault.change({ ...shown('web'), op: 'passkey.remove', member: owner, passkey: null }), { refused: 'no_access' });
-  const remove = { ...shown('web'), op: 'passkey.remove' as const, member: person, passkey: row.id, session: session('replacement') };
+  const remove = { ...shown('web'), op: 'passkey.remove' as const, member: person, passkey: row!.id, session: session('replacement') };
   assert.deepEqual(await ready('required').change(remove), { refused: 'last_passkey' });
   world.tick(1);
   unwrap(await vault.change(remove));
@@ -186,7 +186,7 @@ test('enrollment stops at ten keys and off allows recovery removal from an uncon
   const off = ready('off');
   unwrap(await off.change(signin(person, 'recovery')));
   const [row] = await world.db.select().from(passkeys);
-  assert.deepEqual(unwrap(await off.change({ ...shown('recovery'), op: 'passkey.remove', member: person, passkey: row.id, session: session('recover') })), { remaining: 9 });
+  assert.deepEqual(unwrap(await off.change({ ...shown('recovery'), op: 'passkey.remove', member: person, passkey: row!.id, session: session('recover') })), { remaining: 9 });
   const called = await off.caller(shown('recover'));
   assert.ok(!('refused' in called));
   assert.equal(called.passkeys.confirmedAt, null);

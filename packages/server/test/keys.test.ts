@@ -18,7 +18,10 @@ after(() => app.close());
 const [ada, bo, cy, ed, fay, gus] = [user('ada'), user('bo'), user('cy'), user('ed'), user('fay'), user('gus')];
 const [ci, cj] = ['token:ci', 'token:cj'];
 
-let ids: Record<string, string> = {};
+let ids: {
+  s: string; market: string; billing: string; b: string; prod: string; staging: string; dev: string;
+  old: string; adas: string; billed: string; a: string; c: string; own: string; o: string;
+} = { s: '', market: '', billing: '', b: '', prod: '', staging: '', dev: '', old: '', adas: '', billed: '', a: '', c: '', own: '', o: '' };
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   for (const kept of [world.memory.reads, world.memory.callers, world.memory.logged, world.memory.touched, world.refused]) kept.clear();
