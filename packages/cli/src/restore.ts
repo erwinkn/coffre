@@ -1,10 +1,10 @@
-import { parseJson, type JsonObject } from '@coffre/client';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { parseJsonObject, parseJson, type JsonObject } from '@coffre/client';
 import { asEnvironmentId, asProjectId, asSecretId } from '@coffre/core/brands';
 import { ENVELOPE_VERSION, open, type Envelope } from '@coffre/core/envelope';
 import { Edge, edgeOf, HASH_SIZE, tileKey, WIDTH, type Tile, type TileKey } from '@coffre/core/log';
@@ -44,6 +44,7 @@ import {
   size,
   withReadOnlySession,
 } from './backup.ts';
+import { messageOf } from './boundary.ts';
 import { databaseUrl, DatabaseUrlError, fail, redact, readDatabaseUrl, urlSecrets } from './database-url.ts';
 import { failure, guard, type Libpq, libpqOf, type Outcome, pgTool, privateDir, stopTool, unixOnly } from './libpq.ts';
 import { Cancelled, hiddenLine, listed, type Output, style } from './tty.ts';
@@ -73,8 +74,8 @@ async function run(mode: Mode, args: string[]): Promise<void> {
   try {
     unixOnly(command);
     const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { keys: { type: 'boolean', default: false }, 'no-manifest': { type: 'boolean', default: false } } });
-    if (positionals.length !== 1) throw new BackupError(`usage: ${command} <dump> [--keys] [--no-manifest]`);
-    const dump = positionals[0]!;
+    const [dump] = positionals;
+    if (dump === undefined || positionals.length !== 1) throw new BackupError(`usage: ${command} <dump> [--keys] [--no-manifest]`);
     if (!existsSync(dump)) throw new BackupError(`no such dump: ${dump}`);
     const manifest = values['no-manifest'] ? null : readManifest(dump);
     if (manifest !== null) knownSchema(manifest.migrations.applied, manifest.coffre);
@@ -87,12 +88,13 @@ async function run(mode: Mode, args: string[]): Promise<void> {
     const { database } = libpq;
     const taken = manifest === null ? 'with no manifest: not held to what was taken' : `taken ${manifest.takenAt} from ${manifest.database}`;
     out.write(`${s.bold(`${mode === 'restore' ? 'Restoring' : 'Checking'} ${dump}`)}, ${s.dim(`${taken}, into ${database}`)}\n`);
-    copy = await copied(dump);
+    const snapshot = await copied(dump);
+    copy = snapshot;
 
     const report = new Checks(out);
     if (manifest !== null) {
       const whole = await report.check('dump', {}, async () => {
-        checkDump(dump, copy!, manifest);
+        checkDump(dump, snapshot, manifest);
         return { detail: `the one its manifest describes, ${size(manifest.dump.bytes)}, sha256 ${manifest.dump.sha256.slice(0, 12)}…`, value: true };
       });
       if (whole === undefined) {
@@ -165,7 +167,7 @@ async function copied(dump: string): Promise<Copy> {
     return { path, ...await measureDump(dump, path), remove: dir.remove };
   } catch (error) {
     dir.remove();
-    throw new BackupError(`could not copy ${dump} to restore it from a copy no one else can change, in ${dir.path}: ${(error as Error).message}`);
+    throw new BackupError(`could not copy ${dump} to restore it from a copy no one else can change, in ${dir.path}: ${messageOf(error)}`);
   }
 }
 
@@ -257,10 +259,11 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   if (mode === 'verify') options.push('--no-acl');
   const writer = pgTool('pg_restore', [...options, dump], null, { stdout: 'pipe' });
   const runner = pgTool('psql', ['--no-psqlrc', '--quiet', '--set=ON_ERROR_STOP=1', '--file=-'], libpq, { stdin: 'pipe' });
-  const into = runner.child.stdin!;
+  const into = runner.child.stdin;
+  if (!into || !writer.child.stdout) throw new BackupError('could not open the restore pipes');
   into.on('error', () => {});
   into.write(`BEGIN;\n${EMPTY}`);
-  writer.child.stdout!.pipe(into, { end: false });
+  writer.child.stdout.pipe(into, { end: false });
   let stopped = false;
   const [written, ran] = await Promise.all([
     writer.done.then((outcome) => {
@@ -280,8 +283,8 @@ async function restoreInto(dump: string, libpq: Libpq, mode: Mode): Promise<void
   const failed = !ok(ran) && (ok(written) || stopped || brokenPipe) ? ran.stderr || failure('psql', ran) : failure('pg_restore', written);
   const found = /coffre: not empty: (\[.*\])/.exec(failed)?.[1];
   if (found !== undefined) {
-    // Safety: The restore query emits a JSON array of table names after this marker.
-    const all = parseJson(found) as string[];
+    const all = parseJson(found);
+    if (!Array.isArray(all) || !all.every((name) => typeof name === 'string')) throw new BackupError(failed);
     const names = all.slice(0, 3);
     const more = all.length - names.length;
     throw new BackupError(`${libpq.database} is not empty: it holds ${listed(more > 0 ? [...names, `${more} more`] : names, 'and')}. Restore into a new database: createdb, as the owner`);
@@ -316,7 +319,7 @@ const PATCHED_LIST = `${Object.entries(PATCHED)
 async function toolStdout(tool: 'pg_restore' | 'psql', args: string[], onFail: string): Promise<string> {
   const run = pgTool(tool, args, null, { stdout: 'pipe' });
   let stdout = '';
-  run.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+  run.child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
   const outcome = await run.done;
   if (!ok(outcome)) throw new BackupError(`${failure(tool, outcome)}\n${onFail}`);
   return stdout;
@@ -376,13 +379,14 @@ function checkRestored(report: Checks, url: URL, manifest: Manifest | null, keys
 async function checkKeyed(report: Checks, client: PostgresClient, keys: VaultKeys, facts: Facts, log: Log | 'schema' | undefined): Promise<void> {
   const schemaKnown = () => {
     if (log === 'schema') throw new Skip('the schema is not one this CLI checks: an earlier check failed');
+    return log;
   };
   const signed = (what: string): Head => {
-    schemaKnown();
-    if (log === undefined) throw new Skip(`the log does not reach its head: ${what} not checked`);
-    if (log === 'none') throw new Skip('no head yet: the vault has signed no entry, and seals the rows when it adopts the database');
-    if (log === 'adopted') throw new Skip("no head yet: the vault's first entry waits to be signed");
-    return log as Head;
+    const head = schemaKnown();
+    if (head === undefined) throw new Skip(`the log does not reach its head: ${what} not checked`);
+    if (head === 'none') throw new Skip('no head yet: the vault has signed no entry, and seals the rows when it adopts the database');
+    if (head === 'adopted') throw new Skip("no head yet: the vault's first entry waits to be signed");
+    return head;
   };
   await report.check('head', {}, async () => headVerdict(keys, signed('its MAC')));
   await report.check('sealed rows', {}, async () => {
@@ -405,7 +409,7 @@ async function legacyVerdict(client: PostgresClient, keys: VaultKeys): Promise<s
   try {
     legacyPolicyHolds(keys, { policy: policy ?? null, settings: settings ?? null });
   } catch (error) {
-    throw new Failure(`${(error as Error).message}: a vault deployed with these keys would not adopt it`);
+    throw new Failure(`${messageOf(error)}: a vault deployed with these keys would not adopt it`);
   }
   const found = [policy === null ? null : 'policy.change', settings === null ? null : 'settings.change'].filter((action) => action !== null);
   return found.length === 0 ? "0.14 left none changed: the vault adopts its roles as they ship" : `0.14's newest ${listed(found, 'and')} ${found.length === 1 ? 'carries' : 'carry'} its vault's MAC under the keys given: the vault adopts them`;
@@ -443,7 +447,7 @@ async function migrationsVerdict(
   try {
     knownSchema(applied, manifest?.coffre ?? null);
   } catch (error) {
-    throw new Failure((error as Error).message);
+    throw new Failure(messageOf(error));
   }
   await appliedOf(ledger).catch((error: Error) => {
     throw new Failure(`its ledger is not of the migrations this CLI ships: ${error.message}`);
@@ -526,7 +530,7 @@ async function awaitingAdoption(client: PostgresClient, tables: Facts['tables'])
     const [first] = await client.unsafe<[{ kept: boolean; body: string }]>('SELECT kept, body FROM log_pending ORDER BY id LIMIT 1');
     const action = (() => {
       try {
-        return (JSON.parse(first.body) as { action?: unknown }).action;
+        return parseJsonObject(first.body).action;
       } catch {
         return undefined;
       }

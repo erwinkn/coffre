@@ -1,6 +1,7 @@
-import { Unreachable, type AuthInfo } from '@coffre/client';
+import { Unreachable, isJsonObject } from '@coffre/client';
 import { everyRoute } from '@coffre/client/routes';
 
+import { responseObject } from '../boundary.ts';
 import { expect, sameKeys, type Checks } from './checks.ts';
 
 export const OPEN_PAGES = ['/login'];
@@ -54,8 +55,8 @@ export async function headers(origin: string, send: typeof fetch): Promise<strin
   expect(login.status === 200, `/login answered ${login.status}`);
   const csp = securityHeaders(login, '/login');
   const html = await login.text();
-  const nonce = /'nonce-([^']+)'/.exec(csp)![1];
-  expect(html.includes(`nonce="${nonce}"`), "/login's scripts do not carry the policy's nonce");
+  const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
+  expect(nonce && html.includes(`nonce="${nonce}"`), "/login's scripts do not carry the policy's nonce");
   const again = securityHeaders(await send(`${origin}/login`), '/login');
   expect(!again.includes(`'nonce-${nonce}'`), 'two pages were served with the same nonce');
   const asset = /\/_coffre\/assets\/[\w.-]+\.js/.exec(html)?.[0];
@@ -122,19 +123,21 @@ async function forgedCrossSite(origin: string, send: typeof fetch): Promise<stri
 async function signinInfo(origin: string, send: typeof fetch): Promise<string | { detail: string; value: boolean }> {
   const response = await send(`${origin}/api/auth`, { redirect: 'manual' });
   expect(response.ok, `/api/auth answered ${response.status}`);
-  const info = (await response.json()) as AuthInfo;
-  expect(sameKeys(info, ['access', 'signin']), '/api/auth says more than how to sign in', info);
+  const info = await responseObject(response);
+  expect(info && sameKeys(info, ['access', 'signin']), '/api/auth says more than how to sign in', info);
   expect((info.signin === null) !== (info.access === null), '/api/auth names neither or both ways in', info);
   if (info.access !== null) {
-    expect(sameKeys(info.access, ['assertion']) && info.access.assertion === false, '/api/auth says more of Access than whether it vouched', info);
+    expect(isJsonObject(info.access) && sameKeys(info.access, ['assertion']) && info.access.assertion === false, '/api/auth says more of Access than whether it vouched', info);
     return { detail: 'Cloudflare Access, and nothing more', value: true };
   }
-  const signin = info.signin!;
-  expect(sameKeys(signin, ['note', 'providers', 'title']), '/api/auth says more of its sign-in than a page needs', signin);
-  for (const provider of signin.providers) {
+  const signin = info.signin;
+  expect(isJsonObject(signin) && Array.isArray(signin.providers) && sameKeys(signin, ['note', 'providers', 'title']), '/api/auth says more of its sign-in than a page needs', signin);
+  const providers = signin.providers.map((provider: unknown) => {
+    expect(provider && typeof provider === 'object' && 'id' in provider && typeof provider.id === 'string', '/api/auth names no provider id', provider);
     expect(sameKeys(provider, ['brand', 'id', 'label']), `/api/auth says more of ${provider.id} than its button`, provider);
-  }
-  return `coffre's sign-in through ${signin.providers.map((provider) => provider.id).join(', ')}, and nothing more`;
+    return provider.id;
+  });
+  return `coffre's sign-in through ${providers.join(', ')}, and nothing more`;
 }
 
 async function anonymousAnswers(origin: string, send: typeof fetch): Promise<string> {

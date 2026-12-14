@@ -1,10 +1,34 @@
 import { UsageError } from './flags.ts';
 
+export const PROJECT = '<project>';
+export const ENVIRONMENT = `${PROJECT}/<environment>`;
+export const SECRET = `${ENVIRONMENT}/<KEY>`;
+
+export function pathParts(raw: string) {
+  const [project, environment, key, extra] = raw.split('/');
+  if (!project || environment === '' || key === '' || extra !== undefined) return null;
+  return { project, environment, key };
+}
+
+export function place(raw: string, environment: true): { project: string; environment: string };
+export function place(raw: string, environment: boolean): { project: string; environment: string | undefined };
+export function place(raw: string, environment: boolean) {
+  const parts = pathParts(raw);
+  if (!parts || (parts.environment !== undefined) !== environment || parts.key !== undefined) {
+    throw new UsageError(environment ? `expected ${ENVIRONMENT}, not "${raw}"` : `expected a project, not "${raw}"`);
+  }
+  return { project: parts.project, environment: parts.environment };
+}
+
+export function secret(raw: string): string {
+  if (!pathParts(raw)?.key) throw new UsageError(`expected ${SECRET}, not "${raw}"`);
+  return raw;
+}
+
 export function environmentPaths(positionals: readonly string[]): string[] {
   if (positionals.length === 0) throw new UsageError('name an environment: <project>/<environment>');
   for (const [i, path] of positionals.entries()) {
-    const parts = path.split('/');
-    if (parts.length !== 2 || parts.some((part) => part === '')) throw new UsageError(`expected <project>/<environment>, not "${path}"`);
+    place(path, true);
     if (positionals.indexOf(path) !== i) throw new UsageError(`${path} is named twice`);
   }
   return [...positionals];

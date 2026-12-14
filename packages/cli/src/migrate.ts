@@ -1,10 +1,10 @@
 import { urlComponent } from '@coffre/client';
-
 import { AfterMigrations, backupLoginProblem, DatabaseAhead, migrateDatabase, migrationStatus, NotOwner } from '@coffre/db/migrate';
 
-import { flag, text } from './flags.ts';
+import { errorCode, messageOf } from './boundary.ts';
 import { databaseOptions, fail, readDatabaseUrl, redact } from './database-url.ts';
 import { coffrePins, deploymentKind } from './deployment.ts';
+import { flag, text } from './flags.ts';
 import { type Step, StepFailed, runSteps } from './steps.ts';
 import { Cancelled, type Keyboard, listed, openTerminal, type Output, release, style } from './tty.ts';
 import { cliVersion } from './version.ts';
@@ -17,13 +17,14 @@ export function deploymentAt(dir: string): Deployment | null {
   const kind = deploymentKind(dir);
   if (kind !== 'workers' && kind !== 'node') return null;
   const versions = [...new Set(Object.values(coffrePins(dir)))];
-  if (versions.length !== 1) {
+  const [version] = versions;
+  if (version === undefined || versions.length !== 1) {
     throw new MigrateError(
       `this deployment's @coffre/* packages are pinned at ${versions.length === 0 ? 'no version' : listed(versions, 'and')}, not one: ` +
         '`coffre update` moves them together',
     );
   }
-  return { dir, version: versions[0]! };
+  return { dir, version };
 }
 
 export function pinProblem(cli: string, pinned: string): string | null {
@@ -36,12 +37,12 @@ export function migrationFailure(error: unknown): string {
   if (error instanceof NotOwner) return `${error.message}. Nothing was changed`;
   if (error instanceof AfterMigrations) return error.message;
   for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
-    const code = (cause as { code?: unknown }).code;
+    const code = errorCode(cause);
     if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
       return `${cause.message}. Nothing was changed: the migrations run in one transaction.`;
     }
   }
-  return error instanceof Error ? error.message : String(error);
+  return messageOf(error);
 }
 
 type Options = { yes: boolean; backupLogin?: string };

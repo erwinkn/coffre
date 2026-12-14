@@ -1,5 +1,8 @@
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { apiMember, type AuthInfo } from '@coffre/client';
+
+import { apiMember, decodeJson, isJsonObject, type JsonValue } from '@coffre/client';
+
+import { messageOf, responseObject } from './boundary.ts';
 
 export const SIGN_IN_HINT = 'agents: run the command in the background and provide the link it prints to the user';
 
@@ -23,7 +26,7 @@ export async function accessAnswered(response: Response): Promise<boolean> {
     return host === 'cloudflareaccess.com' || host.endsWith('.cloudflareaccess.com');
   }
   if (response.status !== 401 || !isJsonContentType(response.headers.get('content-type'))) return false;
-  const body = (await response.clone().json().catch(() => null)) as { reason?: unknown } | null;
+  const body = await responseObject(response.clone());
   return body?.reason === 'browsers_only';
 }
 
@@ -56,7 +59,7 @@ export type Session = {
   token?: string;
   principal?: { type: string; id: string };
   expiresAt?: string | null;
-  obtainedAt: string;
+  obtainedAt?: string;
 };
 
 export type Store = {
@@ -95,23 +98,20 @@ export function emptyStore(): Store {
   return { version: 2, current: null, instances: {} };
 }
 
+function isSession(value: JsonValue | undefined): value is Session {
+  return isJsonObject(value) && MODES.some((mode) => mode === value.mode) && (value.kind === undefined || KINDS.some((kind) => kind === value.kind))
+    && (value.token === undefined || typeof value.token === 'string') && (value.obtainedAt === undefined || typeof value.obtainedAt === 'string')
+    && (value.expiresAt == null || typeof value.expiresAt === 'string')
+    && (value.principal === undefined || (isJsonObject(value.principal) && typeof value.principal.type === 'string' && typeof value.principal.id === 'string'));
+}
+
 export function parseStore(text: string): Store {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return emptyStore();
-  }
-  if (typeof raw !== 'object' || raw === null) return emptyStore();
-  const candidate = raw as Partial<Store>;
-  if (candidate.version !== 2 || typeof candidate.instances !== 'object' || candidate.instances === null) {
-    return emptyStore();
-  }
+  const parsed = decodeJson(text);
+  const candidate = parsed.ok ? parsed.value : null;
+  if (!isJsonObject(candidate) || candidate.version !== 2 || !isJsonObject(candidate.instances)) return emptyStore();
   const instances: Record<string, Session> = {};
   for (const [origin, session] of Object.entries(candidate.instances)) {
-    if (typeof session === 'object' && session !== null && MODES.includes(session.mode) && (session.kind === undefined || KINDS.includes(session.kind))) {
-      instances[origin] = session;
-    }
+    if (isSession(session)) instances[origin] = session;
   }
   const current =
     typeof candidate.current === 'string' && candidate.current in instances
@@ -125,14 +125,8 @@ export function emptyPins(): Pins {
 }
 
 export function parsePins(text: string): Pins {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error('it is not JSON');
-  }
-  const candidate = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<Pins>;
-  if (candidate.version !== 1 || typeof candidate.directories !== 'object' || candidate.directories === null || Array.isArray(candidate.directories)) {
+  const candidate = parseFile(text);
+  if (!isJsonObject(candidate) || candidate.version !== 1 || !isJsonObject(candidate.directories)) {
     throw new Error('this CLI does not know its shape: a later coffre wrote it, perhaps');
   }
   const directories: Record<string, string> = {};
@@ -166,17 +160,18 @@ export function withoutPins(pins: Pins, origin: string): { pins: Pins; unpinned:
   return { pins: { version: 1, directories: Object.fromEntries(kept) }, unpinned };
 }
 
+function parseFile(text: string): JsonValue {
+  const parsed = decodeJson(text);
+  if (!parsed.ok) throw new Error('it is not JSON');
+  return parsed.value;
+}
+
 export function parseRepoFile(text: string): string {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    throw new Error('it is not JSON');
-  }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('expected { "url": "https://…" }');
+  const raw = parseFile(text);
+  if (!isJsonObject(raw)) throw new Error('expected { "url": "https://…" }');
   const others = Object.keys(raw).filter((key) => key !== 'url');
   if (others.length > 0) throw new Error(`it holds only "url", never a credential or anything else: not ${others.map((key) => JSON.stringify(key)).join(', ')}`);
-  const { url } = raw as { url?: unknown };
+  const { url } = raw;
   if (typeof url !== 'string') throw new Error('expected { "url": "https://…" }');
   const origin = instanceOrigin(url);
   if (origin !== url) throw new Error(`"url" is an origin, written as one: ${JSON.stringify(origin)}, not ${JSON.stringify(url)}`);
@@ -192,7 +187,7 @@ export function localFor(pins: Pins, directory: string, home: string, read: (pat
       try {
         return { origin: parseRepoFile(text), by: 'file', directory: at };
       } catch (error) {
-        throw new Error(`cannot use ${path}: ${(error as Error).message}`);
+        throw new Error(`cannot use ${path}: ${messageOf(error)}`);
       }
     }
     if (dirname(at) === at) break;
@@ -209,10 +204,11 @@ export function choose(flags: SessionFlags, store: Store, local: Local | null): 
 
 export function parseMode(raw: string | undefined): AuthMode | undefined {
   if (raw === undefined) return undefined;
-  if (!(MODES as readonly string[]).includes(raw)) {
+  const mode = MODES.find((name) => name === raw);
+  if (mode === undefined) {
     throw new Error(`--auth-mode must be one of ${MODES.join(', ')}, not "${raw}"`);
   }
-  return raw as AuthMode;
+  return mode;
 }
 
 function isLoopback(hostname: string): boolean {
@@ -259,9 +255,9 @@ export function isJsonContentType(value: string | null): boolean {
 
 export function loginMode(origin: string, status: number, body: unknown): AuthMode {
   if (status >= 300 && status < 400) return 'cloudflare';
-  const auth = status === 200 && typeof body === 'object' && body !== null ? (body as Partial<AuthInfo>) : null;
-  if (auth?.signin) return 'signin';
-  if (auth?.access) return 'cloudflare';
+  const auth = status === 200 && typeof body === 'object' && body !== null ? body : null;
+  if (auth && 'signin' in auth && auth.signin) return 'signin';
+  if (auth && 'access' in auth && auth.access) return 'cloudflare';
   if (status === 401 || status === 403) {
     throw new Error(`${origin} turned the CLI away (status ${status}). ${browsersOnly()}`);
   }

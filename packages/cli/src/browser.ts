@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 
 export function openBrowser(url: string, platform: NodeJS.Platform = process.platform): void {
-  const [command, ...args] =
+  const [command, ...args]: [string, ...string[]] =
     platform === 'darwin' ? ['open', url] : platform === 'win32' ? ['cmd', '/c', 'start', '', url] : ['xdg-open', url];
   try {
-    const child = spawn(command!, args, { stdio: 'ignore', detached: true });
+    const child = spawn(command, args, { stdio: 'ignore', detached: true });
     child.on('error', () => {});
     child.unref();
   } catch {

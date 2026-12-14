@@ -292,7 +292,7 @@ test('a log changed behind the vault does not reach its head, wherever the chang
   const cases: [string, string, RegExp][] = [
     ['edited', "UPDATE log SET body = replace(body, 'test.write', 'test.wrote') WHERE seq = 2", /the kept tree's entries do not reach the head's root/],
     ['deleted', 'DELETE FROM log WHERE seq = 1', /the kept tree has no entry at leaf 1: the log is missing one/],
-    ['tiles', "UPDATE log_tiles SET hashes = overlay(hashes PLACING '\\x00'::bytea FROM 1) WHERE kept AND level = 0 AND number = 0", /the kept tree's tile 0\/0 is not what its entries make/],
+    ['tiles', "UPDATE log_tiles SET hashes = set_byte(hashes, 0, get_byte(hashes, 0) # 1) WHERE kept AND level = 0 AND number = 0", /the kept tree's tile 0\/0 is not what its entries make/],
     ['use', 'DELETE FROM log WHERE NOT kept AND leaf = 260', /the aging tree has no entry at leaf 260: the log is missing one/],
     ['pruned', 'DELETE FROM log_tiles WHERE NOT kept AND level = 1', /the aging tree's tiles above its first use kept, 256, are not there \(1\/0\): its pruned entries cannot be counted/],
     ['left', "INSERT INTO log (seq, kept, leaf, body) VALUES (1000000, false, 5, '{}')", /1 use is left below the first one kept, 256: pruning deletes each use its tiles hold, so this one is not those/],

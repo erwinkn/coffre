@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 
 import { CoffreError, judgeProofs, shownMember, type CoffreClient, type ProofJudgment } from '@coffre/client';
 
-import { readSecret } from '../secret.ts';
 import { browsersOnly, credentialHeaders, instanceOrigin, resolveTarget, SIGN_IN_HINT, signInError, type Local, type SessionFlags, type Store } from '../instance.ts';
+import { readSecret } from '../secret.ts';
 import { style, type Output } from '../tty.ts';
 import { anonymousChecks } from './anonymous.ts';
 import { Checks, client, expect, Failure, pollDeadline, stop } from './checks.ts';
@@ -229,7 +229,7 @@ async function logProofs(origin: string, headers: () => Record<string, string>, 
 
 async function cleanUp(api: CoffreClient, issued: Issued[]): Promise<string> {
   for (const { member, id } of issued) await api.tokens.revoke(member, id);
-  const { tokens } = await api.tokens.list(PROBE.service).catch(() => ({ tokens: [] as unknown[] }));
+  const { tokens } = await api.tokens.list(PROBE.service).catch(() => ({ tokens: [] }));
   const others = tokens.length === 0 ? 'no working credential' : `${tokens.length} credential${tokens.length === 1 ? '' : 's'} this run did not issue, left as they are`;
   return (
     `${issued.length === 0 ? 'nothing issued' : 'the credential revoked'}; your session stays. Staying: ${PROBE.project}/${PROBE.environment} and its ` +

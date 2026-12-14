@@ -4,10 +4,12 @@ import { basename } from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 
+import { parseJson, isJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
 import { postgresSession, type PostgresClient } from '@coffre/db/connect';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
 import { HEAD_SIGNED_SQL, headOf, type Head } from '@coffre/vault/offline';
 
+import { errorCode, messageOf } from './boundary.ts';
 import { readDatabaseUrl, fail, redact } from './database-url.ts';
 import { failure, libpqOf, pgTool, unfinished, unixOnly } from './libpq.ts';
 import { Cancelled, listed, style } from './tty.ts';
@@ -103,35 +105,38 @@ export class BackupError extends Error {}
 
 export function readManifest(dump: string): Manifest {
   const path = manifestPath(dump);
-  let manifest: Manifest;
+  let raw: JsonValue;
   try {
-    manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+    raw = parseJson(readFileSync(path, 'utf8'));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+    if (errorCode(error) === 'ENOENT') {
       throw new BackupError(
         `no ${path} beside the dump: coffre holds a dump to the manifest \`coffre backup\` wrote with it. --no-manifest checks one it did not take, such as a pg_dump of your own, ` +
           'for what the database proves of itself alone',
       );
     }
-    throw new BackupError(`${path} is not a manifest: ${(error as Error).message}`);
+    throw new BackupError(`${path} is not a manifest: ${messageOf(error)}`);
   }
-  if ((manifest as { format?: unknown } | null)?.format === MANIFEST_014) {
+  const manifest = isJsonObject(raw) ? raw : {};
+  if (manifest.format === MANIFEST_014) {
     throw new BackupError(`${path} is 0.14's (${MANIFEST_014}): its dump holds 0.14's audit chain, which 0.16 has no more. @coffre/cli@0.14.7 restores and checks it (docs/restore.md)`);
   }
-  if (manifest?.format !== MANIFEST_FORMAT) throw new BackupError(`${path} is not a manifest this CLI reads: its format is ${String(manifest?.format)}, not ${MANIFEST_FORMAT}`);
-  const { dump: file, tables, migrations, log } = manifest;
-  const isHead = (head: unknown) =>
-    typeof head === 'object' &&
-    head !== null &&
-    HEAD_FIELDS.every((field) => (field === 'signedAt' ? (head as Head).signedAt === null || typeof (head as Head).signedAt === 'number' : typeof (head as Head)[field] === (TEXT.has(field) ? 'string' : 'number')));
-  const missing = [
-    typeof file?.bytes === 'number' && typeof file.sha256 === 'string' ? null : 'dump',
-    typeof tables === 'object' && tables !== null && Object.values(tables).every((table) => typeof table?.rows === 'number' && typeof table.digest === 'string') ? null : 'tables',
-    typeof migrations?.applied === 'number' && (migrations.last === null || typeof migrations.last === 'string') ? null : 'migrations',
-    log === null || isHead(log) ? null : 'log',
-  ].filter((field) => field !== null);
-  if (missing.length > 0) throw new BackupError(`${path} is not a whole manifest: it lacks ${listed(missing, 'and')}`);
+  validateManifest(manifest, path);
   return manifest;
+}
+
+function validateManifest(manifest: JsonObject, path: string): asserts manifest is Manifest {
+  if (manifest.format !== MANIFEST_FORMAT) throw new BackupError(`${path} is not a manifest this CLI reads: its format is ${typeof manifest.format === 'object' ? JSON.stringify(manifest.format) : String(manifest.format)}, not ${MANIFEST_FORMAT}`);
+  const { dump: file, tables, migrations, log } = manifest;
+  const validDump = isJsonObject(file) && typeof file.bytes === 'number' && typeof file.sha256 === 'string';
+  const validTables = isJsonObject(tables) && Object.values(tables).every((table) => isJsonObject(table) && typeof table.rows === 'number' && typeof table.digest === 'string');
+  const validMigrations = isJsonObject(migrations) && typeof migrations.applied === 'number' && (migrations.last === null || typeof migrations.last === 'string');
+  const validLog = log === null || (isJsonObject(log) && HEAD_FIELDS.every((field) =>
+    (field === 'signedAt' && log.signedAt === null) || typeof log[field] === (TEXT.has(field) ? 'string' : 'number')));
+  const missing = [validDump ? null : 'dump', validTables ? null : 'tables', validMigrations ? null : 'migrations', validLog ? null : 'log'].filter((field) => field !== null);
+  if (missing.length > 0) throw new BackupError(`${path} is not a whole manifest: it lacks ${listed(missing, 'and')}`);
+  if (!isJsonObject(file) || typeof file.file !== 'string' || typeof manifest.coffre !== 'string' || typeof manifest.takenAt !== 'string'
+      || typeof manifest.database !== 'string' || typeof manifest.login !== 'string') throw new BackupError(`${path} is not a whole manifest: it lacks backup details`);
 }
 
 export const HEAD_FIELDS = ['size', 'keptSize', 'keptRoot', 'agingSize', 'agingRoot', 'agingFrom', 'signedAt', 'mac'] as const satisfies readonly (keyof Head)[];
@@ -169,7 +174,7 @@ export async function backup(args: string[]): Promise<void> {
       try {
         closeSync(openSync(path, 'wx', 0o600));
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (errorCode(error) !== 'EEXIST') throw error;
         throw new BackupError(`${path} already exists: coffre backup writes only a new file`);
       }
       made.push(path);
@@ -185,40 +190,34 @@ export async function backup(args: string[]): Promise<void> {
     const libpq = libpqOf(url);
     const { database, login } = libpq;
 
-    let facts!: Facts;
-    let takenAt!: string;
-    try {
-      await withReadOnlySession(url.href, 'coffre backup', async (client) => {
-        const [{ id: snapshot, at }] = await client.unsafe<[{ id: string; at: Date }]>('SELECT pg_export_snapshot() AS id, now() AS at');
-        takenAt = at.toISOString();
-        facts = await readFacts(client).catch((error: unknown) => {
-          if ((error as { code?: string }).code !== '42501') throw error;
+    const { facts, takenAt } = await withReadOnlySession(url.href, 'coffre backup', async (client) => {
+      const [{ id: snapshot, at }] = await client.unsafe<[{ id: string; at: Date }]>('SELECT pg_export_snapshot() AS id, now() AS at');
+      const facts = await readFacts(client).catch((error: unknown) => {
+        if (errorCode(error) !== '42501') throw error;
+        throw new BackupError(
+          `${messageOf(error)}, as ${login}: coffre_backup reads coffre's own tables, and pg_dump would stop at this one too. ` +
+            'Grant it SELECT to coffre_backup, or move it out of this database',
+        );
+      });
+      if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
+      const awake = setInterval(() => {
+        void Promise.allSettled([client.unsafe('SELECT 1')]);
+      }, 60_000);
+      try {
+        const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
+        if (dumped.code !== 0) {
+          const table = /query would be affected by row-level security policy for table "([^"]+)"/.exec(dumped.stderr)?.[1];
+          if (table === undefined) throw new BackupError(failure('pg_dump', dumped));
           throw new BackupError(
-            `${(error as Error).message}, as ${login}: coffre_backup reads coffre's own tables, and pg_dump would stop at this one too. ` +
-              'Grant it SELECT to coffre_backup, or move it out of this database',
+            `${table} has row-level security, which no table of coffre's has, so pg_dump stopped rather than dump only the rows ${login} sees. ` +
+              'Turn it off, or move the table out of this database',
           );
-        });
-        if (!facts.tables['drizzle.__drizzle_migrations']) throw new BackupError('the database has no migration ledger (drizzle.__drizzle_migrations)');
-        const awake = setInterval(() => {
-          void Promise.allSettled([client.unsafe('SELECT 1')]);
-        }, 60_000);
-        try {
-          const dumped = await pgTool('pg_dump', [`--snapshot=${snapshot}`, '--lock-wait-timeout=30s', '--format=custom', `--file=${file}`], libpq).done;
-          if (dumped.code !== 0) {
-            const table = /query would be affected by row-level security policy for table "([^"]+)"/.exec(dumped.stderr)?.[1];
-            if (table === undefined) throw new BackupError(failure('pg_dump', dumped));
-            throw new BackupError(
-              `${table} has row-level security, which no table of coffre's has, so pg_dump stopped rather than dump only the rows ${login} sees. ` +
-                'Turn it off, or move the table out of this database',
-            );
-          }
-        } finally {
-          clearInterval(awake);
         }
-      }, ["SET lock_timeout = '30s'", "SET idle_in_transaction_session_timeout = '10min'"]);
-    } finally {
-      libpq.close();
-    }
+      } finally {
+        clearInterval(awake);
+      }
+      return { facts, takenAt: at.toISOString() };
+    }, ["SET lock_timeout = '30s'", "SET idle_in_transaction_session_timeout = '10min'"]).finally(() => libpq.close());
     chmodSync(file, 0o600);
     const { bytes, sha256 } = await measureDump(file);
     const manifest: Manifest = {

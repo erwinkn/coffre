@@ -1,7 +1,10 @@
 import { createServer, type Socket } from 'node:net';
 
+import { decodeJson, isJsonObject } from '@coffre/client';
 import { upgradeHeaders, upgradeRefused, type Workload } from '@coffre/client/workload';
 import { WebSocket } from 'ws';
+
+import { messageOf, portOf } from './boundary.ts';
 
 export type Tunnel = { key: string; url: string };
 
@@ -31,12 +34,9 @@ export async function listen(
       response.setEncoding('utf8');
       response.on('data', (chunk: string) => (body = (body + chunk).slice(0, 1000)));
       response.on('end', () => {
-        let message: string;
-        try {
-          message = (JSON.parse(body) as { message?: string }).message ?? body.trim();
-        } catch {
-          message = body.trim();
-        }
+        const decoded = decodeJson(body);
+        const detail = decoded.ok && isJsonObject(decoded.value) ? decoded.value.message : undefined;
+        const message = typeof detail === 'string' ? detail : body.trim();
         const refusal = `(${response.statusCode})${message === '' ? '' : `: ${message}`}`;
         if (!said.has(refusal)) {
           said.add(refusal);
@@ -52,7 +52,7 @@ export async function listen(
     server.listen(address.port, address.host, () => resolve());
   });
   server.unref();
-  const { port } = server.address() as { port: number };
+  const port = portOf(server);
   return {
     url: `postgres://app${typeof as === 'string' ? `:${encodeURIComponent(as)}` : ''}@${address.host.includes(':') ? `[${address.host}]` : address.host}:${port}/app?sslmode=disable`,
     close: () => {
@@ -151,7 +151,7 @@ function signed(as: string | Workload, url: string): ((request: import('node:htt
         for (const [name, value] of Object.entries(headers)) request.setHeader(name, value);
         request.end();
       },
-      (error: unknown) => request.destroy(error as Error),
+      (error: unknown) => request.destroy(error instanceof Error ? error : new Error(messageOf(error))),
     );
   };
 }

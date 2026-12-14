@@ -233,8 +233,8 @@ test('projects and environments: create, rename and archive, each one request, b
   await manage.environmentsCreate(connect, ['slides/prod'], io);
   await manage.projectsRename(connect, ['slides', '--slug', 'deck'], io);
   await manage.environmentsRename(connect, ['deck/prod', '--slug', 'production', '--name', 'Production'], io);
-  await manage.projectsArchive(connect, ['deck'], true, io);
-  await manage.environmentsArchive(connect, ['deck/production'], false, io);
+  await manage.projectsArchive(true)(connect, ['deck'], io);
+  await manage.environmentsArchive(false)(connect, ['deck/production'], io);
   assert.deepEqual(calls, [
     { method: 'PUT', path: '/projects/slides', body: { name: 'slides' } },
     { method: 'PUT', path: '/projects/slides/prod', body: { name: 'prod' } },
@@ -294,7 +294,7 @@ test('projects delete and environments delete show what they would take, and del
   const { connect, calls, written, io } = fixture(({ path }) =>
     deletion(path.replace(/^\/projects\//, '').replace(/\?.*$/, ''), path.endsWith('?dryRun=1')),
   );
-  await manage.placeDelete(connect, ['slides'], false, io);
+  await manage.placeDelete(false)(connect, ['slides'], io);
   assert.equal(
     written.out,
     'would delete slides, for good:\n' +
@@ -308,18 +308,18 @@ test('projects delete and environments delete show what they would take, and del
       'Nothing changed. Re-run with --apply to delete it.\n',
   );
   written.out = '';
-  await manage.placeDelete(connect, ['slides/prod', '--apply'], true, io);
+  await manage.placeDelete(true)(connect, ['slides/prod', '--apply'], io);
   assert.match(written.out, /^deleted slides\/prod, for good:\n/);
   assert.match(written.out, /  prod is free to use again\n/);
   assert.doesNotMatch(written.out, /Re-run/);
   assert.deepEqual(calls.map(({ method, path }) => `${method} ${path}`), ['DELETE /projects/slides?dryRun=1', 'DELETE /projects/slides/prod']);
-  await assert.rejects(manage.placeDelete(connect, ['slides'], true, io), /expected <project>\/<environment>, not "slides"/);
+  await assert.rejects(manage.placeDelete(true)(connect, ['slides'], io), /expected <project>\/<environment>, not "slides"/);
 });
 
 test("a secret's key: renamed with its versions, archived and back", async () => {
   const { connect, calls, written, io } = fixture(({ body }) => ({ key: (body as { key?: string }).key ?? 'API_KEY', archived: false }));
   await manage.renameSecret(connect, ['market/prod/API_TOKEN', 'API_KEY'], io);
-  await manage.archiveSecret(connect, ['market/prod/API_KEY'], true, io);
+  await manage.archiveSecret(true)(connect, ['market/prod/API_KEY'], io);
   assert.deepEqual(calls, [
     { method: 'PATCH', path: '/secrets/market/prod/API_TOKEN', body: { key: 'API_KEY' } },
     { method: 'PATCH', path: '/secrets/market/prod/API_KEY', body: { archived: true } },
@@ -445,11 +445,11 @@ test('missing lists what siblings have, and dismiss --all dismisses each in one 
     method === 'GET' ? listing : { operationId: 'op', keys: Object.fromEntries(Object.keys(body as object).map((key) => [key, 'dismissed'])) });
   await manage.missing(connect, ['market/dev'], io);
   assert.match(written.out, /^SENTRY_DSN\s+in prod, staging\nSTRIPE_KEY\s+in staging\n\n`coffre set market\/dev\/<KEY>` adds one/);
-  await manage.missingDismiss(connect, ['market/dev', '--all'], true, io);
+  await manage.missingDismiss(true)(connect, ['market/dev', '--all'], io);
   assert.deepEqual(calls.at(-1), { method: 'PATCH', path: '/projects/market/dev/dismissals', body: { SENTRY_DSN: true, STRIPE_KEY: true } });
-  await manage.missingDismiss(connect, ['market/dev/SENTRY_DSN'], false, io);
+  await manage.missingDismiss(false)(connect, ['market/dev/SENTRY_DSN'], io);
   assert.deepEqual(calls.at(-1)!.body, { SENTRY_DSN: null });
-  await assert.rejects(manage.missingDismiss(connect, ['market/dev'], true, io), /expected <project>\/<environment>\/<KEY>/);
+  await assert.rejects(manage.missingDismiss(true)(connect, ['market/dev'], io), /expected <project>\/<environment>\/<KEY>/);
 });
 
 test('missing --check is a gate: it lists what is missing and fails, passes when nothing is, and a dismissed key never fails it', async () => {
@@ -729,11 +729,11 @@ test('roles reset puts an edited role back, shown first; roles remove deletes on
 
 test('environments protect and unprotect send the flag, and say what it does', async () => {
   const on = fixture(() => ({ environment: { slug: 'prod', name: 'prod', archivedAt: null, protected: true } }));
-  await manage.environmentsProtect(on.connect, ['market/prod'], true, on.io);
+  await manage.environmentsProtect(true)(on.connect, ['market/prod'], on.io);
   assert.deepEqual(on.calls, [{ method: 'PATCH', path: '/projects/market/prod', body: { protected: true } }]);
   assert.match(on.written.out, /^market\/prod is protected: each role holds there what its protected column says, for people/);
   const off = fixture(() => ({ environment: { slug: 'prod', name: 'prod', archivedAt: null, protected: false } }));
-  await manage.environmentsProtect(off.connect, ['market/prod'], false, off.io);
+  await manage.environmentsProtect(false)(off.connect, ['market/prod'], off.io);
   assert.deepEqual(off.calls[0]!.body, { protected: false });
   assert.equal(off.written.out, 'market/prod is not protected: each role holds there what it holds anywhere\n');
 });

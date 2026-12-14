@@ -30,7 +30,9 @@ export async function pickCheck(): Promise<Check> {
   try {
     const at = await select(terminal.keys, terminal.out, s, 'Which check?', CHECKS.map(([name, what]) => `${name.padEnd(10)}${s.dim(what)}`));
     terminal.out.write('\n');
-    return CHECKS[at]![0];
+    const check = CHECKS[at];
+    if (!check) stop(2, VERIFY_USAGE);
+    return check[0];
   } catch (error) {
     if (error instanceof Cancelled) process.exit(130);
     throw error;

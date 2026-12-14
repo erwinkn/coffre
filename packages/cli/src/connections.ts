@@ -41,5 +41,6 @@ export async function connectionsOf(client: PostgresClient): Promise<Connections
             current_setting('superuser_reserved_connections')::int
               + coalesce(current_setting('reserved_connections', true), '0')::int AS reserved`,
   );
-  return row!;
+  if (!row) throw new Error('Postgres did not report its connection limits');
+  return row;
 }

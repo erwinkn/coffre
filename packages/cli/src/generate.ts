@@ -1,5 +1,6 @@
 import { describeRecipe, generateWrite, parseRecipe, publicKeyName, regenerateWrite, type Generation, type GeneratedWrite, type Recipe } from '@coffre/core/recipe';
 
+import { messageOf } from './boundary.ts';
 import { UsageError } from './flags.ts';
 
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
@@ -10,7 +11,7 @@ export function recipeFlag(text: string, flag = '--generate'): Recipe {
   try {
     return parseRecipe(text);
   } catch (error) {
-    throw new UsageError(`${flag}: ${(error as Error).message}`);
+    throw new UsageError(`${flag}: ${messageOf(error)}`);
   }
 }
 
@@ -45,7 +46,7 @@ export async function regeneratedPatch(path: string, key: string, listed: readon
     const version = entry.versionId ?? null;
     if (version === null) throw new Error(`${key} is not listed with a version to regenerate`);
     const write = await generateWrite(key, recipe);
-    write[key]!.replaces = version;
+    for (const written of Object.values(write)) written.replaces = version;
     return write;
   }
   const existingPair = entry.generated?.pair;

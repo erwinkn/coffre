@@ -74,6 +74,10 @@ type Passed<T> = string | { detail: string; value: T };
 
 export type Status = 'ok' | 'fail' | 'skip';
 
+function ready<N extends Record<string, unknown>>(needs: N): needs is { [K in keyof N]: NonNullable<N[K]> } {
+  return Object.values(needs).every((item) => item != null);
+}
+
 export class Checks {
   readonly #out: Output;
   readonly #results: { name: string; status: Status; line: string }[] = [];
@@ -101,13 +105,13 @@ export class Checks {
     needs: N,
     run: (have: { [K in keyof N]: NonNullable<N[K]> }) => Promise<Passed<T>>,
   ): Promise<T | undefined> {
-    const missing = Object.keys(needs).filter((key) => needs[key] === undefined || needs[key] === null);
-    if (missing.length > 0) {
+    if (!ready(needs)) {
+      const missing = Object.keys(needs).filter((key) => needs[key] == null);
       this.#print(name, 'skip', `no ${missing.join(' or ')}: an earlier check failed`);
       return undefined;
     }
     try {
-      const passed = await run(needs as { [K in keyof N]: NonNullable<N[K]> });
+      const passed = await run(needs);
       this.#print(name, 'ok', typeof passed === 'string' ? passed : passed.detail);
       return typeof passed === 'string' ? undefined : passed.value;
     } catch (error) {

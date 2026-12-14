@@ -1,13 +1,15 @@
 import { execFile } from 'node:child_process';
 
-import { apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type JsonObject, type JsonValue, type KeysPlan, type WorkloadIds } from '@coffre/client';
+import { isJsonObject, parseJson, apiMember, CoffreError, shownMember, type BindingPlan, type BindingView, type JsonObject, type JsonValue, type KeysPlan, type WorkloadIds } from '@coffre/client';
 import { credentialScopeInWords, ROLE_ID, type Role } from '@coffre/core/access';
+import { UUID_PATTERN, asServicePrincipalId, type ServicePrincipalId } from '@coffre/core/brands';
 import {
   BindingInvalid, checkPolicy, claimPrefix, claimValues, EVENT_EXPOSURE, fullRef, GITHUB_EVENTS, githubEventsAt, githubReusable, githubWorkflow,
   GITLAB_PIPELINE_SOURCES, gitlabProject, parseCidr, PROFILE_SPECS, shownClaim,
   type BindingClaims, type ClaimValue, type WorkloadProfile,
 } from '@coffre/core/workloads';
 
+import { errorCode, isJsonArray } from './boundary.ts';
 import { flag, many, optionalFlag, text, UsageError, type Values } from './flags.ts';
 import { listed } from './tty.ts';
 
@@ -109,9 +111,9 @@ A workload signs in for a key-bound session, by its platform's proof:
          it must live --token-minutes at most, iat to exp (60 unless set, 1440 at most), and each
          session it makes ends at its exp`;
 
-export function serviceMember(value: string): string {
+export function serviceMember(value: string): ServicePrincipalId {
   const member = apiMember(value);
-  return member.startsWith('token:') ? member : `token:${member}`;
+  return asServicePrincipalId(member.startsWith('token:') ? member : `token:${member}`);
 }
 
 function listOf(values: string[] | undefined): string[] | undefined {
@@ -133,7 +135,7 @@ export function scopeFrom(values: string[] | undefined, flagName = '--scope'): R
 export const reaches = (scope: Record<string, string> | null): string => (scope === null ? 'all its account holds' : credentialScopeInWords(scope));
 
 export function describeEvents(binding: Pick<BindingPlan, 'profile' | 'claims'>): string | null {
-  const spec = PROFILE_SPECS[binding.profile as WorkloadProfile];
+  const spec = PROFILE_SPECS[binding.profile];
   if (spec?.eventClaim === undefined) return null;
   const gitlab = binding.profile === 'gitlab';
   const chosen = claimValues(binding.claims[spec.eventClaim.name]);
@@ -173,8 +175,9 @@ export async function bindingFrom(
   }
   if (named.length > 1) throw new Error(`name one platform, not ${named.map((name) => `--${name}`).join(' and ')}`);
   const kind = named[0] ?? 'issuer';
+  const flagsByName: Record<string, TrustFlags[keyof TrustFlags]> = flags;
   for (const [flagName, kinds] of Object.entries(PLATFORM_ONLY)) {
-    if (flags[flagName as keyof TrustFlags] !== undefined && !kinds.includes(kind)) throw new Error(`--${flagName} is ${kinds.map((name) => `--${name}`).join(' or ')}'s`);
+    if (Object.hasOwn(flags, flagName) && flagsByName[flagName] !== undefined && !kinds.includes(kind)) throw new Error(`--${flagName} is ${kinds.map((name) => `--${name}`).join(' or ')}'s`);
   }
   if (flags['claim-prefix'] !== undefined && named.length > 0) throw new Error(`--claim-prefix is a custom binding's, --issuer's: --${kind} pins IDs its platform never reuses`);
   if (flags.issuer !== undefined && named.length > 0 && !['kubernetes', 'azure', 'vercel'].includes(kind)) {
@@ -186,12 +189,13 @@ export async function bindingFrom(
   for (const cidr of cidrs ?? []) if (parseCidr(cidr) === null) throw new Error(`--source takes CIDRs, such as 162.220.232.0/24 or 2001:db8::/32: ${cidr} is none`);
   const policy = policyFrom(flags, cidrs);
 
-  if (platforms.length === 1) {
+  const [platform] = platforms;
+  if (platform !== undefined) {
     if (flags.workload === true) throw new Error(`--${kind} makes a workload's binding: --workload is for --github, --gitlab and --issuer`);
     const ci = CI_ONLY.find((flagName) => flags[flagName] !== undefined);
     if (ci !== undefined) throw new Error(`--${ci} says which CI runs a --github or --gitlab binding takes: --${kind} has none`);
     if (pipelines !== undefined && pipelines.length > 0) throw new Error(`--source takes CIDRs, such as 162.220.232.0/24: ${pipelines.join(', ')} is none`);
-    const binding = await platformBinding(kind as Platform, flags, options.platforms ?? platformLookup());
+    const binding = await platformBinding(platform, flags, options.platforms ?? platformLookup());
     return checked(binding, { ...binding.policy, ...policy }, options.service, options.uploaded === true);
   }
 
@@ -199,16 +203,16 @@ export async function bindingFrom(
   if (flags.github === undefined && events !== undefined) throw new Error("--event is a GitHub run's: --source names a GitLab pipeline's");
   if (flags.github === undefined && flags['github-environment'] !== undefined) throw new Error('--github-environment narrows a GitHub binding: name the repository with --github');
   if (flags.gitlab === undefined && pipelines !== undefined && pipelines.length > 0) throw new Error(`--source is a GitLab pipeline's, or a CIDR: ${pipelines.join(', ')} is neither`);
-  for (const event of events ?? []) if (!(GITHUB_EVENTS as readonly string[]).includes(event)) throw new Error(`--event takes ${GITHUB_EVENTS.join(', ')}, not ${event}`);
-  for (const source of pipelines ?? []) if (!(GITLAB_PIPELINE_SOURCES as readonly string[]).includes(source)) throw new Error(`--source takes ${GITLAB_PIPELINE_SOURCES.join(', ')}, or CIDRs, not ${source}`);
+  for (const event of events ?? []) if (!GITHUB_EVENTS.some((known) => known === event)) throw new Error(`--event takes ${GITHUB_EVENTS.join(', ')}, not ${event}`);
+  for (const source of pipelines ?? []) if (!GITLAB_PIPELINE_SOURCES.some((known) => known === source)) throw new Error(`--source takes ${GITLAB_PIPELINE_SOURCES.join(', ')}, or CIDRs, not ${source}`);
   const binding = flags.github !== undefined
     ? await github(flags, events ?? ['push'], lookup)
     : flags.gitlab !== undefined
       ? await gitlab(flags, pipelines !== undefined && pipelines.length > 0 ? pipelines : ['push'], lookup)
-      : { profile: 'custom' as const, issuer: flags.issuer!, claims: claimsFrom(flags) };
+      : { profile: 'custom' as const, issuer: flags.issuer ?? null, claims: claimsFrom(flags) };
   if (flags.workload === true) return checked(binding, policy ?? {}, options.service, options.uploaded === true);
   if (policy !== undefined) {
-    const flagName = Object.entries(POLICY_FLAGS).find(([, field]) => policy[field] !== undefined)![0];
+    const flagName = Object.entries(POLICY_FLAGS).find(([, field]) => policy[field] !== undefined)?.[0];
     throw new Error(`--${flagName} is a key-bound session's: add --workload, for a binding that signs in at /api/auth/workload`);
   }
   return binding;
@@ -251,7 +255,7 @@ export function readsFrom(values: string[]): Record<string, string[] | '*'> {
 }
 
 function checked(binding: BindingRequest, policy: PolicyRequest, service: string | undefined, uploaded: boolean): BindingRequest {
-  const allowed = PROFILE_SPECS[binding.profile].policyFields as readonly string[];
+  const allowed: readonly string[] = PROFILE_SPECS[binding.profile].policyFields;
   for (const [flagName, field] of Object.entries(POLICY_FLAGS)) {
     if (policy[field] !== undefined && !allowed.includes(field)) {
       const takes = Object.entries(POLICY_FLAGS).filter(([, each]) => allowed.includes(each)).map(([name]) => `--${name}`);
@@ -293,7 +297,6 @@ const ROLE_ARN = /^arn:aws:iam::(\d{12}):role\/(?:[\w+=,.@-]+\/)*([\w+=,.@-]{1,6
 const DNS_LABEL = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 const DNS_SUBDOMAIN = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
 const GOOGLE_ACCOUNT = /^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9.-]*\.gserviceaccount\.com$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 type PlatformContext = {
   flags: TrustFlags;
@@ -306,19 +309,18 @@ type PlatformContext = {
 const PLATFORM_BUILDERS: Record<Platform, (ctx: PlatformContext) => Promise<BindingRequest> | BindingRequest> = {
   async aws({ flags, lookup, extra }) {
     if (Object.keys(extra).length > 0) throw new Error('an aws binding names the role alone: its proof carries no other claim');
-    const arn = ROLE_ARN.exec(flags.aws!);
-    if (arn === null) throw new Error(`--aws takes a role's ARN, arn:aws:iam::<account>:role/<name>, not ${flags.aws}`);
-    const [, account, name] = arn;
+    const [, account, name] = ROLE_ARN.exec(flags.aws ?? '') ?? [];
+    if (!account || !name) throw new Error(`--aws takes a role's ARN, arn:aws:iam::<account>:role/<name>, not ${flags.aws}`);
     let roleId = flags['role-id'];
     if (roleId === undefined) {
-      const found = await lookup.awsRole(name!);
+      const found = await lookup.awsRole(name);
       if (found.arn !== flags.aws) throw new Error(`aws iam get-role finds ${found.arn}, not ${flags.aws}: sign in to the role's account, or add --role-id <AROA…>`);
       roleId = found.roleId;
     }
-    return { profile: 'aws', issuer: null, claims: { account: account!, role_id: roleId } };
+    return { profile: 'aws', issuer: null, claims: { account, role_id: roleId } };
   },
   async kubernetes({ flags, lookup, claimed }) {
-    const [namespace, name, ...rest] = flags.kubernetes!.split('/');
+    const [namespace, name, ...rest] = (flags.kubernetes ?? '').split('/');
     if (!namespace || !name || rest.length > 0 || !DNS_LABEL.test(namespace) || !DNS_SUBDOMAIN.test(name)) {
       throw new Error(`--kubernetes takes <namespace>/<service-account>, not ${flags.kubernetes}`);
     }
@@ -327,7 +329,7 @@ const PLATFORM_BUILDERS: Record<Platform, (ctx: PlatformContext) => Promise<Bind
     return { profile: 'kubernetes', issuer, claims: claimed({ sub: `system:serviceaccount:${namespace}:${name}`, 'kubernetes.io.serviceaccount.uid': uid }) };
   },
   async gcp({ flags, lookup, claimed }) {
-    const account = flags.gcp!;
+    const account = flags.gcp ?? '';
     const sub = /^\d+$/.test(account) ? account : GOOGLE_ACCOUNT.test(account) ? await lookup.gcpUniqueId(account) : null;
     if (sub === null) throw new Error(`--gcp takes a service account's email or unique ID, not ${account}`);
     return { profile: 'gcp', issuer: PROFILE_SPECS.gcp.issuer.url, claims: claimed({ sub }) };
@@ -339,11 +341,11 @@ const PLATFORM_BUILDERS: Record<Platform, (ctx: PlatformContext) => Promise<Bind
     return { profile: 'azure', issuer: flags.issuer ?? `https://sts.windows.net/${tenant}/`, claims: claimed({ tid: tenant, oid: object }), policy: { audience } };
   },
   fly({ flags, claimed, required }) {
-    if (!DNS_LABEL.test(flags.fly!)) throw new Error(`--fly takes the organization's slug, as its tokens' issuer names it, not ${flags.fly}`);
+    if (!DNS_LABEL.test(flags.fly ?? '')) throw new Error(`--fly takes the organization's slug, as its tokens' issuer names it, not ${flags.fly}`);
     return { profile: 'fly', issuer: `https://oidc.fly.io/${flags.fly}`, claims: claimed({ org_id: required('org-id', "the organization's ID"), app_id: required('app-id', "the app's ID") }) };
   },
   vercel({ flags, claimed, required }) {
-    if (!DNS_LABEL.test(flags.vercel!)) throw new Error(`--vercel takes the team's slug, as its tokens' issuer names it, not ${flags.vercel}`);
+    if (!DNS_LABEL.test(flags.vercel ?? '')) throw new Error(`--vercel takes the team's slug, as its tokens' issuer names it, not ${flags.vercel}`);
     const claims = claimed({
       owner_id: required('owner-id', "the team's ID, from .vercel/project.json's orgId"),
       project_id: required('project-id', "the project's ID, from .vercel/project.json's projectId"),
@@ -361,7 +363,7 @@ const PLATFORM_BUILDERS: Record<Platform, (ctx: PlatformContext) => Promise<Bind
   },
 };
 
-const PLATFORMS = Object.keys(PLATFORM_BUILDERS) as Platform[];
+const PLATFORMS = Object.keys(bindingOptions).filter((key): key is Platform => Object.hasOwn(PLATFORM_BUILDERS, key));
 
 function platformBinding(platform: Platform, flags: TrustFlags, lookup: PlatformLookup): Promise<BindingRequest> | BindingRequest {
   const extra = claimsFrom(flags);
@@ -384,20 +386,22 @@ export function platformLookup(): PlatformLookup {
   return {
     async awsRole(name) {
       const instead = 'add --role-id <AROA…>';
-      const [roleId, arn] = parsed(await run('aws', ['iam', 'get-role', `--role-name=${name}`, '--query', 'Role.[RoleId,Arn]', '--output', 'json'], instead), 'aws iam get-role', instead) as unknown[];
+      const result = parsed(await run('aws', ['iam', 'get-role', `--role-name=${name}`, '--query', 'Role.[RoleId,Arn]', '--output', 'json'], instead), 'aws iam get-role', instead);
+      const [roleId, arn] = isJsonArray(result) ? result : [];
       if (typeof roleId !== 'string' || !/^AROA[A-Z0-9]+$/.test(roleId) || typeof arn !== 'string') throw new Error(`aws iam get-role answered no role ID and ARN; ${instead}`);
       return { roleId, arn };
     },
     async kubernetesIssuer() {
       const instead = "add --issuer, the cluster's service account issuer";
-      const { issuer } = (parsed(await run('kubectl', ['get', '--raw', '/.well-known/openid-configuration'], instead), 'kubectl get --raw', instead) ?? {}) as { issuer?: unknown };
+      const result = parsed(await run('kubectl', ['get', '--raw', '/.well-known/openid-configuration'], instead), 'kubectl get --raw', instead);
+      const issuer = isJsonObject(result) ? result.issuer : undefined;
       if (typeof issuer !== 'string' || issuer === '') throw new Error(`the cluster's discovery names no issuer; ${instead}`);
       return issuer;
     },
     async kubernetesUid(namespace, name) {
       const instead = 'add --uid <uid>';
       const uid = (await run('kubectl', ['get', 'serviceaccount', name, '--namespace', namespace, '--output', 'jsonpath={.metadata.uid}'], instead)).trim();
-      if (!UUID.test(uid)) throw new Error(`kubectl answered no service account UID; ${instead}`);
+      if (!UUID_PATTERN.test(uid)) throw new Error(`kubectl answered no service account UID; ${instead}`);
       return uid;
     },
     async gcpUniqueId(email) {
@@ -411,7 +415,7 @@ export function platformLookup(): PlatformLookup {
 
 function parsed(out: string, what: string, instead: string): JsonValue {
   try {
-    return JSON.parse(out);
+    return parseJson(out);
   } catch {
     throw new Error(`${what} answered what is not JSON; ${instead}`);
   }
@@ -422,18 +426,19 @@ function run(command: string, args: string[], instead: string): Promise<string> 
     execFile(command, args, { encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error === null) return resolve(stdout);
       const what = `${command} ${args.slice(0, 2).join(' ')}`;
-      const why = (error as NodeJS.ErrnoException).code === 'ENOENT' ? `${command} is not installed here`
+      const why = errorCode(error) === 'ENOENT' ? `${command} is not installed here`
         : error.killed ? `${what} did not answer within 30 s`
-        : `${what} failed${stderr.trim() === '' ? '' : `: ${stderr.trim().split('\n')[0]!.slice(0, 200)}`}`;
+        : `${what} failed${stderr.trim() === '' ? '' : `: ${stderr.trim().split('\n')[0]?.slice(0, 200)}`}`;
       reject(new Error(`${why}; ${instead}`));
     });
   });
 }
 
 function refFrom(flags: TrustFlags, form: 'full' | 'name'): { ref: string; type: 'branch' | 'tag' } {
-  if ((flags.branch === undefined) === (flags.tag === undefined)) throw new Error('name one of --branch or --tag');
+  const name = flags.branch ?? flags.tag;
+  if (name === undefined || (flags.branch !== undefined && flags.tag !== undefined)) throw new Error('name one of --branch or --tag');
   const type = flags.branch !== undefined ? 'branch' : 'tag';
-  return { ref: form === 'name' ? (flags.branch ?? flags.tag)! : fullRef(type, (flags.branch ?? flags.tag)!), type };
+  return { ref: form === 'name' ? name : fullRef(type, name), type };
 }
 
 async function github(flags: TrustFlags, events: string[], lookup: Lookup): Promise<BindingRequest> {
@@ -449,39 +454,22 @@ async function github(flags: TrustFlags, events: string[], lookup: Lookup): Prom
       throw new Error(`GitHub shows coffre nothing of ${name}: it is private, or not there. Get its IDs with\n  gh api ${name.includes('/') ? 'repos' : 'users'}/${name} --jq '${ids}'\nand add ${flagsToAdd}, to this coffre trust.`);
     }
   };
+  const github = flags.github ?? '';
   const repository = async () => {
-    if (flags['repository-id'] !== undefined && flags['owner-id'] !== undefined) return { github: flags.github!, repositoryId: flags['repository-id'], ownerId: flags['owner-id'] };
-    const answer = await found(flags.github!, '"--repository-id \\(.id) --owner-id \\(.owner.id)"', 'the two flags it prints, --repository-id <n> --owner-id <n>');
+    if (flags['repository-id'] !== undefined && flags['owner-id'] !== undefined) return { github, repositoryId: flags['repository-id'], ownerId: flags['owner-id'] };
+    const answer = await found(github, '"--repository-id \\(.id) --owner-id \\(.owner.id)"', 'the two flags it prints, --repository-id <n> --owner-id <n>');
     if (!('repositoryId' in answer)) throw new Error(`--github takes <owner>/<repo>, not ${flags.github}`);
     return answer;
   };
   if (flags.reusable !== undefined) {
     if (flags.sha === undefined) throw new Error('a reusable workflow is trusted at one commit: --sha <commit>');
     const called = { ref, events, called: flags.reusable, sha: flags.sha, ...(environment === undefined ? {} : { environment }) };
-    if (flags['any-repository'] === true) {
-      const github = flags.github ?? '';
-      const owner = github.split('/')[0] ?? '';
-      const ownerId = flags['owner-id'] ?? (await found(owner, '"--owner-id \\(.id)"', 'the flag it prints, --owner-id <n>')).ownerId;
-      return {
-        ...githubReusable({
-          ...called,
-          ...(flags.workflow === undefined ? {} : { caller: { repository: github, workflow: flags.workflow } }),
-          repositoryId: null,
-          ownerId,
-        }),
-        issuer: null,
-      };
-    }
-    const { github: name, repositoryId, ownerId } = await repository();
-    return {
-      ...githubReusable({
-        ...called,
-        ...(flags.workflow === undefined ? {} : { caller: { repository: name, workflow: flags.workflow } }),
-        repositoryId,
-        ownerId,
-      }),
-      issuer: null,
-    };
+    const owner = github.split('/')[0] ?? '';
+    const { github: name, repositoryId, ownerId } = flags['any-repository'] === true
+      ? { github, repositoryId: null, ownerId: flags['owner-id'] ?? (await found(owner, '"--owner-id \\(.id)"', 'the flag it prints, --owner-id <n>')).ownerId }
+      : await repository();
+    const caller = flags.workflow === undefined ? {} : { caller: { repository: name, workflow: flags.workflow } };
+    return { ...githubReusable({ ...called, ...caller, repositoryId, ownerId }), issuer: null };
   }
   if (flags.workflow === undefined) throw new Error('name the workflow file: --workflow deploy.yml');
   const { github: name, repositoryId, ownerId } = await repository();
@@ -505,15 +493,15 @@ async function gitlab(flags: TrustFlags, sources: string[], lookup: Lookup): Pro
 }
 
 export function keySetFrom(text: string, path: string): { keys: JsonObject[] } {
-  let value: unknown;
+  let value: JsonValue;
   try {
-    value = JSON.parse(text);
+    value = parseJson(text);
   } catch {
     throw new Error(`${path} is not JSON: --jwks-file takes the issuer's key set, { "keys": [ … ] }`);
   }
-  const keys = (value as { keys?: unknown } | null)?.keys;
-  if (!Array.isArray(keys)) throw new Error(`${path} is no key set: --jwks-file takes { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it`);
-  return { keys: keys as JsonObject[] };
+  const keys = isJsonObject(value) ? value.keys : undefined;
+  if (!Array.isArray(keys) || !keys.every(isJsonObject)) throw new Error(`${path} is no key set: --jwks-file takes { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it`);
+  return { keys };
 }
 
 export const keysLine = (binding: Pick<BindingPlan, 'jwksUri' | 'keys'>): string =>
@@ -534,10 +522,10 @@ const tokenLife = (minutes: number): string =>
 
 export function policyLines(profile: string, policy: PolicyView | null): string[] {
   if (policy === null) return [];
-  const spec = PROFILE_SPECS[profile as WorkloadProfile];
+  const spec = Object.values(PROFILE_SPECS).find((item) => item.profile === profile);
   const uploads = policy.unsignedUploads === true ? '; streamed uploads no digest binds go through' : '';
   const sessions = profile === 'enrollment'
-    ? `  sessions key-bound, each renewed every 30 s and ended at its code's expiry, ${policy.sessionDays ?? spec.defaults.sessionDays} days after minting${uploads}`
+    ? `  sessions key-bound, each renewed every 30 s and ended at its code's expiry, ${policy.sessionDays ?? PROFILE_SPECS.enrollment.defaults.sessionDays} days after minting${uploads}`
     : profile === 'cloudflare' ? null : `  sessions key-bound, at most ${policy.sessionHours ?? spec?.defaults.sessionHours ?? 24} h from each proof${uploads}`;
   const lines = sessions === null ? [] : [sessions];
   if (policy.audience !== undefined) lines.push(`  audience ${policy.audience}`);
@@ -553,8 +541,8 @@ export function policyLines(profile: string, policy: PolicyView | null): string[
   if (policy.sources !== undefined) lines.push(`  from     ${policy.sources.join(', ')}`);
   if (profile === 'enrollment') {
     const minted = policy.mintedBy === undefined ? 'its managers' : `its managers and ${shownMember(policy.mintedBy)}`;
-    lines.push(`  codes    minted by ${minted}, ${policy.sessionDays ?? spec.defaults.sessionDays} days each; up to ${2 * (policy.replicas ?? 1)} sessions of ${policy.replicas} replica${policy.replicas === 1 ? '' : 's'}`);
-    lines.push(`           ${policy.onContention === 'alert' ? 'alerts' : 'freezes'} when a copy contends past ${policy.overlapMinutes ?? spec.defaults.overlapMinutes} minutes of overlap${policy.approve === true ? '; each session waits for approval' : ''}`);
+    lines.push(`  codes    minted by ${minted}, ${policy.sessionDays ?? PROFILE_SPECS.enrollment.defaults.sessionDays} days each; up to ${2 * (policy.replicas ?? 1)} sessions of ${policy.replicas} replica${policy.replicas === 1 ? '' : 's'}`);
+    lines.push(`           ${policy.onContention === 'alert' ? 'alerts' : 'freezes'} when a copy contends past ${policy.overlapMinutes ?? PROFILE_SPECS.enrollment.defaults.overlapMinutes} minutes of overlap${policy.approve === true ? '; each session waits for approval' : ''}`);
   }
   return lines;
 }
@@ -573,7 +561,7 @@ export function describeKeys(member: string, plan: KeysPlan, saved: { bindings: 
       ? `Would give ${shownMember(member)}'s ${count} on ${plan.issuer} these keys, each replaced by a binding the same but for them:`
       : `Gave ${shownMember(member)}'s ${count} on ${plan.issuer} these keys:`,
     `  keys     ${keysLine(plan)}`,
-    ...replaced.map((id, i) => (saved === null ? `  replaces ${id}` : `  ${saved.bindings[i]!.id} replaces ${id}`)),
+    ...replaced.map((id, i) => (saved === null ? `  replaces ${id}` : `  ${saved.bindings[i]?.id} replaces ${id}`)),
     ...(unread === null ? [] : [`  ${unread}`]),
     saved === null ? 'Credentials those bindings issued, five minutes each at most, would end at once.' : 'Credentials the bindings replaced issued have ended.',
   ].join('\n') + '\n';
@@ -634,7 +622,7 @@ const RUN_SUMMARIES: Record<WorkloadProfile, RunBuilder> = {
 };
 
 export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims'>): string {
-  const claims = binding.claims as Record<string, string | undefined>;
+  const claims = Object.fromEntries(Object.entries(binding.claims).filter((pair): pair is [string, string] => typeof pair[1] === 'string'));
   const on = (ref: string | undefined, how: ClaimValue | undefined) => {
     const into = claimValues(how).includes('pull_request') ? ' or a pull request into it' : '';
     return [
@@ -643,7 +631,7 @@ export function runsOf(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims
       claims.environment === undefined || binding.profile === 'custom' ? null : `in environment ${claims.environment}`,
     ].filter(Boolean).join(', ');
   };
-  const summarize = RUN_SUMMARIES[binding.profile as WorkloadProfile];
+  const summarize = RUN_SUMMARIES[binding.profile];
   if (summarize !== undefined) return summarize(binding, claims, on);
   const says = Object.entries(claims).map(([name, value]) => `${name}=${value}`).join(', ');
   return `${binding.profile} workloads${says === '' ? '' : ` whose proof says ${says}`}`;
