@@ -4,52 +4,19 @@
  * keys and their natures, references, roles and the policy an Owner edits,
  * grants, personal tokens, service tokens and trust bindings.
  *
- * An independent model: transcribed from the README's role tables and the
- * standing rules, never
- * imported from the code it checks, so a test that compares the two
- * compares two readings of the rules. Plain data only, no `@coffre/*`
- * import: each test maps it onto the types it calls.
+ * Built-in roles and permissions come from core. Lean has the independent
+ * tables. The property tests still generate edited policies and scopes.
  */
 import type { TestCase } from '@hegeldev/hegel';
 import * as gs from '@hegeldev/hegel/generators';
 
-export const PERMISSIONS = [
-  'secret.read', 'secret.use', 'secret.write', 'secret.archive',
-  'audit.read', 'environment.manage', 'grant.manage', 'project.manage',
-] as const;
-export type Permission = (typeof PERMISSIONS)[number];
-/** Held on a project alone: a project is never protected, and an environment grant holds none. */
-export const PROJECT_ONLY: readonly Permission[] = ['environment.manage', 'grant.manage', 'project.manage'];
-const IN_ENVIRONMENTS = PERMISSIONS.filter((permission) => !PROJECT_ONLY.includes(permission));
+import {
+  INSTANCE_ROLES, INSTANCE_ROLE_NAMES, PERMISSIONS, PROJECT_ONLY_PERMISSIONS as PROJECT_ONLY,
+  ROLE_NAMES, ROLES, type InstanceRole, type Permission, type RoleDefinition,
+} from '../../packages/core/src/access.ts';
 
-/** What a role holds: where nothing is protected, and what a person holds of it in a protected environment. */
-export type Columns = { permissions: readonly Permission[]; protected: readonly Permission[] };
-
-/** The project roles as they ship (README, "Roles"). */
-export const ROLES: Readonly<Record<string, Columns>> = {
-  viewer: { permissions: ['secret.read', 'secret.use'], protected: ['secret.use'] },
-  contributor: { permissions: ['secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] },
-  developer: { permissions: ['secret.read', 'secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] },
-  maintainer: {
-    permissions: ['secret.read', 'secret.use', 'secret.write', 'secret.archive', 'environment.manage'],
-    protected: ['secret.use', 'secret.write', 'secret.archive'],
-  },
-  'access-manager': { permissions: ['grant.manage'], protected: [] },
-  auditor: { permissions: ['audit.read'], protected: ['audit.read'] },
-  owner: { permissions: PERMISSIONS, protected: IN_ENVIRONMENTS },
-};
-export const ROLE_NAMES = Object.keys(ROLES);
-
-/** The instance roles as they ship: what a person holds in every project their scope takes in. */
-export const INSTANCE_ROLES = {
-  member: { permissions: [], protected: [] },
-  auditor: { permissions: ['audit.read'], protected: ['audit.read'] },
-  developer: { permissions: ['secret.read', 'secret.use', 'secret.write'], protected: ['secret.use', 'secret.write'] },
-  admin: { permissions: ['audit.read', 'environment.manage', 'grant.manage', 'project.manage'], protected: ['audit.read'] },
-  owner: { permissions: PERMISSIONS, protected: IN_ENVIRONMENTS },
-} as const satisfies Record<string, Columns>;
-export type InstanceRole = keyof typeof INSTANCE_ROLES;
-export const INSTANCE_ROLE_NAMES = Object.keys(INSTANCE_ROLES) as InstanceRole[];
+export { INSTANCE_ROLE_NAMES, PERMISSIONS, PROJECT_ONLY, type InstanceRole, type Permission };
+export type Columns = Pick<RoleDefinition, 'permissions' | 'protected'>;
 
 /** A key's nature (R16): `plain` is shown, `secret` read by whoever may, `sensitive` never handed to a person. */
 export const NATURES = ['plain', 'secret', 'sensitive'] as const;
@@ -235,7 +202,7 @@ export const policy = (environmentIds: readonly string[]) => gs.composite((tc): 
   const roles: Record<string, Columns> = {};
   for (const name of ROLE_NAMES) roles[name] = name === 'owner' || !tc.draw(gs.booleans()) ? ROLES[name]! : tc.draw(columns);
   for (const name of tc.draw(gs.arrays(gs.sampledFrom(['release-manager', 'reader', 'on-call']), { maxSize: 2 }))) roles[name] = tc.draw(columns);
-  const instanceRoles = { ...INSTANCE_ROLES } as Record<InstanceRole, Columns>;
+  const instanceRoles: Record<InstanceRole, Columns> = { ...INSTANCE_ROLES };
   for (const name of ['auditor', 'developer', 'admin'] as const) if (tc.draw(gs.booleans())) instanceRoles[name] = tc.draw(columns);
   const guarded = environmentIds.filter(() => tc.draw(gs.booleans()));
   return { roles, instanceRoles, protected: guarded };
@@ -296,7 +263,7 @@ export const world = (options: { maxProjects?: number; maxEnvironments?: number;
     const kind = tc.draw(gs.sampledFrom(['personal', 'service', 'binding'] as const));
     if (kind === 'personal') {
       // A personal token names delegable roles alone: none that manages access.
-      const delegable = Object.fromEntries(Object.entries(ROLES).filter(([, held]) => !held.permissions.includes('grant.manage')));
+      const delegable = Object.fromEntries(Object.entries<Columns>(ROLES).filter(([, held]) => !held.permissions.includes('grant.manage')));
       credentials.push({ kind, issuer, scope: tc.draw(grants(drawn, delegable)) });
       continue;
     }

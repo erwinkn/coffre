@@ -123,6 +123,13 @@ test('the vault runs as its configuration says: its memory, and what it takes of
   for (const outageSeconds of [-1, 3601, Number.NaN]) assert.throws(() => resolveVaultConfig({ ...config, outageSeconds }), /outageSeconds/);
 });
 
+test('removed Owner aliases are diagnosed even alongside owners', () => {
+  const config = { kek: { id: 'test', key: randomBytes(32).toString('base64') }, owners: ['root@acme.example'], workloads: null };
+  for (const field of ['bootstrapOwners', 'rootAdmins']) {
+    assert.throws(() => resolveVaultConfig({ ...config, [field]: config.owners }), new RegExp(`${field} was removed.*Use owners`));
+  }
+});
+
 test("0.9's people is refused at configuration, saying what to do instead", () => {
   const config = { kek: { id: 'test-kek-1', key: Buffer.alloc(32, 7).toString('base64') }, owners: ['root@acme.example'], people: 'stand-ins' } as never;
   assert.throws(() => resolveVaultConfig(config), /^Error: people is gone in 0\.10 \(it was "stand-ins"\).*mark the keys no person may read sensitive/);

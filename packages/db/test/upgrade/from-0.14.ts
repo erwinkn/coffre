@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 
-import { deriveLogKey, sealEntry } from '@coffre/core/audit';
 import { encrypt, freshDek } from '@coffre/core/envelope';
 import { LocalKekProvider } from '@coffre/core/kek';
 
@@ -61,7 +60,6 @@ const seal = (seq: number, reference: number, holder: number, source: number) =>
   entry(seq, 'vault', ADA, 'reference.create', { place: [2, 21], metadata: { reference: id(reference), secretId: id(holder), also: { projectId: id(1), environmentId: id(11), secretId: id(source) } } });
 
 const KEK = new LocalKekProvider(Buffer.alloc(32, 7), 'k');
-const SIGNING = deriveLogKey('vault', Buffer.alloc(32, 8));
 const bytes = (value: Buffer) => `'\\x${value.toString('hex')}'`;
 const encrypted = new Map<number, { sealed: ReturnType<typeof encrypt>; dek: Buffer }>();
 async function version(n: number, secret: number, number: number, more: { erased?: boolean; plaintext?: string; sensitive?: boolean; recipe?: string; pair?: [id: number, half: string]; at?: number; restores?: number; by?: string } = {}): Promise<string> {
@@ -76,13 +74,6 @@ async function version(n: number, secret: number, number: number, more: { erased
   return `(${u(n)}, ${u(secret)}, ${number}, 1, ${bytes(ciphertext)}, ${bytes(sealed.iv)}, ${bytes(sealed.authTag)}, ${bytes(key)}, 'local', 'k', '1', ${stamp(T0 + (more.at ?? 0) * day)}, '${more.by ?? 'ada@acme.example'}', ${text(more.plaintext)}, ${more.sensitive ?? false}, ${text(more.recipe)}, ${more.pair === undefined ? 'NULL, NULL' : `${u(more.pair[0])}, '${more.pair[1]}'`})`;
 }
 const stamp = (ms: number) => `to_timestamp(${ms} / 1000.0)`;
-function vouched(seq: number, action: string, metadata: object): string {
-  const fields = { seq: BigInt(seq), author: 'vault' as const, keyId: SIGNING.keyId, occurredAt: T0 + seq * 1000, actor: ADA, action, decision: 'allow', code: null, subjectPrincipal: null, projectId: null, environmentId: null, secretId: null, secretVersionId: null, operationId: null, requestId: null, sourceIp: null, relatedSeq: null, metadata: JSON.stringify(metadata) };
-  const prev = Buffer.alloc(32, 1);
-  const { mac, hash } = sealEntry(SIGNING, prev, fields);
-  return `(${seq}, 'vault', '${SIGNING.keyId}', ${fields.occurredAt}, '${ADA}', '${action}', 'allow', NULL, NULL, NULL, NULL, NULL, NULL, '${fields.metadata}', ${bytes(prev)}, ${bytes(mac)}, ${bytes(hash)})`;
-}
-
 const ADA = 'user:ada@acme.example';
 const BO = 'user:bo@acme.example';
 const API = 'token:api';
@@ -176,8 +167,8 @@ const SEED = `
       entry(63, 'vault', ADA, 'secret.read', { decision: 'deny', secret: 103 }),
       entry(64, 'vault', 'token:gone', 'secret.read', { secret: 102 }),
       entry(65, 'vault', API, 'secret.read', { secret: 102, at: T0 + 6 * day }),
-      vouched(66, 'policy.change', { policy: { roles: { viewer: { name: 'Reader', description: 'Read and use secret values.', permissions: ['secret.read', 'secret.use'], protected: ['secret.use'] } }, instanceRoles: {}, protected: [{ projectId: id(1), environmentId: id(12), at: T0 }] } }),
-      vouched(67, 'settings.change', { serviceAccounts: { projects: 'all', environments: { only: ['dev'] } } }),
+      entry(66, 'vault', ADA, 'policy.change', { metadata: { policy: { roles: { viewer: { name: 'Reader', description: 'Read and use secret values.', permissions: ['secret.read', 'secret.use'], protected: ['secret.use'] } }, instanceRoles: {}, protected: [{ projectId: id(1), environmentId: id(12), at: T0 }] } } }),
+      entry(67, 'vault', ADA, 'settings.change', { metadata: { serviceAccounts: { projects: 'all', environments: { only: ['dev'] } } } }),
     ].join(',\n    ')};
   -- Who made each, and when: 0.14.7's app wrote a bare id, and the upgrade names the member, as for every other column.
   INSERT INTO secret_references (id, project_id, environment_id, secret_id, source_project_id, source_environment_id, source_secret_id, created_seq, created_by, created_at) VALUES

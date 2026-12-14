@@ -4,7 +4,6 @@ import { defineConfig } from 'tsdown';
 export default defineConfig({
   entry: {
     access: 'src/access.ts',
-    audit: 'src/audit/chain.ts',
     brands: 'src/brands.ts',
     dotenv: 'src/dotenv.ts',
     encoding: 'src/encoding.ts',

@@ -17,6 +17,13 @@ back after the upgrade from 0.14, and what the local drill
 [below](#what-a-backup-holds-and-what-the-checks-prove). They run on Linux
 and macOS, and refuse to run on Windows: run them under WSL there.
 
+**Coming from 0.14?** Use `@coffre/cli@0.14.7` for a 0.14 dump. Complete
+the offline upgrade with 0.16, including the vault's first adoption and
+signed head. Take and verify a new backup with 0.16 before deploying 0.17.
+If you already migrated the schema but the vault has yet to adopt it, use
+the 0.16 CLI and vault to finish. A completed 0.16 backup works on 0.17
+even when it contains the old audit archive.
+
 ## What to keep, and where
 
 | What | Where | Without it |
@@ -306,9 +313,8 @@ under any key given: a vault deployed with them takes nothing from this
 database, and answers every call 503 adopting") and the values. A key
 under another's ID fails the values, as a vault configured so would. So a
 backup checked with the escrowed keys, as the configuration names them,
-is one a restore with them will serve. Before the vault has adopted the
-database, there is no head to check: its values in 0.14's envelope are
-opened as the adoption opens them, which it must to adopt.
+is one a restore with them will serve. A fresh database has no signed
+head until the signer processes its first entry.
 
 `--no-manifest` checks a dump `coffre backup` did not take, a `pg_dump` of
 your own: what the database proves of itself, not that it is the one
@@ -466,17 +472,17 @@ is given: a vault key typed as the `signingKey`, or two keys under each
 other's IDs, fail as a vault configured so would. The rules are the
 vault's own, not copies: the CLI bundles `@coffre/vault/offline`.
 
-A database backed up after the upgrade from 0.14 and before the vault's
-first deploy has no head and nothing sealed. It passes as one awaiting
-adoption only if it holds nothing the adoption writes (no role, no policy,
-no sealed row): one that does was adopted and lost its log, and fails 4.
-Awaiting adoption, 5 and 6 are skipped; 8 opens each value in 0.14's
-envelope as the adoption opens it, and **0.14's policy** holds 0.14's
-newest `policy.change` and `settings.change` to its vault's MAC under the
-signing keys given, as the adoption does. The output then says what was
-proven: the values and the policy, not a head. One whose first entry
-waiting is the adoption's own, `vault.adopt`, was adopted: 6 and 7 are
-checked.
+A fresh database awaiting adoption has no signed head, so checks 5 and 6
+are skipped. If the first waiting entry is `vault.adopt`, the vault has
+already sealed its rows and checks 6 and 7 run. With no log or pending
+entry, roles, policy or sealed rows indicate a lost log and fail check 4.
+An old audit archive or a format-1 envelope at that stage indicates an
+unfinished upgrade. Both the vault and the CLI refuse it, even when
+checking a backup without keys.
+
+After adoption, the archive can remain. Check 8 skips erased versions
+that retained their old envelope number. Every remaining value must use
+envelope format 2.
 
 What the checks do not prove:
 
@@ -553,7 +559,7 @@ behind it: an emptied log is adopted again, with whatever rows were planted.
 How you know: the vault's log and the signer's `status` (`took`) say
 `the signer's storage was empty: it took the database as it stands`, with
 the time. A fresh install never says it, an upgrade from 0.14 says it
-once, at its adoption, and a restore once, under its new name. At any
+once when 0.16 adopts it, and a restore once under its new name. At any
 other time, the storage was lost.
 
 What to do:
@@ -570,10 +576,10 @@ when you must keep them.
 
 ## Going back after the upgrade from 0.14
 
-The upgrade takes coffre offline
-and backs up the 0.14 database before it migrates. That backup is the way
-back, and 0.14.7's own CLI takes it, checks it and restores it: 0.16's
-CLI reads 0.16's tables, and refuses 0.14's manifest, `coffre.backup.v1`.
+This section covers rollback during the 0.14 to 0.16 upgrade. Keep 0.17
+out of that process. Take coffre offline and back up the 0.14 database
+before migrating. Use 0.14.7's CLI to take, check and restore that backup.
+Later CLIs refuse its manifest, `coffre.backup.v1`.
 
 ### Before the upgrade backup
 

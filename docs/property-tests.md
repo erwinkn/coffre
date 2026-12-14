@@ -17,7 +17,7 @@ depends on it; where it cannot (the RSA and EC keys of the workload-token
 properties, a pool made once a run, and `seal`'s data keys and IVs), it comes
 from the host, and decides no outcome.
 
-The access target compares every permission across project and environment
+The `packages/core/test/access-properties.test.ts` target compares every permission across project and environment
 places with an independent table transcribed from the README's role rules:
 the instance roles inside their scopes, and the project roles of grants. It
 also compares grant management, running the instance and making projects,
@@ -39,11 +39,12 @@ Credential validity is checked before that boundary, not by core's `allows`.
 
 `scripts/properties/domain.ts` is Coffre's domain as Hegel generators, for
 every package's properties: projects, environments, forks to three deep and
-`@me` overlays, keys of each nature, references, a fork's removals, the role
-tables as the README has them, a policy an Owner edited (roles, custom roles,
-instance roles, protected environments), scopes, grants, personal tokens,
-service tokens and trust bindings. The model imports nothing of Coffre's, so a test
-that compares the two compares two readings of the rules. Ids within a world
+`@me` overlays, keys of each nature, references, a fork's removals, a policy an Owner
+edited (roles, custom roles, instance roles, protected environments), scopes,
+grants, personal tokens, service tokens and trust bindings. The generators
+reuse core's built-in role and permission tables. The property tests still
+compute expected decisions separately, and [Lean](formal.md#proofs-in-lean)
+defines the built-in policy independently. Ids within a world
 never repeat, though Hegel shrinks each towards zeros.
 `packages/core/test/domain-properties.test.ts` holds every world it makes to
 the database's keys and checks (`packages/db/src/schema.ts`), so a world the

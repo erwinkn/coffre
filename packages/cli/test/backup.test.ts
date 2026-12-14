@@ -11,9 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { postgresClient, type PostgresClient } from '@coffre/db/connect';
 import { KNOWN_MIGRATIONS } from '@coffre/db/schema-version';
 import { asProxyRouteName, asSha256Hex } from '@coffre/core/brands';
-import { deriveLogKey, sealEntry, type LogFields } from '@coffre/core/audit';
-import { encrypt } from '@coffre/core/envelope';
-import { LocalKekProvider } from '@coffre/core/kek';
 import { ADOPTION, SEALED, vaultKeys } from '@coffre/vault/offline';
 import { adoptFresh, environment, grant, openConfiguredVault, principal, project, rewrite, rows, secret, signerOf, user, value, write } from '@coffre/vault/testing';
 
@@ -409,48 +406,25 @@ test('restore and the checks after it connect to one database, whatever else the
   assert.equal((await tables(other))[0].n, 0);
 });
 
-test('before the vault adopts a database, its values in 0.14\'s envelope open as the adoption opens them, or the keys are not its', postgres, async () => {
-  const [ids] = await asOwner(source, (client) => client.unsafe<[{ secretId: string; projectId: string; environmentId: string }]>(`SELECT id AS "secretId", project_id AS "projectId", environment_id AS "environmentId" FROM secrets WHERE key = 'API_URL'`));
-  const dek = randomBytes(32);
-  const wrapped = await new LocalKekProvider(current, 'test-vault').wrap(dek, ids);
-  const sealed = encrypt(Buffer.from('from 0.14'), ids, dek);
-  const hex = (bytes: Buffer) => `\\x${bytes.toString('hex')}`;
-  const changes = JSON.stringify({ id: randomUUID(), version: 99, envelope_version: 1, ciphertext: hex(sealed.ciphertext), iv: hex(sealed.iv), auth_tag: hex(sealed.authTag), wrapped_dek: hex(wrapped.bytes), kek_id: 'test-vault', plaintext: null, sensitive: false });
-  const signing = randomBytes(32);
-  const file = await tampered(
-    'unadopted.dump',
-    `${UNADOPTED};
-     INSERT INTO secret_versions SELECT (jsonb_populate_record(v, to_jsonb(v) || '${changes}'::jsonb)).* FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.key = 'API_URL' AND v.version = s.current_version;
-     ${policy014(signing)}`,
-  );
-  const right = await coffre(['verify', 'backup', file, '--keys'], withKeys(await database(), [...both(), `signingKey:${signing.toString('base64')}`]));
-  assert.equal(right.code, 0, right.stderr);
-  assert.match(right.stderr, /– head {16}no head yet/);
-  assert.match(right.stderr, /✓ values {14}every one of 6 versions opens, under vault keys old-vault and test-vault, 1 of them in 0\.14's envelope, as the vault's adoption opens them/);
-  assert.match(right.stderr, /✓ 0\.14's policy {7}0\.14's newest policy\.change carries its vault's MAC under the keys given: the vault adopts them/);
-  assert.match(right.stderr, /Under the keys given, values: every one of 6 versions opens, .*\. The vault seals its rows and signs its first head as it adopts the database/);
-  const unsigned = await coffre(['verify', 'backup', file, '--keys'], withKeys(await database(), both()));
-  assert.equal(unsigned.code, 1);
-  assert.match(unsigned.stderr, /✓ values {14}every one of 6 versions opens/);
-  assert.match(unsigned.stderr, /✗ 0\.14's policy {7}0\.14's newest policy\.change, entry 1 of audit_archive, does not carry its vault's MAC: .*: a vault deployed with these keys would not adopt it/);
-  const wrong = await coffre(['verify', 'backup', file, '--keys'], withKeys(await database(), [as('test-vault', randomBytes(32)), as('old-vault', earlier)]));
-  assert.equal(wrong.code, 1);
-  assert.match(wrong.stderr, /✗ values {14}5 of 6 versions do not open: .*market\/prod\/API_URL v99 \(vault key test-vault\)/);
+test('an unfinished upgrade fails verification even without keys, while an adopted archive remains valid', postgres, async () => {
+  const archive = `INSERT INTO audit_archive (seq, author, key_id, occurred_at, actor, action, decision, metadata, prev_hash, mac, hash)
+    VALUES (1, 'vault', 'old', 1, 'user:admin', 'policy.change', 'allow', '{}', '', '', '')`;
+  const adopted = await tampered('adopted-archive.dump', `${archive};
+    UPDATE secret_versions SET envelope_version = 1, ciphertext = '', wrapped_dek = '' WHERE version = 1 AND secret_id IN (SELECT id FROM secrets WHERE key = 'OLD_TOKEN')`);
+  const valid = await coffre(['verify', 'backup', adopted, '--keys'], withKeys(await database(), both()));
+  assert.equal(valid.code, 0, valid.stderr);
+  assert.match(valid.stderr, /1 erased, deleted for good/);
+  const unsupported = await tampered('unsupported.dump', 'UPDATE secret_versions SET envelope_version = 1');
+  const rejected = await coffre(['verify', 'backup', unsupported, '--keys'], withKeys(await database(), both()));
+  assert.equal(rejected.code, 1, rejected.stderr);
+  assert.match(rejected.stderr, /unsupported envelope 1/);
+  for (const [name, change] of [['archive', archive], ['envelope', 'UPDATE secret_versions SET envelope_version = 1']]) {
+    const file = await tampered(`unfinished-${name}.dump`, `${UNADOPTED}; ${change}`);
+    const result = await coffre(['verify', 'backup', file], owner(await database()));
+    assert.equal(result.code, 1, result.stderr);
+    assert.match(result.stderr, /finish the upgrade from 0\.14 with a 0\.16 vault/);
+  }
 });
-
-function policy014(signing: Buffer): string {
-  const key = deriveLogKey('vault', signing);
-  const fields: LogFields = {
-    seq: 1n, author: key.author, keyId: key.keyId, occurredAt: Date.UTC(2026, 9, 1), actor: user('admin'), action: 'policy.change', decision: 'allow', code: null, subjectPrincipal: null,
-    projectId: null, environmentId: null, secretId: null, secretVersionId: null, operationId: null, requestId: null, sourceIp: null, relatedSeq: null,
-    metadata: JSON.stringify({ policy: { roles: {}, instanceRoles: {}, protected: [] } }),
-  };
-  const prevHash = randomBytes(32);
-  const { mac, hash } = sealEntry(key, prevHash, fields);
-  const bytes = (buffer: Buffer) => `'\\x${buffer.toString('hex')}'`;
-  return `INSERT INTO audit_archive (seq, author, key_id, occurred_at, actor, action, decision, metadata, prev_hash, mac, hash)
-    VALUES (1, 'vault', '${key.keyId}', ${fields.occurredAt}, '${fields.actor}', 'policy.change', 'allow', '${fields.metadata}', ${bytes(prevHash)}, ${bytes(mac)}, ${bytes(hash)})`;
-}
 
 const UNADOPTED = [
   'TRUNCATE log, log_pending, log_head, log_tiles, log_index, roles, policy, proxy_routes',

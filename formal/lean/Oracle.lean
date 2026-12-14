@@ -138,21 +138,40 @@ def aadCtx (j : Json) : Parse Envelope.Ctx := do
     ← optStr (field j "owner"), ← flag (field j "sensitive"), ← flag (field j "plain"),
     ← if (field j "version").isNull then pure none else some <$> (field j "version").getNat?⟩
 
-/-- `verifyEntries`' control, each entry's hash and MAC checked by the driver, which holds the keys. -/
-def verifyCase (j : Json) : Parse Json := do
-  let es ← (← list (← req j "entries")).mapM fun e => do
-    pure (← (field e "seq").getNat?, ← str (field e "prev"), ← str (field e "hash"), ← flag (field e "hashOk"), ← flag (field e "macOk"))
-  let nth (i : Nat) := es.getD i (0, "", "", false, false)
-  let H (p : String) (i : Nat) (_ : Unit) : String :=
-    let (_, prev, hash, ok, _) := nth i
-    if p == prev && ok then hash else "≠" ++ hash
-  let entries : List (Audit.Entry Nat String Unit) := (List.range es.length).map fun i =>
-    let (seq, prev, hash, _, _) := nth i
-    ⟨seq, i, prev, (), hash⟩
-  let macOk (e : Audit.Entry Nat String Unit) : Bool := (nth e.fields).2.2.2.2
-  match Audit.verify H macOk entries (← (field j "startSeq").getNat?) (← str (field j "startPrev")) with
-  | .ok head next => pure (Json.mkObj [("ok", true), ("head", Json.str head), ("nextSeq", Json.num next)])
-  | .fail seq => pure (Json.mkObj [("ok", false), ("failedAtSeq", Json.num seq)])
+/-- Hashes in a proof name contiguous ranges of numbered leaves. The driver
+looks them up by digest, independently of the verifier's decision. -/
+def rangeTerm (j : Json) : Parse Log.Hash := do
+  let start ← (← req j "start").getNat?
+  let count ← (← req j "count").getNat?
+  return Log.treeHash (List.range' start count)
+
+def jsonHash : Log.Hash → Json
+  | .empty => .null
+  | .leaf x => toJson x
+  | .node a b => .arr #[jsonHash a, jsonHash b]
+
+def logCase (op : String) (j : Json) : Parse Json := do
+  let m ← (← req j "m").getNat?
+  let n ← (← req j "n").getNat?
+  match op with
+  | "tileOf" =>
+    let a := Log.tileOf m n
+    return toJson [a.level, a.index, a.offset, a.count]
+  | "treeHash" =>
+    let xs := List.range n
+    let edge := Log.append (Log.append [] (xs.take m)) (xs.drop m)
+    let root := Log.treeHash xs
+    if Log.finish edge .empty ≠ root then throw "edge differs from full tree"
+    let tiles := (List.range ((edge.length + 7) / 8 |>.max 1)).map fun t =>
+      let remaining := Log.digits (edge.drop (8*t))
+      [t, remaining / 256, remaining % 256]
+    return Json.arr #[jsonHash root, toJson tiles]
+  | _ =>
+    let path ← (← list (← req j "proof")).mapM rangeTerm
+    let first ← rangeTerm (← req j "first")
+    let root ← rangeTerm (← req j "root")
+    return .bool (if op == "verifyInclusion" then Log.verifyInclusion first m n path root
+      else Log.verifyConsistency m n first root path)
 
 def answer (j : Json) : Parse Json := do
   let op ← str (field j "op")
@@ -187,7 +206,7 @@ def answer (j : Json) : Parse Json := do
     let key ← req j "key"
     pure (Json.bool (useOnly (← holdings (field j "holder")) (← str (← req key "projectId")) (← str (← req key "environmentId")) (← str (← req key "secretId"))))
   | "encodeAad" => pure (Json.str (String.ofList (Envelope.encodeAad (← aadCtx (field j "ctx")))))
-  | "verifyEntries" => verifyCase j
+  | "treeHash" | "tileOf" | "verifyInclusion" | "verifyConsistency" => logCase op j
   | _ => throw s!"no op {op}"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

@@ -40,20 +40,8 @@ export type VaultConfig = {
   log?: { keepUsesDays?: number | null };
   alert?: (alert: SignerAlert) => void | Promise<void>;
   people?: 'gone in 0.10: mark keys sensitive (coffre mark <env> sensitive), and let roles say who reads the rest';
-} & Owners;
-
-type Owners =
-  | { owners: readonly string[]; bootstrapOwners?: never; rootAdmins?: never }
-  | {
-      bootstrapOwners: readonly string[];
-      owners?: never;
-      rootAdmins?: never;
-    }
-  | {
-      rootAdmins: readonly string[];
-      owners?: never;
-      bootstrapOwners?: never;
-    };
+  owners: readonly string[];
+};
 
 export function key32(value: string, what: string): Buffer {
   const raw = Buffer.from(value, 'base64');
@@ -92,6 +80,9 @@ export function kek(entry: Kek): { provider: KekProvider; signingKey: Buffer | n
 }
 
 export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
+  for (const field of ['bootstrapOwners', 'rootAdmins']) {
+    if (field in config) throw new TypeError(`${field} was removed in 0.17.0. Use owners instead.`);
+  }
   if ('people' in config && config.people !== undefined) {
     throw new Error(
       `people is gone in 0.10 (it was ${JSON.stringify(config.people)}): each key says who sees it now. Remove people, mark the keys no person may read sensitive ` +
@@ -111,7 +102,7 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
   return {
     passkeys,
     keks: new KekRegistry(current, previous),
-    owners: checkOwners(config.owners ?? config.bootstrapOwners ?? config.rootAdmins ?? []),
+    owners: checkOwners(config.owners ?? []),
     signingKeys: signingKeys(config.signingKey, keks),
     bulkLimit: config.bulkLimit === undefined ? DEFAULT_BULK_LIMIT : checkBulkLimit(config.bulkLimit),
     memorySeconds: checkMemory(config.memorySeconds ?? DEFAULT_MEMORY_SECONDS),

@@ -4,7 +4,7 @@
 # scripts/formal-lean.ts, which compares the oracle's answers with
 # packages/core's on generated cases.
 #
-#   scripts/formal-lean.sh                 the proofs, and about 100,000 cases
+#   scripts/formal-lean.sh                 the proofs, and about 200,000 cases
 #   scripts/formal-lean.sh --long          ten times as many cases
 #   scripts/formal-lean.sh --seed=42       another reproducible set of them
 #

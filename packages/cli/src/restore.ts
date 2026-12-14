@@ -13,15 +13,12 @@ import { appliedOf, type AppliedMigration } from '@coffre/db/migrate';
 import { KNOWN_MIGRATIONS, schemaTables } from '@coffre/db/schema-version';
 import {
   ADOPTION,
-  type Archived,
   contextOf,
   entrySigned,
   headSignedBy,
   leafSql,
-  LEGACY_ACTIONS,
-  legacyPolicyHolds,
-  NEWEST_014_SQL,
-  openedFrom014,
+  UNFINISHED_UPGRADE,
+  UNFINISHED_UPGRADE_SQL,
   SEALED,
   sealedRow,
   vaultKeys,
@@ -399,20 +396,8 @@ async function checkKeyed(report: Checks, client: PostgresClient, keys: VaultKey
   });
   await report.check('values', {}, async () => {
     schemaKnown();
-    return openValues(client, keys, log !== 'none');
+    return openValues(client, keys);
   });
-  if (log === 'none') await report.check("0.14's policy", {}, async () => legacyVerdict(client, keys));
-}
-
-async function legacyVerdict(client: PostgresClient, keys: VaultKeys): Promise<string> {
-  const [policy, settings] = await Promise.all(LEGACY_ACTIONS.map(async (action) => (await client.unsafe<Archived[]>(NEWEST_014_SQL, [action]))[0] ?? null));
-  try {
-    legacyPolicyHolds(keys, { policy: policy ?? null, settings: settings ?? null });
-  } catch (error) {
-    throw new Failure(`${messageOf(error)}: a vault deployed with these keys would not adopt it`);
-  }
-  const found = [policy === null ? null : 'policy.change', settings === null ? null : 'settings.change'].filter((action) => action !== null);
-  return found.length === 0 ? "0.14 left none changed: the vault adopts its roles as they ship" : `0.14's newest ${listed(found, 'and')} ${found.length === 1 ? 'carries' : 'carry'} its vault's MAC under the keys given: the vault adopts them`;
 }
 
 export function rowsVerdict(manifest: Pick<Manifest, 'tables'>, facts: Pick<Facts, 'tables'>): string {
@@ -555,6 +540,8 @@ async function awaitingAdoption(client: PostgresClient, tables: Facts['tables'])
   }
   if ((tables['public.passkeys']?.rows ?? 0) > 0) throw new Failure('a database awaiting adoption already contains passkeys');
   if ((tables['public.proxy_routes']?.rows ?? 0) > 0) throw new Failure('a database awaiting adoption already contains proxy routes');
+  const [upgrade] = await client.unsafe<[{ unfinished: boolean }]>(UNFINISHED_UPGRADE_SQL);
+  if (upgrade.unfinished) throw new Failure(UNFINISHED_UPGRADE);
   return { detail: 'none yet: the vault has signed no entry, and adopts the database once deployed on it', value: 'none' };
 }
 
@@ -687,13 +674,12 @@ type VersionRow = {
   plaintext: string | null;
 };
 
-async function openValues(client: PostgresClient, keys: VaultKeys, adopted: boolean): Promise<string> {
+async function openValues(client: PostgresClient, keys: VaultKeys): Promise<string> {
   const failed: string[] = [];
   const notGiven = new Map<string, number>();
   const elsewhere = new Map<string, number>();
   const under = new Set<string>();
   let opened = 0;
-  let older = 0;
   let erased = 0;
   const query = `
     SELECT p.slug || '/' || e.slug || '/' || s.key AS path, v.version, s.project_id, s.environment_id, s.id AS secret_id, e.owner,
@@ -706,6 +692,11 @@ async function openValues(client: PostgresClient, keys: VaultKeys, adopted: bool
         erased += 1;
         continue;
       }
+      const shown = `${row.path} v${row.version}`;
+      if (row.envelope_version !== ENVELOPE_VERSION) {
+        failed.push(`${shown}, in unsupported envelope ${row.envelope_version}`);
+        continue;
+      }
       if (row.kek_provider !== 'local') {
         elsewhere.set(row.kek_provider, (elsewhere.get(row.kek_provider) ?? 0) + 1);
         continue;
@@ -715,51 +706,25 @@ async function openValues(client: PostgresClient, keys: VaultKeys, adopted: bool
         notGiven.set(row.kek_id, (notGiven.get(row.kek_id) ?? 0) + 1);
         continue;
       }
-      const shown = `${row.path} v${row.version}`;
-      let outcome: 'opened' | 'mismatch' | 'closed';
-      if (row.envelope_version === ENVELOPE_VERSION) {
-        const envelope: Envelope = {
-          envelopeVersion: row.envelope_version,
-          kekProvider: row.kek_provider,
-          kekId: row.kek_id,
-          kekVersion: row.kek_version,
-          wrappedDek: row.wrapped_dek,
-          iv: row.iv,
-          authTag: row.auth_tag,
-          ciphertext: row.ciphertext,
-        };
-        const context = contextOf({ id: asSecretId(row.secret_id), projectId: asProjectId(row.project_id), environmentId: asEnvironmentId(row.environment_id) }, row, row.owner);
-        outcome = await open(envelope, context, keks).then(
-          (value) => {
-            const same = row.plaintext === null || value.toString('utf8') === row.plaintext;
-            value.fill(0);
-            return same ? 'opened' : 'mismatch';
-          },
-          () => 'closed',
-        );
-      } else if (adopted) {
-        failed.push(`${shown}, in envelope ${row.envelope_version}, which no vault opens once it has adopted the database`);
-        continue;
-      } else {
-        const version = {
-          secretId: asSecretId(row.secret_id),
-          version: row.version,
-          sensitive: row.sensitive,
-          kekProvider: row.kek_provider,
-          kekId: row.kek_id,
-          kekVersion: row.kek_version,
-          wrappedDek: row.wrapped_dek,
-          iv: row.iv,
-          authTag: row.auth_tag,
-          ciphertext: row.ciphertext,
-          plaintext: row.plaintext,
-        };
-        outcome = await openedFrom014(keks, version, { projectId: row.project_id, environmentId: row.environment_id, owner: row.owner }).then(
-          ({ dek }) => (dek.fill(0), 'opened'),
-          (error: Error) => (/is marked plain/.test(error.message) ? 'mismatch' : 'closed'),
-        );
-        if (outcome === 'opened') older += 1;
-      }
+      const envelope: Envelope = {
+        envelopeVersion: row.envelope_version,
+        kekProvider: row.kek_provider,
+        kekId: row.kek_id,
+        kekVersion: row.kek_version,
+        wrappedDek: row.wrapped_dek,
+        iv: row.iv,
+        authTag: row.auth_tag,
+        ciphertext: row.ciphertext,
+      };
+      const context = contextOf({ id: asSecretId(row.secret_id), projectId: asProjectId(row.project_id), environmentId: asEnvironmentId(row.environment_id) }, row, row.owner);
+      const outcome = await open(envelope, context, keks).then(
+        (value) => {
+          const same = row.plaintext === null || value.toString('utf8') === row.plaintext;
+          value.fill(0);
+          return same ? 'opened' : 'mismatch';
+        },
+        () => 'closed',
+      );
       if (outcome === 'opened') {
         opened += 1;
         under.add(row.kek_id);
@@ -795,6 +760,5 @@ async function openValues(client: PostgresClient, keys: VaultKeys, adopted: bool
     return notHere.length > 0 ? `no value to open: ${notHere.join(', ')}` : 'no value to open';
   }
   const ids = [...under].sort();
-  const as014 = older === 0 ? '' : `, ${counted(older)} of them in 0.14's envelope, as the vault's adoption opens them`;
-  return `every one of ${counted(opened)} versions opens, under vault ${ids.length === 1 ? 'key' : 'keys'} ${listed(ids, 'and')}${as014}, each plain one as its text${notHere.length > 0 ? `; not opened: ${notHere.join(', ')}` : ''}`;
+  return `every one of ${counted(opened)} versions opens, under vault ${ids.length === 1 ? 'key' : 'keys'} ${listed(ids, 'and')}, each plain one as its text${notHere.length > 0 ? `; not opened: ${notHere.join(', ')}` : ''}`;
 }

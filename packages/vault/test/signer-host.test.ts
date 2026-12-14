@@ -606,13 +606,13 @@ test('a database whose adoption fails is left as it was, answered `adopting`, sa
   assert.equal(await host.adopt(), false);
   assert.deepEqual([await count('log'), await count('log_pending'), await rowsOf(vault.owner, sql`SELECT count(*)::int AS n FROM policy UNION ALL SELECT count(*)::int FROM principals`)], [0, 0, [{ n: 0 }, { n: 0 }]]);
   const { adoption } = await host.status();
-  assert.match(adoption!.error, /policy\.change, entry 1 of audit_archive, does not carry its vault's MAC/);
+  assert.match(adoption!.error, /finish the upgrade from 0\.14 with a 0\.16 vault/);
   assert.equal(adoption!.at, vault.now());
   assert.match(String(logged.mock.calls[0]!.arguments[0]), /did not adopt its database/);
   assert.deepEqual(await signin('root@acme.example'), { refused: 'adopting' });
   const again = start();
   assert.equal(await again.adopt(), false);
-  assert.match((await again.status()).adoption!.error, /does not carry its vault's MAC/);
+  assert.equal((await again.status()).adoption?.error, adoption?.error);
   assert.equal(logged.mock.callCount(), 2);
 
   await vault.owner.execute(sql`DELETE FROM audit_archive`);
@@ -766,7 +766,7 @@ test('a backup restored under the signer that went on past it: what it finds sta
   assert.deepEqual([await seqs(), alerts, (await host.status()).standing], [upTo(3), [], []]);
 });
 
-test('going back to 0.14 and upgrading again: the database shows no log, which the signer that signed one never adopts, and one of a new name does', async (t) => {
+test('replacing the database with a fresh one: it shows no log, which the signer that signed one never adopts, and one of a new name does', async (t) => {
   t.mock.method(console, 'error', () => {});
   assert.equal(await host.adopt(), true);
   await member(ada, 'member');

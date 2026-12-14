@@ -1,12 +1,11 @@
 import { KekRegistry } from '@coffre/core/kek';
 
 import { key32, kek, signingKeys } from './config.ts';
-import { type Archived, legacyPolicy } from './adopt.ts';
 import { entryOf } from './entry.ts';
 import { checked, fromWire, keyOf, nameOf, sealedBy, shapeOf, type Key, type Sealed, type Wire } from './rows.ts';
 import { headText, MIRRORED } from './signer.ts';
 
-export { LEGACY_ACTIONS, openedFrom014, type Archived, type Version014 } from './adopt.ts';
+export { UNFINISHED_UPGRADE, UNFINISHED_UPGRADE_SQL } from './adopt.ts';
 export { leafSql } from './entry.ts';
 export { ADOPTION, HEAD_SIGNED_SQL } from './signer.ts';
 export { contextOf } from './value.ts';
@@ -66,14 +65,4 @@ export function sealedRow(keys: VaultKeys, table: Sealed, wire: Wire): { name: s
 
 export function entrySigned(keys: VaultKeys, row: { kept: boolean; body: string; mac: Uint8Array }): boolean {
   return entryOf(keys.macs.map((given) => given.key), row) !== undefined;
-}
-
-export const NEWEST_014_SQL = `SELECT seq::text, author, key_id AS "keyId", occurred_at::text AS "occurredAt", actor, action, decision, code,
-  subject_principal AS "subjectPrincipal", project_id::text AS "projectId", environment_id::text AS "environmentId", secret_id::text AS "secretId",
-  secret_version_id::text AS "secretVersionId", operation_id::text AS "operationId", request_id AS "requestId", source_ip AS "sourceIp",
-  related_seq::text AS "relatedSeq", metadata, prev_hash AS "prevHash", mac
-  FROM audit_archive WHERE author = 'vault' AND action = $1 AND decision = 'allow' ORDER BY seq DESC LIMIT 1`;
-
-export function legacyPolicyHolds(keys: VaultKeys, newest: { policy: Archived | null; settings: Archived | null }): void {
-  legacyPolicy(keys.signingKeys, newest);
 }

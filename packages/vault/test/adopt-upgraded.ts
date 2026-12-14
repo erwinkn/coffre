@@ -12,7 +12,7 @@ import { MIRRORED, Signer } from '../src/signer.ts';
 import { memoryOf, use, type Value } from '../src/use.ts';
 import { memoryStore, type TestVault } from './database.ts';
 import { vaultWorker } from './workers/boot.ts';
-import { amend, ask, credential, environment, project, rows, secret, user, value, write } from './world.ts';
+import { ask, credential, environment, project, rows, secret, user, value, write } from './world.ts';
 
 const cluster = new URL(process.env.DATABASE_URL ?? '');
 const urlOf = (database: string, login?: string) => {
@@ -23,7 +23,6 @@ const urlOf = (database: string, login?: string) => {
 };
 const SEED = Buffer.alloc(32, 8);
 const keks = new KekRegistry(new LocalKekProvider(Buffer.alloc(32, 7), 'k'));
-const ADA = 'user:ada@acme.example';
 
 const WORKERS = 'coffre_upgraded_workers';
 {
@@ -66,25 +65,12 @@ async function reveal(vault: TestVault, token: Buffer, place: string, keys: stri
   return Object.fromEntries(answer.values.map((each: Value) => [each.key, 'value' in each ? each.value.toString() : `refused: ${each.refused}`]));
 }
 
-test('a database upgraded from 0.14 is adopted, then served by the new engine and checked by the signer', async () => {
+test('the schema upgrade alone does not let 0.17 adopt 0.14 data', async () => {
   const vault = await vaultOn('coffre_upgraded');
-  const signer = await adoptedOn(vault);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT p.slug || '/' || e.slug AS place FROM environments e JOIN projects p ON p.id = e.project_id WHERE e.protected`), [{ place: 'market/dev' }]);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT name FROM roles WHERE NOT instance AND id = 'viewer'`), [{ name: 'Reader' }]);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT service_accounts, workloads_frozen_at FROM policy`), [{ service_accounts: '{"projects":"all","environments":{"only":["dev"]}}', workloads_frozen_at: null }]);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT envelope_version AS format, count(*)::int AS n FROM secret_versions GROUP BY 1 ORDER BY 1`), [{ format: 1, n: 1 }, { format: 2, n: 10 }]);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT v.id FROM secret_versions v
-    WHERE v.first_written_at <> (SELECT min(w.created_at) FROM secret_versions w WHERE w.secret_id = v.secret_id AND w.iv = v.iv AND w.auth_tag = v.auth_tag)`), []);
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT count(DISTINCT (ciphertext, iv, auth_tag))::int AS values, count(DISTINCT wrapped_dek)::int AS keys FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.key = 'RESTORED'`), [{ values: 2, keys: 4 }]);
-  const [archiveRow] = await rowsOf<{ archive: { seq: number } }>(vault.owner, sql`SELECT body::jsonb -> 'detail' -> 'archive' AS archive FROM log WHERE seq = 0`);
-  assert.equal(archiveRow!.archive.seq, (await rowsOf<{ seq: number }>(vault.owner, sql`SELECT max(seq)::int AS seq FROM audit_archive`))[0]!.seq);
-
-  const ada = Buffer.alloc(32, 51);
-  assert.deepEqual(await reveal(vault, ada, 'market/prod', ['DATABASE_URL', 'STRIPE_KEY']), { DATABASE_URL: 'refused: sensitive', STRIPE_KEY: 'pk_live' });
-  await amend(vault, 'principals', sql`id = ${ADA}`, { role: 'owner' });
-  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT role FROM principals WHERE id = ${ADA}`), [{ role: 'owner' }]);
-  assert.deepEqual(await runOf(signer, vault), []);
-  assert.deepEqual(await runOf(signer, vault, true), []);
+  await assert.rejects(adoptedOn(vault), /finish the upgrade from 0\.14 with a 0\.16 vault/);
+  assert.equal(await adopted(vault.db, vault.keys), false);
+  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT * FROM log_pending`), []);
+  assert.deepEqual(await rowsOf(vault.owner, sql`SELECT * FROM policy`), []);
 });
 
 test('a fresh database is adopted with its Owners, then served by the new engine and checked by the signer', async () => {
@@ -100,20 +86,17 @@ test('a fresh database is adopted with its Owners, then served by the new engine
   assert.deepEqual(await runOf(signer, vault, true), []);
 });
 
-test('in workerd, the vault Worker adopts a database upgraded from 0.14 at its first call, a 0.14 service token\'s use, then serves it', { timeout: 120_000 }, async () => {
+test('in workerd, the vault stays unavailable until 0.16 has completed adoption', { timeout: 120_000 }, async () => {
   const vault = await vaultOn(WORKERS);
   const worker = await vaultWorker(urlOf(WORKERS, 'coffre_vault_runtime:local-vault-only'), { id: 'k', key: Buffer.alloc(32, 7).toString('base64'), signingKey: SEED.toString('base64') });
   try {
     assert.equal((await worker.status()).adopted, false);
     const first = await worker.reveal(`sha256:${Buffer.alloc(32, 52).toString('hex')}`, 'market/dev', null);
-    assert.deepEqual([first.status, first.body], [401, { refused: 'unauthenticated' }]);
+    assert.deepEqual([first.status, first.body], [503, { refused: 'adopting' }]);
     const status = await worker.status();
-    assert.deepEqual([status.adopted, status.adoption, status.standing], [true, null, []]);
-    for (const table of MIRRORED) assert.deepEqual(await rowsOf(vault.owner, sql`SELECT count(*)::int AS n FROM ${table} WHERE octet_length(mac) = 0`), [{ n: 0 }], shapeOf(table).name);
-    assert.deepEqual(await rowsOf(vault.owner, sql`SELECT body::jsonb ->> 'action' AS action FROM log ORDER BY seq`), [{ action: 'vault.adopt' }]);
-    assert.equal(await adopted(vault.db, vault.keys), true);
-    const read = await worker.reveal(`sha256:${Buffer.alloc(32, 51).toString('hex')}`, 'market/prod', ['DATABASE_URL', 'STRIPE_KEY']);
-    assert.deepEqual([read.status, read.body.values.map((each) => ('value' in each ? [each.key, each.value] : [each.key, each.refused]))], [200, [['DATABASE_URL', 'sensitive'], ['STRIPE_KEY', 'pk_live']]]);
+    assert.equal(status.adopted, false);
+    assert.match(status.adoption?.error ?? '', /finish the upgrade from 0\.14 with a 0\.16 vault/);
+    assert.equal(await adopted(vault.db, vault.keys), false);
   } finally {
     await worker.stop();
   }

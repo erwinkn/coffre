@@ -113,6 +113,11 @@ migrate`, the platforms' own the CLI uses (GitHub's `ACTIONS_ID_TOKEN_REQUEST_*`
 `COFFRE_TEST_DATABASE`, `COFFRE_POSTGRES_PORT`, `COFFRE_CLIENT_NODES`). Don't add another to a package or the
 CLI.
 
+**Upgrades from 0.14.** Finish adoption with a 0.16 vault and verify a new
+backup before moving to 0.17 (`docs/restore.md`). The 0.17 vault refuses
+unfinished upgrades. Use `owners` in the vault configuration. The old
+`bootstrapOwners` and `rootAdmins` fields are rejected.
+
 **Migrations: expand, then contract.** A deployment runs `coffre migrate` in
 its pipeline, before it deploys (with Workers Builds, both Workers' builds
 do), so each migration first meets the previous release's code, and must
@@ -203,7 +208,8 @@ unsupported diff select full validation.
   0.16, on a disposable
   cluster, since it sets the runtime logins NOLOGIN, which are the cluster's;
   then requires that database, one migrated from nothing and one made from
-  `schema.ts` alone to have the same schema. It needs Docker.
+  `schema.ts` alone to have the same schema. It also checks that the current
+  vault refuses the unfinished upgrade and adopts a fresh database. It needs Docker.
 - `pnpm build` builds every package in dependency order (core and client first). The
   UI builds as a library, `vite build`, each page a module of its own
   (`@coffre/ui/pages/<name>`), which the examples' file routes name, and Start splits. Core's tests
@@ -228,7 +234,7 @@ unsupported diff select full validation.
   (`scripts/node-ships.mjs`), `pnpm typecheck` skips `examples/node`, and
   `pnpm conformance:node` and `pnpm bench:node` fail.
 - `pnpm test:compat [--release <v>] [--schema <v>]` installs
-  the newest release of this checkout's line (`0.14.x`) from npm as `init` writes it, has its own conformance
+  the newest release of this checkout's minor line from npm as `init` writes it, has its own conformance
   migrate with this checkout's migrations, and requires it conformant; then
   requires a synthetic destructive migration to fail it. `--schema` applies a
   published version's migrations instead, to check past releases. It needs
@@ -272,7 +278,7 @@ unsupported diff select full validation.
   clock jumps, DB outages, crashes, tampering, and retries.
 - `pnpm formal:lean` checks the Lean proofs in `formal/lean` (`docs/formal.md`,
   "Proofs in Lean") and holds their model to `@coffre/core/access`, the AAD
-  and 0.14's chain verifier on about 100,000 generated cases (`--long`,
+  and `@coffre/core/log` on about 200,000 generated cases (`--long`,
   `--seed=<n>`).
   It uses elan's Lean if it is the pinned release, or downloads that release
   once, checked against its SHA-256. A change to any of those rules changes
