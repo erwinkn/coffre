@@ -190,13 +190,19 @@ function algorithmOf(der: Uint8Array): Algorithm | EcKeyImportParams | RsaHashed
 
 function element(der: Uint8Array, at: number, tag: number): { start: number; end: number } {
   if (der[at] !== tag) throw new Error('unexpected tag');
-  let length = der[at + 1]!;
+  const firstLength = der[at + 1];
+  if (firstLength === undefined) throw new Error('past the end');
+  let length = firstLength;
   let start = at + 2;
   if (length & 0x80) {
     const bytes = length & 0x7f;
     if (bytes === 0 || bytes > 3) throw new Error('unexpected length');
     length = 0;
-    for (let byte = 0; byte < bytes; byte += 1) length = length * 256 + der[start++]!;
+    for (let byte = 0; byte < bytes; byte += 1) {
+      const next = der[start++];
+      if (next === undefined) throw new Error('past the end');
+      length = length * 256 + next;
+    }
   }
   if (start + length > der.length) throw new Error('past the end');
   return { start, end: start + length };
@@ -207,7 +213,8 @@ function derSignature(signature: Uint8Array): Uint8Array {
     let at = 0;
     while (at < bytes.length - 1 && bytes[at] === 0) at += 1;
     const value = [...bytes.subarray(at)];
-    return value[0]! & 0x80 ? [0x02, value.length + 1, 0, ...value] : [0x02, value.length, ...value];
+    const first = value[0] ?? 0;
+    return first & 0x80 ? [0x02, value.length + 1, 0, ...value] : [0x02, value.length, ...value];
   };
   const half = signature.length / 2;
   const body = [...integer(signature.subarray(0, half)), ...integer(signature.subarray(half))];

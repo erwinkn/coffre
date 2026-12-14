@@ -1,4 +1,4 @@
-import { CoffreError, type JsonObject } from '@coffre/client';
+import { CoffreError, isJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
 import { JSON_MESSAGE_BYTES } from '@coffre/client/dpop';
 import {
   bytesInput, decodePlaintext, decodeRewrapped, isVersion, namedCredential, parseAesByteItem, parseBatchByteCall,
@@ -20,8 +20,8 @@ import type { CoffreRuntime } from './runtime.ts';
 export type BoundContext = { readonly props?: unknown; waitUntil(promise: Promise<unknown>): void };
 
 export function boundService(props: unknown): string | null {
-  if (typeof props !== 'object' || props === null || Array.isArray(props)) return null;
-  const { service } = props as { service?: unknown };
+  if (typeof props !== 'object' || props === null || Array.isArray(props) || !('service' in props)) return null;
+  const service = props.service;
   if (typeof service !== 'string') return null;
   const member = service.startsWith('token:') ? service : `token:${service}`;
   return isServiceMember(member) ? member : null;
@@ -38,6 +38,28 @@ type Fields = JsonObject | Computed;
 const argument = (message: string) => new CoffreError(400, 'bad_request', message);
 const failed = (what: string) => () => new Error(`coffre ${what} nothing`);
 const computeUrl = (path: string | null) => `https://coffre/compute${path ? `/${path}` : ''}`;
+
+function isSignedAlg(value: unknown): value is Signed['alg'] {
+  return value === 'EdDSA' || value === 'ES256' || value === 'RS256' || value === 'hs256' || value === 'hs512';
+}
+
+function isSignedItem(item: Fields): item is Signed {
+  return 'signature' in item && typeof item.signature === 'string' && 'version' in item && typeof item.version === 'number' && 'alg' in item && isSignedAlg(item.alg);
+}
+
+function isVerifiedItem(item: Fields): item is Verified {
+  if (!('valid' in item)) return false;
+  if (item.valid === false) return true;
+  return item.valid === true && 'version' in item && typeof item.version === 'number' && 'stale' in item && typeof item.stale === 'boolean';
+}
+
+function isJwksKey(value: unknown): value is JwksKey {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  return value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string' || typeof value === 'object';
+}
 
 function placed(options: unknown): string | null {
   const { place } = plainObject(options, 'a call');
@@ -64,6 +86,12 @@ function compute(call: ByteCall, runtime: CoffreRuntime, service: string, track:
   return bindingCompute(call, runtime, service, track) ?? bindingRoute(customRequest(call), runtime, service, track);
 }
 
+async function drain(left: Promise<unknown>[]): Promise<void> {
+  if (left.length === 0) return;
+  await Promise.allSettled(left.splice(0));
+  return drain(left);
+}
+
 async function served<Env, Call extends Request | ByteCall, Result>(
   call: Call, env: Env, ctx: BoundContext, open: Open<Env>,
   run: (call: Call, runtime: CoffreRuntime, service: string, track: Track) => Promise<Result> | null,
@@ -83,10 +111,7 @@ async function served<Env, Call extends Request | ByteCall, Result>(
     if (error instanceof CoffreError) return Response.json({ error: error.code, reason: error.reason ?? error.code, message: error.message }, { status: error.status, headers: { 'coffre-proxy': 'refused' } });
     return errorResponse(error);
   } finally {
-    ctx.waitUntil((async () => {
-      while (left.length > 0) await Promise.allSettled(left.splice(0));
-      await end();
-    })());
+    ctx.waitUntil(drain(left).then(() => end()));
   }
 }
 
@@ -137,17 +162,21 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
     }
 
     async signBatch(signer: string, items: readonly SignBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Signed[]> {
-      return (await this.#batch('sign', signer, items, options)).items as Signed[];
+      const { items: raw } = await this.#batch('sign', signer, items, options);
+      if (!raw.every(isSignedItem)) throw new Error('coffre signed nothing');
+      return raw;
     }
 
     async verifyBatch(verifier: string, items: readonly VerifyBatchItem[], options: BatchOptions & { place?: string } = {}): Promise<Verified[]> {
-      return (await this.#batch('verify', verifier, items, options)).items as Verified[];
+      const { items: raw } = await this.#batch('verify', verifier, items, options);
+      if (!raw.every(isVerifiedItem)) throw new Error('coffre verified nothing');
+      return raw;
     }
 
     async jwks(signer: string, options: { place?: string } = {}): Promise<Jwks> {
       const made = await this.#made({ path: placed(options), operation: 'jwks', given: { credential: namedCredential(signer, 'jwks') } });
-      if (!('keys' in made) || !Array.isArray(made.keys)) throw new Error('coffre answered no jwks');
-      return { keys: made.keys as JwksKey[] };
+      if (!('keys' in made) || !Array.isArray(made.keys) || !made.keys.every(isJwksKey)) throw new Error('coffre answered no jwks');
+      return { keys: made.keys };
     }
 
     async presign(credential: string, path: string, options: PresignOptions & { place?: string } = {}): Promise<{ url: string; expiresAt: string }> {
@@ -193,17 +222,27 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
 
     async #batch(operation: BatchOp, name: string, items: readonly unknown[], options: BatchOptions & { place?: string }): Promise<{ items: Fields[]; details: boolean }> {
       const { given, details } = parseBatchByteCall(operation, name, items, options);
+      const expected = given.items?.length ?? 0;
       const made = await this.#made({ path: placed(options), operation, given });
-      if (!('items' in made) || !Array.isArray(made.items) || made.items.length !== given.items!.length) throw new Error(`coffre returned no ${operation} batch`);
-      return { items: made.items.map((item) => (typeof item === 'object' && item !== null && !Array.isArray(item) ? item : {})), details };
+      if (!('items' in made) || !Array.isArray(made.items) || made.items.length !== expected) throw new Error(`coffre returned no ${operation} batch`);
+      const out: Fields[] = [];
+      for (const item of made.items) {
+        if (isJsonValue(item) && isJsonObject(item)) out.push(item);
+        else out.push({});
+      }
+      return { items: out, details };
     }
 
     async #made(call: Request | ByteCall): Promise<Fields> {
       const response = call instanceof Request ? await this.fetch(call) : await served(call, this.env, this.ctx, open, compute);
       if (!(response instanceof Response)) return response;
-      const answer = (await response.json().catch(() => null)) as JsonObject | null;
-      if (response.ok && typeof answer === 'object' && answer !== null) return answer;
-      const said = (key: string) => (typeof answer?.[key] === 'string' ? (answer[key] as string) : undefined);
+      const raw: unknown = await response.json().catch(() => null);
+      const answer = isJsonValue(raw) && isJsonObject(raw) ? raw : null;
+      if (response.ok && answer !== null) return answer;
+      const said = (key: string) => {
+        const value = answer?.[key];
+        return typeof value === 'string' ? value : undefined;
+      };
       throw new CoffreError(response.ok ? 502 : response.status, said('error') ?? 'refused', said('message') ?? `coffre answered ${response.status}`, said('reason'));
     }
   };

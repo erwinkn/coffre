@@ -1,4 +1,7 @@
-import { isScope, managesService, runsInstance, type Holdings, type Permission, type Place, type RoleDefinition, type Scope, type ScopeGrant, type ServiceAccount } from '@coffre/core/access';
+import {
+  isScope, managesService, PERMISSIONS, runsInstance,
+  type Holdings, type Permission, type Place, type RoleDefinition, type Scope, type ScopeGrant, type ServiceAccount,
+} from '@coffre/core/access';
 import { environments, grants, policy, principals, projects, roles } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
@@ -6,6 +9,19 @@ import type { Asking, callerParts } from '../caller.ts';
 import { part, type Seen, type Unsealed } from '../change.ts';
 import type { Row, Wire } from '../rows.ts';
 import { NOWHERE } from './asking.ts';
+
+const PERMISSION_SET: ReadonlySet<string> = new Set(PERMISSIONS);
+
+function toPermissions(list: readonly string[]): Permission[] {
+  const out: Permission[] = [];
+  for (const item of list) {
+    if (PERMISSION_SET.has(item)) {
+      const found = PERMISSIONS.find((p) => p === item);
+      if (found !== undefined) out.push(found);
+    }
+  }
+  return out;
+}
 
 export const onSession = (caller: Asking) => caller.holds.credentialScope == null;
 
@@ -83,7 +99,7 @@ export function managesSealed(caller: Asking, seen: ServiceSeen, member: string,
 }
 
 export const definitionIn = (row: Row<typeof roles>): RoleDefinition => ({
-  name: row.name, description: row.description, permissions: row.permissions as Permission[], protected: row.protected as Permission[],
+  name: row.name, description: row.description, permissions: toPermissions(row.permissions), protected: toPermissions(row.protected),
 });
 
 export function withRoles(caller: Asking, defined: readonly Row<typeof roles>[]): Holdings {
@@ -122,7 +138,7 @@ export const sensitivePlaces = (projects: SQL): SQL => sql`WITH RECURSIVE lineag
 
 export function withheldOf(scope: readonly { grant: ScopeGrant; path: string }[], found: readonly Wire[] | undefined): string[] {
   const owned = new Set(scope.flatMap(({ grant }) => (grant.sensitive === true ? [grant.projectId] : [])));
-  const held = (found ?? []).filter((row) => !owned.has(row.project as string));
+  const held = (found ?? []).filter((row) => typeof row.project === 'string' && !owned.has(row.project));
   return scope
     .filter(({ grant }) => held.some((row) => (grant.environmentId === null ? row.project === grant.projectId : row.environment === grant.environmentId)))
     .map(({ path }) => path)

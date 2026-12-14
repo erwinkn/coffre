@@ -74,9 +74,10 @@ async function logIn(coffre: PluginContext): Promise<Response> {
   let role: unknown;
   try {
     const issued = await coffre.exchange((body) => {
-      const login = (body ?? {}) as { role?: unknown; jwt?: unknown };
-      role = login.role;
-      return { service: typeof role === 'string' ? `token:${role}` : role, token: login.jwt };
+      const obj = typeof body === 'object' && body !== null ? body : {};
+      role = 'role' in obj ? obj.role : undefined;
+      const jwt = 'jwt' in obj ? obj.jwt : undefined;
+      return { service: typeof role === 'string' ? `token:${role}` : role, token: jwt };
     });
     const left = Math.max(0, Math.floor((Date.parse(issued.expiresAt) - Date.now()) / 1000));
     return success(null, {
