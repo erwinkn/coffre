@@ -120,20 +120,20 @@ export class GitHubApp {
   }
 
   async repository(fullName: string, options: { signal?: AbortSignal } = {}): Promise<GitHubRepository | null> {
-    const { signal } = options;
-    const { id, suspended_at: suspended } = record(await this.#asApp(`/repos/${fullName}/installation`, { missing: true, signal }));
+    const signal = options.signal === undefined ? {} : { signal: options.signal };
+    const { id, suspended_at: suspended } = record(await this.#asApp(`/repos/${fullName}/installation`, { missing: true, ...signal }));
     if (typeof id !== 'number' || (suspended !== null && suspended !== undefined)) return null;
-    return repository(await this.#asInstallation(id, `/repos/${fullName}`, { missing: true, signal }));
+    return repository(await this.#asInstallation(id, `/repos/${fullName}`, { missing: true, ...signal }));
   }
 
   async #appInfo(budget: Budget, signal: AbortSignal | undefined): Promise<GitHubAppRepositories['app']> {
-    const app = record(await this.#asApp('/app', { budget, signal }));
+    const app = record(await this.#asApp('/app', { budget, ...(signal === undefined ? {} : { signal }) }));
     if (typeof app.name !== 'string' || typeof app.html_url !== 'string') throw new GitHubAppUnavailable('GitHub answered /app without the app');
     return { name: app.name, installUrl: `${app.html_url}/installations/new` };
   }
 
   async #installations(budget: Budget, signal: AbortSignal | undefined): Promise<{ installations: Installation[]; more: boolean }> {
-    const answer = await this.#asApp(`/app/installations?per_page=${PAGE}`, { budget, signal });
+    const answer = await this.#asApp(`/app/installations?per_page=${PAGE}`, { budget, ...(signal === undefined ? {} : { signal }) });
     const items = Array.isArray(answer) ? answer : [];
     const installations = items.flatMap((item): Installation[] => {
       const { id, account, suspended_at: suspended } = record(item);
@@ -163,7 +163,12 @@ export class GitHubApp {
 
   async #issueToken(id: number, { budget, signal }: Asked): Promise<string> {
     this.#tokens.delete(id);
-    const answer = record(await this.#call(`/app/installations/${id}/access_tokens`, { method: 'POST', token: await this.#jwt(), budget, signal }));
+    const answer = record(await this.#call(`/app/installations/${id}/access_tokens`, {
+      method: 'POST',
+      token: await this.#jwt(),
+      ...(budget === undefined ? {} : { budget }),
+      ...(signal === undefined ? {} : { signal }),
+    }));
     const expiresAt = typeof answer.expires_at === 'string' ? Date.parse(answer.expires_at) : NaN;
     if (typeof answer.token !== 'string' || !Number.isFinite(expiresAt)) throw new GitHubAppUnavailable('GitHub issued no installation token');
     this.#tokens.set(id, { token: answer.token, expiresAt });

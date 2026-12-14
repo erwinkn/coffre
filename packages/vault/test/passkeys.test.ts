@@ -45,7 +45,8 @@ test('both ceremonies validate the wire fields, client data, RP and authenticato
       { crossOrigin: true }, { crossOrigin: null }, { topOrigin: null }]) {
       assert.deepEqual(await verify({ clientData: encode(JSON.stringify({ ...client, ...fields })) }), { ok: false, reason: 'client data' });
     }
-    for (const flags of [auth[32] & ~1, auth[32] & ~4, auth[32] | 16]) {
+    const f32 = auth[32] ?? 0;
+    for (const flags of [f32 & ~1, f32 & ~4, f32 | 16]) {
       const bad = Buffer.from(auth);
       bad[32] = flags;
       assert.deepEqual(await verify({ authenticatorData: encode(bad) }), { ok: false, reason: 'authenticator flags' });
@@ -57,7 +58,7 @@ test('both ceremonies validate the wire fields, client data, RP and authenticato
       { clientData: input.clientData + '=' }, { credential: '+/==' }, { authenticatorData: 'A' }]) {
       assert.equal((await verify(fields)).ok, false);
     }
-    auth[0] ^= 1;
+    auth[0] = (auth[0] ?? 0) ^ 1;
     assert.deepEqual(await verify({ authenticatorData: encode(auth) }), { ok: false, reason: 'relying party' });
   }
 });
@@ -67,12 +68,12 @@ test('registration checks the attested credential, name, algorithm and SPKI', as
   const verify = (fields: Partial<typeof registration>) => verifyPasskeyRegistration({ ...registration, ...fields }, expected);
   const auth = Buffer.from(registration.authenticatorData, 'base64url');
   for (const length of [37, 54, auth.length - 1]) assert.equal((await verify({ authenticatorData: encode(auth.subarray(0, length)) })).ok, false);
-  auth[32] &= ~64;
+  auth[32] = (auth[32] ?? 0) & ~64;
   assert.equal((await verify({ authenticatorData: encode(auth) })).ok, false);
-  auth[32] |= 64;
-  auth[55] ^= 1;
+  auth[32] = (auth[32] ?? 0) | 64;
+  auth[55] = (auth[55] ?? 0) ^ 1;
   assert.equal((await verify({ authenticatorData: encode(auth) })).ok, false);
-  auth[55] ^= 1;
+  auth[55] = (auth[55] ?? 0) ^ 1;
   auth.writeUInt16BE(0, 53);
   assert.equal((await verify({ authenticatorData: encode(auth) })).ok, false);
   for (const name of ['', ' ', ' padded', 'control\u007f', 'nul\u0000', '\ud800', 'x'.repeat(65)]) {
@@ -90,7 +91,7 @@ test('assertions authenticate the raw client and authenticator bytes with the st
   const { assertion, stored } = fixture(-8);
   const client = Buffer.from(assertion.clientData, 'base64url').toString();
   const auth = Buffer.from(assertion.authenticatorData, 'base64url');
-  auth[36]++;
+  auth[36] = ((auth[36] ?? 0) + 1) & 0xff;
   for (const fields of [{ clientData: encode(client + ' ') }, { authenticatorData: encode(auth) },
     { signature: encode(randomBytes(64)) }, { signature: encode(Buffer.alloc(513)) }, { signature: assertion.signature + '=' }]) {
     assert.equal((await verifyPasskeyAssertion({ ...assertion, ...fields }, stored)).ok, false);

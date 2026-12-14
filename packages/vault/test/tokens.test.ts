@@ -341,7 +341,7 @@ test("a service's token manages no service, even one whose scope holds grant.man
   const ops = 'token:ops';
   const admin = ['grant.manage', 'project.manage'];
   const token = credential('ops-token', ops, { scope: JSON.stringify([{ projectId: ids.market, environmentId: null, role: 'admin', permissions: { normal: admin, protected: admin } }]), createdBy: root });
-  await write(world, ...rows('principals', principal(ops)), ...rows('grants', grant(ops, 'admin', { project: { id: ids.market } })), ...rows('credentials', token));
+  await write(world, ...rows('principals', principal(ops)), ...rows('grants', grant(ops, 'admin', { project: { id: ids.market! } })), ...rows('credentials', token));
   for (const member of [ci, ops]) assert.deepEqual(await vault.change(serviceToken('ops-token', member, null, 366 * 24 * 60)), { refused: 'no_access' }, member);
   assert.equal((await minted()).row, undefined);
   assert.deepEqual(await vault.change({ ...shown('ops-token'), op: 'credential.end', credential: ids['ci-token']!, of: { member: ci } } as Asked<'credential.end'>), { refused: 'unknown_credential' });
@@ -469,7 +469,7 @@ test('a grant of the caller revoked, a role edited, an environment protected or 
 
 test("a token's hash is one credential's: of two made at once with the same, one is made", async () => {
   const [a, b] = await Promise.all([vault.change(personal('cy-cli', { 'market/dev': 'viewer' })), vault.change(personal('bo-cli', { 'market/dev': 'viewer' }))].map((call) => call.then((answer) => answer, (error: Error) => error)));
-  assert.equal([a, b].filter((answer) => !(answer instanceof Error) && !('refused' in answer)).length, 1, JSON.stringify([a, b]));
+  assert.equal([a, b].filter((answer) => answer !== undefined && !(answer instanceof Error) && !('refused' in answer)).length, 1, JSON.stringify([a, b]));
 });
 
 test('what the contract takes is checked before anything is read: a fault, never a refusal', async () => {

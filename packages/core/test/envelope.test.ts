@@ -106,7 +106,7 @@ test('tampering with the ciphertext is detected', async () => {
   const { dev, keks } = fixture();
   const envelope = await seal(Buffer.from('do-not-modify', 'utf8'), dev, keks);
 
-  envelope.ciphertext[0] ^= 0xff;
+  envelope.ciphertext[0] = (envelope.ciphertext[0] ?? 0) ^ 0xff;
 
   await assert.rejects(() => open(envelope, dev, keks));
 });
@@ -115,7 +115,8 @@ test('tampering with the wrapped DEK is detected', async () => {
   const { dev, keks } = fixture();
   const envelope = await seal(Buffer.from('do-not-modify', 'utf8'), dev, keks);
 
-  envelope.wrappedDek[envelope.wrappedDek.length - 1] ^= 0xff;
+  const last = envelope.wrappedDek.length - 1;
+  envelope.wrappedDek[last] = (envelope.wrappedDek[last] ?? 0) ^ 0xff;
 
   await assert.rejects(() => open(envelope, dev, keks));
 });

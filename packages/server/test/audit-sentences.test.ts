@@ -7,7 +7,7 @@ import { drawChallenge } from '@coffre/core/passkeys';
 import { canonicalClaims, github, signin } from '@coffre/core/identity';
 import { LOG_ACTIONS, proxyRoutesDigest, type KeyWrite } from '@coffre/core/vault';
 import { credentials } from '@coffre/db/schema';
-import { eq } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { describe, lines, plain, runLabel, who, type AuditEntry } from '@coffre/ui/audit-sentences';
 
 import {
@@ -181,7 +181,7 @@ test('every action the vault writes reads as a sentence, with no fallback, and s
   const draw = (purpose: string) => drawChallenge(randomBytes(32), purpose, world.now());
   const added = await made(keys.change({ ...as('cy-web'), op: 'passkey.add', origin: PUBLIC_URL, passkey: authenticator.registration(PUBLIC_URL, draw('add:' + id)) }));
   await made(keys.change({ ...as('cy-web'), op: 'passkey.confirm', origin: PUBLIC_URL, touch: authenticator.assertion(PUBLIC_URL, draw('confirm:' + id)) }));
-  await amend(world, 'credentials', eq(credentials.id, id), { confirmedAt: new Date(world.now() - 300000) });
+  await amend(world, 'credentials', sql`${credentials.id} = ${id}::uuid`, { confirmedAt: new Date(world.now() - 300000) });
   await made(keys.change({ ...as('cy-web'), op: 'passkey.extend' }));
   const addedId = added.id;
   assert.ok(typeof addedId === 'string');

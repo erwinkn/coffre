@@ -31,7 +31,7 @@ test('a successful HTTP status preserves a JSON body error', async () => {
 });
 
 test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details, and backwards-compatible signatures', async () => {
-  const sent: { url: string; body?: JsonObject }[] = [];
+  const sent: { url: string; body?: JsonObject | undefined }[] = [];
   const cred = credential('auth', { COFFRE_CREDENTIALS: JSON.stringify({ auth: 'https://proxy.example/use/project/dev/auth' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
     const parsed = typeof init?.body === 'string' ? (parseJson(init.body) as JsonObject) : undefined;
     sent.push({ url: input, body: parsed });
@@ -77,7 +77,7 @@ test('encrypt, decrypt, sign, verify, and jwks support purpose, version, details
 });
 
 test('sign format, rewrap, encryptBatch, decryptBatch, and rewrapBatch round-trip cleanly', async () => {
-  const sent: { url: string; body?: JsonObject }[] = [];
+  const sent: { url: string; body?: JsonObject | undefined }[] = [];
   const cred = credential('box', { COFFRE_CREDENTIALS: JSON.stringify({ box: 'https://proxy.example/use/project/dev/box' }), COFFRE_HANDLE: 'handle' }, async (input, init) => {
     const parsed = typeof init?.body === 'string' ? (parseJson(init.body) as JsonObject) : undefined;
     sent.push({ url: input, body: parsed });

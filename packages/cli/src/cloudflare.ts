@@ -231,7 +231,7 @@ export class CloudflareApi {
     const response = await fetch(`${this.#base}${path}`, {
       method,
       headers: { authorization: `Bearer ${this.#token}`, 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const answer = (await response.json().catch(() => ({}))) as { success?: boolean; result?: T; result_info?: { total_pages?: number }; errors?: { code?: number; message?: string }[] };
     if (!response.ok || answer.success === false) {
@@ -299,7 +299,9 @@ export class CloudflareApi {
   fallbackOrigin = async (zone: string): Promise<FallbackOrigin | null> => {
     try {
       const found = await this.#found<Partial<FallbackOrigin> | null>(`/zones/${zone}/custom_hostnames/fallback_origin`);
-      return typeof found?.origin === 'string' && found.origin !== '' ? { origin: found.origin, status: found.status } : null;
+      return typeof found?.origin === 'string' && found.origin !== ''
+        ? { origin: found.origin, ...(found.status === undefined ? {} : { status: found.status }) }
+        : null;
     } catch (error) {
       if (error instanceof CloudflareError && error.codes.includes(1551)) return null;
       throw error;
@@ -338,7 +340,7 @@ export function originOf(url: string): Origin {
 export async function deployWorker(wrangler: Wrangler, config: string, account: string, secrets: Record<string, string>, token: string | null = null): Promise<void> {
   const some = Object.keys(secrets).length > 0;
   const run = await wrangler(['deploy', '-c', config, ...(some ? ['--secrets-file', '/dev/stdin'] : [])], {
-    input: some ? JSON.stringify(secrets) : undefined,
+    ...(some ? { input: JSON.stringify(secrets) } : {}),
     env: { CLOUDFLARE_ACCOUNT_ID: account, ...(token === null ? {} : { CLOUDFLARE_API_TOKEN: token }) },
   });
   if (run.code !== 0) throw new Error(`wrangler could not deploy ${config}: ${said(run)}`);

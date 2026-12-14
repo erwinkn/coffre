@@ -10,7 +10,11 @@ export async function confirmSession(client: CoffreClient): Promise<void> {
 
 export async function addPasskey(client: CoffreClient, { name, index }: { name?: string; index?: number } = {}) {
   const options = await client.passkeys.challenge('add');
-  return client.passkeys.add(await createPasskey({ ...options, name, index }));
+  return client.passkeys.add(await createPasskey({
+    ...options,
+    ...(name === undefined ? {} : { name }),
+    ...(index === undefined ? {} : { index }),
+  }));
 }
 
 const unchanging = () => () => {};

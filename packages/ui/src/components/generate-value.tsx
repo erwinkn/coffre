@@ -102,12 +102,12 @@ export function GenerateValue({ name, renamable, companion, onUse, onOpenChange 
 
         {kind === 'pair' ? (
           <>
-            <NamedValue label="Private key" format="PKCS #8, base64" name={privateName} onName={renamable ? (next) => edit({ privateName: next }) : undefined} value={generated?.value ?? null} describedBy={`${id}-names`} />
+            <NamedValue label="Private key" format="PKCS #8, base64" name={privateName} {...(renamable ? { onName: (next) => edit({ privateName: next }) } : {})} value={generated?.value ?? null} describedBy={`${id}-names`} />
             <NamedValue label="Public key" format="SPKI, base64" name={publicKey} onName={(next) => edit({ publicName: next })} value={generated?.publicKey ?? null} describedBy={`${id}-names`} />
             <p className="hint" id={`${id}-names`}>{nameProblem ?? 'The public key is saved with this row, as a secret of its own.'}</p>
           </>
         ) : (
-          <NamedValue label="Value" format={kind === 'aes' ? `the raw key, base64, ${size === 256 ? 44 : 24} characters` : undefined} value={generated?.value ?? null} />
+          <NamedValue label="Value" {...(kind === 'aes' ? { format: `the raw key, base64, ${size === 256 ? 44 : 24} characters` } : {})} value={generated?.value ?? null} />
         )}
 
         <p className="hint">Saved with its recipe, <span className="mono">{formatRecipe(recipe)}</span>, so Regenerate makes the next one alike.</p>

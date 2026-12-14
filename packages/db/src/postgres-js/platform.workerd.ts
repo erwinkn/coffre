@@ -69,7 +69,7 @@ export class WorkerdSocket extends EventEmitter {
     this.writer!.releaseLock();
     this.reader!.releaseLock();
     this.readyState = 'upgrading';
-    const raw = (this.raw = this.raw!.startTls({ servername }));
+    const raw = (this.raw = this.raw!.startTls(servername === undefined ? {} : { servername }));
     raw.closed.then(
       () => this.close(),
       (error: unknown) => this.error(error),

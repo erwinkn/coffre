@@ -31,7 +31,7 @@ export const enrollmentRoutes = {
       const expiresAt = input.expiresInSeconds === undefined ? input.expiresAt : new Date(Date.now() + input.expiresInSeconds * 1000).toISOString();
       const { id, scope, createdAt, expiresAt: end, codeHint: hint } = await changed<'enrollment.mint'>(
         ctx,
-        { op: 'enrollment.mint', member, binding: params.id, codeHash: hashToken(code).toString('hex'), codeHint: tokenHint(code), expiresAt },
+        { op: 'enrollment.mint', member, binding: params.id, codeHash: hashToken(code).toString('hex'), codeHint: tokenHint(code), ...(expiresAt === undefined ? {} : { expiresAt }) },
         member,
         { invalid: () => new ApiError('bad_request', "the code needs a future expiry within the binding's sessionDays", 'invalid') },
       );

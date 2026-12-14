@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { newEnrollmentId } from '@coffre/core/brands';
 
 import { allows, covers, heldColumns, isCredentialScope, ownsProject, PROJECT_ONLY_PERMISSIONS, scopeDefinition, type CredentialScope, type Place, type ScopeGrant } from '@coffre/core/access';
 import { enrollmentContended, MAX_REPLICAS, POLICY_DEFAULTS, type BindingPolicy } from '@coffre/core/identity';
@@ -8,7 +8,7 @@ import { bindings, enrollmentCodes, type environments } from '@coffre/db/schema'
 import { sql } from 'drizzle-orm';
 
 import { live, type Asking } from '../caller.ts';
-import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Seen, type Unsealed } from '../change.ts';
+import { amended, part, put, rootTimes, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed } from '../change.ts';
 import { endOf, heldUntil } from '../credential-time.ts';
 import type { Row, Wire } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -78,7 +78,7 @@ function management(input: Manage, vault: Deciding) {
     codes: part(enrollmentCodes, input.op === 'enrollment.promote' ? sql`${enrollmentCodes.bindingId} = ${binding} AND (superseded_at IS NULL OR id = ${input.enrollment})` : sql`false`),
   };
   type Read = CallerParts & typeof read;
-  const authorized = (caller: Asking, seen: Seen<Read>, at: number, unsealed: Unsealed<Read>) => {
+  const authorized = (caller: Asking, seen: Seen<Read>, at: number, unsealed: Unsealed<Read>): { target: Row<typeof bindings>; policy: BindingPolicy; until: number } | Refusal => {
     if (Object.values(unsealed).some(n => n > 0)) return { refused: 'tampered' };
     if (caller.credential.ancestors !== null || caller.credential.enrollmentId !== null) return { refused: 'no_access' };
     const [target] = seen.target;
@@ -117,13 +117,13 @@ function mint(input: Asked<'enrollment.mint'>, vault: Deciding): Operation<Parts
   const { codeHash, codeHint, expiresAt } = input;
   if (!text(codeHash) || !HASH.test(codeHash) || !text(codeHint) || !/^coffre_enr_…[A-Za-z0-9_-]{4}$/.test(codeHint) || (expiresAt !== undefined && (!text(expiresAt) || !Number.isFinite(Date.parse(expiresAt))))) throw new TypeError('mint needs the code digest, its four-character hint and an optional expiry');
   const { spec, authorized, shown, objects } = management(input, vault);
-  const id = randomUUID();
+  const id = newEnrollmentId();
   const beside = { outstanding: sql`SELECT jsonb_build_object('count', count(*)) AS row FROM enrollment_codes WHERE binding_id = ${input.binding} AND superseded_at IS NULL` };
   return authenticatedOp(shown, vault, {
     ...spec, beside,
     decide({ caller, seen, at, callerAt, unsealed, audit, beside: counts }) {
       const auth = authorized(caller, seen, callerAt, unsealed);
-      if ('refused' in auth) return { refused: auth.refused! };
+      if ('refused' in auth) return auth;
       if (Number(counts!.outstanding![0]!.count) >= MAX_ACTIVE_CODES) return { refused: 'too_many_codes' };
       const { target, policy, until } = auth;
       const limit = at + (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays) * 86_400_000;
@@ -149,7 +149,7 @@ function promote(input: Asked<'enrollment.promote'>, vault: Deciding): Operation
     ...spec, beside,
     decide({ caller, seen, at, callerAt, unsealed, audit }) {
       const auth = authorized(caller, seen, callerAt, unsealed);
-      if ('refused' in auth) return { refused: auth.refused! };
+      if ('refused' in auth) return auth;
       const code = seen.codes.find(row => row.id === input.enrollment);
       if (!code) return { refused: 'unknown_code' };
       if (code.supersededAt !== null) return { refused: 'superseded' };

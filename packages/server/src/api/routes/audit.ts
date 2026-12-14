@@ -18,8 +18,15 @@ export const auditRoutes = {
       before: z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
       limit: z.coerce.number().int().min(1).max(500).default(100),
     }),
-    run: (ctx, { input: { path, detail, ...rest } }): Promise<AuditPage> =>
-      listAudit(ctx, { ...rest, detail: detail !== undefined, ...(path === undefined ? {} : { path: placeNamed(path) }) }),
+    run: (ctx, { input: { path, detail, actor, decision, before, limit } }): Promise<AuditPage> =>
+      listAudit(ctx, {
+        limit,
+        detail: detail !== undefined,
+        ...(actor === undefined ? {} : { actor }),
+        ...(decision === undefined ? {} : { decision }),
+        ...(before === undefined ? {} : { before }),
+        ...(path === undefined ? {} : { path: placeNamed(path) }),
+      }),
   }),
   ...route('GET /audit/keys', {
     run: async (ctx): Promise<About> => {

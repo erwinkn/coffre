@@ -76,8 +76,8 @@ test('a database upgraded from 0.14 is adopted, then served by the new engine an
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT v.id FROM secret_versions v
     WHERE v.first_written_at <> (SELECT min(w.created_at) FROM secret_versions w WHERE w.secret_id = v.secret_id AND w.iv = v.iv AND w.auth_tag = v.auth_tag)`), []);
   assert.deepEqual(await rowsOf(vault.owner, sql`SELECT count(DISTINCT (ciphertext, iv, auth_tag))::int AS values, count(DISTINCT wrapped_dek)::int AS keys FROM secret_versions v JOIN secrets s ON s.id = v.secret_id WHERE s.key = 'RESTORED'`), [{ values: 2, keys: 4 }]);
-  const [{ archive }] = await rowsOf<{ archive: { seq: number } }>(vault.owner, sql`SELECT body::jsonb -> 'detail' -> 'archive' AS archive FROM log WHERE seq = 0`);
-  assert.equal(archive.seq, (await rowsOf<{ seq: number }>(vault.owner, sql`SELECT max(seq)::int AS seq FROM audit_archive`))[0]!.seq);
+  const [archiveRow] = await rowsOf<{ archive: { seq: number } }>(vault.owner, sql`SELECT body::jsonb -> 'detail' -> 'archive' AS archive FROM log WHERE seq = 0`);
+  assert.equal(archiveRow!.archive.seq, (await rowsOf<{ seq: number }>(vault.owner, sql`SELECT max(seq)::int AS seq FROM audit_archive`))[0]!.seq);
 
   const ada = Buffer.alloc(32, 51);
   assert.deepEqual(await reveal(vault, ada, 'market/prod', ['DATABASE_URL', 'STRIPE_KEY']), { DATABASE_URL: 'refused: sensitive', STRIPE_KEY: 'pk_live' });

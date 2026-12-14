@@ -33,7 +33,15 @@ export async function serve(
   const say = (line: string) => process.stderr.write(`${line}\n`);
 
   let session: Workload | undefined;
-  const coffre: Workload = await workload({ url: origin, service: values.service, proof, place: values.place, log: say, sigterm: false, fetch: fetching(origin, () => session !== undefined, () => session?.places ?? []) });
+  const coffre: Workload = await workload({
+    url: origin,
+    service: values.service,
+    proof,
+    ...(values.place === undefined ? {} : { place: values.place }),
+    log: say,
+    sigterm: false,
+    fetch: fetching(origin, () => session !== undefined, () => session?.places ?? []),
+  });
   session = coffre;
   const opened: { url: string; close: () => void }[] = [];
   const stop = async (code: number) => {

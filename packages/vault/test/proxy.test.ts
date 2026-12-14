@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
+import { asProxyRouteName, asSha256Hex } from '@coffre/core/brands';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { logPending, proxyRoutes } from '@coffre/db/schema';
 import { desc, sql } from 'drizzle-orm';
@@ -55,7 +56,7 @@ test('saves, edits and deletes only against the listed table, sealing and loggin
 
 test('deletion does not parse the stored definition', async () => {
   const definition = 'legacy text';
-  await write(world, ...rows('proxyRoutes', { name: 'legacy', definition, digest: tokenOf(definition).toString('hex'), savedAt: new Date(world.now()), savedBy: owner }));
+  await write(world, ...rows('proxyRoutes', { name: asProxyRouteName('legacy'), definition, digest: asSha256Hex(tokenOf(definition).toString('hex')), savedAt: new Date(world.now()), savedBy: owner }));
   assert.ok('answer' in await save('legacy', null, await digest()));
   assert.deepEqual(await listed(), []);
 });
@@ -79,7 +80,7 @@ test('bounds apply to UTF-8 bytes and to new rows at capacity', async () => {
   const exact = JSON.stringify('é'.repeat(4095));
   assert.ok('answer' in await save('full', exact));
   const [row] = await listed();
-  await write(world, ...rows('proxyRoutes', ...Array.from({ length: 127 }, (_, i) => ({ ...row!, name: `route-${i}`, definition: '{}', digest: tokenOf('{}').toString('hex') }))));
+  await write(world, ...rows('proxyRoutes', ...Array.from({ length: 127 }, (_, i) => ({ ...row!, name: asProxyRouteName(`route-${i}`), definition: '{}', digest: asSha256Hex(tokenOf('{}').toString('hex')) }))));
   const routes = await digest();
   assert.deepEqual(await save('extra', '{}', routes), { refused: 'route_limit' });
   assert.ok('answer' in await save('full', '{}', routes));

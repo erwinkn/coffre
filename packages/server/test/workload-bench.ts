@@ -46,7 +46,7 @@ async function main() {
       ...rows('principals', principal(service), principal(user)),
       ...rows('grants', grant(service, 'viewer', { project: market }), grant(user, 'viewer', { project: market })),
       ...rows('bindings', trust, bound),
-      ...rows('credentials', credential(handle, user, { kind: 'handle', scope, places, expiresAt }), session(token, trust, { jkt, scope, places, expiresAt, notAfter: expiresAt })),
+      ...rows('credentials', credential(handle, user, { kind: 'handle', scope, places, expiresAt }), session(token, trust, { ...(jkt === undefined ? {} : { jkt }), scope, places, expiresAt, notAfter: expiresAt })),
       ...rows('secrets', ...Object.entries(values).map(([name, text]) => value(world, secret(keys, name), text))),
     );
     const server = app ? await listening(app) : await startAppWorker(key, APP_URL, VAULT_URL, Number(port));

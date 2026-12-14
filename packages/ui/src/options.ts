@@ -60,7 +60,7 @@ export function guardedLoader<TParams extends object = object, TDeps = unknown, 
     | {
         guard: (ctx: LoaderCtx<TParams, TDeps>) => Promise<TGuard> | TGuard;
         redirectTo?: (ctx: LoaderCtx<TParams, TDeps>) => ReturnType<typeof redirect>;
-        load?: (ctx: LoaderCtx<TParams, TDeps>, allowed: NonNullable<Awaited<TGuard>>) => Promise<TResult> | TResult;
+        load?: ((ctx: LoaderCtx<TParams, TDeps>, allowed: NonNullable<Awaited<TGuard>>) => Promise<TResult> | TResult) | undefined;
       }
     | {
         guard?: undefined;
@@ -122,15 +122,15 @@ export const projectServiceAccounts = { loader: projectTab('services') };
 export const projectSettings = { loader: projectTab('settings') };
 
 export const environment = {
-  validateSearch: (search: JsonObject): { filter?: string } => ({ filter: typeof search.filter === 'string' && search.filter !== '' ? search.filter : undefined }),
+  validateSearch: (search: JsonObject): { filter?: string } => (typeof search.filter === 'string' && search.filter !== '' ? { filter: search.filter } : {}),
   loader: load<{ project: string; environment: string }>(({ queryClient, coffre, params }) => loadEnvironment(queryClient, coffre, params)),
 };
 
 export const audit = {
   validateSearch: (search: JsonObject): AuditSearch => ({
-    decision: search.decision === 'deny' ? 'deny' : undefined,
-    actorId: typeof search.actorId === 'string' && search.actorId !== '' ? search.actorId : undefined,
-    detail: search.detail === '1' || search.decision === 'deny' ? '1' : undefined,
+    ...(search.decision === 'deny' ? { decision: 'deny' as const } : {}),
+    ...(typeof search.actorId === 'string' && search.actorId !== '' ? { actorId: search.actorId } : {}),
+    ...(search.detail === '1' || search.decision === 'deny' ? { detail: '1' as const } : {}),
   }),
   loaderDeps: ({ search }: { search: AuditSearch }) => search,
   loader: load<object, AuditSearch>(({ queryClient, coffre, deps }) => loadAudit(queryClient, coffre, deps)),
@@ -232,7 +232,7 @@ export const unregistered = {
 
 export const deviceLogin = {
   validateSearch: (search: JsonObject): { code?: string } => (typeof search.code === 'string' && search.code.length <= 16 ? { code: search.code } : {}),
-  loaderDeps: ({ search }: { search: { code?: string } }) => ({ code: search.code }),
+  loaderDeps: ({ search }: { search: { code?: string } }): { code?: string } => (search.code === undefined ? {} : { code: search.code }),
   loader: signedInLoader(async ({ coffre, deps: { code } }: LoaderCtx<object, { code?: string }>, { signin }) =>
     code === undefined ? null : !signin ? { ok: false as const, error: 'This instance has no CLI sign-in.' } : uiResult(() => coffre.deviceLogins.get(code))),
 };

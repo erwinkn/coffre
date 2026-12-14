@@ -163,7 +163,7 @@ const contextPair = gs.composite((tc) => {
   const one = () => {
     const ctx: SecretContext = { projectId: tc.draw(gs.sampledFrom(ids)), environmentId: tc.draw(gs.sampledFrom(ids)), secretId: tc.draw(gs.sampledFrom(ids)) };
     const owner = tc.draw(gs.sampledFrom([undefined, 'absent', ...owners]));
-    if (owner !== 'absent') ctx.owner = owner;
+    if (owner !== 'absent' && owner !== undefined) ctx.owner = owner;
     const nature = tc.draw(gs.sampledFrom(['secret', 'sensitive', 'plain'] as const));
     if (nature !== 'secret') ctx[nature] = true;
     const version = tc.draw(gs.sampledFrom([undefined, 1, 2]));

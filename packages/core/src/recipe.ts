@@ -45,7 +45,7 @@ export const RECIPE_SYNTAX = 'bytes:<1-256>[:base62|hex|base64|base64url], aes:<
 
 export function parseRecipe(text: string): Recipe {
   const parts = text.trim().toLowerCase().split(':');
-  const [kind, size, encoding, ...rest] = parts;
+  const [kind = '', size, encoding, ...rest] = parts;
   const wrong = (what: string) => new Error(`${what}: a recipe is ${RECIPE_SYNTAX}`);
   if (text.length > MAX_RECIPE_LENGTH) throw wrong(`"${text.slice(0, MAX_RECIPE_LENGTH)}…" is too long`);
   switch (kind) {

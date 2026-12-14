@@ -105,7 +105,16 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       const path = placed(options);
       const made = bytes.byteLength > JSON_MESSAGE_BYTES
         ? await this.#made(rawSign(path, credential, bytes, purpose, format))
-        : await this.#made({ path, operation: 'sign', given: { credential, message: bytes, purpose, format } });
+        : await this.#made({
+            path,
+            operation: 'sign',
+            given: {
+              credential,
+              message: bytes,
+              ...(purpose === undefined ? {} : { purpose }),
+              ...(format === undefined ? {} : { format }),
+            },
+          });
       if (!('signature' in made) || typeof made.signature !== 'string') throw new Error('coffre signed nothing');
       return made.signature;
     }
@@ -115,7 +124,13 @@ export function workloadEntrypoint<Env>(open: Open<Env>): WorkloadEntrypoint<Env
       const { purpose, version } = plainObject(options, 'verify');
       if (purpose !== undefined && typeof purpose !== 'string') throw argument('verify takes purpose as a string');
       if (version !== undefined && !isVersion(version)) throw argument('verify takes version as a positive integer');
-      const given = { credential: namedCredential(verifier, 'verify'), message: bytesInput(message, 'verify'), signature, purpose, version };
+      const given = {
+        credential: namedCredential(verifier, 'verify'),
+        message: bytesInput(message, 'verify'),
+        signature,
+        ...(purpose === undefined ? {} : { purpose }),
+        ...(version === undefined ? {} : { version }),
+      };
       const made = await this.#made({ path: placed(options), operation: 'verify', given });
       if (!('valid' in made) || typeof made.valid !== 'boolean') throw new Error('coffre verified nothing');
       return made.valid;

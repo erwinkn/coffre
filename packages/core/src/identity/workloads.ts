@@ -272,6 +272,15 @@ export function isClaimPrefix(value: unknown): value is ClaimPrefix {
 }
 export type BindingClaims = Record<string, ClaimValue>;
 
+export function isBindingClaims(value: unknown): value is BindingClaims {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return Object.values(value).every((entry) =>
+    typeof entry === 'string'
+    || (Array.isArray(entry) && entry.every((item) => typeof item === 'string'))
+    || isClaimPrefix(entry),
+  );
+}
+
 export type CheckedBinding = { profile: WorkloadProfile; issuer: string; claims: BindingClaims };
 
 export class BindingInvalid extends Error {
@@ -304,7 +313,7 @@ export function checkBinding(
     if (issuer !== urn) throw new BindingInvalid(`a ${profile} binding's issuer is ${urn}`);
     if (options.uploaded === true) throw new BindingInvalid(`a ${profile} binding carries no keys: its proof is no ID token`);
   } else if (options.uploaded === true) checkIssuerName(issuer);
-  else checkFetchUrl(issuer, 'the issuer', { allowLoopback: options.allowLoopback, path: true, query: false });
+  else checkFetchUrl(issuer, 'the issuer', { ...(options.allowLoopback === undefined ? {} : { allowLoopback: options.allowLoopback }), path: true, query: false });
   if (spec.issuer.kind === 'fixed' && issuer !== spec.issuer.url) throw new BindingInvalid(`a ${profile} binding's issuer is ${spec.issuer.url}`);
   const forced = OIDC_PROFILES.filter(name => {
     const rule = PROFILE_SPECS[name].issuer;

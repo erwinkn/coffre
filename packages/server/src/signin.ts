@@ -14,7 +14,7 @@ import {
 } from '@coffre/core/identity';
 import { PASSKEY_CHALLENGE_TTL_MS, drawChallenge, verifyChallengeTag } from '@coffre/core/passkeys';
 import { emailAddress, wellFormedText } from '@coffre/core/schemas';
-import type { Account, Answers, Asked, Refused } from '@coffre/core/vault';
+import type { Account, Answers, Asked, RefusalCode, Refused } from '@coffre/core/vault';
 import { logged } from '@coffre/db/dialect';
 import { z } from 'zod';
 
@@ -114,7 +114,7 @@ export function browserCredential(token: string, hours: number, label: string | 
   return { token: hashedToken(token), minutes: minutesOf(hours * 60), label };
 }
 
-function refused(route: string, request: string | null, code: string, cookies: string[] = []): Response {
+function refused(route: string, request: string | null, code: RefusalCode, cookies: string[] = []): Response {
   return withCookies(errorResponse(vaultFault(route, request, code)), cookies);
 }
 

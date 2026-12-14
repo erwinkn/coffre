@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { CoffreError, createClient, parseJson } from '@coffre/client';
+import { CoffreError, createClient, parseJson, type RouteInput } from '@coffre/client';
 import { generateToken } from '@coffre/core/identity';
 import { proxyRoutesDigest } from '@coffre/core/vault';
 import { credential, emptyDatabase, environment, grant, identity, instance, principal, project, role, rows, secret, value, write } from '@coffre/vault/testing';
 import { basic, credentialProxy } from '../src/proxy.ts';
-import { type Definition } from '../src/plugins/definition.ts';
 import { openApp, PUBLIC_URL, SESSION } from './app-fixture.ts';
+
+type Definition = RouteInput<'PUT /proxy/:name'>['definition'];
 
 const app = await openApp({ plugins: [credentialProxy({ credentials: {
   fixed: { upstream: 'https://code.example', inject: basic('{USER}', 'deployment-password') },
@@ -38,7 +39,7 @@ after(() => app.close());
 function client(label: string) {
   const headers: HeadersInit = label === 'web' ? { cookie: `${SESSION}=web`, 'sec-fetch-site': 'same-origin' } : { authorization: `Bearer ${label}` };
   return createClient({ url: PUBLIC_URL, headers: () => headers, transport: async (req) => app.request(req.url, {
-    method: req.method, headers: req.headers, body: req.body ? await req.text() : undefined,
+    method: req.method, headers: req.headers, ...(req.body ? { body: await req.text() } : {}),
   }) }).proxy;
 }
 const cli = client('owner');
@@ -86,7 +87,7 @@ test('invalid definitions and route conflicts leave the table intact', async () 
   const cases: [string, Definition, number][] = [
     ['BAD', { ...forwarded, name: 'BAD' }, 400], ['other', forwarded, 400],
     ['forward', { ...forwarded, upstream: 'http://example.org' }, 400],
-    ['forward', { ...forwarded, inject: basic('{USER}', 'literal') }, 400],
+    ['forward', { ...forwarded, inject: { kind: 'basic', user: '{USER}', password: 'literal' } }, 400],
     ['forward', { ...forwarded, inject: { kind: 'header', name: 'authorization', template: 'no-key' } }, 400],
     ['forward', { ...forwarded, inject: { ...aws, secretAccessKey: 'literal' } }, 400],
     ['forward', { ...forwarded, inject: { ...aws, sessionToken: 'literal' } }, 400],

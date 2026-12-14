@@ -17,7 +17,7 @@ export function parseDotenv(input: string): ParseResult {
 
   for (let index = 0; index < lines.length; index++) {
     const lineNumber = index + 1;
-    const raw = lines[index];
+    const raw = lines[index] ?? '';
     const trimmed = raw.trim();
 
     if (trimmed === '' || trimmed.startsWith('#')) continue;

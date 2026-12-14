@@ -17,8 +17,8 @@ import { absolute, Notice, Timestamp, Toggletip } from '../components/ui';
 const Route = pageRoute<typeof audit>();
 
 type Entry = AuditEntryView;
-type Filters = { decision?: 'deny'; actorId?: string };
-type AuditContext = { filters: Filters; detail?: '1' };
+type Filters = { decision?: 'deny' | undefined; actorId?: string | undefined };
+type AuditContext = { filters: Filters; detail?: '1' | undefined };
 
 const AUDIT_COLUMNS: readonly ResourceColumn<Entry[]>[] = [
   { id: 'seq', header: '#', headerClassName: 'n', headerTitle: 'Sequence number in the log', render: () => null },

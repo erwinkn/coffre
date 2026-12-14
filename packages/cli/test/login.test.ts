@@ -58,7 +58,7 @@ for (const linked of [false, true]) {
     } else {
       const { stderr } = await login;
       assert.match(stderr, /Waiting for you to approve it; the code expires in 1 minute…/);
-      assert.equal(credentialsAt(file).instances[`http://127.0.0.1:${address.port}`].token, token);
+      assert.equal(credentialsAt(file).instances[`http://127.0.0.1:${address.port}`]!.token, token);
       assert.equal(statSync(file).mode & 0o777, 0o600);
       assert.equal(statSync(directory).mode & 0o777, 0o700);
     }
@@ -202,7 +202,7 @@ test('a CI run signs in with what login asks it for, piped in, and later command
     assert.ok(!login.stdout.includes(input.trim()) && !login.stderr.includes(input.trim()), 'the secret was shown');
     const store = credentialsAt(join(home, '.coffre', 'credentials.json'));
     assert.equal(store.current, origin);
-    const { principal, obtainedAt, expiresAt = null, ...kept } = store.instances[origin];
+    const { principal, obtainedAt, expiresAt = null, ...kept } = store.instances[origin]!;
     assert.deepEqual(principal, { type: 'service', id: 'deploy' });
     assert.ok(typeof obtainedAt === 'string');
     assert.deepEqual({ ...kept, expiresAt }, { expiresAt: null, ...saved });
@@ -670,7 +670,7 @@ test("a repository's coffre.json names its instance for a fresh clone, which sig
   assert.match(login.stderr, new RegExp(`^Signing in to ${a.origin}, which ~/code/acme/coffre\\.json names\n`));
   assert.match(login.stdout, /\n~\/code\/acme\/coffre\.json names it already\n$/);
   assert.equal(existsSync(join(home, '.coffre', 'directories.json')), false);
-  assert.equal(credentialsAt(join(home, '.coffre', 'credentials.json')).instances[a.origin].token, 'coffre_cli_ada');
+  assert.equal(credentialsAt(join(home, '.coffre', 'credentials.json')).instances[a.origin]!.token, 'coffre_cli_ada');
   assert.equal(await first('code/acme/src', ['whoami']), `service:deploy (service account) on ${a.origin} (named by ~/code/acme/coffre.json), via coffre sign-in`);
   assert.equal(await first('through', ['whoami']), `service:deploy (service account) on ${a.origin} (named by ~/code/acme/coffre.json), via coffre sign-in`);
 
@@ -699,7 +699,7 @@ test("a repository's coffre.json names its instance for a fresh clone, which sig
     [JSON.stringify({ url: a.origin, token: 'coffre_cli_ada' }), 'it holds only "url", never a credential or anything else: not "token"'],
     [JSON.stringify({ url: `${a.origin}/` }), `"url" is an origin, written as one: "${a.origin}", not "${a.origin}/"`],
     ['{', 'it is not JSON'],
-  ]) {
+  ] as const) {
     writeFileSync(join(home, 'code/bad/coffre.json'), contents);
     const bad = await at('code/bad', ['whoami']);
     assert.equal(bad.status, 1);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { after, beforeEach, test } from 'node:test';
 
+import { newDeviceLoginId } from '@coffre/core/brands';
 import { cloudflareAccess, SigninError, signin, type SigninProfile, type SigninProvider } from '@coffre/core/identity';
 import { rowsOf } from '@coffre/db/dialect';
 import { credential, emptyDatabase, identity, instance, principal, role, rows, user, write } from '@coffre/vault/testing';
@@ -350,7 +351,7 @@ test('a user code another login holds is drawn again, four times at most; then t
 
 const waiting = (count: number, ip: string | null, more: object = {}) =>
   rows('deviceLogins', ...Array.from({ length: count }, () => ({
-    id: randomUUID(), deviceCodeHash: Buffer.from(hex(randomUUID()), 'hex'), userCode: randomUUID(), clientLabel: null, clientIp: ip,
+    id: newDeviceLoginId(), deviceCodeHash: Buffer.from(hex(randomUUID()), 'hex'), userCode: randomUUID(), clientLabel: null, clientIp: ip,
     createdAt: new Date(), expiresAt: new Date(Date.now() + 600_000), decidedAt: null, decision: null, generation: 0, principal: null, consumedAt: null, ...more,
   })));
 

@@ -1,17 +1,17 @@
-import { MEMBER, parseJson, type JsonObject } from '@coffre/core/schemas';
-import { randomUUID } from 'node:crypto';
+import { isPrincipalId, isUserPrincipal, newGrantId, type PrincipalId } from '@coffre/core/brands';
+import { parseJson, type JsonObject } from '@coffre/core/schemas';
 
 import {
   allows, definitionProblem, EVERYWHERE, FIXED_ROLES, givesService, INSTANCE_ROLES, isBuiltinRole, isInstanceRole,
   isScope, managesService, normalDefinition, normalScope, ownsInstance, PROJECT_ONLY_PERMISSIONS, ROLE_ID, ROLES,
-  setsUpServices, unscoped, type Filter, type InstanceRole, type Permission, type Place, type RoleDefinition, type Scope,
+  setsUpServices, unscoped, type Filter, type InstanceRole, type Place, type RoleDefinition, type Scope,
   type ServiceAccount,
 } from '@coffre/core/access';
 import { ROLE_REVISION, roleRevision, type AccessAnswers, type AccessChange, type AccessChanges, type AccessGrant, type MemberPut, type MemberRemove, type Presented, type RoleEdit, type ScopeInput, type SettingsEdit, type Standing } from '@coffre/core/vault';
 import { environments, grants, identities, policy, principals, projects, roles } from '@coffre/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { amended, drop, part, put, type Operation, type Parts, type Seen, type Write } from '../change.ts';
+import { amended, drop, part, put, type Operation, type Parts, type Refusal, type Seen, type Write } from '../change.ts';
 
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -22,7 +22,7 @@ import type { Operations } from './index.ts';
 import { presented, text, SLUG } from './input.ts';
 import { definitionIn, withRoles, managesSealed, onSession, projectsOf, runs, serviceOf, serviceParts, settingOf } from './services.ts';
 
-const isMember = (value: unknown): value is string => text(value) && MEMBER.test(value) && (!value.startsWith('user:') || value === value.toLowerCase());
+const isMember = (value: unknown): value is PrincipalId => text(value) && isPrincipalId(value) && (!value.startsWith('user:') || value === value.toLowerCase());
 
 const LIVE_PROJECTS = sql`(SELECT p.id FROM projects p WHERE strpos(p.slug, '~') = 0)`;
 
@@ -61,12 +61,11 @@ const named = (vault: Deciding, principal: string) => vault.owners.some((email) 
 const memberObjects = (seen: { member: Row<typeof principals>[]; scoped?: Row<typeof projects>[] }) =>
   [...seen.member.map((row) => `principal:${row.id}`), ...(seen.scoped ?? []).map((project) => `project:${project.id}`)];
 
-function membership(input: MemberPut): { principal: string; role: InstanceRole | null; scope: ScopeInput | null } {
+function membership(input: MemberPut): { principal: PrincipalId; role: InstanceRole | null; scope: ScopeInput | null } {
   const { principal, role, scope } = input;
   const asked = scope === null ? null : scopeAsked(scope);
-  const valid = isMember(principal) && (role === null || (typeof role === 'string' && isInstanceRole(role))) && asked !== undefined
-    && (asked === null || (role !== null && role !== 'member'));
-  if (!valid) {
+  if (!isMember(principal) || !(role === null || (typeof role === 'string' && isInstanceRole(role))) || asked === undefined
+    || !(asked === null || (role !== null && role !== 'member'))) {
     throw new TypeError('a member is user:<email> in lowercase or token:<name>, with an instance role or null, and a scope of 1,000 slugs a list at most only with a role but member');
   }
   return { principal, role, scope: asked };
@@ -99,10 +98,10 @@ const owners = () => part(principals, sql`${principals.status} = 'active' AND ${
 
 const anotherOwner = (seen: readonly Row<typeof principals>[], principal: string) => seen.some((row) => row.id !== principal && ownsAll(row));
 
-const OWNERS_ONLY = { refused: 'not_allowed' };
+const OWNERS_ONLY: Refusal = { refused: 'not_allowed' };
 
-function admitted(was: Row<typeof principals> | undefined, id: string, by: string, now: Date, role: InstanceRole, scope: string | null): Fresh<typeof principals> {
-  const standing = { status: 'active', role, scope, statusChangedAt: now, statusChangedBy: by };
+function admitted(was: Row<typeof principals> | undefined, id: PrincipalId, by: string, now: Date, role: InstanceRole, scope: string | null): Fresh<typeof principals> {
+  const standing = { status: 'active' as const, role, scope, statusChangedAt: now, statusChangedBy: by };
   return was === undefined
     ? { id, ...standing, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: now, createdBy: by, frozenAt: null }
     : { ...withoutMac(was), ...standing };
@@ -182,7 +181,7 @@ function memberRemove(input: Presented & MemberRemove, vault: Deciding): Operati
     member: part(principals, eq(principals.id, principal)),
     owners: owners(),
     held: part(grants, eq(grants.principal, principal)),
-    accounts: part(identities, eq(identities.principal, principal)),
+    accounts: part(identities, isUserPrincipal(principal) ? eq(identities.principal, principal) : sql`false`),
   };
   const beside = {
     ending: sql`SELECT jsonb_build_object(
@@ -267,7 +266,7 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
     throw new TypeError('a change of grants names a member, and 1 to 1,000 places by slug, each once, with a project role or null and an ISO 8601 end or null; admit, of a service account alone');
   }
   const service = principal.startsWith('token:');
-  const ids = changes.map(() => randomUUID());
+  const ids = changes.map(() => newGrantId());
   const action = changes.every((change) => change.role === null) ? 'access.revoke' : 'access.grant';
 
   const { slugs, targets: weighed, onEnvironments } = namedPlaces(changes, service ? principal : null);
@@ -336,7 +335,8 @@ function accessGrant(input: Presented & AccessGrant, vault: Deciding): Operation
         if (expiresAt !== null && Date.parse(expiresAt) <= at) return { refused: 'invalid' };
         if (role === null) continue;
         const definition = seen.given.find((row) => !row.instance && row.id === role);
-        if (definition === undefined || (places[i]!.environment !== null && definition.permissions.some((permission) => PROJECT_ONLY_PERMISSIONS.includes(permission as Permission)))) return { refused: 'invalid' };
+        const place = places[i];
+        if (definition === undefined || place === undefined || (place.environment !== null && definition.permissions.some((permission) => PROJECT_ONLY_PERMISSIONS.includes(permission)))) return { refused: 'invalid' };
       }
 
       const now = new Date(at);

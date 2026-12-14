@@ -193,11 +193,12 @@ test(`the gate answers as the reference over any requests, clock steps, restarts
         const replay = op.jti === null ? undefined : { session: 's', jti: `jti-${op.jti}`, nonce };
         const expected = reference.admit(op.jti, nonce, op.counts);
         const context = JSON.stringify({ op, nonce });
+        const admitInput = { ...(replay === undefined ? {} : { replay }), counts: op.counts };
         if (expected === 'throws') {
-          assert.throws(() => gate.admit({ replay, counts: op.counts }, reference.clock), /names a count twice/, context);
+          assert.throws(() => gate.admit(admitInput, reference.clock), /names a count twice/, context);
           break;
         }
-        const answer = gate.admit({ replay, counts: op.counts }, reference.clock);
+        const answer = gate.admit(admitInput, reference.clock);
         if (answer.ok || answer.reason === 'use_dpop_nonce') {
           reference.current(answer.nonce);
           const { nonce: _, ...rest } = answer;

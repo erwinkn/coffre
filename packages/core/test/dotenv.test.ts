@@ -13,7 +13,7 @@ function values(input: string): Record<string, string> {
 function rejected(input: string, reason: RegExp): void {
   const { problems } = parseDotenv(input);
   assert.ok(problems.length > 0, `expected a problem for: ${JSON.stringify(input)}`);
-  assert.match(problems[0].reason, reason);
+  assert.match(problems[0]!.reason, reason);
 }
 
 test('parses the shapes a real .env file contains', () => {
@@ -170,8 +170,8 @@ test('a line with no separator is reported with its line number', () => {
   const { entries, problems } = parseDotenv('A=1\nthis is not a pair\nB=2');
   assert.deepEqual(entries.map((e) => e.key), ['A', 'B']);
   assert.equal(problems.length, 1);
-  assert.equal(problems[0].line, 2);
-  assert.match(problems[0].reason, /no "="/);
+  assert.equal(problems[0]!.line, 2);
+  assert.match(problems[0]!.reason, /no "="/);
 });
 
 test('a problem names its key when the line has a valid one, and never carries the line or its value', () => {
@@ -248,8 +248,8 @@ test('a duplicate key is reported rather than last-one-wins', () => {
   const { entries, problems } = parseDotenv('A=first\nA=second');
   assert.deepEqual(entries.map((e) => [e.key, e.value]), [['A', 'first']]);
   assert.equal(problems.length, 1);
-  assert.match(problems[0].reason, /duplicate/);
-  assert.equal(problems[0].line, 2);
+  assert.match(problems[0]!.reason, /duplicate/);
+  assert.equal(problems[0]!.line, 2);
 });
 
 test('keys differing only in case are distinct, as environment variables are', () => {

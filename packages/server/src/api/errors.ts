@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { errorChain, errorName } from '@coffre/core/errors';
+import type { RefusalCode } from '@coffre/core/vault';
 import { gaveUp, isUnavailable, logged } from '@coffre/db/dialect';
 
 export const ERROR_STATUS = {
@@ -48,7 +50,7 @@ export const forbidden = (message = 'you do not have permission to do that') =>
   new ApiError('forbidden', message);
 export const notFound = (message = 'not found') => new ApiError('not_found', message);
 export const conflict = (message: string) => new ApiError('conflict', message);
-export const REFUSALS: Record<string, [ErrorCode, string]> = {
+export const REFUSALS: Record<RefusalCode, readonly [ErrorCode, string]> = {
   unauthenticated: ['unauthenticated', 'that credential is unknown, expired or revoked'],
   fresh_check_required: ['vault_refused', 'confirm this action with a passkey in your browser'],
   add_passkey: ['vault_refused', 'add a passkey to continue'],
@@ -58,6 +60,12 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   last_passkey: ['vault_refused', 'keep at least one passkey'],
   no_passkeys: ['vault_refused', 'this member has no passkeys'],
   too_many_passkeys: ['vault_refused', 'this member already has ten passkeys'],
+  not_registered: ['registration_required', 'you are not a member of this coffre'],
+  already_linked: ['conflict', 'that account is already linked'],
+  taken: ['conflict', 'that account is linked to another member'],
+  account_mismatch: ['forbidden', 'that account does not match your membership'],
+  denied: ['forbidden', 'that request was denied'],
+  none: ['not_found', 'nothing to change'],
   no_access: ['vault_refused', 'no such place, or nothing you may do this in'],
   bulk_limit: ['bulk_limit', 'too many secrets read in too short a time; try again later'],
   sensitive: ['forbidden', 'a sensitive value is handed back to no person: an app uses it through the credential proxy, and a service account reads it'],
@@ -120,6 +128,27 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   too_many_codes: ['conflict', 'a binding holds at most 32 unsuperseded enrollment codes'],
   too_many_bindings: ['conflict', 'a service account holds at most 16 trust bindings'],
   no_reads: ['bad_request', 'this instance lets no binding list reads (noReads): its services read plain values only'],
+  frozen: ['vault_refused', 'this workload or binding is frozen'],
+  narrowed: ['vault_refused', "this workload's session scope has narrowed since it was issued"],
+  pending: ['vault_refused', 'waiting for approval'],
+  source: ['vault_refused', 'request came from a source address this workload binding does not allow'],
+  no_match: ['unauthenticated', 'no binding matches this workload credential'],
+  audience: ['unauthenticated', 'the workload token audience does not match this instance'],
+  too_old: ['unauthenticated', 'the workload token is too old'],
+  not_yet_valid: ['unauthenticated', 'the workload token is not valid yet'],
+  too_long: ['unauthenticated', 'the workload token lifetime exceeds what the binding allows'],
+  malformed: ['bad_request', 'the workload proof is malformed'],
+  unknown_signer: ['unauthenticated', "the workload token was signed by a key not in the binding's key set"],
+  replayed: ['unauthenticated', 'that proof was already used'],
+  mcp_no_reveal: ['forbidden', 'connected apps cannot reveal secret values'],
+  invalid_scope: ['bad_request', 'invalid OAuth scope'],
+  too_many_connections: ['conflict', 'too many connected apps'],
+  unknown_client: ['not_found', 'unknown OAuth client'],
+  unknown_grant: ['unauthenticated', 'unknown or expired OAuth grant'],
+  deactivated: ['unauthenticated', 'this member is no longer active'],
+  wrong_client: ['unauthenticated', 'that grant belongs to another OAuth client'],
+  wrong_redirect: ['bad_request', 'redirect URI does not match the OAuth client'],
+  wrong_verifier: ['unauthenticated', 'PKCE code verifier did not match'],
   tampered: ['tampered', "a record coffre's vault reads failed its integrity check: whoever runs coffre has the details in its server log"],
   adopting: ['adopting', "coffre's vault has not taken over its database yet; try again in a moment"],
   unknown_identity: ['not_found', 'unknown sign-in account'],
@@ -129,10 +158,10 @@ export const REFUSALS: Record<string, [ErrorCode, string]> = {
   disconnected: ['conflict', 'the app is disconnected, or this is not the browser session of the person who connected it: nothing changed'],
 };
 
-const UNNAMED = new Set(['tampered', 'adopting']);
+const UNNAMED = new Set<RefusalCode>(['tampered', 'adopting']);
 
-export function refusal(refused: string, what?: string): ApiError {
-  const [code, message] = REFUSALS[refused] ?? ['vault_refused', `the vault refused: ${refused}`];
+export function refusal(refused: RefusalCode, what?: string): ApiError {
+  const [code, message] = REFUSALS[refused];
   return new ApiError(code, what === undefined || UNNAMED.has(refused) ? message : `${what}: ${message}`, refused);
 }
 
@@ -143,10 +172,10 @@ export function noteTampered(error: unknown, route: string, request: string | nu
 const KEY_SERVICE_DOWN = new Set(['KekUnavailableError', 'KekCancelledError']);
 
 export function keyServiceDown(error: unknown): boolean {
-  for (let cause = error; typeof cause === 'object' && cause !== null; cause = (cause as { cause?: unknown }).cause) {
-    const { name } = cause as { name?: unknown };
+  for (const cause of errorChain(error)) {
+    const name = errorName(cause);
     if (name === 'KekRefusedError') return false;
-    if (typeof name === 'string' && KEY_SERVICE_DOWN.has(name)) return true;
+    if (name !== undefined && KEY_SERVICE_DOWN.has(name)) return true;
   }
   return false;
 }

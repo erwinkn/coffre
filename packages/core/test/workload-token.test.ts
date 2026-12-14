@@ -13,10 +13,13 @@ const at = (seconds: number) => Math.floor(NOW.getTime() / 1000) + seconds;
 async function signer(alg: 'RS256' | 'ES256', kid: string) {
   const { privateKey, publicKey } = await generateKeyPair(alg, { extractable: true });
   const jwk: JWK = { ...(await exportJWK(publicKey)), kid, alg, use: 'sig' };
-  const sign = (claims: JsonObject, header: { crit?: string[]; jwk?: JWK; kid?: string; 'x-nope'?: boolean } = {}) =>
-    new SignJWT({ iss: ISSUER, sub: 'repo:acme/api:ref:refs/heads/main', aud: AUDIENCE, iat: at(-10), exp: at(290), ...claims })
-      .setProtectedHeader({ alg, kid, ...header })
+  const sign = (claims: JsonObject, header: { crit?: string[]; jwk?: JWK; kid?: string | undefined; 'x-nope'?: boolean } = {}) => {
+    const { kid: headerKid, ...restHeader } = header;
+    const resolvedKid = 'kid' in header ? headerKid : kid;
+    return new SignJWT({ iss: ISSUER, sub: 'repo:acme/api:ref:refs/heads/main', aud: AUDIENCE, iat: at(-10), exp: at(290), ...claims })
+      .setProtectedHeader({ alg, ...(resolvedKid === undefined ? {} : { kid: resolvedKid }), ...restHeader })
       .sign(privateKey, header.crit === undefined ? {} : { crit: { 'x-nope': true } });
+  };
   return { jwk, sign };
 }
 

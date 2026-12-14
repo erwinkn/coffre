@@ -23,7 +23,7 @@ export type AccessChange =
   | { kind: 'revoke'; grant: HeldGrant };
 
 export function environmentAccess(plan: AccessPlan, slug: string): EnvironmentAccess | null {
-  return Object.hasOwn(plan.environments, slug) ? plan.environments[slug] : null;
+  return Object.hasOwn(plan.environments, slug) ? (plan.environments[slug] ?? null) : null;
 }
 
 const NONE: AccessPlan = { level: 'none', role: null, expiresAt: null, environments: {} };
@@ -35,7 +35,7 @@ export function planFromGrants(
   if (grants.length === 0) return NONE;
 
   const [only] = grants;
-  if (grants.length === 1 && only.environmentSlug === null) {
+  if (grants.length === 1 && only !== undefined && only.environmentSlug === null) {
     return { level: 'project', role: only.role, expiresAt: only.expiresAt, environments: {} };
   }
 

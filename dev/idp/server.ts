@@ -9,9 +9,11 @@ import { DEFAULT_CLIENT, DevIdp } from '@coffre/conformance/idp';
 // The GitHub App's key, which dev/start.sh made and the app's configuration names too.
 // Behind a tunnel, the browser reaches it, and the app, at their public origins (dev/start.sh).
 const publicUrl = process.env.COFFRE_DEV_PUBLIC_URL || undefined;
+const githubAppKey = process.env.COFFRE_DEV_GITHUB_APP_KEY;
+const idpPublicOrigin = process.env.COFFRE_DEV_IDP_PUBLIC_URL || undefined;
 const idp = new DevIdp({
-  githubAppKey: process.env.COFFRE_DEV_GITHUB_APP_KEY,
-  publicOrigin: process.env.COFFRE_DEV_IDP_PUBLIC_URL || undefined,
+  ...(githubAppKey === undefined ? {} : { githubAppKey }),
+  ...(idpPublicOrigin === undefined ? {} : { publicOrigin: idpPublicOrigin }),
   redirectOrigins: publicUrl === undefined ? [] : [publicUrl],
 });
 idp.listenPort = Number(process.env.COFFRE_DEV_IDP_PORT ?? 8081);

@@ -24,7 +24,7 @@ test('challenge wire format and the app and vault checks', () => {
   assert.notEqual(drawChallenge(key, purpose, at), text);
   assert.equal(verifyChallengeTag(randomBytes(32), text, purpose).ok, false);
   assert.equal(parseChallenge(text, 'signin').ok, false);
-  raw[72] ^= 1;
+  raw[72] = (raw[72] ?? 0) ^ 1;
   assert.equal(verifyChallengeTag(key, raw.toString('base64url'), purpose).ok, false);
   assert.equal(parseChallenge(raw.toString('base64url'), purpose).ok, true);
   for (const bad of [text + '=', text.slice(1), text.slice(0, -1) + '/', text.slice(0, -1) + 'B']) {

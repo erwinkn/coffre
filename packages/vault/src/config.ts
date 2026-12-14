@@ -100,8 +100,11 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
   }
   const { passkeys = 'off' } = config;
   if (!isPasskeyPolicy(passkeys)) throw new TypeError('passkeys must be off, optional or required');
-  const keks = [config.kek, ...(config.previousKeks ?? [])].map(kek);
-  const [current, ...previous] = keks.map((entry) => entry.provider);
+  const primary = kek(config.kek);
+  const previousEntries = (config.previousKeks ?? []).map(kek);
+  const keks = [primary, ...previousEntries];
+  const current = primary.provider;
+  const previous = previousEntries.map((entry) => entry.provider);
   const refs = [current, ...previous].map(({ provider, keyId }) => `${provider}:${keyId}`);
   const twice = refs.find((ref, i) => refs.indexOf(ref) !== i);
   if (twice !== undefined) throw new Error(`two vault keys share an id: ${twice}`);
@@ -120,11 +123,12 @@ export function resolveVaultConfig(config: VaultConfig): ResolvedVaultConfig {
 
 export function signingKeys(given: string | undefined, keks: { provider: KekProvider; signingKey: Buffer | null }[]): Buffer[] {
   const derived = keks.flatMap((entry) => (entry.signingKey === null ? [] : [entry.signingKey]));
+  const first = keks[0];
   let signing: Buffer;
   if (given !== undefined) signing = key32(given, 'the signing key');
-  else if (keks[0].signingKey !== null) signing = keks[0].signingKey;
+  else if (first !== undefined && first.signingKey !== null) signing = first.signingKey;
   else {
-    const { provider, keyId } = keks[0].provider;
+    const { provider, keyId } = first !== undefined ? first.provider : { provider: 'unknown', keyId: 'unknown' };
     throw new Error(
       `signingKey is required with the ${provider} vault key ${keyId}: the vault derives its signing key only from a vault key it holds, ` +
         'and a key service never hands its key over. Set signingKey to 32 random bytes, base64 (openssl rand -base64 32), and keep it with the vault key.',
@@ -163,6 +167,8 @@ function isHumanEmail(value: string): boolean {
   if (parts.length !== 2) return false;
   const [local, domain] = parts;
   if (
+    local === undefined ||
+    domain === undefined ||
     local.length === 0 ||
     local.length > 64 ||
     local.startsWith('.') ||

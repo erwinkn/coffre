@@ -51,7 +51,8 @@ export function authenticatedOp<E extends Parts, A, C = undefined>(
       if ('refused' in caller) return caller;
       if (guard === 'owner' && (!runs(caller) || !ownsAllAsking(caller))) return { refused: 'no_access' };
       return decide({
-        caller, seen, at, callerAt, unsealed, checked, beside,
+        caller, seen, at, callerAt, unsealed, checked,
+        ...(beside === undefined ? {} : { beside }),
         audit: (objects, detail) => said(action, caller, shown, objects, detail),
       });
     },

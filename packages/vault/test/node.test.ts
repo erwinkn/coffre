@@ -69,7 +69,7 @@ test('a body that is no JSON is 400, and its words, which JSON quotes, never rea
         const req = request({ socketPath: vault.socket, method: 'POST', path: '/use', headers: { 'content-type': 'application/json' } }, (res) => {
           let text = '';
           res.on('data', (chunk) => (text += chunk));
-          res.on('end', () => resolve({ status: res.statusCode, text }));
+          res.on('end', () => resolve({ ...(res.statusCode === undefined ? {} : { status: res.statusCode }), text }));
         });
         req.on('error', reject);
         req.end(body);

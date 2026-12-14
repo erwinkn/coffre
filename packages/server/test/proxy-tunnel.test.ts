@@ -394,7 +394,7 @@ test('a tunnel reaches only the hosts it names, and a private database only with
   assert.equal((await refusal()).status, 403, 'loopback, without insecureUpstreams');
   for (const key of Object.keys(URLS).filter((key) => key.startsWith('LOOPBACK_'))) {
     current.proxy = proxyOf({ tunnels: { db: postgres(key) }, insecureUpstreams: false });
-    assert.equal((await refusal()).status, 403, URLS[key]);
+    assert.equal((await refusal()).status, 403, URLS[key]!);
   }
   current.proxy = proxyOf({ tunnels: { db: postgres('NAMED_URL') }, insecureUpstreams: false });
   assert.match((await refusal()).message, /names its host by name, which the tunnel db dials only when its hosts list it/);
@@ -879,7 +879,7 @@ function cancelRequest({ pid, secret }: { pid: number; secret: number }): Buffer
 }
 
 async function editStoredTunnel(method: string, body?: object): Promise<string> {
-  const response = await app.request('/api/proxy' + (body ? '/stored-db' : ''), { method, headers: { authorization: 'Bearer editor' }, body: body && JSON.stringify(body) });
+  const response = await app.request('/api/proxy' + (body ? '/stored-db' : ''), { method, headers: { authorization: 'Bearer editor' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   assert.equal(response.status, 200, await response.clone().text());
   return (await response.json()).digest;
 }

@@ -586,19 +586,20 @@ test('scalar and singleton AES calls agree on AAD, tampering and fresh IVs', asy
   const cipher = used(await run(), 'derived-a');
   const purpose = 'row';
   for (const aad of [undefined, 'row-id']) {
-    const scalar = await cipher.encrypt('value', { aad, purpose });
-    const [batch] = await cipher.encryptBatch([{ plaintext: 'value', aad }], { purpose });
+    const aadOpt = aad === undefined ? {} : { aad };
+    const scalar = await cipher.encrypt('value', { ...aadOpt, purpose });
+    const [batch] = await cipher.encryptBatch([{ plaintext: 'value', ...aadOpt }], { purpose });
     assert.ok(batch);
     assert.notDeepEqual(batch.iv, scalar.iv);
     for (const sealed of [scalar, batch]) {
       const expected = { plaintext: new TextEncoder().encode('value'), version: 1, stale: false };
-      assert.deepEqual(await cipher.decrypt(sealed, { aad, purpose, details: true }), expected);
-      assert.deepEqual(await cipher.decryptBatch([{ ...sealed, aad }], { purpose, details: true }), [expected]);
-      const next = await cipher.rewrap(sealed, { aad, purpose });
-      const [other] = await cipher.rewrapBatch([{ ...sealed, aad }], { purpose });
+      assert.deepEqual(await cipher.decrypt(sealed, { ...aadOpt, purpose, details: true }), expected);
+      assert.deepEqual(await cipher.decryptBatch([{ ...sealed, ...aadOpt }], { purpose, details: true }), [expected]);
+      const next = await cipher.rewrap(sealed, { ...aadOpt, purpose });
+      const [other] = await cipher.rewrapBatch([{ ...sealed, ...aadOpt }], { purpose });
       assert.ok(next && other);
       assert.equal(new Set([sealed, next, other].map(item => b64u(item.iv))).size, 3);
-      for (const item of [next, other]) assert.deepEqual(await cipher.decrypt(item, { aad, purpose, details: true }), expected);
+      for (const item of [next, other]) assert.deepEqual(await cipher.decrypt(item, { ...aadOpt, purpose, details: true }), expected);
       assert.equal(await cipher.decrypt(sealed, { aad: 'wrong', purpose }), null);
       assert.deepEqual(await cipher.decryptBatch([{ ...sealed, aad: 'wrong' }], { purpose }), [null]);
       assert.equal(await cipher.rewrap(sealed, { aad: 'wrong', purpose }), null);

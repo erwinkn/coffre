@@ -33,7 +33,7 @@ export type Inject =
   | { kind: 'basic'; user: string; password: string }
   | ({ kind: 'sigv4' } & SigV4);
 
-export type SigV4 = { accessKeyId: string; secretAccessKey: string; sessionToken?: string; region: string; service: string };
+export type SigV4 = { accessKeyId: string; secretAccessKey: string; sessionToken?: string | undefined; region: string; service: string };
 
 export const header = (name: string, template: string): Inject => ({ kind: 'header', name: name.toLowerCase(), template });
 export const query = (name: string, template: string): Inject => ({ kind: 'query', name, template });
@@ -47,7 +47,7 @@ export type Placeholder = { kind: 'jwt'; claims: readonly string[] } | { kind: '
 export const jwt = (options: { claims?: readonly string[] } = {}): Placeholder => ({ kind: 'jwt', claims: options.claims ?? [] });
 export const prefix = (prefix: string): Placeholder => ({ kind: 'prefix', prefix });
 
-export type Rule = { verdict: 'allow' | 'deny'; methods: '*' | readonly string[]; path: string; body?: BodyCheck };
+export type Rule = { verdict: 'allow' | 'deny'; methods: '*' | readonly string[]; path: string; body?: BodyCheck | undefined };
 export type BodyCheck = (body: unknown, place: Place) => boolean;
 export type Place = { project: string; environment: string };
 
@@ -65,7 +65,7 @@ export function deny(methods: '*' | string | readonly string[], pattern: string)
 }
 
 export type Egress = { fetch(input: URL, init: RequestInit): Promise<Response> };
-export type Limit = { perMinute?: number; perDay?: number };
+export type Limit = { perMinute?: number | undefined; perDay?: number | undefined };
 export type Limits = Limit | ((service: string) => Limit | undefined);
 export type Network = { connect(address: string): WorkersSocket | Promise<WorkersSocket> };
 
@@ -75,24 +75,24 @@ export type Credential = {
   baseUrl?: "gone in 0.9: point the app's own config at <publicUrl>/use/<name>, the proxy's stable URL for this credential";
   standIn?: 'called placeholder in 0.10: rename it';
   identifiers?: 'gone in 0.10: mark each key plain instead, coffre set <env>/<KEY> <value> --plain';
-  placeholder?: Placeholder;
-  methods?: readonly string[];
-  paths?: readonly string[];
-  rules?: readonly Rule[];
-  egress?: Egress;
-  limit?: Limits;
+  placeholder?: Placeholder | undefined;
+  methods?: readonly string[] | undefined;
+  paths?: readonly string[] | undefined;
+  rules?: readonly Rule[] | undefined;
+  egress?: Egress | undefined;
+  limit?: Limits | undefined;
 };
 
-export type Tunnel = { kind: 'postgres'; key: string; hosts?: readonly string[]; connect?: Network };
-export const postgres = (key: string, options: { hosts?: readonly string[]; connect?: Network } = {}): Tunnel => ({ kind: 'postgres', key, ...options });
+export type Tunnel = { kind: 'postgres'; key: string; hosts?: readonly string[] | undefined; connect?: Network | undefined };
+export const postgres = (key: string, options: { hosts?: readonly string[]; connect?: Network | undefined } = {}): Tunnel => ({ kind: 'postgres', key, ...options });
 
-export type Signer = { kind: 'private-key'; key: string; limit?: Limits } | Hmac;
+export type Signer = { kind: 'private-key'; key: string; limit?: Limits | undefined } | Hmac;
 export const privateKey = (key: string, options: { limit?: Limits } = {}): Signer => ({ kind: 'private-key', key, ...options });
 
-export type Hmac = Omit<HmacDefinition, 'limit'> & { limit?: Limits };
+export type Hmac = Omit<HmacDefinition, 'limit'> & { limit?: Limits | undefined };
 export const hmac = (key: string, options: Omit<Hmac, 'kind' | 'key'>): Hmac => ({ kind: 'hmac', key, ...options });
 
-export type Cipher = Omit<CipherDefinition, 'limit'> & { limit?: Limits };
+export type Cipher = Omit<CipherDefinition, 'limit'> & { limit?: Limits | undefined };
 export const aesGcm = (key: string, options: Omit<Cipher, 'kind' | 'key'>): Cipher => ({ kind: 'aes-gcm', key, ...options });
 
 export type ProxyOptions = {
@@ -162,7 +162,7 @@ type Fillable = { content: Carried; field: Field };
 type Swap = { sent: string; encoded: string; app: string };
 type Opened = { values: Record<string, string>; plain: readonly string[] };
 type BodyRule = Extract<Inject, { kind: 'form' | 'json' }>;
-type CodeOnly = { egress?: Egress; connect?: Network; limit?: Exclude<Limits, Limit>; bodies?: readonly (BodyCheck | undefined)[] };
+type CodeOnly = { egress?: Egress | undefined; connect?: Network | undefined; limit?: Exclude<Limits, Limit>; bodies?: readonly (BodyCheck | undefined)[] };
 
 type ApplyContext<I extends Inject> = {
   request: Request;
@@ -451,7 +451,7 @@ function catalogBuilder() {
       if (other && other.shape !== shape) throw new Error(`credentialProxy: ${other.name} and ${entry.name} read ${key} with different placeholders, and the app holds one value for it`);
     }
     entries.set(entry.name, entry);
-    for (const key of checkedKeys) placeholders.set(key, { name: entry.name, shape });
+    for (const key of checkedKeys) placeholders.set(key, { name: entry.name, ...(shape === undefined ? {} : { shape }) });
     if (entry.kind === 'signer' || entry.kind === 'verifier' || entry.kind === 'cipher') {
       maxMessage = Math.max(maxMessage, longest(entry.value));
     }
@@ -558,8 +558,14 @@ export function proxyRoutes(options: ProxyOptions, rows: readonly unknown[] = []
     }
     const confirmed: PluginContext = {
       ...coffre,
-      use: (caller, ask) => checked(coffre.use(caller, { ...ask, route: snapshot.stored.get(ask.upstream.credential)?.digest })),
-      stands: (caller, ask) => checked(coffre.stands(caller, { ...ask, route: snapshot.stored.get(ask.upstream)?.digest })),
+      use: (caller, ask) => {
+        const route = snapshot.stored.get(ask.upstream.credential)?.digest;
+        return checked(coffre.use(caller, { ...ask, ...(route === undefined ? {} : { route }) }));
+      },
+      stands: (caller, ask) => {
+        const route = snapshot.stored.get(ask.upstream)?.digest;
+        return checked(coffre.stands(caller, { ...ask, ...(route === undefined ? {} : { route }) }));
+      },
       held: async (caller, path) => { const held = await checked(coffre.held(caller, path)); confirm(held.routes); return held; },
       expose: async (caller, ask) => { const exposed = await checked(coffre.expose(caller, ask)); confirm(exposed.routes); return exposed; },
     };
@@ -1063,7 +1069,7 @@ async function workloadForward(request: Request, coffre: PluginContext, path: st
   const declaring = declared === null || length === 0 ? null : content.digest !== null ? 'content-digest' : 'x-amz-content-sha256';
   const body = coffre.bound && credential.inject.kind !== 'sigv4' ? undefined : await bodyLine({ declared, length, bytes: content.body ?? null });
   if (amz !== null && length !== 0 && !content.streamed && body !== UNSIGNED_BODY && body !== (await bodyDigest(content.body!))) return failure(400, 'the body is not what its x-amz-content-sha256 says');
-  const caller = await workloadOf(request, coffre, { place: path, body, ...countsOf(credential.name, credential.limit) });
+  const caller = await workloadOf(request, coffre, { place: path, ...(body === undefined ? {} : { body }), ...countsOf(credential.name, credential.limit) });
   if (caller === null || caller instanceof Response) return caller;
   return answering(caller, async () => {
     if (declaring !== null && caller.hdr !== null && !caller.hdr.includes(declaring)) {
@@ -1114,7 +1120,7 @@ async function forwardTo(request: Request, coffre: PluginContext, credential: Lo
   const secret = token === null
     ? { pattern: COFFRE_TOKEN, length: HANDLE_LENGTH, what: 'a coffre token' }
     : { pattern: new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), length: token.length, what: 'the session token' };
-  return send(request, credential, { ...out, back: null, secret, payload: admission.payload });
+  return send(request, credential, { ...out, back: null, secret, ...(admission.payload === undefined ? {} : { payload: admission.payload }) });
 }
 
 async function answering(caller: WorkloadUse, work: () => Promise<Response>): Promise<Response> {
@@ -1483,9 +1489,20 @@ function macItem(signer: Signer, name: string, operation: 'sign' | 'verify', ask
   const version = parseVersion(item.version);
   if (version === null) return failure(400, batch ? `verify items[${i}].version must be a positive integer` : 'version must be a positive integer');
   if (!purpose.ok) return purpose.response;
-  if (sign) return { message, purpose: purpose.purpose, format };
+  if (sign) {
+    return {
+      message,
+      ...(purpose.purpose === undefined ? {} : { purpose: purpose.purpose }),
+      ...(format === undefined ? {} : { format }),
+    };
+  }
   if (typeof item.signature !== 'string') return failure(400, `verify items[${i}].signature must be a string`);
-  return { message, purpose: purpose.purpose, signature: item.signature, version };
+  return {
+    message,
+    signature: item.signature,
+    ...(purpose.purpose === undefined ? {} : { purpose: purpose.purpose }),
+    ...(version === undefined ? {} : { version }),
+  };
 }
 
 function aesItem(cipher: Cipher, name: string, operation: AesOp, asked: Fields, item: Fields, i?: number): AesItem | Response {
@@ -1506,7 +1523,14 @@ function aesItem(cipher: Cipher, name: string, operation: AesOp, asked: Fields, 
     if (i !== undefined) return failure(400, sealing ? `${where} requires plaintext, and aad if any, as base64url` : `${where} requires iv of 12 bytes, ciphertext, tag of 16 bytes, and aad if any, as base64url`);
     return failure(400, sealing ? 'encrypt a plaintext, and an aad if any, given as base64url' : `${operation} an iv of 12 bytes, a ciphertext and a tag of 16, and an aad if any, each base64url`);
   }
-  return { text, aad, iv, tag, version, purpose: purpose.purpose };
+  return {
+    text,
+    aad,
+    iv,
+    tag,
+    ...(version === undefined ? {} : { version }),
+    ...(purpose.purpose === undefined ? {} : { purpose: purpose.purpose }),
+  };
 }
 
 async function execute(coffre: PluginContext, proxy: Proxy, path: string, who: User, name: string, route: Extract<ComputeRoute, { operation: BatchOp }>, asked: Fields): Promise<Computed | Response> {
@@ -2250,7 +2274,10 @@ function openTunnelSession(
     group: cfg.group,
     database: db,
     stands: async () => (proxy.groups.get(cfg.group)?.stands ?? true) && (await stands().catch(() => false)),
-    watch: (end: () => void) => watch(proxy, cfg.group, { route: proxy.stored?.get(cfg.name)?.digest, check: { every: cfg.every, run: stands }, bound: cfg.bound, until: cfg.until }, end),
+    watch: (end: () => void) => {
+      const route = proxy.stored?.get(cfg.name)?.digest;
+      return watch(proxy, cfg.group, { ...(route === undefined ? {} : { route }), check: { every: cfg.every, run: stands }, bound: cfg.bound, until: cfg.until }, end);
+    },
   };
   return (client, connect) => tunnelPostgres(client, { ...given, connect: network === undefined ? connect : through(network) });
 }
@@ -2302,7 +2329,7 @@ function watch(proxy: Proxy, key: string, tunnel: { route?: string; check: Check
     return () => {};
   }
   if (group === undefined) {
-    const made: Group = { revisionChanged, route: tunnel.route, ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
+    const made: Group = { revisionChanged, ...(tunnel.route === undefined ? {} : { route: tunnel.route }), ends: new Set(), stands: true, timer: undefined, watchdog: undefined, expiry: undefined };
     const close = () => {
       made.stands = false;
       for (const ending of Array.from(made.ends)) ending();

@@ -115,7 +115,7 @@ async function migrateDeployment(
       return;
     }
     try {
-      await migrateDatabase(url.href, { backupLogin: options.backupLogin });
+      await migrateDatabase(url.href, options.backupLogin === undefined ? {} : { backupLogin: options.backupLogin });
     } catch (error) {
       throw new MigrateError(migrationFailure(error));
     }
@@ -136,7 +136,7 @@ async function apply(url: URL, where: string, pending: string[], step: Step, opt
   step.note(`Applying ${listed(pending, 'and')}`);
   try {
     await migrateDatabase(url.href, {
-      backupLogin: options.backupLogin,
+      ...(options.backupLogin === undefined ? {} : { backupLogin: options.backupLogin }),
       onPlan(plan) {
         if (plan.pending.join() !== pending.join()) {
           throw new MigrateError(`another migration ran meanwhile: ${where} now lacks ${listed(plan.pending, 'and') || 'nothing'}`);

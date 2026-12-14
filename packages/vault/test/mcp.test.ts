@@ -8,7 +8,7 @@ import { MAX_CLIENTS, MAX_CONNECTIONS, type McpScope } from '@coffre/core/mcp';
 import type { Asked, McpClient, Presented } from '@coffre/core/vault';
 import { rowsOf } from '@coffre/db/dialect';
 import { principals } from '@coffre/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import { commit, prepare, WRITE_MS } from '../src/change.ts';
 import { entryOf } from '../src/entry.ts';
@@ -286,13 +286,13 @@ test('a person removed since they connected redeems nothing, and their tokens st
   assert.equal(await who('acc-3'), 'unauthenticated');
   assert.deepEqual(await vault.change(byRefresh('ref-3', 'acc-4', 'ref-4')), { refused: 'unknown_grant' });
 
-  await amend(world, 'principals', eq(principals.id, ada), { status: 'removed' });
+  await amend(world, 'principals', sql`${principals.id} = ${ada}`, { status: 'removed' });
   assert.deepEqual(await vault.change(byCode('code-2', 'acc-5', 'ref-5')), { refused: 'deactivated' });
-  await amend(world, 'principals', eq(principals.id, ada), { status: 'removed', generation: 1 });
+  await amend(world, 'principals', sql`${principals.id} = ${ada}`, { status: 'removed', generation: 1 });
   assert.equal(await who('acc-1'), 'unauthenticated');
   assert.deepEqual(await vault.change(byRefresh('ref-1', 'acc-2', 'ref-2')), { refused: 'deactivated' });
   assert.deepEqual(await vault.change(byCode('code-2', 'acc-5', 'ref-5')), { refused: 'deactivated' });
-  await amend(world, 'principals', eq(principals.id, ada), { status: 'active' });
+  await amend(world, 'principals', sql`${principals.id} = ${ada}`, { status: 'active' });
   assert.deepEqual(await vault.change(byRefresh('ref-1', 'acc-2', 'ref-2')), { refused: 'deactivated' });
   assert.equal(await who('acc-1'), 'unauthenticated');
   assert.equal((await stored(second.connection)).generation, 0);

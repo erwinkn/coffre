@@ -457,25 +457,43 @@ async function github(flags: TrustFlags, events: string[], lookup: Lookup): Prom
   };
   if (flags.reusable !== undefined) {
     if (flags.sha === undefined) throw new Error('a reusable workflow is trusted at one commit: --sha <commit>');
-    const called = { ref, events, called: flags.reusable, sha: flags.sha, environment };
+    const called = { ref, events, called: flags.reusable, sha: flags.sha, ...(environment === undefined ? {} : { environment }) };
     if (flags['any-repository'] === true) {
-      const ownerId = flags['owner-id'] ?? (await found(flags.github!.split('/')[0]!, '"--owner-id \\(.id)"', 'the flag it prints, --owner-id <n>')).ownerId;
-      return { ...githubReusable({ ...called, caller: flags.workflow === undefined ? undefined : { repository: flags.github!, workflow: flags.workflow }, repositoryId: null, ownerId }), issuer: null };
+      const github = flags.github ?? '';
+      const owner = github.split('/')[0] ?? '';
+      const ownerId = flags['owner-id'] ?? (await found(owner, '"--owner-id \\(.id)"', 'the flag it prints, --owner-id <n>')).ownerId;
+      return {
+        ...githubReusable({
+          ...called,
+          ...(flags.workflow === undefined ? {} : { caller: { repository: github, workflow: flags.workflow } }),
+          repositoryId: null,
+          ownerId,
+        }),
+        issuer: null,
+      };
     }
     const { github: name, repositoryId, ownerId } = await repository();
-    return { ...githubReusable({ ...called, caller: flags.workflow === undefined ? undefined : { repository: name, workflow: flags.workflow }, repositoryId, ownerId }), issuer: null };
+    return {
+      ...githubReusable({
+        ...called,
+        ...(flags.workflow === undefined ? {} : { caller: { repository: name, workflow: flags.workflow } }),
+        repositoryId,
+        ownerId,
+      }),
+      issuer: null,
+    };
   }
   if (flags.workflow === undefined) throw new Error('name the workflow file: --workflow deploy.yml');
   const { github: name, repositoryId, ownerId } = await repository();
-  return { ...githubWorkflow({ repository: name, repositoryId, ownerId, workflow: flags.workflow, ref, events, environment }), issuer: null };
+  return { ...githubWorkflow({ repository: name, repositoryId, ownerId, workflow: flags.workflow, ref, events, ...(environment === undefined ? {} : { environment }) }), issuer: null };
 }
 
 async function gitlab(flags: TrustFlags, sources: string[], lookup: Lookup): Promise<BindingRequest> {
-  const project = flags.gitlab!;
+  const project = flags.gitlab ?? '';
   const { ref, type } = refFrom(flags, 'name');
   const ids = flags['project-id'] !== undefined && flags['namespace-id'] !== undefined
     ? { projectId: flags['project-id'], namespaceId: flags['namespace-id'] }
-    : await lookup({ gitlab: project, gitlabUrl: flags['gitlab-url'] }).then((found) => {
+    : await lookup({ gitlab: project, ...(flags['gitlab-url'] === undefined ? {} : { gitlabUrl: flags['gitlab-url'] }) }).then((found) => {
         if (!('projectId' in found)) throw new Error('not a GitLab project');
         return found;
       }, (error: unknown) => {

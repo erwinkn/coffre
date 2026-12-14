@@ -142,7 +142,7 @@ export function readKeys(
     };
     const onKey = (sequence: string | undefined, key: Key | undefined) => {
       busy = busy.then(async () => {
-        if (await until(key ?? { sequence }, sequence ?? key?.sequence ?? '')) stop();
+        if (await until(key ?? (sequence === undefined ? {} : { sequence }), sequence ?? key?.sequence ?? '')) stop();
       }).catch(reject);
     };
     keys.on('keypress', onKey);

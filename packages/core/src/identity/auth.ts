@@ -85,12 +85,16 @@ export function signin(options: SigninOptions): Auth {
 }
 
 function toSignin(options: SigninOptions) {
+  const page = {
+    ...(options.title === undefined ? {} : { title: options.title }),
+    ...(options.note === undefined ? {} : { note: options.note }),
+  };
   return {
     providers: options.providers,
-    page: { title: options.title, note: options.note },
-    browserSessionHours: options.browserSessionHours,
-    cliSessionDays: options.cliSessionDays,
-    workloads: options.workloads,
-    mcp: options.mcp,
+    ...(options.title === undefined && options.note === undefined ? {} : { page }),
+    ...(options.browserSessionHours === undefined ? {} : { browserSessionHours: options.browserSessionHours }),
+    ...(options.cliSessionDays === undefined ? {} : { cliSessionDays: options.cliSessionDays }),
+    ...(options.workloads === undefined ? {} : { workloads: options.workloads }),
+    ...(options.mcp === undefined ? {} : { mcp: options.mcp }),
   };
 }

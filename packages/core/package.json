@@ -27,15 +27,30 @@
       "types": "./dist/audit.d.ts",
       "default": "./dist/audit.js"
     },
+    "./brands": {
+      "coffre:source": "./src/brands.ts",
+      "types": "./dist/brands.d.ts",
+      "default": "./dist/brands.js"
+    },
     "./dotenv": {
       "coffre:source": "./src/dotenv.ts",
       "types": "./dist/dotenv.d.ts",
       "default": "./dist/dotenv.js"
     },
+    "./encoding": {
+      "coffre:source": "./src/encoding.ts",
+      "types": "./dist/encoding.d.ts",
+      "default": "./dist/encoding.js"
+    },
     "./envelope": {
       "coffre:source": "./src/envelope.ts",
       "types": "./dist/envelope.d.ts",
       "default": "./dist/envelope.js"
+    },
+    "./errors": {
+      "coffre:source": "./src/errors.ts",
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
     },
     "./identity": {
       "coffre:source": "./src/identity/index.ts",

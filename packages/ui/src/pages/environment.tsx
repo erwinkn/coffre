@@ -184,7 +184,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
   const addDraft = (key = '') => dispatch({ type: 'add', draft: { id: nextDraftId.current++, key, value: '', sensitivity: 'secret' } });
 
   function send(batch: SaveSecretsVars, row?: string | number) {
-    dispatch({ type: 'discard', row });
+    dispatch({ type: 'discard', ...(row === undefined ? {} : { row }) });
     void save(batch).catch((error: unknown) => {
       const mutationKey = changeKey(queryKeys.secrets(here));
       for (const each of queryClient.getMutationCache().findAll({ mutationKey })) if (each.state.variables === batch) dismiss(each.mutationId);
@@ -205,7 +205,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
     const batch = row === undefined ? { active, drafts, changes } : single(row, active);
     const sensitive = madeSensitive(active, batch.drafts, batch.changes);
     if (sensitive.length === 0) send(batch, id);
-    else open({ kind: 'sensitive', keys: sensitive, batch, row: id });
+    else open({ kind: 'sensitive', keys: sensitive, batch, ...(id === undefined ? {} : { row: id }) });
   }
 
   function readyAlone(edit: SecretDraft | { entry: SecretKey; change: SecretChange }) {

@@ -4,8 +4,8 @@ import { stricter } from './sensitivity.ts';
 
 export type Companion = { key: string; value: string; sensitivity?: 'secret' | 'sensitive' };
 
-export type SecretDraft = { id: number; key: string; value: string; companion?: Companion; recipe?: string; sensitivity: Sensitivity };
-export type SecretChange = { key: string; value: string | null; archived: boolean; companion?: Companion; recipe?: string; sensitivity?: Sensitivity };
+export type SecretDraft = { id: number; key: string; value: string; companion?: Companion | undefined; recipe?: string | undefined; sensitivity: Sensitivity };
+export type SecretChange = { key: string; value: string | null; archived: boolean; companion?: Companion | undefined; recipe?: string | undefined; sensitivity?: Sensitivity | undefined };
 
 export function valueEdit(
   from: { start: string; level: Sensitivity | null },
@@ -27,7 +27,7 @@ export type SecretPatch = Record<
   | null
 >;
 
-type ValueEdit = { recipe?: string; companion?: Companion; sensitivity?: Sensitivity };
+type ValueEdit = { recipe?: string | undefined; companion?: Companion | undefined; sensitivity?: Sensitivity | undefined };
 
 const generationOf = (key: string, edit: ValueEdit): Generation | undefined =>
   edit.recipe === undefined ? undefined : edit.companion === undefined ? { recipe: edit.recipe } : { recipe: edit.recipe, pair: { private: key, public: edit.companion.key.trim() } };

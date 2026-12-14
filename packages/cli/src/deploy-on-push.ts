@@ -129,7 +129,7 @@ export class GitHubRepository {
         'x-github-api-version': '2022-11-28',
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     if (!response.ok) {
       const { message } = (await response.json().catch(() => ({}))) as { message?: string };

@@ -49,6 +49,7 @@ export class AwsKmsKekProvider implements KekProvider {
       );
     }
     const [, partition, region] = match;
+    if (region === undefined) throw new Error(`KMS key ARN "${options.keyArn}" has no region`);
     this.keyId = options.keyArn;
     this.#region = region;
     this.#url = new URL(`https://kms.${region}.amazonaws.com${partition === 'aws-cn' ? '.cn' : ''}/`);
@@ -64,6 +65,7 @@ export class AwsKmsKekProvider implements KekProvider {
       Plaintext: base64(dek),
       EncryptionContext: encryptionContext(ctx),
     }, operation);
+    if (CiphertextBlob === undefined) throw new KekUnavailableError('KMS Encrypt returned no CiphertextBlob');
     return {
       kekProvider: this.provider,
       kekId: this.keyId,
@@ -82,6 +84,7 @@ export class AwsKmsKekProvider implements KekProvider {
       EncryptionContext: encryptionContext(ctx),
     }, operation);
     if (KeyId !== this.keyId) throw new KekRefusedError(`KMS decrypted under ${KeyId}, not ${this.keyId}`, true);
+    if (Plaintext === undefined) throw new KekRefusedError('KMS Decrypt returned no Plaintext', true);
     const dek = Buffer.from(Plaintext, 'base64');
     if (dek.length !== DEK_BYTES) {
       dek.fill(0);

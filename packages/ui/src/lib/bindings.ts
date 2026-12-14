@@ -221,10 +221,22 @@ export function bindingOf(
     if (form.reusable) {
       const called = needed(form.called, 'The called workflow');
       const sha = needed(form.sha, "The called workflow's commit");
-      if (form.anyRepository) return { ...githubReusable({ repositoryId: null, ownerId: ids.ownerId, ref, events, called, sha, environment }), issuer: null };
+      if (form.anyRepository) return { ...githubReusable({ repositoryId: null, ownerId: ids.ownerId, ref, events, called, sha, ...(environment === undefined ? {} : { environment }) }), issuer: null };
       const caller = form.workflow.trim() === '' ? undefined : { repository: ids.github, workflow: form.workflow.trim() };
       const repositoryId = needed(ids.repositoryId ?? '', "The repository's ID");
-      return { ...githubReusable({ repositoryId, ownerId: ids.ownerId, ref, events, called, sha, caller, environment }), issuer: null };
+      return {
+        ...githubReusable({
+          repositoryId,
+          ownerId: ids.ownerId,
+          ref,
+          events,
+          called,
+          sha,
+          ...(caller === undefined ? {} : { caller }),
+          ...(environment === undefined ? {} : { environment }),
+        }),
+        issuer: null,
+      };
     }
     return {
       ...githubWorkflow({
@@ -234,7 +246,7 @@ export function bindingOf(
         workflow: needed(form.workflow, 'The workflow file'),
         ref,
         events,
-        environment,
+        ...(environment === undefined ? {} : { environment }),
       }),
       issuer: null,
     };

@@ -140,6 +140,7 @@ export async function sealingRace(deployment: Deployment, people: People): Promi
         pending = admin.api.access.set(person.member, { [DEV]: 'developer' }).then(
           (value) => ({ value }), (error: unknown) => ({ error }),
         );
+        expect(login !== undefined && owner !== undefined, 'missing database session metadata');
         await until("the vault's change waiting on the change lock", async () => {
           const waiting = await query(sql, `SELECT pid FROM pg_stat_activity WHERE datname = current_database()
             AND usename = $1 AND $2 = ANY(pg_blocking_pids(pid))`, [login.name, owner.pid]);

@@ -2,7 +2,7 @@ import type { JsonObject } from '@coffre/client';
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 
-import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, rows, session, user, write } from '@coffre/vault/testing';
+import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, session, user, write } from '@coffre/vault/testing';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
 
@@ -27,8 +27,12 @@ beforeEach(async () => {
     world,
     ...rows('projects', market),
     ...rows('environments', environment(market, 'dev')),
-    ...rows('roles', ...[['viewer', ['secret.read']], ['maintainer', ['secret.read', 'secret.write', 'environment.manage']], ['manager', ['secret.read', 'grant.manage']]].map(([id, permissions]) => ({ instance: false, id: id as string, name: id as string, description: '', permissions: permissions as string[], protected: [] })),
-      ...[['owner', ['secret.read', 'secret.write', 'grant.manage', 'project.manage', 'environment.manage', 'audit.read']], ['member', []]].map(([id, permissions]) => ({ instance: true, id: id as string, name: id as string, description: '', permissions: permissions as string[], protected: [] }))),
+    ...rows('roles',
+      role(false, 'viewer', ['secret.read'], []),
+      role(false, 'maintainer', ['secret.read', 'secret.write', 'environment.manage'], []),
+      role(false, 'manager', ['secret.read', 'grant.manage'], []),
+      role(true, 'owner', ['secret.read', 'secret.write', 'grant.manage', 'project.manage', 'environment.manage', 'audit.read'], []),
+      role(true, 'member', [], [])),
     ...rows('principals', principal(cy, { role: 'owner' }), principal(bo), principal(eve), principal(ci)),
     ...rows('policy', instance()),
     ...rows('grants', grant(bo, 'manager', { project: market }), grant(eve, 'viewer', { project: market }), grant(ci, 'maintainer', { project: market })),

@@ -1,3 +1,4 @@
+import { asEnvironmentId, asUserPrincipalId } from '@coffre/core/brands';
 import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import { createHash, createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 
@@ -22,8 +23,8 @@ export type Adopting = Pick<ResolvedVaultConfig, 'keks' | 'owners' | 'signingKey
 export async function adopt(signer: Signer, vault: Pick<Running, 'db' | 'keys' | 'now'>, config: Adopting): Promise<number | false> {
   const entry = await vault.db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`);
-    const [{ begun }] = await rowsOf<{ begun: boolean }>(tx, sql`SELECT EXISTS (SELECT FROM log_head WHERE kept_size > 0) OR EXISTS (SELECT FROM log) OR EXISTS (SELECT FROM log_pending) AS begun`);
-    if (begun) return null;
+    const [row] = await rowsOf<{ begun: boolean }>(tx, sql`SELECT EXISTS (SELECT FROM log_head WHERE kept_size > 0) OR EXISTS (SELECT FROM log) OR EXISTS (SELECT FROM log_pending) AS begun`);
+    if (row?.begun) return null;
     if (!signer.blank) throw new Error('the database shows no log, and its signer has signed one or is told of one: someone emptied it; it is not adopted again');
     const newest = async (action: (typeof LEGACY_ACTIONS)[number]) =>
       (await tx.select().from(auditArchive).where(and(eq(auditArchive.author, 'vault'), eq(auditArchive.action, action), eq(auditArchive.decision, 'allow'))).orderBy(desc(auditArchive.seq)).limit(1))[0] ?? null;
@@ -42,10 +43,10 @@ export async function adopt(signer: Signer, vault: Pick<Running, 'db' | 'keys' |
     await tx.insert(policy).values({ onlyRow: true, serviceAccounts: JSON.stringify(settings), workloadsFrozenAt: freeze?.action === 'workload.freeze' ? new Date(freeze.at) : null, changedAt: at, changedBy: VAULT });
     if (edits.protected.length > 0) {
       const deleted = tx.select({ id: projects.id }).from(projects).where(tombstone(projects.slug));
-      await tx.update(environments).set({ protected: true }).where(and(inArray(environments.id, edits.protected), not(tombstone(environments.slug)), notInArray(environments.projectId, deleted)));
+      await tx.update(environments).set({ protected: true }).where(and(inArray(environments.id, edits.protected.map(asEnvironmentId)), not(tombstone(environments.slug)), notInArray(environments.projectId, deleted)));
     }
     if (config.owners.length > 0) {
-      const named = config.owners.map((email) => ({ id: `user:${email}`, status: 'active', role: 'owner', scope: null, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: at, createdBy: VAULT, statusChangedAt: at, statusChangedBy: VAULT, frozenAt: null }));
+      const named = config.owners.map((email) => ({ id: asUserPrincipalId(`user:${email}`), status: 'active' as const, role: 'owner', scope: null, generation: 0, passkeys: null, passkeysResetAt: null, createdAt: at, createdBy: VAULT, statusChangedAt: at, statusChangedBy: VAULT, frozenAt: null }));
       const kept = sql`${principals.status} = 'active'`;
       await tx.insert(principals).values(named).onConflictDoUpdate({
         target: principals.id,

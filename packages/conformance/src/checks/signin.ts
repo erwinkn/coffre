@@ -59,7 +59,7 @@ export async function forgedApproval(deployment: Deployment, people: People): Pr
   await using(deployment.database(), async (sql) => {
     const [row] = await query(sql, 'SELECT * FROM device_logins WHERE user_code = $1', [device.user_code]);
     const [standing] = await query<{ generation: number }>(sql, 'SELECT generation FROM principals WHERE id = $1', [person.member]);
-    expect(row !== undefined, 'no device row to forge');
+    expect(row !== undefined && standing !== undefined, 'no device row to forge');
     await query(sql, `UPDATE device_logins SET decision = 'approved', decided_at = $1, principal = $2, generation = $3 WHERE id = $4`,
       [new Date(), person.member, standing.generation, row.id]);
     try {
@@ -88,6 +88,7 @@ export async function editedGeneration(deployment: Deployment, people: People): 
     await admit(admin, principal, { 'conformance/dev': 'viewer' });
     const [current] = await query(sql, 'SELECT * FROM credentials WHERE id = $1', [old.id]);
     const [standing] = await query<{ generation: number }>(sql, 'SELECT generation FROM principals WHERE id = $1', [principal]);
+    expect(current !== undefined && standing !== undefined, 'missing credential or principal row');
     await restoreRow(sql, 'credentials', { ...old, generation: standing.generation }, 'id');
     try {
       const response = await fetch(`${deployment.origin}/api/me`, { headers: { authorization: `Bearer ${issued.token}` } });

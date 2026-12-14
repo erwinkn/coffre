@@ -157,7 +157,7 @@ async function loggedFor(name: string): Promise<{ action: string; purpose?: stri
   return bodies
     .map(({ body }) => parseJson(body) as { action: string; detail: { purpose?: string; credential?: string; keys?: { key: string }[] } })
     .filter((entry) => entry.detail.credential === name)
-    .map((entry) => ({ action: entry.action, purpose: entry.detail.purpose, keys: (entry.detail.keys ?? []).map((key) => key.key) }));
+    .map((entry) => ({ action: entry.action, ...(entry.detail.purpose === undefined ? {} : { purpose: entry.detail.purpose }), keys: (entry.detail.keys ?? []).map((key) => key.key) }));
 }
 
 async function callsOf<T>(run: () => Promise<T>): Promise<string[]> {

@@ -22,7 +22,12 @@ let billing: ReturnType<typeof project>;
 let prod: ReturnType<typeof environment>;
 let staging: ReturnType<typeof environment>;
 let there: ReturnType<typeof environment>;
-let [stripe, signing, flag, url, localSensitive, link]: ReturnType<typeof secret>[] = [];
+let stripe: ReturnType<typeof secret>;
+let signing: ReturnType<typeof secret>;
+let flag: ReturnType<typeof secret>;
+let url: ReturnType<typeof secret>;
+let localSensitive: ReturnType<typeof secret>;
+let link: ReturnType<typeof secret>;
 beforeEach(async () => {
   await emptyDatabase(world.owner);
   world.memory.reads.clear();

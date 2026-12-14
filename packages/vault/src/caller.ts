@@ -1,3 +1,4 @@
+import { isServicePrincipal, type PrincipalId } from '@coffre/core/brands';
 import type { JsonObject, JsonValue } from '@coffre/core/schemas';
 import { browserSessionStands, nonBrowserCredentialStands, type PasskeyPolicy } from '@coffre/core/passkeys';
 import { allows, commonCredentialScope, EVERYWHERE, isCredentialScope, isInstanceRole, isScope, scopeWithReads, type CredentialScope, type Holdings, type Permission, type Policy, type RoleDefinition } from '@coffre/core/access';
@@ -52,7 +53,7 @@ export type Workload = {
 export type Mcp = { connection: Row<typeof credentials>; client: string; scopes: McpScope[] };
 
 export type Caller = {
-  principal: string;
+  principal: PrincipalId;
   credential: Row<typeof credentials>;
   holds: Holdings & { policy: Policy };
   workload: Workload | null;
@@ -222,7 +223,7 @@ export type BoundCaller = Omit<Caller, 'credential' | 'mcp' | 'workload'> & {
 
 export function boundCallerOf(rows: Pick<CallerRows, 'principal' | 'grants' | 'roles' | 'environments' | 'binding' | 'policy'>, service: string, workloads: Workloads, at: number): BoundCaller | { refused: Stop } | null {
   const [principal] = rows.principal;
-  if (workloads === null || principal === undefined || principal.id !== service || !service.startsWith('token:') || principal.status !== 'active') return null;
+  if (workloads === null || principal === undefined || !isServicePrincipal(service) || principal.id !== service || principal.status !== 'active') return null;
   const scope = principal.scope === null ? EVERYWHERE : parsed(principal.scope);
   if (!isScope(scope)) return null;
   const live = rows.binding
@@ -370,7 +371,7 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   const refused = asking === null ? 'unauthenticated' : (asking.workload?.stop ?? (asking.workload?.narrowed === true ? 'narrowed' : null));
   if (asking === null || refused !== null) {
     memory.callers.delete(key);
-    return { refused: refused! };
+    return { refused: refused ?? 'unauthenticated' };
   }
   await touch(vault, asking.mcp?.connection ?? asking.credential, shown.ip, at);
   if (memory.seconds > 0 && generation === memory.callers.generation && (memory.callers.get(key)?.at ?? -Infinity) <= found.at) {

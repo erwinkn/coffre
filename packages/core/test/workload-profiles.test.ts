@@ -167,7 +167,7 @@ function issued(platform: Platform, extra: JsonObject = {}): JsonObject {
   const binding = bindingOf(platform);
   const [aud] = expectedAudiences(binding.profile, binding.policy, { publicUrl: ORIGIN, jkt: JKT });
   const iat = seconds() - 5;
-  return { ...platform.token, aud: platform.profile === 'kubernetes' ? [aud] : aud, iat, nbf: iat, exp: iat + platform.lifetime, ...extra };
+  return { ...platform.token, aud: platform.profile === 'kubernetes' ? [aud!] : aud, iat, nbf: iat, exp: iat + platform.lifetime, ...extra };
 }
 
 function without(token: JsonObject, name: string): JsonObject {

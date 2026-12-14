@@ -4,6 +4,7 @@ import { after, beforeEach, test } from 'node:test';
 
 import { INSTANCE_ROLES, ROLES } from '@coffre/core/access';
 import { deriveLogKey, sealEntry, type LogFields } from '@coffre/core/audit';
+import { asEnvironmentId, asOperationId, asProjectId, asSecretId, asSecretVersionId, newSecretVersionId } from '@coffre/core/brands';
 import { encrypt, ownerKey, type SecretContext } from '@coffre/core/envelope';
 import type { Transaction } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
@@ -57,7 +58,17 @@ async function archived(action: string, metadata: object, more: Partial<LogField
   };
   const prevHash = randomBytes(32);
   const { mac, hash } = sealEntry(forged === true ? { ...key, key: randomBytes(32) } : key, prevHash, fields);
-  await vault.owner.insert(auditArchive).values({ ...fields, prevHash, mac, hash });
+  await vault.owner.insert(auditArchive).values({
+    ...fields,
+    projectId: fields.projectId === null ? null : asProjectId(fields.projectId),
+    environmentId: fields.environmentId === null ? null : asEnvironmentId(fields.environmentId),
+    secretId: fields.secretId === null ? null : asSecretId(fields.secretId),
+    secretVersionId: fields.secretVersionId === null ? null : asSecretVersionId(fields.secretVersionId),
+    operationId: fields.operationId === null ? null : asOperationId(fields.operationId),
+    prevHash,
+    mac,
+    hash,
+  });
 }
 
 async function value14(of: Fresh<typeof secrets>, text: string, more: { sensitive?: boolean; plain?: boolean; owner?: string } = {}): Promise<Fresh<typeof secrets>> {
@@ -67,7 +78,7 @@ async function value14(of: Fresh<typeof secrets>, text: string, more: { sensitiv
   const wrapped = await vault.keks.wrap(dek, named);
   const version = of.versions + 1;
   const row = {
-    id: crypto.randomUUID(), secretId: of.id, version, envelopeVersion: 1, ...encrypt(Buffer.from(text), ids, dek), wrappedDek: wrapped.bytes, kekProvider: wrapped.kekProvider, kekId: wrapped.kekId, kekVersion: wrapped.kekVersion,
+    id: newSecretVersionId(), secretId: of.id, version, envelopeVersion: 1, ...encrypt(Buffer.from(text), ids, dek), wrappedDek: wrapped.bytes, kekProvider: wrapped.kekProvider, kekId: wrapped.kekId, kekVersion: wrapped.kekVersion,
     createdAt: new Date(0), firstWrittenAt: new Date(0), createdBy: ada, plaintext: more.plain ? text : null, sensitive: more.sensitive === true,
   };
   versions.push(row);
@@ -86,7 +97,7 @@ async function upgraded() {
   const stripe = await value14(secret(prod, 'STRIPE_KEY'), 'sk_live', { sensitive: true });
   const own = await value14(secret(mine, 'DATABASE_URL'), 'postgres://ada', { owner: ada });
   const erased = { ...secret(prod, 'ERASED'), versions: 1, currentVersion: 1, nature: 'secret' as const };
-  versions.push({ ...versions.at(-1)!, id: crypto.randomUUID(), secretId: erased.id, version: 1, ciphertext: Buffer.alloc(0), wrappedDek: Buffer.alloc(0), plaintext: null, sensitive: false });
+  versions.push({ ...versions.at(-1)!, id: newSecretVersionId(), secretId: erased.id, version: 1, ciphertext: Buffer.alloc(0), wrappedDek: Buffer.alloc(0), plaintext: null, sensitive: false });
   await vault.owner.insert(projects).values([market, dropped]);
   await vault.owner.insert(environments).values([prod, vaulted, mine, gone, within]);
   await vault.owner.insert(secrets).values([database, flag, stripe, own, erased]);
@@ -162,8 +173,8 @@ async function racing<A, B>(hold: (tx: Transaction) => Promise<A>, then: (tx: Tr
     let settled = false;
     adoption.then(() => (settled = true), () => (settled = true));
     for (;;) {
-      const [{ waiting }] = await rowsOf<{ waiting: number }>(tx, sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
-      if (waiting > 0 || settled) break;
+      const waitRows = await rowsOf<{ waiting: number }>(tx, sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+      if ((waitRows[0]?.waiting ?? 0) > 0 || settled) break;
     }
     await then(tx);
     return [adoption];

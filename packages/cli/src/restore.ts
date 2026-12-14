@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { asEnvironmentId, asProjectId, asSecretId } from '@coffre/core/brands';
 import { ENVELOPE_VERSION, open, type Envelope } from '@coffre/core/envelope';
 import { Edge, edgeOf, HASH_SIZE, tileKey, WIDTH, type Tile, type TileKey } from '@coffre/core/log';
 import { type PostgresClient } from '@coffre/db/connect';
@@ -723,7 +724,7 @@ async function openValues(client: PostgresClient, keys: VaultKeys, adopted: bool
           authTag: row.auth_tag,
           ciphertext: row.ciphertext,
         };
-        const context = contextOf({ id: row.secret_id, projectId: row.project_id, environmentId: row.environment_id }, row, row.owner);
+        const context = contextOf({ id: asSecretId(row.secret_id), projectId: asProjectId(row.project_id), environmentId: asEnvironmentId(row.environment_id) }, row, row.owner);
         outcome = await open(envelope, context, keks).then(
           (value) => {
             const same = row.plaintext === null || value.toString('utf8') === row.plaintext;
@@ -737,7 +738,7 @@ async function openValues(client: PostgresClient, keys: VaultKeys, adopted: bool
         continue;
       } else {
         const version = {
-          secretId: row.secret_id,
+          secretId: asSecretId(row.secret_id),
           version: row.version,
           sensitive: row.sensitive,
           kekProvider: row.kek_provider,

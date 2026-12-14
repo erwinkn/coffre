@@ -1,3 +1,5 @@
+import type { Permission } from '@coffre/core/access';
+import { asProxyRouteName, asSha256Hex, newEnrollmentId } from '@coffre/core/brands';
 import { parseJson } from '@coffre/core/schemas';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -306,7 +308,7 @@ test('a scope uses its issued permissions or the historical builtin, even when i
   assert.deepEqual(await got({ ...issued, purpose: 'use' }), { DATABASE_URL: 'postgres://prod' });
   await vault.owner.execute(sql`DELETE FROM roles WHERE instance AND id = 'owner'`);
   assert.equal(await got(old), 'no_access');
-  await amend(vault, 'roles', sql`instance AND id = 'member'`, { permissions: READS });
+  await amend(vault, 'roles', sql`instance AND id = 'member'`, { permissions: READS as Permission[] });
   assert.deepEqual(await got(old), { DATABASE_URL: 'postgres://prod' });
 });
 
@@ -1307,7 +1309,7 @@ test('stored routes confirm their own digest and isolate memory across code, nam
   Object.assign(vault, { memory: memoryOf(2, 300) });
   const first = tokenOf('{}').toString('hex');
   const next = tokenOf('[]').toString('hex');
-  const route = { name: 'payments', definition: '{}', digest: first, savedAt: new Date(vault.now()), savedBy: cy };
+  const route = { name: asProxyRouteName('payments'), definition: '{}', digest: asSha256Hex(first), savedAt: new Date(vault.now()), savedBy: cy };
   const proxy = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use', upstream: { credential: route.name } });
   assert.deepEqual(await got(proxy), { FLAG: 'on' });
   assert.equal(await got({ ...proxy, route: first }), 'route_changed');
@@ -1315,7 +1317,7 @@ test('stored routes confirm their own digest and isolate memory across code, nam
   const result = await use(vault, { ...proxy, route: first });
   assert.ok('route' in result && result.route === first);
   assert.equal(await got({ ...proxy, upstream: { credential: 'other' }, route: first }), 'route_changed');
-  await amend(vault, 'proxyRoutes', sql`true`, { definition: '[]', digest: next });
+  await amend(vault, 'proxyRoutes', sql`true`, { definition: '[]', digest: asSha256Hex(next) });
   assert.deepEqual(await got({ ...proxy, route: next }), { FLAG: 'on' });
   vault.tick(3000);
   unreachable();
@@ -1325,7 +1327,7 @@ test('stored routes confirm their own digest and isolate memory across code, nam
 
 test('plan digests cover every verified route and a bad MAC prevents opening any value', async () => {
   const definition = '{}';
-  const route = { name: 'payments', definition, digest: tokenOf(definition).toString('hex'), savedAt: new Date(vault.now()), savedBy: cy };
+  const route = { name: asProxyRouteName('payments'), definition, digest: asSha256Hex(tokenOf(definition).toString('hex')), savedAt: new Date(vault.now()), savedBy: cy };
   const plan = ask('ada', 'market/prod', ['FLAG'], { purpose: 'use', upstream: null, fresh: true });
   const expose = { ...plan, purpose: 'expose' };
   const held = await peek(vault, plan);
@@ -1341,7 +1343,8 @@ test('plan digests cover every verified route and a bad MAC prevents opening any
   assert.equal(found.opened.size, 0);
   assert.deepEqual(await peek(vault, plan), { refused: 'route_changed' });
   assert.equal(await got(expose), 'route_changed');
-  assert.deepEqual(await got({ ...proxy, route: undefined }), { FLAG: 'on' });
+  const { route: _route, ...withoutRoute } = proxy;
+  assert.deepEqual(await got(withoutRoute), { FLAG: 'on' });
 });
 
 test('warm vault.use memoizes ReadIndex and Decided until the earliest expiry and single-row clock CTE returns ms databaseTime', async () => {
@@ -1367,7 +1370,7 @@ test('warm vault.use memoizes ReadIndex and Decided until the earliest expiry an
   assert.equal(await got(asked), 'unauthenticated', 'cached decision invalidates exactly at credential expiry');
 
   const enrollBinding = binding(ci, { profile: 'enrollment', policy: '{}' });
-  const enrollCodeId = randomUUID();
+  const enrollCodeId = newEnrollmentId();
   const enrolled = session('enroll-tok', enrollBinding, { enrollmentId: enrollCodeId, scope: JSON.stringify([{ projectId: w.market.id, environmentId: w.prod.id, role: 'viewer' }]), jkt: 'proof-jkt', expiresAt: new Date(vault.now() + 60_000), notAfter: new Date(vault.now() + 60_000) });
   await write(
     vault,

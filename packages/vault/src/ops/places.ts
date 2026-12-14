@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 import { allows, makesProjects, ownsProject, runsInstance, useOnly } from '@coffre/core/access';
+import { asSecretId, asSecretVersionId, isUserPrincipal, newEnvironmentId, newProjectId } from '@coffre/core/brands';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { PROJECT_PAGES } from '@coffre/core/pages';
 import { tombstoneOf, type JsonObject } from '@coffre/core/schemas';
@@ -37,7 +38,7 @@ function projectCreate(input: Presented & ProjectCreate, vault: Deciding): Opera
   const shown = presented(input);
   const { project: slug } = input;
   if (typeof slug !== 'string' || !SLUG.test(slug)) throw new TypeError('a project is made by a slug of 1 to 63 of a-z, 0-9 and -, starting with a letter or digit');
-  const id = randomUUID();
+  const id = newProjectId();
 
   const read = {
     route: part(proxyRoutes, sql`${proxyRoutes.name} = ${slug}`),
@@ -67,7 +68,7 @@ function environmentCreate(input: Presented & EnvironmentCreate, vault: Deciding
   if (!text(projectSlug) || typeof mine !== 'boolean' || (mine ? !text(named) || (input as { copy?: unknown }).copy !== undefined : !environmentSlug(named) || !(parentSlug === null || text(parentSlug)) || typeof input.protected !== 'boolean' || !copies(copy, parentSlug))) {
     throw new TypeError("an environment is made in a project by its slug, of 1 to 63 of a-z, 0-9 and -, none of a project's pages, with the environment it inherits from, the one it copies or neither, and whether it is protected; or as the caller's personal config of one");
   }
-  const id = randomUUID();
+  const id = newEnvironmentId();
   const seed = randomBytes(32);
   const slug = mine ? `${named.slice(0, 48)}-p-${randomBytes(4).toString('hex')}` : named;
   const baseSlug = copy?.from ?? parentSlug;
@@ -118,9 +119,11 @@ function environmentCreate(input: Presented & EnvironmentCreate, vault: Deciding
     decide({ caller, seen, at, unsealed, beside }) {
       const { place, parent } = placed(seen);
       if (place === undefined || parent === undefined) return { refused: 'no_access' };
+      let owner = null;
       if (mine) {
-        if (!caller.principal.startsWith('user:')) return { refused: 'not_a_person' };
+        if (!isUserPrincipal(caller.principal)) return { refused: 'not_a_person' };
         if (!caller.may('secret.read', parent!) && !caller.may('secret.use', parent!)) return { refused: 'no_access' };
+        owner = caller.principal;
       } else {
         if (!allows(caller.holds, 'environment.manage', { projectId: place.id })) return { refused: 'no_access' };
         if (parent !== null && !caller.may('secret.read', parent)) return { refused: 'no_access' };
@@ -130,7 +133,7 @@ function environmentCreate(input: Presented & EnvironmentCreate, vault: Deciding
       if (seen.taken.some((row) => (row.projectId === place.id && row.slug === slug) || (mine && row.parentId === parent!.id && row.owner === caller.principal))) return { refused: 'exists' };
 
       const guarded = !mine && (input.protected || parent?.protected === true);
-      const row = { id, projectId: place.id, slug, name: slug, createdAt: new Date(at), archivedAt: null, parentId: copy === undefined ? (parent?.id ?? null) : null, owner: mine ? caller.principal : null, protected: guarded, frozenCredentials: [] };
+      const row = { id, projectId: place.id, slug, name: slug, createdAt: new Date(at), archivedAt: null, parentId: copy === undefined ? (parent?.id ?? null) : null, owner, protected: guarded, frozenCredentials: [] };
       const forked = copy === undefined ? undefined : copied(seen, unsealed, { caller, place, from: parent!, made: row, copy, seed, at, heavy: overweight(beside?.weighed) });
       if (forked !== undefined && 'refused' in forked) return forked;
       return {
@@ -213,7 +216,7 @@ function copied(
     const kept = held !== asked && nature === 'sensitive';
     if (kept && !refers) return { refused: 'no_access' };
     if (kept && where.projectId !== place.id && !owns(caller, where.projectId)) return { refused: 'reference_not_owner' };
-    const secret = drawn(seed, `secret ${key}`);
+    const secret = asSecretId(drawn(seed, `secret ${key}`));
     const row = { id: secret, projectId: place.id, environmentId: made.id, key, createdAt: now, updatedAt: now, minVersion: null, archivedAt: null, folder: asked.folder, recipe: null, pairId: null, pairHalf: null };
     if ((copy.references || kept) && refers) {
       writes.push(put(secrets, { ...row, versions: 0, currentVersion: null, sourceId: held.id, sourceSetAt: now, sourceSetBy: caller.principal, nature: null }));
@@ -224,7 +227,7 @@ function copied(
       if (version === undefined) return { refused: heavy ? 'too_much_to_copy' : 'unreadable' };
       if (natureOf(version) !== nature) return { refused: 'unreadable' };
       writes.push(put(secrets, { ...row, versions: 1, currentVersion: 1, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature }));
-      values.push({ version: { id: drawn(seed, `version ${key}`), secretId: secret, version: 1, createdAt: now, createdBy: caller.principal, sensitive: nature === 'sensitive', firstWrittenAt: version.firstWrittenAt, plaintext: nature === 'plain' ? version.plaintext : null }, copy: version });
+      values.push({ version: { id: asSecretVersionId(drawn(seed, `version ${key}`)), secretId: secret, version: 1, createdAt: now, createdBy: caller.principal, sensitive: nature === 'sensitive', firstWrittenAt: version.firstWrittenAt, plaintext: nature === 'plain' ? version.plaintext : null }, copy: version });
       lines.push({ key, secret, version: 1, nature, copied: held.id, ...(asked.folder === null ? {} : { folder: asked.folder }) });
       if (copy.references) forked.copied.push(key);
     }

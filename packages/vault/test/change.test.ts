@@ -1,3 +1,16 @@
+import {
+  asGrantId,
+  asPrincipalId,
+  asSecretId,
+  asUserPrincipalId,
+  newEnvironmentId,
+  newGrantId,
+  newIdentityId,
+  newProjectId,
+  newSecretId,
+  newSecretVersionId,
+  type PrincipalId,
+} from '@coffre/core/brands';
 import { parseJson, type JsonObject } from '@coffre/core/schemas';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -40,17 +53,17 @@ const done = async <P extends Parts, A>(operation: Operation<P, A>): Promise<A> 
 };
 async function seenOf<T extends Sealed>(table: T, where: SQL = sql`true`): Promise<Row<T>[]> {
   let seen: Row<T>[] = [];
-  await prepare(vault, { read: { found: part(table, where) }, decide: ({ found }) => ((seen = found as Row<T>[]), { refused: 'only a read' }) });
+  await prepare(vault, { read: { found: part(table, where) }, decide: ({ found }) => ((seen = found as Row<T>[]), { refused: 'none' }) });
   return seen;
 }
 
 const at = new Date(Date.UTC(2026, 10, 13, 9, 30, 15, 123));
 const member = (id: string, role = 'member'): Fresh<typeof principals> => ({
-  id, passkeys: null, passkeysResetAt: null, status: 'active', role, scope: null, generation: 0, createdAt: at, createdBy: 'user:root@acme.example', statusChangedAt: at, statusChangedBy: 'user:root@acme.example', frozenAt: null,
+  id: asPrincipalId(id), passkeys: null, passkeysResetAt: null, status: 'active', role, scope: null, generation: 0, createdAt: at, createdBy: 'user:root@acme.example', statusChangedAt: at, statusChangedBy: 'user:root@acme.example', frozenAt: null,
 });
-const [ada, bo, cy] = ['user:ada@acme.example', 'user:bo@acme.example', 'user:cy@acme.example'];
+const [ada, bo, cy] = [asUserPrincipalId('user:ada@acme.example'), asUserPrincipalId('user:bo@acme.example'), asUserPrincipalId('user:cy@acme.example')];
 
-function setRole(caller: string, target: string, to: 'owner' | 'member' | 'removed') {
+function setRole(caller: PrincipalId, target: PrincipalId, to: 'owner' | 'member' | 'removed') {
   const read = {
     caller: part(principals, eq(principals.id, caller)),
     target: part(principals, eq(principals.id, target)),
@@ -61,10 +74,10 @@ function setRole(caller: string, target: string, to: 'owner' | 'member' | 'remov
     decide({ caller: [by], target: [who], owners }: Seen<typeof read>, now: number): { writes: Write[]; entry: Said; answer: string } | Refusal {
       const owner = (row?: Row<typeof principals>) => row?.status === 'active' && row.role === 'owner';
       if (!owner(by)) return { refused: 'not_owner' };
-      if (who === undefined || who.status === 'removed') return { refused: 'no_member' };
+      if (who === undefined || who.status === 'removed') return { refused: 'not_a_member' };
       if (owner(who) && to !== 'owner' && owners.length <= 1) return { refused: 'last_owner' };
       const { mac: _, ...kept } = who;
-      const row = to === 'removed'
+      const row: Fresh<typeof principals> = to === 'removed'
         ? { ...kept, status: 'removed', role: 'member', generation: who.generation + 1, statusChangedAt: new Date(now), statusChangedBy: caller }
         : { ...kept, role: to };
       return { writes: [put(principals, row, who)], entry: { ...said('member.role', caller), objects: [`principal:${target}`], detail: { to } }, answer: to };
@@ -172,8 +185,8 @@ test('a write compares against the rows as they are once it holds the lock, what
       await holder.execute(sql`SELECT pg_advisory_xact_lock(${sql.raw(String(CHANGE_LOCK))})`);
       const writes = prepared.map((one) => commit({ ...vault, db: fresh.db }, one as never));
       for (;;) {
-        const [{ waiting }] = await rowsOf<{ waiting: number }>(holder, sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
-        if (waiting === 3) return writes;
+        const rows = await rowsOf<{ waiting: number }>(holder, sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
+        if (rows[0]?.waiting === 3) return writes;
       }
     });
     assert.deepEqual((await Promise.all(landed)).filter(Boolean).length, 1, 'the first write changes an Owner row the other two counted');
@@ -186,9 +199,9 @@ test('a write compares against the rows as they are once it holds the lock, what
 
 test('a row that came since the read stops the write', async () => {
   await done(writing(put(principals, member(ada, 'owner'))));
-  const admit = (id: string) => {
+  const admit = (id: PrincipalId) => {
     const read = { caller: part(principals, eq(principals.id, ada)), named: part(principals, eq(principals.id, id)) };
-    return { read, decide: ({ named }: Seen<typeof read>) => (named.length > 0 ? { refused: 'taken' } : { writes: [put(principals, member(id))], entry: said('member.admit', ada), answer: null }) };
+    return { read, decide: ({ named }: Seen<typeof read>): { writes: Write[]; entry: Said; answer: null } | Refusal => (named.length > 0 ? { refused: 'taken' } : { writes: [put(principals, member(id))], entry: said('member.admit', ada), answer: null }) };
   };
   const [first, second] = [await prepare(vault, admit(bo)), await prepare(vault, admit(bo))];
   assert.equal(await commit(vault, first as never), true);
@@ -251,7 +264,7 @@ test('a refusal writes nothing, and a change logs what it replaced', async () =>
 });
 
 test('a change leaves what only says when a row was last used, and nothing else: an account\'s last sign-in is a change\'s to write', async () => {
-  const id = randomUUID();
+  const id = newIdentityId();
   const session = credential('ada-web', ada);
   const account: Fresh<typeof identities> = { id, provider: 'github', subject: '1', issuerHash: 'x', generation: 0, principal: ada, email: null, createdAt: at, createdBy: ada, lastSignInAt: null, revokedAt: null, revokedBy: null };
   await done(writing(put(principals, member(ada, 'owner')), put(identities, account), put(credentials, session)));
@@ -360,7 +373,7 @@ test('a change that is a use of a binding moves its last use on, to its entry\'s
   const read = { binding: part(bindings, eq(bindings.id, bound.id)), who: part(principals, eq(principals.id, ada)) };
   const exchange = (to: string, once?: Buffer): Operation<typeof read, string> => ({
     read,
-    decide: ({ binding: [found], who: [was] }) => ({ writes: [put(principals, member(ada, to), was!)], once, used: found!, entry: said('token.exchange', api), answer: to }),
+    decide: ({ binding: [found], who: [was] }) => ({ writes: [put(principals, member(ada, to), was!)], ...(once === undefined ? {} : { once }), used: found!, entry: said('token.exchange', api), answer: to }),
   });
   const lastUse = async () => (await rowsOf<{ at: string | null }>(vault.owner, sql`SELECT last_used_at AS at FROM bindings WHERE id = ${bound.id}`)).map(({ at }) => (at === null ? null : new Date(at).getTime()))[0];
   const entryAt = async () => (parseJson((await rowsOf<{ body: string }>(vault.owner, sql`SELECT body FROM log_pending ORDER BY id DESC LIMIT 1`))[0]!.body) as { at: number }).at;
@@ -495,12 +508,12 @@ test('a check runs between a change\'s read and its decision, on the rows read, 
 test('a row is dropped only as it was read', async () => {
   await done(writing(put(principals, member(ada, 'owner')), put(roles, { instance: false, id: 'deployer', name: 'Deployer', description: '', permissions: ['secret.use'], protected: [] })));
   const read = { role: part(roles, and(not(roles.instance), eq(roles.id, 'deployer'))) };
-  const remove: Operation<typeof read, null> = { read, decide: ({ role: [found] }) => (found === undefined ? { refused: 'no_role' } : { writes: [drop(roles, found)], entry: said('role.delete', ada), answer: null }) };
+  const remove: Operation<typeof read, null> = { read, decide: ({ role: [found] }) => (found === undefined ? { refused: 'invalid' } : { writes: [drop(roles, found)], entry: said('role.delete', ada), answer: null }) };
   const [first, second] = [await prepare(vault, remove), await prepare(vault, remove)];
   assert.equal(await commit(vault, first as never), true);
   assert.equal(await commit(vault, second as never), false);
   assert.deepEqual(await seenOf(roles), []);
-  assert.deepEqual(await change(vault, remove), { refused: 'no_role' });
+  assert.deepEqual(await change(vault, remove), { refused: 'invalid' });
 });
 
 test('a decision that writes around its read is a fault, not a change', async () => {
@@ -512,8 +525,8 @@ test('a decision that writes around its read is a fault, not a change', async ()
   await assert.rejects(change(vault, { read, decide: ({ found: [it] }: Seen<typeof read>) => ({ writes: [put(principals, member(bo), it!)], entry: said('test'), answer: null }) }), /moves its key/);
   const elsewhere = { id: randomUUID(), slug: 'gone', name: 'Gone', createdAt: at, archivedAt: at, folder: null } as Row<typeof projects>;
   await assert.rejects(change(vault, { read: nothing, decide: () => ({ writes: [], erase: { projects: [elsewhere] }, entry: said('test'), answer: null }) }), /erases the values of a place its decision read/);
-  const grant = { id: randomUUID(), principal: ada, generation: 0, projectId: randomUUID(), environmentId: null, role: 'viewer', expiresAt: null, grantedAt: at, grantedBy: ada };
-  await assert.rejects(change(vault, writing(put(grants, { ...grant, id: grant.id.toUpperCase() }))), /grants\.id: .* is not a uuid as Postgres stores one/);
+  const grant: Fresh<typeof grants> = { id: newGrantId(), principal: ada, generation: 0, projectId: newProjectId(), environmentId: null, role: 'viewer', expiresAt: null, grantedAt: at, grantedBy: ada };
+  await assert.rejects(change(vault, writing(put(grants, { ...grant, id: asGrantId(grant.id.toUpperCase()) }))), /grants\.id: .* is not a uuid as Postgres stores one/);
   await assert.rejects(change(vault, writing(put(grants, { ...grant, role: 5 as never }))), /grants\.role: 5 is not a text as Postgres stores one/);
   await assert.rejects(change(vault, writing(put(grants, { ...grant, grantedAt: new Date(Number.NaN) }))), /grants\.granted_at: null is not a time as Postgres stores one/);
   const entries = (await rowsOf(vault.owner, sql`SELECT 1 FROM log_pending`)).length;
@@ -584,19 +597,19 @@ test('a change that keeps losing answers busy', async () => {
 });
 
 test('a value is the current version of a secret the same change writes, in an environment it read, or the change is a fault', async () => {
-  const [place, id] = [randomUUID(), randomUUID()];
-  const environment: Fresh<typeof environments> = { id: place, projectId: randomUUID(), slug: 'prod', name: 'prod', createdAt: at, archivedAt: null, parentId: null, owner: null, protected: false, frozenCredentials: [] };
+  const [place, id] = [newEnvironmentId(), newSecretId()];
+  const environment: Fresh<typeof environments> = { id: place, projectId: newProjectId(), slug: 'prod', name: 'prod', createdAt: at, archivedAt: null, parentId: null, owner: null, protected: false, frozenCredentials: [] };
   const secret = (versions: number, currentVersion: number | null, nature: Fresh<typeof secrets>['nature'] = currentVersion === null ? null : 'secret'): Fresh<typeof secrets> => ({ id, projectId: environment.projectId, environmentId: place, key: 'A', createdAt: at, updatedAt: at, versions, currentVersion, minVersion: null, archivedAt: null, folder: null, sourceId: null, sourceSetAt: null, sourceSetBy: null, nature, recipe: null, pairId: null, pairHalf: null });
-  const version = (of: string, number: number, plaintext: string | null = null, sensitive = false) => ({ version: { id: randomUUID(), secretId: of, version: number, createdAt: at, firstWrittenAt: at, createdBy: ada, plaintext, sensitive }, text: Buffer.from('x') });
+  const version = (of: string, number: number, plaintext: string | null = null, sensitive = false) => ({ version: { id: newSecretVersionId(), secretId: asSecretId(of), version: number, createdAt: at, firstWrittenAt: at, createdBy: ada, plaintext, sensitive }, text: Buffer.from('x') });
   const here = put(environments, environment);
   const tries: [string, Write[], ReturnType<typeof version>, RegExp][] = [
     ['no secret written', [here], version(id, 1), /current version of a secret it writes/],
-    ['another secret written', [here, put(secrets, secret(1, 1))], version(randomUUID(), 1), /current version/],
+    ['another secret written', [here, put(secrets, secret(1, 1))], version(newSecretId(), 1), /current version/],
     ['an older number than its secret is at', [here, put(secrets, secret(2, 2))], version(id, 1), /current version/],
     ['a number its secret counts past', [here, put(secrets, secret(2, 1))], version(id, 1), /current version/],
     ['a secret left with no value', [here, put(secrets, secret(1, null))], version(id, 1), /current version/],
     ['an environment neither read nor written', [put(secrets, secret(1, 1))], version(id, 1), /that it read/],
-    ['an environment of another project', [put(environments, { ...environment, projectId: randomUUID() }), put(secrets, secret(1, 1))], version(id, 1), /of its project/],
+    ['an environment of another project', [put(environments, { ...environment, projectId: newProjectId() }), put(secrets, secret(1, 1))], version(id, 1), /of its project/],
     ['a plain copy that is not the value', [here, put(secrets, secret(1, 1, 'plain'))], version(id, 1, 'y'), /copy is the value/],
     ['a plain value of a secret its row says is a secret', [here, put(secrets, secret(1, 1))], version(id, 1, 'x'), /sealed as plain .* says secret/],
     ['a secret value of a secret its row says is sensitive', [here, put(secrets, secret(1, 1, 'sensitive'))], version(id, 1), /sealed as secret .* says sensitive/],
@@ -616,7 +629,7 @@ test('a value is the current version of a secret the same change writes, in an e
 });
 
 test('a refused change is logged once a minute for who asked and what, and the log never costs its refusal', async (t) => {
-  const refusing = (reason: string, actor: string | null = ada, action = 'member.role'): Operation<typeof nothing, null> => ({
+  const refusing = (reason: Refusal['refused'], actor: string | null = ada, action = 'member.role'): Operation<typeof nothing, null> => ({
     read: nothing,
     decide: () => ({ refused: reason }),
     denied: (_seen, _at, refusal) => (actor === null ? null : { action: action as Said['action'], actor, credential: null, request: null, ip: null, objects: [], detail: { refused: refusal.refused } }),
@@ -642,7 +655,7 @@ test('a refused change is logged once a minute for who asked and what, and the l
   vault.tick(1);
   await change(vault, refusing('not_owner'));
   assert.deepEqual((await logged()).map((entry) => entry.actor), [ada, bo, bo, ada]);
-  await change(vault, { read: nothing, decide: () => ({ refused: 'no' }) });
+  await change(vault, { read: nothing, decide: () => ({ refused: 'not_allowed' }) });
   assert.equal((await logged()).length, 4);
 
   const errors = t.mock.method(console, 'error', () => {});
@@ -662,6 +675,6 @@ test('a refused change is logged once a minute for who asked and what, and the l
   }
   await change(vault, refusing('not_owner'));
   assert.equal((await logged()).length, 5);
-  assert.deepEqual(await change(vault, { read: nothing, decide: () => ({ refused: 'no' }), denied: () => { throw new Error('nothing to say'); } }), { refused: 'no' });
+  assert.deepEqual(await change(vault, { read: nothing, decide: () => ({ refused: 'not_allowed' }), denied: () => { throw new Error('nothing to say'); } }), { refused: 'not_allowed' });
   assert.deepEqual([errors.mock.callCount(), (await logged()).length], [2, 5]);
 });

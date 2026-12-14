@@ -2,6 +2,7 @@ import type { JsonObject } from '@coffre/client';
 import type { Queryable } from '@coffre/db';
 import { rowsOf } from '@coffre/db/dialect';
 import { sql } from 'drizzle-orm';
+import { z } from 'zod';
 
 import { iso, isoOrNull, liveSlug } from './sql.ts';
 
@@ -38,6 +39,74 @@ export type ChainRead = {
 
 type Wire = JsonObject;
 
+const projectWire = z.object({
+  id: z.string(),
+  slug: z.string(),
+  archived: z.boolean(),
+});
+
+const environmentWire = projectWire.extend({
+  projectId: z.string(),
+  parentId: z.string().nullable(),
+  owner: z.string().nullable(),
+  protected: z.boolean(),
+});
+
+const currentWire = z.object({
+  id: z.string(),
+  createdAt: z.string(),
+  createdBy: z.string(),
+  plaintext: z.string().nullable().optional(),
+});
+
+const secretWire = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  environmentId: z.string(),
+  key: z.string(),
+  archived: z.boolean(),
+  folder: z.string().nullable(),
+  sourceId: z.string().nullable(),
+  sourceSetBy: z.string().nullable(),
+  sourceSetAt: z.string().nullable().optional(),
+  currentVersion: z.number().nullable(),
+  nature: z.enum(['plain', 'secret', 'sensitive']).nullable(),
+  recipe: z.string().nullable(),
+  pairId: z.string().nullable(),
+  pairHalf: z.enum(['private', 'public']).nullable(),
+  current: currentWire.nullable(),
+});
+
+const dismissedWire = z.object({
+  environmentId: z.string(),
+  key: z.string(),
+});
+
+const versionWire = z.object({
+  version: z.number(),
+  createdAt: z.string(),
+  createdBy: z.string(),
+  kek: z.string(),
+  plain: z.boolean(),
+  sensitive: z.boolean(),
+});
+
+const holderWire = z.object({ id: z.string() });
+
+const keyNameWire = z.object({
+  environmentId: z.string(),
+  key: z.string(),
+  folder: z.string().nullable(),
+  archived: z.boolean(),
+});
+
+const dismissedMetaWire = z.object({
+  environmentId: z.string(),
+  key: z.string(),
+  dismissedBy: z.string(),
+  dismissedAt: z.string(),
+});
+
 export const PROJECT = sql`jsonb_build_object('id', t.id, 'slug', t.slug, 'archived', t.archived_at IS NOT NULL)`;
 export const ENVIRONMENT = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'slug', t.slug, 'parentId', t.parent_id, 'owner', t.owner, 'archived', t.archived_at IS NOT NULL, 'protected', t.protected)`;
 export const SECRET = sql`jsonb_build_object('id', t.id, 'projectId', t.project_id, 'environmentId', t.environment_id, 'key', t.key, 'archived', t.archived_at IS NOT NULL, 'folder', t.folder,
@@ -45,32 +114,50 @@ export const SECRET = sql`jsonb_build_object('id', t.id, 'projectId', t.project_
   'current', (SELECT jsonb_build_object('id', v.id, 'createdAt', v.created_at, 'createdBy', v.created_by, 'plaintext', CASE WHEN t.nature = 'plain' THEN v.plaintext END)
     FROM secret_versions v WHERE v.secret_id = t.id AND v.version = t.current_version))`;
 
-export const projectOf = (row: Wire): ProjectRow => ({ id: row.id as string, slug: row.slug as string, archived: row.archived as boolean, deleted: (row.slug as string).includes('~') });
-export const environmentOf = (row: Wire): EnvironmentRow => ({
-  ...projectOf(row),
-  projectId: row.projectId as string,
-  parentId: row.parentId as string | null,
-  owner: row.owner as string | null,
-  protected: row.protected as boolean,
-});
-export const secretOf = (row: Wire): SecretRow => {
-  const current = row.current as Wire | null;
+export const projectOf = (row: Wire): ProjectRow => {
+  const parsed = projectWire.parse(row);
+  return { id: parsed.id, slug: parsed.slug, archived: parsed.archived, deleted: parsed.slug.includes('~') };
+};
+
+export const environmentOf = (row: Wire): EnvironmentRow => {
+  const parsed = environmentWire.parse(row);
   return {
-    id: row.id as string,
-    projectId: row.projectId as string,
-    environmentId: row.environmentId as string,
-    key: row.key as string,
-    archived: row.archived as boolean,
-    folder: row.folder as string | null,
-    sourceId: row.sourceId as string | null,
-    sourceSetBy: row.sourceSetBy as string | null,
-    sourceSetAt: isoOrNull((row.sourceSetAt ?? null) as string | null),
-    currentVersion: row.currentVersion as number | null,
-    nature: row.nature as Nature | null,
-    recipe: row.recipe as string | null,
-    pairId: row.pairId as string | null,
-    pairHalf: row.pairHalf as SecretRow['pairHalf'],
-    current: current === null ? null : { id: current.id as string, createdAt: iso(current.createdAt as string), createdBy: current.createdBy as string, plaintext: (current.plaintext ?? null) as string | null },
+    id: parsed.id,
+    slug: parsed.slug,
+    archived: parsed.archived,
+    deleted: parsed.slug.includes('~'),
+    projectId: parsed.projectId,
+    parentId: parsed.parentId,
+    owner: parsed.owner,
+    protected: parsed.protected,
+  };
+};
+
+export const secretOf = (row: Wire): SecretRow => {
+  const parsed = secretWire.parse(row);
+  return {
+    id: parsed.id,
+    projectId: parsed.projectId,
+    environmentId: parsed.environmentId,
+    key: parsed.key,
+    archived: parsed.archived,
+    folder: parsed.folder,
+    sourceId: parsed.sourceId,
+    sourceSetBy: parsed.sourceSetBy,
+    sourceSetAt: isoOrNull(parsed.sourceSetAt ?? null),
+    currentVersion: parsed.currentVersion,
+    nature: parsed.nature,
+    recipe: parsed.recipe,
+    pairId: parsed.pairId,
+    pairHalf: parsed.pairHalf,
+    current: parsed.current === null
+      ? null
+      : {
+          id: parsed.current.id,
+          createdAt: iso(parsed.current.createdAt),
+          createdBy: parsed.current.createdBy,
+          plaintext: parsed.current.plaintext ?? null,
+        },
   };
 };
 
@@ -100,10 +187,16 @@ export async function chainOf(db: Queryable, project: string, environment: strin
   for (const { part, row } of rows) {
     if (part === 'base') read.base = environmentOf(row);
     else if (part === 'mine') read.mine = environmentOf(row);
-    else if (part === 'project') read.projects.set(row.id as string, projectOf(row));
-    else if (part === 'environment') read.environments.set(row.id as string, environmentOf(row));
-    else if (part === 'secret') read.secrets.set(row.id as string, secretOf(row));
-    else read.dismissed.push({ environmentId: row.environmentId as string, key: row.key as string });
+    else if (part === 'project') {
+      const parsed = projectOf(row);
+      read.projects.set(parsed.id, parsed);
+    } else if (part === 'environment') {
+      const parsed = environmentOf(row);
+      read.environments.set(parsed.id, parsed);
+    } else if (part === 'secret') {
+      const parsed = secretOf(row);
+      read.secrets.set(parsed.id, parsed);
+    } else read.dismissed.push(dismissedWire.parse(row));
   }
   read.project = [...read.projects.values()].find((row) => row.slug === project) ?? null;
   return read;
@@ -142,7 +235,10 @@ export async function historyOf(
     else if (part === 'parent') found.parent = environmentOf(row);
     else if (part === 'mine') found.mine = environmentOf(row);
     else if (part === 'secret') found.secret = secretOf(row);
-    else found.versions.push({ version: row.version as number, createdAt: iso(row.createdAt as string), createdBy: row.createdBy as string, kek: row.kek as string, plain: row.plain as boolean, sensitive: row.sensitive as boolean });
+    else {
+      const parsed = versionWire.parse(row);
+      found.versions.push({ ...parsed, createdAt: iso(parsed.createdAt) });
+    }
   }
   found.versions.sort((a, b) => b.version - a.version);
   return found;
@@ -165,12 +261,19 @@ export async function referencesOf(db: Queryable, project: string): Promise<{ pr
       UNION ALL SELECT 'environment', ${ENVIRONMENT} FROM environments t WHERE t.project_id = (SELECT id FROM p) OR t.id IN (SELECT environment_id FROM ends)
         OR t.id IN (SELECT e.parent_id FROM environments e WHERE e.owner IS NOT NULL AND e.id IN (SELECT environment_id FROM ends))`,
   );
-  const found = { project: null as ProjectRow | null, projects: new Map<string, ProjectRow>(), environments: new Map<string, EnvironmentRow>(), secrets: new Map<string, SecretRow>(), holders: [] as string[] };
+  const found: Awaited<ReturnType<typeof referencesOf>> = { project: null, projects: new Map(), environments: new Map(), secrets: new Map(), holders: [] };
   for (const { part, row } of rows) {
-    if (part === 'holder') found.holders.push(row.id as string);
-    else if (part === 'secret') found.secrets.set(row.id as string, secretOf(row));
-    else if (part === 'project') found.projects.set(row.id as string, projectOf(row));
-    else found.environments.set(row.id as string, environmentOf(row));
+    if (part === 'holder') found.holders.push(holderWire.parse(row).id);
+    else if (part === 'secret') {
+      const parsed = secretOf(row);
+      found.secrets.set(parsed.id, parsed);
+    } else if (part === 'project') {
+      const parsed = projectOf(row);
+      found.projects.set(parsed.id, parsed);
+    } else {
+      const parsed = environmentOf(row);
+      found.environments.set(parsed.id, parsed);
+    }
   }
   found.project = [...found.projects.values()].find((row) => row.slug === project) ?? null;
   return found;
@@ -194,8 +297,11 @@ export async function keyNamesOf(db: Queryable, project: string, owner: string |
   for (const { part, row } of rows) {
     if (part === 'project') found.project = projectOf(row);
     else if (part === 'environment') found.environments.push(environmentOf(row));
-    else if (part === 'key') found.keys.push({ environmentId: row.environmentId as string, key: row.key as string, folder: row.folder as string | null, archived: row.archived as boolean });
-    else found.dismissed.push({ environmentId: row.environmentId as string, key: row.key as string, dismissedBy: row.dismissedBy as string, dismissedAt: iso(row.dismissedAt as string) });
+    else if (part === 'key') found.keys.push(keyNameWire.parse(row));
+    else {
+      const parsed = dismissedMetaWire.parse(row);
+      found.dismissed.push({ ...parsed, dismissedAt: iso(parsed.dismissedAt) });
+    }
   }
   return found;
 }

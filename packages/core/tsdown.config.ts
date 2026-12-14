@@ -5,8 +5,11 @@ export default defineConfig({
   entry: {
     access: 'src/access.ts',
     audit: 'src/audit/chain.ts',
+    brands: 'src/brands.ts',
     dotenv: 'src/dotenv.ts',
+    encoding: 'src/encoding.ts',
     envelope: 'src/envelope.ts',
+    errors: 'src/errors.ts',
     identity: 'src/identity/index.ts',
     kek: 'src/kek/index.ts',
     // 0.16's log: the Merkle tree and its tiles, for the signer, the server and the CLI.

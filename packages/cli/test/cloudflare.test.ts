@@ -261,10 +261,10 @@ test("wrangler deploys with the secrets on its stdin, as its secrets file: never
     await deployWorker(wrangler, 'vault/wrangler.jsonc', 'acc-acme', { VAULT_KEY: key });
     await deployWorker(wrangler, 'app/wrangler.jsonc', 'acc-acme', {});
     const calls = readFileSync(join(dir, '.state', 'calls.jsonl'), 'utf8').trim().split('\n').map(wranglerCall);
-    assert.deepEqual(calls[0].args, ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin']);
-    assert.deepEqual(parseJson(calls[0].stdin), { VAULT_KEY: key });
-    assert.equal(calls[0].account, 'acc-acme');
-    assert.deepEqual(calls[1].args, ['deploy', '-c', 'app/wrangler.jsonc']);
+    assert.deepEqual(calls[0]!.args, ['deploy', '-c', 'vault/wrangler.jsonc', '--secrets-file', '/dev/stdin']);
+    assert.deepEqual(parseJson(calls[0]!.stdin), { VAULT_KEY: key });
+    assert.equal(calls[0]!.account, 'acc-acme');
+    assert.deepEqual(calls[1]!.args, ['deploy', '-c', 'app/wrangler.jsonc']);
     assert.deepEqual(await new CloudflareApi(TOKEN, cloudflare.url).secretNames('acc-acme', 'coffre-vault'), ['VAULT_KEY']);
     writeFileSync(join(dir, '.state', 'fail-coffre'), '');
     await assert.rejects(deployWorker(wrangler, 'app/wrangler.jsonc', 'acc-acme', { APP_KEY: key }), (error: Error) => {

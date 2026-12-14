@@ -206,8 +206,8 @@ export function AddDialog({ trigger, title = trigger, description, wide, action,
 }
 
 export function FormActions({ cancel, cancelLabel = 'Cancel', pending, disabled, submit, danger, icon, children }: {
-  cancel: () => void; cancelLabel?: string; pending?: boolean; disabled?: boolean;
-  submit?: () => void; danger?: boolean; icon?: ReactNode; children: ReactNode;
+  cancel: () => void; cancelLabel?: string | undefined; pending?: boolean | undefined; disabled?: boolean | undefined;
+  submit?: (() => void) | undefined; danger?: boolean | undefined; icon?: ReactNode; children: ReactNode;
 }) {
   return (
     <div className="dialog-actions">
@@ -335,8 +335,8 @@ type ConfirmProps = {
   body: ReactNode;
   detail?: ReactNode;
   confirmLabel: string;
-  destructive?: boolean;
-  confirmDisabled?: boolean;
+  destructive?: boolean | undefined;
+  confirmDisabled?: boolean | undefined;
   onConfirm: () => void;
 };
 
@@ -419,8 +419,8 @@ export function Modal({
   onOpenChange: (open: boolean) => void;
   title: ReactNode;
   description?: ReactNode;
-  wide?: boolean;
-  prompt?: boolean;
+  wide?: boolean | undefined;
+  prompt?: boolean | undefined;
   children: ReactNode;
 }) {
   const { portal } = usePreferences();

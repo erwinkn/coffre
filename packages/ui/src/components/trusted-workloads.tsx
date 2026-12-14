@@ -211,7 +211,7 @@ function GitHubFound({ lookup, kind }: { lookup: GitHubLookup | null; kind: 'rep
   return <p className="lookup lookup-failed" role="status">{lookup.message}</p>;
 }
 
-function Listing({ listing, owner }: { listing: { data?: Awaited<ReturnType<CoffreClient['bindings']['repositories']>>; error: unknown }; owner: boolean }) {
+function Listing({ listing, owner }: { listing: { data?: Awaited<ReturnType<CoffreClient['bindings']['repositories']>> | undefined; error: unknown }; owner: boolean }) {
   if (listing.error !== null && listing.error !== undefined) {
     const why = statusOf(listing.error) === 503 ? `: ${(listing.error as Error).message}` : '. Type the name: it is still looked up.';
     return <p className="hint">The GitHub App's repositories could not be listed{why}</p>;
@@ -507,7 +507,7 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
         <>
           {field('Issuer', 'issuer', {
             placeholder: 'https://idp.example.com',
-            hint: form.jwks.trim() === '' ? undefined : 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.',
+            ...(form.jwks.trim() === '' ? {} : { hint: 'Exactly as its tokens name it in iss: with its keys pasted below, coffre asks it nothing.' }),
           })}
           <fieldset className="field claim-fields">
             <legend className="label">Claims its tokens carry</legend>

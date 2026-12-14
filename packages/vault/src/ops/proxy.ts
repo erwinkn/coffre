@@ -1,5 +1,6 @@
+import { asProxyRouteName } from '@coffre/core/brands';
+import { sha256Hex } from '@coffre/core/encoding';
 import { parseJson } from '@coffre/core/schemas';
-import { createHash } from 'node:crypto';
 import { CREDENTIAL_NAME } from '@coffre/core/identity';
 import { proxyRoutesDigest, type Answers, type Asked } from '@coffre/core/vault';
 import { projects, proxyRoutes } from '@coffre/db/schema';
@@ -39,8 +40,8 @@ export function proxySave(input: Asked<'proxy.save'>, vault: Deciding): Operatio
       } else {
         if (seen.project.length || unsealed.project) return { refused: 'exists' };
         if (!was && seen.routes.length >= 128) return { refused: 'route_limit' };
-        const digest = createHash('sha256').update(definition).digest('hex');
-        write = put(proxyRoutes, { name, definition, digest, savedBy: caller.principal, savedAt }, was ?? null);
+        const digest = sha256Hex(definition);
+        write = put(proxyRoutes, { name: asProxyRouteName(name), definition, digest, savedBy: caller.principal, savedAt }, was ?? null);
       }
       const answer = { name, savedAt: savedAt.toISOString() };
       return { writes: [write], entry: audit([], { ...answer, definition }), answer };

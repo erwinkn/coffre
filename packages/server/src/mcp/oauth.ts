@@ -40,14 +40,14 @@ export function isResource(publicUrl: string, value: string): boolean {
 }
 
 export type AuthorizationRequest = {
-  client_id?: string;
-  redirect_uri?: string;
-  response_type?: string;
-  code_challenge?: string;
-  code_challenge_method?: string;
-  state?: string;
-  scope?: string;
-  resource?: string;
+  client_id?: string | undefined;
+  redirect_uri?: string | undefined;
+  response_type?: string | undefined;
+  code_challenge?: string | undefined;
+  code_challenge_method?: string | undefined;
+  state?: string | undefined;
+  scope?: string | undefined;
+  resource?: string | undefined;
 };
 
 export type AuthorizationView =

@@ -14,7 +14,7 @@ export function testProxy(options: CredentialProxyOptions) {
     if ('connect' in tunnel) code.tunnels![name] = tunnel;
     else rows.push({ name, kind: 'tunnel', key: tunnel.key, hosts: tunnel.hosts });
   }
-  function codeOnly<T extends { limit?: Limits }>(kind: 'signer' | 'verifier' | 'cipher', group: Record<string, T> = {}) {
+  function codeOnly<T extends { limit?: Limits | undefined }>(kind: 'signer' | 'verifier' | 'cipher', group: Record<string, T> = {}) {
     const kept: Record<string, T> = {};
     for (const [name, value] of Object.entries(group)) {
       if (typeof value.limit === 'function') kept[name] = value;

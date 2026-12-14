@@ -348,13 +348,13 @@ const tokenCase = (focus: 'adversarial' | 'claims') => gs.composite((tc): TokenC
       token = `${token.slice(0, at)}${edit.text}${token.slice(at)}`;
     }
   }
-  return { token, keys, nowMs, maxLifetime, mutations };
+  return { token, keys, nowMs, ...(maxLifetime === undefined ? {} : { maxLifetime }), mutations };
 });
 
 async function pipeline(token: string, keys: Jwk[], nowMs: number, maxLifetime?: number) {
   try {
     const decoded = decodeWorkloadToken(token);
-    const claims = await verifyWorkloadToken(token, { keys }, { issuer: ISSUER, audience: AUDIENCE, now: new Date(nowMs), maxLifetime });
+    const claims = await verifyWorkloadToken(token, { keys }, { issuer: ISSUER, audience: AUDIENCE, now: new Date(nowMs), ...(maxLifetime === undefined ? {} : { maxLifetime }) });
     return { claims, decoded };
   } catch (error) {
     if (!(error instanceof WorkloadTokenRefused)) throw error;
@@ -365,7 +365,7 @@ async function pipeline(token: string, keys: Jwk[], nowMs: number, maxLifetime?:
 async function holds(tc: hegel.TestCase, generated: gs.Generator<TokenCase>) {
   const { token, keys, nowMs, maxLifetime, mutations } = tc.draw(generated);
   tc.note(JSON.stringify({ mutations, token, keys: keys.map(({ kty, kid, use, alg, crv }) => ({ kty, kid, use, alg, crv })), nowMs, maxLifetime }));
-  const expected = oracle(token, keys, { nowMs, maxLifetime });
+  const expected = oracle(token, keys, { nowMs, ...(maxLifetime === undefined ? {} : { maxLifetime }) });
   const got = await pipeline(token, keys, nowMs, maxLifetime);
   tc.note(JSON.stringify({ expected, got: 'refused' in got ? got.refused : 'accepted' }));
   if (expected.accept === 'either') return;
@@ -752,9 +752,10 @@ test(`an Access assertion names a caller exactly when signed by the team's key w
     const honest = <T>(field: Parameters<typeof off.has>[0], usual: readonly T[], others: readonly T[]): T => tc.draw(gs.sampledFrom(off.has(field) ? others : usual));
     const signer = honest('signer', ['rsaA', 'ecA'] as const, ['rsaX', 'ecB'] as const);
     const natural = algOf(signer);
+    const kid = honest('kid', [undefined, natural === 'RS256' ? 'access-rsa' : 'access-ec'], ['elsewhere', natural === 'RS256' ? 'access-ec' : 'access-rsa']);
     const header: JsonObject & { alg: string; kid?: string } = {
       alg: honest('alg', [natural], ['HS256', 'none', 'RS512', natural === 'RS256' ? 'ES256' : 'RS256']),
-      kid: honest('kid', [undefined, natural === 'RS256' ? 'access-rsa' : 'access-ec'], ['elsewhere', natural === 'RS256' ? 'access-ec' : 'access-rsa']),
+      ...(kid === undefined ? {} : { kid }),
       ...honest<JsonObject>('header', [{}], [{ jwk: publicJwk(signer) }, { jku: `${jwksUrl}?evil` }, { crit: ['x-nope'], 'x-nope': 1 }]),
     };
     const now = Date.now() / 1000;

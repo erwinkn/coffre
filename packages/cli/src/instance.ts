@@ -72,10 +72,10 @@ export type Credential =
 export type Target = { origin: string; by: 'person' | 'token' | 'run' | 'service'; credential: Credential };
 
 export type SessionFlags = {
-  url?: string;
-  service?: string;
-  authMode?: string;
-  verbose?: boolean;
+  url?: string | undefined;
+  service?: string | undefined;
+  authMode?: string | undefined;
+  verbose?: boolean | undefined;
 };
 
 export type Pins = { version: 1; directories: Record<string, string> };
@@ -253,7 +253,7 @@ export function instanceOrigin(raw: string): string {
 
 export function isJsonContentType(value: string | null): boolean {
   if (value === null) return false;
-  const mediaType = value.split(';', 1)[0].trim().toLowerCase();
+  const mediaType = (value.split(';', 1)[0] ?? '').trim().toLowerCase();
   return mediaType === 'application/json' || mediaType.endsWith('+json');
 }
 

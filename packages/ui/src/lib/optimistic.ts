@@ -57,7 +57,7 @@ export function optimisticAdd<TData, TItem, TVars, TResult = unknown>(
 ): Change<TData, TItem, TVars, TResult> {
   const { list, id, label, create, run, words } = spec;
   return {
-    list, label, saving: words, run,
+    list, label, ...(words === undefined ? {} : { saving: words }), run,
     targets: (vars) => [saving(id(vars))],
     apply: (items, vars) => {
       const target = id(vars);
@@ -83,7 +83,7 @@ export function optimisticUpdate<TData, TItem, TVars, TResult = unknown>(
     return Array.isArray(value) ? value : [value];
   };
   return {
-    list, label, saving: words, run,
+    list, label, ...(words === undefined ? {} : { saving: words }), run,
     targets: (vars) => ids(vars).map(saving),
     apply: (items, vars) => {
       const targets = match ? null : new Set(ids(vars));
@@ -112,7 +112,15 @@ export function optimisticRemove<TData, TItem, TVars extends TItem, TResult>(
 ): Change<TData, TItem, TVars, TResult> {
   const { list, label, confirmed, run, words } = spec;
   const id = spec.id ?? list.id;
-  return { list, label, removing: words, confirmed, run, targets: (vars) => [removing(id(vars))], affects: affectedBy(spec.affects) };
+  return {
+    list,
+    label,
+    ...(words === undefined ? {} : { removing: words }),
+    ...(confirmed === undefined ? {} : { confirmed }),
+    run,
+    targets: (vars) => [removing(id(vars))],
+    affects: affectedBy(spec.affects),
+  };
 }
 
 export function changeOptions<TData, TItem, TVars, TResult>(

@@ -123,9 +123,19 @@ export type ReadSpec<I extends z.ZodObject> = ToolBase<I> & {
 };
 
 export function readTool<I extends z.ZodObject>(spec: ReadSpec<I>): Tool {
-  const built: Tool<I> = { readOnly: true, idempotent: true, destructive: false, ...spec, scope: spec.scope ?? 'read' };
-  // Safety: The dispatcher validates arguments against spec.input before calling run.
-  return built as Tool;
+  return {
+    name: spec.name,
+    needs: spec.needs,
+    title: spec.title,
+    description: spec.description,
+    scope: spec.scope ?? 'read',
+    readOnly: true,
+    idempotent: true,
+    destructive: false,
+    input: spec.input,
+    output: spec.output,
+    run: (tool, args) => spec.run(tool, spec.input.parse(args)),
+  };
 }
 
 export type ApprovedSpec<I extends z.ZodObject, S = undefined> = ToolBase<I> & {
@@ -141,7 +151,7 @@ export type ApprovedSpec<I extends z.ZodObject, S = undefined> = ToolBase<I> & {
   preview: (ctx: ApiContext, args: z.infer<I>, viewing: Viewing, replaced: Detail[]) => Promise<Detail[]> | Detail[];
   asks?: (viewing: Viewing) => Ask;
   reveal?: true;
-  apply: (ctx: ApiContext, args: z.infer<I>, given: { value?: string; state: S }) => Promise<Applied | void>;
+  apply: (ctx: ApiContext, args: z.infer<I>, given: { value?: string | undefined; state: S }) => Promise<Applied | void>;
 };
 
 export function approvedTool<I extends z.ZodObject, S = undefined>(spec: ApprovedSpec<I, S>): Tool {

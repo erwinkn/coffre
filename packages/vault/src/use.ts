@@ -1,6 +1,6 @@
 import type { JsonObject } from '@coffre/core/schemas';
 import type { PasskeyPolicy } from '@coffre/core/passkeys';
-import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type Upstream, type VersionSelector } from '@coffre/core/vault';
+import { MAX_LIVE_VERSIONS, proxyRoutesDigest, type Nature, type Peeked, type RefusalCode, type Upstream, type VersionSelector } from '@coffre/core/vault';
 import { allows, readsSensitive, useOnly, withinCredential, type Place } from '@coffre/core/access';
 import { open } from '@coffre/core/envelope';
 import { KekUnavailableError } from '@coffre/core/kek';
@@ -35,7 +35,7 @@ export type Ask = {
   allRoutes?: boolean;
 };
 
-export type Value = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: Buffer } | { key: string; refused: string };
+export type Value = { key: string; secret: string; version: number; currentVersion?: number; nature: Nature; value: Buffer } | { key: string; refused: RefusalCode };
 
 export type Answer = {
   route?: string;
@@ -296,7 +296,7 @@ export async function read(vault: Serving, ask: Ask): Promise<Read> {
 }
 
 type Given = { key: string; held: Row<typeof secrets>; asked: Row<typeof secrets>; version: Row<typeof secretVersions>; owner: string | null };
-type Decided = { caller: Caller | BoundCaller; project: Row<typeof projects>; environment: Row<typeof environments>; items: (Given | { key: string; refused: string })[] };
+type Decided = { caller: Caller | BoundCaller; project: Row<typeof projects>; environment: Row<typeof environments>; items: (Given | { key: string; refused: RefusalCode })[] };
 
 const NO_ACCESS: Refusal = { refused: 'no_access' };
 

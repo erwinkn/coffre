@@ -42,7 +42,7 @@ test('another key, a tampered byte or a malformed string opens to null', () => {
   const raw = Buffer.from(sealed.slice(3), 'base64url');
   for (const index of [0, 12, 28, raw.length - 1]) {
     const tampered = Buffer.from(raw);
-    tampered[index] ^= 0x01;
+    tampered[index] = (tampered[index] ?? 0) ^ 0x01;
     assert.equal(unseal(KEY, `v1.${tampered.toString('base64url')}`), null, `byte ${index}`);
   }
 

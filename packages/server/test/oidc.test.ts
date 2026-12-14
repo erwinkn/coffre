@@ -6,7 +6,7 @@ import { after, beforeEach, mock, test } from 'node:test';
 import { canonicalClaims, github, signin, type RateLimiter, type WorkloadAlert } from '@coffre/core/identity';
 import { credentials, log, logIndex } from '@coffre/db/schema';
 import { binding, credential, emptyDatabase, environment, grant, instance, principal, project, role, rows, signerOf, write } from '@coffre/vault/testing';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { processGates } from '../src/gate.ts';
 import { forgetKeys } from '../src/workloads/keys.ts';
@@ -133,7 +133,7 @@ test("the audit page leads each entry a run's credential wrote to its run, throu
   assert.equal(run.status, 200, JSON.stringify(run.body));
   assert.equal((await call(run.body.token!, '/api/reveals', { method: 'POST', body: JSON.stringify({ path: 'market/prod/API_KEY' }) })).status, 200);
   await (await signerOf(world)).sign();
-  await world.owner.delete(credentials).where(eq(credentials.principal, DEPLOY));
+  await world.owner.delete(credentials).where(sql`${credentials.principal} = ${DEPLOY}`);
 
   type Entry = { seq: number; action: string; actorId: string; run: { exchangeSeq: number; claims: JsonObject } | null };
   const got = await call('aud-cli', '/api/audit?detail=1');

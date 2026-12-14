@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 
 import { formatRecipe, parseRecipe, recipeProblem, type Generation } from '@coffre/core/recipe';
 import { environmentPath, folderName, personalOf, rowId, secretKey, slug, wellFormedText } from '@coffre/core/schemas';
-import type { KeyWrite, Replaces, SecretPath, SecretRename, SecretWrite } from '@coffre/core/vault';
+import type { KeyWrite, RefusalCode, Replaces, SecretPath, SecretRename, SecretWrite } from '@coffre/core/vault';
 import { z } from 'zod';
 
 import type { Nature } from '../../db/queries/secrets.ts';
@@ -42,10 +42,10 @@ export function versionOf(read: readonly { key: string; secret: string; version:
   return hash.digest('base64url');
 }
 
-const LEFT_OUT = new Set(['sensitive', 'use_only', 'unknown_key', 'no_value']);
+const LEFT_OUT = new Set<RefusalCode>(['sensitive', 'use_only', 'unknown_key', 'no_value']);
 
-export function stopOf(items: readonly ({ key: string } | { key: string; refused: string })[]): { key: string; refused: string } | undefined {
-  const stops = items.filter((item): item is { key: string; refused: string } => 'refused' in item && !LEFT_OUT.has(item.refused));
+export function stopOf(items: readonly ({ key: string } | { key: string; refused: RefusalCode })[]): { key: string; refused: RefusalCode } | undefined {
+  const stops = items.filter((item): item is { key: string; refused: RefusalCode } => 'refused' in item && !LEFT_OUT.has(item.refused));
   return stops.find((item) => item.refused === 'parent_unreadable') ?? stops[0];
 }
 
@@ -175,9 +175,22 @@ export const secretRoutes = {
       const problem = generationProblem(input);
       if (problem !== null) throw badRequest(problem);
       const keys = Object.entries(input).map(([key, written]): KeyWrite => (written === null ? { key, archived: true } : typeof written === 'string' ? { key, value: written }
-        : 'ref' in written ? { key, ref: { project: written.ref.project, environment: written.ref.environment, key: written.ref.key! } }
+        : 'ref' in written ? { key, ref: { project: written.ref.project, environment: written.ref.environment, key: written.ref.key ?? '' } }
           : !('value' in written) ? { key, nature: written.sensitivity }
-          : { key, value: written.value, nature: written.sensitivity, replaces: written.replaces, ...('generated' in written ? { generated: canonical(written.generated) } : {}) }));
+          : {
+              key,
+              value: written.value,
+              ...(written.sensitivity === undefined ? {} : { nature: written.sensitivity }),
+              ...(written.replaces === undefined ? {} : { replaces: written.replaces }),
+              ...('generated' in written && written.generated !== undefined
+                ? {
+                    generated: canonical({
+                      recipe: written.generated.recipe,
+                      ...(written.generated.pair === undefined ? {} : { pair: written.generated.pair }),
+                    }),
+                  }
+                : {}),
+            }));
       const change = writeKeys(params, keys);
       const at = `${params.project}/${params.environment}`;
       if (query.dryRun !== undefined) return dryRun(ctx, change, new Map(keys.flatMap((item) => (item.value === undefined ? [] : [[item.key, item.value]]))), at);
@@ -200,7 +213,19 @@ export const secretRoutes = {
         return { operationId: ctx.shown.request, key: input.key };
       }
       if (input.key !== undefined && input.key !== params.key) throw badRequest('rename a key on its own, not with an archiving or a folder');
-      await changed(ctx, writeKeys(params, [inherit === undefined ? { key: params.key, archived, folder } : { key: params.key, inherit }]), at);
+      await changed(
+        ctx,
+        writeKeys(params, [
+          inherit === undefined
+            ? {
+                key: params.key,
+                ...(archived === undefined ? {} : { archived }),
+                ...(folder === undefined ? {} : { folder }),
+              }
+            : { key: params.key, inherit },
+        ]),
+        at,
+      );
       return { operationId: ctx.shown.request, key: params.key, ...(archived === undefined ? {} : { archived }), ...(folder === undefined ? {} : { folder }), ...(inherit === undefined ? {} : { inherit }) };
     },
   }),

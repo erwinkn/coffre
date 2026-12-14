@@ -150,7 +150,7 @@ test('a binding is checked before anything is asked: its profile\'s rules, its k
     ['a scope that names no place', { scope: { Market: 'viewer' } }],
     ['an empty scope', { scope: {} }],
     ['a read of a project, not an environment', { policy: { reads: { market: '*' } } }],
-    ['a binding replaced twice', { replaces: [ids.dev, ids.dev] }],
+    ['a binding replaced twice', { replaces: [ids.dev!, ids.dev!] }],
     ['an issuer with a NUL', { issuer: 'https://kube\u0000.acme.example' }],
   ];
   for (const [what, body] of cases) {

@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { asPasskeyId, isUserPrincipal, newCredentialId, newPasskeyId, type PasskeyId, type UserPrincipalId } from '@coffre/core/brands';
 import { challengeFreshAt, isPasskeyAlgorithm, MAX_PASSKEYS, shouldExtendFreshness, type NewPasskey, type Touch } from '@coffre/core/passkeys';
 import type { PasskeyChanges } from '@coffre/core/vault';
 import { credentials, passkeys, principals, spentIdTokens } from '@coffre/db/schema';
 import { eq, sql } from 'drizzle-orm';
 
-import { amended, part, put, type Write } from '../change.ts';
+import { amended, part, put, type Refusal, type Write } from '../change.ts';
 import { verifyPasskeyAssertion, verifyPasskeyRegistration } from '../passkeys.ts';
 import type { Row } from '../rows.ts';
 import { ownsAllAsking, revoke } from './asking.ts';
@@ -12,7 +13,7 @@ import { authenticatedOp } from './op.ts';
 import type { Operations } from './index.ts';
 import { HASH, presented, text, UUID } from './input.ts';
 
-export const failed = { refused: 'touch_failed' };
+export const failed: Refusal = { refused: 'touch_failed' };
 type KeyRow = Row<typeof passkeys>;
 export function keyPart(input: NewPasskey | Touch | undefined) {
   const id = input?.credential;
@@ -44,7 +45,7 @@ export async function checkAssertion(origin: string, purpose: string, touch: Tou
   return proof.ok ? proof : null;
 }
 export type Checked = Awaited<ReturnType<typeof checkRegistration | typeof checkAssertion>>;
-export function added(id: string, principal: string, generation: number, createdBy: string, at: Date, proof: Extract<NonNullable<Checked>, { name: string }>) {
+export function added(id: PasskeyId, principal: UserPrincipalId, generation: number, createdBy: string, at: Date, proof: Extract<NonNullable<Checked>, { name: string }>) {
   const { name, publicKey, credentialId, algorithm } = proof;
   return put(passkeys, { id, principal, generation, createdBy, createdAt: at, lastTouchedAt: at, removedAt: null, removedBy: null, name, publicKey, credentialId, algorithm });
 }
@@ -76,9 +77,10 @@ export const passkeyOperations: Operations<PasskeyChanges> = {
   'passkey.add'(input, vault) {
     const shown = presented(input);
     const read = { key: keyPart(input.passkey) };
-    const id = randomUUID();
+    const id = newPasskeyId();
+    const prior = priorRegistration(input.passkey);
     return authenticatedOp(shown, vault, {
-      action: input.op, read, beside: priorRegistration(input.passkey),
+      action: input.op, read, ...(prior === undefined ? {} : { beside: prior }),
       async check(seen) {
         const session = seen.credential[0];
         if (vault.passkeys === 'off' || session?.kind !== 'browser') return null;
@@ -88,7 +90,8 @@ export const passkeyOperations: Operations<PasskeyChanges> = {
         if (caller.credential.kind !== 'browser' || vault.passkeys === 'off') return { refused: 'no_access' };
         if (!proof || !('name' in proof) || !challengeFreshAt(proof.drawnAt, at)) return failed;
         if (beside?.spent?.length) return { refused: 'replayed' };
-        const member = seen.principal[0]!;
+        const member = seen.principal[0];
+        if (member === undefined || !isUserPrincipal(member.id)) return { refused: 'no_access' };
         if ((member.passkeys ?? 0) >= MAX_PASSKEYS) return { refused: 'too_many_passkeys' };
         if (seen.key.length || unsealed.key) return { refused: 'exists' };
         const now = new Date(at);
@@ -117,7 +120,7 @@ export const passkeyOperations: Operations<PasskeyChanges> = {
     if (!text(input.passkey) || !UUID.test(input.passkey) || !text(input.name)) throw new TypeError('invalid passkey rename');
     const name = input.name.trim();
     if (!name || [...name].length > 64 || /[\p{Cc}\p{Cs}]/u.test(name)) throw new TypeError('invalid passkey name');
-    const read = { key: part(passkeys, eq(passkeys.id, input.passkey)) };
+    const read = { key: part(passkeys, eq(passkeys.id, asPasskeyId(input.passkey))) };
     return authenticatedOp(shown, vault, {
       action: input.op, read,
       decide({ caller, seen, audit }) {
@@ -131,13 +134,13 @@ export const passkeyOperations: Operations<PasskeyChanges> = {
   'passkey.remove'(input, vault) {
     const shown = presented(input);
     const { member, passkey, session } = input;
-    if (!text(member) || !member.startsWith('user:') || !(passkey === null || (text(passkey) && UUID.test(passkey)))) throw new TypeError('invalid passkey removal');
+    if (!text(member) || !isUserPrincipal(member) || !(passkey === null || (text(passkey) && UUID.test(passkey)))) throw new TypeError('invalid passkey removal');
     const reset = passkey === null;
     const action = reset ? 'passkey.reset' : input.op;
     if (session && (reset || !text(session.token) || !HASH.test(session.token) || session.token === input.token || !Number.isInteger(session.minutes) || session.minutes < 1 || !(session.label === null || text(session.label)))) throw new TypeError('invalid replacement session');
     const read = { target: part(principals, eq(principals.id, member)),
       keys: part(passkeys, sql`${passkeys.principal} = ${member} AND ${passkeys.generation} = (SELECT generation FROM principals WHERE id = ${member}) AND ${passkeys.removedAt} IS NULL`) };
-    const id = randomUUID();
+    const id = newCredentialId();
     return authenticatedOp(shown, vault, {
       action, read,
       decide({ caller, seen, at, audit }) {

@@ -72,7 +72,7 @@ test('each part of the request a proof signs, changed, is refused for what it is
     ['another path', { url: URL_.replace('charges', 'refunds') }, 'htu'],
     ['another host', { url: URL_.replace('secrets.acme', 'secrets.evil') }, 'htu'],
     ['another query', { url: URL_.replace('balance_transaction', 'customer') }, 'req'],
-    ['no query', { url: URL_.split('?')[0] }, 'req'],
+    ['no query', { url: URL_.split('?')[0]! }, 'req'],
     ['another token', { token: `coffre_wl_${'B'.repeat(43)}` }, 'ath'],
     ['another header value', { content: { headers: new Headers({ ...Object.fromEntries(headers()), 'stripe-account': 'acct_other' }), body: await bodyDigest(BODY) } }, 'req'],
     ['a signed header missing', { content: { headers: new Headers({ 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'node' }), body: await bodyDigest(BODY) } }, 'req'],

@@ -1,5 +1,5 @@
+import { newCredentialId } from '@coffre/core/brands';
 import { parseJson, type JsonObject } from '@coffre/core/schemas';
-import { randomUUID } from 'node:crypto';
 
 import { isCredentialScope, type CredentialScope } from '@coffre/core/access';
 import {
@@ -62,7 +62,7 @@ function tokenExchange(input: Asked<'token.exchange'>, vault: Deciding): Operati
   const issuer = under.issuer;
   const jwksUri = under.jwksUri;
   const decoded = readIdToken(token);
-  const id = randomUUID();
+  const id = newCredentialId();
   const read = {
     service: part(principals, sql`${principals.id} = ${service}`),
     bindings: part(bindings, sql`${bindings.id} IN (SELECT b.id FROM bindings b WHERE b.principal = ${service} AND b.issuer = ${issuer} AND b.revoked_at IS NULL
@@ -157,7 +157,7 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
   }
   const issuer = proof.kind === 'oidc' ? proof.under.issuer : PROFILE_URNS[proof.kind];
   const profiles: readonly string[] = proof.kind === 'oidc' ? OIDC_PROFILES : [proof.kind];
-  const id = randomUUID();
+  const id = newCredentialId();
   const hash = proof.kind === 'enrollment' ? sql`decode(${proof.codeHash}, 'hex')` : null;
   const code = sql`(SELECT e.id FROM enrollment_codes e WHERE e.code_hash = ${hash})`;
   const candidates = sql`(SELECT b.id FROM bindings b WHERE b.principal = ${service} AND b.issuer = ${issuer} AND b.revoked_at IS NULL AND b.policy IS NOT NULL

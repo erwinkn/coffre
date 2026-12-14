@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { asUserPrincipalId } from '@coffre/core/brands';
 import { resolveChain } from '../src/ops/chain.ts';
 import { environment, project } from './world.ts';
 
@@ -26,7 +27,7 @@ test('restore distinguishes an archived parent from a broken link before followi
   assert.deepEqual(resolveChain(child, [base], 'restore'), { refused: 'parent_archived' });
   assert.deepEqual(resolveChain(child, [base], 'extend'), { refused: 'broken_chain' });
   assert.deepEqual(resolveChain(child, [base], 'copy'), { refused: 'broken_chain' });
-  for (const parent of [{ ...base, owner: 'user:ada' }, { ...base, projectId: project('other').id }]) {
+  for (const parent of [{ ...base, owner: asUserPrincipalId('user:ada') }, { ...base, projectId: project('other').id }]) {
     assert.deepEqual(resolveChain(child, [parent], 'restore'), { refused: 'broken_chain' });
   }
 });

@@ -2,7 +2,7 @@ import { environments, type projects } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
 import { live } from '../caller.ts';
-import { part } from '../change.ts';
+import { part, type Refusal } from '../change.ts';
 import type { Row } from '../rows.ts';
 import { MAX_PARENTS } from './services.ts';
 
@@ -22,7 +22,7 @@ export const chainFrom = (project: SQL, slug: string, depth = MAX_PARENTS) =>
 
 type Environment = Row<typeof environments>;
 
-export function resolveChain(start: Environment, rows: readonly Environment[], purpose: 'extend' | 'copy' | 'restore') {
+export function resolveChain(start: Environment, rows: readonly Environment[], purpose: 'extend' | 'copy' | 'restore'): Environment[] | Refusal {
   const layers = [start];
   for (let child = start; child.parentId !== null;) {
     if (purpose === 'extend' && layers.length >= MAX_PARENTS) return { refused: 'too_deep' };

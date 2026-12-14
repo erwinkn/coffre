@@ -4,8 +4,8 @@ import { compactVerify, createLocalJWKSet, errors, type JSONWebKeySet } from 'jo
 import { expectedAudiences, PROFILE_RULES } from './profiles.ts';
 import { CLOCK_TOLERANCE_SECONDS, decodeWorkloadToken, issuedRefusal, MAX_TOKEN_AGE_SECONDS, WORKLOAD_ALGORITHMS, WorkloadTokenRefused, type DecodedToken } from './workload-token.ts';
 import {
-  addressWithin, BEARER_PROFILES, claimAt, differingClaims, MAX_TOKEN_MINUTES, OIDC_PROFILES, POLICY_DEFAULTS, PROFILE_SPECS,
-  type BindingClaims, type BindingPolicy, type WorkloadProfile,
+  addressWithin, BEARER_PROFILES, claimAt, differingClaims, isBindingClaims, MAX_TOKEN_MINUTES, OIDC_PROFILES, POLICY_DEFAULTS, PROFILE_SPECS,
+  type BindingPolicy, type WorkloadProfile,
 } from './workloads.ts';
 
 export type ExchangeRefusal = 'no_match' | 'audience' | 'expired' | 'too_old' | 'not_yet_valid' | 'too_long' | 'malformed' | 'unknown_signer';
@@ -13,7 +13,7 @@ export type ExchangeRefused = { refused: ExchangeRefusal };
 
 export type ProofBinding = {
   id: string;
-  profile: string;
+  profile: WorkloadProfile;
   issuer: string;
   jwksUri: string;
   jwks: string | null;
@@ -60,7 +60,7 @@ export function soleAudience(aud: unknown): string | null {
 export function audiencesOf(binding: Pick<ProofBinding, 'profile' | 'policy'>, publicUrl: string, wanted: ProofFor): string[] {
   const policy = policyOf(binding);
   if (wanted.kind === 'run') return policy === null ? [publicUrl] : [];
-  return policy == null ? [] : expectedAudiences(binding.profile as WorkloadProfile, policy, { publicUrl, jkt: wanted.jkt });
+  return policy == null ? [] : expectedAudiences(binding.profile, policy, { publicUrl, jkt: wanted.jkt });
 }
 
 export function audienceTried<B extends ProofBinding>(aud: unknown, bindings: readonly B[], publicUrl: string, wanted: ProofFor): { audience: string; taking: B[] } {
@@ -87,23 +87,25 @@ export function oldestMatching<B extends Pick<ProofBinding, 'id' | 'profile' | '
     } catch {
       return false;
     }
-    return typeof expected === 'object' && expected !== null && !Array.isArray(expected) && differingClaims(binding.profile as WorkloadProfile, expected as BindingClaims, claims).length === 0;
+    return isBindingClaims(expected) && differingClaims(binding.profile, expected, claims).length === 0;
   }) ?? null;
 }
 
 export function profileRefusal(binding: Pick<ProofBinding, 'profile' | 'issuer' | 'claims'>, policy: BindingPolicy, claims: JsonObject): 'malformed' | null {
-  const rule = PROFILE_RULES[binding.profile as WorkloadProfile];
+  const rule = PROFILE_RULES[binding.profile];
   if (rule === undefined) return null;
-  return rule.token(claims, { issuer: binding.issuer, claims: parseJson(binding.claims) as BindingClaims, policy }) === null ? null : 'malformed';
+  const parsedClaims = parseJson(binding.claims);
+  if (!isBindingClaims(parsedClaims)) return 'malformed';
+  return rule.token(claims, { issuer: binding.issuer, claims: parsedClaims, policy }) === null ? null : 'malformed';
 }
 
 export function tokenLifetime(policy: BindingPolicy): number {
   const minutes = policy.tokenMinutes;
-  return (Number.isSafeInteger(minutes) && minutes! >= 1 && minutes! <= MAX_TOKEN_MINUTES ? minutes! : POLICY_DEFAULTS.tokenMinutes) * 60;
+  return (typeof minutes === 'number' && Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= MAX_TOKEN_MINUTES ? minutes : POLICY_DEFAULTS.tokenMinutes) * 60;
 }
 
 export function maxAgeOf(binding: Pick<ProofBinding, 'profile' | 'policy'>): number | null {
-  if (PROFILE_SPECS[binding.profile as WorkloadProfile]?.repeats) return null;
+  if (PROFILE_SPECS[binding.profile].repeats) return null;
   const policy = policyOf(binding);
   return policy?.repeats === true ? tokenLifetime(policy) : MAX_TOKEN_AGE_SECONDS;
 }
@@ -121,11 +123,11 @@ export function loosestAge(bindings: readonly Pick<ProofBinding, 'profile' | 'po
 
 export function spends(binding: Pick<ProofBinding, 'profile'>, policy: BindingPolicy | null, wanted: ProofFor['kind']): boolean {
   if (wanted === 'run') return true;
-  return policy?.keyAudience !== true && policy?.repeats !== true && !PROFILE_SPECS[binding.profile as WorkloadProfile]?.repeats;
+  return policy?.keyAudience !== true && policy?.repeats !== true && !PROFILE_SPECS[binding.profile].repeats;
 }
 
 export function hardEnd(binding: Pick<ProofBinding, 'profile'>, policy: BindingPolicy, at: number, exp: number | null): number {
-  const fields = PROFILE_SPECS[binding.profile as WorkloadProfile]?.policyFields ?? [];
+  const fields = PROFILE_SPECS[binding.profile].policyFields;
   const hours = fields.includes('sessionDays') ? 24 * (policy.sessionDays ?? POLICY_DEFAULTS.sessionDays)
     : fields.includes('sessionHours') ? (policy.sessionHours ?? POLICY_DEFAULTS.sessionHours) : null;
   const ends = [hours === null ? null : at + hours * 3_600_000, policy.keyAudience === true || exp === null ? null : exp * 1000].filter((end): end is number => end !== null);
@@ -150,7 +152,8 @@ export function matchIdToken<B extends ProofBinding>(token: DecodedToken, bindin
   if (soleAudience(claims.aud) !== audience || taking.length === 0) return { refused: 'audience' };
   const binding = oldestMatching(taking, claims);
   if (binding === null) return { refused: 'no_match' };
-  const policy = policyOf(binding)!;
+  const policy = policyOf(binding);
+  if (policy === undefined) return { refused: 'malformed' };
   const lifetime = policy?.repeats === true ? tokenLifetime(policy) : under.jwksUri.startsWith(CARRIED) ? MAX_TOKEN_AGE_SECONDS : null;
   const bindingTimes = timesRefusal(claims, now, { maxAge: maxAgeOf(binding), maxLifetime: lifetime });
   if (bindingTimes !== null) return { refused: bindingTimes };

@@ -260,7 +260,7 @@ function editableCells(actions: LedgerActions, row: EditableRow) {
   const manual = { companion: undefined, recipe: undefined };
   const ready = draft ? actions.readyAlone(row.draft) : actions.readyAlone(row);
   return {
-    name: <NameInput name={edit.key} original={original?.key} focus={focusName} disabled={disabled} existing={versionOf(edit.key) !== null} rename={(key) => patch({ key })} cancel={cancel} />,
+    name: <NameInput name={edit.key} {...(original?.key === undefined ? {} : { original: original.key })} focus={focusName} disabled={disabled} existing={versionOf(edit.key) !== null} rename={(key) => patch({ key })} cancel={cancel} />,
     fields: (
       <div className="edit-stack">
         <ValueField label={draft ? `Value for ${label}` : `New value for ${label}`} value={edit.value ?? start} start={start} placeholder={placeholder}
@@ -475,7 +475,7 @@ export const StoredSecret = memo(function StoredSecret({
   async function fetchValue(): Promise<Read> {
     if (entry.value !== null) return { value: entry.value, version: readVersion, from: readFrom };
     const { values, versions, secrets } = await coffre.secrets.reveal(holderPath);
-    return { value: values[key], version: versions[key], from: secrets[key] };
+    return { value: values[key] ?? '', version: versions[key] ?? null, from: secrets[key] ?? null };
   }
 
   async function readValue({ show = true } = {}): Promise<Reveal | null> {

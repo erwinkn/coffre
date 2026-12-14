@@ -189,7 +189,11 @@ export async function decide(ctx: ApiContext, id: string, input: Decide): Promis
     if (sha256(replaced.state) !== input.basis) throw conflict('this changed since you opened it: open the approval again');
   }
   try {
-    const { shown = [] } = await change.apply({ ...ctx, via: { connection: row.connectionId, approval: id, digest: input.digest } }, args, { value: input.value, replaced });
+    const { shown = [] } = await change.apply(
+      { ...ctx, via: { connection: row.connectionId, approval: id, digest: input.digest } },
+      args,
+      { ...(input.value === undefined ? {} : { value: input.value }), ...(replaced === undefined ? {} : { replaced }) },
+    );
     return { status: 'approved', outcome: change.done(args, new Date()), shown };
   } catch (error) {
     if (error instanceof ApiError && error.reason === 'stale') throw conflict(STALE);

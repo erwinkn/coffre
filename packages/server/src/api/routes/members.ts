@@ -282,7 +282,7 @@ export const memberRoutes = {
       const lists = administrator(who) || canAnywhere(who, 'grant.manage');
       if (!lists && !(service && managesAnyService(who))) throw refusal('no_access');
       const runs = runsInstance(who.holds);
-      const [row] = await members(ctx.db, { path, member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
+      const [row] = await members(ctx.db, { ...(path === undefined ? {} : { path }), member: principal, within: runs ? null : projectsReached(who), listed: 'all', removed: true, scopes: runs, ...(service && !runs ? { accounts: { actor: who.principal } } : {}), now: new Date() });
       const managed = row !== undefined && managing(who, row);
       if (!lists && !managed) throw refusal('no_access');
       if (row === undefined) throw new ApiError('not_found', 'no such member');

@@ -85,12 +85,12 @@ test('a session the vault checked and refused is signed out, not an outage: revo
   const hashOf = (label: string) => sql`${credentials.tokenHash} = decode(${hex(label)}, 'hex')`;
   await amend(world, 'credentials', hashOf('bo-cli'), { revokedAt: new Date(), revokedBy: bo });
   await amend(world, 'credentials', hashOf('bo-web'), { expiresAt: new Date(Date.UTC(2026, 0, 1)) });
-  assert.deepEqual([await refused(cli), await refused(web)], ['401 unauthenticated', '401 unauthenticated']);
+  assert.deepEqual([await refused(cli!), await refused(web!)], ['401 unauthenticated', '401 unauthenticated']);
   await amend(world, 'credentials', hashOf('bo-cli'), { revokedAt: null, revokedBy: null });
   await amend(world, 'credentials', hashOf('bo-web'), { expiresAt: new Date(Date.UTC(2027, 0, 1)) });
-  assert.deepEqual([await refused(cli), await refused(web)], ['200 undefined', '200 undefined']);
+  assert.deepEqual([await refused(cli!), await refused(web!)], ['200 undefined', '200 undefined']);
   await world.owner.execute(sql`UPDATE credentials SET expires_at = expires_at + interval '1 year' WHERE token_hash = decode(${hex('bo-cli')}, 'hex')`);
-  assert.equal(await refused(cli), '401 unauthenticated');
+  assert.equal(await refused(cli!), '401 unauthenticated');
 });
 
 test("on Workers the caller's address is Cloudflare's header, when it is an address", () => {

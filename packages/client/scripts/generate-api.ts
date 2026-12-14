@@ -90,7 +90,8 @@ function program(probe: string): ts.Program {
 function aliases(built: ts.Program): Map<string, ts.Type> {
   const checker = built.getTypeChecker();
   const errors = ts.getPreEmitDiagnostics(built).filter((error) => error.file?.fileName === PROBE);
-  if (errors.length > 0) throw new Error(ts.flattenDiagnosticMessageText(errors[0].messageText, '\n'));
+  const firstError = errors[0];
+  if (firstError !== undefined) throw new Error(ts.flattenDiagnosticMessageText(firstError.messageText, '\n'));
   const types = new Map<string, ts.Type>();
   for (const statement of built.getSourceFile(PROBE)!.statements) {
     if (ts.isTypeAliasDeclaration(statement)) types.set(statement.name.text, checker.getTypeAtLocation(statement.name));
@@ -174,6 +175,7 @@ function printer(checker: ts.TypeChecker) {
     }
     if (checker.isArrayType(type)) {
       const element = checker.getTypeArguments(type as ts.TypeReference)[0];
+      if (element === undefined) throw new Error(`array type without element: ${checker.typeToString(type)}`);
       const printed = print(element, indent);
       return element.isUnion() && printed.includes(' | ') ? `(${printed})[]` : `${printed}[]`;
     }

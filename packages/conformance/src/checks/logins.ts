@@ -39,7 +39,7 @@ async function noWrites(sql: Sql, names: readonly string[]): Promise<void> {
     const inspected = columns.filter((column) => column.table_name === name);
     const [table] = await sql.query<{ writable: boolean }>(`SELECT
       has_table_privilege(current_user, $1, 'INSERT, UPDATE, DELETE, TRUNCATE') AS writable`, [name]);
-    expect(!table.writable, `the login has a table write privilege on ${name}`);
+    expect(table !== undefined && !table.writable, `the login has a table write privilege on ${name}`);
     expect(inspected.every((column) => !column.insertable && !column.updatable && !column.deletable && !column.truncatable),
       `the login has a column write privilege on ${name}`, inspected);
   }

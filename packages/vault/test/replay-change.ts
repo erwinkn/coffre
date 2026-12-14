@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 
+import { asUserPrincipalId } from '@coffre/core/brands';
 import { rowsOf } from '@coffre/db/dialect';
 import { principals } from '@coffre/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { change, commit, part, prepare, put, type Operation, type Prepared, type Seen } from '../src/change.ts';
-import type { Fresh, Row } from '../src/rows.ts';
+import type { Fresh } from '../src/rows.ts';
 import { answer, memoryOf, read, recall, type Read } from '../src/use.ts';
 import { emptyDatabase, openTestVault } from './database.ts';
 import { statesOf } from './itf.ts';
@@ -18,10 +19,10 @@ type State = {
   use: Record<string, { reading: boolean; ok: boolean }>;
 };
 
-const id = (person: string) => `user:${person}@acme.example`;
+const id = (person: string) => asUserPrincipalId(`user:${person}@acme.example`);
 const at = new Date(Date.UTC(2026, 10, 13));
 const after: Record<Op, Role> = { Promote: 'Owner', Demote: 'Member', Remove: 'Out' };
-const roleOf = (row: Pick<Row<typeof principals>, 'status' | 'role'>): Role => (row.status === 'removed' ? 'Out' : row.role === 'owner' ? 'Owner' : 'Member');
+const roleOf = (row: { status: string; role: string }): Role => (row.status === 'removed' ? 'Out' : row.role === 'owner' ? 'Owner' : 'Member');
 
 function act(p: string, op: Op, t: string) {
   const read = {
@@ -33,9 +34,9 @@ function act(p: string, op: Op, t: string) {
     read,
     decide({ caller: [by], target: [who], owners }: Seen<typeof read>) {
       const was = roleOf(who!);
-      if (roleOf(by!) !== 'Owner' || after[op] === was || (op === 'Demote' && was !== 'Owner') || (op !== 'Promote' && was === 'Owner' && owners.length <= 1)) return { refused: 'no' };
+      if (roleOf(by!) !== 'Owner' || after[op] === was || (op === 'Demote' && was !== 'Owner') || (op !== 'Promote' && was === 'Owner' && owners.length <= 1)) return { refused: 'not_allowed' };
       const { mac: _, ...kept } = who!;
-      const row = op === 'Remove' ? { ...kept, status: 'removed', role: 'member', generation: kept.generation + 1 } : { ...kept, status: 'active', role: op === 'Promote' ? 'owner' : 'member' };
+      const row: Fresh<typeof principals> = op === 'Remove' ? { ...kept, status: 'removed', role: 'member', generation: kept.generation + 1 } : { ...kept, status: 'active', role: op === 'Promote' ? 'owner' : 'member' };
       return { writes: [put(principals, row, who!)], entry: { kept: true, action: 'member.role', actor: id(p), credential: null, request: null, ip: null, objects: [], detail: {} }, answer: null };
     },
   };

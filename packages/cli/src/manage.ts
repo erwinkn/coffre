@@ -1,5 +1,5 @@
 import { openSync, closeSync, writeSync, rmSync } from 'node:fs';
-import { apply, flag, json, many, parse, text, UsageError, withArgs, type Arity, type Options, type Values } from './flags.ts';
+import { apply, flag, json, many, parse, text, UsageError, withArgs, type Arity, type ArityArgs, type Options, type Values } from './flags.ts';
 
 import { INSTANCE_ROLES, isInstanceRole, MAX_PERSONAL_TOKEN_MINUTES, PROJECT_ONLY_PERMISSIONS, scopeInWords, unscoped, type Filter, type InstanceRole, type Scope } from '@coffre/core/access';
 import { apiMember, byFolder, CoffreError, serviceName, shownMember, type CoffreClient, type Deletion, type JsonObject, type RoleView, type RouteInput } from '@coffre/client';
@@ -19,8 +19,8 @@ export class CheckFailed extends Error {}
 
 type Connect = () => CoffreClient;
 
-function managed<O extends Options>(
-  options: O, arity: Arity, run: (connect: Connect, io: Io, values: Values<O>, args: string[]) => Promise<void>,
+function managed<O extends Options, const R extends Arity>(
+  options: O, arity: R, run: (connect: Connect, io: Io, values: Values<O>, args: ArityArgs<R>) => Promise<void>,
 ) {
   const execute = withArgs(options, arity, (values, args, connect: Connect, io: Io) => run(connect, io, values, args));
   return (connect: Connect, args: string[], io = STDIO) => execute(args, connect, io);
@@ -50,10 +50,11 @@ const day = (iso: string | null) => (iso === null ? 'never' : iso.slice(0, 10));
 
 function place(raw: string, environment: boolean): { project: string; environment?: string } {
   const parts = raw.split('/');
-  if (parts.length !== (environment ? 2 : 1) || parts.some((part) => part === '')) {
+  const [project, env] = parts;
+  if (parts.length !== (environment ? 2 : 1) || parts.some((part) => part === '') || project === undefined) {
     throw new UsageError(environment ? `expected <project>/<environment>, not "${raw}"` : `expected a project, not "${raw}"`);
   }
-  return { project: parts[0]!, environment: parts[1] };
+  return { project, ...(env === undefined ? {} : { environment: env }) };
 }
 
 function secret(raw: string): string {
@@ -665,7 +666,7 @@ export const tokensIssue = managed({ 'expires-in': text, label: text, scope: man
     issued = await api.tokens.issue(
       member,
       personal
-        ? { label: values.label!.trim(), expiresInMinutes: expiresIn, scope }
+        ? { label: (values.label ?? '').trim(), expiresInMinutes: expiresIn, ...(scope === undefined ? {} : { scope }) }
         : { expiresInDays: expiresIn, label: values.label ?? null, ...(scope === undefined ? {} : { scope }) },
     );
   } catch (error) {

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { addedLines, bunBinary, directiveProblems, lintProblems } from './lint/debt.mjs';
+import { probeBun } from './bun-run.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CONFIG = join(ROOT, 'bunfig.toml');
@@ -171,4 +172,23 @@ test('debt ratchet flags diagnostics and disable directives only on added lines'
   };
   const found = lintProblems(report, added, () => Buffer.from('a\nb\nc\n'));
   assert.deepEqual(found, ['packages/core/src/sample.ts:3: typescript/consistent-type-assertions: new']);
+});
+
+test('bun-run fails closed when pointed at a bun without built-in lint', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'coffre-bun-'));
+  try {
+    const fake = join(scratch, 'fake-bun.sh');
+    writeFileSync(fake, '#!/bin/sh\necho "error: Script not found \\"lint\\"" >&2\nexit 1\n', { mode: 0o755 });
+    assert.equal(probeBun(fake), false);
+    assert.throws(() => bunBinary({ env: { COFFRE_BUN: fake }, home: scratch }), /does not support built-in `bun lint --no-script`/);
+    const run = spawnSync(process.execPath, [join(ROOT, 'scripts/bun-run.mjs'), 'lint'], {
+      cwd: ROOT,
+      env: { ...process.env, COFFRE_BUN: fake },
+      encoding: 'utf8',
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /does not support built-in `bun lint --no-script`/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

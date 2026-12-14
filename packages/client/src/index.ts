@@ -80,7 +80,7 @@ export function createClient(options: ClientOptions) {
       headers.set('content-type', 'application/json');
       body = JSON.stringify(input);
     }
-    const response = await transport(new Request(url, { method, headers, body }));
+    const response = await transport(new Request(url, { method, headers, ...(body === undefined ? {} : { body }) }));
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       const error = payload as { error?: unknown; message?: unknown; reason?: unknown } | null;
@@ -96,7 +96,8 @@ export function createClient(options: ClientOptions) {
 
   function address<K extends RouteKey>(key: K, params: Params<K>): [method: string, path: string] {
     const [method, pattern] = key.split(' ') as [string, string];
-    const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent((params as Record<string, string>)[name]));
+    const entries = new Map<string, string>(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    const path = pattern.replace(/:(\w+)/g, (_, name: string) => encodeURIComponent(entries.get(name) ?? ''));
     return [method, path];
   }
 
@@ -156,9 +157,9 @@ export function createClient(options: ClientOptions) {
       break: atPlace('DELETE /secrets/:project/:environment/:key/reference'),
     },
     members: {
-      list: (path?: string) => call('GET /members', {}, { path }),
+      list: (path?: string) => call('GET /members', {}, path === undefined ? {} : { path }),
       get: byMember('GET /members/:member'),
-      access: (member: string, path?: string) => call('GET /members/:member/access', { member }, { path }),
+      access: (member: string, path?: string) => call('GET /members/:member/access', { member }, path === undefined ? {} : { path }),
       add: (member: string, input: RouteInput<'PUT /members/:member'> = {}) => call('PUT /members/:member', { member }, input),
       remove: byMember('DELETE /members/:member'),
     },
