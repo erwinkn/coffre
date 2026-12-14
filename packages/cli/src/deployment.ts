@@ -2,10 +2,9 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { isJsonObject, type JsonObject, type JsonValue } from '@coffre/client';
+import type { JsonObject, JsonValue } from '@coffre/client';
 import { applyEdits, type JSONPath, modify, parse, type ParseError, printParseErrorCode } from 'jsonc-parser';
 
-import { isJsonArray } from './boundary.ts';
 import { isEmpty, type Kind, parseManifest, setCoffrePins } from './init.ts';
 
 export const WORKER_CONFIG = { app: 'app/wrangler.jsonc', vault: 'vault/wrangler.jsonc' };
@@ -254,15 +253,15 @@ export function readWorker(dir: string, path: string): WorkerConfig {
   const [error] = errors;
   if (error) throw new Error(`${path} is not valid: ${printParseErrorCode(error.error)} at offset ${error.offset}`);
   if (!isConfig(config) || typeof config.name !== 'string') throw new Error(`${path} names no Worker`);
-  const first = (value: JsonValue | undefined): JsonValue | undefined => isJsonArray(value) ? value[0] : undefined;
+  const first = (value: JsonValue | undefined) => typeof value === 'object' && value !== null && !isConfig(value) ? value[0] : undefined;
   const route = first(config.routes);
   const drive = first(config.hyperdrive);
-  const id = isJsonObject(drive) ? drive.id : undefined;
+  const id = isConfig(drive) ? drive.id : undefined;
   return {
     path, name: config.name, accountId: typeof config.account_id === 'string' ? config.account_id : null,
-    vars: Object.fromEntries(Object.entries(isJsonObject(config.vars) ? config.vars : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    vars: Object.fromEntries(Object.entries(isConfig(config.vars) ? config.vars : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
     hyperdrive: typeof id === 'string' && !placeholder(id) ? id : null,
-    route: typeof route === 'string' ? route : isJsonObject(route) && typeof route.pattern === 'string' ? route.pattern : null,
+    route: typeof route === 'string' ? route : isConfig(route) && typeof route.pattern === 'string' ? route.pattern : null,
   };
 }
 
