@@ -10,6 +10,7 @@ import * as schema from '@coffre/db/schema';
 import { getTableName, is, sql } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 
+import { virtualClockEnv } from '../src/env.ts';
 import { keyOf } from '../src/rows.ts';
 import type { Store } from '../src/signer.ts';
 import type { Storage } from '../src/signer-host.ts';
@@ -34,6 +35,8 @@ export async function openTestVault(more: Partial<Serving & { owners: readonly s
   const [owner, vault] = await Promise.all([openDatabase(url('coffre_owner:local-dev-only')), openDatabase(VAULT_URL)]);
   const woken: Buffer[] = [];
   let now = Date.UTC(2026, 10, 13, 12);
+  const virtualClock = () => now;
+  const env = more.now === undefined ? virtualClockEnv(virtualClock) : undefined;
   const seed = randomBytes(32);
   return {
     db: vault.db,
@@ -46,7 +49,8 @@ export async function openTestVault(more: Partial<Serving & { owners: readonly s
     memory: memoryOf(2),
     refused: new Map(),
     owners: [],
-    now: () => now,
+    now: virtualClock,
+    ...(env === undefined ? {} : { env }),
     tick: (ms) => void (now += ms),
     wake: (hash) => void woken.push(hash),
     woken,

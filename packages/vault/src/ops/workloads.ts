@@ -174,7 +174,6 @@ function workloadSignin(input: Asked<'workload.signin'>, vault: Deciding): Opera
   type Read = typeof read;
   return {
     read,
-    databaseClock: () => proof.kind === 'enrollment',
     async check(seen: Seen<Read>) {
       if (proof.kind !== 'oidc') return new Map();
       return signatures(proof.token, proof.under.jwksUri, seen.bindings);

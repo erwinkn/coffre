@@ -24,7 +24,7 @@ import { credentials, deviceLogins, identities, passkeys, principals } from '@co
 import { sql } from 'drizzle-orm';
 
 import { callerFrom, callerParts, refusedTo, type Asking } from '../caller.ts';
-import { hasEnrollment, targetAncestors, heldUntil } from '../credential-time.ts';
+import { targetAncestors, heldUntil } from '../credential-time.ts';
 import { amended, part, put, WRITE_MS, type Operation, type Parts, type Refusal, type Seen, type Unsealed, type Write } from '../change.ts';
 import type { Fresh, Row } from '../rows.ts';
 import type { Deciding } from '../vault.ts';
@@ -198,35 +198,34 @@ function credentialEnd(input: Presented & CredentialEnd, vault: Deciding): Opera
   const action = id === null ? 'sign_out' : 'token.revoke';
   return {
     read,
-    databaseClock: (seen: Seen<typeof read>) => hasEnrollment(seen.target, seen.targetLineage),
     denied: refusedTo(action, shown, vault, { objects: (seen: Seen<typeof read>) => seen.target.map((row) => `credential:${row.id}`) }),
-    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>, _checked, _beside, { caller: callerAt, target } = { caller: at, target: at }) {
+    decide(seen: Seen<typeof read>, at: number, unsealed: Unsealed<typeof read>) {
       let caller: Asking | Refusal;
       let row: Row<typeof credentials> | undefined;
-      const targetAt = id === null ? callerAt : target;
       if (id === null) {
-        caller = callerFrom(seen, shown, vault, callerAt) ?? { refused: 'unauthenticated' };
+        caller = callerFrom(seen, shown, vault, at) ?? { refused: 'unauthenticated' };
         if ('refused' in caller) return caller;
         row = caller.credential;
       } else {
-        caller = asking(seen, shown, vault, callerAt);
+        caller = asking(seen, shown, vault, at);
         if ('refused' in caller) return caller;
-        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > targetAt);
+        row = seen.target.find((other) => other.revokedAt === null && other.expiresAt.getTime() > at);
         const own = row?.principal === caller.principal;
         const reaches = of === 'handle' || (caller.credential.kind !== 'personal' && (of !== null || caller.credential.kind !== 'workload'));
         const theirs = row !== undefined && reaches && (of === 'handle'
           ? own && row.kind === 'handle'
           : of === null
             ? own || runs(caller)
-            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, callerAt)));
+            : row.principal === member && TOKENS.includes(row.kind) && (own || manages(caller, seen, unsealed, row.principal, at)));
         if (theirs === 'tampered') return { refused: 'tampered' };
         if (!theirs) return { refused: 'unknown_credential' };
       }
-      const ended = row!;
+      if (row === undefined) return { refused: 'unknown_credential' };
+      const ended = row;
       const own = ended.principal === caller.principal;
       return {
         ...(ended.enrollmentId !== null && ended.ancestors === null && { finishBy: at + WRITE_MS }),
-        writes: [revoke(ended, new Date(targetAt), caller.principal)],
+        writes: [revoke(ended, new Date(at), caller.principal)],
         entry: {
           ...by(caller, shown),
           kept: action === 'token.revoke' && !(own && ['browser', 'cli', 'handle'].includes(ended.kind)),

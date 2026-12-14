@@ -10,6 +10,7 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import { endOf, databaseNow, hasEnrollment, ID, type DatabaseTime } from './credential-time.ts';
 import { keep, part, readParts, type Denied, type Refusal, type Running, type Seen } from './change.ts';
+import { resolveEnv } from './env.ts';
 import { checked, type Key, type Row, type Wire } from './rows.ts';
 import { headText } from './signer.ts';
 import type { Memory } from './use.ts';
@@ -350,10 +351,11 @@ function headOf(keys: readonly Key[], wire: Wire | undefined): SignedHead | null
   return { size, keptSize, keptRoot, agingSize, agingRoot, agingFrom, signedAt: new Date(signedAt).toISOString() };
 }
 
-export type CallerRead = { at: number; databaseTime?: DatabaseTime; seen: Seen<ReturnType<typeof callerParts>> };
+export type CallerRead = { at: number; databaseTime: DatabaseTime; seen: Seen<ReturnType<typeof callerParts>> };
 
-export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { memory: Memory } & CallerConfig, shown: Shown & { token: Buffer; head?: boolean }): Promise<Called | Refusal> {
+export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now' | 'env'> & { memory: Memory } & CallerConfig, shown: Shown & { token: Buffer; head?: boolean }): Promise<Called | Refusal> {
   const { memory } = vault;
+  const env = resolveEnv(vault);
   const generation = memory.callers.generation;
   const key = shown.token.toString('hex');
   const now = vault.now();
@@ -361,13 +363,14 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   let head: SignedHead | null | undefined;
   if (found !== undefined && !(now >= found.at && now < found.at + memory.seconds * 1000)) found = undefined;
   if (found === undefined || shown.head === true) {
-    const started = performance.now();
+    const started = env.monotonic();
     const read = await readParts(vault, callerParts(shown.token, null), shown.head === true ? { head: HEAD } : undefined);
-    found = { at: now, seen: read.seen, ...(hasEnrollment(read.seen.credential, read.seen.ancestor) && { databaseTime: { timestamp: read.readAt!, started } }) };
+    found = { at: now, seen: read.seen, databaseTime: { timestamp: read.readAt, started } };
     if (shown.head === true) head = headOf(vault.keys, read.beside.head[0]);
   }
   const at = vault.now();
-  const asking = standing(found.seen, shown, vault, found.databaseTime ? databaseNow(found.databaseTime) : at);
+  const decisionAt = env.databaseClock === undefined ? databaseNow(found.databaseTime, env.monotonic) : env.databaseClock();
+  const asking = standing(found.seen, shown, vault, decisionAt);
   const refused = asking === null ? 'unauthenticated' : (asking.workload?.stop ?? (asking.workload?.narrowed === true ? 'narrowed' : null));
   if (asking === null || refused !== null) {
     memory.callers.delete(key);
@@ -379,5 +382,6 @@ export async function caller(vault: Pick<Running, 'db' | 'keys' | 'now'> & { mem
   }
   const { id, kind, expiresAt, label } = asking.credential;
   const mcp = asking.mcp === null ? {} : { connection: asking.mcp.connection.id, scopes: asking.mcp.scopes };
-  return { passkeys: { policy: vault.passkeys, enrolled: found.seen.principal[0]!.passkeys !== null, confirmedAt: asking.credential.confirmedAt?.toISOString() ?? null }, principal: asking.principal, credential: { id, kind, expiresAt: expiresAt.toISOString(), label, ...mcp }, holds: asking.holds, ...(head === undefined ? {} : { head }) };
+  const [principalRow] = found.seen.principal;
+  return { passkeys: { policy: vault.passkeys, enrolled: principalRow !== undefined && principalRow.passkeys !== null, confirmedAt: asking.credential.confirmedAt?.toISOString() ?? null }, principal: asking.principal, credential: { id, kind, expiresAt: expiresAt.toISOString(), label, ...mcp }, holds: asking.holds, ...(head === undefined ? {} : { head }) };
 }

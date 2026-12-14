@@ -1,6 +1,7 @@
 import type { credentials } from '@coffre/db/schema';
 import { sql, type SQL } from 'drizzle-orm';
 
+import { defaultEnv } from './env.ts';
 import type { Row } from './rows.ts';
 
 export const WRITE_MS = 5000;
@@ -25,6 +26,6 @@ export function targetAncestors(id: string | null): SQL {
 
 export type DatabaseTime = { timestamp: number; started: number };
 
-export function databaseNow(time: DatabaseTime): number {
-  return Math.floor(time.timestamp + Math.max(0, performance.now() - time.started));
+export function databaseNow(time: DatabaseTime, monotonic: () => number = defaultEnv.monotonic): number {
+  return Math.floor(time.timestamp + Math.max(0, monotonic() - time.started));
 }

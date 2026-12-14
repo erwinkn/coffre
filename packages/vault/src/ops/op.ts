@@ -15,14 +15,13 @@ type Context<P extends Parts, C> = {
   caller: Asking;
   seen: Seen<P>;
   at: number;
-  callerAt: number;
   unsealed: Unsealed<P>;
   checked: C;
   beside?: Readonly<Record<string, readonly Wire[]>>;
   audit(objects: string[], detail: Said['detail']): Said;
 };
 
-type Spec<E extends Parts, A, C, P extends Parts = CallerParts & E> = Pick<Operation<P, A, C>, 'check' | 'databaseClock' | 'beside'> & {
+type Spec<E extends Parts, A, C, P extends Parts = CallerParts & E> = Pick<Operation<P, A, C>, 'check' | 'beside'> & {
   action: LogAction;
   guard?: 'asking' | 'managing' | 'owner';
   projects?: SQL;
@@ -45,13 +44,12 @@ export function authenticatedOp<E extends Parts, A, C = undefined>(
       const entry = refuse(seen, at, refusal);
       return entry === null || log === action ? entry : { ...entry, action: log };
     },
-    decide(seen, at, unsealed, checked, beside, clocks) {
-      const callerAt = clocks?.caller ?? at;
-      const caller = (guard === 'asking' ? asking : managing)(seen, shown, vault, callerAt);
+    decide(seen, at, unsealed, checked, beside) {
+      const caller = (guard === 'asking' ? asking : managing)(seen, shown, vault, at);
       if ('refused' in caller) return caller;
       if (guard === 'owner' && (!runs(caller) || !ownsAllAsking(caller))) return { refused: 'no_access' };
       return decide({
-        caller, seen, at, callerAt, unsealed, checked,
+        caller, seen, at, unsealed, checked,
         ...(beside === undefined ? {} : { beside }),
         audit: (objects, detail) => said(action, caller, shown, objects, detail),
       });

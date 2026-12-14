@@ -8,6 +8,7 @@ import { logged } from '@coffre/db/dialect';
 import type { ResolvedVaultConfig } from './config.ts';
 import { caller } from './caller.ts';
 import { change, weigh } from './change.ts';
+import { resolveEnv, type RuntimeEnv } from './env.ts';
 import { OPERATIONS } from './ops/index.ts';
 import { bound, HASH, presented, text } from './ops/input.ts';
 import { through } from './ops/via.ts';
@@ -27,7 +28,7 @@ export function about(prepared: PreparedVault): About {
   return structuredClone(prepared.about);
 }
 
-export type VaultOptions = { wake(hash: Buffer): void | Promise<void>; now?(): number };
+export type VaultOptions = { wake(hash: Buffer): void | Promise<void>; now?(): number; env?: RuntimeEnv };
 
 function asked(input: UseInput): Ask {
   const { project, environment, mine, purpose, upstream, route, version, fresh = false } = input;
@@ -69,7 +70,9 @@ const UNASKED: Record<Unasked | WorkloadsUnasked | McpUnasked, true> = { signin:
 
 export type Deciding = Pick<Serving, 'workloads' | 'passkeys'> & { owners: readonly string[] };
 
-export function openVault(db: Database, prepared: PreparedVault, { wake, now = Date.now }: VaultOptions): Vault {
+export function openVault(db: Database, prepared: PreparedVault, { wake, now, env }: VaultOptions): Vault {
+  const runtime = resolveEnv({ ...(env === undefined ? {} : { env }), ...(now === undefined ? {} : { now }) });
+  const clock = now ?? runtime.clock;
   const failed = (error: unknown) => console.error('coffre: the signer was not told of an entry', logged(error));
   const told = (hash: Buffer) => {
     try {
@@ -78,7 +81,7 @@ export function openVault(db: Database, prepared: PreparedVault, { wake, now = D
       failed(error);
     }
   };
-  const serving: Serving = { ...prepared, db, now, wake: told };
+  const serving: Serving = { ...prepared, db, now: clock, env: runtime, wake: told };
   const operation = <O extends Change['op']>(input: Asked<O>) => {
     if (!Object.hasOwn(OPERATIONS, input.op)) throw new TypeError('a change names an operation the contract has');
     // Safety: Asked distributes over O and each variant carries its own operation name.

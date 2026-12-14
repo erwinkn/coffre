@@ -10,6 +10,7 @@ import type { PgTable } from 'drizzle-orm/pg-core';
 
 import { WRITE_MS, endOf, databaseNow, hasEnrollment, type DatabaseTime } from './credential-time.ts';
 import { pending, type Entry, type Said } from './entry.ts';
+import { resolveEnv, type RuntimeEnv } from './env.ts';
 import { fromWire, nameOf, seal, sealedBy, shapeOf, toWire, type Fresh, type Key, type Row, type Sealed, type Wire } from './rows.ts';
 import { contextOf, natureOf } from './value.ts';
 
@@ -18,6 +19,7 @@ export type Running = {
   keys: readonly Key[];
   keks: KekRegistry;
   now(): number;
+  env?: RuntimeEnv;
   wake(hash: Buffer): void;
   refused: Map<string, { at: number }>;
 };
@@ -100,11 +102,9 @@ export type Erase = { projects?: readonly Row<typeof projects>[]; environments?:
 
 export type Operation<P extends Parts, A, C = undefined> = {
   read: P;
-  databaseClock?(seen: Seen<P>): boolean;
   check?(seen: Seen<P>, unsealed: Unsealed<P>): Promise<C>;
   beside?: Readonly<Record<string, SQL>>;
-  observe?(beside: Readonly<Record<string, readonly Wire[]>>): void;
-  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, clocks?: { caller: number; target: number }): Plan<A> | Refusal;
+  decide(seen: Seen<P>, at: number, unsealed: Unsealed<P>, checked: C, beside?: Readonly<Record<string, readonly Wire[]>>, firstBeside?: Readonly<Record<string, readonly Wire[]>>): Plan<A> | Refusal;
   denied?(seen: Seen<P>, at: number, refusal: Refusal): Denied | null;
 };
 
@@ -150,12 +150,26 @@ export async function bounded<Row>(db: Database, statement: SQL, { first, runMs 
 const id = (name: string) => sql.identifier(name);
 const list = (names: readonly { name: string }[], of?: string) => sql.join(names.map(({ name }) => (of === undefined ? id(name) : sql`${id(of)}.${id(name)}`)), sql`, `);
 
+function packSeen<P extends Parts>(entries: Record<string, object[]>): Seen<P>;
+function packSeen(entries: Record<string, object[]>): Record<string, object[]> {
+  return entries;
+}
+
+function packUnsealed<P extends Parts>(entries: Record<string, number>): Unsealed<P>;
+function packUnsealed(entries: Record<string, number>): Record<string, number> {
+  return entries;
+}
+
+function packBeside<B extends string>(entries: Record<string, Wire[]>): Record<B, Wire[]>;
+function packBeside(entries: Record<string, Wire[]>): Record<string, Wire[]> {
+  return entries;
+}
+
 export async function readParts<P extends Parts, B extends string = never>(
   vault: Pick<Running, 'db' | 'keys'>,
   read: P,
   beside?: Readonly<Record<B, SQL>>,
-  observe?: Operation<P, unknown>['observe'],
-): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number | undefined; beside: Record<B, Wire[]> }> {
+): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number; beside: Record<B, Wire[]>; firstBeside: Record<B, Wire[]> }> {
   const parts = Object.entries(read);
   if (parts.length === 0) throw new Error('a read names at least one part');
   const asides = Object.entries<SQL>(beside ?? {});
@@ -167,13 +181,13 @@ export async function readParts<P extends Parts, B extends string = never>(
     }),
     ...asides.map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}'`)} AS part, aside.row, ${besideToken} AS token FROM (${query}) aside`),
   ];
-  const snapshot = () => bounded<{ part: string; row: Wire; token: string | null; read_at: number }>(
+  const snapshot = () => bounded<{ part: string | null; row: Wire | null; token: string | null; read_at: number }>(
     vault.db,
-    sql`SELECT part, row, token, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at FROM (${sql.join(arms, sql` UNION ALL `)}) parts`,
+    sql`SELECT part, row, token, read_at FROM (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS read_at) _clock LEFT JOIN (${sql.join(arms, sql` UNION ALL `)}) parts ON true`,
   );
-  retry: for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+  const runAttempt = async (attempt: number, firstBeside: Record<B, Wire[]> | undefined): Promise<{ seen: Seen<P>; unsealed: Unsealed<P>; named: Map<object, string>; versions: Set<object>; tokens: string[]; readAt: number; beside: Record<B, Wire[]>; firstBeside: Record<B, Wire[]> }> => {
     const found = await snapshot();
-    const aside = Object.fromEntries(asides.map(([name]) => [name, [] as Wire[]])) as Record<B, Wire[]>;
+    const aside: Record<string, Wire[]> = Object.fromEntries(asides.map(([name]) => [name, []]));
     const seen = Object.fromEntries(parts.map(([name]) => [name, [] as object[]]));
     const unsealed = Object.fromEntries(parts.map(([name]) => [name, 0]));
     const named = new Map<object, string>();
@@ -181,47 +195,41 @@ export async function readParts<P extends Parts, B extends string = never>(
     const tokens: string[] = [];
     const roots = new Map<string, { id: string; mac: string; bytes: number }[]>();
     for (const { part: name, row: wire, token } of found) {
-      if (Object.hasOwn(aside, name)) {
-        aside[name as B].push(wire);
-        tokens.push(`${name}:${token}`);
-        continue;
-      }
-      const { table } = read[name]!;
+      if (name === null || wire === null) continue;
       tokens.push(`${name}:${token}`);
-      if (read[name]!.rootTimes) {
+      const asideBucket = aside[name];
+      if (asideBucket !== undefined) { asideBucket.push(wire); continue; }
+      const partEntry = read[name];
+      if (partEntry === undefined) continue;
+      if (partEntry.rootTimes) {
         if (typeof wire.id !== 'string' || token === null) throw new Error('expected string credential id and mac token');
         const refs = roots.get(name) ?? [];
         refs.push({ id: wire.id, mac: token, bytes: Number(wire.bytes) });
         roots.set(name, refs);
-        continue;
-      }
-      if (!('mac' in table)) {
-        const row = fromWire(table, wire);
-        seen[name]!.push(row);
+      } else if (!('mac' in partEntry.table)) {
+        const row = fromWire(partEntry.table, wire);
+        seen[name]?.push(row);
         versions.add(row);
-        continue;
-      }
-      const row = fromWire(table, wire) as Row<Sealed> & { mac: Buffer };
-      if (sealedBy(vault.keys, table, row) === undefined) {
-        unsealed[name]! += 1;
-        continue;
-      }
-      seen[name]!.push(row);
-      named.set(row, nameOf(table, row));
-    }
-    observe?.(aside);
-    for (const [name, refs] of roots) {
-      const verified = await verifyRootTimes(vault, refs);
-      if (!verified) continue retry;
-      unsealed[name]! += refs.length - verified.length;
-      for (const root of verified) {
-        seen[name]!.push(root);
-        named.set(root, nameOf(credentials, root));
+      } else {
+        const row = fromWire(partEntry.table, wire);
+        if (sealedBy(vault.keys, partEntry.table, row) === undefined) unsealed[name] = (unsealed[name] ?? 0) + 1;
+        else { seen[name]?.push(row); named.set(row, nameOf(partEntry.table, row)); }
       }
     }
-    return { seen: seen as Seen<P>, unsealed: unsealed as Unsealed<P>, named, versions, tokens, readAt: found[0] && Number(found[0].read_at), beside: aside };
-  }
-  throw new Busy('enrollment roots kept changing while their MACs were verified');
+    const capturedFirst = firstBeside ?? packBeside<B>(aside);
+    for (const { name, refs, verified } of await Promise.all([...roots.entries()].map(async ([name, refs]) => ({ name, refs, verified: await verifyRootTimes(vault, refs) })))) {
+      if (!verified) {
+        if (attempt + 1 >= ATTEMPTS) throw new Busy('enrollment roots kept changing while their MACs were verified');
+        return runAttempt(attempt + 1, capturedFirst);
+      }
+      unsealed[name] = (unsealed[name] ?? 0) + refs.length - verified.length;
+      for (const root of verified) { seen[name]?.push(root); named.set(root, nameOf(credentials, root)); }
+    }
+    const readAt = Number(found[0]?.read_at);
+    if (!Number.isFinite(readAt)) throw new Error('database clock returned no timestamp');
+    return { seen: packSeen<P>(seen), unsealed: packUnsealed<P>(unsealed), named, versions, tokens, readAt, beside: packBeside<B>(aside), firstBeside: capturedFirst };
+  };
+  return runAttempt(0, undefined);
 }
 
 async function verifyRootTimes(vault: Pick<Running, 'db' | 'keys'>, refs: readonly { id: string; mac: string; bytes: number }[]): Promise<RootTime[] | undefined> {
@@ -250,17 +258,15 @@ async function verifyRootTimes(vault: Pick<Running, 'db' | 'keys'>, refs: readon
 const tokenOf = (table: Readable) => ('mac' in table ? sql`encode(${table}.mac, 'hex')` : sql`md5(to_jsonb(${table})::text)`);
 const besideToken = sql`md5(aside.row::text)`;
 
-async function decided<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>) {
+async function decided<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>, initialBeside?: Readonly<Record<string, readonly Wire[]>>) {
   const parts = Object.entries(operation.read);
-  const started = performance.now();
-  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside } = await readParts(vault, operation.read, operation.beside, operation.observe);
+  const env = resolveEnv(vault);
+  const started = env.monotonic();
+  const { seen, unsealed, named: read, versions: copied, tokens, readAt, beside, firstBeside } = await readParts(vault, operation.read, operation.beside);
   const checked = (operation.check === undefined ? undefined : await operation.check(seen, unsealed)) as C;
   const enrolled = hasEnrollment(seen.credential, seen.ancestor);
-  const databaseTarget = operation.databaseClock?.(seen) === true;
-  const databaseClock = readAt !== undefined && (enrolled || databaseTarget);
-  const vaultAt = vault.now();
-  const callerAt = enrolled ? Math.floor(readAt!) : vaultAt;
-  const at = databaseClock ? Math.floor(readAt!) : callerAt;
+  const dbAt = env.databaseClock === undefined ? readAt : env.databaseClock();
+  const at = Math.floor(dbAt);
   let authorized = seen;
   let grantEnd = Infinity;
   if (enrolled && operation.read.grant?.table === grants && seen.grant) {
@@ -272,19 +278,21 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     });
     authorized = { ...seen, grant: standing };
   }
-  const plan = operation.decide(authorized, at, unsealed, checked, beside, { caller: callerAt, target: databaseTarget ? at : vaultAt });
+  const priorBeside = initialBeside ?? firstBeside;
+  const plan = operation.decide(authorized, at, unsealed, checked, beside, priorBeside);
   if (!('refused' in plan) && plan.once !== undefined && !(Buffer.isBuffer(plan.once) && plan.once.length === 32)) throw new Error('a change spends a proof by the 32 bytes of its SHA-256');
+  const databaseTime: DatabaseTime = { timestamp: readAt, started };
   const refuse = (refusal: Refusal) => {
     let said: Denied | null | undefined;
     try {
-      said = operation.denied?.(seen, callerAt, refusal);
+      said = operation.denied?.(seen, at, refusal);
     } catch (error) {
       console.error('coffre: a refused change was not logged', logged(error));
     }
     return {
       refused: refusal.refused,
       ...(said === undefined ? {} : { said }),
-      ...(databaseClock && readAt !== undefined ? { databaseTime: { timestamp: readAt, started } } : {}),
+      databaseTime,
     };
   };
   if ('refused' in plan) return refuse(plan);
@@ -321,7 +329,7 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
   for (const place of [...(erase?.projects ?? []), ...(erase?.environments ?? [])]) {
     if (!read.has(place)) throw new Error('a change erases the values of a place its decision read');
   }
-  if (until !== undefined && !(Number.isFinite(until) && until > at && Number.isFinite(readAt))) throw new Error('a change holds until a time after its decision, by a row it read');
+  if (until !== undefined && !(Number.isFinite(until) && until > at && tokens.length > 0)) throw new Error('a change holds until a time after its decision, by a row it read');
   if (used !== undefined) {
     if (read.get(used) !== nameOf(bindings, used)) throw new Error('a change is a use of a binding its decision read');
     if (rows.some((other) => other.row === nameOf(bindings, used))) throw new Error(`a change that writes ${nameOf(bindings, used)} does not move its last use on too`);
@@ -330,13 +338,13 @@ async function decided<P extends Parts, A, C = undefined>(vault: Running, operat
     const mac = (row as { mac: Buffer }).mac.toString('hex');
     if (!rows.some((other) => other.row === name)) rows.push({ row: name, was: mac, now: mac });
   }
-  return { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse };
+  return { plan, at, readAt, started, parts, tokens, read, copied, key, rows, written, refuse, firstBeside: priorBeside };
 }
 
-export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<Prepared<A> | Denial> {
-  const found = await decided(vault, operation);
+export async function prepare<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>, initialBeside?: Readonly<Record<string, readonly Wire[]>>): Promise<(Prepared<A> & { firstBeside?: Readonly<Record<string, readonly Wire[]>> }) | Denial> {
+  const found = await decided(vault, operation, initialBeside);
   if ('refused' in found) return found;
-  const { plan, at, readAt, databaseClock, started, parts, tokens, read, copied, key, rows, written, refuse } = found;
+  const { plan, at, readAt, started, parts, tokens, read, copied, key, rows, written, refuse, firstBeside } = found;
   if (plan.skipWrite && plan.writes.length === 0) return { answer: plan.answer, skipped: true };
   const { once, used, finishBy } = plan;
   const until = finishBy === undefined ? plan.until : Math.min(plan.until ?? Infinity, finishBy);
@@ -388,14 +396,15 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
       if (copy !== undefined) text!.fill(0);
     }
   }
-  const dated = databaseClock ? databaseNow({ timestamp: readAt!, started }) : vault.now();
-  const entry = pending(key, plan.entry, dated, rows, databaseClock);
+  const env = resolveEnv(vault);
+  const dated = env.databaseClock === undefined ? databaseNow({ timestamp: readAt, started }, env.monotonic) : env.databaseClock();
+  const entry = pending(key, plan.entry, dated, rows, env.uuid);
 
   const again = sql.join([
     ...parts.map(([name, { table, where }]) => sql`SELECT ${sql.raw(`'${label(name)}:'`)} || ${tokenOf(table)} FROM ${table} WHERE ${where}`),
     ...Object.entries<SQL>(operation.beside ?? {}).map(([name, query]) => sql`SELECT ${sql.raw(`'${label(name)}:'`)} || ${besideToken} FROM (${query}) aside`),
   ], sql` UNION ALL `);
-  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${databaseClock ? until : readAt! + (until - at)}::float8`;
+  const inTime = until === undefined ? sql`` : sql` AND extract(epoch FROM clock_timestamp()) * 1000 < ${env.databaseClock === undefined ? until : readAt + (until - at)}::float8`;
   const statements: SQL[] = [sql`same AS (SELECT (SELECT coalesce(array_agg(x ORDER BY x COLLATE "C"), '{}') FROM (${again}) seen (x)) = ${sql.param(tokens.sort())}::text[]${inTime} AS ok)`];
   const when = sql`${new Date(dated).toISOString()}::timestamptz`;
   if (once !== undefined) statements.push(sql`spent AS (INSERT INTO spent_id_tokens (hash, spent_at) SELECT decode(${once.toString('hex')}, 'hex'), ${when} FROM same WHERE same.ok ON CONFLICT DO NOTHING RETURNING hash)`);
@@ -437,6 +446,7 @@ export async function prepare<P extends Parts, A, C = undefined>(vault: Running,
     answer: plan.answer,
     statement: sql`WITH ${sql.join(statements, sql`, `)} SELECT ok, ${fresh} AS fresh FROM same`,
     hash: entry.hash,
+    firstBeside,
     ...(finishBy === undefined ? {} : { finishBy }),
   };
 }
@@ -475,11 +485,15 @@ export function keep<V extends { at: number }>(map: Map<string, V>, key: string,
 }
 
 async function deny(vault: Running, said: Denied, databaseTime?: DatabaseTime): Promise<void> {
+  const env = resolveEnv(vault);
   const at = vault.now();
   const mark = `${said.actor} ${said.action}`;
   if ((vault.refused.get(mark)?.at ?? -Infinity) + REFUSED_MS > at) return;
   keep(vault.refused, mark, { at }, at - REFUSED_MS);
-  const entry = pending(vault.keys[0]!, { ...said, kept: false }, databaseTime ? databaseNow(databaseTime) : at, [], databaseTime !== undefined);
+  const dated = env.databaseClock === undefined && databaseTime !== undefined ? databaseNow(databaseTime, env.monotonic) : env.databaseClock ? env.databaseClock() : at;
+  const key = vault.keys[0];
+  if (key === undefined) throw new Error('a vault has at least one signing key');
+  const entry = pending(key, { ...said, kept: false }, dated, [], env.uuid);
   try {
     await bounded(vault.db, sql`INSERT INTO log_pending (kept, body, mac) VALUES (${entry.kept}, ${entry.body}, decode(${entry.mac.toString('hex')}, 'hex'))`);
   } catch (error) {
@@ -491,14 +505,17 @@ async function deny(vault: Running, said: Denied, databaseTime?: DatabaseTime): 
 }
 
 export async function change<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<{ answer: A } | Refusal> {
-  for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
-    const prepared = await prepare(vault, operation);
+  const attempt = async (n: number, firstBeside: Readonly<Record<string, readonly Wire[]>> | undefined): Promise<{ answer: A } | Refusal> => {
+    const prepared = await prepare(vault, operation, firstBeside);
     if ('refused' in prepared) return refused(vault, prepared);
+    const nextFirst = firstBeside ?? prepared.firstBeside;
     const outcome = await written(vault, prepared);
     if (outcome === 'made') return { answer: prepared.answer };
     if (outcome === 'spent') return REPLAYED;
-  }
-  throw new Busy(`a change started ${ATTEMPTS} times over, each time behind another change to the rows it read, or too late for its decision`);
+    if (n + 1 >= ATTEMPTS) throw new Busy(`a change started ${ATTEMPTS} times over, each time behind another change to the rows it read, or too late for its decision`);
+    return attempt(n + 1, nextFirst);
+  };
+  return attempt(0, undefined);
 }
 
 export async function weigh<P extends Parts, A, C = undefined>(vault: Running, operation: Operation<P, A, C>): Promise<{ answer: A } | Refusal> {

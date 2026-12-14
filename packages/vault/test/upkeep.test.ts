@@ -32,7 +32,7 @@ beforeEach(async () => {
 });
 
 async function write(count: number, kept = false, databaseDate?: number): Promise<void> {
-  const entries = Array.from({ length: count }, (_, i) => pending(vault.keys[0]!, { kept, action: kept ? 'member.role' : 'secret.read', actor: null, credential: null, request: null, ip: null, objects: [`secret:k${i}`], detail: {} }, databaseDate ?? vault.now(), [], databaseDate !== undefined));
+  const entries = Array.from({ length: count }, (_, i) => pending(vault.keys[0]!, { kept, action: kept ? 'member.role' : 'secret.read', actor: null, credential: null, request: null, ip: null, objects: [`secret:k${i}`], detail: {} }, databaseDate ?? vault.now(), []));
   const rows = JSON.stringify(entries.map(({ body, mac }) => ({ kept, body, mac: mac.toString('hex') })));
   await vault.owner.execute(sql`INSERT INTO log_pending (kept, body, mac) SELECT kept, body, decode(mac, 'hex') FROM jsonb_to_recordset(${rows}::jsonb) AS t(kept boolean, body text, mac text)`);
   while (await signer.run(false));
@@ -299,7 +299,7 @@ const live = (label: string, more: Partial<Fresh<typeof credentials>> = {}) => w
 test('the rows that lapsed go a day past their expiry, by a change the mirror follows, and the next minute finds nothing; a code once no credential names it', async () => {
   const binding = world.binding(ci);
   const [stale, lately] = [since(-2 * DAY), since(-2 * HOUR)];
-  const databaseAgo = (ms: number) => new Date(Date.now() - ms);
+  const databaseAgo = (ms: number) => since(-ms);
   const [named, lasting, free] = [code(binding, databaseAgo(2 * DAY)), code(binding, databaseAgo(-30 * DAY)), code(binding, databaseAgo(2 * DAY))];
   const old = world.credential('old', ada, { expiresAt: stale });
   const recent = world.credential('recent', ada, { expiresAt: lately });

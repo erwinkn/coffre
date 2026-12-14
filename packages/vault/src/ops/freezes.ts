@@ -3,7 +3,7 @@ import type { Answers, FreezeChanges, Presented, WorkloadFreeze, WorkloadUnfreez
 import { bindings, credentials, policy, principals } from '@coffre/db/schema';
 import { sql } from 'drizzle-orm';
 
-import { hasEnrollment, targetAncestors } from '../credential-time.ts';
+import { targetAncestors } from '../credential-time.ts';
 import { amended, part, WRITE_MS, type Operation, type Parts, type Seen, type Write } from '../change.ts';
 import type { Deciding } from '../vault.ts';
 import { ownsAllAsking } from './asking.ts';
@@ -47,9 +47,8 @@ function freezing(frozen: boolean) {
     ];
     return authenticatedOp(shown, vault, {
       action, guard: 'managing', projects: projectsOf(service), read,
-      databaseClock: (seen: Read) => (kind === 'binding' && seen.bindingRow[0]?.profile === 'enrollment') || hasEnrollment(seen.sessionRow, seen.targetLineage),
       denied: { objects },
-      decide({ caller, seen, at, callerAt, unsealed, audit }) {
+      decide({ caller, seen, at, unsealed, audit }) {
         const now = new Date(at);
         const made = (was: Date | null, write: (frozenAt: Date | null) => Write) => {
           const detail = { target, ...(frozen ? { reason } : {}) };
@@ -78,7 +77,7 @@ function freezing(frozen: boolean) {
           && session.notAfter !== null && session.notAfter.getTime() > at;
         const live = account !== undefined && account.status === 'active' && account.id.startsWith('token:')
           && (kind === 'token' || (kind === 'binding' ? ofIt(bound) : ofIt(session) && running));
-        if (!live || !managesSealed(caller, seen, account.id, callerAt)) {
+        if (!live || !managesSealed(caller, seen, account.id, at)) {
           return runs(caller) && Object.values(unsealed).some((count) => count > 0) ? { refused: 'tampered' } : { refused: 'no_access' };
         }
         if (Object.values(unsealed).some((count) => count > 0)) return { refused: 'tampered' };
