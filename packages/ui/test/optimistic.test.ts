@@ -6,17 +6,19 @@ import { MutationObserver, QueryObserver, type QueryClient } from '@tanstack/rea
 
 import { announcements } from '../src/lib/announce.ts';
 import { failureMessage } from '../src/lib/coffre.ts';
-import { grantAccess, grantId, invite, revokeGrant, type GrantVars } from '../src/lib/changes.ts';
+import { grantAccess, grantId, invite, isGrantVars, isInviteVars, isSlugVars, revokeGrant, type GrantVars } from '../src/lib/changes.ts';
 import {
   changeKey,
   changeOptions,
   failedAdds,
+  fieldCollection,
   itemStatus,
   optimisticAdd,
   optimisticRemove,
   optimisticUpdate,
   revert,
   statusIndex,
+  verb,
   type ChangeContext,
 } from '../src/lib/optimistic.ts';
 import { createQueryClient, keys, queries } from '../src/lib/queries.ts';
@@ -158,7 +160,7 @@ test('a grant to a new service account makes it in the same call, and its refusa
   assert.deepEqual(listed(queryClient).map(grantId), [grantId(lead)]);
   const status = itemStatus(changes(queryClient), grantId(fresh));
   assert.equal(status.state === 'failed' && status.error, 'user:admin@acme.example removed this service account: only they, or someone who runs the whole instance, may bring it back', 'in the vault\'s words');
-  assert.deepEqual(failedAdds<GrantVars>(changes(queryClient), listed(queryClient).map(grantId)).map((entry) => entry.vars), [fresh]);
+  assert.deepEqual(failedAdds(changes(queryClient), listed(queryClient).map(grantId)).map((entry) => entry.vars), [fresh]);
   stop();
 });
 
@@ -184,7 +186,7 @@ test('a refused add rolls back and says why, in the API’s words, on a row of i
   const status = itemStatus(changes(queryClient), grantId(dev));
   assert.equal(status.state, 'failed');
   assert.equal(status.state === 'failed' && status.error, 'dev@acme.example was removed; add them back before granting access');
-  const refused = failedAdds<GrantVars>(changes(queryClient), listed(queryClient).map(grantId));
+  const refused = failedAdds(changes(queryClient), listed(queryClient).map(grantId));
   assert.deepEqual(refused.map((entry) => entry.vars), [dev]);
   assert.match(announcements().urgent?.text ?? '', /Not saved\. dev@acme\.example was removed/);
   stop();
@@ -272,7 +274,7 @@ test('an add refused twice is listed once, as its latest refusal', async () => {
     await done;
     await settle();
   }
-  const refused = failedAdds<GrantVars>(changes(queryClient), listed(queryClient).map(grantId));
+  const refused = failedAdds(changes(queryClient), listed(queryClient).map(grantId));
   assert.deepEqual(refused.map((entry) => entry.status.error), ['second']);
   stop();
 });
@@ -379,4 +381,37 @@ test('optimistic combinators add, update, drop, and remove with stable idle stat
 
   const lookup = statusIndex([]);
   assert.strictEqual(lookup('ROW_1'), lookup('ROW_500'), 'untouched idle rows share one object reference for memoization');
+});
+
+test('fieldCollection binds list shape and default affects, and runtime guards reject mismatched vars', () => {
+  type Item = { id: string; label: string };
+  type Res = { ok: true; items: Item[] } | { ok: false; error: string } | null;
+  const col = fieldCollection<Item, 'items', Res>(['items'], 'items', (row) => row.id, [['summary']]);
+  assert.deepEqual(col.list.items(null), []);
+  assert.deepEqual(col.list.items({ ok: false, error: 'nope' }), []);
+  assert.deepEqual(col.list.withItems({ ok: true, items: [] }, [{ id: 'a', label: 'A' }]), { ok: true, items: [{ id: 'a', label: 'A' }] });
+
+  const add = col.add({
+    id: (v: Item) => v.id,
+    label: (v) => v.label,
+    create: (v) => v,
+    run: async () => undefined,
+  });
+  assert.deepEqual(add.affects({ id: 'a', label: 'A' }), [['summary']]);
+
+  const remove = col.remove({
+    label: (row) => row.label,
+    words: verb('Revoking', 'revoked'),
+    run: async () => undefined,
+    affects: [['custom']],
+  });
+  assert.deepEqual(remove.affects({ id: 'a', label: 'A' }), [['custom']]);
+  assert.deepEqual(remove.removing, { pending: 'Revoking…', done: 'revoked', failed: 'Not revoked.' });
+
+  assert.equal(isSlugVars({ slug: 'market' }), true);
+  assert.equal(isSlugVars({ id: 'x' }), false);
+  assert.equal(isInviteVars({ principalType: 'user', principalId: 'ada@acme.example' }), true);
+  assert.equal(isInviteVars({ slug: 'market' }), false);
+  assert.equal(isGrantVars(dev), true);
+  assert.equal(isGrantVars({ principalType: 'user', principalId: 'ada@acme.example' }), false);
 });

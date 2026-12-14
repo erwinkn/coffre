@@ -4,7 +4,8 @@ import { isFresh } from '@coffre/core/passkey-policy';
 export type StepUpReason = 'fresh_check_required' | 'add_passkey';
 
 export function stepUpReason(body: unknown): StepUpReason | null {
-  const reason = (body as { reason?: unknown } | null)?.reason;
+  if (typeof body !== 'object' || body === null || !('reason' in body)) return null;
+  const { reason } = body;
   return reason === 'fresh_check_required' || reason === 'add_passkey' ? reason : null;
 }
 

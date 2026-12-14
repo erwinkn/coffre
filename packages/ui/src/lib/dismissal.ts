@@ -7,7 +7,8 @@ export function dismissWithUndo<D, R>(
   entries: MissingKey[],
   { dismiss, restore }: { dismiss: (entries: MissingKey[]) => Promise<D>; restore: (entries: MissingKey[]) => Promise<R> },
 ): string | number {
-  const said = toast.success(entries.length === 1 ? `${entries[0]!.key} dismissed` : `${entries.length} keys dismissed`, {
+  const [only] = entries;
+  const said = toast.success(entries.length === 1 && only !== undefined ? `${only.key} dismissed` : `${entries.length} keys dismissed`, {
     action: {
       label: 'Undo',
       onClick: () => void restore(entries).catch((error: unknown) => toast.error(`Not restored. ${failureMessage(error)}`)),

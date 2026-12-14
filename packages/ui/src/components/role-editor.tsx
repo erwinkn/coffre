@@ -14,7 +14,7 @@ import {
 import { Card } from './page';
 import { ReviewedModal } from './reviewed-modal';
 import { Check, Lock, Pencil, Plus, RotateBack, Trash } from './icons';
-import { ErrorLine, Notice, Spinner, TextField } from './ui';
+import { ErrorLine, Notice, plural, Spinner, TextField } from './ui';
 
 type Kind = 'role' | 'instance-role';
 
@@ -23,9 +23,7 @@ export function RolesSettings() {
   if (!data.ok) {
     return (
       <Card labelledBy="roles" title="Roles">
-        <div className="card-row">
-          <ErrorLine error={`The roles could not be read. ${data.error}`} />
-        </div>
+        <div className="card-row"><ErrorLine error={`The roles could not be read. ${data.error}`} /></div>
       </Card>
     );
   }
@@ -53,68 +51,38 @@ function RoleList({ kind, roles, editable }: { kind: Kind; roles: RoleView[]; ed
           {!editable && ' Only an Owner of the whole instance edits them.'}
         </>
       }
-      actions={
-        project && editable && (
-          <button className="btn" type="button" onClick={() => setOpen({ making: true })}>
-            <Plus size={14} />
-            New role
-          </button>
-        )
-      }
+      actions={project && editable && <button className="btn" type="button" onClick={() => setOpen({ making: true })}><Plus size={14} />New role</button>}
     >
       <ul className="role-list" aria-label={project ? 'Roles' : 'Instance roles'}>
         {roles.map((role) => (
           <li key={role.id} className="card-row role-row">
             <div className="role-row-text">
-              <p className="card-row-title role-row-title">
-                {role.name}
-                <RoleBadges role={role} />
-              </p>
+              <p className="card-row-title role-row-title">{role.name}<RoleBadges role={role} /></p>
               {role.description !== '' && <p className="card-row-desc">{role.description}</p>}
               <dl className="role-columns">
-                <div>
-                  <dt>Holds</dt>
-                  <dd>{columnInWords(role.permissions)}</dd>
-                </div>
-                <div>
-                  <dt><Lock size={12} />In protected environments</dt>
-                  <dd>{columnInWords(role.protected)}</dd>
-                </div>
+                <div><dt>Holds</dt><dd>{columnInWords(role.permissions)}</dd></div>
+                <div><dt><Lock size={12} />In protected environments</dt><dd>{columnInWords(role.protected)}</dd></div>
               </dl>
             </div>
             <div className="role-row-side">
               <span className="role-row-count">{held(kind, role.grants)}</span>
-              <button
-                className="btn btn-sm"
-                type="button"
-                aria-label={`${editable && !role.fixed ? 'Edit' : 'View'} ${role.name}`}
-                onClick={() => setOpen({ role: role.id })}
-              >
-                {editable && !role.fixed && <Pencil size={14} />}
-                {editable && !role.fixed ? 'Edit…' : 'View'}
+              <button className="btn btn-sm" type="button" aria-label={`${editable && !role.fixed ? 'Edit' : 'View'} ${role.name}`} onClick={() => setOpen({ role: role.id })}>
+                {editable && !role.fixed && <Pencil size={14} />}{editable && !role.fixed ? 'Edit…' : 'View'}
               </button>
             </div>
           </li>
         ))}
       </ul>
       {open !== null && opened !== undefined && (
-        <RoleEditor
-          key={'making' in open ? '' : `role:${open.role}`}
-          kind={kind}
-          role={opened}
-          roles={roles}
-          editable={editable && (opened === null || !opened.fixed)}
-          onClose={() => setOpen(null)}
-        />
+        <RoleEditor key={'making' in open ? '' : `role:${open.role}`} kind={kind} role={opened} roles={roles}
+          editable={editable && (opened === null || !opened.fixed)} onClose={() => setOpen(null)} />
       )}
     </Card>
   );
 }
 
-function held(kind: Kind, count: number): string {
-  if (kind === 'instance-role') return count === 0 ? 'Nobody' : count === 1 ? '1 person' : `${count} people`;
-  return count === 0 ? 'No grants' : count === 1 ? '1 grant' : `${count} grants`;
-}
+const held = (kind: Kind, count: number): string =>
+  kind === 'instance-role' ? (count === 0 ? 'Nobody' : plural(count, 'person', 'people')) : count === 0 ? 'No grants' : plural(count, 'grant');
 
 function RoleBadges({ role }: { role: RoleView }) {
   return (
@@ -131,11 +99,7 @@ type RoleAction = 'save' | 'reset' | 'delete';
 type Pending = { action: RoleAction; id: string; definition: RoleDefinition & Columns; impact: RoleImpact; again?: boolean };
 
 function RoleEditor({ kind, role, roles, editable, onClose }: {
-  kind: Kind;
-  role: RoleView | null;
-  roles: RoleView[];
-  editable: boolean;
-  onClose: () => void;
+  kind: Kind; role: RoleView | null; roles: RoleView[]; editable: boolean; onClose: () => void;
 }) {
   const coffre = useCoffre();
   const instance = kind === 'instance-role';
@@ -145,70 +109,41 @@ function RoleEditor({ kind, role, roles, editable, onClose }: {
   const initial: Draft = role === null
     ? { id: '', name: '', description: '', permissions: [], protected: [] }
     : { id: role.id, name: role.name, description: role.description, ...ordered(role) };
-
-  const definitionOf = (draft: Draft) => ({
-    name: draft.name.trim(), description: draft.description, permissions: draft.permissions, protected: draft.protected,
-  });
+  const definitionOf = (d: Draft) => ({ name: d.name.trim(), description: d.description, permissions: d.permissions, protected: d.protected });
 
   return (
     <ReviewedModal<Draft, Pending, RoleAction | undefined>
-      open
-      onClose={onClose}
-      wide
-      initial={initial}
+      open onClose={onClose} wide initial={initial} customActions affects={affects.roles()} retryOn="policy_changed"
       title={made ? 'New role' : editable ? <>Edit {role.name}</> : role.name}
       description={
         !editable && role !== null
-          ? role.fixed
-            ? `${role.name} holds ${role.id === 'member' ? 'nothing' : 'everything'}, always: nobody edits it.`
-            : 'Only an Owner of the whole instance edits roles.'
-          : made
-            ? 'A project role, granted as any is. You can delete it while no grant names it.'
-            : undefined
+          ? role.fixed ? `${role.name} holds ${role.id === 'member' ? 'nothing' : 'everything'}, always: nobody edits it.` : 'Only an Owner of the whole instance edits roles.'
+          : made ? 'A project role, granted as any is. You can delete it while no grant names it.' : undefined
       }
       weigh={async (draft, chosen, again) => {
         const action: RoleAction = chosen ?? 'save';
         const definition = definitionOf(draft);
-        const impact = await (action === 'save'
-          ? coffre.roles.preview(draft.id, definition, { instance })
-          : coffre.roles.previewReset(draft.id, { instance }));
+        const impact = await (action === 'save' ? coffre.roles.preview(draft.id, definition, { instance }) : coffre.roles.previewReset(draft.id, { instance }));
         return { action, id: draft.id, definition, impact, again };
       }}
       apply={({ action, id, definition, impact }) => {
         const confirmed = { instance, revision: impact.revision };
         return action === 'save' ? coffre.roles.set(id, definition, confirmed) : coffre.roles.reset(id, confirmed);
       }}
-      affects={affects.roles()}
-      retryOn="policy_changed"
       onApplied={({ action, definition }) => {
         const name = action === 'save' ? definition.name : (role?.name ?? definition.name);
-        toast.success(
-          action === 'delete'
-            ? `Deleted the ${name} role`
-            : action === 'reset'
-              ? `${name} is as it ships again`
-              : made
-                ? `Made the ${name} role`
-                : `Saved the ${name} role`,
-        );
+        toast.success(action === 'delete' ? `Deleted the ${name} role` : action === 'reset' ? `${name} is as it ships again` : made ? `Made the ${name} role` : `Saved the ${name} role`);
       }}
       confirm={(pending) => {
         const label = role?.name ?? (pending.definition.name || 'New role');
         return {
-          title: pending.action === 'delete'
-            ? `Delete the ${label} role?`
-            : pending.action === 'reset'
-              ? `Reset ${label} to its default?`
-              : made
-                ? `Make the ${pending.definition.name} role?`
-                : `Save the ${label} role?`,
+          title: pending.action === 'delete' ? `Delete the ${label} role?` : pending.action === 'reset' ? `Reset ${label} to its default?` : made ? `Make the ${pending.definition.name} role?` : `Save the ${label} role?`,
           body: impactLead(pending),
           detail: pending.impact.impact.length > 0 && <ImpactList impact={pending.impact} />,
           confirmLabel: pending.action === 'delete' ? 'Delete' : pending.action === 'reset' ? 'Reset' : 'Save',
           destructive: pending.action === 'delete',
         };
       }}
-      customActions
       renderForm={({ draft, edit, weigh, pending: busy, weighing, error, close }) => {
         const label = role?.name ?? (draft.name.trim() || 'New role');
         const idError = made ? roleIdProblem(draft.id, roles.map((each) => each.id)) : null;
@@ -221,21 +156,21 @@ function RoleEditor({ kind, role, roles, editable, onClose }: {
         return (
           <>
             {editable && (
-              <div className="form-row">
-                <TextField id={ids.name} label="Name" autoFocus={made} maxLength={40} autoComplete="off"
-                  placeholder={made ? 'Release manager' : undefined} value={draft.name}
-                  onChange={(name) => edit({ name, ...(made && !draft.idTyped ? { id: roleIdFrom(name) } : {}) })} />
-                {made && (
-                  <TextField id={ids.id} label="Id" className="input input-mono" spellCheck={false} autoComplete="off"
-                    maxLength={32} placeholder="release-manager" value={draft.id} problem={draft.id === '' ? null : idError}
-                    hintId={`${ids.id}-hint`} hint="What the CLI and grants name it. It never changes."
-                    onChange={(id) => edit({ idTyped: true, id })} />
-                )}
-              </div>
-            )}
-            {editable && (
-              <TextField id={ids.description} label={<>Description <span className="hint">(optional)</span></>}
-                maxLength={200} autoComplete="off" value={draft.description} onChange={(description) => edit({ description })} />
+              <>
+                <div className="form-row">
+                  <TextField id={ids.name} label="Name" autoFocus={made} maxLength={40} autoComplete="off"
+                    placeholder={made ? 'Release manager' : undefined} value={draft.name}
+                    onChange={(name) => edit({ name, ...(made && !draft.idTyped ? { id: roleIdFrom(name) } : {}) })} />
+                  {made && (
+                    <TextField id={ids.id} label="Id" className="input input-mono" spellCheck={false} autoComplete="off"
+                      maxLength={32} placeholder="release-manager" value={draft.id} problem={draft.id === '' ? null : idError}
+                      hintId={`${ids.id}-hint`} hint="What the CLI and grants name it. It never changes."
+                      onChange={(id) => edit({ idTyped: true, id })} />
+                  )}
+                </div>
+                <TextField id={ids.description} label={<>Description <span className="hint">(optional)</span></>}
+                  maxLength={200} autoComplete="off" value={draft.description} onChange={(description) => edit({ description })} />
+              </>
             )}
             {made && (
               <label className="field" htmlFor={ids.start}>
@@ -247,9 +182,7 @@ function RoleEditor({ kind, role, roles, editable, onClose }: {
               </label>
             )}
             {!editable && role !== null && role.description !== '' && <p className="dialog-body">{role.description}</p>}
-
             <RoleGrid name={label} columns={draft} editable={editable} onChange={(p, col, on) => edit(toggle(draft, p, col, on))} />
-
             {editable && (
               <p className="hint">
                 Reading takes using, and a protected environment holds no more than any other: the boxes keep both true.
@@ -258,45 +191,28 @@ function RoleEditor({ kind, role, roles, editable, onClose }: {
             )}
             {role !== null && role.edited && (
               <Notice tone="info">
-                Edited. As it ships, it holds {columnInWords(role.default?.permissions ?? [])}; in protected environments,{' '}
-                {columnInWords(role.default?.protected ?? [])}.
+                Edited. As it ships, it holds {columnInWords(role.default?.permissions ?? [])}; in protected environments, {columnInWords(role.default?.protected ?? [])}.
               </Notice>
             )}
             {editable && changed && definitionError !== null && draft.name.trim() !== '' && <p className="hint edit-note-error">{definitionError}</p>}
             <ErrorLine error={error} />
-
             <div className="dialog-actions role-editor-actions">
               {editable && role !== null && (role.builtin ? role.edited : true) && (
                 <div className="role-editor-aside">
                   {role.builtin ? (
-                    <button className="btn" type="button" disabled={busy} onClick={() => weigh('reset')}>
-                      <RotateBack size={14} />Reset to default
-                    </button>
+                    <button className="btn" type="button" disabled={busy} onClick={() => weigh('reset')}><RotateBack size={14} />Reset to default</button>
                   ) : (
-                    <button
-                      className="btn btn-danger-outline"
-                      type="button"
-                      disabled={busy || granted}
-                      aria-describedby={granted ? `${ids.name}-granted` : undefined}
-                      onClick={() => weigh('delete')}
-                    >
+                    <button className="btn btn-danger-outline" type="button" disabled={busy || granted} aria-describedby={granted ? `${ids.name}-granted` : undefined} onClick={() => weigh('delete')}>
                       <Trash size={14} />Delete…
                     </button>
                   )}
-                  {granted && (
-                    <span id={`${ids.name}-granted`} className="hint">
-                      {role.grants === 1 ? '1 grant names it' : `${role.grants} grants name it`}: revoke {role.grants === 1 ? 'it' : 'them'} first.
-                    </span>
-                  )}
+                  {granted && <span id={`${ids.name}-granted`} className="hint">{plural(role.grants, 'grant')} {role.grants === 1 ? 'names' : 'name'} it: revoke {role.grants === 1 ? 'it' : 'them'} first.</span>}
                 </div>
               )}
-              <button className="btn" type="button" disabled={busy} onClick={close}>
-                {editable ? 'Cancel' : 'Close'}
-              </button>
+              <button className="btn" type="button" disabled={busy} onClick={close}>{editable ? 'Cancel' : 'Close'}</button>
               {editable && (
                 <button className="btn btn-primary" type="submit" disabled={busy || !changed || definitionError !== null || idError !== null}>
-                  {weighing && <Spinner />}
-                  {made ? 'Make role…' : 'Save…'}
+                  {weighing && <Spinner />}{made ? 'Make role…' : 'Save…'}
                 </button>
               )}
             </div>
@@ -325,10 +241,7 @@ function ImpactList({ impact }: { impact: RoleImpact }) {
         return (
           <li key={`${line.change} ${line.permission} ${line.protected}`} className={`impact-line impact-${line.change}`}>
             <span className={`tag ${line.change === 'widens' ? 'tag-amber' : 'tag-blue'}`}>{line.change === 'widens' ? 'Widens' : 'Narrows'}</span>
-            <span>
-              {impactInWords(line)}
-              {who !== null && <span className="impact-who">{who}</span>}
-            </span>
+            <span>{impactInWords(line)}{who !== null && <span className="impact-who">{who}</span>}</span>
           </li>
         );
       })}
@@ -337,27 +250,16 @@ function ImpactList({ impact }: { impact: RoleImpact }) {
 }
 
 function RoleGrid({ name, columns, editable, onChange }: {
-  name: string;
-  columns: Columns;
-  editable: boolean;
-  onChange: (permission: Permission, column: Column, on: boolean) => void;
+  name: string; columns: Columns; editable: boolean; onChange: (permission: Permission, column: Column, on: boolean) => void;
 }) {
   const cell = (permission: Permission, column: Column) => {
     const on = (column === 'normal' ? columns.permissions : columns.protected).includes(permission);
     const where = projectWide(permission) ? ', on the whole project' : column === 'normal' ? ' in environments' : ' in protected environments';
     const words = `${name}: ${PERMISSION_WORDS[permission].label}${where}`;
     if (!editable) {
-      return on ? (
-        <span className="role-grid-yes" title={words}>
-          <Check size={15} />
-          <span className="visually-hidden">{words}: yes</span>
-        </span>
-      ) : (
-        <span className="role-grid-no">
-          <span aria-hidden>–</span>
-          <span className="visually-hidden">{words}: no</span>
-        </span>
-      );
+      return on
+        ? <span className="role-grid-yes" title={words}><Check size={15} /><span className="visually-hidden">{words}: yes</span></span>
+        : <span className="role-grid-no"><span aria-hidden>–</span><span className="visually-hidden">{words}: no</span></span>;
     }
     return (
       <label className="role-grid-hit">
@@ -365,16 +267,11 @@ function RoleGrid({ name, columns, editable, onChange }: {
       </label>
     );
   };
-  const values = GRID_PERMISSIONS.filter((permission) => !projectWide(permission));
-  const wide = GRID_PERMISSIONS.filter(projectWide);
   const row = (permission: Permission) => {
     const { label, note } = PERMISSION_WORDS[permission];
     return (
       <tr key={permission}>
-        <th scope="row">
-          {label}
-          {note !== undefined && <span className="role-grid-note">{note}</span>}
-        </th>
+        <th scope="row">{label}{note !== undefined && <span className="role-grid-note">{note}</span>}</th>
         <td>{cell(permission, 'normal')}</td>
         {projectWide(permission) ? <td /> : <td>{cell(permission, 'protected')}</td>}
       </tr>
@@ -387,27 +284,14 @@ function RoleGrid({ name, columns, editable, onChange }: {
         <thead>
           <tr>
             <th scope="col">Permission</th>
-            <th scope="col">
-              <span className="role-grid-long">Environments</span>
-              <span className="role-grid-short" aria-hidden>Normal</span>
-            </th>
-            <th scope="col">
-              <span className="th">
-                <Lock size={12} />
-                <span className="role-grid-long">Protected environments</span>
-                <span className="role-grid-short" aria-hidden>Protected</span>
-              </span>
-            </th>
+            <th scope="col"><span className="role-grid-long">Environments</span><span className="role-grid-short" aria-hidden>Normal</span></th>
+            <th scope="col"><span className="th"><Lock size={12} /><span className="role-grid-long">Protected environments</span><span className="role-grid-short" aria-hidden>Protected</span></span></th>
           </tr>
         </thead>
-        <tbody>{values.map(row)}</tbody>
+        <tbody>{GRID_PERMISSIONS.filter((p) => !projectWide(p)).map(row)}</tbody>
         <tbody>
-          <tr className="role-grid-group">
-            <th scope="rowgroup" colSpan={3}>
-              Project-wide <span className="role-grid-note">one column: a project is never protected</span>
-            </th>
-          </tr>
-          {wide.map(row)}
+          <tr className="role-grid-group"><th scope="rowgroup" colSpan={3}>Project-wide <span className="role-grid-note">one column: a project is never protected</span></th></tr>
+          {GRID_PERMISSIONS.filter(projectWide).map(row)}
         </tbody>
       </table>
     </div>

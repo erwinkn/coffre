@@ -1,15 +1,7 @@
 import { useMutation, useMutationState, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 
-import {
-  changeKey,
-  changeOptions,
-  dismiss,
-  failedAdds,
-  statusIndex,
-  type Change,
-  type ChangeContext,
-} from './optimistic';
+import { changeKey, changeOptions, dismiss, failedAdds, statusIndex, type Change } from './optimistic';
 
 export function useListMutation<TData, TItem, TVars, TResult>(change: Change<TData, TItem, TVars, TResult>) {
   const queryClient = useQueryClient();
@@ -24,16 +16,13 @@ export function useChangeStatus(list: QueryKey) {
   const queryClient = useQueryClient();
   const changes = useMutationState({
     filters: { mutationKey: changeKey(list) },
-    select: (mutation) => ({
-      mutationId: mutation.mutationId,
-      state: mutation.state as typeof mutation.state & { context: ChangeContext | undefined },
-    }),
+    select: (mutation) => ({ mutationId: mutation.mutationId, state: mutation.state }),
   });
 
   const status = useMemo(() => statusIndex(changes), [changes]);
 
   const refusedAdds = useCallback(
-    <TVars,>(present: readonly string[]) => failedAdds<TVars>(changes, present, status),
+    (present: readonly string[]) => failedAdds(changes, present, status),
     [changes, status],
   );
 

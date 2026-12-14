@@ -34,7 +34,7 @@ export function serviceProjects(holder: Holder): ProjectSummary[] {
 
 export function withheldInWords(withheld: readonly string[] | undefined, what: 'token' | 'binding'): string | null {
   if (withheld === undefined || withheld.length === 0) return null;
-  const projects = [...new Set(withheld.map((path) => path.split('/')[0]!))];
+  const projects = [...new Set(withheld.map((path) => path.split('/')[0] ?? path))];
   const by = projects.length === 1 ? `an Owner of ${projects[0]}` : 'an Owner of their project';
   return `This ${what} will not read the sensitive values of ${withheld.join(', ')}: only one ${by} ${what === 'token' ? 'issues' : 'saves'} does.`;
 }

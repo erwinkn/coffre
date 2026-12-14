@@ -1,6 +1,6 @@
 import { createRootRouteWithContext, createRoute } from '@tanstack/react-router';
 
-import type { createRouter } from './router';
+import type { createRouter, RouterContext } from './router';
 import {
   account,
   accountAppearance,
@@ -32,7 +32,6 @@ import {
   userActivity,
   userApps,
   users,
-  type CoffreContext,
 } from './options';
 import { AccountAppearancePage, AccountAppsPage, AccountPage, AccountProfilePage, AccountSessionsPage } from './pages/account';
 import { AuditPage } from './pages/audit';
@@ -51,7 +50,7 @@ import { UnregisteredPage } from './pages/unregistered';
 import { UserAccessPage, UserActivityPage, UserAppsPage, UserLayout } from './pages/user';
 import { UsersPage } from './pages/users';
 
-const root = createRootRouteWithContext<CoffreContext>()({});
+const root = createRootRouteWithContext<RouterContext>()({});
 const nav = createRoute({ getParentRoute: () => root, id: '_coffre', ...shell });
 const frame = createRoute({ getParentRoute: () => root, id: '_solo', ...solo });
 const under = <T extends string>(path: T) => ({ getParentRoute: () => nav, path });

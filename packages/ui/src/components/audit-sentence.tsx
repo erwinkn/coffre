@@ -29,7 +29,7 @@ export function Sentence({ parts }: { parts: Part[] }) {
 }
 
 function PlaceLink({ path }: { path: string }) {
-  const [project, environment] = path.split('/') as [string, string | undefined];
+  const [project = '', environment] = path.split('/');
   const text = <span className="mono">{breakAfterUnderscores(path)}</span>;
   return environment === undefined ? (
     <Link to="/projects/$project" params={{ project }}>

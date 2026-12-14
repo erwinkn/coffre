@@ -32,7 +32,7 @@ export function useGitHubLookup(target: { kind: 'repository' | 'owner'; name: st
       (ids) => {
         if (!('github' in ids)) return;
         remember(ids);
-        if ('repositoryId' in ids) remember({ github: ids.github.split('/')[0]!, ownerId: ids.ownerId });
+        if ('repositoryId' in ids) remember({ github: ids.github.split('/')[0] ?? ids.github, ownerId: ids.ownerId });
       },
       (failure: unknown) => record(name, lookupFailure(name, failure)),
     );

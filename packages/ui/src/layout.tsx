@@ -5,7 +5,6 @@ import { Brand, Shell } from './components/shell';
 import { TooltipProvider } from './components/ui';
 import { ThemeToggle } from './components/theme';
 import { PreferencesContext, rememberSidebar, rememberTheme, type Preferences, type Theme } from './lib/preferences';
-import type { RouterContext } from './router';
 import { LiveRegion } from './components/row-state';
 import { PasskeyStepUp } from './components/passkey-confirm';
 import { useShell } from './lib/use-shell';
@@ -33,7 +32,7 @@ function Toasts() {
 }
 
 export function CoffreProvider({ children }: { children: ReactNode }) {
-  const initial = (useRouter().options.context as RouterContext).preferences;
+  const initial = useRouter().options.context.preferences;
   const [theme, setThemeState] = useState(initial.theme);
   const [sidebar, setSidebarState] = useState(initial.sidebar);
   const portal = useRef<HTMLDivElement>(null);

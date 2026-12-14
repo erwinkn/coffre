@@ -2,11 +2,11 @@ import type { BindingPlan, BindingView, CoffreClient, KeysPlan } from '@coffre/c
 import { credentialScopeInWords } from '@coffre/core/access';
 import { claimValues, EVENT_EXPOSURE, githubEventsAt, GITLAB_PIPELINE_SOURCES } from '@coffre/core/workloads';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import {
   askedScope, bindingOf, claimRows, EMPTY_FORM, githubTarget, keySetOf, listedIds, listingGap,
   notAscii, planned, reached, summary,
-  type ClaimField, type ClaimMatch, type Form as BindingForm, type GitHubIds, type GitHubLookup,
+  type ClaimField, type Form as BindingForm, type GitHubIds, type GitHubLookup,
   type KeySet, type RefKind, type ScopeChoice,
 } from '../lib/bindings';
 import { removeBinding } from '../lib/changes';
@@ -24,24 +24,28 @@ import { ReviewedModal } from './reviewed-modal';
 import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
 import { Choice, ConfirmButton, ErrorLine, Notice, Spinner, TextField, Timestamp } from './ui';
 
+function KeysTextarea({ label, rows, value, onChange, hint }: {
+  label: string; rows: number; value: string; onChange: (value: string) => void; hint: ReactNode;
+}) {
+  return (
+    <label className="field">
+      <span className="label">{label}</span>
+      <textarea className="input mono" rows={rows} value={value} spellCheck={false} placeholder='{ "keys": [ … ] }' onChange={(event) => onChange(event.target.value)} />
+      <span className="hint">{hint}</span>
+    </label>
+  );
+}
+
 export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: string; bindings: BindingView[]; grants: HeldGrant[] }) {
   const change = removeBinding(useCoffre(), serviceId);
   const remove = useChange(change);
-
   const columns: ResourceColumn<BindingView>[] = [
     col('Workload', (binding) => {
       const { title, detail } = summary(binding);
       return (
         <AccountCell
           icon={binding.profile.startsWith('github') ? <GitHub size={15} /> : <Link size={15} />}
-          title={
-            <>
-              {binding.label ?? title}
-              {binding.policy?.repeats === true && (
-                <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>repeating tokens</span>
-              )}
-            </>
-          }
+          title={<>{binding.label ?? title}{binding.policy?.repeats === true && <span className="tag tag-amber" style={{ marginInlineStart: '0.5rem' }}>repeating tokens</span>}</>}
           detailClassName="verbatim"
           detail={binding.label === null ? detail : `${title} · ${detail}`}
           extra={
@@ -61,13 +65,8 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
 
   return (
     <ResourceSection
-      id="trusted-workloads"
-      title="Sign in with OIDC"
-      items={bindings}
-      idOf={(binding) => binding.id}
-      queryKey={change.list.queryKey}
-      columns={columns}
-      empty={{ title: 'No trust bindings' }}
+      id="trusted-workloads" title="Sign in with OIDC" items={bindings} idOf={(b) => b.id}
+      queryKey={change.list.queryKey} columns={columns} empty={{ title: 'No trust bindings' }}
       tableActions={<TrustWorkload serviceId={serviceId} grants={grants} bindings={bindings} />}
       actions={(binding) => {
         const { title, detail } = summary(binding);
@@ -77,8 +76,8 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
             title={<>Stop trusting {binding.label ?? title}?</>}
             body={
               <>
-                Runs of <strong>{title}</strong> ({detail}) can no longer sign in as{' '}
-                <span className="mono">service:{serviceId}</span>, and credentials they hold stop working at once.{' '}
+                Runs of <strong>{title}</strong> ({detail}) can no longer sign in as <span className="mono">service:{serviceId}</span>,
+                and credentials they hold stop working at once.{' '}
                 {binding.lastUsedAt === null ? 'It was never used.' : <>It was last used <Timestamp iso={binding.lastUsedAt} display="relative" />.</>}{' '}
                 To trust these runs again, add a new binding.
               </>
@@ -92,9 +91,7 @@ export function TrustedWorkloads({ serviceId, bindings, grants }: { serviceId: s
   );
 }
 
-function claimLabel(claim: ClaimField, index: number): string {
-  return index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim();
-}
+const claimLabel = (claim: ClaimField, index: number): string => (index === 0 ? 'sub' : claim.name.trim() === '' ? `claim ${index + 1}` : claim.name.trim());
 
 function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' | 'keys' | 'claims' | 'policy'> }) {
   return (
@@ -104,8 +101,7 @@ function Claims({ binding }: { binding: Pick<BindingPlan, 'issuer' | 'jwksUri' |
           <tr key={row.key}>
             <th className={row.match === undefined ? undefined : 'mono'}>{row.name}</th>
             <td className={row.words ? undefined : 'mono'}>
-              {row.match !== undefined && <span className="claim-match">{row.match} </span>}
-              {row.value}
+              {row.match !== undefined && <span className="claim-match">{row.match} </span>}{row.value}
             </td>
           </tr>
         ))}
@@ -118,16 +114,10 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
   const coffre = useCoffre();
   const member = memberRef('service', serviceId);
   const on = bindings.filter((binding) => binding.issuer === issuer).length;
-
   return (
     <ReviewedModal<{ text: string }, { plan: KeysPlan; jwks: KeySet }>
       initial={{ text: '' }}
-      trigger={(open) => (
-        <button className="act" type="button" onClick={open}>
-          <Key size={13} />
-          Replace keys
-        </button>
-      )}
+      trigger={(open) => <button className="act" type="button" onClick={open}><Key size={13} />Replace keys</button>}
       title={(preview) => (preview === null ? 'Replace keys' : 'Review the keys')}
       applyLabel="Save keys"
       affects={affects.bindings(member)}
@@ -140,43 +130,26 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
       renderForm={({ draft, edit }) => (
         <>
           <p>
-            The {on === 1 ? 'binding' : `${on} bindings`} of <span className="mono">service:{serviceId}</span> on{' '}
-            <span className="mono">{issuer}</span> will verify tokens with these keys alone. While the issuer rotates, paste a set that
-            holds the old key and the new, and tokens signed with either sign in.
+            The {on === 1 ? 'binding' : `${on} bindings`} of <span className="mono">service:{serviceId}</span> on <span className="mono">{issuer}</span>{' '}
+            will verify tokens with these keys alone. While the issuer rotates, paste a set that holds the old key and the new, and tokens signed with either sign in.
           </p>
-          <label className="field">
-            <span className="label">Keys</span>
-            <textarea
-              className="input mono"
-              rows={6}
-              value={draft.text}
-              spellCheck={false}
-              placeholder='{ "keys": [ … ] }'
-              onChange={(event) => edit({ text: event.target.value })}
-            />
-            <span className="hint">
-              From a Kubernetes cluster: <span className="mono">kubectl get --raw /openid/v1/jwks</span>
-            </span>
-          </label>
+          <KeysTextarea label="Keys" rows={6} value={draft.text} onChange={(text) => edit({ text })}
+            hint={<>From a Kubernetes cluster: <span className="mono">kubectl get --raw /openid/v1/jwks</span></>} />
         </>
       )}
       renderPreview={({ plan }) => {
         const unread = withheldInWords(plan.withheld, 'binding');
+        const one = plan.replaces.length === 1;
         return (
           <>
             <p>
-              {plan.replaces.length === 1 ? 'Its binding' : `Its ${plan.replaces.length} bindings`} on <span className="mono">{issuer}</span>{' '}
-              {plan.replaces.length === 1 ? 'is' : 'are'} replaced by {plan.replaces.length === 1 ? 'one' : 'ones'} the same but for these keys.
-              Credentials {plan.replaces.length === 1 ? 'it' : 'they'} issued, five minutes each at most, end at once.
+              {one ? 'Its binding' : `Its ${plan.replaces.length} bindings`} on <span className="mono">{issuer}</span>{' '}
+              {one ? 'is' : 'are'} replaced by {one ? 'one' : 'ones'} the same but for these keys.
+              Credentials {one ? 'it' : 'they'} issued, five minutes each at most, end at once.
             </p>
             <table className="claims-table">
               <tbody>
-                {plan.keys.map((key) => (
-                  <tr key={key.thumbprint}>
-                    <th className="mono">{key.alg}</th>
-                    <td className="mono">{key.kid ?? key.thumbprint}</td>
-                  </tr>
-                ))}
+                {plan.keys.map((key) => <tr key={key.thumbprint}><th className="mono">{key.alg}</th><td className="mono">{key.kid ?? key.thumbprint}</td></tr>)}
               </tbody>
             </table>
             {unread !== null && <Notice tone="warn">{unread}</Notice>}
@@ -187,15 +160,11 @@ function ReplaceKeys({ serviceId, issuer, bindings }: { serviceId: string; issue
   );
 }
 
-function exposureNote(event: string) {
-  return EVENT_EXPOSURE[event] === undefined ? null : <span className="tag tag-amber">unreviewed code</span>;
-}
+const exposureNote = (event: string) => (EVENT_EXPOSURE[event] === undefined ? null : <span className="tag tag-amber">unreviewed code</span>);
 
 function GitHubFound({ lookup, kind }: { lookup: GitHubLookup | null; kind: 'repository' | 'owner' }) {
   if (lookup === null) return null;
-  if (lookup.state === 'looking') {
-    return <p className="lookup" role="status"><Spinner size={13} />Looking it up on GitHub…</p>;
-  }
+  if (lookup.state === 'looking') return <p className="lookup" role="status"><Spinner size={13} />Looking it up on GitHub…</p>;
   if (lookup.state === 'found') {
     const { github, repositoryId, ownerId } = lookup.ids;
     return (
@@ -213,21 +182,17 @@ function GitHubFound({ lookup, kind }: { lookup: GitHubLookup | null; kind: 'rep
 
 function Listing({ listing, owner }: { listing: { data?: Awaited<ReturnType<CoffreClient['bindings']['repositories']>> | undefined; error: unknown }; owner: boolean }) {
   if (listing.error !== null && listing.error !== undefined) {
-    const why = statusOf(listing.error) === 503 ? `: ${(listing.error as Error).message}` : '. Type the name: it is still looked up.';
+    const why = statusOf(listing.error) === 503 && listing.error instanceof Error ? `: ${listing.error.message}` : '. Type the name: it is still looked up.';
     return <p className="hint">The GitHub App's repositories could not be listed{why}</p>;
   }
   const listed = listing.data;
   if (listed === undefined || !('repositories' in listed)) return null;
   const install = (words: string) => <a href={listed.app.installUrl} target="_blank" rel="noreferrer">{words}</a>;
   switch (listingGap(listed, owner)) {
-    case 'partial':
-      return <p className="hint">Only some of {listed.app.name}'s repositories are listed: type any other by name.</p>;
-    case 'not_installed':
-      return <p className="hint">{listed.app.name} is installed on no account yet: {install('install it')} on yours to pick its repositories here.</p>;
-    case 'no_repositories':
-      return <p className="hint">{listed.app.name} reaches no repository yet: {install('choose some')} to pick them here.</p>;
-    case null:
-      return null;
+    case 'partial': return <p className="hint">Only some of {listed.app.name}'s repositories are listed: type any other by name.</p>;
+    case 'not_installed': return <p className="hint">{listed.app.name} is installed on no account yet: {install('install it')} on yours to pick its repositories here.</p>;
+    case 'no_repositories': return <p className="hint">{listed.app.name} reaches no repository yet: {install('choose some')} to pick them here.</p>;
+    case null: return null;
   }
 }
 
@@ -236,9 +201,7 @@ function Exposure({ events }: { events: string[] }) {
   if (exposed.length === 0) return null;
   return (
     <Notice tone="warn">
-      {exposed.map((event) => (
-        <p key={event}><span className="mono">{event}</span>: {EVENT_EXPOSURE[event]}</p>
-      ))}
+      {exposed.map((event) => <p key={event}><span className="mono">{event}</span>: {EVENT_EXPOSURE[event]}</p>)}
       <p>Give this service account only the secrets CI needs.</p>
     </Notice>
   );
@@ -249,10 +212,9 @@ function Reached({ plan, bindings }: { plan: BindingPlan; bindings: BindingView[
     const scope = bindings.find((binding) => binding.id === replaced.id)?.scope;
     return scope === undefined ? [] : [reached(scope)];
   }))];
-  if (before.every((words) => words === credentialScopeInWords(plan.scope))) {
-    return <> This one reaches what {plan.replaces.length === 1 ? 'it' : 'they'} did.</>;
-  }
-  return <> {plan.replaces.length === 1 ? 'It' : 'They'} reached {before.join('; ')}: this one reaches what it says above.</>;
+  const one = plan.replaces.length === 1;
+  if (before.every((words) => words === credentialScopeInWords(plan.scope))) return <> This one reaches what {one ? 'it' : 'they'} did.</>;
+  return <> {one ? 'It' : 'They'} reached {before.join('; ')}: this one reaches what it says above.</>;
 }
 
 type TrustDraft = BindingForm & { choice: ScopeChoice };
@@ -262,16 +224,10 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
   const coffre = useCoffre();
   const member = memberRef('service', serviceId);
   const foundRef = useRef<GitHubIds | null>(null);
-
   return (
     <ReviewedModal<TrustDraft, { plan: BindingPlan; request: BindingRequest }>
       initial={{ ...EMPTY_FORM, choice: { scope: wholeScope(grants), chosen: false } }}
-      trigger={(open) => (
-        <button type="button" className="btn" onClick={open}>
-          <Plus size={14} />
-          Trust a workload
-        </button>
-      )}
+      trigger={(open) => <button type="button" className="btn" onClick={open}><Plus size={14} />Trust a workload</button>}
       title={(preview) => (preview === null ? 'Trust a workload' : 'Review the binding')}
       applyLabel="Save binding"
       reviewDisabled={(draft) => Object.keys(draft.choice.scope).length === 0}
@@ -280,10 +236,8 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
       affects={affects.bindings(member)}
       weigh={async (form) => {
         const request: BindingRequest = {
-          ...bindingOf(form, foundRef.current),
-          ...askedScope(form.choice),
-          label: form.label.trim() === '' ? null : form.label.trim(),
-          replaces: [],
+          ...bindingOf(form, foundRef.current), ...askedScope(form.choice),
+          label: form.label.trim() === '' ? null : form.label.trim(), replaces: [],
         };
         return { plan: await coffre.bindings.preview(member, request), request };
       }}
@@ -317,27 +271,19 @@ function TrustWorkload({ serviceId, grants, bindings }: { serviceId: string; gra
 }
 
 function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: {
-  form: TrustDraft;
-  set: (patch: Partial<TrustDraft>) => void;
-  applyIds: (patch: Partial<TrustDraft>) => void;
-  setError: (error: string | null) => void;
-  grants: HeldGrant[];
-  foundRef: { current: GitHubIds | null };
+  form: TrustDraft; set: (patch: Partial<TrustDraft>) => void; applyIds: (patch: Partial<TrustDraft>) => void;
+  setError: (error: string | null) => void; grants: HeldGrant[]; foundRef: { current: GitHubIds | null };
 }) {
   const coffre = useCoffre();
   const lookup = useAction();
   const target = githubTarget(form);
   const github = useGitHubLookup(form.typedIds ? { ...target, name: '' } : target);
   const foundIds = github.lookup?.state === 'found' ? github.lookup.ids : null;
-  useEffect(() => {
-    foundRef.current = foundIds;
-  }, [foundRef, foundIds]);
+  useEffect(() => { foundRef.current = foundIds; }, [foundRef, foundIds]);
   const listing = useQuery({ ...queries.githubRepositories(coffre), enabled: form.platform === 'github' });
   const listed = listing.data !== undefined && 'repositories' in listing.data ? listing.data : null;
   const { remember } = github;
-  useEffect(() => {
-    if (listed !== null) remember(...listedIds(listed.repositories));
-  }, [listed, remember]);
+  useEffect(() => { if (listed !== null) remember(...listedIds(listed.repositories)); }, [listed, remember]);
 
   const claimsHint = useId();
   const prefixHint = useId();
@@ -350,6 +296,11 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
     event.preventDefault();
     setError(`Not pasted: ${refused}.`);
   };
+  const asciiProps = {
+    spellCheck: false,
+    onPaste: (event: React.ClipboardEvent) => asciiOnly(event, event.clipboardData.getData('text')),
+    onDrop: (event: React.DragEvent) => asciiOnly(event, event.dataTransfer.getData('text')),
+  };
 
   type TextKey = { [K in keyof BindingForm]: BindingForm[K] extends string ? K : never }[keyof BindingForm];
   const field = (label: string, key: TextKey, { mono, ...props }: { placeholder?: string; mono?: boolean; hint?: string; onBlur?: () => void } = {}) => (
@@ -359,24 +310,16 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
 
   const owner = target.kind === 'owner';
   const lookedUp = github.lookup;
-  const named = owner
-    ? { label: 'Organization', key: 'owner' as const, placeholder: 'acme' }
-    : { label: 'Repository', key: 'repository' as const, placeholder: 'acme/api' };
+  const named = owner ? { label: 'Organization', key: 'owner' as const, placeholder: 'acme' } : { label: 'Repository', key: 'repository' as const, placeholder: 'acme/api' };
 
   const githubIds = (
     <div className="lookup-group">
       <GitHubPicker
-        label={named.label}
-        value={form[named.key]}
+        label={named.label} value={form[named.key]} placeholder={named.placeholder}
         onChange={(name) => set({ [named.key]: name })}
         onPick={(name) => set({ [named.key]: name, typedIds: false, repositoryId: '', ownerId: '' })}
         onBlur={github.settle}
-        options={
-          listed === null ? null
-            : owner ? listed.installations.map((name): Listed => ({ name }))
-              : listed.repositories.map((each): Listed => ({ name: each.github, private: each.private }))
-        }
-        placeholder={named.placeholder}
+        options={listed === null ? null : owner ? listed.installations.map((name): Listed => ({ name })) : listed.repositories.map((each): Listed => ({ name: each.github, private: each.private }))}
         empty={listed === null ? '' : `None of ${listed.app.name}'s ${owner ? 'accounts' : 'repositories'} match: type the whole name.`}
       />
       <Listing listing={listing} owner={owner} />
@@ -391,9 +334,7 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
             </div>
             <p className="hint">
               Bindings use IDs, since a name can pass to someone else. Get them with{' '}
-              <span className="mono">
-                {owner ? `gh api users/${target.name || 'acme'} --jq .id` : `gh api repos/${target.name || 'acme/api'} --jq '.id, .owner.id'`}
-              </span>
+              <span className="mono">{owner ? `gh api users/${target.name || 'acme'} --jq .id` : `gh api repos/${target.name || 'acme/api'} --jq '.id, .owner.id'`}</span>
             </p>
           </div>
         </details>
@@ -438,25 +379,14 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
               {!form.anyRepository && field('Calling workflow (optional)', 'workflow', { placeholder: 'deploy.yml', mono: true, hint: 'Left out, every workflow of the repository at the ref below may call it.' })}
             </>
           ) : (
-            <>
-              {githubIds}
-              {field('Workflow file', 'workflow', { placeholder: 'deploy.yml', mono: true })}
-            </>
+            <>{githubIds}{field('Workflow file', 'workflow', { placeholder: 'deploy.yml', mono: true })}</>
           )}
           {ref}
-          <MultiCombobox
-            label="Events"
-            options={githubEventsAt(form.refKind)}
-            value={form.events}
-            onChange={(events) => set({ events })}
-            placeholder="push, workflow_dispatch…"
-            note={exposureNote}
-            mono
-            hint={form.events.includes('pull_request') ? `A pull request matches by the branch it merges into: ${form.refName.trim() || 'main'}.` : undefined}
-          />
+          <MultiCombobox label="Events" options={githubEventsAt(form.refKind)} value={form.events} onChange={(events) => set({ events })}
+            placeholder="push, workflow_dispatch…" note={exposureNote} mono
+            hint={form.events.includes('pull_request') ? `A pull request matches by the branch it merges into: ${form.refName.trim() || 'main'}.` : undefined} />
           {field('GitHub environment (optional)', 'environment', {
-            placeholder: 'production',
-            mono: true,
+            placeholder: 'production', mono: true,
             hint: 'Only jobs that run in this environment sign in, once its protection rules, such as required reviewers, let them.',
           })}
           <Exposure events={form.events} />
@@ -469,19 +399,12 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
           <div className="form-row">
             {field('Project', 'project', { placeholder: 'acme/api', mono: true })}
             <div className="field" style={{ flex: '0 0 auto', alignSelf: 'end' }}>
-              <button
-                className="btn"
-                type="button"
-                disabled={lookup.pending || form.project.trim() === ''}
-                onClick={() =>
-                  void lookup.run(
-                    () => coffre.bindings.lookup({ gitlab: form.project.trim(), ...(form.gitlabUrl.trim() === '' ? {} : { gitlabUrl: form.gitlabUrl.trim() }) }),
-                    { affects: [], onSuccess: (ids) => 'projectId' in ids && applyIds({ projectId: ids.projectId, namespaceId: ids.namespaceId }) },
-                  )
-                }
-              >
-                {lookup.pending && <Spinner />}
-                Look up IDs
+              <button className="btn" type="button" disabled={lookup.pending || form.project.trim() === ''}
+                onClick={() => void lookup.run(
+                  () => coffre.bindings.lookup({ gitlab: form.project.trim(), ...(form.gitlabUrl.trim() === '' ? {} : { gitlabUrl: form.gitlabUrl.trim() }) }),
+                  { affects: [], onSuccess: (ids) => 'projectId' in ids && applyIds({ projectId: ids.projectId, namespaceId: ids.namespaceId }) },
+                )}>
+                {lookup.pending && <Spinner />}Look up IDs
               </button>
             </div>
           </div>
@@ -491,15 +414,8 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
           </div>
           <ErrorLine error={lookup.error} />
           {ref}
-          <MultiCombobox
-            label="Pipeline sources"
-            options={GITLAB_PIPELINE_SOURCES}
-            value={form.sources}
-            onChange={(sources) => set({ sources })}
-            placeholder="push, web, schedule"
-            mono
-            hint="Merge-request pipelines are never trusted: they name another project."
-          />
+          <MultiCombobox label="Pipeline sources" options={GITLAB_PIPELINE_SOURCES} value={form.sources} onChange={(sources) => set({ sources })}
+            placeholder="push, web, schedule" mono hint="Merge-request pipelines are never trusted: they name another project." />
         </>
       )}
 
@@ -513,47 +429,22 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
             <legend className="label">Claims its tokens carry</legend>
             {form.claims.map((claim, index) => (
               <div className="claim-field" key={claim.id ?? (index === 0 ? 'sub' : claim.name)}>
-                {index === 0 ? (
-                  <span className="claim-field-name mono">sub</span>
-                ) : (
-                  <input
-                    className="input mono claim-field-name"
-                    aria-label={`Claim ${index + 1}'s name`}
-                    value={claim.name}
-                    placeholder="name"
-                    spellCheck={false}
-                    onChange={(event) => setClaim(index, { name: event.target.value })}
-                    onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
-                    onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
-                  />
+                {index === 0 ? <span className="claim-field-name mono">sub</span> : (
+                  <input className="input mono claim-field-name" aria-label={`Claim ${index + 1}'s name`} value={claim.name} placeholder="name"
+                    onChange={(event) => setClaim(index, { name: event.target.value })} {...asciiProps} />
                 )}
-                <select
-                  className="select"
-                  aria-label={`How ${claimLabel(claim, index)} matches`}
-                  value={claim.match}
-                  onChange={(event) => setClaim(index, { match: event.target.value as ClaimMatch })}
-                >
+                <select className="select" aria-label={`How ${claimLabel(claim, index)} matches`} value={claim.match}
+                  onChange={(event) => { const match = event.target.value; if (match === 'exact' || match === 'prefix') setClaim(index, { match }); }}>
                   <option value="exact">is exactly</option>
                   <option value="prefix">starts with</option>
                 </select>
-                <input
-                  className="input mono claim-value"
-                  aria-label={`${claim.match === 'prefix' ? 'Prefix' : 'Value'} of ${claimLabel(claim, index)}`}
-                  aria-describedby={claim.match === 'prefix' ? prefixHint : claimsHint}
-                  value={claim.value}
+                <input className="input mono claim-value" aria-label={`${claim.match === 'prefix' ? 'Prefix' : 'Value'} of ${claimLabel(claim, index)}`}
+                  aria-describedby={claim.match === 'prefix' ? prefixHint : claimsHint} value={claim.value}
                   placeholder={claim.match === 'prefix' ? 'org/<org>/project/<project>/' : undefined}
-                  spellCheck={false}
-                  onChange={(event) => setClaim(index, { value: event.target.value })}
-                  onPaste={(event) => asciiOnly(event, event.clipboardData.getData('text'))}
-                  onDrop={(event) => asciiOnly(event, event.dataTransfer.getData('text'))}
-                />
+                  onChange={(event) => setClaim(index, { value: event.target.value })} {...asciiProps} />
                 {index > 0 && (
-                  <button
-                    className="btn btn-quiet btn-sm btn-icon"
-                    type="button"
-                    aria-label={`Remove ${claimLabel(claim, index)}`}
-                    onClick={() => set({ claims: form.claims.filter((_, at) => at !== index) })}
-                  >
+                  <button className="btn btn-quiet btn-sm btn-icon" type="button" aria-label={`Remove ${claimLabel(claim, index)}`}
+                    onClick={() => set({ claims: form.claims.filter((_, at) => at !== index) })}>
                     <X size={14} />
                   </button>
                 )}
@@ -561,8 +452,7 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
             ))}
             <div>
               <button className="btn btn-sm" type="button" onClick={() => set({ claims: [...form.claims, { id: crypto.randomUUID(), name: '', match: 'exact', value: '' }] })}>
-                <Plus size={14} />
-                Add a claim
+                <Plus size={14} />Add a claim
               </button>
             </div>
             <span className="hint" id={claimsHint}>
@@ -578,21 +468,8 @@ function TrustWorkloadForm({ form, set, applyIds, setError, grants, foundRef }: 
               </span>
             )}
           </fieldset>
-          <label className="field">
-            <span className="label">Keys (optional)</span>
-            <textarea
-              className="input mono"
-              rows={3}
-              value={form.jwks}
-              spellCheck={false}
-              placeholder='{ "keys": [ … ] }'
-              onChange={(event) => set({ jwks: event.target.value })}
-            />
-            <span className="hint">
-              Left empty, coffre fetches the issuer's keys. Paste them for one it cannot reach, such as a private Kubernetes cluster:{' '}
-              <span className="mono">kubectl get --raw /openid/v1/jwks</span>
-            </span>
-          </label>
+          <KeysTextarea label="Keys (optional)" rows={3} value={form.jwks} onChange={(jwks) => set({ jwks })}
+            hint={<>Left empty, coffre fetches the issuer's keys. Paste them for one it cannot reach, such as a private Kubernetes cluster: <span className="mono">kubectl get --raw /openid/v1/jwks</span></>} />
           <label className="check">
             <input type="checkbox" aria-describedby={repeatsHint} checked={form.repeats} onChange={(event) => set({ repeats: event.target.checked })} />
             The issuer hands out the same token again until it expires

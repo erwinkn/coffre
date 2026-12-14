@@ -1,5 +1,5 @@
 import { useState, type ComponentType, type ReactNode } from 'react';
-import { grantId, revokeGrant, type GrantVars } from '../lib/changes';
+import { grantId, isGrantVars, revokeGrant } from '../lib/changes';
 import { useCoffre } from '../lib/coffre';
 import { projectAccessLabel } from '../lib/project-access';
 import { keys } from '../lib/queries';
@@ -42,7 +42,7 @@ export function GrantsSection({
   ];
 
   return (
-    <ResourceSection<GrantEntry, GrantVars>
+    <ResourceSection<GrantEntry>
       ariaLabel={ariaLabel}
       items={items}
       idOf={({ grant }) => grantId(grant)}
@@ -55,10 +55,11 @@ export function GrantsSection({
       renderError={renderError}
       tableActions={tableActions}
       footer={footer}
-      failedAdd={project === undefined ? undefined : {
-        filter: ({ vars }) => principalType === undefined || vars.principalType === principalType,
-        render: (vars) => `${vars.principalId} was not given ${projectAccessLabel(vars)}.`,
-      }}
+      failedAdd={project === undefined ? undefined : (vars) =>
+        isGrantVars(vars) && (principalType === undefined || vars.principalType === principalType)
+          ? `${vars.principalId} was not given ${projectAccessLabel(vars)}.`
+          : null
+      }
       renderBody={({ items: rows }) =>
         rows.map((row, index) => (
           <GrantRowView

@@ -32,21 +32,16 @@ import { ActionModal } from './reviewed-modal';
 import { ItemFailure } from './row-state';
 import { PageTabs } from './tabs';
 import { Tile } from './tile';
-import { ErrorLine, Notice, Spinner } from './ui';
+import { ErrorLine, Notice, plural, Spinner } from './ui';
 
 type PrincipalType = DirectoryPrincipal['principalType'];
 type Offers = (project: ProjectSummary, environment: string | null) => readonly Role[];
 
-function useReport(principalType: PrincipalType, principalId: string) {
-  const { capabilities } = useShell();
-  return useSuspenseQuery(queries.report(useCoffre(), memberRef(principalType, principalId), capabilities.runsInstance)).data;
-}
+const useReport = (principalType: PrincipalType, principalId: string) =>
+  useSuspenseQuery(queries.report(useCoffre(), memberRef(principalType, principalId), useShell().capabilities.runsInstance)).data;
 
 function useMemberAccess(principalType: PrincipalType, principalId: string): {
-  access: MemberAccess | null;
-  error: string | null;
-  projects: ProjectAccess[];
-  offers: Offers;
+  access: MemberAccess | null; error: string | null; projects: ProjectAccess[]; offers: Offers;
 } {
   const shell = useShell();
   const { roles } = useRoles();
@@ -57,23 +52,15 @@ function useMemberAccess(principalType: PrincipalType, principalId: string): {
   const holder = { ...shell, roles };
   const listed = yours ? serviceProjects(holder) : managedProjects(shell.projects);
   return {
-    access,
-    error,
+    access, error,
     offers: yours
       ? (project, environment) => givable(holder, project, environment)
       : (_project, environment) => roles.filter((role) => environment === null || role.assignableToEnvironment).map((role) => role.id),
     projects: listed.map((project) => ({
       project,
       grants: (access?.grants ?? []).filter((grant) => grant.project === project.slug).map((grant) => ({
-        id: grant.id,
-        principalType,
-        principalId,
-        role: grant.role,
-        roleName: grant.roleName,
-        permissions: grant.permissions,
-        scope: grant.environment === null ? 'project' : 'environment',
-        environmentSlug: grant.environment,
-        expiresAt: grant.expiresAt,
+        id: grant.id, principalType, principalId, role: grant.role, roleName: grant.roleName, permissions: grant.permissions,
+        scope: grant.environment === null ? 'project' : 'environment', environmentSlug: grant.environment, expiresAt: grant.expiresAt,
       })),
       grantsError: error,
     })),
@@ -93,23 +80,11 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
   const people = principalType === 'user';
   const found = report?.ok === true ? report.report : null;
   const removed = found?.status === 'removed';
-  const entry =
-    found !== null && !removed
-      ? {
-          principalType,
-          principalId,
-          instanceRole: found.instanceRole,
-          scope: found.scope,
-          tampered: found.status === 'tampered',
-          managed: principalType === 'service',
-          declared: found.declared,
-        }
-      : yours
-        ? { principalType, principalId, instanceRole: 'member' as const, scope: null, tampered: false, managed: true }
-        : undefined;
+  const entry = found !== null && !removed
+    ? { principalType, principalId, instanceRole: found.instanceRole, scope: found.scope, tampered: found.status === 'tampered', managed: principalType === 'service', declared: found.declared }
+    : yours ? { principalType, principalId, instanceRole: 'member' as const, scope: null, tampered: false, managed: true } : undefined;
 
-  const unknown = report?.ok === true && found === null;
-  if (unknown || (report === null && managedProjects(shell.projects).length === 0 && !yours)) {
+  if ((report?.ok === true && found === null) || (report === null && managedProjects(shell.projects).length === 0 && !yours)) {
     return (
       <ClosedDoor
         icon={people ? <Users size={18} /> : <Key size={18} />}
@@ -126,29 +101,15 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
 
   const access = <>{removed ? <Archive size={15} /> : <Folder size={15} />}{removed ? 'Offboarding' : 'Access'}</>;
   const activity = <><Activity size={15} />Activity</>;
-  const tabs = people
-    ? [
-        <Link key="access" to="/users/$user" params={{ user: principalId }} activeOptions={{ exact: true, includeSearch: false }}>{access}</Link>,
-        hasAppsTab(shell, report) && mounted('/users/$user/apps') && (
-          <Link key="apps" to="/users/$user/apps" params={{ user: principalId }}><LinkIcon size={15} />Connected apps</Link>
-        ),
-        capabilities.canReadAudit && mounted('/users/$user/activity') && (
-          <Link key="activity" to="/users/$user/activity" params={{ user: principalId }}>{activity}</Link>
-        ),
-      ]
-    : [
-        signInWays(shell, held) !== null && (
-          <Link key="sign-in" to="/service-accounts/$account" params={{ account: principalId }} activeOptions={{ exact: true, includeSearch: false }}>
-            <LinkIcon size={15} />Sign-in
-          </Link>
-        ),
-        mounted('/service-accounts/$account/access') && (
-          <Link key="access" to="/service-accounts/$account/access" params={{ account: principalId }}>{access}</Link>
-        ),
-        capabilities.canReadAudit && mounted('/service-accounts/$account/activity') && (
-          <Link key="activity" to="/service-accounts/$account/activity" params={{ account: principalId }}>{activity}</Link>
-        ),
-      ];
+  const tabs = people ? [
+    <Link key="access" to="/users/$user" params={{ user: principalId }} activeOptions={{ exact: true, includeSearch: false }}>{access}</Link>,
+    hasAppsTab(shell, report) && mounted('/users/$user/apps') && <Link key="apps" to="/users/$user/apps" params={{ user: principalId }}><LinkIcon size={15} />Connected apps</Link>,
+    capabilities.canReadAudit && mounted('/users/$user/activity') && <Link key="activity" to="/users/$user/activity" params={{ user: principalId }}>{activity}</Link>,
+  ] : [
+    signInWays(shell, held) !== null && <Link key="sign-in" to="/service-accounts/$account" params={{ account: principalId }} activeOptions={{ exact: true, includeSearch: false }}><LinkIcon size={15} />Sign-in</Link>,
+    mounted('/service-accounts/$account/access') && <Link key="access" to="/service-accounts/$account/access" params={{ account: principalId }}>{access}</Link>,
+    capabilities.canReadAudit && mounted('/service-accounts/$account/activity') && <Link key="activity" to="/service-accounts/$account/activity" params={{ account: principalId }}>{activity}</Link>,
+  ];
 
   return (
     <>
@@ -159,15 +120,9 @@ export function PrincipalLayout({ principalType, principalId }: { principalType:
         meta={removed ? <span className="tag tag-red">Removed</span> : entry?.principalType === 'user' && <InstanceRole principal={entry} />}
         actions={entry !== undefined && <PrincipalActions principal={entry} trigger="btn btn-icon" />}
       />
-
-      {change.state === 'failed' && (
-        <div className="report-notice"><ItemFailure status={change} onDismiss={() => dismiss(change.mutationId)} /></div>
-      )}
-      {report?.ok === false && (
-        <div className="report-notice"><Notice tone="bad">{report.error}</Notice></div>
-      )}
+      {change.state === 'failed' && <div className="report-notice"><ItemFailure status={change} onDismiss={() => dismiss(change.mutationId)} /></div>}
+      {report?.ok === false && <div className="report-notice"><Notice tone="bad">{report.error}</Notice></div>}
       <PageTabs label={people ? 'User sections' : 'Service account sections'}>{tabs}</PageTabs>
-
       <Outlet />
     </>
   );
@@ -188,48 +143,30 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
   return (
     <>
       {removed && found !== null && <RemovedNotice report={found} />}
-
       {!removed && (
         <>
           {people && held !== null && <InstanceRoleNote access={held} />}
-
           <GrantsSection
-            ariaLabel="Project access"
-            leadLabel="Project"
-            leadIcon={Folder}
+            ariaLabel="Project access" leadLabel="Project" leadIcon={Folder}
             items={error !== null ? { error } : rows.map(({ project, grant }) => ({
-              project: project.slug,
-              grant,
+              project: project.slug, grant,
               lead: (
                 <span className="cell-project">
                   <Tile name={project.slug} />
-                  <Link className="cell-link" to={people ? '/projects/$project/users' : '/projects/$project/service-accounts'} params={{ project: project.slug }}>
-                    {project.slug}
-                  </Link>
+                  <Link className="cell-link" to={people ? '/projects/$project/users' : '/projects/$project/service-accounts'} params={{ project: project.slug }}>{project.slug}</Link>
                   {project.archivedAt !== null && <span className="tag tag-red">Archived</span>}
                 </span>
               ),
             }))}
             renderError={(message) => <UnreadAccess member={member} error={message} />}
-            empty={{
-              title: 'No project access yet',
-              body: editable.length > 0 ? undefined : `None of the projects where you manage access has a grant for this ${kind}.`,
-            }}
+            empty={{ title: 'No project access yet', body: editable.length > 0 ? undefined : `None of the projects where you manage access has a grant for this ${kind}.` }}
             tableActions={editable.length > 0 && <EditAccess principalType={principalType} principalId={principalId} access={editable} offers={offers} />}
-            footer={!(held?.managed === true && principalType === 'service') && (
-              <p className="hint section-foot">Only projects where you manage access are listed.</p>
-            )}
+            footer={!(held?.managed === true && principalType === 'service') && <p className="hint section-foot">Only projects where you manage access are listed.</p>}
           />
         </>
       )}
-
       {people && found !== null && !removed && shell.passkeys !== null && found.passkeyCount !== undefined && (
-        <MemberPasskeys
-          member={member}
-          email={principalId}
-          count={found.passkeyCount}
-          resets={shell.capabilities.ownsInstance && shell.principal?.id !== found.principalId}
-        />
+        <MemberPasskeys member={member} email={principalId} count={found.passkeyCount} resets={shell.capabilities.ownsInstance && shell.principal?.id !== found.principalId} />
       )}
       {found !== null && <PrincipalReportCards report={found} />}
       {found !== null && !removed && (found.personalTokens ?? []).length > 0 && (
@@ -241,25 +178,19 @@ export function PrincipalAccess({ principalType, principalId }: { principalType:
 
 function MemberPersonalTokens({ member, tokens, total }: { member: string; tokens: TokenRow[]; total: number | null }) {
   return (
-    <PersonalTokensCard
-      tokens={tokens}
-      total={total}
-      change={revokeMemberToken(useCoffre(), member)}
-      description="Tokens they made, each acting as them within what it reaches. Removing them from coffre revokes every one."
-    />
+    <PersonalTokensCard tokens={tokens} total={total} change={revokeMemberToken(useCoffre(), member)}
+      description="Tokens they made, each acting as them within what it reaches. Removing them from coffre revokes every one." />
   );
 }
 
 function InstanceRoleNote({ access }: { access: MemberAccess }) {
   const { instanceRoles } = useRoles();
   if (access.instanceRole === 'member') return null;
-  const name = roleNameOf(instanceRoles, access.instanceRole);
   return (
     <div className="report-notice">
       <Notice tone="info">
-        <strong>{name}</strong>
-        {access.scope === null ? '' : unscoped(access.scope) ? ' in every project' : `: ${scopeInWords(access.scope)}`}, from their instance role. The
-        grants below add to it.
+        <strong>{roleNameOf(instanceRoles, access.instanceRole)}</strong>
+        {access.scope === null ? '' : unscoped(access.scope) ? ' in every project' : `: ${scopeInWords(access.scope)}`}, from their instance role. The grants below add to it.
       </Notice>
     </div>
   );
@@ -271,27 +202,18 @@ function UnreadAccess({ member, error }: { member: string; error: string }) {
   return (
     <div className="row-failure-line unread-access">
       <ErrorLine error={`Their access could not be read. ${error}`} />
-      <button
-        type="button"
-        className="act"
-        disabled={retrying}
-        onClick={() => {
-          setRetrying(true);
-          void queryClient.refetchQueries({ queryKey: keys.memberAccess(member) }).finally(() => setRetrying(false));
-        }}
-      >
-        {retrying && <Spinner size={13} />}
-        Retry
+      <button type="button" className="act" disabled={retrying} onClick={() => {
+        setRetrying(true);
+        void queryClient.refetchQueries({ queryKey: keys.memberAccess(member) }).finally(() => setRetrying(false));
+      }}>
+        {retrying && <Spinner size={13} />}Retry
       </button>
     </div>
   );
 }
 
 function EditAccess({ principalType, principalId, access, offers }: {
-  principalType: PrincipalType;
-  principalId: string;
-  access: ProjectAccess[];
-  offers: Offers;
+  principalType: PrincipalType; principalId: string; access: ProjectAccess[]; offers: Offers;
 }) {
   const coffre = useCoffre();
   const { roles } = useRoles();
@@ -302,50 +224,36 @@ function EditAccess({ principalType, principalId, access, offers }: {
 
   const planRows = (edits: Record<string, AccessPlan>) => access.map(({ project, grants }) => {
     const environments = project.environments
-      .filter((environment) => environment.details !== null && environment.details.archivedAt === null && !environment.personal)
-      .map((environment) => environment.slug);
+      .filter((e) => e.details !== null && e.details.archivedAt === null && !e.personal)
+      .map((e) => e.slug);
     const held = planFromGrants(grants, environments);
-    const plan = Object.hasOwn(edits, project.slug) ? edits[project.slug]! : held;
-    const whole = offers(project, null);
-    const each = Object.fromEntries(environments.map((slug) => [slug, offers(project, slug)]));
-    return { project, grants, environments, held, plan, whole, each, changes: accessChanges(grants, plan) };
+    const plan = (Object.hasOwn(edits, project.slug) ? edits[project.slug] : undefined) ?? held;
+    const each = new Map(environments.map((slug) => [slug, offers(project, slug)]));
+    return { project, grants, environments, held, plan, whole: offers(project, null), each, changes: accessChanges(grants, plan) };
   });
 
   return (
-    <ActionModal<Record<string, AccessPlan>>
-      initial={{}}
-      wide
-      trigger={(open) => (
-        <button type="button" className="btn btn-primary" onClick={open}>
-          <Pencil size={14} />
-          Edit access
-        </button>
-      )}
+    <ActionModal<Record<string, AccessPlan>, number>
+      initial={{}} wide submitLabel="Save changes"
+      trigger={(open) => <button type="button" className="btn btn-primary" onClick={open}><Pencil size={14} />Edit access</button>}
       title={<>Edit access for <span className="mono">{principalId}</span></>}
       description={`Set what this ${kind} can reach on each project you ${principalType === 'service' ? 'may give it access to' : 'manage'}, and until when.`}
-      submitLabel="Save changes"
       disabled={(edits) => planRows(edits).every((row) => row.changes.length === 0)}
-      affects={(_result, edits) =>
-        planRows(edits)
-          .filter((row) => row.changes.length > 0)
-          .flatMap(({ project }) => affects.access(project.slug, member))
-      }
+      affects={(_result, edits) => planRows(edits).filter((r) => r.changes.length > 0).flatMap(({ project }) => affects.access(project.slug, member))}
       run={async (edits) => {
         const changed = planRows(edits).filter((row) => row.changes.length > 0);
-        await coffre.access.set(member, Object.assign({}, ...changed.map(({ project, changes }) => accessPatch(project.slug, changes))));
+        const patch: ReturnType<typeof accessPatch> = {};
+        for (const { project, changes } of changed) {
+          for (const [place, value] of Object.entries(accessPatch(project.slug, changes))) patch[place] = value;
+        }
+        await coffre.access.set(member, patch);
         return changed.length;
       }}
-      onSuccess={(count) => {
-        toast.success(`Updated ${principalId}’s access on ${count} project${count === 1 ? '' : 's'}`);
-      }}
+      onSuccess={(count) => { toast.success(`Updated ${principalId}’s access on ${plural(count, 'project')}`); }}
     >
       {(edits, setEdits) => (
         <ul className="plan-list">
-          <li className="plan-head" aria-hidden="true">
-            <span>Project</span>
-            <span>Access</span>
-            <span>Expires</span>
-          </li>
+          <li className="plan-head" aria-hidden="true"><span>Project</span><span>Access</span><span>Expires</span></li>
           {planRows(edits).map(({ project, grants, environments, held, plan, whole, each, changes }) => {
             const id = `plan-${project.slug}`;
             const edit = (next: AccessPlan) => setEdits((current) => ({ ...current, [project.slug]: next }));
@@ -355,35 +263,23 @@ function EditAccess({ principalType, principalId, access, offers }: {
                   <Tile name={project.slug} />
                   <span className="plan-project-text">
                     <span className="plan-project-name">{project.slug}</span>
-                    {held.level === 'custom' && (
-                      <span className="plan-project-held">Holds {grants.map((grant) => projectAccessLabel(grant)).join(', ')}</span>
-                    )}
+                    {held.level === 'custom' && <span className="plan-project-held">Holds {grants.map((g) => projectAccessLabel(g)).join(', ')}</span>}
                   </span>
                 </label>
-                <select
-                  id={id}
-                  className="select select-sm"
-                  value={plan.level === 'project' ? `role:${plan.role}` : plan.level}
+                <select id={id} className="select select-sm" value={plan.level === 'project' ? `role:${plan.role}` : plan.level}
                   onChange={(event) => {
                     const value = event.target.value;
-                    edit(
-                      value.startsWith('role:')
-                        ? withLevel(plan, 'project', environments, { role: value.slice('role:'.length), assignable })
-                        : withLevel(plan, value as AccessPlan['level'], environments, { assignable }),
-                    );
-                  }}
-                >
+                    if (value.startsWith('role:')) edit(withLevel(plan, 'project', environments, { role: value.slice('role:'.length), assignable }));
+                    else if (value === 'custom' || value === 'none' || value === 'env' || value === 'project') edit(withLevel(plan, value, environments, { assignable }));
+                  }}>
                   {held.level === 'custom' && <option value="custom">Keep as is</option>}
                   <option value="none">No access</option>
                   {[...new Set([...whole, ...(plan.level === 'project' && plan.role !== null ? [plan.role] : [])])].map((role) => (
                     <option key={role} value={`role:${role}`}>{role === 'owner' ? nameOf(role) : `${nameOf(role)}: all`}</option>
                   ))}
-                  {environments.some((slug) => each[slug]!.length > 0) && <option value="env">Per environment…</option>}
+                  {environments.some((slug) => (each.get(slug)?.length ?? 0) > 0) && <option value="env">Per environment…</option>}
                 </select>
-                {plan.level === 'project' && (
-                  <ExpiryField label={`${project.slug} expires`} expiresAt={plan.expiresAt} onChange={(expiresAt) => edit({ ...plan, expiresAt })} />
-                )}
-
+                {plan.level === 'project' && <ExpiryField label={`${project.slug} expires`} expiresAt={plan.expiresAt} onChange={(expiresAt) => edit({ ...plan, expiresAt })} />}
                 {plan.level === 'env' && (
                   <ul className="plan-envs" aria-label={`Environments of ${project.slug}`}>
                     {environments.map((slug) => {
@@ -391,33 +287,25 @@ function EditAccess({ principalType, principalId, access, offers }: {
                       return (
                         <li key={slug} className="plan-env">
                           <label className="mono" htmlFor={`${id}-${slug}`}>{slug}</label>
-                          <select
-                            id={`${id}-${slug}`}
-                            className="select select-sm"
-                            value={current?.role ?? ''}
+                          <select id={`${id}-${slug}`} className="select select-sm" value={current?.role ?? ''}
                             onChange={(event) => {
                               const role = event.target.value;
                               edit(withEnvironment(plan, slug, role === '' ? null : { role, expiresAt: current?.expiresAt ?? null }));
-                            }}
-                          >
+                            }}>
                             <option value="">No access</option>
-                            {[...new Set([...each[slug]!, ...(current === null ? [] : [current.role])])].map((role) => (
+                            {[...new Set([...(each.get(slug) ?? []), ...(current === null ? [] : [current.role])])].map((role) => (
                               <option key={role} value={role}>{nameOf(role)}</option>
                             ))}
                           </select>
                           {current !== null && (
-                            <ExpiryField
-                              label={`${slug} of ${project.slug} expires`}
-                              expiresAt={current.expiresAt}
-                              onChange={(expiresAt) => edit(withEnvironment(plan, slug, { ...current, expiresAt }))}
-                            />
+                            <ExpiryField label={`${slug} of ${project.slug} expires`} expiresAt={current.expiresAt}
+                              onChange={(expiresAt) => edit(withEnvironment(plan, slug, { ...current, expiresAt }))} />
                           )}
                         </li>
                       );
                     })}
                   </ul>
                 )}
-
                 {changes.length > 0 && (
                   <ul className="plan-changes" aria-label={`Changes to ${project.slug}`}>
                     {changes.map((change) => (
@@ -440,30 +328,10 @@ function AccessChangeTag({ change, roleName }: { change: AccessChange; roleName:
   const until = (expiresAt: string | null) => (expiresAt === null ? '' : ` until ${dateFromExpiry(expiresAt)}`);
   switch (change.kind) {
     case 'create':
-      return (
-        <span className="tag tag-green">
-          <span aria-hidden="true">+</span>
-          <span className="visually-hidden">Adds</span>
-          {projectAccessLabel({ ...change, roleName: roleName(change.role) })}
-          {until(change.expiresAt)}
-        </span>
-      );
+      return <span className="tag tag-green"><span aria-hidden="true">+</span><span className="visually-hidden">Adds</span>{projectAccessLabel({ ...change, roleName: roleName(change.role) })}{until(change.expiresAt)}</span>;
     case 'expiry':
-      return (
-        <span className="tag tag-blue">
-          <Clock size={12} />
-          <span className="visually-hidden">Moves the expiry of</span>
-          {projectAccessLabel(change.grant)}
-          {change.expiresAt === null ? ', no expiry' : until(change.expiresAt)}
-        </span>
-      );
+      return <span className="tag tag-blue"><Clock size={12} /><span className="visually-hidden">Moves the expiry of</span>{projectAccessLabel(change.grant)}{change.expiresAt === null ? ', no expiry' : until(change.expiresAt)}</span>;
     case 'revoke':
-      return (
-        <span className="tag tag-red">
-          <span aria-hidden="true">−</span>
-          <span className="visually-hidden">Removes</span>
-          {projectAccessLabel(change.grant)}
-        </span>
-      );
+      return <span className="tag tag-red"><span aria-hidden="true">−</span><span className="visually-hidden">Removes</span>{projectAccessLabel(change.grant)}</span>;
   }
 }

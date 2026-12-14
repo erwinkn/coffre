@@ -1,4 +1,7 @@
+function hasClosest(value: object): value is { closest: (selector: string) => object | null } {
+  return 'closest' in value && typeof value.closest === 'function';
+}
+
 export function inDialog(target: EventTarget | null): boolean {
-  const element = target as { closest?: (selector: string) => Element | null } | null;
-  return typeof element?.closest === 'function' && element.closest('[role="dialog"], [role="alertdialog"]') !== null;
+  return target !== null && hasClosest(target) && target.closest('[role="dialog"], [role="alertdialog"]') !== null;
 }

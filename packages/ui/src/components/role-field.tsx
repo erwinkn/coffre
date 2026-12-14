@@ -79,7 +79,10 @@ function FilterRow({
         className="select select-sm"
         aria-label={`${label}: which`}
         value={mode}
-        onChange={(event) => onChange(filterOf(event.target.value as Mode, names))}
+        onChange={(event) => {
+          const next = event.target.value;
+          if (next === 'all' || next === 'only' || next === 'except') onChange(filterOf(next, names));
+        }}
       >
         <option value="all">All</option>
         <option value="only">Only</option>
@@ -135,7 +138,8 @@ function NamePicker({
         aria-label={`Add to ${label}`}
         aria-invalid={draft !== '' && free && slugProblem(draft.trim()) !== null}
         onChange={(event) => {
-          if ((event.nativeEvent as InputEvent).inputType === 'insertReplacementText' || (!free && options.includes(event.target.value))) {
+          const replaced = 'inputType' in event.nativeEvent && event.nativeEvent.inputType === 'insertReplacementText';
+          if (replaced || (!free && options.includes(event.target.value))) {
             add(event.target.value);
           } else {
             setDraft(event.target.value);

@@ -45,14 +45,19 @@ const COLUMNS: readonly ResourceColumn<Batch>[] = [
   },
 ];
 
+const INITIAL_PAGE: number | undefined = undefined;
+
 export function ActionsLog({ member }: { member: string }) {
   const client = useCoffre();
   const log = useInfiniteQuery({
     queryKey: [...keys.audit, 'actor', member],
     staleTime: 0,
-    initialPageParam: undefined as number | undefined,
+    initialPageParam: INITIAL_PAGE,
     queryFn: ({ pageParam }) => uiResult(() => client.audit.list({ actor: member, limit: PAGE_SIZE, before: pageParam })),
-    getNextPageParam: (page) => (page.ok && page.more && page.entries.length > 0 ? page.entries.at(-1)!.seq : undefined),
+    getNextPageParam: (page) => {
+      const last = page.ok && page.more ? page.entries.at(-1) : undefined;
+      return last?.seq;
+    },
   });
 
   if (log.isPending) {
@@ -61,7 +66,7 @@ export function ActionsLog({ member }: { member: string }) {
   const failed = log.data?.pages.find((page) => !page.ok);
   if (failed !== undefined && !failed.ok) return <Notice tone="bad">{failed.error}</Notice>;
   const entries = (log.data?.pages ?? []).flatMap((page) => (page.ok ? page.entries : []));
-  const shown: Batch[] = lines(entries).map((batch) => ({ lead: batch[0]!, sentence: describe(batch) }));
+  const shown: Batch[] = lines(entries).map((batch) => ({ lead: batch[0], sentence: describe(batch) }));
 
   return (
     <ResourceSection

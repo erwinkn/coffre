@@ -41,23 +41,15 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
 
   return (
     <section className="plain-form" aria-label="General">
-      <Form
-        className=""
-        onSubmit={() => {
-          void run(
-            () => coffre.projects.update(project.slug, { slug, ...(nextFolder === project.folder ? {} : { folder: nextFolder }) }),
-            {
-              affects: affects.places(),
-              onSuccess: async () => {
-                toast.success(slug === project.slug ? 'Project moved' : 'Project saved');
-                if (slug !== project.slug) {
-                  await router.navigate({ to: '/projects/$project/settings', params: { project: slug } });
-                }
-              },
-            },
-          );
-        }}
-      >
+      <Form className="" onSubmit={() => {
+        void run(() => coffre.projects.update(project.slug, { slug, ...(nextFolder === project.folder ? {} : { folder: nextFolder }) }), {
+          affects: affects.places(),
+          onSuccess: async () => {
+            toast.success(slug === project.slug ? 'Project moved' : 'Project saved');
+            if (slug !== project.slug) await router.navigate({ to: '/projects/$project/settings', params: { project: slug } });
+          },
+        });
+      }}>
         <div className="form-row">
           <TextField label="Slug" value={slug} onChange={setSlug} className="input input-mono" spellCheck={false}
             problem={slugError} hint="Scripts that name the old slug will need the new one." />
@@ -66,8 +58,7 @@ function GeneralSettings({ project }: { project: ProjectSummary }) {
         </div>
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={!dirty || pending || slug === '' || slugError !== null || folderError !== null}>
-            {pending && <Spinner />}
-            Save
+            {pending && <Spinner />}Save
           </button>
           {error !== null && <span className="hint"><ErrorLine error={error} /></span>}
         </div>
@@ -99,46 +90,30 @@ function DangerZone({ project }: { project: ProjectSummary }) {
           {isArchived ? `Restore ${project.slug}` : `Archive ${project.slug}…`}
         </button>
       </div>
-
       {canDelete && (
-        <div className="card-row">
-          <div>
-            <p className="card-row-title">Delete project</p>
-            <p className="card-row-desc">Erases its values for good and frees its name. The audit log keeps the names.</p>
+        <>
+          <div className="card-row">
+            <div>
+              <p className="card-row-title">Delete project</p>
+              <p className="card-row-desc">Erases its values for good and frees its name. The audit log keeps the names.</p>
+            </div>
+            <button type="button" className="btn btn-danger-outline" onClick={() => show('delete')}>
+              <Trash size={14} />{`Delete ${project.slug}…`}
+            </button>
           </div>
-          <button type="button" className="btn btn-danger-outline" onClick={() => show('delete')}>
-            <Trash size={14} />
-            {`Delete ${project.slug}…`}
-          </button>
-        </div>
-      )}
-      {canDelete && (
-        <DeletePlaceDialog
-          path={project.slug}
-          open={dialog === 'delete'}
-          onOpenChange={close}
-          onDeleted={async () => {
+          <DeletePlaceDialog path={project.slug} open={dialog === 'delete'} onOpenChange={close} onDeleted={async () => {
             toast.success(`${project.slug} deleted`);
             await router.navigate({ to: '/projects' });
-          }}
-        />
+          }} />
+        </>
       )}
-
-      <ArchivePlace
-        path={project.slug}
-        open={dialog === 'archive'}
-        close={close}
-        archived={isArchived}
+      <ArchivePlace path={project.slug} open={dialog === 'archive'} close={close} archived={isArchived}
         onConfirm={() => run(() => coffre.projects.update(project.slug, { archived: !isArchived }), {
           affects: affects.places(),
           onSuccess: () => toast.success(isArchived ? `${project.slug} restored` : `${project.slug} archived`),
-        })}
-      >
+        })}>
         {isArchived ? 'Its environments serve reads again, to everyone with a grant on it.' : (
-          <>
-            Every environment in <span className="mono">{project.slug}</span> stops serving
-            reads, to machines already running too. Nothing is deleted, and you can restore it here at any time.
-          </>
+          <>Every environment in <span className="mono">{project.slug}</span> stops serving reads, to machines already running too. Nothing is deleted, and you can restore it here at any time.</>
         )}
       </ArchivePlace>
     </Card>

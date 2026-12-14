@@ -145,6 +145,6 @@ export const Microsoft = svgBrand('0 0 21 21', (
 const PROVIDERS: Record<string, typeof GitHub> = { github: GitHub, google: Google, microsoft: Microsoft };
 
 export function ProviderMark({ brand, size = 16 }: { brand: string; size?: number }) {
-  const Icon = Object.hasOwn(PROVIDERS, brand) ? PROVIDERS[brand]! : Key;
+  const Icon = (Object.hasOwn(PROVIDERS, brand) ? PROVIDERS[brand] : undefined) ?? Key;
   return <Icon size={size} />;
 }

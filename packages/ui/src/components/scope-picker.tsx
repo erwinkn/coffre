@@ -30,7 +30,10 @@ export function ScopePicker({ grants, value, onChange }: { grants: readonly Held
   const set = (path: string, role: Role | null) => {
     const { [path]: _, ...rest } = value;
     const next: ScopeByPath = role === null ? rest : { ...rest, [path]: role };
-    onChange(Object.fromEntries(grants.map(pathOf).flatMap((each) => (next[each] === undefined ? [] : [[each, next[each]!]]))));
+    onChange(Object.fromEntries(grants.map(pathOf).flatMap((each) => {
+      const picked = next[each];
+      return picked === undefined ? [] : [[each, picked]];
+    })));
   };
   return (
     <fieldset className="field checks">
@@ -49,7 +52,10 @@ export function ScopePicker({ grants, value, onChange }: { grants: readonly Held
               aria-label={`Role on ${path}`}
               value={chosen ?? grant.role}
               disabled={chosen === undefined}
-              onChange={(event) => set(path, event.target.value as Role)}
+              onChange={(event) => {
+                const picked = within(grant, roles).find((role) => role === event.target.value);
+                if (picked !== undefined) set(path, picked);
+              }}
             >
               {within(grant, roles).map((role) => (
                 <option key={role} value={role}>

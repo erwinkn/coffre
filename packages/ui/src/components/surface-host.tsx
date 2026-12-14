@@ -19,7 +19,7 @@ import { ArchiveBlocked, archiveBlockers, MakeReference } from './references';
 import { RegenerateSecret } from './regenerate';
 import { useLedgerActions } from './secret-cells';
 import { Table } from './table';
-import { breakAfterUnderscores, ConfirmDialog, ErrorLine, Form, FormActions, Modal, Notice, TextField } from './ui';
+import { breakAfterUnderscores, ConfirmDialog, ErrorLine, FormActions, FormDialog, Modal, Notice, TextField } from './ui';
 
 type ConfirmSpec = {
   title: ReactNode; body: ReactNode; detail?: ReactNode; confirmLabel: string; confirmDisabled?: boolean; destructive?: boolean; onConfirm: () => void;
@@ -165,14 +165,19 @@ function AddFolder({ keys, folders, onClose, onAdd }: {
   const problem = folderProblem(name);
   const ready = name !== '' && problem === null && chosen.length > 0;
   return (
-    <Modal open onOpenChange={(next) => !next && onClose()} title="Add a folder" description="Folders only arrange the list: names, values and access stay as they are.">
-      <Form onSubmit={() => { if (!ready) return; onAdd(name, chosen); onClose(); }}>
-        <TextField label="Name" value={name} autoFocus spellCheck={false} autoComplete="off" onChange={setName}
-          problem={problem} hint={folders.includes(name) ? `${name} is in use: the secrets join it.` : 'One level: no slash.'} />
-        <MultiCombobox label="Secrets in it" options={keys} value={chosen} onChange={setChosen} placeholder="Pick one or more…" hint="A folder holds at least one secret." mono />
-        <FormActions cancel={onClose} disabled={!ready}>Add folder</FormActions>
-      </Form>
-    </Modal>
+    <FormDialog
+      open
+      onOpenChange={(next) => !next && onClose()}
+      title="Add a folder"
+      description="Folders only arrange the list: names, values and access stay as they are."
+      action="Add folder"
+      disabled={!ready}
+      submit={() => onAdd(name, chosen)}
+    >
+      <TextField label="Name" value={name} autoFocus spellCheck={false} autoComplete="off" onChange={setName}
+        problem={problem} hint={folders.includes(name) ? `${name} is in use: the secrets join it.` : 'One level: no slash.'} />
+      <MultiCombobox label="Secrets in it" options={keys} value={chosen} onChange={setChosen} placeholder="Pick one or more…" hint="A folder holds at least one secret." mono />
+    </FormDialog>
   );
 }
 

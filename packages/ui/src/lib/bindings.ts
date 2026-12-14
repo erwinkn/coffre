@@ -13,33 +13,38 @@ import {
   type BearerProfile,
   type BindingClaims,
   type ClaimValue,
-  type WorkloadProfile,
 } from '@coffre/core/workloads';
 
+const PROFILE_NAMES: ReadonlySet<string> = new Set(Object.keys(PROFILE_SPECS));
+
 export function profilePlatform(profile: string): 'GitHub' | 'GitLab' | 'OIDC' {
-  const spec = Object.hasOwn(PROFILE_SPECS, profile) ? PROFILE_SPECS[profile as WorkloadProfile] : undefined;
-  if (spec === undefined) return 'OIDC';
+  if (!PROFILE_NAMES.has(profile)) return 'OIDC';
   if (profile.startsWith('github')) return 'GitHub';
   return profile === 'gitlab' ? 'GitLab' : 'OIDC';
 }
 
 export function summary(binding: Pick<BindingView, 'profile' | 'issuer' | 'claims'>): { title: string; detail: string } {
-  const claims = binding.claims as Record<string, string | undefined>;
+  const claim = (name: string): string | undefined => {
+    const value = binding.claims[name];
+    return typeof value === 'string' ? value : undefined;
+  };
   const events = claimValues(binding.claims.event_name).join(', ');
   const short = (ref: string | undefined) => ref?.replace(/^refs\/(heads|tags)\//, '') ?? '';
-  const environment = claims.environment === undefined ? '' : `, in environment ${claims.environment}`;
+  const env = claim('environment');
+  const environment = env === undefined ? '' : `, in environment ${env}`;
   if (binding.profile === 'github') {
-    const [workflow, at] = (claims.workflow_ref ?? '').split('@');
+    const [workflow, at] = (claim('workflow_ref') ?? '').split('@');
     const [owner, repository, , , file] = (workflow ?? '').split('/');
     return { title: `${owner}/${repository} · ${file}`, detail: `${events} at ${short(at)}${environment}` };
   }
   if (binding.profile.startsWith('github-reusable')) {
-    const called = (claims.job_workflow_ref ?? '').split('@')[0]!.replace('/.github/workflows/', ' · ');
-    const from = binding.profile === 'github-reusable-organization' ? 'any repository of the organization' : `repository ${claims.repository_id}`;
-    return { title: `${called} @ ${claims.job_workflow_sha?.slice(0, 7)}`, detail: `${events} at ${short(claims.ref)}, from ${from}${environment}` };
+    const [jobRef = ''] = (claim('job_workflow_ref') ?? '').split('@');
+    const called = jobRef.replace('/.github/workflows/', ' · ');
+    const from = binding.profile === 'github-reusable-organization' ? 'any repository of the organization' : `repository ${claim('repository_id')}`;
+    return { title: `${called} @ ${claim('job_workflow_sha')?.slice(0, 7)}`, detail: `${events} at ${short(claim('ref'))}, from ${from}${environment}` };
   }
   if (binding.profile === 'gitlab') {
-    return { title: `GitLab project ${claims.project_id}`, detail: `${claimValues(binding.claims.pipeline_source).join(', ')} at ${claims.ref_type} ${claims.ref}` };
+    return { title: `GitLab project ${claim('project_id')}`, detail: `${claimValues(binding.claims.pipeline_source).join(', ')} at ${claim('ref_type')} ${claim('ref')}` };
   }
   const sub = binding.claims.sub;
   return { title: issuerName(binding.issuer), detail: sub === undefined ? '' : `sub ${claimInWords(sub)}` };
@@ -61,7 +66,7 @@ const BARE = /^[\x21\x23-\x2b\x2d-\x5b\x5d-\x7e]+(?: [\x21\x23-\x2b\x2d-\x5b\x5d
 function visible(value: string): string {
   if (BARE.test(value)) return value;
   return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, (char) => {
-    const code = char.codePointAt(0)!;
+    const code = char.codePointAt(0) ?? 0;
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`;
   });
 }
@@ -69,7 +74,7 @@ function visible(value: string): string {
 export function notAscii(text: string): string | null {
   const char = [...text].find((c) => c < ' ' || c > '~');
   if (char === undefined) return null;
-  const code = `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+  const code = `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`;
   return `the form takes printable ASCII only (letters, digits, punctuation, spaces), on one line, and ${code} is not; coffre trust --claim sends any value`;
 }
 
@@ -102,33 +107,13 @@ export type ClaimMatch = 'exact' | 'prefix';
 export type ClaimField = { id?: string; name: string; match: ClaimMatch; value: string };
 
 const INITIAL_CLAIMS: ClaimField[] = [{ id: 'sub', name: 'sub', match: 'exact', value: '' }];
+const wide = <T,>(value: T): T => value;
 
 export const EMPTY_FORM = {
-  platform: 'github' as Platform,
-  label: '',
-  reusable: false,
-  repository: '',
-  owner: '',
-  typedIds: false,
-  repositoryId: '',
-  ownerId: '',
-  workflow: '',
-  environment: '',
-  events: ['push'] as string[],
-  refKind: 'branch' as RefKind,
-  refName: 'main',
-  called: '',
-  sha: '',
-  anyRepository: false,
-  gitlabUrl: '',
-  project: '',
-  projectId: '',
-  namespaceId: '',
-  sources: ['push'] as string[],
-  issuer: '',
-  claims: INITIAL_CLAIMS,
-  repeats: false,
-  jwks: '',
+  platform: wide<Platform>('github'), label: '', reusable: false, repository: '', owner: '', typedIds: false,
+  repositoryId: '', ownerId: '', workflow: '', environment: '', events: wide<string[]>(['push']), refKind: wide<RefKind>('branch'),
+  refName: 'main', called: '', sha: '', anyRepository: false, gitlabUrl: '', project: '', projectId: '',
+  namespaceId: '', sources: wide<string[]>(['push']), issuer: '', claims: INITIAL_CLAIMS, repeats: false, jwks: '',
 };
 
 export type Form = typeof EMPTY_FORM;
@@ -136,7 +121,7 @@ export type Form = typeof EMPTY_FORM;
 export type GitHubIds = { github: string; repositoryId?: string; ownerId: string };
 
 export function listedIds(repositories: readonly { github: string; repositoryId: string; ownerId: string }[]): GitHubIds[] {
-  const owners = new Map(repositories.map(({ github, ownerId }) => [github.split('/')[0]!, ownerId]));
+  const owners = new Map(repositories.map(({ github, ownerId }) => [github.split('/')[0] ?? github, ownerId]));
   return [
     ...repositories.map(({ github, repositoryId, ownerId }) => ({ github, repositoryId, ownerId })),
     ...[...owners].map(([github, ownerId]) => ({ github, ownerId })),
@@ -221,17 +206,11 @@ export function bindingOf(
     if (form.reusable) {
       const called = needed(form.called, 'The called workflow');
       const sha = needed(form.sha, "The called workflow's commit");
-      if (form.anyRepository) return { ...githubReusable({ repositoryId: null, ownerId: ids.ownerId, ref, events, called, sha, ...(environment === undefined ? {} : { environment }) }), issuer: null };
-      const caller = form.workflow.trim() === '' ? undefined : { repository: ids.github, workflow: form.workflow.trim() };
-      const repositoryId = needed(ids.repositoryId ?? '', "The repository's ID");
+      const caller = !form.anyRepository && form.workflow.trim() !== '' ? { repository: ids.github, workflow: form.workflow.trim() } : undefined;
       return {
         ...githubReusable({
-          repositoryId,
-          ownerId: ids.ownerId,
-          ref,
-          events,
-          called,
-          sha,
+          repositoryId: form.anyRepository ? null : needed(ids.repositoryId ?? '', "The repository's ID"),
+          ownerId: ids.ownerId, ref, events, called, sha,
           ...(caller === undefined ? {} : { caller }),
           ...(environment === undefined ? {} : { environment }),
         }),
@@ -291,6 +270,9 @@ export function bindingOf(
 
 export type KeySet = { keys: JsonObject[] };
 
+const isJsonObject = (value: unknown): value is JsonObject =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export function keySetOf(text: string): KeySet | undefined {
   if (text.trim() === '') return undefined;
   let value: unknown;
@@ -299,9 +281,11 @@ export function keySetOf(text: string): KeySet | undefined {
   } catch {
     throw new Error('The keys are not JSON: paste the issuer\'s key set, { "keys": [ … ] }');
   }
-  const keys = (value as { keys?: unknown } | null)?.keys;
+  const keys = isJsonObject(value) ? value.keys : undefined;
   if (!Array.isArray(keys)) throw new Error('The keys are a key set, { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it');
-  return { keys: keys as JsonObject[] };
+  const objects = keys.filter(isJsonObject);
+  if (objects.length !== keys.length) throw new Error('The keys are a key set, { "keys": [ … ] }, as kubectl get --raw /openid/v1/jwks prints it');
+  return { keys: objects };
 }
 
 export function repeatsInWords(policy: { tokenMinutes?: number }): string {
