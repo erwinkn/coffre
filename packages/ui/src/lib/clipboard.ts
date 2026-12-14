@@ -1,15 +1,15 @@
 export type ClipboardLike = {
   writeText(text: string): Promise<void>;
-  write?(items: unknown[]): Promise<void>;
+  write?(items: ClipboardItem[]): Promise<void>;
 };
 
-type ClipboardItemConstructor = new (items: Record<string, Promise<string>>) => unknown;
+type ClipboardItemConstructor = new (items: Record<string, string | Blob | PromiseLike<string | Blob>>) => ClipboardItem;
 
 export async function copyText(
   text: string | Promise<string>,
   {
-    clipboard = globalThis.navigator?.clipboard as ClipboardLike | undefined,
-    item = (globalThis as { ClipboardItem?: ClipboardItemConstructor }).ClipboardItem,
+    clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+    item = typeof ClipboardItem === 'undefined' ? undefined : ClipboardItem,
   }: { clipboard?: ClipboardLike; item?: ClipboardItemConstructor } = {},
 ): Promise<void> {
   if (typeof text !== 'string') void Promise.allSettled([text]);

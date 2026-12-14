@@ -13,120 +13,65 @@ type OpenControl =
 function useModalOpen(control: OpenControl) {
   const [internal, setInternal] = useState(false);
   const open = control.trigger !== undefined ? internal : control.open;
-  const show = () => {
-    if (control.trigger !== undefined) setInternal(true);
-  };
-  const hide = () => {
-    if (control.trigger !== undefined) setInternal(false);
-    else control.onClose();
-  };
+  const show = () => { if (control.trigger !== undefined) setInternal(true); };
+  const hide = () => { if (control.trigger !== undefined) setInternal(false); else control.onClose(); };
   return { open, show, hide, trigger: control.trigger?.(show) };
 }
 
 type ConfirmSpec = { title: ReactNode; body: ReactNode; detail?: ReactNode; confirmLabel: string; destructive?: boolean };
-
 type FormRenderCtx<Draft, Action> = {
-  draft: Draft;
-  edit: (patch: Partial<Draft>) => void;
-  found: (patch: Partial<Draft>) => void;
-  weigh: (action: Action) => void;
-  pending: boolean;
-  weighing: boolean;
-  error: string | null;
-  setError: (error: string | null) => void;
-  close: () => void;
+  draft: Draft; edit: (patch: Partial<Draft>) => void; found: (patch: Partial<Draft>) => void;
+  weigh: (action: Action) => void; pending: boolean; weighing: boolean;
+  error: string | null; setError: (error: string | null) => void; close: () => void;
 };
 
-type ReviewedModalProps<Draft, Preview, Action = void, Applied = unknown> = OpenControl & {
-  initial: Draft;
-  title: ReactNode | ((preview: Preview | null) => ReactNode);
-  description?: ReactNode | ((preview: Preview | null) => ReactNode);
-  wide?: boolean;
-  weigh: (draft: Draft, action: Action, again: boolean) => Promise<Preview>;
-  apply: (preview: Preview) => Promise<Applied>;
-  affects: QueryKey[] | ((preview: Preview) => QueryKey[]);
-  retryOn?: string;
-  onApplied?: (preview: Preview) => void;
-  onReset?: () => void;
-  onBack?: (draft: Draft, preview: Preview) => Partial<Draft>;
-  reviewLabel?: string;
-  reviewDisabled?: (draft: Draft) => boolean;
-  applyLabel?: string | ((preview: Preview) => string);
-  customActions?: boolean;
-  renderForm: (ctx: FormRenderCtx<Draft, Action>) => ReactNode;
-  renderPreview?: (preview: Preview) => ReactNode;
-  confirm?: (preview: Preview) => ConfirmSpec;
+type ReviewedModalProps<Draft, Preview, Action = undefined, Applied = unknown> = OpenControl & {
+  initial: Draft; title: ReactNode | ((preview: Preview | null) => ReactNode);
+  description?: ReactNode | ((preview: Preview | null) => ReactNode); wide?: boolean;
+  weigh: (draft: Draft, action: Action | undefined, again: boolean) => Promise<Preview>;
+  apply: (preview: Preview) => Promise<Applied>; affects: QueryKey[] | ((preview: Preview) => QueryKey[]);
+  retryOn?: string; onApplied?: (preview: Preview) => void; onReset?: () => void;
+  onBack?: (draft: Draft, preview: Preview) => Partial<Draft>; reviewLabel?: string;
+  reviewDisabled?: (draft: Draft) => boolean; applyLabel?: string | ((preview: Preview) => string);
+  customActions?: boolean; renderForm: (ctx: FormRenderCtx<Draft, Action>) => ReactNode;
+  renderPreview?: (preview: Preview) => ReactNode; confirm?: (preview: Preview) => ConfirmSpec;
 };
 
-export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(props: ReviewedModalProps<Draft, Preview, Action, Applied>) {
+export function ReviewedModal<Draft, Preview, Action = undefined, Applied = unknown>(props: ReviewedModalProps<Draft, Preview, Action, Applied>) {
   const modal = useModalOpen(props);
   const { draft, preview, edit, reset, found, reviewed } = useReview<Draft, Preview>(props.initial);
   const weighAction = useAction();
   const applyAction = useAction();
-  const [lastAction, setLastAction] = useState<{ set: false } | { set: true; value: Action }>({ set: false });
+  const [lastAction, setLastAction] = useState<{ set: false } | { set: true; value: Action | undefined }>({ set: false });
   const busy = weighAction.pending || applyAction.pending;
   const error = weighAction.error ?? applyAction.error;
-  const clearErrors = () => {
-    weighAction.setError(null);
-    applyAction.setError(null);
-  };
-
-  function openModal() {
-    reset(props.initial);
-    clearErrors();
-    modal.show();
-  }
-
-  function close() {
-    modal.hide();
-    reset(props.initial);
-    clearErrors();
-    props.onReset?.();
-  }
-
-  function ask(action: Action, again = false) {
+  const clearErrors = () => { weighAction.setError(null); applyAction.setError(null); };
+  const openModal = () => { reset(props.initial); clearErrors(); modal.show(); };
+  const close = () => { modal.hide(); reset(props.initial); clearErrors(); props.onReset?.(); };
+  const ask = (action?: Action, again = false) => {
     setLastAction({ set: true, value: action });
     applyAction.setError(null);
     void weighAction.run(() => props.weigh(draft, action, again), { affects: [], onSuccess: reviewed });
-  }
-
+  };
   const latestAsk = useRef(ask);
-  useEffect(() => {
-    latestAsk.current = ask;
-  });
+  useEffect(() => { latestAsk.current = ask; });
 
   function confirmApply(current: Preview) {
     weighAction.setError(null);
-    void applyAction.run(
-      async () => {
-        try {
-          await props.apply(current);
-          return true;
-        } catch (failure) {
-          if (props.retryOn !== undefined && failure instanceof CoffreError && failure.reason === props.retryOn) return false;
-          throw failure;
-        }
+    void applyAction.run(async () => {
+      try { await props.apply(current); return true; }
+      catch (failure) { if (props.retryOn !== undefined && failure instanceof CoffreError && failure.reason === props.retryOn) return false; throw failure; }
+    }, {
+      affects: typeof props.affects === 'function' ? props.affects(current) : props.affects,
+      onSuccess: (saved) => {
+        if (!saved && lastAction.set) { latestAsk.current(lastAction.value, true); return; }
+        props.onApplied?.(current);
+        close();
       },
-      {
-        affects: typeof props.affects === 'function' ? props.affects(current) : props.affects,
-        onSuccess: (saved) => {
-          if (!saved && lastAction.set) {
-            latestAsk.current(lastAction.value, true);
-            return;
-          }
-          props.onApplied?.(current);
-          close();
-        },
-      },
-    );
+    });
   }
 
-  const back = () => {
-    if (preview === null) return;
-    edit(props.onBack ? props.onBack(draft, preview) : {});
-    clearErrors();
-  };
-
+  const back = () => { if (preview === null) return; edit(props.onBack ? props.onBack(draft, preview) : {}); clearErrors(); };
   const title = typeof props.title === 'function' ? props.title(preview) : props.title;
   const description = typeof props.description === 'function' ? props.description(preview) : props.description;
   const confirmSpec = props.confirm !== undefined && preview !== null ? props.confirm(preview) : null;
@@ -144,17 +89,10 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
             </FormActions>
           </div>
         ) : (
-          <Form onSubmit={() => ask(undefined as Action)}>
+          <Form onSubmit={() => ask()}>
             {props.renderForm({
-              draft,
-              edit: (patch) => { edit(patch); clearErrors(); },
-              found,
-              weigh: (action) => ask(action),
-              pending: busy,
-              weighing: weighAction.pending,
-              error,
-              setError: weighAction.setError,
-              close,
+              draft, edit: (patch) => { edit(patch); clearErrors(); }, found, weigh: (action) => ask(action),
+              pending: busy, weighing: weighAction.pending, error, setError: weighAction.setError, close,
             })}
             {!props.customActions && (
               <>
@@ -167,16 +105,10 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
           </Form>
         )}
         {props.confirm !== undefined && (
-          <ConfirmDialog
-            open={confirmSpec !== null}
-            onOpenChange={(next) => !next && back()}
-            title={confirmSpec?.title ?? ''}
-            body={confirmSpec?.body ?? ''}
-            detail={confirmSpec?.detail}
-            confirmLabel={confirmSpec?.confirmLabel ?? 'Confirm'}
-            destructive={confirmSpec?.destructive}
-            onConfirm={() => preview !== null && confirmApply(preview)}
-          />
+          <ConfirmDialog open={confirmSpec !== null} onOpenChange={(next) => !next && back()}
+            title={confirmSpec?.title ?? ''} body={confirmSpec?.body ?? ''} detail={confirmSpec?.detail}
+            confirmLabel={confirmSpec?.confirmLabel ?? 'Confirm'} destructive={confirmSpec?.destructive}
+            onConfirm={() => preview !== null && confirmApply(preview)} />
         )}
       </Modal>
     </>
@@ -184,18 +116,10 @@ export function ReviewedModal<Draft, Preview, Action = void, Applied = unknown>(
 }
 
 type ActionModalProps<Draft, Result = unknown> = OpenControl & {
-  initial: Draft;
-  title: ReactNode;
-  description?: ReactNode;
-  wide?: boolean;
-  beforeForm?: ReactNode;
-  submitLabel: string;
-  danger?: boolean;
-  submitIcon?: ReactNode;
-  disabled?: (draft: Draft) => boolean;
+  initial: Draft; title: ReactNode; description?: ReactNode; wide?: boolean; beforeForm?: ReactNode;
+  submitLabel: string; danger?: boolean; submitIcon?: ReactNode; disabled?: (draft: Draft) => boolean;
   affects: QueryKey[] | ((result: Result, draft: Draft) => QueryKey[]);
-  run: (draft: Draft) => Promise<Result>;
-  onSuccess?: (result: Result, draft: Draft) => void | Promise<void>;
+  run: (draft: Draft) => Promise<Result>; onSuccess?: (result: Result, draft: Draft) => void | Promise<void>;
   children: (draft: Draft, setDraft: (next: Draft | ((current: Draft) => Draft)) => void) => ReactNode;
 };
 
@@ -214,13 +138,7 @@ export function ActionModal<Draft, Result = unknown>(props: ActionModalProps<Dra
 function ActionModalBody<Draft, Result = unknown>(props: ActionModalProps<Draft, Result> & { onCloseModal: () => void }) {
   const [draft, setDraft] = useState<Draft>(props.initial);
   const { pending, error, setError, run } = useAction();
-
-  function close() {
-    props.onCloseModal();
-    setDraft(props.initial);
-    setError(null);
-  }
-
+  const close = () => { props.onCloseModal(); setDraft(props.initial); setError(null); };
   return (
     <>
       {props.beforeForm}
@@ -228,10 +146,7 @@ function ActionModalBody<Draft, Result = unknown>(props: ActionModalProps<Draft,
         if (props.disabled?.(draft)) return;
         void run(() => props.run(draft), {
           affects: (result) => (typeof props.affects === 'function' ? props.affects(result, draft) : props.affects),
-          onSuccess: async (result) => {
-            close();
-            await props.onSuccess?.(result, draft);
-          },
+          onSuccess: async (result) => { close(); await props.onSuccess?.(result, draft); },
         });
       }}>
         {props.children(draft, setDraft)}

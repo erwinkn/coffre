@@ -1,6 +1,6 @@
 import { CoffreError, type AuthInfo, type CoffreClient, type Member } from '@coffre/client';
 import { EVERYWHERE, INSTANCE_ROLES } from '@coffre/core/access';
-import { QueryClient, queryOptions, type FetchQueryOptions, type QueryKey } from '@tanstack/react-query';
+import { QueryClient, queryOptions, type QueryExecuteOptions, type QueryKey } from '@tanstack/react-query';
 
 import { deriveUiCapabilities } from './capabilities.ts';
 import { failureMessage, memberRef, statusOf, uiResult } from './coffre.ts';
@@ -193,8 +193,24 @@ export function shellOf(auth: AuthInfo, me: Me | null, projects: ProjectsResult)
 export type Shell = ReturnType<typeof shellOf>;
 export type Freshness = 'fresh' | 'cached';
 
-const read = <T, TKey extends QueryKey>(queryClient: QueryClient, options: FetchQueryOptions<T, Error, T, TKey>, freshness: Freshness): Promise<T> =>
-  freshness === 'fresh' ? queryClient.fetchQuery(options) : queryClient.ensureQueryData({ ...options, revalidateIfStale: true });
+const read = <T, TKey extends QueryKey>(
+  queryClient: QueryClient,
+  options: QueryExecuteOptions<T, Error, T, T, TKey>,
+  freshness: Freshness,
+): Promise<T> => {
+  if (freshness === 'fresh') return queryClient.query(options);
+  const cached = queryClient.getQueryData<T>(options.queryKey);
+  if (cached === undefined) return queryClient.query(options);
+  const state = queryClient.getQueryState(options.queryKey);
+  const staleTime = typeof options.staleTime === 'number' ? options.staleTime : FRESH_MS;
+  if (state === undefined || state.isInvalidated || Date.now() - state.dataUpdatedAt >= staleTime) {
+    void Promise.allSettled([queryClient.query(options)]);
+  }
+  return Promise.resolve(cached);
+};
+
+export const freshMe = (queryClient: QueryClient, client: CoffreClient): Promise<Me | null> =>
+  queryClient.query({ ...queries.me(client), staleTime: 0 }).catch(() => null);
 
 export const tabOpens = async (opens: (freshness: Freshness) => Promise<boolean>): Promise<boolean> => (await opens('cached')) || opens('fresh');
 
@@ -214,43 +230,43 @@ export function projectOf(projects: ProjectsResult, slug: string) {
 }
 
 export async function loadProject(queryClient: QueryClient, client: CoffreClient, slug: string) {
-  const found = projectOf(await queryClient.fetchQuery(queries.projects(client)), slug);
-  if (found.ok && found.managesAccess) await queryClient.fetchQuery(queries.grants(client, slug));
+  const found = projectOf(await queryClient.query(queries.projects(client)), slug);
+  if (found.ok && found.managesAccess) await queryClient.query(queries.grants(client, slug));
 }
 
 export async function loadEnvironment(queryClient: QueryClient, client: CoffreClient, place: Place) {
   const others = () => Promise.all([
-    queryClient.fetchQuery(queries.references(client, `${place.project}/${place.environment}`)),
-    queryClient.fetchQuery(queries.missing(client, place)),
+    queryClient.query(queries.references(client, `${place.project}/${place.environment}`)),
+    queryClient.query(queries.missing(client, place)),
   ]);
-  const found = projectOf(await queryClient.ensureQueryData(queries.projects(client)), place.project);
+  const found = projectOf(await queryClient.query({ ...queries.projects(client), staleTime: 'static' }), place.project);
   const here = found.ok && found.project.archivedAt === null
     ? found.project.environments.find((environment) => environment.slug === place.environment)
     : undefined;
   if (here !== undefined && isActiveAccessibleEnvironment(here)) {
-    const [secrets] = await Promise.all([queryClient.fetchQuery(queries.secrets(client, place)), others()]);
+    const [secrets] = await Promise.all([queryClient.query(queries.secrets(client, place)), others()]);
     return secrets;
   }
-  const secrets = await queryClient.fetchQuery(queries.secrets(client, place));
+  const secrets = await queryClient.query(queries.secrets(client, place));
   if (secrets.ok) await others();
   return secrets;
 }
 
 export const loadAudit = (queryClient: QueryClient, client: CoffreClient, search: AuditSearch) =>
-  queryClient.fetchQuery(queries.auditEntries(client, search));
+  queryClient.query(queries.auditEntries(client, search));
 
 export async function loadDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
-  return queryClient.fetchQuery(queries.directory(client, shell.capabilities.canManageGrants));
+  return queryClient.query(queries.directory(client, shell.capabilities.canManageGrants));
 }
 
 export async function loadSettings(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
   await Promise.all([
-    queryClient.fetchQuery(queries.directory(client, shell.capabilities.canManageGrants)),
-    queryClient.fetchQuery(queries.settings(client, shell.capabilities.runsInstance)),
-    queryClient.fetchQuery(queries.auditKeys(client, shell.capabilities.runsInstance)),
-    queryClient.fetchQuery(queries.roles(client)),
+    queryClient.query(queries.directory(client, shell.capabilities.canManageGrants)),
+    queryClient.query(queries.settings(client, shell.capabilities.runsInstance)),
+    queryClient.query(queries.auditKeys(client, shell.capabilities.runsInstance)),
+    queryClient.query(queries.roles(client)),
   ]);
 }
 
@@ -259,13 +275,13 @@ export const waysFor = (shell: Shell, managed: boolean) => ({ tokens: managed &&
 
 export async function loadServiceDirectory(queryClient: QueryClient, client: CoffreClient) {
   const shell = await loadShell(queryClient, client);
-  const directory = await queryClient.fetchQuery(queries.directory(client, listsServices(shell)));
+  const directory = await queryClient.query(queries.directory(client, listsServices(shell)));
   if (!directory.ok) return directory;
   await Promise.all(
     directory.principals.filter((principal) => principal.principalType === 'service').flatMap((principal) => {
       const member = memberRef('service', principal.principalId);
       const ways = waysFor(shell, principal.managed === true);
-      return [queryClient.fetchQuery(queries.credentials(client, member, ways.tokens)), queryClient.fetchQuery(queries.bindings(client, member, ways.workloads))];
+      return [queryClient.query(queries.credentials(client, member, ways.tokens)), queryClient.query(queries.bindings(client, member, ways.workloads))];
     }),
   );
   return directory;

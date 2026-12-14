@@ -61,12 +61,12 @@ export function sameDefinition(a: RoleDefinition, b: RoleDefinition): boolean {
 }
 
 export function columnInWords(permissions: readonly Permission[]): string {
-  const values = ['secret.read', 'secret.use', 'secret.write', 'secret.archive'] as const;
+  const values: readonly Permission[] = ['secret.read', 'secret.use', 'secret.write', 'secret.archive'];
+  const verbs: Partial<Record<Permission, string>> = { 'secret.read': 'read', 'secret.use': 'use', 'secret.write': 'write', 'secret.archive': 'retire' };
   const held = values.filter((permission) => permissions.includes(permission));
-  const verbs = { 'secret.read': 'read', 'secret.use': 'use', 'secret.write': 'write', 'secret.archive': 'retire' } as const;
   const parts = [
-    ...(held.length === 0 ? [] : [`${list(held.map((permission) => verbs[permission]))} values`]),
-    ...GRID_PERMISSIONS.filter((permission) => !(values as readonly string[]).includes(permission) && permissions.includes(permission)).map((permission) => PERMISSION_WORDS[permission].verb),
+    ...(held.length === 0 ? [] : [`${list(held.map((permission) => verbs[permission] ?? permission))} values`]),
+    ...GRID_PERMISSIONS.filter((permission) => !values.includes(permission) && permissions.includes(permission)).map((permission) => PERMISSION_WORDS[permission].verb),
   ];
   return parts.length === 0 ? 'nothing' : list(parts);
 }
@@ -99,7 +99,7 @@ export function roleIdProblem(id: string, taken: readonly string[]): string | nu
 export const SHIPPED_ROLES: RolesView = {
   roles: Object.entries(ROLES).map(([id, definition]) => shippedView(id, definition, FIXED_ROLES.roles.includes(id), assignableToEnvironment(id))),
   instanceRoles: Object.entries(INSTANCE_ROLES).map(([id, definition]) =>
-    shippedView(id, definition, (FIXED_ROLES.instanceRoles as readonly string[]).includes(id), false)),
+    shippedView(id, definition, FIXED_ROLES.instanceRoles.some((fixed) => fixed === id), false)),
   editable: false,
 };
 

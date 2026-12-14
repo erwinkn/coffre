@@ -26,18 +26,22 @@ export function GenerateValue({ name, renamable, companion, onUse, onOpenChange 
 }) {
   const onCancel = () => onOpenChange(false);
   const id = useId();
-  const [{ kind, encoding, bytes, bytesText, size, pair, round, privateName, publicName }, edit] = useForm({
-    kind: companion?.key === undefined ? DEFAULT_RECIPE.kind : ('pair' as Kind),
-    encoding: 'base62' as Encoding, bytes: 32, bytesText: '32', size: 256 as AesSize, pair: 0, round: 0,
+  type GenerateForm = {
+    kind: Kind; encoding: Encoding; bytes: number; bytesText: string; size: AesSize;
+    pair: number; round: number; privateName: string; publicName: string | null;
+  };
+  const [{ kind, encoding, bytes, bytesText, size, pair, round, privateName, publicName }, edit] = useForm<GenerateForm>({
+    kind: companion?.key === undefined ? DEFAULT_RECIPE.kind : 'pair',
+    encoding: 'base62', bytes: 32, bytesText: '32', size: 256, pair: 0, round: 0,
     privateName: name, publicName: companion?.key ?? null,
   });
   type Result = { recipe: Recipe; round: number } & ({ made: Generated & { recipe: string } } | { error: string });
   const [result, finish] = useState<Result | null>(null);
 
-  const recipe = useMemo<Recipe>(() =>
-    kind === 'random' ? { kind, encoding, bytes } : kind === 'aes' ? { kind, size } : { kind, ...PAIRS[pair]! },
-    [kind, encoding, bytes, size, pair],
-  );
+  const recipe = useMemo<Recipe>(() => {
+    const selectedPair = PAIRS[pair] ?? PAIRS[0] ?? { algorithm: 'Ed25519' as const };
+    return kind === 'random' ? { kind, encoding, bytes } : kind === 'aes' ? { kind, size } : { kind, ...selectedPair };
+  }, [kind, encoding, bytes, size, pair]);
   const current = result?.recipe === recipe && result.round === round ? result : null;
   const generated = current && 'made' in current ? current.made : null;
   const error = current && 'error' in current ? current.error : null;

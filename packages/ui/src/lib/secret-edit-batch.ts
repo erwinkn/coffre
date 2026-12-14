@@ -50,28 +50,28 @@ export function patchOf(
   changes: Readonly<Record<string, SecretChange>>,
   now = levelsNow(active, changes),
 ): SecretPatch {
-  const patch: SecretPatch = Object.create(null);
+  const patch = new Map<string, SecretPatch[string]>();
   function write(key: string, value: string, edit: ValueEdit) {
     const generated = generationOf(key, edit);
     const entry = (each: string, sensitivity: Sensitivity) =>
       generated === undefined || sensitivity === 'plain' ? { value: each, sensitivity } : { value: each, generated, sensitivity };
-    patch[key] = entry(value, levelOf(edit));
+    patch.set(key, entry(value, levelOf(edit)));
     const { companion } = edit;
     if (companion !== undefined) {
       const level = companion.sensitivity ?? (now.get(companion.key.trim()) === 'sensitive' ? 'sensitive' : 'secret');
-      patch[companion.key.trim()] = entry(companion.value, level);
+      patch.set(companion.key.trim(), entry(companion.value, level));
     }
   }
   for (const entry of active) {
     const change = secretChangeFor(changes, entry.key);
     if (change === undefined) continue;
     const key = change.key.trim();
-    if (change.archived) patch[entry.key] = null;
+    if (change.archived) patch.set(entry.key, null);
     else if (change.value !== null) write(key, change.value, change);
-    else if (change.sensitivity !== undefined) patch[key] = { sensitivity: change.sensitivity };
+    else if (change.sensitivity !== undefined) patch.set(key, { sensitivity: change.sensitivity });
   }
   for (const draft of drafts) write(draft.key.trim(), draft.value, draft);
-  return patch;
+  return Object.fromEntries(patch);
 }
 
 export function madeSensitive(active: readonly ActiveSecret[], drafts: readonly SecretDraft[], changes: Readonly<Record<string, SecretChange>>): string[] {
@@ -129,23 +129,27 @@ export async function applySecretEditBatch({ active, drafts, changes, operations
   const plan = planEdits(active, drafts, changes);
   if (plan instanceof Error) return { applied: 0, drafts: [...drafts], changes: { ...changes }, error: plan };
 
-  const remainingChanges: Record<string, SecretChange> = Object.assign(Object.create(null), changes);
+  const remaining = new Map(Object.entries(changes));
   let applied = 0;
   const patch = patchOf(active, drafts, changes);
+  const renames = plan.filter(({ sourceKey, change }) => !change.archived && change.key.trim() !== sourceKey);
+  const runRename = async (index: number): Promise<void> => {
+    const step = renames[index];
+    if (step === undefined) return;
+    const key = step.change.key.trim();
+    await operations.rename(step.sourceKey, key);
+    remaining.delete(step.sourceKey);
+    applied += 1;
+    if (step.change.value !== null || step.change.sensitivity !== undefined) remaining.set(key, { ...step.change, key });
+    await runRename(index + 1);
+  };
   try {
-    for (const { sourceKey, change } of plan) {
-      const key = change.key.trim();
-      if (change.archived || key === sourceKey) continue;
-      await operations.rename(sourceKey, key);
-      delete remainingChanges[sourceKey];
-      applied += 1;
-      if (change.value !== null || change.sensitivity !== undefined) remainingChanges[key] = { ...change, key };
-    }
+    await runRename(0);
     const written = Object.keys(patch).length;
     if (written > 0) await operations.write({ ...patch });
     return { applied: applied + written, drafts: [], changes: {}, error: null };
   } catch (error) {
-    return { applied, drafts: [...drafts], changes: { ...remainingChanges }, error };
+    return { applied, drafts: [...drafts], changes: Object.fromEntries(remaining), error };
   }
 }
 

@@ -1,22 +1,8 @@
 import type { ReactNode } from 'react';
 import { Tile } from './tile';
 
-export function PageHeader({
-  tile,
-  lead,
-  title,
-  aside,
-  description,
-  meta,
-  actions,
-}: {
-  tile?: string;
-  lead?: ReactNode;
-  title: ReactNode;
-  aside?: ReactNode;
-  description?: ReactNode;
-  meta?: ReactNode;
-  actions?: ReactNode;
+export function PageHeader({ tile, lead, title, aside, description, meta, actions }: {
+  tile?: string; lead?: ReactNode; title: ReactNode; aside?: ReactNode; description?: ReactNode; meta?: ReactNode; actions?: ReactNode;
 }) {
   return (
     <header className="page-head">
@@ -26,48 +12,26 @@ export function PageHeader({
         <div style={{ minWidth: 0 }}>
           <h1 className="page-title">
             <span>{title}</span>
-            {aside !== undefined && aside !== null && (
-              <span className="page-title-aside">{aside}</span>
-            )}
+            {aside !== undefined && aside !== null && <span className="page-title-aside">{aside}</span>}
           </h1>
           {description !== undefined && <p className="page-desc">{description}</p>}
           {meta !== undefined && <div className="page-meta">{meta}</div>}
         </div>
       </div>
-      {actions !== undefined && actions !== false && (
-        <div className="page-actions">{actions}</div>
-      )}
+      {actions !== undefined && actions !== false && <div className="page-actions">{actions}</div>}
     </header>
   );
 }
 
-export function Card({
-  title,
-  description,
-  actions,
-  children,
-  labelledBy,
-  tone,
-  wide = false,
-}: {
-  title: ReactNode;
-  description?: ReactNode;
-  actions?: ReactNode;
-  children: ReactNode;
-  labelledBy: string;
-  tone?: 'danger' | undefined;
-  wide?: boolean | undefined;
+export function Card({ title, description, actions, children, labelledBy, tone, wide = false }: {
+  title: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode;
+  labelledBy: string; tone?: 'danger' | undefined; wide?: boolean | undefined;
 }) {
   return (
-    <section
-      className={`card${tone === 'danger' ? ' card-danger' : ''}${wide ? ' card-wide' : ''}`}
-      aria-labelledby={labelledBy}
-    >
+    <section className={`card${tone === 'danger' ? ' card-danger' : ''}${wide ? ' card-wide' : ''}`} aria-labelledby={labelledBy}>
       <div className="card-head">
         <div>
-          <h2 className="card-title" id={labelledBy}>
-            {title}
-          </h2>
+          <h2 className="card-title" id={labelledBy}>{title}</h2>
           {description !== undefined && <p className="card-desc">{description}</p>}
         </div>
         {actions}
@@ -78,34 +42,15 @@ export function Card({
 }
 
 export function Fact({ label, children, className }: { label: ReactNode; children: ReactNode; className?: string }) {
-  return (
-    <div className="fact">
-      <dt>{label}</dt>
-      <dd className={className}>{children}</dd>
-    </div>
-  );
+  return <div className="fact"><dt>{label}</dt><dd className={className}>{children}</dd></div>;
 }
 
-export function ClosedDoor({
-  icon,
-  label,
-  title,
-  children,
-  actions,
-}: {
-  icon?: ReactNode;
-  label?: ReactNode;
-  title: ReactNode;
-  children: ReactNode;
-  actions?: ReactNode;
+export function ClosedDoor({ icon, label, title, children, actions }: {
+  icon?: ReactNode; label?: ReactNode; title: ReactNode; children: ReactNode; actions?: ReactNode;
 }) {
   return (
     <div className="closed" role="status">
-      {icon !== undefined && (
-        <div className="closed-icon" aria-hidden>
-          {icon}
-        </div>
-      )}
+      {icon !== undefined && <div className="closed-icon" aria-hidden>{icon}</div>}
       {label !== undefined && <p className="closed-label">{label}</p>}
       <h1 className="closed-title">{title}</h1>
       <div className="closed-body">{children}</div>

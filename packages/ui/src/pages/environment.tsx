@@ -37,7 +37,7 @@ import { ItemFailure, RowPending } from '../components/row-state';
 import { DraftRow, LedgerContext, StoredSecret, type LedgerActions } from '../components/secret-cells';
 import { SurfaceHost } from '../components/surface-host';
 import { Column, Table } from '../components/table';
-import { ConfirmDialog, CopyButton, EmptyState, ErrorLine, MenuAction, MenuPopup, Spinner } from '../components/ui';
+import { ConfirmButton, CopyButton, EmptyState, ErrorLine, MenuAction, MenuPopup, Spinner } from '../components/ui';
 
 const Route = pageRoute<typeof environment>();
 const EMPTY_DRAFTS: readonly SecretDraft[] = [];
@@ -127,8 +127,8 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
   const lentBy = useMemo(() => {
     const map = new Map<string, ListedReference[]>();
     for (const reference of references?.ok === true ? references.references : []) {
-      const [sourceProject, sourceEnvironment, key] = reference.source.split('/') as [string, string, string];
-      if (sourceProject !== project || sourceEnvironment !== environment) continue;
+      const [sourceProject, sourceEnvironment, key] = reference.source.split('/');
+      if (sourceProject !== project || sourceEnvironment !== environment || key === undefined) continue;
       const bucket = map.get(key);
       if (bucket) bucket.push(reference);
       else map.set(key, [reference]);
@@ -177,7 +177,10 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
     else revealClearers.current.set(key, clear);
   }, []);
 
-  const changedEntries = active.filter((entry) => secretChangeFor(changes, entry.key) !== undefined);
+  const changedEntries = active.flatMap((entry) => {
+    const change = secretChangeFor(changes, entry.key);
+    return change === undefined ? [] : [{ entry, change }];
+  });
   const pendingCount = drafts.length + changedEntries.length;
   const { problem, ready } = readiness({ active, drafts, changes });
 
@@ -293,8 +296,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
   const withCompanion = (what: string, companion: Companion | undefined) => (companion === undefined ? what : `${what}, with ${companion.key.trim()}`);
   const pending: Pending[] = [
     ...drafts.map((draft) => ({ key: draft.key.trim() || 'unnamed', what: withCompanion(versions.has(draft.key.trim()) ? 'new version' : 'added', draft.companion) })),
-    ...changedEntries.map((entry) => {
-      const change = secretChangeFor(changes, entry.key)!;
+    ...changedEntries.map(({ entry, change }) => {
       if (change.archived) return { key: entry.key, what: 'archived' };
       const renamed = change.key.trim() !== entry.key;
       const level = change.sensitivity === undefined || change.sensitivity === entry.sensitivity ? null : change.sensitivity;
@@ -316,6 +318,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
   const inlinePanelFor = (key: string): 'history' | 'lent' | null =>
     surface !== null && (surface.kind === 'history' || surface.kind === 'lent') && surface.row === key ? surface.kind : null;
 
+  const [directParent] = parents;
   const columns = 6;
   return (
     <LedgerContext.Provider value={actions}>
@@ -323,22 +326,22 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
         tile={project}
         title={environment}
         aside={inProject !== undefined && <Protection project={project} environment={inProject} />}
-        actions={personal
-          ? <DeletePersonal project={project} environment={environment} of={parents[0]!} />
+        actions={personal && directParent !== undefined
+          ? <DeletePersonal project={project} environment={environment} of={directParent} />
           : principal?.type === 'user' && canList && (
               <Link className="btn btn-sm" to="/projects/$project/$environment" params={{ project, environment: `${environment}@me` }}>
                 <Key size={14} />My own {environment}
               </Link>
             )}
         meta={protecting.state === 'pending' ? <RowPending status={protecting} /> : protecting.state === 'failed' ? <ItemFailure status={protecting} onDismiss={() => dismissProject(protecting.mutationId)} /> : undefined}
-        description={personal ? (
+        description={personal && directParent !== undefined ? (
           <span className="inherits">
-            Your own <Link className="mono" to="/projects/$project/$environment" params={{ project, environment: parents[0]! }}>{project}/{parents[0]}</Link>:
-            {' '}what you set here is yours alone, while you read or use {parents[0]}; the rest is {parents[0]}'s, as it changes.
+            Your own <Link className="mono" to="/projects/$project/$environment" params={{ project, environment: directParent }}>{project}/{directParent}</Link>:
+            {' '}what you set here is yours alone, while you read or use {directParent}; the rest is {directParent}'s, as it changes.
           </span>
-        ) : parents.length > 0 && (
+        ) : directParent !== undefined && (
           <span className="inherits">
-            Inherits from <Link className="mono" to="/projects/$project/$environment" params={{ project, environment: parents[0]! }}>{project}/{parents[0]}</Link>
+            Inherits from <Link className="mono" to="/projects/$project/$environment" params={{ project, environment: directParent }}>{project}/{directParent}</Link>
             {parents.length > 1 && <>, which inherits from {parents.slice(1).map((parent) => `${project}/${parent}`).join(', then ')}</>}
             : its keys, as they change, but for those set or removed here.
           </span>
@@ -380,7 +383,7 @@ function EnvironmentLedger({ project, environment, result }: { project: string; 
                 ...entries.map((entry) => {
                   const generated = liveGeneration(entry);
                   return (
-                    <StoredSecret key={entry.key} entry={entry} number={ordinals.get(entry)!} archived={false} status={status(entry.key)}
+                    <StoredSecret key={entry.key} entry={entry} number={ordinals.get(entry) ?? 0} archived={false} status={status(entry.key)}
                       pending={secretChangeFor(changes, entry.key)} isEditing={editing.has(entry.key)} inlinePanel={inlinePanelFor(entry.key)}
                       lent={lentBy.get(entry.key) ?? EMPTY_REFS} generated={generated}
                       regenerateDisabled={generated !== null && regenerateWaits(entry.key, generated, busy)}
@@ -469,13 +472,12 @@ function AddButton({ onAddSecret, onAddFolder, canAddFolder }: { onAddSecret: ()
 function DeletePersonal({ project, environment, of }: { project: string; environment: string; of: string }) {
   const coffre = useCoffre();
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
   const { error, run } = useAction();
   return (
     <>
-      <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}><Trash size={14} />Delete…</button>
-      {error !== null && <ErrorLine error={error} />}
-      <ConfirmDialog open={open} onOpenChange={setOpen} title={<>Delete your own <span className="mono">{of}</span>?</>}
+      <ConfirmButton
+        trigger={<button type="button" className="btn btn-sm"><Trash size={14} />Delete…</button>}
+        title={<>Delete your own <span className="mono">{of}</span>?</>}
         body={`The values you set in ${project}/${environment} are erased for good. ${project}/${of} is untouched, and ${environment} reads it again.`}
         confirmLabel="Delete"
         onConfirm={() => void run(() => coffre.environments.delete(`${project}/${environment}`), {
@@ -484,7 +486,9 @@ function DeletePersonal({ project, environment, of }: { project: string; environ
             toast.success(`Your own ${of} is deleted`);
             void navigate({ to: '/projects/$project/$environment', params: { project, environment: of } });
           },
-        })} />
+        })}
+      />
+      {error !== null && <ErrorLine error={error} />}
     </>
   );
 }

@@ -10,7 +10,7 @@ import { useAction } from '../lib/use-action';
 import { Plus } from './icons';
 import { TokenSection } from './personal-tokens';
 import { ScopePicker, wholeScope, type HeldGrant } from './scope-picker';
-import { Choice, CopyButton, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
+import { Choice, CopyLine, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
 
 const LIFETIMES = [30, 90, 180, 365] as const;
 
@@ -79,10 +79,7 @@ function IssueToken({ serviceId, grants }: { serviceId: string; grants: HeldGran
               secrets; a CI run signs the CLI in with it, piped to{' '}
               <span className="mono">coffre login &lt;url&gt; --token</span>.
             </Notice>
-            <div className="copy-line">
-              <code className="mono">{issued.token}</code>
-              <CopyButton value={issued.token} label="Copy token" />
-            </div>
+            <CopyLine value={issued.token} label="Copy token" />
             <p className="hint">
               Expires <Timestamp iso={issued.expiresAt} />. Send it as <span className="mono">Authorization: Bearer …</span>
             </p>

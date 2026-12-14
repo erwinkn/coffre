@@ -1,10 +1,8 @@
 import { CoffreError, type CoffreClient } from '@coffre/client';
 import { useRouter } from '@tanstack/react-router';
 
-import type { CoffreContext } from '../options';
-
 export function useCoffre(): CoffreClient {
-  return (useRouter().options.context as CoffreContext).coffre;
+  return useRouter().options.context.coffre;
 }
 
 export class Refusal extends Error {}

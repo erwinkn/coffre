@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useId, useReducer, useRef, useState, type Dispatch, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useId, useReducer, useRef, useState, type CSSProperties, type Dispatch, type ReactNode } from 'react';
 import { ageInDays, CoffreError, olderThan, shownMember, type ListedReference } from '@coffre/client';
 import type { Generation } from '@coffre/core/recipe';
 import { Menu } from '@base-ui/react/menu';
@@ -21,14 +21,14 @@ import { secretKeyProblem } from '../lib/validation';
 import type { SecretKey, Sensitivity } from '../shared/models';
 import { SecretReadOnly } from './affordances';
 import {
-  Archive, ArrowRight, Check, Eye, EyeOff, Folder, Generate, History, Lock, MoreHorizontal, Pencil, RotateBack, SlashCircle, X,
+  Archive, ArrowRight, Check, Eye, EyeOff, Folder, Generate, History, Lock, Pencil, RotateBack, SlashCircle, X,
 } from './icons';
 import { MaskedInput, MaskedTextarea } from './masked';
 import { archiveBlockers, LentReferences, ReferenceValue } from './references';
 import { RecipeMark } from './regenerate';
 import { ActionCell, RowFailure, rowClass } from './row-state';
 import { Table } from './table';
-import { breakAfterUnderscores, ConfirmButton, CopyButton, ErrorLine, MenuAction, MenuPopup, Spinner, Timestamp, Tip } from './ui';
+import { breakAfterUnderscores, ConfirmButton, CopyButton, ErrorLine, MenuAction, RowMenu, Spinner, Timestamp, Tip } from './ui';
 
 const REVEAL_TTL_SECONDS = 45;
 
@@ -543,59 +543,58 @@ export const StoredSecret = memo(function StoredSecret({
   const hasMenu = archived ? canList || canArchive : !removed && (canList || canEdit || (canArchive && !leaving && own && !overridden));
   const onFork = (action: ForkAction) => forkAction(entry, action);
 
+  const revealStyle: CSSProperties & Record<'--reveal-ttl', string> = { '--reveal-ttl': `${REVEAL_TTL_SECONDS}s` };
+
   const menu = hasMenu && !disabled && (
-    <Menu.Root>
-      <Menu.Trigger className="act act-icon act-quiet" aria-label={`More for ${key}`} disabled={disabled}><MoreHorizontal size={16} /></Menu.Trigger>
-      <MenuPopup align="end">
-        <SecretReadOnly canReveal={canList && (archived || own)}>
-          <MenuAction icon={History} onClick={() => show('history')}>{historyOpen ? 'Hide history' : 'Version history'}</MenuAction>
-        </SecretReadOnly>
-        {archived && canArchive && (
-          <>{canList && <Menu.Separator className="menu-sep" />}<MenuAction icon={RotateBack} onClick={() => restoreSecretKey(key)}>Restore</MenuAction></>
-        )}
-        {canEdit && inherited && (
-          <>
-            <MenuAction icon={Pencil} onClick={() => void startEdit()}>Override…</MenuAction>
-            {parent!.reset && <MenuAction icon={RotateBack} onClick={() => onFork('override')}>Use its own value again</MenuAction>}
-            <MenuAction icon={SlashCircle} onClick={() => onFork('remove')}>Remove from {environment}</MenuAction>
-          </>
-        )}
-        {canEdit && overridden && <MenuAction icon={RotateBack} onClick={() => onFork('reset')}>Reset to {parent!.from}</MenuAction>}
-        {canEdit && own && <MenuAction icon={Pencil} onClick={() => void startEdit({ name: true })}>Rename</MenuAction>}
-        {canEdit && generated !== null && <MenuAction icon={Generate} disabled={regenerateDisabled} onClick={() => show('regenerate')}>Regenerate…</MenuAction>}
-        {canEdit && own && <MenuAction icon={Folder} onClick={() => show('move')}>Move to folder…</MenuAction>}
-        {canEdit && own && canReference && (
-          <MenuAction icon={ArrowRight} onClick={() => show('reference')}>{reference === null ? 'Make a reference…' : 'Point elsewhere…'}</MenuAction>
-        )}
-        {canEdit && own && reference?.state === 'live' && (
-          <MenuAction icon={SlashCircle} onClick={() => open({ kind: 'break', row: key, path: holderPath })}>Break reference…</MenuAction>
-        )}
-        {canEdit && markable(entry) && (
-          <>
-            <Menu.Separator className="menu-sep" />
-            <Menu.RadioGroup value={entry.sensitivity} onValueChange={(next: Sensitivity) => chooseLevel(next)}>
-              <Menu.GroupLabel className="menu-label">Who sees it</Menu.GroupLabel>
-              {SENSITIVITIES.map((each) => (
-                <Menu.RadioItem key={each} value={each} className="menu-item menu-item-level" closeOnClick>
-                  <span className="menu-item-text">{levelsIn(personal)[each].label}<span className="menu-item-hint">{levelsIn(personal)[each].hint}</span></span>
-                  <Menu.RadioItemIndicator className="menu-check"><Check size={14} /></Menu.RadioItemIndicator>
-                </Menu.RadioItem>
-              ))}
-            </Menu.RadioGroup>
-          </>
-        )}
-        {!archived && canArchive && !leaving && own && !overridden && (
-          <>
-            {(canReveal || canWrite) && <Menu.Separator className="menu-sep" />}
-            <MenuAction icon={Archive} danger onClick={() => {
-              setReveal(null);
-              if (archiveBlockers(holderPath, lent).length > 0) show('archive');
-              else update({ type: 'archive', key });
-            }}>Archive<span className="menu-hint">on save</span></MenuAction>
-          </>
-        )}
-      </MenuPopup>
-    </Menu.Root>
+    <RowMenu label={`More for ${key}`} disabled={disabled}>
+      <SecretReadOnly canReveal={canList && (archived || own)}>
+        <MenuAction icon={History} onClick={() => show('history')}>{historyOpen ? 'Hide history' : 'Version history'}</MenuAction>
+      </SecretReadOnly>
+      {archived && canArchive && (
+        <>{canList && <Menu.Separator className="menu-sep" />}<MenuAction icon={RotateBack} onClick={() => restoreSecretKey(key)}>Restore</MenuAction></>
+      )}
+      {canEdit && parent !== null && parent.state === 'inherited' && (
+        <>
+          <MenuAction icon={Pencil} onClick={() => void startEdit()}>Override…</MenuAction>
+          {parent.reset && <MenuAction icon={RotateBack} onClick={() => onFork('override')}>Use its own value again</MenuAction>}
+          <MenuAction icon={SlashCircle} onClick={() => onFork('remove')}>Remove from {environment}</MenuAction>
+        </>
+      )}
+      {canEdit && parent !== null && parent.state === 'overridden' && <MenuAction icon={RotateBack} onClick={() => onFork('reset')}>Reset to {parent.from}</MenuAction>}
+      {canEdit && generated !== null && <MenuAction icon={Generate} disabled={regenerateDisabled} onClick={() => show('regenerate')}>Regenerate…</MenuAction>}
+      {canEdit && own && (
+        <>
+          <MenuAction icon={Pencil} onClick={() => void startEdit({ name: true })}>Rename</MenuAction>
+          <MenuAction icon={Folder} onClick={() => show('move')}>Move to folder…</MenuAction>
+          {canReference && <MenuAction icon={ArrowRight} onClick={() => show('reference')}>{reference === null ? 'Make a reference…' : 'Point elsewhere…'}</MenuAction>}
+          {reference?.state === 'live' && <MenuAction icon={SlashCircle} onClick={() => open({ kind: 'break', row: key, path: holderPath })}>Break reference…</MenuAction>}
+        </>
+      )}
+      {canEdit && markable(entry) && (
+        <>
+          <Menu.Separator className="menu-sep" />
+          <Menu.RadioGroup value={entry.sensitivity} onValueChange={(next: Sensitivity) => chooseLevel(next)}>
+            <Menu.GroupLabel className="menu-label">Who sees it</Menu.GroupLabel>
+            {SENSITIVITIES.map((each) => (
+              <Menu.RadioItem key={each} value={each} className="menu-item menu-item-level" closeOnClick>
+                <span className="menu-item-text">{levelsIn(personal)[each].label}<span className="menu-item-hint">{levelsIn(personal)[each].hint}</span></span>
+                <Menu.RadioItemIndicator className="menu-check"><Check size={14} /></Menu.RadioItemIndicator>
+              </Menu.RadioItem>
+            ))}
+          </Menu.RadioGroup>
+        </>
+      )}
+      {!archived && canArchive && !leaving && own && !overridden && (
+        <>
+          {(canReveal || canWrite) && <Menu.Separator className="menu-sep" />}
+          <MenuAction icon={Archive} danger onClick={() => {
+            setReveal(null);
+            if (archiveBlockers(holderPath, lent).length > 0) show('archive');
+            else update({ type: 'archive', key });
+          }}>Archive<span className="menu-hint">on save</span></MenuAction>
+        </>
+      )}
+    </RowMenu>
   );
 
   return (
@@ -621,7 +620,7 @@ export const StoredSecret = memo(function StoredSecret({
         valueCell={archived ? undefined : editing && canWrite ? cells?.fields
           : rowPlain && !leaving ? <span className="revealed-value plain-value">{entry.value === '' ? '(empty)' : entry.value}</span>
           : shown !== null && !leaving ? (
-              <div className="revealed" style={{ ['--reveal-ttl' as string]: `${REVEAL_TTL_SECONDS}s` }}>
+              <div className="revealed" style={revealStyle}>
                 <span className="revealed-value">{shown.value === '' ? '(empty)' : shown.value}</span>
                 <span className="revealed-note">Hides in {secondsLeft}s</span>
                 <span className="revealed-meter" aria-hidden />
@@ -646,7 +645,7 @@ export const StoredSecret = memo(function StoredSecret({
                   )}
                 </SecretReadOnly>
                 {canWrite && (
-                  <Tip label={inherited ? `Override ${parent!.from}'s` : 'Edit'}>
+                  <Tip label={parent !== null && parent.state === 'inherited' ? `Override ${parent.from}'s` : 'Edit'}>
                     <button type="button" className="act act-icon" onClick={() => void startEdit()} disabled={disabled || revealing} aria-label={inherited ? `Override ${key}` : `Edit ${key}`}>
                       {edit.opening ? <Spinner size={13} /> : <Pencil size={14} />}
                     </button>
@@ -658,7 +657,7 @@ export const StoredSecret = memo(function StoredSecret({
           ? <span className="version-shift"><b>own</b></span>
           : editing && valueChanged
             ? <span className="version-shift">v{version} → <b>v{version + 1}</b></span>
-            : <span className="version-shift" title={inherited ? `${parent!.from}'s version` : reference === null ? undefined : "The source's version"}>{readVersion === null ? '—' : `v${readVersion}`}</span>}
+            : <span className="version-shift" title={parent !== null && parent.state === 'inherited' ? `${parent.from}'s version` : reference === null ? undefined : "The source's version"}>{readVersion === null ? '—' : `v${readVersion}`}</span>}
         writtenCell={(archived || !removed) && <Written entry={entry} rotateAfterDays={archived ? null : rotateAfterDays} />}
         writtenHideNarrow={archived}
         actionCell={<ActionCell status={status}>{archived && hasMenu ? <div className="acts">{menu}</div> : menu}</ActionCell>}

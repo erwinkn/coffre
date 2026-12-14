@@ -13,7 +13,7 @@ export function slugProblem(value: string): string | null {
 }
 
 export function environmentSlugProblem(value: string): string | null {
-  if ((PROJECT_PAGES as readonly string[]).includes(value)) return 'Taken by a page of the project.';
+  if (PROJECT_PAGES.some((page) => page === value)) return 'Taken by a page of the project.';
   return slugProblem(value);
 }
 

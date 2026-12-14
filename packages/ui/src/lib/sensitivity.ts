@@ -29,5 +29,5 @@ export function markable(entry: SecretKey): boolean {
 
 export function waitsForValue(entry: SecretKey, change: SecretChange | undefined): boolean {
   if (change === undefined || change.archived || change.value !== null || change.sensitivity === undefined) return false;
-  return !markable(entry) || stricter(entry.sensitivity!, change.sensitivity);
+  return entry.sensitivity === null || !markable(entry) || stricter(entry.sensitivity, change.sensitivity);
 }

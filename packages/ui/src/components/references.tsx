@@ -10,7 +10,7 @@ import { secretKeyProblem } from '../lib/validation';
 import { ArrowRight } from './icons';
 import { Card } from './page';
 import { Table } from './table';
-import { ConfirmDialog, ErrorLine, Form, FormActions, Modal, Notice, TextField, Timestamp } from './ui';
+import { ConfirmButton, ConfirmDialog, ErrorLine, FormDialog, Notice, TextField, Timestamp } from './ui';
 
 const REFERENCE_PROBLEMS: Record<ReferenceView['state'], string | null> = {
   live: null,
@@ -30,7 +30,7 @@ function MadeBy({ reference, lead }: { reference: { createdBy: string | null; cr
 }
 
 function SecretPath({ path, open }: { path: string; open: boolean }) {
-  const [project, environment, key] = path.split('/') as [string, string, string];
+  const [project = '', environment = '', key = ''] = path.split('/');
   return open
     ? <Link className="mono" to="/projects/$project/$environment" params={{ project, environment }} search={{ filter: key }}>{path}</Link>
     : <span className="mono" title="You can't open the source">{path}</span>;
@@ -72,19 +72,24 @@ export function MakeReference({ open, onOpenChange, holder, environments, onMake
   open: boolean; onOpenChange: (open: boolean) => void; holder: string; environments: readonly string[]; onMake: (source: string) => void;
 }) {
   const [source, setSource] = useState('');
-  const [project, environment, key] = source.split('/');
-  const problem = source === '' ? null : source.split('/').length !== 3 || project === '' || environment === '' ? 'A secret, as project/environment/KEY.' : secretKeyProblem(key!);
+  const parts = source.split('/');
+  const [project = '', environment = '', key = ''] = parts;
+  const problem = source === '' ? null : parts.length !== 3 || project === '' || environment === '' ? 'A secret, as project/environment/KEY.' : secretKeyProblem(key);
   const holderEnvironment = holder.split('/').slice(0, 2).join('/');
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={`Make ${holder.split('/')[2]} a reference`}
-      description={`Whoever can read ${holderEnvironment} will read the secret you name, as it changes, even without access to its project. You need read access to that secret.`}>
-      <Form onSubmit={() => { if (problem !== null || source === '') return; onMake(source); onOpenChange(false); }}>
-        <TextField label="Secret to read" value={source} onChange={setSource} className="input input-mono" autoFocus spellCheck={false} autoComplete="off"
-          options={environments.map((each) => `${each}/`)} placeholder="market/prod/DATABASE_URL" problem={problem}
-          hint="A reference cannot point at a reference: name the secret it reads." />
-        <FormActions cancel={() => onOpenChange(false)} disabled={source === '' || problem !== null}>Make reference</FormActions>
-      </Form>
-    </Modal>
+    <FormDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Make ${holder.split('/')[2]} a reference`}
+      description={`Whoever can read ${holderEnvironment} will read the secret you name, as it changes, even without access to its project. You need read access to that secret.`}
+      action="Make reference"
+      disabled={source === '' || problem !== null}
+      submit={() => onMake(source)}
+    >
+      <TextField label="Secret to read" value={source} onChange={setSource} className="input input-mono" autoFocus spellCheck={false} autoComplete="off"
+        options={environments.map((each) => `${each}/`)} placeholder="market/prod/DATABASE_URL" problem={problem}
+        hint="A reference cannot point at a reference: name the secret it reads." />
+    </FormDialog>
   );
 }
 
@@ -92,7 +97,6 @@ export function ReferencesInto({ project }: { project: string }) {
   const coffre = useCoffre();
   const { data } = useQuery(queries.references(coffre, project));
   const { run, error } = useAction();
-  const [breaking, setBreaking] = useState<ListedReference | null>(null);
   const into = data?.ok === true ? data.references.filter((reference) => reference.source.startsWith(`${project}/`)) : [];
   if (into.length === 0) return null;
   return (
@@ -113,16 +117,21 @@ export function ReferencesInto({ project }: { project: string }) {
                 {reference.readers === null ? '—' : reference.readers.length === 0 ? <span className="cell-muted">No one, by a grant</span> : formatReaders(reference.readers)}
               </td>
               <td className="col-actions">
-                {reference.canBreak && <button type="button" className="btn btn-sm btn-danger-outline" onClick={() => setBreaking(reference)}>Break</button>}
+                {reference.canBreak && (
+                  <ConfirmButton
+                    trigger={<button type="button" className="btn btn-sm btn-danger-outline">Break</button>}
+                    title="Break this reference?"
+                    confirmLabel="Break"
+                    body={`Whoever reads ${reference.holder.split('/').slice(0, 2).join('/')} stops reading ${reference.source} through it, and a run there refuses until ${reference.holder.split('/')[2]} gets a value.`}
+                    onConfirm={() => void run(() => coffre.references.break(reference.holder), { affects: [['references']] })}
+                  />
+                )}
               </td>
             </tr>
           ))}
         </Table>
       </div>
       {error !== null && <ErrorLine error={error} />}
-      <ConfirmDialog open={breaking !== null} onOpenChange={(open) => !open && setBreaking(null)} title="Break this reference?" confirmLabel="Break"
-        body={breaking === null ? '' : `Whoever reads ${breaking.holder.split('/').slice(0, 2).join('/')} stops reading ${breaking.source} through it, and a run there refuses until ${breaking.holder.split('/')[2]} gets a value.`}
-        onConfirm={() => void run(() => coffre.references.break(breaking!.holder), { affects: [['references']] })} />
     </Card>
   );
 }
