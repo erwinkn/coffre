@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Breaking in 0.17.0.** Complete upgrades from 0.14 with a 0.16 vault before deploying 0.17. The new vault and CLI no longer import archived policy or convert format-1 envelopes. Restore original 0.14 dumps with `@coffre/cli@0.14.7`. After adoption, verify a new 0.16 backup as described in [Restoring from a backup](docs/restore.md).
+- **Breaking in 0.17.0.** Rename `bootstrapOwners` or `rootAdmins` to `owners` in the vault configuration. Remove the old field even if `owners` is already set.
+- **Breaking in 0.17.0.** Removed the linear audit-chain API at `@coffre/core/audit` and the 0.14 adoption helpers in `@coffre/vault/offline`. The current Merkle log API is `@coffre/core/log`.
+- Lean now proves properties of the tiled Merkle log. The differential suite compares the model with the TypeScript implementation on 100,000 log cases.
+
+No database migrations.
+
 ## 0.16.21 (2026-12-13)
 
 - **Settings UI in-browser key verifier:** Settings → Keys now includes a collapsible client-side WebCrypto verifier matching `coffre verify keys` (never sends the key over the network, clears the input immediately, and zeroes byte buffers).

@@ -1,5 +1,5 @@
-// Holds coffre's access rules, the AAD encoding and 0.14's audit chain
-// verifier to their Lean model, case by case
+// Holds coffre's access rules, the AAD encoding and Merkle log
+// to their Lean model, case by case
 // (docs/formal.md). Each case runs through the TypeScript here and through
 // formal/lean's oracle, which runs the model the proofs are about; any answer
 // that differs fails the run and prints the case.
@@ -8,7 +8,6 @@
 //
 // scripts/formal-lean.sh builds the oracle and runs this.
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 
 import {
   allows,
@@ -42,7 +41,10 @@ import {
   type ScopeGrant,
   type ServiceAccount,
 } from '../packages/core/src/access.ts';
-import { deriveLogKey, GENESIS_HASH, entryHash, entryMac, sealEntry, verifyEntries, type LogFields, type LogKey, type StoredEntry } from '../packages/core/src/audit/chain.ts';
+import {
+  consistencyProof, Edge, edgeOf, EMPTY_ROOT, inclusionProof, leafHash, nodeHash, nodesFrom, tileMap, tileOf, treeHash,
+  verifyConsistency, verifyInclusion, type Hash, type Nodes,
+} from '../packages/core/src/log/index.ts';
 import { encodeAad, type SecretContext } from '../packages/core/src/context.ts';
 
 const [oracle, ...flags] = process.argv.slice(2);
@@ -292,65 +294,100 @@ repeat(2000, () => {
   add({ op: 'encodeAad', ctx }, encodeAad(ctx).toString('utf8'));
 });
 
-// --- the audit chain ---------------------------------------------------------
-const keys: LogKey[] = [deriveLogKey('app', randomBytes(32)), deriveLogKey('vault', randomBytes(32))];
-const strangerKey = deriveLogKey('app', randomBytes(32));
-/** A chain as its authors write it, but for a number skipped at `gapAt`, its entries sealed over the gap. */
-function chain(length: number, start: bigint, prev: Buffer, gapAt = -1): StoredEntry[] {
-  const log: StoredEntry[] = [];
-  for (let i = 0; i < length; i += 1) {
-    const key = chance(0.05) ? strangerKey : pick(keys);
-    const fields: LogFields = {
-      seq: start + BigInt(i) + (gapAt >= 0 && i >= gapAt ? 1n : 0n), author: key.author, keyId: key.keyId, occurredAt: 1_700_000_000_000 + i, actor: pick(PEOPLE), action: 'secret.read',
-      decision: 'allow', code: null, subjectPrincipal: null, projectId: null, environmentId: null, secretId: null, secretVersionId: null,
-      operationId: null, requestId: null, sourceIp: null, relatedSeq: null, metadata: '{}',
-    };
-    log.push({ ...fields, prevHash: prev, ...sealEntry(key, prev, fields) });
-    prev = log.at(-1)!.hash;
+// --- Merkle log -------------------------------------------------------------
+// Name each real digest by the leaves it covers. Build this dictionary from
+// the leaves alone, so even a misplaced sibling keeps its actual identity.
+type Term = number | null | [Term, Term];
+type Range = { start: number; count: number };
+const leaves = Array.from({ length: 65537 }, (_, i) => leafHash(Buffer.from(String(i))));
+const ranges = new Map<string, Range>();
+const blocks = new Map<string, { hash: Hash; term: Term }>();
+function block(start: number, count: number): { hash: Hash; term: Term } {
+  const name = `${start}/${count}`;
+  const known = blocks.get(name);
+  if (known) return known;
+  let hash: Hash;
+  let term: Term;
+  if (count < 2) {
+    hash = count === 0 ? EMPTY_ROOT : leaves[start]!;
+    term = count === 0 ? null : start;
+  } else {
+    const k = 2 ** Math.floor(Math.log2(count - 1));
+    const a = block(start, k);
+    const b = block(start + k, count - k);
+    hash = nodeHash(a.hash, b.hash);
+    term = [a.term, b.term];
   }
-  return log;
+  ranges.set(hash.toString('hex'), { start, count });
+  blocks.set(name, { hash, term });
+  return { hash, term };
 }
-function tamper(log: StoredEntry[]): StoredEntry[] {
-  const out = log.map((entry) => ({ ...entry }));
-  if (out.length === 0) return out;
-  const i = Math.floor(random() * out.length);
-  switch (pick(['none', 'field', 'mac', 'prev', 'hash', 'drop', 'swap', 'seq'] as const)) {
-    case 'none': break;
-    case 'field': out[i] = { ...out[i]!, actor: 'user:mallory' }; break;
-    case 'mac': out[i] = { ...out[i]!, mac: randomFrom(32) }; break;
-    case 'prev': out[i] = { ...out[i]!, prevHash: randomFrom(32) }; break;
-    case 'hash': out[i] = { ...out[i]!, hash: randomFrom(32) }; break;
-    case 'drop': out.splice(i, 1); break;
-    case 'swap': if (i + 1 < out.length) [out[i], out[i + 1]] = [out[i + 1]!, out[i]!]; break;
-    case 'seq': out[i] = { ...out[i]!, seq: out[i]!.seq + 1n }; break;
+function rangeOf(hash: Hash): Range {
+  const range = ranges.get(hash.toString('hex'));
+  if (!range) throw new Error(`unrecognised subtree ${hash.toString('hex')}`);
+  return range;
+}
+
+const tiles = tileMap(Edge.empty().append(leaves));
+const read = nodesFrom(tiles);
+const cached = new Map<string, Hash>();
+const nodes: Nodes = (level, index) => {
+  const key = `${level}/${index}`;
+  const known = cached.get(key);
+  if (known) return known;
+  const hash = read(level, index);
+  cached.set(key, hash);
+  return hash;
+};
+const boundaries = [1, 2, 3, 7, 8, 9, 127, 128, 129, 255, 256, 257, 511, 512, 513];
+const sizes = [...Array.from({ length: 1021 }, (_, n) => n), 65535, 65536, 65537];
+const below = (limit: number) => Math.floor(random() * limit);
+compare();
+for (let run = 0; run < scale; run++) {
+  for (const n of sizes) {
+    const m = n > 1024 ? 65534 : below(n + 1);
+    const edge = Edge.load(m, tiles);
+    edge.append(leaves.slice(m, n));
+    const root = treeHash(nodes, n);
+    if (!edge.root().equals(root)) throw new Error(`edge from ${m} to ${n} disagrees with treeHash`);
+    const { hash, term } = block(0, n);
+    if (!hash.equals(root)) throw new Error(`treeHash for ${n} disagrees with the leaf expansion`);
+    add({ op: 'treeHash', m, n }, [term, edgeOf(n).map(({ level, index, width }) => [level, index, width])]);
   }
-  return out;
+  compare();
 }
-repeat(2000, () => {
-  const startSeq = chance(0.5) ? 0n : BigInt(Math.floor(random() * 50));
-  const startPrevHash = startSeq === 0n ? GENESIS_HASH : randomFrom(32);
-  const length = Math.floor(random() * 6);
-  const entries = tamper(chain(length, chance(0.1) ? startSeq + 1n : startSeq, startPrevHash, chance(0.15) ? Math.floor(random() * length) : -1));
-  const verifier = chance(0.7) ? keys : [keys[0]!];
-  const chainOnly = verifier.length === 1 && chance(0.7) ? (['vault'] as const) : ([] as const);
-  const authors = new Set(verifier.map((key) => key.author));
-  // What verifyEntries asks of each entry besides its place: its hash, and its MAC by the authors it holds keys of.
-  const macOk = (entry: StoredEntry) => {
-    if (!authors.has(entry.author)) return (chainOnly as readonly string[]).includes(entry.author);
-    const key = verifier.find((candidate) => candidate.keyId === entry.keyId && candidate.author === entry.author);
-    return key !== undefined && entryMac(key.key, entry.prevHash, entry).equals(entry.mac);
+repeat(20_000 - sizes.length, () => {
+  const m = below(53);
+  const n = chance(0.5) ? pick(boundaries) : below(2 ** (53 - m));
+  const { tile, offset, count } = tileOf(m, n);
+  add({ op: 'tileOf', m, n }, [tile.level, tile.index, offset, count]);
+});
+
+function exercise(op: 'verifyInclusion' | 'verifyConsistency', m: number, n: number, first: Hash, proof: Hash[]) {
+  const verify = (at: number, from: Hash, root: Hash, path: Hash[], valid: boolean) => {
+    const ok = op === 'verifyInclusion' ? verifyInclusion(from, at, n, path, root) : verifyConsistency(at, n, from, root, path);
+    if (ok !== valid) throw new Error(`${op}(${at}, ${n}) expected ${valid} for ${JSON.stringify(path.map(rangeOf))}`);
+    add({ op, m: at, n, first: rangeOf(from), root: rangeOf(root), proof: path.map(rangeOf) }, ok);
   };
-  const result = verifyEntries(entries, { startSeq, startPrevHash, keys: verifier, chainOnly });
-  add(
-    {
-      op: 'verifyEntries', startSeq: Number(startSeq), startPrev: startPrevHash.toString('hex'),
-      entries: entries.map((entry) => ({
-        seq: Number(entry.seq), prev: entry.prevHash.toString('hex'), hash: entry.hash.toString('hex'),
-        hashOk: entry.mac.length === 32 && entryHash(entry.prevHash, entry, entry.mac).equals(entry.hash), macOk: macOk(entry),
-      })),
-    },
-    result.ok ? { ok: true, head: result.head.toString('hex'), nextSeq: Number(result.nextSeq) } : { ok: false, failedAtSeq: Number(result.failedAtSeq) },
-  );
+  const root = treeHash(nodes, n);
+  verify(m, first, root, proof, true);
+  const wrong = leaves[65536]!;
+  switch (below(6)) {
+    case 0: return verify(n + 1, first, root, proof, false);
+    case 1: return verify(m, wrong, root, proof, false);
+    case 2: if (op === 'verifyInclusion' || m > 0) return verify(m, first, wrong, proof, false); break;
+    case 3: if (proof.length) return verify(m, first, root, proof.slice(1), false); break;
+    case 4: if (proof.length) return verify(m, first, root, proof.with(below(proof.length), wrong), false); break;
+  }
+  verify(m, first, root, [...proof, wrong], false);
+}
+repeat(20000, () => {
+  const n = chance(0.1) ? pick(boundaries) : 1 + below(64);
+  const i = below(n);
+  exercise('verifyInclusion', i, n, leaves[i]!, inclusionProof(nodes, i, n));
+  const size = chance(0.03) ? 0 : n;
+  const m = below(size + 1);
+  exercise('verifyConsistency', m, size, treeHash(nodes, m), consistencyProof(nodes, m, size));
 });
 
 // --- the last batch, and the counts -----------------------------------------

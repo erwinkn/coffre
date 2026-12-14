@@ -65,14 +65,13 @@ Set `COFFRE_DST_SEED=<number>` to replay any seed deterministically.
 
 # Proofs in Lean
 
-Quint and DST explore interleavings of protocol transitions; they do not prove
-universal properties over unbounded policy shapes. The access rules (who holds
-what where, what a token keeps), what a ciphertext is bound to, and what 0.14's
-audit chain's checks accept are proved in [Lean 4](https://lean-lang.org),
-about a model of the code, and that model is held to the code case by case:
+Quint and DST explore protocol interleavings. Lean proves properties of
+models of the access rules, envelope encryption and the tiled Merkle log.
+A differential test compares those models with the TypeScript on generated
+cases.
 
 ```sh
-pnpm formal:lean               # the proofs, and about 100,000 cases, half a minute
+pnpm formal:lean               # the proofs, and about 200,000 cases
 pnpm formal:lean --long        # ten times the cases
 pnpm formal:lean --seed=42     # another reproducible set
 ```
@@ -83,10 +82,13 @@ pnpm formal:lean --seed=42     # another reproducible set
   what the rules promise.
 - [`Envelope.lean`](../formal/lean/Coffre/Envelope.lean) is the AAD and the
   envelope, as envelope format 2 binds them.
-- [`Audit.lean`](../formal/lean/Coffre/Audit.lean) is 0.14's audit chain and
-  its checkpoints. In 0.16.0 only the restore code awaiting its port
-  (`packages/cli/src/restore.ts`) reads that chain, and 0.16's Merkle log
-  (`@coffre/core/log`) has no Lean model.
+- [`Log.lean`](../formal/lean/Coffre/Log.lean) models the split into
+  complete left and remaining right subtrees in [`tree.ts`](../packages/core/src/log/tree.ts)
+  and the edge and tile addresses in [`tiles.ts`](../packages/core/src/log/tiles.ts).
+  A tile holds 256 hashes. The model represents its unfinished part by
+  eight binary digits, each occupied digit holding a complete subtree root.
+  For example, 13 hashes give roots of sizes 8, 4 and 1. Adding the 256th
+  hash carries a single root into the next tile level.
 - [`Oracle.lean`](../formal/lean/Oracle.lean) runs the model on JSON cases,
   and [`scripts/formal-lean.ts`](../scripts/formal-lean.ts) generates them,
   runs each through the TypeScript and the oracle, and fails on any answer
@@ -114,10 +116,11 @@ the code.
 | `encodeAad_injective` | No two contexts encode to the same AAD. |
 | `open_only_as_sealed` | A row that opens as a context holds a key the vault wrapped as exactly that context (project, environment, key, owner, sensitivity, plainness, version), and opens to the value the app encrypted under that key for those ids: nothing swaps across them. A rewrap, one key wrapped again as another version, is part of the history it covers. |
 | `versions_bound` | A row whose key the vault never wrapped as the version asked for does not open: an older version's row put back over the newer, or a wrap of before envelope format 2, which names no version. A database write can still make the older version the current one, which opens as itself: the rollback coffre accepts. |
-| `verify_append`, `resume_sound` | Verifying a log in batches, or going on from where a walk stopped, decides over the entries it read exactly as one walk from genesis (R25). A row edited behind where it resumes is the vault's scrub's to find. |
-| `head_determines_chain` | Two runs that verify from genesis to the same head are the same entries. |
-| `checkpoint_pins_prefix` | A valid checkpoint pins the log up to it, every field and MAC, as its authors wrote it (the true log). |
-| `walk_from_checkpoint_extends` | What a walk from a valid checkpoint accepts is the true log up to it, then entries that chain on, each its own hash and passing the walk's MAC check: the app's walk checks its own entries' MACs, the vault's its own, each the other's by place. |
+| `root_injective` | Equal roots commit to the same leaves in the same order. |
+| `append_ok`, `append_root` | Appending any batch to a valid edge preserves its representation and gives the root of the concatenated leaves computed from scratch. |
+| `inclusion_sound` | Given a log's root and size, a proof accepted for index i identifies the leaf at i. |
+| `consistency_sound`, `append_only` | Given a log's root and size, an accepted proof for an earlier size m pins the earlier root to the first m leaves. If both roots describe logs, the earlier log is a prefix of the later one. |
+| `edge_tile`, `tile_address`, `tile_fits` | Each edge tile has the expected index and width. A node's address recovers its level scale and first hash, and its entire span fits inside one tile. |
 
 ## What is assumed
 
@@ -125,8 +128,8 @@ Nothing is assumed in a `sorry` or an `axiom`:
 [`CheckAxioms.lean`](../formal/lean/CheckAxioms.lean) has Lean list what
 every declaration of the proofs depends on, and fails on anything but Lean's
 own three axioms (`propext`, `Classical.choice`, `Quot.sound`), a `sorry` or
-a `native_decide` included. The cryptography is assumed as hypotheses of the
-theorems that need it, each the standard property, idealised:
+a `native_decide` included. The models idealize the cryptographic
+properties they rely on.
 
 - **AEAD integrity** (`Envelope.Assumptions`): whatever opens under the KEK
   is a wrap the vault made, of a DEK, with its AAD; whatever opens under a
@@ -135,16 +138,11 @@ theorems that need it, each the standard property, idealised:
   this assumes it encrypts under each only the value it made it for. Each
   DEK encrypts one value; it may be wrapped several times, once a version,
   as a rewrap does. We do not prove AES-256-GCM has this property.
-- **Collision resistance** (`Audit.Injective`): the entry hash is injective
-  and never the genesis hash. This is the symbolic idealisation, stronger
-  than collision resistance: a proof under it says an attacker must find a
-  SHA-256 collision.
-- **Unforgeability** (`Audit.Signed`): a checkpoint that verifies is one the
-  vault signed, over a prefix of the log as it was.
-- **MACs**: the chain's proofs take each entry's MAC check as given
-  (`macOk`): whichever the walk makes, the app's of its own entries or the
-  vault's of its own, each author checking its own over the same stretch.
-  Who can make one is HMAC's property.
+- **Collision resistance.** The log uses symbolic hashes. Empty, leaf and
+  internal hashes are distinct, and equal node hashes have equal left and
+  right children. This idealizes the domain separation and collision
+  resistance of SHA-256. The proofs take the log size and root as given.
+  They do not authenticate the signed head or prove that it is recent.
 - **About the data**: an environment's id is never `""` (`NoBlankEnv`), and
   contexts are well formed, as `checkContext` makes them.
 
@@ -154,7 +152,8 @@ theorems that need it, each the standard property, idealised:
 world (two projects, their environments, a fork, a personal config, ids no
 row has) that meets every branch: edited and invalid roles, custom roles,
 protected environments and `*`, credentials of 0.10 and of before, services,
-contexts of both envelope formats, tampered chains, holders with no policy, scope grants with no project, and names a plain object
+contexts of both envelope formats, holders with no policy, scope grants
+with no project, and names a plain object
 already holds (`constructor`, `__proto__`). Each case runs through the
 TypeScript and through the oracle, which runs the very definitions the
 proofs are about. A case without a field the code needs is an error to the
@@ -168,7 +167,20 @@ They run a batch of 20,000 at a time.
 | `heldColumns`, `issuedGrant`, `readsSensitive`, `ownsProject`, `mayManageAccess`, `runsInstance`, `readsWholeLog`, `makesProjects` | 4,000 each | `@coffre/core/access` |
 | `useOnly` | 6,000 | `@coffre/core/access` |
 | `encodeAad` | 2,000 | `@coffre/core/envelope` |
-| `verifyEntries` | 2,000 | `@coffre/core/audit`, 0.14's chain, real keys and hashes |
+| `treeHash`, `edgeOf` and incremental append | 1,024 | `@coffre/core/log`, including 255–257 and 65,535–65,537 leaves |
+| `tileOf` | 18,976 | `@coffre/core/log` |
+| `verifyInclusion`, `verifyConsistency` | 40,000 each | `@coffre/core/log`, half valid and half corrupted |
+
+For the log, the driver builds real tiles from numbered leaves, reloads
+the edge partway through and compares the resulting root with a full
+recomputation. It expands the root into leaf and node terms for comparison
+with Lean. The driver identifies proof siblings by their actual digests
+and sends the ranges they cover. Lean rebuilds both roots recursively
+in split order. The TypeScript verifiers walk the wire path with integer
+indices. Cases include empty prefixes, equal sizes, wrong roots, invalid
+positions and changed, missing or extra siblings. This is a bounded check
+of the TypeScript, including its byte storage and indexing, against the
+proved model.
 
 The run prints how often each yes-or-no function says yes, so a generator
 that stopped meeting one answer shows.
@@ -183,8 +195,8 @@ that stopped meeting one answer shows.
   (`kek/aws-kms.ts`) is not encoded, and needs no injectivity proof: it is a
   map, so distinct contexts are distinct by construction; KMS binds the
   ciphertext to the key, whose returned `KeyId` the code checks.
-- **Freshness.** Rolling back the log and all its checkpoints together needs
-  no key.
+- **Freshness.** A proof of consistency needs a trusted earlier root to
+  distinguish a rollback from an older valid history.
 - **Bytes.** The model encodes the AAD as characters; the code, UTF-8. They
   agree on the ASCII contexts `checkContext` admits, which the cases compare.
 

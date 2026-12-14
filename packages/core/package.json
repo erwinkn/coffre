@@ -1,7 +1,7 @@
 {
   "name": "@coffre/core",
   "version": "0.16.21",
-  "description": "What coffre's packages share: roles, envelopes, identity, the audit chain and the vault's contract.",
+  "description": "What coffre's packages share: roles, envelopes, identity, the Merkle log and the vault's contract.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -21,11 +21,6 @@
       "coffre:source": "./src/access.ts",
       "types": "./dist/access.d.ts",
       "default": "./dist/access.js"
-    },
-    "./audit": {
-      "coffre:source": "./src/audit/chain.ts",
-      "types": "./dist/audit.d.ts",
-      "default": "./dist/audit.js"
     },
     "./brands": {
       "coffre:source": "./src/brands.ts",

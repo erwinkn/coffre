@@ -6,7 +6,7 @@
 # schema, line for line: that one, one migrated from nothing, and one made
 # from schema.ts alone, as drizzle-kit writes it. The first two must also
 # agree on every privilege and storage setting, which schema.ts does not say,
-# and the vault adopts each (packages/vault/test/adopt-upgraded.ts).
+# and only the fresh database can be adopted (packages/vault/test/adopt-upgraded.ts).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-coffre}"
@@ -56,6 +56,6 @@ for database in coffre_upgraded coffre_fresh; do
 done
 [[ -s "$scratch/coffre_fresh.settings.txt" ]]
 diff "$scratch/coffre_fresh.settings.txt" "$scratch/coffre_upgraded.settings.txt" || { echo "a database upgraded from 0.14 has other privileges or storage settings than one migrated from nothing (migrated < > upgraded)"; exit 1; }
-# Then the vault adopts both, and serves them through the new engine.
+# Only 0.16 can complete the upgrade. A fresh database still starts.
 DATABASE_URL="$(url postgres)" node --conditions=coffre:source --test packages/vault/test/adopt-upgraded.ts
-echo "upgrade from 0.14: every row converted and adopted, and $(wc -l < "$scratch/coffre_declared.txt") lines of schema agree across the three databases"
+echo "upgrade from 0.14: schema converted, direct adoption refused, and $(wc -l < "$scratch/coffre_declared.txt") lines of schema agree across the three databases"
